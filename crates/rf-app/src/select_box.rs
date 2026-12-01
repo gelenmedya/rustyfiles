@@ -253,11 +253,8 @@ impl SelectView {
         let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
         let hl = choices.iter().position(|c| c.selected).unwrap_or(0);
         let focus = cx.focus_handle();
-        let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if !window.is_window_active() {
-                this.dismiss(cx);
-            }
-        })];
+        // (not while a screenshot is being taken: see `fluent_menu::observe_lost`)
+        let mut subs = vec![crate::fluent_menu::observe_lost(window, cx, |this: &mut Self, _, cx| this.dismiss(cx))];
         let search = search.then(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ara")));
             subs.push(cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {

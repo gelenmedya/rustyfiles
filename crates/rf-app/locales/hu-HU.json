@@ -2397,5 +2397,14 @@
  "5a520a49": "Lapok váltása a Ctrl+1–9 billentyűkkel",
  "67c42259": "A Ctrl+1–8 az adott lapra ugrik; a Ctrl+9 az utolsó vagy a 9. lapra ugrik.",
  "6c618e39": "A Ctrl+9 az utolsó lapra vált",
- "b1ad206c": "Kikapcsolva a Ctrl+9 a 9. lapra vált."
+ "b1ad206c": "Kikapcsolva a Ctrl+9 a 9. lapra vált.",
+ "bc385a38": "Név másolása",
+ "d1a430c4": "Nyelv megjelenítése váltáskor",
+ "b229d62f": "Amikor a billentyűzet nyelve megváltozik (Win+Szóköz, Alt+Shift vagy bármely más módon), az új nyelv rövid neve egy pillanatra megjelenik a szövegkurzor mellett, vagy az egérmutató mellett, ha a kurzor nem található.",
+ "371f6a77": "Rendszerhangok",
+ "a6eabdbb": "A hangerőgomb megnyitja az alkalmazások hangerőkeverőjét",
+ "b10b3ed5": "A Dock hangerőgombjára kattintva a vezérlőközpont kinyitott alkalmazás-hangerőkkel nyílik meg: minden kimeneti eszköz a saját szintjével, alatta pedig az adott eszközön lejátszó alkalmazások, mindegyik a saját ikonjával és szintjével. A gomb fölött az egérgörgő továbbra is a rendszer hangerejét módosítja. Csak akkor, ha a rustyfiles vezérlőközpontja van használatban.",
+ "125e8b42": "Profilok",
+ "47b03eea": "Automatikus elrejtés mozgással",
+ "963199b9": "Automatikus elrejtéskor a Dock nem tűnik el egyszerre: a szigetek a képernyő alsó széle alá csúsznak, miközben elhalványulnak, és ugyanazon az úton jönnek vissza, amikor a mutató odaér. Kikapcsolva a Dock egy pillanat alatt tűnik el és jelenik meg."
 }

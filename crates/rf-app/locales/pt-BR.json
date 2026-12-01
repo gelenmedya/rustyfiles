@@ -2397,5 +2397,14 @@
  "5a520a49": "Alternar abas com Ctrl+1–9",
  "67c42259": "Ctrl+1–8 vai para essa aba; Ctrl+9 vai para a última aba ou a 9ª.",
  "6c618e39": "Ctrl+9 alterna para a última aba",
- "b1ad206c": "Quando desativado, Ctrl+9 alterna para a 9ª aba."
+ "b1ad206c": "Quando desativado, Ctrl+9 alterna para a 9ª aba.",
+ "bc385a38": "Copiar nome",
+ "d1a430c4": "Mostrar o idioma quando ele mudar",
+ "b229d62f": "Quando o idioma do teclado muda (Win+Espaço, Alt+Shift ou qualquer outra forma), o nome curto do novo idioma aparece por um momento ao lado do cursor de texto, ou ao lado do ponteiro do mouse quando o cursor não pode ser encontrado.",
+ "371f6a77": "Sons do sistema",
+ "a6eabdbb": "Botão de volume abre o mixer de aplicativos",
+ "b10b3ed5": "Um clique no botão de volume do Dock abre a central de controle com os volumes dos aplicativos à mostra: cada dispositivo de saída com seu próprio nível e, abaixo dele, os aplicativos que tocam nesse dispositivo, cada um com seu ícone e seu próprio nível. A roda do mouse sobre o botão continua alterando o volume do sistema. Somente enquanto a central de controle do rustyfiles estiver em uso.",
+ "125e8b42": "Perfis",
+ "47b03eea": "Ocultação automática com movimento",
+ "963199b9": "Com a ocultação automática ativada, a doca não some de repente: as ilhas deslizam para baixo da borda inferior da tela enquanto esmaecem, e voltam pelo mesmo caminho quando o ponteiro chega. Desativada, a doca se oculta e aparece num instante."
 }

@@ -57,6 +57,9 @@ pub(super) struct Look {
     pub rim_frost: f32,
     /// The look of the lenses (selection pills) drawn on top of this glass.
     pub lens: LensLook,
+    /// How opaque the whole picture is, 0 to 1: the glass, its shadow and its lenses alike (the last thing the shader does). 1 is the glass
+    /// as it always was; a window's own [`GlassOptions::opacity`](super::GlassOptions::opacity) is put in with [`Look::faded`].
+    pub opacity: f32,
 }
 
 /// The look of a lens: the clear, sharp piece in the frosted pane. Lengths are CSS px. These are starting values the user judges live.
@@ -156,6 +159,12 @@ impl Look {
         }
     }
 
+    /// This look drawn at `opacity` (0 to 1; what is not a number is the whole glass): the picture the shader made, every pixel of it
+    /// multiplied, so the glass keeps its optics and only lets more of what is behind it through (a dock island fading out and in).
+    pub(super) fn faded(self, opacity: f32) -> Look {
+        Look { opacity: if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) }, ..self }
+    }
+
     /// The one look the app ships. No outer shadow (DWM draws the window's own), no zoom, no colour fringe. `p` is what the user set; with
     /// the defaults every number below is the shipped one.
     ///
@@ -197,6 +206,7 @@ impl Look {
             light: -135.0,
             rim_frost: 0.12,
             lens: LensLook::regular(dark, tint_alpha),
+            opacity: 1.0,
         }
     }
 }
@@ -346,7 +356,8 @@ fn make_cb(g: &Geometry, look: &Look, src: (u32, u32), region: &Region, check: b
         // x: non-finite check, y: debug 0, z: region pad, w: smooth sampling (never the point mode)
         ext: [check as u8 as f32, 0.0, pad as f32, 0.0],
         sub: [sub[0], sub[1], 0.0, 0.0],
-        opt: [(!(g.cut_corners || g.shape.is_some())) as u8 as f32, look.rim_frost, 0.0, 0.0],
+        // z: the whole picture's opacity (1: the glass as it always was)
+        opt: [(!(g.cut_corners || g.shape.is_some())) as u8 as f32, look.rim_frost, look.opacity, 0.0],
         // the lenses go in with `Prepared::set_lenses`; none until then
         ..Cb::default()
     }

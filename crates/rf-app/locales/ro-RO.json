@@ -2397,5 +2397,14 @@
  "5a520a49": "Comutare file cu Ctrl+1–9",
  "67c42259": "Ctrl+1–8 trece la fila respectivă; Ctrl+9 trece la ultima filă sau la a 9-a.",
  "6c618e39": "Ctrl+9 trece la ultima filă",
- "b1ad206c": "Dezactivat, Ctrl+9 trece la a 9-a filă."
+ "b1ad206c": "Dezactivat, Ctrl+9 trece la a 9-a filă.",
+ "bc385a38": "Copiere nume",
+ "d1a430c4": "Afișează limba când se schimbă",
+ "b229d62f": "Când se schimbă limba tastaturii (Win+Spațiu, Alt+Shift sau în orice alt mod), numele scurt al noii limbi apare o clipă lângă cursorul de text sau lângă indicatorul mouse-ului când cursorul nu poate fi găsit.",
+ "371f6a77": "Sunete de sistem",
+ "a6eabdbb": "Butonul de volum deschide mixerul de aplicații",
+ "b10b3ed5": "Un clic pe butonul de volum din Dock deschide centrul de control cu volumele aplicațiilor desfășurate: fiecare dispozitiv de ieșire cu propriul nivel și, sub el, aplicațiile care redau pe acel dispozitiv, fiecare cu pictograma și nivelul său. Rotița mouse-ului deasupra butonului schimbă în continuare volumul sistemului. Doar cât timp este folosit centrul de control rustyfiles.",
+ "125e8b42": "Profiluri",
+ "47b03eea": "Ascundere automată cu mișcare",
+ "963199b9": "Cu ascunderea automată pornită, docul nu dispare dintr-odată: insulele alunecă sub marginea de jos a ecranului în timp ce se estompează și revin pe același drum când vine indicatorul. Când este oprită, docul se ascunde și apare într-o clipă."
 }

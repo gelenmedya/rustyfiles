@@ -2397,5 +2397,14 @@
  "5a520a49": "Prebacivanje kartica tipkama Ctrl+1–9",
  "67c42259": "Ctrl+1–8 skače na tu karticu; Ctrl+9 skače na zadnju ili 9. karticu.",
  "6c618e39": "Ctrl+9 prebacuje na zadnju karticu",
- "b1ad206c": "Kad je isključeno, Ctrl+9 prebacuje na 9. karticu."
+ "b1ad206c": "Kad je isključeno, Ctrl+9 prebacuje na 9. karticu.",
+ "bc385a38": "Kopiraj naziv",
+ "d1a430c4": "Prikaži jezik kada se promijeni",
+ "b229d62f": "Kada se promijeni jezik tipkovnice (Win+razmaknica, Alt+Shift ili na bilo koji drugi način), kratki naziv novog jezika na trenutak se prikazuje uz kursor teksta, ili uz pokazivač miša kada se kursor ne može pronaći.",
+ "371f6a77": "Zvukovi sustava",
+ "a6eabdbb": "Gumb za glasnoću otvara mješač aplikacija",
+ "b10b3ed5": "Klik na gumb za glasnoću na Docku otvara kontrolni centar s proširenom glasnoćom aplikacija: svaki izlazni uređaj s vlastitom razinom, a ispod njega aplikacije koje reproduciraju na tom uređaju, svaka sa svojom ikonom i vlastitom razinom. Kotačić miša iznad gumba i dalje mijenja glasnoću sustava. Samo dok se koristi kontrolni centar rustyfilesa.",
+ "125e8b42": "Profili",
+ "47b03eea": "Automatsko skrivanje s pokretom",
+ "963199b9": "Kad je automatsko skrivanje uključeno, dock ne nestaje naglo: otočići klize ispod donjeg ruba zaslona i pritom blijede, a vraćaju se istim putem kad stigne pokazivač. Kad je isključeno, dock se skriva i pojavljuje u trenu."
 }

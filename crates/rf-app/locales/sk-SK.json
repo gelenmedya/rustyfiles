@@ -2397,5 +2397,14 @@
  "5a520a49": "Prepínanie kariet klávesmi Ctrl+1–9",
  "67c42259": "Ctrl+1–8 prejde na danú kartu; Ctrl+9 prejde na poslednú alebo 9. kartu.",
  "6c618e39": "Ctrl+9 prepne na poslednú kartu",
- "b1ad206c": "Keď je vypnuté, Ctrl+9 prepne na 9. kartu."
+ "b1ad206c": "Keď je vypnuté, Ctrl+9 prepne na 9. kartu.",
+ "bc385a38": "Kopírovať názov",
+ "d1a430c4": "Zobraziť jazyk pri jeho zmene",
+ "b229d62f": "Keď sa zmení jazyk klávesnice (Win+Medzerník, Alt+Shift alebo akýmkoľvek iným spôsobom), krátky názov nového jazyka sa na chvíľu zobrazí vedľa textového kurzora alebo vedľa ukazovateľa myši, ak sa kurzor nedá nájsť.",
+ "371f6a77": "Systémové zvuky",
+ "a6eabdbb": "Tlačidlo hlasitosti otvorí zmiešavač aplikácií",
+ "b10b3ed5": "Kliknutie na tlačidlo hlasitosti v Docku otvorí ovládacie centrum s rozbalenými hlasitosťami aplikácií: každé výstupné zariadenie s vlastnou úrovňou a pod ním aplikácie, ktoré na tomto zariadení prehrávajú, každá so svojou ikonou a vlastnou úrovňou. Koliesko myši nad tlačidlom naďalej mení hlasitosť systému. Iba keď sa používa ovládacie centrum rustyfiles.",
+ "125e8b42": "Profily",
+ "47b03eea": "Automatické skrývanie s pohybom",
+ "963199b9": "Pri zapnutom automatickom skrývaní dok nezmizne naraz: ostrovy zídu pod spodný okraj obrazovky a pritom blednú, a keď príde kurzor, vrátia sa rovnakou cestou. Keď je vypnuté, dok sa skryje a zobrazí okamžite."
 }

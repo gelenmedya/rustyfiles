@@ -2397,5 +2397,14 @@
  "5a520a49": "Switch tabs with Ctrl+1–9",
  "67c42259": "Ctrl+1–8 jumps to that tab; Ctrl+9 jumps to the last or 9th tab.",
  "6c618e39": "Ctrl+9 switches to the last tab",
- "b1ad206c": "When off, Ctrl+9 switches to the 9th tab."
+ "b1ad206c": "When off, Ctrl+9 switches to the 9th tab.",
+ "bc385a38": "Copy name",
+ "d1a430c4": "Show the language when it changes",
+ "b229d62f": "When the keyboard language changes (Win+Space, Alt+Shift or any other way), the new language's short name shows for a moment next to the text cursor, or next to the mouse pointer when the cursor cannot be found.",
+ "371f6a77": "System sounds",
+ "a6eabdbb": "Volume button opens the app mixer",
+ "b10b3ed5": "A click on the dock's volume button opens the control centre with the app volumes out: every output device with its own level, and under it the apps that play on that device, each with its icon and its own level. The mouse wheel over the button still changes the system volume. Only while the rustyfiles control centre is in use.",
+ "125e8b42": "Profiles",
+ "47b03eea": "Auto-hide with motion",
+ "963199b9": "With auto-hide on, the dock does not vanish at once: the islands slide below the bottom of the screen as they fade, and come back up the same way when the pointer arrives. Off: the dock hides and appears in an instant."
 }

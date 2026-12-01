@@ -2397,5 +2397,14 @@
  "5a520a49": "Lumipat ng tab gamit ang Ctrl+1–9",
  "67c42259": "Dinadala ng Ctrl+1–8 sa tab na iyon; dinadala ng Ctrl+9 sa huling tab o sa ika-9 na tab.",
  "6c618e39": "Lumilipat ang Ctrl+9 sa huling tab",
- "b1ad206c": "Kapag naka-off, lumilipat ang Ctrl+9 sa ika-9 na tab."
+ "b1ad206c": "Kapag naka-off, lumilipat ang Ctrl+9 sa ika-9 na tab.",
+ "bc385a38": "Kopyahin ang pangalan",
+ "d1a430c4": "Ipakita ang wika kapag nagbago ito",
+ "b229d62f": "Kapag nagbago ang wika ng keyboard (Win+Space, Alt+Shift o anumang ibang paraan), sandaling lumalabas ang maikling pangalan ng bagong wika sa tabi ng text cursor, o sa tabi ng pointer ng mouse kapag hindi mahanap ang cursor.",
+ "371f6a77": "Mga tunog ng system",
+ "a6eabdbb": "Binubuksan ng volume button ang app mixer",
+ "b10b3ed5": "Ang pag-click sa volume button ng Dock ay nagbubukas ng control centre na nakalabas ang volume ng mga app: bawat output device na may sariling level, at sa ilalim nito ang mga app na tumutugtog sa device na iyon, bawat isa ay may sariling icon at level. Binabago pa rin ng mouse wheel sa ibabaw ng button ang volume ng system. Habang ginagamit lang ang control centre ng rustyfiles.",
+ "125e8b42": "Mga profile",
+ "47b03eea": "Auto-hide na may galaw",
+ "963199b9": "Kapag naka-on ang auto-hide, hindi biglang nawawala ang dock: dumudulas ang mga isla pababa sa ibabang gilid ng screen habang kumukupas, at bumabalik sa parehong daan kapag dumating ang pointer. Kapag naka-off, agad na nagtatago at lumilitaw ang dock."
 }

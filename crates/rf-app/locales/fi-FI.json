@@ -2397,5 +2397,14 @@
  "5a520a49": "Vaihda välilehteä painamalla Ctrl+1–9",
  "67c42259": "Ctrl+1–8 siirtää tuohon välilehteen; Ctrl+9 siirtää viimeiseen tai 9. välilehteen.",
  "6c618e39": "Ctrl+9 siirtyy viimeiseen välilehteen",
- "b1ad206c": "Kun tämä on pois päältä, Ctrl+9 siirtyy 9. välilehteen."
+ "b1ad206c": "Kun tämä on pois päältä, Ctrl+9 siirtyy 9. välilehteen.",
+ "bc385a38": "Kopioi nimi",
+ "d1a430c4": "Näytä kieli, kun se vaihtuu",
+ "b229d62f": "Kun näppäimistön kieli vaihtuu (Win+Välilyönti, Alt+Shift tai millä tahansa muulla tavalla), uuden kielen lyhenne näkyy hetken tekstikohdistimen vieressä tai hiiren osoittimen vieressä, jos kohdistinta ei löydy.",
+ "371f6a77": "Järjestelmän äänet",
+ "a6eabdbb": "Äänenvoimakkuuspainike avaa sovellusten mikserin",
+ "b10b3ed5": "Napsautus Dockin äänenvoimakkuuspainikkeeseen avaa ohjauskeskuksen sovellusten äänenvoimakkuudet näkyvissä: jokainen toistolaite omalla tasollaan ja sen alla sovellukset, jotka toistavat ääntä kyseisellä laitteella, kukin kuvakkeineen ja omalla tasollaan. Hiiren rulla painikkeen päällä muuttaa edelleen järjestelmän äänenvoimakkuutta. Vain kun rustyfilesin ohjauskeskus on käytössä.",
+ "125e8b42": "Profiilit",
+ "47b03eea": "Automaattinen piilotus liikkeellä",
+ "963199b9": "Kun automaattinen piilotus on käytössä, Dock ei katoa kerralla: saaret liukuvat näytön alareunan alle ja haalistuvat samalla, ja palaavat samaa reittiä, kun osoitin tulee. Pois päältä: Dock piiloutuu ja tulee näkyviin hetkessä."
 }

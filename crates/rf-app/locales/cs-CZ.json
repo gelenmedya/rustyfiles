@@ -2397,5 +2397,14 @@
  "5a520a49": "Přepínat karty klávesami Ctrl+1–9",
  "67c42259": "Ctrl+1–8 přejde na danou kartu; Ctrl+9 přejde na poslední nebo 9. kartu.",
  "6c618e39": "Ctrl+9 přepne na poslední kartu",
- "b1ad206c": "Když je vypnuto, Ctrl+9 přepne na 9. kartu."
+ "b1ad206c": "Když je vypnuto, Ctrl+9 přepne na 9. kartu.",
+ "bc385a38": "Zkopírovat název",
+ "d1a430c4": "Zobrazit jazyk při jeho změně",
+ "b229d62f": "Když se změní jazyk klávesnice (Win+Mezerník, Alt+Shift nebo jakkoli jinak), u textového kurzoru se na okamžik zobrazí zkratka nového jazyka, nebo u ukazatele myši, pokud textový kurzor nelze najít.",
+ "371f6a77": "Systémové zvuky",
+ "a6eabdbb": "Tlačítko hlasitosti otevře směšovač aplikací",
+ "b10b3ed5": "Kliknutí na tlačítko hlasitosti v Docku otevře ovládací centrum s rozbalenou hlasitostí aplikací: každé výstupní zařízení s vlastní úrovní a pod ním aplikace, které na tomto zařízení přehrávají, každá se svou ikonou a vlastní úrovní. Kolečko myši nad tlačítkem dál mění hlasitost systému. Jen když se používá ovládací centrum z rustyfiles.",
+ "125e8b42": "Profily",
+ "47b03eea": "Automatické skrývání s pohybem",
+ "963199b9": "Při zapnutém automatickém skrývání panel Dock nezmizí naráz: ostrovy sjedou pod spodní okraj obrazovky a přitom blednou, a když přijde ukazatel, vrátí se stejnou cestou. Je-li vypnuto, Dock se skryje a zobrazí okamžitě."
 }

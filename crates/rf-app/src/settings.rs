@@ -1005,6 +1005,10 @@ pub struct Settings {
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
     /// settings).
     pub dock_own_control_centre: bool,
+    /// A click on the dock's volume symbol opens our control centre with its mixer open (the output devices, each with its own
+    /// level and the programs that play on it, as EarTrumpet's flyout) instead of with nothing opened out (off). Only with our own
+    /// control centre; the wheel over the symbol is the system's volume either way.
+    pub dock_volume_mixer: bool,
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
@@ -1018,6 +1022,10 @@ pub struct Settings {
     pub dock_status_order: Vec<String>,
     /// Which of those buttons the user hid (the same keys); empty: all are shown.
     pub dock_status_hidden: Vec<String>,
+    /// When the input language is switched in the window the user types in, its short name ("ENG", "RUS") shows for a moment next to
+    /// the text caret, or the pointer when the window has no caret to find, as on a Mac (off; `dock/lang_hint.rs`). The dock shows it:
+    /// nothing runs while the dock is off.
+    pub dock_language_hint: bool,
     /// The left and the right island are as tall as the middle one (off: they are lower, as they always were). While the dock is thin
     /// under a maximised window all three are the thin height either way.
     pub dock_side_tall: bool,
@@ -1027,6 +1035,10 @@ pub struct Settings {
     /// With auto-hide on: the dock hides only while a window lies where it stands, and comes back up when that window is minimised,
     /// closed or moved away (off: it hides whenever the pointer leaves it). A user on Discord, 2026-11-20.
     pub dock_autohide_windows: bool,
+    /// With auto-hide on: the islands slide down below the screen's edge and fade as they go, and come back up the same way, instead
+    /// of vanishing and appearing in one frame (off: the pop auto-hide always had; also with the app's animations off or the
+    /// Dock's performance mode on). A user asked for the dock to come and go as a Mac's does (`rf_win::dock::slide`).
+    pub dock_autohide_motion: bool,
     /// The dock's islands on a solid fill instead of the glass (off; issue 113).
     pub dock_opaque: bool,
     /// The glass's tone follows what is behind it (on): light glass with dark text over a bright page. Off: the theme alone decides,
@@ -1051,6 +1063,9 @@ pub struct Settings {
     /// The dock's springs swing a little past their target and back (off): the icons' growth as the pointer comes in, an icon's
     /// slide into its new place (the user, 2026-11-28, about the dock's spring: "bi deneyelim").
     pub dock_lively: bool,
+    /// The dock's motions are drawn at the display's frames (the compositor's vertical blank), not at the moment a window happens to
+    /// be painted (off; `rf_win::dock::frame_clock`).
+    pub dock_frame_clock: bool,
     /// The dock's icons stay where they are: a drag does not move them (off; a Discord request, 2026-11-28: "fixing the icon
     /// position").
     pub dock_lock_icons: bool,
@@ -1058,6 +1073,9 @@ pub struct Settings {
     pub dock_corner_radius: u8,
     /// The size of the window previews over the Dock's icons, in percent of the normal (issue 463): 80, 100, 130 or 160.
     pub dock_preview_size: u8,
+    /// The window previews stand a small step over the glass (8 px, clear of a grown icon: `rf_win::dock::preview::preview_gap`)
+    /// instead of the pop-ups' 16 px (off).
+    pub dock_preview_near: bool,
     /// Apps never shown in the dock: program file names or app names, separated by commas (the same request).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dock_ignored_apps: String,
@@ -1387,14 +1405,17 @@ impl Default for Settings {
             dock_weather_location: false,
             dock_own_start: true,
             dock_own_control_centre: true,
+            dock_volume_mixer: false,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
             dock_own_notifications: true,
             dock_status_order: Vec::new(),
             dock_status_hidden: Vec::new(),
+            dock_language_hint: false,
             dock_side_tall: false,
             dock_autohide: false,
             dock_autohide_windows: false,
+            dock_autohide_motion: false,
             dock_opaque: false,
             dock_adaptive_tone: true,
             dock_performance: false,
@@ -1405,9 +1426,11 @@ impl Default for Settings {
             dock_hide_places: false,
             dock_running_divider: false,
             dock_lively: false,
+            dock_frame_clock: false,
             dock_lock_icons: false,
             dock_corner_radius: 24,
             dock_preview_size: 100,
+            dock_preview_near: false,
             dock_ignored_apps: String::new(),
             dock_search: DockSearch::Field,
             dock_search_hypersearch: false,
@@ -1808,6 +1831,7 @@ impl Settings {
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
+        rf_win::dock::frame_clock::set_on(self.dock_frame_clock);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
@@ -2396,6 +2420,30 @@ mod dock_tests {
 ").unwrap().dock_own_control_centre, "a wrong value falls back to the default");
     }
 
+    /// Auto-hide's motion is a choice of its own: off by default and for a file from before it, so the dock pops as it always did.
+    #[test]
+    fn auto_hide_slides_only_for_a_user_who_asked_for_it() {
+        assert!(!Settings::default().dock_autohide_motion);
+        assert!(!Settings::parse_lenient("dock_autohide = true\n").unwrap().dock_autohide_motion, "a file from before it: off");
+        let s = Settings::parse_lenient("dock_autohide = true\ndock_autohide_motion = true\n").unwrap();
+        assert!(s.dock_autohide && s.dock_autohide_motion);
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.dock_autohide_motion);
+        let s = Settings::parse_lenient("dock_autohide_motion = \"yes\"\nshow_hidden = true\n").unwrap();
+        assert!(!s.dock_autohide_motion && s.show_hidden, "a wrong value: the default, and the rest of the file is kept");
+    }
+
+    /// The volume symbol opens the mixer only for a user who asked for it: off by default and for a file from before it.
+    #[test]
+    fn the_volume_symbol_opens_the_mixer_only_when_asked_to() {
+        assert!(!Settings::default().dock_volume_mixer);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_volume_mixer, "a file from before it: off");
+        let on = Settings { dock_volume_mixer: true, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_volume_mixer, "on survives a save and a load");
+        assert!(!Settings::parse_lenient("dock_volume_mixer = \"yes\"\n").unwrap().dock_volume_mixer, "a wrong value falls back to the default");
+    }
+
     #[test]
     fn the_dock_opens_our_own_calendar_and_notification_panels_unless_told_not_to() {
         let d = Settings::default();
@@ -2411,6 +2459,16 @@ mod dock_tests {
 dock_own_notifications = 3
 ").unwrap();
         assert!(wrong.dock_own_calendar && wrong.dock_own_notifications, "wrong values fall back to the default");
+    }
+
+    /// The language shown at the caret is new behaviour: off by default and for a file from before it, and on survives a save.
+    #[test]
+    fn the_language_at_the_caret_is_off_unless_asked_for() {
+        assert!(!Settings::default().dock_language_hint);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_language_hint, "a file from before it: off");
+        let on = Settings { dock_language_hint: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap().dock_language_hint);
+        assert!(!Settings::parse_lenient("dock_language_hint = \"yes\"\n").unwrap().dock_language_hint, "a wrong value: off");
     }
 
     /// The weather from the PC's position is a mode nobody gets without asking: off by default, off for a file from before it, and a

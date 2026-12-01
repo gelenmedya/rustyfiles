@@ -273,6 +273,12 @@ impl Presence {
         self.duration_ms == 0 || now_ms.saturating_sub(self.started_ms) >= u64::from(self.settle_ms)
     }
 
+    /// The moment (ms of the clock it is given) from which the height is its target and stays: what a timer that ends the motion
+    /// waits for.
+    pub fn settles_at(&self) -> u64 {
+        if self.duration_ms == 0 { 0 } else { self.started_ms + u64::from(self.settle_ms) }
+    }
+
     /// True when the height is 0 and staying there: the dock is at rest and nothing needs to be drawn differently.
     pub fn at_rest(&self, now_ms: u64) -> bool {
         self.to == 0.0 && self.settled(now_ms)

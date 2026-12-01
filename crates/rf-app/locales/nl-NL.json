@@ -2397,5 +2397,14 @@
  "5a520a49": "Tabbladen wisselen met Ctrl+1–9",
  "67c42259": "Ctrl+1–8 springt naar dat tabblad; Ctrl+9 springt naar het laatste of het 9e tabblad.",
  "6c618e39": "Ctrl+9 schakelt naar het laatste tabblad",
- "b1ad206c": "Uit: Ctrl+9 schakelt naar het 9e tabblad."
+ "b1ad206c": "Uit: Ctrl+9 schakelt naar het 9e tabblad.",
+ "bc385a38": "Naam kopiëren",
+ "d1a430c4": "Taal tonen wanneer deze verandert",
+ "b229d62f": "Wanneer de toetsenbordtaal verandert (Win+Spatiebalk, Alt+Shift of op een andere manier), wordt de korte naam van de nieuwe taal even naast de tekstcursor getoond, of naast de muisaanwijzer als de cursor niet kan worden gevonden.",
+ "371f6a77": "Systeemgeluiden",
+ "a6eabdbb": "Volumeknop opent de app-mixer",
+ "b10b3ed5": "Een klik op de volumeknop van het Dock opent het bedieningscentrum met de app-volumes uitgeklapt: elk uitvoerapparaat met een eigen niveau, en daaronder de apps die op dat apparaat afspelen, elk met een eigen pictogram en niveau. Het muiswiel boven de knop wijzigt nog steeds het systeemvolume. Alleen zolang het rustyfiles-bedieningscentrum in gebruik is.",
+ "125e8b42": "Profielen",
+ "47b03eea": "Automatisch verbergen met beweging",
+ "963199b9": "Met automatisch verbergen aan verdwijnt de dock niet in één keer: de eilanden glijden onder de onderrand van het scherm terwijl ze vervagen, en komen langs dezelfde weg terug wanneer de aanwijzer komt. Uit: de dock verdwijnt en verschijnt in een oogwenk."
 }

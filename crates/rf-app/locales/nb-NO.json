@@ -2397,5 +2397,14 @@
  "5a520a49": "Bytt faner med Ctrl+1–9",
  "67c42259": "Ctrl+1–8 hopper til den fanen; Ctrl+9 hopper til siste eller 9. fane.",
  "6c618e39": "Ctrl+9 bytter til siste fane",
- "b1ad206c": "Når av, bytter Ctrl+9 til 9. fane."
+ "b1ad206c": "Når av, bytter Ctrl+9 til 9. fane.",
+ "bc385a38": "Kopier navnet",
+ "d1a430c4": "Vis språket når det endres",
+ "b229d62f": "Når tastaturspråket endres (Win+Mellomrom, Alt+Shift eller på annen måte), vises det nye språkets korte navn en kort stund ved siden av tekstmarkøren, eller ved siden av musepekeren når markøren ikke finnes.",
+ "371f6a77": "Systemlyder",
+ "a6eabdbb": "Volumknappen åpner appmikseren",
+ "b10b3ed5": "Et klikk på volumknappen i Dock åpner kontrollsenteret med appvolumene utfoldet: hver utdataenhet med sitt eget nivå, og under den appene som spiller av på den enheten, hver med sitt ikon og sitt eget nivå. Musehjulet over knappen endrer fortsatt systemvolumet. Bare når kontrollsenteret fra rustyfiles er i bruk.",
+ "125e8b42": "Profiler",
+ "47b03eea": "Automatisk skjuling med bevegelse",
+ "963199b9": "Med automatisk skjuling på forsvinner ikke docken med ett: øyene glir ned under skjermens nederste kant mens de blekner, og kommer samme vei tilbake når pekeren kommer. Av: docken skjules og vises på et øyeblikk."
 }

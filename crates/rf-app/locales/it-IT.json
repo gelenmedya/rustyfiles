@@ -2397,5 +2397,14 @@
  "5a520a49": "Cambia scheda con Ctrl+1–9",
  "67c42259": "Ctrl+1–8 va a quella scheda; Ctrl+9 va all'ultima scheda o alla nona.",
  "6c618e39": "Ctrl+9 passa all'ultima scheda",
- "b1ad206c": "Se disattivata, Ctrl+9 passa alla nona scheda."
+ "b1ad206c": "Se disattivata, Ctrl+9 passa alla nona scheda.",
+ "bc385a38": "Copia nome",
+ "d1a430c4": "Mostra la lingua quando cambia",
+ "b229d62f": "Quando la lingua della tastiera cambia (Win+Spazio, Alt+Maiusc o in qualsiasi altro modo), il nome breve della nuova lingua compare per un attimo accanto al cursore di testo, o accanto al puntatore del mouse quando il cursore non viene trovato.",
+ "371f6a77": "Suoni di sistema",
+ "a6eabdbb": "Il pulsante del volume apre il mixer delle app",
+ "b10b3ed5": "Un clic sul pulsante del volume del Dock apre il centro di controllo con i volumi delle app espansi: ogni dispositivo di output con il proprio livello e, sotto, le app che riproducono su quel dispositivo, ciascuna con la sua icona e il proprio livello. La rotellina del mouse sul pulsante continua a cambiare il volume di sistema. Solo quando è in uso il centro di controllo di rustyfiles.",
+ "125e8b42": "Profili",
+ "47b03eea": "Occultamento automatico con movimento",
+ "963199b9": "Con l'occultamento automatico attivo, il Dock non scompare di colpo: le isole scivolano sotto il bordo inferiore dello schermo mentre svaniscono, e tornano per la stessa strada quando arriva il puntatore. Disattivato, il Dock si nasconde e compare in un istante."
 }

@@ -2397,5 +2397,14 @@
  "5a520a49": "Tabs mit Strg+1–9 wechseln",
  "67c42259": "Strg+1–8 springt zum jeweiligen Tab; Strg+9 springt zum letzten bzw. 9. Tab.",
  "6c618e39": "Strg+9 wechselt zum letzten Tab",
- "b1ad206c": "Ist die Option aus, wechselt Strg+9 zum 9. Tab."
+ "b1ad206c": "Ist die Option aus, wechselt Strg+9 zum 9. Tab.",
+ "bc385a38": "Namen kopieren",
+ "d1a430c4": "Sprache beim Wechsel anzeigen",
+ "b229d62f": "Wenn sich die Tastatursprache ändert (Win+Leertaste, Alt+Shift oder auf andere Weise), wird das Kürzel der neuen Sprache kurz neben dem Textcursor angezeigt oder neben dem Mauszeiger, wenn der Textcursor nicht gefunden werden kann.",
+ "371f6a77": "Systemsounds",
+ "a6eabdbb": "Lautstärke-Schaltfläche öffnet den App-Mixer",
+ "b10b3ed5": "Ein Klick auf die Lautstärke-Schaltfläche des Docks öffnet das Kontrollzentrum mit aufgeklappter App-Lautstärke: jedes Ausgabegerät mit eigenem Pegel und darunter die Apps, die auf diesem Gerät wiedergeben, jede mit ihrem Symbol und eigenem Pegel. Das Mausrad über der Schaltfläche ändert weiterhin die Systemlautstärke. Nur solange das rustyfiles-Kontrollzentrum verwendet wird.",
+ "125e8b42": "Profile",
+ "47b03eea": "Automatisches Ausblenden mit Bewegung",
+ "963199b9": "Bei aktiviertem automatischem Ausblenden verschwindet das Dock nicht schlagartig: Die Inseln gleiten unter den unteren Bildschirmrand und werden dabei durchsichtig, und kommen auf demselben Weg zurück, wenn der Zeiger kommt. Aus: Das Dock verschwindet und erscheint im Nu."
 }

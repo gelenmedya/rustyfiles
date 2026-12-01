@@ -2397,5 +2397,14 @@
  "5a520a49": "Changer d'onglet avec Ctrl+1–9",
  "67c42259": "Ctrl+1–8 va à cet onglet ; Ctrl+9 va au dernier onglet ou au 9e.",
  "6c618e39": "Ctrl+9 passe au dernier onglet",
- "b1ad206c": "Désactivé, Ctrl+9 passe au 9e onglet."
+ "b1ad206c": "Désactivé, Ctrl+9 passe au 9e onglet.",
+ "bc385a38": "Copier le nom",
+ "d1a430c4": "Afficher la langue lors d'un changement",
+ "b229d62f": "Quand la langue du clavier change (Win+Espace, Alt+Maj ou tout autre moyen), le nom abrégé de la nouvelle langue s'affiche un instant à côté du curseur de texte, ou à côté du pointeur de la souris si le curseur est introuvable.",
+ "371f6a77": "Sons système",
+ "a6eabdbb": "Le bouton du volume ouvre le mélangeur des applications",
+ "b10b3ed5": "Un clic sur le bouton du volume du Dock ouvre le centre de contrôle avec le volume des applications déployé : chaque périphérique de sortie avec son propre niveau et, en dessous, les applications qui jouent sur ce périphérique, chacune avec son icône et son propre niveau. La molette de la souris sur le bouton change toujours le volume du système. Uniquement quand le centre de contrôle de rustyfiles est utilisé.",
+ "125e8b42": "Profils",
+ "47b03eea": "Masquage automatique animé",
+ "963199b9": "Avec le masquage automatique, le Dock ne disparaît pas d'un coup : les îlots glissent sous le bord inférieur de l'écran en s'estompant, et reviennent par le même chemin quand le pointeur arrive. Désactivé, le Dock se masque et apparaît en un instant."
 }
