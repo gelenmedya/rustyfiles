@@ -2344,5 +2344,9 @@
  "05e28ade": "Pasirinkite Git programą",
  "36a2fa33": "Git nerastas",
  "af85cf5f": "Nustatymuose pasirinkta Git programa nerasta",
- "e110f36e": "šio teksto negalima saugiai perduoti pasirinktai Git programai"
+ "e110f36e": "šio teksto negalima saugiai perduoti pasirinktai Git programai",
+ "a62108e5": "Kiekvieno monitoriaus apačioje rodomi Pradžios mygtukas, paieška, programos ir laikrodis. Orų prognozė lieka pagrindiniame monitoriuje. Siauruose ekranuose paieškos lauką pakeičia mygtukas, o prireikus paslepiamas varpelis.",
+ "359abea7": "Rodyti pranešimų sritį kituose monitoriuose",
+ "fca0e321": "Kai Dock rodomas visuose monitoriuose, kiekviename iš jų matysite programų piktogramas pranešimų srityje ir sistemos mygtukus. Paslėptos piktogramos ir meniu atveriami tame monitoriuje, kuriame spustelėjote.",
+ "31d52f05": "Išdėstyti Pradžios mygtuką ir programas vieno skydelio centre"
 }

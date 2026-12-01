@@ -57,6 +57,14 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
     Rect::from_xywh(left, top, w, h)
 }
 
+pub fn place_centered_start(dock_top: i32, size: (f32, f32), scale: f32, monitor: Rect, work: Rect) -> Rect {
+    let top = dock_top.min(work.bottom.saturating_add(px(GAP, scale)));
+    let panel = place(Rect { top, ..work }, size, scale, Side::Left, work);
+    let centered_left = monitor.left + (monitor.width() - panel.width()) / 2;
+    let left = centered_left.clamp(work.left, (work.right - panel.width()).max(work.left));
+    Rect::from_xywh(left, panel.top, panel.width(), panel.height())
+}
+
 /// What a click on a panel's button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
@@ -358,10 +366,26 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// (`crate::window::bring_to_front`) so it gets the keyboard. `r` (device px, screen coordinates) is where the panel's CLIENT area
 /// goes, which is what `place` worked out and what is seen: a window rectangle that is `r` itself would put the visible panel
 /// inside the invisible frame, 8 px in on three sides, if the window has one.
-pub fn show_at(hwnd: isize, r: Rect) -> bool {
-    let outer = outer_for_client(r, frame_insets(hwnd));
+pub fn show_at(hwnd: isize, client: Rect) -> bool {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    let window = HWND(hwnd as *mut _);
+    let place = || {
+        let outer = outer_for_client(client, frame_insets(hwnd));
+        unsafe { SetWindowPos(window, Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok() }
+    };
+    let original_dpi = unsafe { GetDpiForWindow(window) };
+    if !place() {
+        return false;
+    }
+    // WM_DPICHANGED can resize the first placement using the old monitor's frame.
+    original_dpi == unsafe { GetDpiForWindow(window) } || place()
+}
+
+pub fn move_client_origin(hwnd: isize, origin: (i32, i32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
+    let (dx, dy) = client_origin_in_window(hwnd);
     unsafe {
-        SetWindowPos(HWND(hwnd as *mut _), Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok()
+        let _ = SetWindowPos(HWND(hwnd as *mut _), None, origin.0 - dx, origin.1 - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -475,6 +499,31 @@ mod tests {
         assert_eq!(r.left, 18);
         assert_eq!(r.bottom, glass.top - 12, "8 px * 1.5");
         assert!(work.covers(&r));
+    }
+
+    #[test]
+    fn a_centered_start_panel_uses_the_selected_monitors_scaled_geometry() {
+        let cases = [
+            (1.25, Rect::new(-1920, -120, 0, 960), Rect::new(-1920, -120, 0, 900), 805),
+            (2.0, Rect::new(0, 0, 3840, 2160), Rect::new(0, 0, 3840, 2112), 1960),
+        ];
+        for (scale, monitor, work, dock_top) in cases {
+            let panel = place_centered_start(dock_top, (620.0, 680.0), scale, monitor, work);
+            assert_eq!(panel.left, monitor.left + (monitor.width() - panel.width()) / 2);
+            assert_eq!(panel.bottom, dock_top - px(GAP, scale));
+            assert_eq!((panel.width(), panel.height()), (px(620.0, scale), px(680.0, scale)));
+            assert!(work.covers(&panel), "{panel:?} outside {work:?}");
+        }
+    }
+
+    #[test]
+    fn a_centered_start_panel_fits_a_narrow_work_area() {
+        let monitor = Rect::new(-1600, 0, 0, 1000);
+        let work = Rect::new(-1300, 0, -700, 960);
+        let panel = place_centered_start(900, (620.0, 680.0), 2.0, monitor, work);
+        assert_eq!((panel.left, panel.right), (work.left, work.right));
+        assert_eq!(panel.width(), work.width());
+        assert!(work.covers(&panel));
     }
 
     #[test]

@@ -1,23 +1,11 @@
-//! Hiding Explorer's taskbar while the dock runs (shell plan E1): the dock host's side. The rules are in `rf_shellguard::tbmodel` and
-//! `rf_shellguard::tbctl` (pure, tested with a pretend desktop); the code that touches Explorer's windows is `rf_shellguard::win::
-//! tbwin` (the only file that does). This file is the glue between them and the host process:
+//! Coordinates Explorer's taskbar mask with the Dock and the beside guard.
 //!
-//! * [`TaskbarHider`] runs the controller on a THREAD OF ITS OWN with one hidden top-level window (never shown), because a call into
-//!   another process's window can wait for that process, the guard has to be started and waited for, and none of that may happen on
-//!   the interface thread. The window exists to hear `TaskbarCreated` (Explorer made its taskbar again), `WM_DISPLAYCHANGE`,
-//!   `WM_SETTINGCHANGE` (work area) and `WM_ENDSESSION`, which are broadcast to top-level windows only.
-//! * The bottom edge (docs/design/taskbar-hide.md): once the hide is confirmed the controller tells the dock to let go of its own
-//!   desktop-toolbar band and to place itself from the monitor's bottom edge (`dock::system::take_edge`), and sets the work area of the
-//!   monitors whose taskbar it hid. The wait for the dock is NOT a blocking wait: the thread answers Explorer's broadcasts while it
-//!   lasts, so a short timer (100 ms) looks again until the dock has let go.
-//! * One timer, once a second, only while the setting is on or a restore is still owed (a restore that failed is retried by it,
-//!   whatever the setting says, and the thread does not end before it is done): look at the guard and at the windows (Explorer shows its taskbar again
-//!   now and then, and nothing was found that says so; an event hook on `EVENT_OBJECT_SHOW` is the thing to try next, after a live run).
-//! * [`install_panic_restore`]: a panic anywhere in the host shows the taskbar again before the program unwinds.
-//!
-//! NOT RUN by the author: the real world below creates windows, starts the guard and hides Explorer's taskbar. It is exercised only
-//! through `rf_shellguard::tbfakes` (the same controller against a pretend desktop). `tests` here cover the pure parts only and
-//! never start the thread.
+//! [`TaskbarHider`] owns a worker and a hidden top-level window. The worker can wait for Explorer or the guard
+//! without blocking the interface. Its window receives `TaskbarCreated`, display, work-area and session broadcasts.
+//! After the controller reads back the mask, it publishes the bottom edge for each monitor. The Dock uses those
+//! edges to reserve any additional space through its AppBars. The worker keeps processing broadcasts during recovery.
+//! The guard watches the host. The host checks the guard on its timer and retries an outstanding restore.
+//! [`install_panic_restore`] starts recovery if the host panics.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -30,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rf_shellguard::statefile::{self, ShellStateFile};
 use rf_shellguard::tbctl::{Controller, HideWorld, Status};
 use rf_shellguard::tbmodel::{LiveWindow, MonitorGeom, Refusal, Target};
-use crate::dock::layout::Rect;
+use rf_shellguard::tbctl::MaskedEdge;
 use rf_shellguard::win::tbwin;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
@@ -176,11 +164,11 @@ impl HideWorld for RealWorld {
     }
 
     fn hide(&mut self, t: &Target) -> Result<(), String> {
-        tbwin::set_visible(t, false)
+        tbwin::mask_taskbar(t)
     }
 
     fn show(&mut self, t: &Target) -> Result<(), String> {
-        tbwin::set_visible(t, true)
+        tbwin::restore_taskbar(t)
     }
 
     fn wait_visible(&mut self, targets: &[Target]) -> usize {
@@ -191,16 +179,8 @@ impl HideWorld for RealWorld {
         tbwin::wait_hidden(targets)
     }
 
-    fn dock_take_edge(&mut self, edge: [i32; 4]) {
-        crate::dock::system::take_edge(Rect::new(edge[0], edge[1], edge[2], edge[3]));
-    }
-
-    fn dock_edge_ready(&mut self) -> bool {
-        !crate::dock::system::appbar_held()
-    }
-
-    fn dock_give_back_edge(&mut self) {
-        crate::dock::system::give_back_edge();
+    fn set_masked_edges(&mut self, edges: &[MaskedEdge]) {
+        crate::dock::system::set_masked_edges(edges);
     }
 
     fn monitors(&mut self) -> Vec<MonitorGeom> {
@@ -214,13 +194,6 @@ impl HideWorld for RealWorld {
 
     fn set_work_area(&mut self, rect: [i32; 4]) -> Result<(), String> {
         rf_shellguard::win::workarea::set_work_area(rect)
-    }
-
-    fn hold_work_area(&mut self, from: [i32; 4], to: [i32; 4]) -> Result<(), String> {
-        rf_shellguard::win::workarea::hold_work_area(to)?;
-        // (the thread is per-monitor DPI aware, see `run_thread`: the rectangles are physical pixels)
-        crate::workfit::maximized_windows(from, to);
-        Ok(())
     }
 
     fn load_state(&mut self) -> ShellStateFile {
@@ -255,7 +228,7 @@ impl HideWorld for RealWorld {
         let mut cmd = Command::new(&self.cfg.guard_exe);
         cmd.arg("--beside-guard")
             .arg(self.host_pid.to_string())
-            .arg("--ready-event")
+            .arg(rf_shellguard::cli::OPACITY_READY_EVENT_ARG)
             .arg(&ready_name)
             .arg("--done-event")
             .arg(&done_name)
@@ -376,9 +349,6 @@ const TIMER_TICK: usize = 1;
 const TIMER_DISPLAYS: usize = 2;
 const TIMER_WORK: usize = 3;
 const TIMER_FOLLOW: usize = 4;
-/// While the dock lets go of its band: a short look, so that the work area is set within a fraction of a second.
-const TIMER_EDGE: usize = 5;
-const EDGE_LOOK_MS: u32 = 100;
 const TICK_MS: u32 = 1_000;
 const DISPLAY_DEBOUNCE_MS: u32 = 400;
 const WORK_DEBOUNCE_MS: u32 = 300;
@@ -414,6 +384,7 @@ impl Ctx {
         if r.is_err() {
             log::error!("taskbar hiding: an internal error; the Windows taskbar is shown again and hiding stops");
             let _ = tbwin::sweep_show_all();
+            crate::dock::system::set_masked_edges(&[]);
             self.dead = true;
             self.wanted = false;
         }
@@ -429,11 +400,6 @@ unsafe fn sync_timer(hwnd: HWND, ctx: &Ctx) {
             SetTimer(Some(hwnd), TIMER_TICK, TICK_MS, None);
         } else {
             let _ = KillTimer(Some(hwnd), TIMER_TICK);
-        }
-        if !ctx.dead && ctx.ctl.edge_waiting() {
-            SetTimer(Some(hwnd), TIMER_EDGE, EDGE_LOOK_MS, None);
-        } else {
-            let _ = KillTimer(Some(hwnd), TIMER_EDGE);
         }
     }
 }
@@ -527,10 +493,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             return LRESULT(0);
                         }
                         // kills the timer when nothing is owed and nothing is wanted any more
-                        sync_timer(hwnd, ctx);
-                    }
-                    TIMER_EDGE => {
-                        ctx.guarded(|c, w| c.edge_tick(w));
                         sync_timer(hwnd, ctx);
                     }
                     TIMER_DISPLAYS => {
@@ -775,7 +737,7 @@ mod tests {
     }
 
     /// The sources of this file are scanned: the only calls that change a window or the work area go through `rf_shellguard`
-    /// (`tbwin::set_visible`, `workarea::set_work_area`) and run only on the worker thread's controller. No test here starts it.
+    /// (`tbwin::mask_taskbar`, `tbwin::restore_taskbar`, `workarea::set_work_area`) and run only on the worker thread's controller. No test here starts it.
     #[test]
     fn this_file_calls_no_window_changing_api_itself() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/taskbar_hide.rs")).expect("own source");

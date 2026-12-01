@@ -2344,5 +2344,9 @@
  "05e28ade": "Trieu un programa Git",
  "36a2fa33": "No s'ha trobat Git",
  "af85cf5f": "No s'ha trobat el programa Git triat a la configuració",
- "e110f36e": "aquest text no es pot passar de manera segura al programa Git triat"
+ "e110f36e": "aquest text no es pot passar de manera segura al programa Git triat",
+ "a62108e5": "El botó Inici, la cerca, les aplicacions i el rellotge apareixen a la part inferior de cada monitor. El temps es continua mostrant al monitor principal. En pantalles estretes, el camp de cerca es converteix en un botó i, si cal, s’amaga la campana.",
+ "359abea7": "Mostra l’àrea de notificacions als altres monitors",
+ "fca0e321": "Quan tots els monitors tenen un Dock, cadascun mostra les icones de les aplicacions a la safata i els botons del sistema. Les icones amagades i els menús s’obren al monitor on feu clic.",
+ "31d52f05": "Centra el botó Inici i les aplicacions en un sol tauler"
 }

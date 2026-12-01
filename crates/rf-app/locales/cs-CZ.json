@@ -2344,5 +2344,9 @@
  "05e28ade": "Vyberte program Git",
  "36a2fa33": "Git nenalezen",
  "af85cf5f": "Program Git vybraný v nastavení nebyl nalezen",
- "e110f36e": "tento text nelze vybranému programu Git bezpečně předat"
+ "e110f36e": "tento text nelze vybranému programu Git bezpečně předat",
+ "a62108e5": "U dolního okraje každého monitoru najdete tlačítko Start, hledání, aplikace a hodiny. Počasí zůstává na hlavním monitoru. Na úzkých obrazovkách se vyhledávací pole zmenší na tlačítko a zvonek se v případě potřeby skryje.",
+ "359abea7": "Zobrazit oznamovací oblast na ostatních monitorech",
+ "fca0e321": "Když je Dock na všech monitorech, na každém z nich se zobrazují ikony aplikací v oznamovací oblasti a systémová tlačítka. Skryté ikony a nabídky se otevřou na monitoru, na kterém kliknete.",
+ "31d52f05": "Zarovnat tlačítko Start a aplikace na střed jednoho panelu"
 }

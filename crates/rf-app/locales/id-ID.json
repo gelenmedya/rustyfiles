@@ -2344,5 +2344,9 @@
  "05e28ade": "Pilih program Git",
  "36a2fa33": "Git tidak ditemukan",
  "af85cf5f": "Program Git yang dipilih di Pengaturan tidak ditemukan",
- "e110f36e": "teks ini tidak dapat diteruskan dengan aman ke program Git yang dipilih"
+ "e110f36e": "teks ini tidak dapat diteruskan dengan aman ke program Git yang dipilih",
+ "a62108e5": "Tombol Mulai, pencarian, aplikasi, dan jam tampil di bagian bawah setiap monitor. Cuaca tetap tampil di monitor utama. Pada layar sempit, kolom pencarian berubah menjadi tombol dan lonceng disembunyikan jika perlu.",
+ "359abea7": "Tampilkan area notifikasi di monitor lain",
+ "fca0e321": "Saat Dock ditampilkan di semua monitor, ikon baki aplikasi dan tombol sistem muncul di setiap monitor. Ikon tersembunyi dan menu terbuka di monitor yang Anda klik.",
+ "31d52f05": "Tempatkan tombol Mulai dan aplikasi di tengah panel yang sama"
 }

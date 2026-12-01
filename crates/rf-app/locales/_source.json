@@ -14163,5 +14163,29 @@
   "key": "bu metin seçilen Git programına güvenle verilemez",
   "tr": "bu metin seçilen Git programına güvenle verilemez",
   "en": "this text can't be passed safely to the chosen Git program"
+ },
+ {
+  "id": "a62108e5",
+  "key": "Her ekranın altında Başlat, arama, uygulamalar ve saat görünür. Hava durumu ana ekranda kalır. Dar ekranlarda arama düğmeye dönüşür, gerekirse zil gizlenir.",
+  "tr": "Her ekranın altında Başlat, arama, uygulamalar ve saat görünür. Hava durumu ana ekranda kalır. Dar ekranlarda arama düğmeye dönüşür, gerekirse zil gizlenir.",
+  "en": "Show Start, search, apps and a clock at the bottom of each monitor. Weather stays on the main monitor. On narrow screens, search collapses to a button and the bell hides if needed."
+ },
+ {
+  "id": "359abea7",
+  "key": "Bildirim alanını diğer ekranlarda göster",
+  "tr": "Bildirim alanını diğer ekranlarda göster",
+  "en": "Show the notification area on other monitors"
+ },
+ {
+  "id": "fca0e321",
+  "key": "Dock her ekrandayken uygulama simgeleri ve sistem düğmeleri her ekranda görünür. Gizli simgeler ve menüler tıkladığınız ekranda açılır.",
+  "tr": "Dock her ekrandayken uygulama simgeleri ve sistem düğmeleri her ekranda görünür. Gizli simgeler ve menüler tıkladığınız ekranda açılır.",
+  "en": "When the Dock is on every monitor, show app tray icons and system buttons on each one. Hidden icons and menus open on the monitor you click."
+ },
+ {
+  "id": "31d52f05",
+  "key": "Başlat düğmesini ve uygulamaları ortala",
+  "tr": "Başlat düğmesini ve uygulamaları ortala",
+  "en": "Center Start and apps on one panel"
  }
 ]

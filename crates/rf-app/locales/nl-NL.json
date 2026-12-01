@@ -2344,5 +2344,9 @@
  "05e28ade": "Kies Git-programma",
  "36a2fa33": "Git niet gevonden",
  "af85cf5f": "Het in de instellingen gekozen Git-programma is niet gevonden",
- "e110f36e": "deze tekst kan niet veilig aan het gekozen Git-programma worden doorgegeven"
+ "e110f36e": "deze tekst kan niet veilig aan het gekozen Git-programma worden doorgegeven",
+ "a62108e5": "De Start-knop, het zoekveld, de apps en de klok staan onderaan elke monitor. Het weer blijft op de hoofdmonitor. Op smalle schermen wordt het zoekveld een knop en verdwijnt de bel als dat nodig is.",
+ "359abea7": "Het systeemvak op andere monitoren tonen",
+ "fca0e321": "Als elke monitor een Dock heeft, toont elke Dock de systeemvakpictogrammen van de apps en de systeemknoppen. Verborgen pictogrammen en menu's openen op de monitor waarop u klikt.",
+ "31d52f05": "De Start-knop en de apps op één paneel centreren"
 }

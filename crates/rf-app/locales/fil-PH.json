@@ -2344,5 +2344,9 @@
  "05e28ade": "Pumili ng programang Git",
  "36a2fa33": "Hindi natagpuan ang Git",
  "af85cf5f": "Hindi natagpuan ang programang Git na pinili sa Mga Setting",
- "e110f36e": "hindi ligtas na maipapasa ang tekstong ito sa napiling programang Git"
+ "e110f36e": "hindi ligtas na maipapasa ang tekstong ito sa napiling programang Git",
+ "a62108e5": "Makikita sa ibaba ng bawat monitor ang Start, paghahanap, mga app at orasan. Nananatili sa pangunahing monitor ang lagay ng panahon. Sa makitid na screen, nagiging button ang search field at nawawala ang kampana kung kinakailangan.",
+ "359abea7": "Ipakita ang notification area sa ibang mga monitor",
+ "fca0e321": "Kapag nasa bawat monitor ang Dock, makikita sa bawat isa ang mga tray icon ng mga app at ang mga button ng system. Sa monitor na iki-click mo bubukas ang mga nakatagong icon at menu.",
+ "31d52f05": "Igitna ang Start at ang mga app sa iisang panel"
 }

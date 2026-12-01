@@ -2344,5 +2344,9 @@
  "05e28ade": "Kies Git-program",
  "36a2fa33": "Git nie gevind nie",
  "af85cf5f": "Die Git-program wat in Instellings gekies is, is nie gevind nie",
- "e110f36e": "hierdie teks kan nie veilig aan die gekose Git-program gegee word nie"
+ "e110f36e": "hierdie teks kan nie veilig aan die gekose Git-program gegee word nie",
+ "a62108e5": "Die Begin-knoppie, die soekveld, die programme en die horlosie verskyn onderaan elke monitor. Die weer bly op die hoofmonitor. Op smal skerms word die soekveld 'n knoppie en verdwyn die klokkie indien nodig.",
+ "359abea7": "Wys die kennisgewingsarea op ander monitors",
+ "fca0e321": "As elke monitor 'n Dock het, wys elke Dock die programme se ikone in die kennisgewingsarea en die stelselknoppies. Versteekte ikone en kieslyste maak oop op die monitor waarop jy klik.",
+ "31d52f05": "Sentreer die Begin-knoppie en die programme op een paneel"
 }

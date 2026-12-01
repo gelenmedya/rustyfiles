@@ -2344,5 +2344,9 @@
  "05e28ade": "Izvēlieties Git programmu",
  "36a2fa33": "Git nav atrasts",
  "af85cf5f": "Iestatījumos izvēlētā Git programma nav atrasta",
- "e110f36e": "šo tekstu nevar droši nodot izvēlētajai Git programmai"
+ "e110f36e": "šo tekstu nevar droši nodot izvēlētajai Git programmai",
+ "a62108e5": "Rādīt Sākuma pogu, meklēšanas lauku, lietotnes un pulksteni katra monitora apakšā. Laikapstākļi paliek galvenajā monitorā. Šauros ekrānos meklēšanas lauku aizstāj poga, un, ja trūkst vietas, zvans tiek paslēpts.",
+ "359abea7": "Rādīt paziņojumu apgabalu pārējos monitoros",
+ "fca0e321": "Ja Dock tiek rādīts visos monitoros, katrā no tiem redzamas lietotņu ikonas paziņojumu apgabalā un sistēmas pogas. Slēptās ikonas un izvēlnes atveras tajā monitorā, kurā noklikšķināt.",
+ "31d52f05": "Centrēt Sākuma pogu un lietotnes vienā panelī"
 }

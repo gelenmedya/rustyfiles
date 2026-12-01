@@ -2344,5 +2344,9 @@
  "05e28ade": "Odaberite program Git",
  "36a2fa33": "Git nije pronađen",
  "af85cf5f": "Program Git odabran u postavkama nije pronađen",
- "e110f36e": "ovaj se tekst ne može sigurno proslijediti odabranom programu Git"
+ "e110f36e": "ovaj se tekst ne može sigurno proslijediti odabranom programu Git",
+ "a62108e5": "Pri dnu svakog monitora prikazuju se gumb Start, pretraživanje, aplikacije i sat. Vremenska prognoza ostaje na glavnom monitoru. Na uskim zaslonima polje za pretraživanje postaje gumb, a zvonce se po potrebi skriva.",
+ "359abea7": "Prikaži područje obavijesti na ostalim monitorima",
+ "fca0e321": "Kad je Dock na svim monitorima, na svakom se prikazuju ikone aplikacija u području obavijesti i sistemski gumbi. Skrivene ikone i izbornici otvaraju se na monitoru na kojem kliknete.",
+ "31d52f05": "Smjesti gumb Start i aplikacije na sredinu iste ploče"
 }

@@ -2344,5 +2344,9 @@
  "05e28ade": "Scegli il programma Git",
  "36a2fa33": "Git non trovato",
  "af85cf5f": "Il programma Git scelto nelle impostazioni non è stato trovato",
- "e110f36e": "questo testo non può essere passato in modo sicuro al programma Git scelto"
+ "e110f36e": "questo testo non può essere passato in modo sicuro al programma Git scelto",
+ "a62108e5": "Il pulsante Start, la ricerca, le app e l'orologio compaiono nella parte inferiore di ogni monitor. Il meteo resta sul monitor principale. Sugli schermi stretti il campo di ricerca diventa un pulsante e, se necessario, la campanella scompare.",
+ "359abea7": "Mostra l'area di notifica sugli altri monitor",
+ "fca0e321": "Quando il Dock è presente su tutti i monitor, ogni Dock mostra le icone delle app nell'area di notifica e i pulsanti di sistema. Le icone nascoste e i menu si aprono sul monitor su cui fai clic.",
+ "31d52f05": "Centra il pulsante Start e le app in un unico pannello"
 }
