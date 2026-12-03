@@ -234,14 +234,14 @@ fn constant_buffer_matches_the_shader() {
             }
         })
         .sum();
-    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES, "float4 fields of the shader's cbuffer");
+    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 2, "float4 fields of the shader's cbuffer");
     assert_eq!(size_of::<Cb>() / 16, fields, "the Rust struct and the shader's cbuffer must have the same number of float4");
     // the lens count of the shader is the engine's
     assert!(src.contains(&format!("static const uint MAX_LENSES = {MAX_LENSES};")), "MAX_LENSES differs between glass.hlsl and mod.rs");
-    // the order of the fields, by name: the lens block comes last, after uOpt
+    // the order of the fields, by name: the lens block comes after uOpt, followed by the rim / clip effects
     let names: Vec<&str> = body.lines().filter_map(|l| l.trim_start().strip_prefix("float4 ")).filter_map(|l| l.split([';', '[']).next()).collect();
     assert_eq!(names[11], "uOpt");
-    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens"]);
+    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip"]);
 }
 
 #[test]
