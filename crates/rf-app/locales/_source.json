@@ -15231,5 +15231,17 @@
   "key": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
   "tr": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
   "en": "A dual-pane tab shows both panes' folders in its title, left pane first; the focused pane's part is highlighted"
+ },
+ {
+  "id": "4aa77917",
+  "key": "Show Recycle Bin in Pinned",
+  "tr": "Show Recycle Bin in Pinned",
+  "en": "Show Recycle Bin in Pinned"
+ },
+ {
+  "id": "7b0bb6d1",
+  "key": "When visible, show it alongside pinned folders instead of below the other sections",
+  "tr": "When visible, show it alongside pinned folders instead of below the other sections",
+  "en": "When visible, show it alongside pinned folders instead of below the other sections"
  }
 ]
