@@ -15231,5 +15231,17 @@
   "key": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
   "tr": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
   "en": "A dual-pane tab shows both panes' folders in its title, left pane first; the focused pane's part is highlighted"
+ },
+ {
+  "id": "2c71a398",
+  "key": "Extra compact sidebar",
+  "tr": "Extra compact sidebar",
+  "en": "Extra compact sidebar"
+ },
+ {
+  "id": "702861af",
+  "key": "Even thinner rows and less space between sections; overrides Compact sidebar",
+  "tr": "Even thinner rows and less space between sections; overrides Compact sidebar",
+  "en": "Even thinner rows and less space between sections; overrides Compact sidebar"
  }
 ]

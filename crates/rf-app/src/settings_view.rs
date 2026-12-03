@@ -2162,6 +2162,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Kenar çubuğunun satırları incelir, kaydırmadan daha çok yer görünür")),
             sw("sidebar-compact", p, s.sidebar_compact, |s, v| s.sidebar_compact = v),
         )),
+        (AppearanceGroup::Sidebar, card(
+            p,
+            L::Rows3,
+            t!("Extra compact sidebar"),
+            Some(t!("Even thinner rows and less space between sections; overrides Compact sidebar")),
+            sw("sidebar-extra-compact", p, s.sidebar_extra_compact, |s, v| s.sidebar_extra_compact = v),
+        )),
         (AppearanceGroup::Files, card(
             p,
             L::Rows2,
