@@ -763,6 +763,13 @@ impl FolderView {
             })));
         }
         let show_hidden = self.filter.show_hidden;
+        let system_visible = self.filter.show_hidden && self.filter.show_system;
+        v.push(Item::action(t!("Sistem gizli öğelerini göster"), icon(L::Eye), act(me, move |_, _, cx| {
+            crate::settings::update(cx, |s| {
+                s.show_system_files = !system_visible;
+                if !system_visible { s.show_hidden = true; }
+            });
+        })).checked(system_visible));
         if mp.show_hidden {
             v.push(Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(me, |v, _, cx| v.toggle_hidden(cx))).checked(show_hidden).hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)));
         }

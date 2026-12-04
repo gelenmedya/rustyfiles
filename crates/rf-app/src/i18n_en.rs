@@ -1,6 +1,8 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Sistem özniteliği", "System attribute"),
+    ("Sistem gizli öğelerini göster", "Show system-hidden items"),
     ("Aranacak metin", "Text to find"),
     ("Yerine yazılacak", "Replace with"),
     ("Tatil_{n:03}", "Holiday_{n:03}"),
