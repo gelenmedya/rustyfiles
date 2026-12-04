@@ -2521,4 +2521,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Ağ sürücüleri", "Network drives"),
     ("Kenar çubuğu simge şeridi", "Sidebar icon rail"),
     ("Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.", "When on, collapses the sidebar into a narrow icon rail that slides out on hover. You can also drag its edge to switch."),
+    ("Dock saydamlığı", "Dock opacity"),
+    ("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Hem camda hem düz arka planda çalışır.", "Adjusts how opaque the Dock islands are (0% fully clear, 100% dense). Works with both glass and solid background."),
 ];
