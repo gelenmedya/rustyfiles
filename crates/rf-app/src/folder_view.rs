@@ -6794,40 +6794,6 @@ impl FolderView {
         out
     }
 
-    pub(crate) fn set_system_hidden(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = self.selection_paths();
-        if paths.is_empty() { return; }
-        let work = cx.background_spawn(async move {
-            use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
-            use windows::core::PCWSTR;
-            let mut failed = 0usize;
-            for path in paths {
-                let path = rf_win::wide::long_path(&path);
-                let result = unsafe {
-                    let before = GetFileAttributesW(PCWSTR(path.as_ptr()));
-                    if before == u32::MAX { false } else {
-                        let bits = rf_core::attrs::SYSTEM | rf_core::attrs::HIDDEN;
-                        let after = if enabled { (before & !0x80) | bits } else { before & !bits };
-                        SetFileAttributesW(PCWSTR(path.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if after == 0 { 0x80 } else { after })).is_ok()
-                    }
-                };
-                if !result { failed += 1; }
-            }
-            failed
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let failed = work.await;
-            let _ = this.update_in(cx, |view, window, cx| {
-                view.refresh(cx);
-                if failed != 0 {
-                    use crate::prompt::{Button, Kind};
-                    crate::prompt::show(t!("Bazı öğelerin öznitelikleri değiştirilemedi"), None, None,
-                        vec![Button::new(t!("Tamam"), Kind::Primary, |_, _, _| Ok(()))], window, cx);
-                }
-            });
-        }).detach();
-    }
-
     fn render_details(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let count = self.visible.len();
         let list_rows_before = std::mem::take(&mut self.list_rows);

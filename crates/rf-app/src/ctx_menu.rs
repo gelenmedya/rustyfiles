@@ -693,8 +693,6 @@ impl FolderView {
                     .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
             );
         }
-        v.push(Item::action(t!("Sistem ve gizli olarak işaretle"), icon(L::EyeOff), act(me, |v, window, cx| v.set_system_hidden(true, window, cx))));
-        v.push(Item::action(t!("Sistem ve gizli işaretlerini kaldır"), icon(L::Eye), act(me, |v, window, cx| v.set_system_hidden(false, window, cx))));
         v.push(Item::Separator);
         v.push(Item::Sub { hint: (!full).then(|| "Shift".into()),
             mnemonic: None,

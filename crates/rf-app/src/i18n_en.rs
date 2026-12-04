@@ -2,10 +2,7 @@
 
 pub const EN: &[(&str, &str)] = &[
     ("Sistem özniteliği", "System attribute"),
-    ("Sistem ve gizli olarak işaretle", "Set system and hidden attributes"),
-    ("Sistem ve gizli işaretlerini kaldır", "Remove system and hidden attributes"),
     ("Sistem gizli öğelerini göster", "Show system-hidden items"),
-    ("Bazı öğelerin öznitelikleri değiştirilemedi", "Could not change attributes for some items"),
     ("Aranacak metin", "Text to find"),
     ("Yerine yazılacak", "Replace with"),
     ("Tatil_{n:03}", "Holiday_{n:03}"),
