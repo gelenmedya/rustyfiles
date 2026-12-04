@@ -2396,6 +2396,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
+    let user_folders = s.sidebar_user_folders;
     let space = s.sidebar_drive_space;
     let (tree_on, tree_follow) = (s.sidebar_tree, s.sidebar_tree_follow);
     let pp = *p;
@@ -2409,6 +2410,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             let shown = |k: &str| !hidden.iter().any(|h| h == k);
             vec![
+                sub(&pp, t!("Kullanıcı klasörleri"), Some(t!("Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde")), switch("sb-user-folders", &pp, user_folders, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_user_folders = !user_folders)
+                })),
                 sub(&pp, t!("Sürücüler"), None, switch("sb-drives", &pp, shown("drives"), {
                     let on = shown("drives");
                     move |_, cx| settings::update(cx, |s| show_section(s, "drives", !on))

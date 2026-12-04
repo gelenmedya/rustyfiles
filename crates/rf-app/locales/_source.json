@@ -15237,5 +15237,17 @@
   "key": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
   "tr": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
   "en": "This window is the session “{name}”: Save updates it with this window's tabs. Type another name to save a new session."
+ },
+ {
+  "id": "813350b7",
+  "key": "Kullanıcı klasörleri",
+  "tr": "Kullanıcı klasörleri",
+  "en": "User folders"
+ },
+ {
+  "id": "a2134cbb",
+  "key": "Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde",
+  "tr": "Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde",
+  "en": "Desktop, Downloads, Documents, Pictures, Music and Videos in a section of their own, apart from the pinned folders"
  }
 ]
