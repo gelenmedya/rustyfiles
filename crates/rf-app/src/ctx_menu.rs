@@ -693,6 +693,8 @@ impl FolderView {
                     .side(L::ShieldCheck, t!("Terminalde yönetici olarak aç"), true, move |_, _| open_terminal_admin(da.clone())),
             );
         }
+        v.push(Item::action(t!("Sistem ve gizli olarak işaretle"), icon(L::EyeOff), act(me, |v, window, cx| v.set_system_hidden(true, window, cx))));
+        v.push(Item::action(t!("Sistem ve gizli işaretlerini kaldır"), icon(L::Eye), act(me, |v, window, cx| v.set_system_hidden(false, window, cx))));
         v.push(Item::Separator);
         v.push(Item::Sub { hint: (!full).then(|| "Shift".into()),
             mnemonic: None,
@@ -763,6 +765,13 @@ impl FolderView {
             })));
         }
         let show_hidden = self.filter.show_hidden;
+        let system_visible = self.filter.show_hidden && self.filter.show_system;
+        v.push(Item::action(t!("Sistem gizli öğelerini göster"), icon(L::Eye), act(me, move |_, _, cx| {
+            crate::settings::update(cx, |s| {
+                s.show_system_files = !system_visible;
+                if !system_visible { s.show_hidden = true; }
+            });
+        })).checked(system_visible));
         if mp.show_hidden {
             v.push(Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(me, |v, _, cx| v.toggle_hidden(cx))).checked(show_hidden).hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)));
         }
