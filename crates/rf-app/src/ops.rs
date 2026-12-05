@@ -945,6 +945,13 @@ impl FolderView {
             s.set_selected_range(0..sel_end, cx);
         });
         self.set_renaming(Some((ei, input)), Some(sub));
+        // A focus target that is not part of the frame being drawn gets dropped by GPUI: the box is focused again on the next frame,
+        // when it is drawn. (From the context menu the box had no focus at all, so its name was not selected and showed no caret.)
+        cx.on_next_frame(window, |this, window, cx| {
+            if let Some((_, inp)) = this.renaming.clone() {
+                inp.update(cx, |s, cx| s.focus(window, cx));
+            }
+        });
         cx.notify();
     }
 
