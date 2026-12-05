@@ -43,6 +43,8 @@ cbuffer CB : register(b0)
     float4 uLensC;  // x: dark line gain  y: shadow opacity (0 = none)  z: shadow offset y CSS px  w: shadow blur CSS px
     float4 uLensT;  // tint rgb, a
     float4 uLens[24]; // lens i: [i] centre xy + half size zw, device px   [MAX_LENSES + i] clip rectangle x0 y0 x1 y1, device px   [2 * MAX_LENSES + i] x: radius device px  y: opacity
+    float4 uRimEdge; // per-edge rim & border intensity [left, top, right, bottom] in 0..1 (default 1,1,1,1; 0 = borderless)
+    float4 uClip;    // optional window-local clip rect [x0, y0, x1, y1] device px; x < 0 means unclipped
 };
 
 static const float IOR = 1.5;                                  // refraction index, constant in all three modes
@@ -317,15 +319,36 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     float2 nE;                                      // outline: coverage, rim light and shadow use the outline's own centre (uSub.zw, zero in normal use); its normal is not used
     float2 pE = (pw - uSub.zw) / s;
     float DE = -ShapeDist(pE, h, r, nE);
+    // Per-edge rim intensity (default [1,1,1,1] = 1.0 everywhere; 0 along an edge dissolves its highlight, dark line, and edge bend).
+    float wx = (nTrue.x < 0.0) ? uRimEdge.x : uRimEdge.z;
+    float wy = (nTrue.y < 0.0) ? uRimEdge.y : uRimEdge.w;
+    float2 nw = nTrue * nTrue;
+    float edgeRim = saturate(nw.x * wx + nw.y * wy);
     // STEP 7: edge coverage. Point mode: crisp, a pixel whose centre is 0.5 px or more inside is fully covered (the screenshot's clip).
     // Smooth mode: a ramp one pixel wide centred on the contour (the pixel's covered share), so the outline has no steps.
-    float cov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : saturate(DE * s + 0.5);
+    float shapeCov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : saturate(DE * s + 0.5);
     // A window: the system cuts the corners itself, to its own curve. Cutting them here too leaves the pixels between the two curves empty.
-    if (uOpt.x > 0.5) cov = 1.0;
+    if (uOpt.x > 0.5) shapeCov = 1.0;
+    // Optional progressive clip rectangle (window device px; x < 0 disables). Applied to BOTH glass coverage and outer drop shadow.
+    float clipCov = 1.0;
+    if (uClip.x >= 0.0)
+    {
+        if (uClip.z <= uClip.x || uClip.w <= uClip.y)
+        {
+            clipCov = 0.0;
+        }
+        else
+        {
+            float2 cMin = pos.xy - uClip.xy;
+            float2 cMax = uClip.zw - pos.xy;
+            clipCov = saturate(min(min(cMin.x, cMax.x), min(cMin.y, cMax.y)) + 0.5);
+        }
+    }
+    float cov = shapeCov * clipCov;
 
     // The read position without dispersion and its footprint (how far it moves per output pixel). Taken here, outside every branch,
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
-    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(D / B), B, B * uA.x));
+    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(D / B), B, B * uA.x) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
     float2 q0 = pos.xy + uExt.z + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
@@ -339,16 +362,20 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // STEP 7: outer drop shadow, for a glass that is a shape inside a larger transparent window (a dock island; an ordinary window has the
     // system's own). The shape moved down by uD.z px; d2 is the distance of this pixel from that outline (negative inside it). The shadow
     // is uD.y (the opacity AT the outline) up to the outline and falls to nothing over uD.w px outside it, along a smoothstep, so it has no
-    // visible edge at either end. It is only ever drawn outside the glass: (1 - cov) takes it off the covered pixels, so the glass is as
-    // clear as without it. With uD.y = 0 (everything but a dock island) none of this runs. Mirrored on the CPU by `Shadow::alpha` (tests).
+    // visible edge at either end. It is only ever drawn outside the glass: (1 - shapeCov) takes it off the covered pixels, so the glass is
+    // as clear as without it. Dissolved seam edges (`uRimEdge == 0`) and clipped regions (`clipCov == 0`) also suppress the shadow cleanly.
     float sh = 0.0;
     // (a real branch: left to itself the compiler flattens it and every pixel of an ordinary window pays for the shadow's maths)
     [branch] if (uD.y > 0.0)
     {
         float2 n2;
         float d2 = ShapeDist(pE - float2(0.0, uD.z), h, r, n2);
+        float swx = (n2.x < 0.0) ? uRimEdge.x : uRimEdge.z;
+        float swy = (n2.y < 0.0) ? uRimEdge.y : uRimEdge.w;
+        float2 n2w = n2 * n2;
+        float shadowEdge = saturate(n2w.x * swx + n2w.y * swy);
         float t = saturate(d2 / max(uD.w, 0.01));
-        sh = uD.y * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - cov);
+        sh = uD.y * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - shapeCov) * shadowEdge * clipCov;
     }
 
     float3 col = 0;
@@ -359,15 +386,17 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float t = saturate(D / B);
 
         // STEP 2 + 3: rim shift (inward) and zoom term; dispersion scales the WHOLE vector per channel
-        float rim = (uExt.y == 2.0) ? 0.0 : RimShift(t, B, T);
+        float rim = (uExt.y == 2.0) ? 0.0 : RimShift(t, B, T) * edgeRim;
         float2 v = -n * rim;
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
 
         float2 rp = pos.xy + uExt.z;                // this pixel in region px
         // STEP 4: frost, the blur is in the region pyramid, taken before the displacement.
-        // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible.
-        float lod = SigmaToLod(uB.y * s) * lerp(uOpt.y, 1.0, smoothstep(0.0, 1.0, t));
+        // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible;
+        // dissolved/borderless edges (`edgeRim == 0`) keep uniform full frost all the way to the edge.
+        float edgeFrost = lerp(1.0, lerp(uOpt.y, 1.0, smoothstep(0.0, 1.0, t)), edgeRim);
+        float lod = SigmaToLod(uB.y * s) * edgeFrost;
         float3 k = float3(1.0 + uB.x, 1.0, 1.0 - uB.x);
         float3 c;
         if (uExt.w > 0.5 && lod < 0.001)
@@ -417,9 +446,9 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float aa = saturate(Dd + 1.0);
         float ln = exp(-(Dd / rw) * (Dd / rw)) * (0.22 + 0.78 * (lit + back));
         float soft = exp(-Dd / glow) * 0.22 * (lit + 0.6 * back);
-        float alpha = min(1.0, (ln + soft) * aa * uC.y);
+        float alpha = min(1.0, (ln + soft) * aa * uC.y) * edgeRim;
         float dz = (Dd - 1.6 * rw) / (0.9 * rw);
-        float shade = exp(-dz * dz) * uC.w * aa * (1.0 - lit);
+        float shade = exp(-dz * dz) * uC.w * aa * (1.0 - lit) * edgeRim;
         c = lerp(c, float3(1, 1, 1), alpha);
         c = lerp(c, float3(0, 0, 0), shade);
         col = c;

@@ -205,6 +205,30 @@ impl GlassOptions {
     }
 }
 
+/// Per-frame shader modifiers for a glass window that always run on the cheap path (no screen re-capture or blur pyramid rebuild):
+/// per-edge rim intensity (e.g. borderless full-width bar) and an optional progressive clip rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassEffects {
+    /// Per-edge rim/border intensity `[left, top, right, bottom]` in `0.0..=1.0` (default `[1.0; 4]`; `[0.0; 4]` = completely borderless).
+    pub rim_edges: [f32; 4],
+    /// Optional window-local clip rectangle `[x0, y0, x1, y1]` in device px (`None` = unclipped; `x1 <= x0` clips everything out).
+    pub clip_rect: Option<[f32; 4]>,
+}
+
+impl Default for GlassEffects {
+    fn default() -> Self {
+        Self { rim_edges: [1.0; 4], clip_rect: None }
+    }
+}
+
+impl GlassEffects {
+    pub fn sanitized(self) -> Self {
+        let rim_edges = self.rim_edges.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
+        let clip_rect = self.clip_rect.filter(|c| c.iter().all(|v| v.is_finite())).map(|c| [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0), c[3].max(0.0)]);
+        Self { rim_edges, clip_rect }
+    }
+}
+
 /// How the engine keeps its own windows out of the picture it bends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
@@ -299,6 +323,7 @@ pub struct LensSpec {
 pub(crate) enum Cmd {
     Attach { hwnd: isize, opts: GlassOptions },
     SetOptions { hwnd: isize, opts: GlassOptions },
+    SetEffects { hwnd: isize, effects: GlassEffects },
     SetDark { hwnd: isize, dark: bool },
     Detach { hwnd: isize },
     /// The registry of extra windows changed (see [`exclude_from_capture`]).
@@ -322,6 +347,7 @@ impl Cmd {
         match self {
             Cmd::Attach { .. } => "attach",
             Cmd::SetOptions { .. } => "set_options",
+            Cmd::SetEffects { .. } => "set_effects",
             Cmd::SetDark { .. } => "set_dark",
             Cmd::Detach { .. } => "detach",
             Cmd::ExtrasChanged => "extras",
@@ -619,6 +645,14 @@ pub fn set_dark(hwnd: isize, dark: bool) {
 pub fn set_options(hwnd: isize, opts: GlassOptions) {
     if matches!(states().get(&hwnd), Some(GlassState::Starting | GlassState::Running)) {
         send_if_running(Cmd::SetOptions { hwnd, opts: opts.sanitized() });
+    }
+}
+
+/// Updates per-edge rim intensity and/or clip rectangle on an attached glass window on the cheap animation path
+/// (one constant buffer update and draw, no screen re-capture or blur pyramid rebuild).
+pub fn set_effects(hwnd: isize, effects: GlassEffects) {
+    if matches!(states().get(&hwnd), Some(GlassState::Starting | GlassState::Running)) {
+        send_if_running(Cmd::SetEffects { hwnd, effects: effects.sanitized() });
     }
 }
 
