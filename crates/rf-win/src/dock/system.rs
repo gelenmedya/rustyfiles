@@ -278,9 +278,14 @@ const TIMER_POLL: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
 /// One shot: the toolbar registration is tried again after Explorer refused it right after its announcement.
 const TIMER_RETRY: usize = 3;
-const RETRY_MS: u32 = 1000;
+/// Delays before retrying a failed or timed-out toolbar registration (31 s total, covering a slow Explorer sign-in; issue 777).
+const RETRY_DELAYS_MS: [u32; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
 const POLL_MS: u32 = 500;
 const DEBOUNCE_MS: u32 = 150;
+
+fn retry_delay_ms(tries: u8) -> u32 {
+    RETRY_DELAYS_MS[usize::from(tries.saturating_sub(1)).min(RETRY_DELAYS_MS.len() - 1)]
+}
 
 struct Ctx {
     on_event: Box<dyn Fn(SystemEvent) + Send>,
@@ -290,6 +295,8 @@ struct Ctx {
     band: Band,
     /// Failed registrations since the last announcement or success.
     register_tries: u8,
+    /// Failed secondary-monitor registrations since the last success or announcement.
+    other_register_tries: u8,
     /// Whether the shell window is still the one the host saw (see `shellhost/watch.rs`).
     shell: ModeWatch,
     started: std::time::Instant,
@@ -333,6 +340,7 @@ impl DockSystem {
                 fullscreen: f2,
                 band: Band::new(),
                 register_tries: 0,
+                other_register_tries: 0,
                 shell: ModeWatch::new(&SystemLook),
                 started: std::time::Instant::now(),
                 last_monitor: None,
@@ -445,13 +453,13 @@ fn remove_registered_bar() {
     let h = BAR_WINDOW.swap(0, Ordering::SeqCst);
     if h != 0 {
         let mut d = bar_data(windows::Win32::Foundation::HWND(h as *mut _));
-        unsafe { windows::Win32::UI::Shell::SHAppBarMessage(windows::Win32::UI::Shell::ABM_REMOVE, &mut d) };
+        unsafe { bar_message(windows::Win32::UI::Shell::ABM_REMOVE, &mut d) };
     }
     // (try_lock: the hook may run on the thread that holds the list)
     let others = OTHER_BAR_WINDOWS.try_lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
     for h in others {
         let mut d = bar_data(windows::Win32::Foundation::HWND(h as *mut _));
-        unsafe { windows::Win32::UI::Shell::SHAppBarMessage(windows::Win32::UI::Shell::ABM_REMOVE, &mut d) };
+        unsafe { bar_message(windows::Win32::UI::Shell::ABM_REMOVE, &mut d) };
     }
 }
 
@@ -497,45 +505,113 @@ fn explorer_tray() -> Option<(isize, u32)> {
     found
 }
 
+/// Result of one direct `WM_COPYDATA` (`DW_APPBAR`) send to Explorer's taskbar window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendOutcome {
+    /// Explorer received and answered the message (`SendMessageTimeoutW` returned non-zero).
+    Answered(usize),
+    /// Explorer did not take the message in time (busy at sign-in, hung, or shared memory could not be allocated).
+    TimedOut,
+}
+
+/// What [`bar_message`] should do with direct `DW_APPBAR` messaging on this Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectDecision {
+    UseDirect,
+    UseShell32,
+    RetryLater,
+}
+
 /// Whether Explorer on this Windows answers a request built here (0: not asked yet, 1: yes, 2: no). The layout of the request is read
 /// from Windows 11; a Windows that does not understand it must not lose the dock's band, so the first use asks a question that
 /// changes nothing (where the taskbar is) and looks at the answer.
+///
+/// WHY TIMEOUT DOES NOT SET 2 (issue 777): at Windows sign-in Explorer can take more than 4 s to finish starting, so the first
+/// `ABM_GETTASKBARPOS` probe times out (`TimedOut`). Marking direct messaging unsupported on a timeout permanently fell back to
+/// `SHAppBarMessage`, whose `ABM_QUERYPOS`/`ABM_SETPOS` replies are lost while the tray host owns the first `Shell_TrayWnd`,
+/// leaving every monitor without a reserved band for the whole session. Only a real answer from Explorer that did not fill a valid
+/// taskbar rectangle sets 2; a timeout keeps 0 so the next retry probes again once Explorer is ready.
 static DIRECT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Pure state transition for [`DIRECT`]: `(next_state, decision)`.
+fn decide_direct(current: u8, probe: Option<(SendOutcome, bool)>) -> (u8, DirectDecision) {
+    match current {
+        1 => (1, DirectDecision::UseDirect),
+        2 => (2, DirectDecision::UseShell32),
+        _ => match probe {
+            Some((SendOutcome::Answered(ans), sane)) if ans != 0 && sane => (1, DirectDecision::UseDirect),
+            Some((SendOutcome::Answered(_), _)) => (2, DirectDecision::UseShell32),
+            Some((SendOutcome::TimedOut, _)) | None => (0, DirectDecision::RetryLater),
+        },
+    }
+}
 
 /// A taskbar rectangle that can be one: not empty.
 fn sane_taskbar_rect(rc: &windows::Win32::Foundation::RECT) -> bool {
     rc.right > rc.left && rc.bottom > rc.top
 }
 
-fn direct_works(tray: isize, pid: u32) -> bool {
-    match DIRECT.load(Ordering::Relaxed) {
-        1 => return true,
-        2 => return false,
-        _ => {}
+fn direct_decision(tray: isize, pid: u32) -> DirectDecision {
+    let cur = DIRECT.load(Ordering::Relaxed);
+    if cur == 1 {
+        return DirectDecision::UseDirect;
+    }
+    if cur == 2 {
+        return DirectDecision::UseShell32;
     }
     let mut d = windows::Win32::UI::Shell::APPBARDATA { cbSize: size_of::<windows::Win32::UI::Shell::APPBARDATA>() as u32, ..Default::default() };
     // SAFETY: a read-only question; `d` is ours.
-    let answer = unsafe { send_to_explorer(tray, pid, windows::Win32::UI::Shell::ABM_GETTASKBARPOS, &mut d) };
-    let ok = answer != 0 && sane_taskbar_rect(&d.rc);
-    if !ok {
-        log::warn!("dock: Explorer did not answer a toolbar message sent to it directly on this Windows; shell32's own call is used");
+    let outcome = unsafe { send_to_explorer(tray, pid, windows::Win32::UI::Shell::ABM_GETTASKBARPOS, &mut d) };
+    let (next, decision) = decide_direct(cur, Some((outcome, sane_taskbar_rect(&d.rc))));
+    if next != cur {
+        if next == 2 {
+            log::warn!("dock: Explorer did not answer a toolbar message sent to it directly on this Windows; shell32's own call is used");
+        }
+        DIRECT.store(next, Ordering::Relaxed);
     }
-    DIRECT.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
-    ok
+    decision
 }
 
 /// One toolbar message for the window in `d`; `d` takes the answer of the messages that have one. The return value is Explorer's
 /// (0: refused, not delivered in time, or no answer could be read). Sent to Explorer's own taskbar window when there is one and this
-/// Windows answers such a request ([`direct_works`]); otherwise the call is shell32's own, as before.
+/// Windows answers such a request ([`direct_decision`]); on a transient timeout returns 0 so the caller retries instead of falling
+/// back to `SHAppBarMessage` while the tray host owns the first `Shell_TrayWnd`.
 unsafe fn bar_message(msg: u32, d: &mut windows::Win32::UI::Shell::APPBARDATA) -> usize {
     match explorer_tray() {
-        Some((tray, pid)) if direct_works(tray, pid) => unsafe { send_to_explorer(tray, pid, msg, d) },
-        _ => unsafe { windows::Win32::UI::Shell::SHAppBarMessage(msg, d) },
+        Some((tray, pid)) => match direct_decision(tray, pid) {
+            DirectDecision::UseDirect => match unsafe { send_to_explorer(tray, pid, msg, d) } {
+                SendOutcome::Answered(v) => v,
+                SendOutcome::TimedOut => 0,
+            },
+            DirectDecision::UseShell32 => unsafe { windows::Win32::UI::Shell::SHAppBarMessage(msg, d) },
+            DirectDecision::RetryLater => 0,
+        },
+        None => unsafe { windows::Win32::UI::Shell::SHAppBarMessage(msg, d) },
+    }
+}
+
+/// Sends a taskbar-state `ABM_*` message (`ABM_GETSTATE`, `ABM_SETSTATE`) directly to Explorer's real taskbar window (never our
+/// own tray host's `Shell_TrayWnd`, issue 777). Returns `None` when Explorer has no taskbar window or did not answer in time.
+pub(crate) fn explorer_state_message(msg: u32, lparam: isize) -> Option<usize> {
+    let (tray, pid) = explorer_tray()?;
+    let mut d = windows::Win32::UI::Shell::APPBARDATA {
+        cbSize: size_of::<windows::Win32::UI::Shell::APPBARDATA>() as u32,
+        hWnd: windows::Win32::Foundation::HWND(tray as *mut _),
+        lParam: windows::Win32::Foundation::LPARAM(lparam),
+        ..Default::default()
+    };
+    match direct_decision(tray, pid) {
+        DirectDecision::UseDirect => match unsafe { send_to_explorer(tray, pid, msg, &mut d) } {
+            SendOutcome::Answered(v) => Some(v),
+            SendOutcome::TimedOut => None,
+        },
+        DirectDecision::UseShell32 => Some(unsafe { windows::Win32::UI::Shell::SHAppBarMessage(msg, &mut d) }),
+        DirectDecision::RetryLater => None,
     }
 }
 
 /// The request as shell32 builds it, to the taskbar window `tray` of process `pid`.
-unsafe fn send_to_explorer(tray: isize, pid: u32, msg: u32, d: &mut windows::Win32::UI::Shell::APPBARDATA) -> usize {
+unsafe fn send_to_explorer(tray: isize, pid: u32, msg: u32, d: &mut windows::Win32::UI::Shell::APPBARDATA) -> SendOutcome {
     use crate::tray_wire::appbar::{ABD_LEN, AbMessage, AppBarLayout, AppBarRequest, reply};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -561,7 +637,7 @@ unsafe fn send_to_explorer(tray: isize, pid: u32, msg: u32, d: &mut windows::Win
         // SAFETY: `abd` holds at least ABD_LEN bytes; the function copies them into a block of Explorer's.
         let h = unsafe { SHAllocShared(Some(abd.as_ptr() as *const _), ABD_LEN as u32, pid) };
         if h.is_invalid() {
-            return 0;
+            return SendOutcome::TimedOut;
         }
         req.shared_memory = h.0 as isize as i64;
         Some(h)
@@ -597,9 +673,9 @@ unsafe fn send_to_explorer(tray: isize, pid: u32, msg: u32, d: &mut windows::Win
     if sent.0 == 0 {
         log::warn!("dock: Explorer did not take a toolbar message ({}) in {BAR_SEND_MS} ms", AbMessage::from_u32(msg).name());
         EXPLORER_TRAY.with(|c| c.set(None));
-        return 0;
+        return SendOutcome::TimedOut;
     }
-    answer
+    SendOutcome::Answered(answer)
 }
 
 /// The toolbar message block of `SHAppBarMessage`, for this window.
@@ -707,8 +783,9 @@ unsafe fn apply_reservation(hwnd: windows::Win32::Foundation::HWND, ctx: &mut Ct
         Applied::RegisterFailed => {
             ctx.register_tries += 1;
             if ctx.register_tries < MAX_REGISTER_TRIES {
-                log::debug!("dock: the desktop toolbar was refused (try {}), again in {RETRY_MS} ms", ctx.register_tries);
-                unsafe { SetTimer(Some(hwnd), TIMER_RETRY, RETRY_MS, None) };
+                let delay = retry_delay_ms(ctx.register_tries);
+                log::debug!("dock: the desktop toolbar was refused (try {}), again in {delay} ms", ctx.register_tries);
+                unsafe { SetTimer(Some(hwnd), TIMER_RETRY, delay, None) };
             } else {
                 log::warn!("dock: the desktop toolbar could not be registered ({} tries); it is tried again at the next change of the screen or of the taskbar", ctx.register_tries);
                 ctx.register_tries = 0;
@@ -733,11 +810,14 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
     let present: Vec<String> = displays.iter().filter(|d| !d.primary).map(|d| d.name.clone()).collect();
     let held: Vec<String> = ctx.others.iter().map(|o| o.monitor.clone()).collect();
     let (go, come) = other_bands_plan(&held, &want, &present);
+    let mut changed = false;
     for m in &go {
         if let Some(i) = ctx.others.iter().position(|o| o.monitor == *m) {
             let mut o = ctx.others.remove(i);
             let hwnd = windows::Win32::Foundation::HWND(o.hwnd as *mut _);
-            o.band.apply(&mut RealBar { hwnd, edge, other: true }, None, None);
+            if o.band.apply(&mut RealBar { hwnd, edge, other: true }, None, None) == Applied::Released {
+                changed = true;
+            }
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -756,13 +836,29 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
         let Some(d) = displays.iter().find(|d| d.name == o.monitor) else { continue };
         let hwnd = windows::Win32::Foundation::HWND(o.hwnd as *mut _);
         match o.band.apply_on(&mut RealBar { hwnd, edge, other: true }, Some(thickness), Some((d.info.rect, d.info.work)), edge) {
-            Applied::Set(granted) => log::debug!("dock: reserved {granted:?} on {}", o.monitor),
+            Applied::Set(granted) => {
+                log::debug!("dock: reserved {granted:?} on {}", o.monitor);
+                changed = true;
+            }
             Applied::RegisterFailed => refused = true,
-            Applied::Released | Applied::Unchanged => {}
+            Applied::Released => changed = true,
+            Applied::Unchanged => {}
         }
     }
+    if changed {
+        ctx.emit(SystemEvent::LayoutChanged);
+    }
     if refused {
-        unsafe { SetTimer(Some(system), TIMER_RETRY, RETRY_MS, None) };
+        ctx.other_register_tries += 1;
+        if ctx.other_register_tries < MAX_REGISTER_TRIES {
+            let delay = retry_delay_ms(ctx.other_register_tries);
+            unsafe { SetTimer(Some(system), TIMER_RETRY, delay, None) };
+        } else {
+            log::warn!("dock: a secondary monitor's toolbar could not be registered ({} tries); it is tried again at the next change of the screen or of the taskbar", ctx.other_register_tries);
+            ctx.other_register_tries = 0;
+        }
+    } else {
+        ctx.other_register_tries = 0;
     }
 }
 
@@ -920,6 +1016,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                 }
                 ctx.tray_at_registration = None;
                 ctx.register_tries = 0;
+                ctx.other_register_tries = 0;
                 ctx.shared().band = None;
                 apply_reservation(hwnd, ctx);
                 schedule_layout(ctx);
@@ -1094,6 +1191,22 @@ mod tests {
         assert!(!APPBAR_SUPPRESSED.load(Ordering::SeqCst) && edge_band().is_none(), "a second give-back changes nothing");
         // (with no system window the held flag is simply false: the host's wait for the dock to let go ends at once)
         assert!(!appbar_held());
+    }
+
+    #[test]
+    fn a_direct_probe_timeout_keeps_the_state_unknown_and_only_a_bad_reply_falls_back() {
+        // Timeout while Explorer is still busy at sign-in (issue 777): stay 0 and retry later instead of poisoning to shell32
+        assert_eq!(decide_direct(0, Some((SendOutcome::TimedOut, false))), (0, DirectDecision::RetryLater));
+        assert_eq!(decide_direct(0, Some((SendOutcome::TimedOut, true))), (0, DirectDecision::RetryLater));
+        // Real answer with a valid taskbar rectangle confirms direct messaging permanently
+        assert_eq!(decide_direct(0, Some((SendOutcome::Answered(1), true))), (1, DirectDecision::UseDirect));
+        assert_eq!(decide_direct(1, None), (1, DirectDecision::UseDirect));
+        // Real answer from Explorer with zero or an empty rectangle means this Windows did not understand our block
+        assert_eq!(decide_direct(0, Some((SendOutcome::Answered(0), true))), (2, DirectDecision::UseShell32));
+        assert_eq!(decide_direct(0, Some((SendOutcome::Answered(1), false))), (2, DirectDecision::UseShell32));
+        assert_eq!(decide_direct(2, None), (2, DirectDecision::UseShell32));
+        // Progressive retry schedule covers a slow sign-in without hammering Explorer
+        assert_eq!((1..=6).map(retry_delay_ms).collect::<Vec<_>>(), vec![1_000, 2_000, 4_000, 8_000, 16_000, 16_000]);
     }
 
     #[test]
