@@ -174,6 +174,13 @@ mod tests {
         assert_eq!(pick(&probe("veri.db", b"SQLite format 3\0")).name(), "document");
         assert_eq!(pick(&probe("sayfa.html", b"<!doctype html>")).name(), "document");
         assert_eq!(pick(&probe("cokme.dmp", b"MDMP\x93\xa7")).name(), "document");
+        // Office 97–2003 files are OLE compound files; tables, Markdown variants, notebooks, font collections
+        assert_eq!(pick(&probe("eski.doc", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")).name(), "document");
+        assert_eq!(pick(&probe("eski.ppt", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")).name(), "document");
+        assert_eq!(pick(&probe("veri.psv", b"a|b\n1|2\n")).name(), "csv");
+        assert_eq!(pick(&probe("analiz.qmd", b"# Title\n")).name(), "markdown");
+        assert_eq!(pick(&probe("defter.ipynb", b"{\"cells\": []}")).name(), "markdown");
+        assert_eq!(pick(&probe("yazi.otc", b"ttcf\0\x02\0\0")).name(), "font");
         assert_eq!(pick(&probe("a.unknownext", b"\0\0\x01")).name(), "hex");
         assert_eq!(pick(&probe("setup.exe", b"MZ\x90\0\x03\0\0\0")).name(), "info");
         assert_eq!(pick(&probe("notlar.unknownext", b"metin")).name(), "text");
