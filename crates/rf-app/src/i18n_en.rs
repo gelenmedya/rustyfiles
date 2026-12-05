@@ -1608,6 +1608,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sunu okunamadı", "Couldn't read the presentation"),
     ("Yalnız Excel 97 ve sonrası açılır", "Only Excel 97 and later files open"),
     ("Bu çalışma kitabı parola ile korunuyor", "This workbook is password-protected"),
+    ("Jupyter defteri okunamadı", "Couldn't read the Jupyter notebook"),
     ("sütun", "columns"),
     ("Slayt", "Slide"),
     ("slayt", "slides"),
