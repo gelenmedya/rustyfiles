@@ -13,33 +13,57 @@ use rf_win::dock::tray_strip as ts;
 use super::plan;
 
 /// The left island's controls: the logo and the search field, centred in the island's height.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn left_controls() -> Vec<Box4> {
     left_controls_secondary(rf_win::dock::monitors::Search::Field)
 }
 
 /// A secondary monitor's left island's controls: the logo and the search (a field, or a button as big as the logo).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Box4> {
+    left_controls_sized(search, crate::settings::SideElements::default())
+}
+
+/// Left island controls scaled by per-element factors in `el`.
+pub fn left_controls_sized(search: rf_win::dock::monitors::Search, el: crate::settings::SideElements) -> Vec<Box4> {
     use rf_win::dock::monitors::Search;
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let logo = [plan::SIDE_PAD, y(plan::LOGO), plan::LOGO, plan::LOGO];
+    let logo_w = plan::LOGO * el.start_factor();
+    let logo = [plan::SIDE_PAD, y(logo_w), logo_w, logo_w];
+    let ss = el.search_factor();
     // (the search as the setting shows it: none when it is hidden, see `plan::shown_search`)
     let (w, h) = match plan::shown_search(search) {
-        Some(Search::Field) => (plan::SEARCH_W, plan::SEARCH_H),
-        Some(Search::Button) => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
+        Some(Search::Field) => (plan::SEARCH_W * ss, (plan::SEARCH_H * ss).min(SIDE_HEIGHT - 2.0)),
+        Some(Search::Button) => (plan::SEARCH_BUTTON * ss, plan::SEARCH_BUTTON * ss),
         None => return vec![logo],
     };
-    vec![logo, [plan::SIDE_PAD + plan::LOGO + plan::LOGO_GAP, y(h), w, h]]
+    vec![logo, [plan::SIDE_PAD + logo_w + plan::LOGO_GAP, y(h), w, h]]
 }
 
 /// A secondary monitor's right island's controls: the clock and, when there is one, the bell, in the order and at the distances
-/// `right.rs` builds them (padding, clock, gap, bell).
+/// `right.rs` builds them (padding, clock, gap, bell — or bell then clock when `clock_right` is on).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn right_controls_secondary(clock_width: f32, bell: bool) -> Vec<Box4> {
+    right_controls_secondary_sized(clock_width, bell, crate::settings::SideElements::default())
+}
+
+pub fn right_controls_secondary_sized(clock_width: f32, bell: bool, el: crate::settings::SideElements) -> Vec<Box4> {
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let mut out = vec![[plan::SIDE_PAD, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]];
-    if bell {
-        out.push([plan::SIDE_PAD + clock_width + plan::RIGHT_GAP, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
+    let clock_h = (plan::CLOCK_H * el.clock_factor()).min(SIDE_HEIGHT - 2.0);
+    let bell_w = plan::BUTTON * el.bell_factor();
+    let extra_gap = el.clock_gap_units();
+    if !bell {
+        return vec![[plan::SIDE_PAD + extra_gap, y(clock_h), clock_width, clock_h]];
     }
-    out
+    if el.clock_right {
+        let bx = plan::SIDE_PAD;
+        let cx = bx + bell_w + plan::RIGHT_GAP + extra_gap;
+        vec![[bx, y(bell_w), bell_w, bell_w], [cx, y(clock_h), clock_width, clock_h]]
+    } else {
+        let cx = plan::SIDE_PAD + extra_gap;
+        let bx = cx + clock_width + plan::RIGHT_GAP;
+        vec![[cx, y(clock_h), clock_width, clock_h], [bx, y(bell_w), bell_w, bell_w]]
+    }
 }
 
 /// What the tray strip shows in the right island: how many icon cells and whether there is a chevron.
@@ -49,32 +73,59 @@ pub struct TrayShape {
     pub chevron: bool,
 }
 
+/// Width of `buttons` status buttons of width `btn_w`, plus gaps and separator (0 when `buttons == 0`).
+pub fn status_block_sized(buttons: usize, btn_w: f32) -> f32 {
+    if buttons == 0 {
+        0.0
+    } else {
+        buttons as f32 * btn_w + (buttons - 1) as f32 * plan::RIGHT_GAP + plan::RIGHT_SEP_GAP + rf_win::dock::layout::SEPARATOR_WIDTH + plan::RIGHT_SEP_GAP
+    }
+}
+
 /// The right island's controls: the tray strip's cells and chevron (when there is a strip, which makes the island `tray_extra` units
 /// wider), the island's own `buttons` (network, volume, Windows Security, safe removal: as many as it shows now, whichever they are),
 /// the clock and the bell, in the order and at the distances `right.rs` builds them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, buttons: usize) -> Vec<Box4> {
+    right_controls_sized(clock_width, tray, tray_extra, buttons, crate::settings::SideElements::default(), false)
+}
+
+pub fn right_controls_sized(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, buttons: usize, el: crate::settings::SideElements, two_rows: bool) -> Vec<Box4> {
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
     let mut out = Vec::new();
     let mut x = plan::SIDE_PAD;
+    let tray_s = el.tray_factor(two_rows);
     if let Some(t) = tray {
         for j in 0..t.visible {
-            // (one or two rows: `ts::cell_box`, in a block `ts::strip_h()` high centred in the island)
+            // (one or two rows: `ts::cell_box`, in a block `ts::strip_h() * tray_s` high centred in the island)
             let [bx, by, bw, bh] = ts::cell_box(j);
-            out.push([x + bx, y(ts::strip_h()) + by, bw, bh]);
+            out.push([x + bx * tray_s, y(ts::strip_h() * tray_s) + by * tray_s, bw * tray_s, bh * tray_s]);
         }
         if t.chevron {
-            out.push([x + ts::chevron_x(t.visible), y(ts::CELL), ts::CHEVRON_W, ts::CELL]);
+            out.push([x + ts::chevron_x(t.visible) * tray_s, y(ts::CELL * tray_s), ts::CHEVRON_W * tray_s, ts::CELL * tray_s]);
         }
         x += tray_extra;
     }
+    let btn_w = plan::BUTTON * el.status_factor();
     // the island's own buttons, a gap between two of them, then (when there is any) the separator between its gaps: `right.rs`
     for i in 0..buttons {
-        out.push([x + i as f32 * (plan::BUTTON + plan::RIGHT_GAP), y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
+        out.push([x + i as f32 * (btn_w + plan::RIGHT_GAP), y(btn_w), btn_w, btn_w]);
     }
-    let clock = x + plan::status_block(buttons);
-    let bell = clock + clock_width + plan::RIGHT_GAP;
-    out.push([clock, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
-    out.push([bell, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
+    let after_status = x + status_block_sized(buttons, btn_w);
+    let clock_h = (plan::CLOCK_H * el.clock_factor()).min(SIDE_HEIGHT - 2.0);
+    let bell_w = plan::BUTTON * el.bell_factor();
+    let extra_gap = el.clock_gap_units();
+    if el.clock_right {
+        let bell_x = after_status;
+        let clock_x = bell_x + bell_w + plan::RIGHT_GAP + extra_gap;
+        out.push([bell_x, y(bell_w), bell_w, bell_w]);
+        out.push([clock_x, y(clock_h), clock_width, clock_h]);
+    } else {
+        let clock_x = after_status + extra_gap;
+        let bell_x = clock_x + clock_width + plan::RIGHT_GAP;
+        out.push([clock_x, y(clock_h), clock_width, clock_h]);
+        out.push([bell_x, y(bell_w), bell_w, bell_w]);
+    }
     out
 }
 

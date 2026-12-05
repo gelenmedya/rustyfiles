@@ -673,6 +673,84 @@ fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
 
+/// Per-element scale & layout overrides inside the left and right Dock islands (`Settings::dock_side_elements`).
+/// Every percentage defaults to `100` (unchanged from stock proportions), `clock_gap` defaults to `0` dock units, and
+/// `clock_right` defaults to `false` (clock before bell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SideElements {
+    /// Left island Start button scale in percent (60..=140).
+    pub start: u8,
+    /// Left island Search field / button scale in percent (60..=140).
+    pub search: u8,
+    /// Left island Weather block scale in percent (60..=140).
+    pub weather: u8,
+    /// Right island tray icons & overflow chevron scale in percent (60..=140).
+    pub tray: u8,
+    /// Right island status buttons (Volume, Network, Language, Battery, Security, Eject) scale in percent (60..=140).
+    pub status: u8,
+    /// Right island Clock & date scale in percent (70..=150).
+    pub clock: u8,
+    /// Right island Notification bell scale in percent (60..=140).
+    pub bell: u8,
+    /// Extra horizontal spacing before the clock in dock units (0..=24) to shift the clock further right.
+    pub clock_gap: u8,
+    /// Place the clock & date at the far right edge (after the notification bell) instead of before it.
+    pub clock_right: bool,
+}
+
+impl Default for SideElements {
+    fn default() -> Self {
+        Self { start: 100, search: 100, weather: 100, tray: 100, status: 100, clock: 100, bell: 100, clock_gap: 0, clock_right: false }
+    }
+}
+
+impl SideElements {
+    pub const ELEM_MIN: u8 = 60;
+    pub const ELEM_MAX: u8 = 140;
+    pub const CLOCK_MIN: u8 = 70;
+    pub const CLOCK_MAX: u8 = 150;
+    pub const GAP_MAX: u8 = 24;
+
+    pub fn start_factor(self) -> f32 {
+        f32::from(self.start.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0
+    }
+
+    pub fn search_factor(self) -> f32 {
+        f32::from(self.search.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0
+    }
+
+    pub fn weather_factor(self) -> f32 {
+        f32::from(self.weather.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0
+    }
+
+    pub fn tray_factor(self, two_rows: bool) -> f32 {
+        let f = f32::from(self.tray.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0;
+        // Two-row tray strips are 40 dock units tall at 100%; cap at 1.2 so two rows stay inside the 48-unit island glass.
+        if two_rows { f.min(1.2) } else { f }
+    }
+
+    pub fn status_factor(self) -> f32 {
+        f32::from(self.status.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0
+    }
+
+    pub fn clock_factor(self) -> f32 {
+        f32::from(self.clock.clamp(Self::CLOCK_MIN, Self::CLOCK_MAX)) / 100.0
+    }
+
+    pub fn bell_factor(self) -> f32 {
+        f32::from(self.bell.clamp(Self::ELEM_MIN, Self::ELEM_MAX)) / 100.0
+    }
+
+    pub fn clock_gap_units(self) -> f32 {
+        f32::from(self.clock_gap.min(Self::GAP_MAX))
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1222,6 +1300,12 @@ pub struct Settings {
     /// The left and the right island are as tall as the middle one (off: they are lower, as they always were). While the dock is thin
     /// under a maximised window all three are the thin height either way.
     pub dock_side_tall: bool,
+    /// When on (default), the left and right islands follow `dock_size`; when off, they use `dock_side_size` independently.
+    pub dock_side_same: bool,
+    /// Independent scale for the left and right islands in percent (75..=150; used when `dock_side_same` is false).
+    pub dock_side_size: u8,
+    /// Per-element size & layout overrides inside the left and right islands (clock, status icons, bell, tray, Start, search, weather).
+    pub dock_side_elements: SideElements,
     /// The dock hides at the bottom of the screen and comes up when the pointer reaches the edge (off; issue 112). It reserves no
     /// band then: windows use the whole screen.
     pub dock_autohide: bool,
@@ -1628,6 +1712,9 @@ impl Default for Settings {
             dock_status_order: Vec::new(),
             dock_status_hidden: Vec::new(),
             dock_side_tall: false,
+            dock_side_same: true,
+            dock_side_size: 100,
+            dock_side_elements: SideElements::default(),
             dock_autohide: false,
             dock_autohide_windows: false,
             dock_opaque: false,

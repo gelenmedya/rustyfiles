@@ -79,6 +79,7 @@ mod right;
 pub mod size_pref;
 pub mod cc_card;
 pub mod status_card;
+pub(crate) mod side_card;
 pub(crate) mod size_slider;
 mod search;
 mod start;

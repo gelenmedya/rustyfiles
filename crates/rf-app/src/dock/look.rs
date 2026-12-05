@@ -131,6 +131,7 @@ impl Env {
 }
 
 /// The dock's size factor now (1.0 before the dock has published its environment).
+#[allow(dead_code)]
 pub fn dock_size(cx: &App) -> f32 {
     cx.try_global::<Env>().map_or(1.0, |e| e.size)
 }
