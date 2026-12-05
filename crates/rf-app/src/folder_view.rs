@@ -8306,14 +8306,8 @@ impl Render for FolderView {
             .detach();
         }
         if std::mem::take(&mut self.pending_rename) {
-            // Create the editor now, but focus it on the next frame: a focus target that is not
-            // part of the frame being drawn gets dropped by GPUI.
+            // (begin_rename focuses the box again on the next frame, when it is drawn)
             self.begin_rename(window, cx);
-            cx.on_next_frame(window, |this, window, cx| {
-                if let Some((_, inp)) = this.renaming.clone() {
-                    inp.update(cx, |s, cx| s.focus(window, cx));
-                }
-            });
         }
         let p = Palette::for_window(window);
         if self.view_mode == ViewMode::Details {
