@@ -15237,5 +15237,29 @@
   "key": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
   "tr": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
   "en": "This window is the session “{name}”: Save updates it with this window's tabs. Type another name to save a new session."
+ },
+ {
+  "id": "cb490405",
+  "key": "Aç / Kaydet penceresinin konumu",
+  "tr": "Aç / Kaydet penceresinin konumu",
+  "en": "Open / Save window placement"
+ },
+ {
+  "id": "39b8a87b",
+  "key": "Diğer programların Aç / Kaydet penceresi programın olduğu ekranda açılır; konumu buradan seçilir.",
+  "tr": "Diğer programların Aç / Kaydet penceresi programın olduğu ekranda açılır; konumu buradan seçilir.",
+  "en": "Other programs' Open / Save window opens on the monitor the program is on; where on it is chosen here."
+ },
+ {
+  "id": "b0ee53a9",
+  "key": "Ekranın ortası",
+  "tr": "Ekranın ortası",
+  "en": "Center of the screen"
+ },
+ {
+  "id": "5ba6e9be",
+  "key": "Sol üst köşe",
+  "tr": "Sol üst köşe",
+  "en": "Top-left corner"
  }
 ]
