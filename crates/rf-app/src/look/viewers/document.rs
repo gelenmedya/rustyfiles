@@ -315,7 +315,7 @@ impl Viewer for DocumentViewer {
             }
             DocView { doc: None, sheet: 0, slides_scroll: ScrollHandle::new() }
         }));
-        Prepared::new(if matches!(kind, Some(Kind::Xlsx | Kind::Ods)) { (1100.0, 720.0) } else { (900.0, 760.0) }, super::file_name(&f.path))
+        Prepared::new(if matches!(kind, Some(Kind::Xlsx | Kind::Xls | Kind::Ods)) { (1100.0, 720.0) } else { (900.0, 760.0) }, super::file_name(&f.path))
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         match &self.view {

@@ -6,6 +6,7 @@
 
 pub mod binary;
 mod numfmt;
+mod ole;
 
 use std::io::Read;
 use std::path::Path;
@@ -79,6 +80,10 @@ pub enum Kind {
     Odp,
     Rtf,
     Html,
+    /// Office 97–2003 (OLE compound files): Word, Excel, PowerPoint.
+    Doc,
+    Xls,
+    Ppt,
     Sqlite,
     Minidump,
     Prefetch,
@@ -91,6 +96,7 @@ pub type Tr<'a> = &'a dyn Fn(&'static str) -> String;
 /// else. Content decides where an extension says little (`.db`, `.dmp`).
 pub fn kind_of(ext: &str, head: &[u8]) -> Option<Kind> {
     let zip = head.starts_with(b"PK\x03\x04");
+    let ole = head.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
     match ext {
         "docx" | "docm" | "dotx" | "dotm" if zip => Some(Kind::Docx),
         "xlsx" | "xlsm" | "xltx" | "xltm" if zip => Some(Kind::Xlsx),
@@ -98,6 +104,9 @@ pub fn kind_of(ext: &str, head: &[u8]) -> Option<Kind> {
         "odt" | "ott" if zip => Some(Kind::Odf),
         "ods" | "ots" if zip => Some(Kind::Ods),
         "odp" | "otp" if zip => Some(Kind::Odp),
+        "doc" | "dot" if ole => Some(Kind::Doc),
+        "xls" | "xlt" if ole => Some(Kind::Xls),
+        "ppt" | "pps" | "pot" if ole => Some(Kind::Ppt),
         "rtf" if head.starts_with(b"{\\rtf") => Some(Kind::Rtf),
         "html" | "htm" | "xhtml" | "mht" | "mhtml" => Some(Kind::Html),
         "pf" if head.starts_with(b"MAM") || head.get(4..8) == Some(b"SCCA") => Some(Kind::Prefetch),
@@ -118,6 +127,9 @@ pub fn read(path: &Path, kind: Kind, tr: Tr) -> Result<Doc> {
         Kind::Odp => Doc::Slides(odp(path)?),
         Kind::Rtf => Doc::Markdown(rtf(&read_limited(path, 16 << 20)?)),
         Kind::Html => Doc::Html(html(&read_limited(path, 4 << 20)?)),
+        Kind::Doc => Doc::Markdown(ole::doc(path)?),
+        Kind::Xls => Doc::Sheets(ole::xls(path)?),
+        Kind::Ppt => Doc::Slides(ole::ppt(path)?),
         Kind::Sqlite => Doc::Markdown(binary::sqlite(path, tr)?),
         Kind::Minidump => Doc::Markdown(binary::minidump(path, tr)?),
         Kind::Prefetch => Doc::Markdown(binary::prefetch(path, tr)?),
