@@ -3689,6 +3689,41 @@ impl FolderView {
         self.move_cursor(if forward { 1 } else { -1 }, false, cx);
     }
 
+    /// Use the file list's row navigation while retaining focus in the filter input.
+    pub(crate) fn step_filter_selection(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.visible.is_empty() || self.renaming.is_some() {
+            return false;
+        }
+        // A filter change can leave the cursor at an index that now points to another item.
+        if !self.cursor.and_then(|i| self.visible.get(i)).is_some_and(|ei| self.selected.contains(ei)) {
+            self.cursor = self.visible.iter().position(|ei| self.selected.contains(ei));
+        }
+        self.move_cursor(if forward { self.row_step() } else { -self.row_step() }, false, cx);
+        self.selected.len() == 1 && self.cursor_entry().is_some()
+    }
+
+    /// Enter after arrow navigation opens the chosen result; otherwise act like a single click on the first result.
+    /// Never use a selection left over from before filtering.
+    pub(crate) fn accept_filter_result(&mut self, arrow_used: bool, cx: &mut Context<Self>) -> bool {
+        if self.renaming.is_some() || self.visible.is_empty() {
+            return false;
+        }
+        if arrow_used && self.selected.len() == 1 {
+            if let Some(ei) = self.selected.iter().next().copied().filter(|ei| self.visible.contains(ei)) {
+                self.open_entry(ei, cx);
+                return true;
+            }
+        }
+        let ei = self.visible[0];
+        self.select_only(0);
+        self.reveal_item(0);
+        if self.opens_on_single_click(ei, cx) {
+            self.open_entry(ei, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// Where an extending move starts from (`Home`, `End`, or a Shift step): the item the keyboard is on, else the last one the
     /// anchor held (the selection was cleared with Escape), else the first item for a move down or the last for a move up.
     fn extend_anchor(&self, delta: isize, last: usize) -> usize {
