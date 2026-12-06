@@ -263,6 +263,13 @@ fn show_windowed(parts: Parts, restore: Option<FocusHandle>, owner_hwnd: isize, 
         snap_pointer(&view, w, cx);
         focus_view(&view, w, cx);
         rf_win::window::bring_to_front(hwnd);
+        if owner_hwnd != 0 && rf_win::window::owner_chain_topmost(owner_hwnd) {
+            // the owner's window is "always on top": a dialog under it is worthless, Windows' own would join the topmost band with it
+            let _ = rf_win::window::set_topmost(hwnd, true);
+        }
+        // setting the owner did not move us above it (see raise_above_owner): like the picker, the raise goes to a thread of its
+        // own, so a hung owner cannot hold ours (issue 1020: the delete dialog stayed behind the open windows)
+        let _ = std::thread::Builder::new().name("dialog-raise".into()).spawn(move || rf_win::window::raise_above_owner(hwnd));
         *got.borrow_mut() = Some(view.clone());
         view
     });
