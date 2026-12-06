@@ -16499,5 +16499,17 @@
   "key": "Tüm sütunları sığdır",
   "tr": "Tüm sütunları sığdır",
   "en": "Size all columns to fit"
+ },
+ {
+  "id": "390404ff",
+  "key": "Kenar çubuğunda Windows simgeleri",
+  "tr": "Kenar çubuğunda Windows simgeleri",
+  "en": "Windows icons in the sidebar"
+ },
+ {
+  "id": "523f5292",
+  "key": "Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri",
+  "tr": "Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri",
+  "en": "Windows File Explorer's icons on the sidebar's rows"
  }
 ]

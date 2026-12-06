@@ -2442,6 +2442,16 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Önizlemenin altında türü, boyutu, tarihleri ve konumu gösterir")),
         sw("preview-details", p, s.preview_details, |s, v| s.preview_details = v),
     )));
+    // the sidebar's rows with Windows' own pictures, as the Explorer look has them (issue 1211); that look has them anyway
+    if !s.windows_file_explorer_theme {
+        v.push((AppearanceGroup::Sidebar, card(
+            p,
+            L::Image,
+            t!("Kenar çubuğunda Windows simgeleri"),
+            Some(t!("Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri")),
+            sw("sidebar-win-icons", p, s.sidebar_windows_icons, |s, v| s.sidebar_windows_icons = v),
+        )));
+    }
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
     let space = s.sidebar_drive_space;
