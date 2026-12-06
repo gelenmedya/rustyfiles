@@ -2376,7 +2376,16 @@ impl Workspace {
                         .border_1()
                         .border_color(p.border)
                         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                            if ev.keystroke.key == "escape" {
+                            // The input consumes Backspace when it deletes text. At the start of the field it
+                            // passes the key on, even if text remains to the right of the caret (PR 1248).
+                            if parent_backspace(
+                                ev,
+                                cx.global::<crate::settings::Settings>().backspace_to_parent,
+                                this.filter_input.read(cx).value().is_empty(),
+                            ) {
+                                cx.stop_propagation();
+                                this.with_tab(cx, |v, cx| v.up(cx));
+                            } else if ev.keystroke.key == "escape" {
                                 this.toggle_filter_bar(window, cx);
                                 cx.stop_propagation();
                             }

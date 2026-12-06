@@ -8657,8 +8657,21 @@ impl Render for FolderView {
             .track_focus(&self.focus)
             .size_full()
             .on_action(cx.listener(|this, _: &BackspaceBack, window, cx| {
-                if this.focus.is_focused(window) {
+                if this.focus.is_focused(window) && this.renaming.is_none()
+                    && !cx.global::<crate::settings::Settings>().backspace_to_parent
+                {
                     this.back(cx);
+                } else {
+                    // GPUI dispatches actions first. Pass parent mode on to the key listener for the repeat flag.
+                    cx.propagate();
+                }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.focus.is_focused(window) && this.renaming.is_none()
+                    && parent_backspace(ev, cx.global::<crate::settings::Settings>().backspace_to_parent, this.filter.query.is_empty())
+                {
+                    cx.stop_propagation();
+                    this.up(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_cursor(this.row_step(), false, cx)))
