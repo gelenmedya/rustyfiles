@@ -711,10 +711,13 @@ impl MiddleIsland {
         }
     }
 
-    /// Tells the shell hook where each window of this island's apps goes when it is minimized: its app's icon at rest, on the screen
-    /// (`rf_win::shellhost::shellhook::set_min_targets`: with no Explorer, Windows asks the shell for that place and animates the
-    /// window to it). Called on every frame, it does work only when the windows, the layout at rest or the glass's place changed.
+    /// Tells the dock's anchor table where each window of this island's apps goes when it is minimized: its app's icon at rest, on
+    /// the screen (`rf_win::dock::anchor`: with no Explorer, Windows asks the shell for that place and animates the window to
+    /// it; the genie effect reads the same table). The middle island window and the dock edge go with it. Called on every frame,
+    /// it does work only when the windows, the layout at rest or the glass's place changed (the island is cheap and always told).
     fn tell_min_targets(&mut self, cx: &App) {
+        let island = host::island_window_on(self.mon, Kind::Middle, cx).map_or(0, |(_, hwnd)| hwnd);
+        rf_win::dock::anchor::set_island(self.mon.0, island);
         let Some(mut glass) = host::visible_glass_rect_on(self.mon, Kind::Middle, cx) else { return };
         let edge = host::dock_edge(cx);
         glass = rf_win::dock::layout::edge_axes(glass, edge);
@@ -729,9 +732,9 @@ impl MiddleIsland {
             let DockItem::App(a) = item else { continue };
             let (left, right) = min_target_span(glass.left, x, w, unit);
             let r = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::new(left, glass.top, right, glass.bottom), edge);
-            targets.extend(a.windows.iter().map(|&h| (h, [r.left, r.top, r.right, r.bottom])));
+            targets.extend(a.windows.iter().map(|&h| (h, r)));
         }
-        rf_win::shellhost::shellhook::set_min_targets(self.mon.0, targets);
+        rf_win::dock::anchor::set_targets(self.mon.0, edge, targets);
     }
 
     /// The centre of item `ix` at rest, device px in screen coordinates: the rest glass's left edge plus the rest layout's distance from it.
