@@ -87,6 +87,7 @@ pub mod dragkeys;
 pub mod empty_spot;
 pub mod fullscreen;
 pub mod gaps;
+pub mod genie;
 pub mod grow;
 pub mod grow_panels;
 pub mod hit;
