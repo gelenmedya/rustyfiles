@@ -38,6 +38,80 @@ pub(crate) use sel_duration::SelectionDuration;
 /// Sorting by tag, by path and by sync state.
 pub(crate) mod sort_ext;
 
+#[derive(Clone)]
+pub(crate) enum RenameInput {
+    Single(Entity<gpui_kit::component::input::InputState>),
+    Multi(Entity<gpui_kit::component::input::TextareaState>),
+}
+
+impl RenameInput {
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Single(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+            Self::Multi(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+        }
+    }
+
+    pub(crate) fn value(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Single(s) => s.read(cx).value(),
+            Self::Multi(s) => s.read(cx).value(),
+        }
+    }
+
+    pub(crate) fn insert(&self, text: String, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Single(s) => s.update(cx, |s, cx| s.insert(text, window, cx)),
+            Self::Multi(s) => s.update(cx, |s, cx| s.insert(text, window, cx)),
+        }
+    }
+
+    pub(crate) fn set_selected_range(&self, range: std::ops::Range<usize>, cx: &mut App) {
+        match self {
+            Self::Single(s) => s.update(cx, |s, cx| s.set_selected_range(range, cx)),
+            Self::Multi(s) => s.update(cx, |s, cx| s.set_selected_range(range, cx)),
+        }
+    }
+
+    pub(crate) fn set_context_menu_enabled(&self, enabled: bool, cx: &mut App) {
+        match self {
+            Self::Single(s) => s.update(cx, |s, _| s.set_context_menu_enabled(enabled)),
+            Self::Multi(s) => s.update(cx, |s, _| s.set_context_menu_enabled(enabled)),
+        }
+    }
+
+    pub(crate) fn handle_rtl_key_down<T: 'static>(&self, ev: &KeyDownEvent, cx: &mut Context<T>) {
+        match self {
+            Self::Single(s) => crate::rtl::handle_key_down(s, ev, cx),
+            Self::Multi(s) => crate::rtl::handle_key_down(s, ev, cx),
+        }
+    }
+
+    /// Renders this editor for single-line rename slots (Details, Columns, List, Cards, Photos).
+    pub(crate) fn render_single(&self, text_size: Option<Pixels>, lift: Pixels, px_1: bool, text_xs: bool) -> AnyElement {
+        match self {
+            Self::Single(inp) => crate::text_menu::input(inp)
+                .appearance(false)
+                .small()
+                .when(px_1, |d| d.px_1())
+                .when(!px_1, |d| d.px_0())
+                .when(text_xs, |d| d.text_xs())
+                .when_some(text_size, |d, sz| d.text_size(sz))
+                .when(lift != px(0.), |d| d.mt(-lift))
+                .into_any_element(),
+            Self::Multi(inp) => crate::text_menu::textarea(inp)
+                .appearance(false)
+                .small()
+                .when(px_1, |d| d.px_1())
+                .when(!px_1, |d| d.px_0())
+                .when(text_xs, |d| d.text_xs())
+                .when_some(text_size, |d, sz| d.text_size(sz))
+                .when(lift != px(0.), |d| d.mt(-lift))
+                .into_any_element(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     Details,
@@ -1095,7 +1169,7 @@ pub struct FolderView {
     soft_started: Instant,
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
-    pub renaming: Option<(u32, Entity<gpui_kit::component::input::InputState>)>,
+    pub renaming: Option<(u32, RenameInput)>,
     /// Several items renamed in place at once (`multi_rename.rs`); `renaming` is then the leading item's box.
     pub(crate) multi: Option<crate::multi_rename::Multi>,
     /// The last place asked about by `folder_sizes_here`, and whether it is on the network.
@@ -1713,7 +1787,7 @@ impl FolderView {
                 Some(inp) => div()
                     .capture_key_down({
                         let input = inp.clone();
-                        cx.listener(move |_, ev: &KeyDownEvent, _, cx| crate::rtl::handle_key_down(&input, ev, cx))
+                        cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
                     })
                     .flex_1()
                     .min_w_0()
@@ -1742,7 +1816,7 @@ impl FolderView {
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
                     // (the label's size: the kit's small box writes 14 px, and with File Explorer's measures the name is 12, so it
                     // grew while it was being renamed)
-                    .child(crate::text_menu::input(&inp).appearance(false).small().text_size(list_text).px_0().mt(px(-RENAME_TEXT_LIFT)))
+                    .child(inp.render_single(Some(list_text), px(RENAME_TEXT_LIFT), false, false))
                     .into_any_element(),
                 None => div()
                     .flex_1()
@@ -4838,9 +4912,58 @@ impl FolderView {
         let e = &self.entries[ei as usize];
         let visual = download_marked(link_marked(visual, visual_px, e.link, overlay), self.part_frac(ei));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
+        let renaming_here = rename_input.is_some();
         let label: AnyElement = match rename_input {
+            // Auto-growing multi-line rename box in Grid Tiles (issue 1700): floats over the bottom of the tile
+            // (and any row below) without shifting neighbouring tiles.
+            Some(RenameInput::Multi(inp)) => {
+                let box_el = div()
+                    .absolute()
+                    .top(px(-2.))
+                    .left_0()
+                    .right_0()
+                    .occlude()
+                    .rounded(px(4.))
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.accent)
+                    .capture_key_down({
+                        let input = inp.clone();
+                        cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                            let k = &ev.keystroke;
+                            if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                                cx.stop_propagation();
+                                this.rename_step(!k.modifiers.shift, window, cx);
+                                return;
+                            }
+                            if k.key == "enter" && k.modifiers.shift && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                                cx.stop_propagation();
+                                this.commit_rename(window, cx);
+                                return;
+                            }
+                            crate::rtl::handle_key_down(&input, ev, cx);
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // several items renamed at once: the right button inserts a number or a date (issue 435)
+                    .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        if this.multi.is_some() && ev.button == MouseButton::Right {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                        if this.multi.is_some() && ev.button == MouseButton::Right {
+                            cx.stop_propagation();
+                            this.multi_rename_menu(window, cx);
+                        }
+                    }))
+                    // a press anywhere else applies the new name, as in Explorer (issue 180)
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
+                    .child(crate::text_menu::textarea(&inp).appearance(false).xsmall().text_xs().line_height(px(TILE_NAME_LINE)));
+                div().w_full().min_h(px(TILE_NAME_LINE)).relative().child(deferred(box_el).with_priority(1)).into_any_element()
+            }
             // the text stays where the label was: centered, the label's size
-            Some(inp) => div()
+            Some(RenameInput::Single(inp)) => div()
                 .capture_key_down({
                     let input = inp.clone();
                     cx.listener(move |_, ev: &KeyDownEvent, _, cx| crate::rtl::handle_key_down(&input, ev, cx))
@@ -4909,12 +5032,11 @@ impl FolderView {
             f
         });
         // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
-        let size_line = (style == GridStyle::Tiles && crate::settings::tile_size_line())
+        let size_line = (style == GridStyle::Tiles && !renaming_here && crate::settings::tile_size_line())
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
             .flatten()
             .map(|s| div().w_full().text_xs().line_height(px(TILE_NAME_LINE)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, show_ext, renamed.as_ref()));
-        let renaming_here = self.renaming.as_ref().is_some_and(|(i, _)| *i == ei);
         // Settings › "Show checkboxes when selecting items" in every layout, not only Details (issues 650, 667)
         let show_checkboxes = cx.global::<crate::settings::Settings>().show_checkboxes;
         // (in the List the checkbox sits in the row ahead of the icon, as in Details: dropping it while renaming moved
@@ -4961,7 +5083,7 @@ impl FolderView {
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
                     // (the label's size: the kit's small box writes 14 px, and with File Explorer's measures the name is 12, so it
                     // grew while it was being renamed)
-                    .child(crate::text_menu::input(&inp).appearance(false).small().text_size(list_text).px_0().mt(px(-RENAME_TEXT_LIFT))),
+                    .child(inp.render_single(Some(list_text), px(RENAME_TEXT_LIFT), false, false)),
             )
         } else {
             match style {
@@ -5078,12 +5200,12 @@ impl FolderView {
                         .border_color(p.accent)
                         .capture_key_down({
                             let input = inp.clone();
-                            cx.listener(move |_, ev: &KeyDownEvent, _, cx| crate::rtl::handle_key_down(&input, ev, cx))
+                            cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // a press anywhere else applies the new name, as in Explorer (issue 180)
                         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
-                        .child(crate::text_menu::input(&inp).appearance(false).small().px_1().text_xs()),
+                        .child(inp.render_single(None, px(0.), true, true)),
                 )
             });
         // (a picture reads as any other item: its name, then what it is, its size and date)
@@ -6383,9 +6505,13 @@ impl FolderView {
             .or_else(|| (self.selected.len() == 1).then(|| *self.selected.iter().next().unwrap()))
     }
 
+    pub(crate) fn uses_multiline_rename(&self) -> bool {
+        self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::Tiles
+    }
+
     pub(crate) fn set_renaming(
         &mut self,
-        r: Option<(u32, Entity<gpui_kit::component::input::InputState>)>,
+        r: Option<(u32, RenameInput)>,
         sub: Option<Subscription>,
     ) {
         self.renaming = r;
@@ -7588,7 +7714,7 @@ impl FolderView {
                 Some(inp) => div()
                     .capture_key_down({
                         let input = inp.clone();
-                        cx.listener(move |_, ev: &KeyDownEvent, _, cx| crate::rtl::handle_key_down(&input, ev, cx))
+                        cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
                     })
                     .flex_1()
                     // (as tall as the row at the tightest size)
@@ -7617,7 +7743,7 @@ impl FolderView {
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
                     // (the label's size: the kit's small box writes 14 px, and with File Explorer's measures the name is 12, so it
                     // grew while it was being renamed)
-                    .child(crate::text_menu::input(&inp).appearance(false).small().text_size(list_text).px_0().mt(px(-RENAME_TEXT_LIFT)))
+                    .child(inp.render_single(Some(list_text), px(RENAME_TEXT_LIFT), false, false))
                     .into_any_element(),
                 None => {
                     let plain = div()
@@ -9197,6 +9323,32 @@ const TILE_NAME_LINE: f32 = 16.;
 fn extra_name_lines() -> usize {
     crate::settings::tile_name_lines().clamp(2, 4) as usize - 2
 }
+
+/// Maximum rows the Grid Tiles rename box can auto-grow to (at least 3, or 2 + extra lines from Settings, issue 1700).
+pub(crate) fn grid_rename_max_rows_for(extra_lines: usize) -> usize {
+    (2 + extra_lines).max(3)
+}
+
+pub(crate) fn grid_rename_max_rows() -> usize {
+    grid_rename_max_rows_for(extra_name_lines())
+}
+
+pub(crate) fn strip_rename_newlines(s: &str) -> String {
+    s.replace(['\r', '\n'], "")
+}
+
+/// Strips any pasted or inserted line breaks from a multi-line rename box, keeping the cursor in place.
+pub(crate) fn sanitize_textarea_newlines(state: &Entity<gpui_kit::component::input::TextareaState>, window: &mut Window, cx: &mut App) {
+    let val = state.read(cx).value();
+    if val.contains('\r') || val.contains('\n') {
+        let clean = strip_rename_newlines(&val);
+        let cursor = state.read(cx).cursor().min(clean.len());
+        state.update(cx, |s, cx| {
+            s.set_value(clean, window, cx);
+            s.set_selected_range(cursor..cursor, cx);
+        });
+    }
+}
 /// The pixels a tile's picture is asked for: the size step's own, or what its box is on this screen when that is more. The box's
 /// pixels exactly, not rounded up to some step: an icon made 176 px wide and drawn into 168 (medium tiles at 175 %) has every one
 /// of its pixels spread over two of the screen's and is soft; made 168 px wide it is drawn pixel for pixel (issue 253, "this is
@@ -9408,7 +9560,7 @@ impl Render for FolderView {
             self.begin_rename(window, cx);
             cx.on_next_frame(window, |this, window, cx| {
                 if let Some((_, inp)) = this.renaming.clone() {
-                    inp.update(cx, |s, cx| s.focus(window, cx));
+                    inp.focus(window, cx);
                 }
             });
         }
@@ -10826,5 +10978,24 @@ mod a11y_description_tests {
         let d = join_description(&[Some("File folder".into()), None, Some("1/2/2026".into())]);
         assert_eq!(d, "File folder, 1/2/2026");
         assert_eq!(join_description(&[None, Some(String::new())]), "");
+    }
+}
+
+#[cfg(test)]
+mod grid_rename_tests {
+    use super::{grid_rename_max_rows_for, strip_rename_newlines};
+
+    #[test]
+    fn grid_rename_grows_to_at_least_three_lines_or_tile_setting() {
+        assert_eq!(grid_rename_max_rows_for(0), 3);
+        assert_eq!(grid_rename_max_rows_for(1), 3);
+        assert_eq!(grid_rename_max_rows_for(2), 4);
+    }
+
+    #[test]
+    fn strip_rename_newlines_removes_cr_and_lf() {
+        assert_eq!(strip_rename_newlines("hello\nworld"), "helloworld");
+        assert_eq!(strip_rename_newlines("a\r\nb\nc\r"), "abc");
+        assert_eq!(strip_rename_newlines("plain.txt"), "plain.txt");
     }
 }

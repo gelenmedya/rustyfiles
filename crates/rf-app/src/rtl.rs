@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use gpui_kit::{Context, Entity, KeyDownEvent, component::input::InputState};
+use gpui_kit::{
+    Context, Entity, KeyDownEvent,
+    base::input::{InputBaseState, InputModeKind},
+};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,8 +18,8 @@ pub fn display_text(text: &str) -> String {
     }
 }
 
-pub fn handle_key_down<T: 'static>(
-    state: &Entity<InputState>,
+pub fn handle_key_down<T: 'static, M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
     ev: &KeyDownEvent,
     cx: &mut Context<T>,
 ) {
