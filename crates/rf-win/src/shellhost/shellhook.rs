@@ -60,6 +60,20 @@ unsafe fn answer_min_rect(lp: isize) -> bool {
     }
 }
 
+/// Answers `HSHELL_GETMINRECT` with TRUE, which makes Windows drop its own minimize flight (a third-party rectangle is
+/// ignored). The genie effect plays the flight itself. The window's own rectangle is put in so that an untouched buffer is
+/// not left; DWM ignores it in practice (MacDock's `drop_min_rect`).
+unsafe fn drop_min_rect(lp: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SHELLHOOKINFO};
+    if lp == 0 {
+        return;
+    }
+    unsafe {
+        let info = &mut *(lp as *mut SHELLHOOKINFO);
+        let _ = GetWindowRect(info.hwnd, &mut info.rc);
+    }
+}
+
 /// The hook window and its threads. Dropping it stops them.
 pub struct ShellHook {
     hwnd: isize,
@@ -235,6 +249,13 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             m if m == (*ptr).message => {
                 if wp.0 == HSHELL_APPCOMMAND {
                     let _ = (*ptr).tx.send(appcmd::command_of_lparam(lp.0));
+                }
+                if wp.0 == HSHELL_GETMINRECT && lp.0 != 0 {
+                    let target = (*(lp.0 as *const windows::Win32::UI::WindowsAndMessaging::SHELLHOOKINFO)).hwnd.0 as isize;
+                    if crate::dock::genie::owns_minimize(target) {
+                        drop_min_rect(lp.0);
+                        return LRESULT(1);
+                    }
                 }
                 if wp.0 == HSHELL_GETMINRECT && answer_min_rect(lp.0) {
                     return LRESULT(1);
