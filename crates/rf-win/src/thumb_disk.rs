@@ -62,7 +62,8 @@ pub struct Key {
 }
 
 impl Key {
-    /// From the file's facts. `kind` tells the shell's kinds of request apart (one falls back to an icon, one does not).
+    /// From what the picture is made from: a file's size and time, or for a folder the facts of what is in it (`folder_facts`).
+    /// `kind` tells the shell's kinds of request apart (one falls back to an icon, one does not).
     pub fn new(path: &Path, size: u64, mtime_ns: u64, px: u32, fit: u32, kind: u8) -> Self {
         let p = path.to_string_lossy().to_lowercase();
         Self { text: format!("{p}\n{size}\n{mtime_ns}\n{px}\n{fit}\n{kind}") }
@@ -403,19 +404,50 @@ pub fn clear_async(dir: Option<PathBuf>) {
         .ok();
 }
 
-/// A request's place in the cache, or `None` when it is not for the cache (off, an icon, too big, a folder, a file that
-/// cannot be asked about). `kind` is 1 for a thumbnail that falls back to an icon and 2 for one that does not.
+/// A request's place in the cache, or `None` when it is not for the cache (off, an icon, too big, something that is neither a
+/// file nor a folder, a path that cannot be asked about, a folder whose entries cannot all be read). `kind` is 1 for a thumbnail
+/// that falls back to an icon, 2 for one that does not and 3 for a folder's own picture: the shell caches pictures of files only,
+/// so a folder of albums was drawn again on every visit, 43 ms a tile (issue 1342).
 pub fn key_for(path: &Path, px: u32, fit: u32, kind: u8) -> Option<(Arc<Store>, Key)> {
     if px > MAX_PX || fit > MAX_PX {
         return None;
     }
     let store = store()?;
     let m = fs::metadata(path).ok()?;
-    if !m.is_file() {
+    if !m.is_file() && !m.is_dir() {
         return None;
+    }
+    if m.is_dir() {
+        // A folder's picture is the folder drawn with its first pictures in it, so it follows what is in the folder and not the
+        // folder itself. A directory keeps its own mtime and its length (0) when a file inside it is rewritten in place, so a
+        // cover saved over the old one would keep the old picture for good (issue 1342). What the entries hold and their newest
+        // time are what is taken instead.
+        let (bytes, newest) = folder_facts(path)?;
+        return Some((store, Key::new(path, bytes, newest, px, fit, kind)));
     }
     let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((store, Key::new(path, m.len(), mtime.as_nanos().min(u64::MAX as u128) as u64, px, fit, kind)))
+}
+
+/// What a folder's own picture is drawn from: the bytes its entries hold, and the newest time among them and the folder.
+///
+/// The folder's own time is in it because a file added, removed or renamed moves that and the folder's own length never does.
+/// `None` when the folder or one of its entries cannot be read.
+fn folder_facts(dir: &Path) -> Option<(u64, u64)> {
+    let mut bytes = 0u64;
+    let mut newest = fs::metadata(dir).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos().min(u64::MAX as u128) as u64;
+    for e in fs::read_dir(dir).ok()? {
+        let Ok(e) = e else { return None };
+        if let Ok(m) = e.metadata() {
+            bytes += m.len();
+            if let Ok(t) = m.modified()
+                && let Ok(t) = t.duration_since(UNIX_EPOCH)
+            {
+                newest = newest.max(t.as_nanos().min(u64::MAX as u128) as u64);
+            }
+        }
+    }
+    Some((bytes, newest))
 }
 
 /// `get` that cannot take its caller down.
@@ -592,10 +624,53 @@ mod tests {
         fs::write(&f, b"three").unwrap();
         let (_, k2) = key_for(&f, 256, 0, 1).unwrap();
         assert_ne!(k1.name(), k2.name(), "a changed file is never shown stale");
-        assert!(key_for(&dir, 256, 0, 1).is_none(), "a folder's preview is not kept");
+        // a folder's own picture is kept as well, under its own kind (issue 1342)
+        let (_, d1) = key_for(&dir, 256, 0, 3).expect("a folder's picture");
+        assert_ne!(d1.name(), k1.name(), "a folder and a file are different tiles");
         assert!(key_for(&f, 1024, 0, 1).is_none(), "a big picture is not kept");
         configure(Some(dir.join("cache")), false, 64);
         assert!(key_for(&f, 256, 0, 1).is_none(), "switched off");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Issue 1342: a folder's picture is the folder drawn with what is in it, so its key follows its contents. A directory
+    /// keeps its own mtime when a file inside it is rewritten in place, which is what a cover saved over the old one is: the
+    /// folder kept that old picture for good until the key was taken from the entries.
+    #[test]
+    fn a_folder_whose_pictures_changed_gets_a_new_key() {
+        let dir = temp("folderchanged");
+        configure(Some(dir.join("cache")), true, 64);
+        let album = dir.join("album");
+        fs::create_dir_all(&album).unwrap();
+        let cover = album.join("cover.jpg");
+        fs::write(&cover, b"old cover").unwrap();
+        // The settings are global to the process and another test in this file switches the cache off when it is done, so they
+        // are set again for every reading instead of being trusted from the first line.
+        let reading = |album: &Path| {
+            configure(Some(dir.join("cache")), true, 64);
+            key_for(album, 256, 0, 3).expect("a folder's picture")
+        };
+        let (_, before) = reading(&album);
+
+        // the new cover written into the file that was there: same name, the folder's own time does not move
+        let folder_time = fs::metadata(&album).unwrap().modified().unwrap();
+        fs::write(&cover, b"new cover, other bytes and a different length").unwrap();
+        assert_eq!(fs::metadata(&album).unwrap().modified().unwrap(), folder_time, "a save-over leaves the folder's own time alone");
+        let (_, after) = reading(&album);
+        assert_ne!(before.name(), after.name(), "a folder whose cover was saved over is never shown stale");
+
+        // a file added or removed, and a folder nobody touched, which is read back as the same tile
+        let (_, before) = reading(&album);
+        fs::write(album.join("second.jpg"), b"two").unwrap();
+        let (_, after) = reading(&album);
+        assert_ne!(before.name(), after.name(), "a file added");
+        let (_, before) = reading(&album);
+        fs::remove_file(album.join("second.jpg")).unwrap();
+        let (_, after) = reading(&album);
+        assert_ne!(before.name(), after.name(), "a file removed");
+        let (_, kept) = reading(&album);
+        let (_, again) = reading(&album);
+        assert_eq!(kept.name(), again.name(), "a folder nobody touched is the same tile");
         let _ = fs::remove_dir_all(dir);
     }
 }
