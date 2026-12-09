@@ -231,8 +231,9 @@ pub struct Shown {
 }
 
 thread_local! {
-    /// The commands of the menu that is open, by number, and the items they are for.
-    static SESSION: RefCell<(Vec<IExplorerCommand>, Vec<PathBuf>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    /// The commands of the menu that is open, by number, and their original shell array. Some handlers retain that array: rebuilding
+    /// it when clicked leaves Notepad++ with an empty document (issue 1713).
+    static SESSION: RefCell<(Vec<IExplorerCommand>, Option<IShellItemArray>)> = const { RefCell::new((Vec::new(), None)) };
 }
 
 /// The items as the shell's array (real item ids, so the command sees what Explorer would give it).
@@ -510,7 +511,8 @@ pub fn for_items(items: &[PathBuf], background: bool) -> Vec<Shown> {
         .collect();
     let mut keep = Vec::new();
     let mut out = Vec::new();
-    if !wanted.is_empty() && let Ok(array) = item_array(items) {
+    let array = item_array(items).ok();
+    if !wanted.is_empty() && let Some(array) = array.as_ref() {
         for d in wanted {
             let made: windows::core::Result<IExplorerCommand> = unsafe { CoCreateInstance(&d.clsid, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER) };
             match made {
@@ -519,18 +521,18 @@ pub fn for_items(items: &[PathBuf], background: bool) -> Vec<Shown> {
             }
         }
     }
-    SESSION.with(|s| *s.borrow_mut() = (keep, items.to_vec()));
+    SESSION.with(|s| *s.borrow_mut() = (keep, array));
     out
 }
 
 /// Runs command `id` of the menu [`for_items`] was last asked for. On the shell STA.
 pub fn invoke(id: usize) -> anyhow::Result<()> {
-    let (cmd, items) = SESSION.with(|s| {
+    let (cmd, array) = SESSION.with(|s| {
         let s = s.borrow();
         (s.0.get(id).cloned(), s.1.clone())
     });
     let cmd = cmd.ok_or_else(|| anyhow::anyhow!("the menu's commands are gone"))?;
-    let array = item_array(&items)?;
+    let array = array.ok_or_else(|| anyhow::anyhow!("the menu's items are gone"))?;
     // The program the command starts may come to the front. WHY (issue 1104: "Edit in Notepad" from the menu opened Notepad
     // behind rustyfiles every time, while "Open" and "Open with" brought it to the front). ShellExecute, which those two go
     // through, hands our right to the foreground to what it starts; a packaged command is activated by Windows' broker
