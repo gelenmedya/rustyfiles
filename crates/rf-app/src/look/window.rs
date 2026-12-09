@@ -300,7 +300,9 @@ impl LookWindow {
         // a size the user chose stays exactly as it is (re-applying it would lose the few pixels
         // between the window's reported size and its frame)
         let keep_user_size = self.user_size.is_some() && prepared.resizable;
-        if resize && !window.is_fullscreen() && !keep_user_size {
+        // A maximised window is a size the user chose too: the next picture fits inside it instead of the window shrinking back to a
+        // small one (an arrow in the preview turned the full screen into a window the size of the picture).
+        if resize && !window.is_fullscreen() && !window.is_maximized() && !keep_user_size {
             let b = window.bounds();
             let cur = (f32::from(b.size.width), f32::from(b.size.height));
             // (a size the user dragged to is recorded by the bounds observer, see `new`)
@@ -375,7 +377,9 @@ impl LookWindow {
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path;
-        self.reload_viewer(true, window, cx);
+        // Another picture in the same window keeps the window as it is: stepping through a folder resized (and re-centred) it on every
+        // file, so the full screen the user had shrank to the size of the next picture.
+        self.reload_viewer(false, window, cx);
     }
 
     /// F5 / Yeniden yükle: aynı dosya, aynı boyut.
