@@ -71,25 +71,34 @@ impl Render for RecyclePinDrag {
     }
 }
 
-/// Payload while a tab is dragged (reordering).
+/// Payload while a tab is dragged (reordering or detaching).
 #[derive(Clone)]
 struct TabDrag {
     ix: usize,
     title: SharedString,
 }
 
-/// The tab being dragged, while one is (index in its window): a release outside the window moves it (`Workspace::tab_released_outside`).
-static TAB_DRAGGED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+/// Screen rectangle (device px) of the floating tab drag pill around the screen cursor.
+fn tab_drag_popup_rect(cursor: (i32, i32), cursor_offset: Point<Pixels>, pill: Size<Pixels>, scale: f32) -> rf_win::dock::layout::Rect {
+    let ox = f32::from(cursor_offset.x).clamp(0., f32::from(pill.width));
+    let oy = f32::from(cursor_offset.y).clamp(0., f32::from(pill.height));
+    let x = cursor.0 - (ox * scale).round() as i32;
+    let y = cursor.1 - (oy * scale).round() as i32;
+    let w = (f32::from(pill.width) * scale).ceil().max(1.) as i32;
+    let h = (f32::from(pill.height) * scale).ceil().max(1.) as i32;
+    rf_win::dock::layout::Rect::from_xywh(x, y, w, h)
+}
 
-impl Render for TabDrag {
+/// Floating click-through popup view that renders the dragged tab pill above and outside any window.
+struct TabDragPopupView {
+    title: SharedString,
+}
+
+impl Render for TabDragPopupView {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        // the pointer has left the window: nothing is drawn (the picture stuck at the window's edge, issue 305)
-        let (m, v) = (window.mouse_position(), window.viewport_size());
-        if m.x < px(0.) || m.y < px(0.) || m.x > v.width || m.y > v.height {
-            return div();
-        }
         div()
+            .size_full()
             .px_3()
             .py_1p5()
             .rounded(theme::RADIUS)
@@ -98,8 +107,195 @@ impl Render for TabDrag {
             .border_color(p.accent)
             .text_sm()
             .text_color(p.text)
-            .shadow_md()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .flex()
+            .items_center()
             .child(self.title.clone())
+    }
+}
+
+#[derive(Default)]
+struct TabDragPopupHost {
+    made: Option<(WindowHandle<TabDragPopupView>, isize)>,
+    shown: bool,
+    generation: u64,
+    cursor_offset: Point<Pixels>,
+    pill: Size<Pixels>,
+    scale: f32,
+    perf_mode: bool,
+    last_cursor: Option<(i32, i32)>,
+    last_move: Option<std::time::Instant>,
+    _tracker: Option<Task<()>>,
+}
+
+impl Global for TabDragPopupHost {}
+
+/// Returns `true` when the floating tab drag pill is allowed to move now (unthrottled normally, 60 fps in Performance mode).
+fn tab_drag_move_allowed(perf_mode: bool, last_move: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    !perf_mode || last_move.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_millis(16))
+}
+
+fn take_tab_drag_popup_hwnd(cx: &mut App) -> Option<isize> {
+    if !cx.has_global::<TabDragPopupHost>() {
+        return None;
+    }
+    let h = cx.global_mut::<TabDragPopupHost>();
+    h.generation += 1;
+    h.shown = false;
+    h.last_cursor = None;
+    h.last_move = None;
+    h._tracker = None;
+    h.made.map(|(_, hwnd)| hwnd)
+}
+
+fn hide_tab_drag_popup(cx: &mut App) {
+    if let Some(hwnd) = take_tab_drag_popup_hwnd(cx) {
+        // ShowWindow(SW_HIDE) synchronously triggers WM_MOVE/WM_SIZE, so run it outside the current App borrow.
+        cx.spawn(async move |_| rf_win::dock::panel::hide(hwnd)).detach();
+    }
+}
+
+fn show_tab_drag_popup(
+    title: SharedString,
+    cursor_offset: Point<Pixels>,
+    pill: Size<Pixels>,
+    owner_hwnd: isize,
+    owner_handle: AnyWindowHandle,
+    display_id: Option<DisplayId>,
+    scale: f32,
+    dark: bool,
+    cx: &mut App,
+) {
+    let perf_mode = cx.global::<crate::settings::Settings>().dock_performance;
+    if cx.try_global::<TabDragPopupHost>().is_none() {
+        cx.set_global(TabDragPopupHost::default());
+    }
+    let generation = {
+        let h = cx.global_mut::<TabDragPopupHost>();
+        h.generation += 1;
+        h.shown = false;
+        h.cursor_offset = cursor_offset;
+        h.pill = pill;
+        h.scale = scale;
+        h.perf_mode = perf_mode;
+        h.last_cursor = None;
+        h.last_move = None;
+        h.generation
+    };
+    let task = cx.spawn(async move |cx| {
+        let ready: Option<(WindowHandle<TabDragPopupView>, isize, bool)> = cx.update(|cx| {
+            if cx.try_global::<TabDragPopupHost>().is_none_or(|h| h.generation != generation) || !cx.has_active_drag() {
+                return None;
+            }
+            if let Some((handle, hwnd)) = cx.global::<TabDragPopupHost>().made
+                && handle.update(cx, |_, _, _| ()).is_ok()
+            {
+                return Some((handle, hwnd, false));
+            }
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), pill))),
+                display_id,
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let handle = cx.open_window(opts, move |_, cx| cx.new(|_| TabDragPopupView { title: SharedString::default() })).ok()?;
+            let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
+            cx.global_mut::<TabDragPopupHost>().made = Some((handle, hwnd));
+            Some((handle, hwnd, true))
+        });
+        let Some((handle, hwnd, created)) = ready else { return };
+        // make_popup calls SetWindowPos(SWP_FRAMECHANGED), which dispatches WM_MOVE/WM_SIZE synchronously; run outside cx.update.
+        if created {
+            let _ = rf_win::dock::island::make_popup(hwnd);
+            rf_win::window::set_click_through(hwnd);
+        }
+        let _ = cx.update(|cx| {
+            let _ = handle.update(cx, |v, window, cx| {
+                v.title = title;
+                cx.notify();
+                window.refresh();
+            });
+        });
+        // Win32 SetWindowPos synchronously dispatches WM_MOVE/WM_SIZE to GPUI's WndProc, so keep it outside cx.update.
+        rf_win::window::set_dark_mode(hwnd, dark);
+        // Let the popup paint its first frame before revealing the HWND.
+        cx.background_executor().timer(std::time::Duration::from_millis(17)).await;
+        loop {
+            // Another app (e.g. Snipping Tool) took foreground, Escape was pressed, or the mouse button was released without delivering MouseUp: end the drag.
+            let external_cancel = (owner_hwnd != 0 && rf_win::dock::foreground_root() != owner_hwnd)
+                || !rf_win::dock::panel::any_button_down()
+                || rf_win::dock::dragkeys::escape_down();
+            let step: Option<Option<rf_win::dock::layout::Rect>> = cx.update(|cx| {
+                let active = cx.has_active_drag();
+                if !cx.has_global::<TabDragPopupHost>() {
+                    return None;
+                }
+                let h = cx.global_mut::<TabDragPopupHost>();
+                if h.generation != generation || !active || external_cancel {
+                    h.shown = false;
+                    if external_cancel && active {
+                        TAB_DRAGGED.store(-1, std::sync::atomic::Ordering::Relaxed);
+                        let _ = owner_handle.update(cx, |_, window, cx| {
+                            cx.stop_active_drag(window);
+                        });
+                    }
+                    return None;
+                }
+                let now = std::time::Instant::now();
+                if let Some(c) = rf_win::dock::panel::cursor()
+                    && (!h.shown || (h.last_cursor != Some(c) && tab_drag_move_allowed(h.perf_mode, h.last_move, now)))
+                {
+                    h.shown = true;
+                    h.last_cursor = Some(c);
+                    h.last_move = Some(now);
+                    return Some(Some(tab_drag_popup_rect(c, h.cursor_offset, h.pill, h.scale)));
+                }
+                Some(None)
+            });
+            let Some(rect) = step else {
+                rf_win::dock::panel::hide(hwnd);
+                break;
+            };
+            if let Some(rect) = rect {
+                rf_win::dock::panel::show_at(hwnd, rect);
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+        }
+    });
+    cx.global_mut::<TabDragPopupHost>()._tracker = Some(task);
+}
+
+/// The tab being dragged, while one is (index in its window): a release outside the window moves it (`Workspace::tab_released_outside`).
+static TAB_DRAGGED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+impl Render for TabDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The pill is rendered in its own click-through popup window so it is never clipped at the top tab bar and can float outside the window.
+        // Schedule a zero-delay move per rendered drag frame (full monitor refresh rate; capped to 60 fps in Performance mode) outside the App borrow.
+        if cx.has_global::<TabDragPopupHost>() {
+            let now = std::time::Instant::now();
+            let h = cx.global_mut::<TabDragPopupHost>();
+            if h.shown
+                && let Some((_, hwnd)) = h.made
+                && tab_drag_move_allowed(h.perf_mode, h.last_move, now)
+                && let Some(c) = rf_win::dock::panel::cursor()
+                && h.last_cursor != Some(c)
+            {
+                h.last_cursor = Some(c);
+                h.last_move = Some(now);
+                let rect = tab_drag_popup_rect(c, h.cursor_offset, h.pill, h.scale);
+                cx.spawn(async move |_, _| rf_win::dock::panel::show_at(hwnd, rect)).detach();
+            }
+        }
+        div()
     }
 }
 #[derive(Clone)]
@@ -3661,14 +3857,29 @@ impl Workspace {
                         let over = ev.bounds.contains(&ev.event.position);
                         this.drag_over_tab(i, over, window, cx);
                     }))
-                    .on_drag(drag, |d: &TabDrag, _, _, cx| {
+                    .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
                         TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                        let rem = window.rem_size();
+                        let font_size = rem * 0.875;
+                        let mut style = window.text_style();
+                        style.font_size = font_size.into();
+                        let text_w = window.text_system().layout_line(&d.title, font_size, &[style.to_run(d.title.len())], None).width;
+                        let pill = size(text_w + rem * 1.5 + px(2.), rem * 2.0 + px(2.));
+                        let scale = window.scale_factor().max(0.01);
+                        let dark = Palette::for_window(window).dark;
+                        let owner_hwnd = crate::look::window::hwnd_of(window);
+                        let owner_handle = window.window_handle();
+                        let display_id = window.display(cx).map(|disp| disp.id());
+                        show_tab_drag_popup(d.title.clone(), cursor_offset, pill, owner_hwnd, owner_handle, display_id, scale, dark, cx);
                         cx.new(|_| d.clone())
                     })
                     // The drop marker of a tab that carries the glass lens must not change its box: the lens is measured from the box, and a
                     // 2 px left border made the pill jump and narrow while a dragged tab hovered the selected one. It gets a tint instead.
                     .drag_over::<TabDrag>(move |s, _, _, _| if lens_tab { s.bg(accent.opacity(0.22)) } else { s.border_l_2().border_color(accent) })
-                    .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| this.move_tab(d.ix, i, window, cx)))
+                    .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
+                        hide_tab_drag_popup(cx);
+                        this.move_tab(d.ix, i, window, cx)
+                    }))
                     .when_some(tab_dir, |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
@@ -4455,59 +4666,78 @@ impl Workspace {
     /// rustyfiles window under the pointer (it becomes that window's last tab, and a window left with no tab closes), or, over anything
     /// else, into a new window where it was let go of (issue 305: "dragging a tab into another existing window does not snap").
     fn tab_released_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let popup_hwnd = take_tab_drag_popup_hwnd(cx);
         let ix = TAB_DRAGGED.swap(-1, std::sync::atomic::Ordering::Relaxed);
         if ix < 0 || ev.button != MouseButton::Left || !cx.has_active_drag() {
+            if let Some(hwnd) = popup_hwnd {
+                cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
+            }
             return;
         }
         let ix = ix as usize;
         let v = window.viewport_size();
         let inside = ev.position.x >= px(0.) && ev.position.y >= px(0.) && ev.position.x <= v.width && ev.position.y <= v.height;
         if inside || ix >= self.tabs.len() {
+            if let Some(hwnd) = popup_hwnd {
+                cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
+            }
             return;
         }
         cx.stop_active_drag(window);
         let own = crate::look::window::hwnd_of(window);
         let scale = window.scale_factor().max(0.01);
         let (x, y) = ((f32::from(ev.position.x) * scale).round() as i32, (f32::from(ev.position.y) * scale).round() as i32);
-        let Some((under, at)) = rf_win::window::root_window_at(own, x, y) else { return };
-        if under == own {
-            return;
-        }
-        let loc = self.tabs[ix].left.read(cx).location().clone();
-        // the rustyfiles window under the pointer, if it is one (an Open / Save dialog's is not)
-        let me = cx.entity();
-        let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
-        let target = list.into_iter().find_map(|(handle, ws)| {
-            let ws = ws.upgrade().filter(|w| *w != me && w.read(cx).picker.is_none())?;
-            (handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok()? == under).then_some((handle, ws))
-        });
-        match target {
-            Some((handle, ws)) => {
-                if self.tabs.len() <= 1 {
-                    // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
-                    // (set to Home it stayed open on Home, issue 1294)
-                    self.save_session(window, cx);
-                    Self::release_preview_host(window);
-                    window.remove_window();
-                } else {
-                    self.release_tab(ix, window, cx);
+        // Hide the drag popup and query WindowFromPoint outside the App borrow: both send synchronous Win32 messages to GPUI windows.
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(hwnd) = popup_hwnd {
+                rf_win::dock::panel::hide(hwnd);
+            }
+            let Some((under, at)) = rf_win::window::root_window_at(own, x, y) else { return };
+            if under == own {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if ix >= this.tabs.len() {
+                    return;
                 }
-                let _ = handle.update(cx, |_, w, cx| {
-                    ws.update(cx, |t, cx| t.open_tab(loc, w, cx));
-                    w.activate_window();
+                let loc = this.tabs[ix].left.read(cx).location().clone();
+                // the rustyfiles window under the pointer, if it is one (an Open / Save dialog's is not)
+                let me = cx.entity();
+                let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+                let target = list.into_iter().find_map(|(handle, ws)| {
+                    let ws = ws.upgrade().filter(|w| *w != me && w.read(cx).picker.is_none())?;
+                    (handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok()? == under).then_some((handle, ws))
                 });
-            }
-            None if self.tabs.len() >= 2 => {
-                self.release_tab(ix, window, cx);
-                // the new window's corner where the pointer is, a little up and left so the tab strip is under it
-                let mut b = window.bounds();
-                b.origin = point(px(at.0 as f32 / scale - 60.), px(at.1 as f32 / scale - 16.));
-                cx.defer(move |cx| {
-                    crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
-                });
-            }
-            None => {}
-        }
+                match target {
+                    Some((handle, ws)) => {
+                        if this.tabs.len() <= 1 {
+                            // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
+                            // (set to Home it stayed open on Home, issue 1294)
+                            this.save_session(window, cx);
+                            Self::release_preview_host(window);
+                            window.remove_window();
+                        } else {
+                            this.release_tab(ix, window, cx);
+                        }
+                        let _ = handle.update(cx, |_, w, cx| {
+                            ws.update(cx, |t, cx| t.open_tab(loc, w, cx));
+                            w.activate_window();
+                        });
+                    }
+                    None if this.tabs.len() >= 2 => {
+                        this.release_tab(ix, window, cx);
+                        // the new window's corner where the pointer is, a little up and left so the tab strip is under it
+                        let mut b = window.bounds();
+                        b.origin = point(px(at.0 as f32 / scale - 60.), px(at.1 as f32 / scale - 16.));
+                        cx.defer(move |cx| {
+                            crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+                        });
+                    }
+                    None => {}
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves tab `ix` into a new window (tab dragged onto the content area).
@@ -8679,7 +8909,10 @@ impl Render for Workspace {
             .relative()
             // Drop a tab here: it moves into a new window.
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(p.selection))
-            .on_drop(cx.listener(|this, d: &TabDrag, window, cx| this.detach_tab(d.ix, window, cx)))
+            .on_drop(cx.listener(|this, d: &TabDrag, window, cx| {
+                hide_tab_drag_popup(cx);
+                this.detach_tab(d.ix, window, cx)
+            }))
             .child(content);
         let main_row: AnyElement = if preview_bottom {
             self.preview_bottom_row(list_slot, shelf, bottom_pane, cx)
@@ -9749,5 +9982,31 @@ mod picker_single_pane_tests {
         assert!(!filter_button_enabled(false, &Location::Home));
         assert!(filter_button_enabled(true, &Location::Home));
         assert!(filter_button_enabled(false, &phone));
+    }
+
+    #[test]
+    fn tab_drag_popup_rect_clamps_grab_offset_to_pill() {
+        use super::tab_drag_popup_rect;
+        use gpui_kit::{Point, px, size};
+
+        let pill = size(px(80.), px(34.));
+        // Grabbed near middle at 1x scale.
+        let r = tab_drag_popup_rect((500, 10), Point::new(px(40.), px(16.)), pill, 1.0);
+        assert_eq!((r.left, r.top, r.width(), r.height()), (460, -6, 80, 34));
+        // Grabbed past pill width on a wide tab: clamped to pill's right edge so pill stays under cursor.
+        let r = tab_drag_popup_rect((500, 100), Point::new(px(160.), px(10.)), pill, 1.5);
+        assert_eq!((r.left, r.top, r.width(), r.height()), (380, 85, 120, 51));
+    }
+
+    #[test]
+    fn tab_drag_move_allowed_throttles_only_in_performance_mode() {
+        use super::tab_drag_move_allowed;
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        assert!(tab_drag_move_allowed(false, Some(t0), t0 + Duration::from_millis(4)));
+        assert!(!tab_drag_move_allowed(true, Some(t0), t0 + Duration::from_millis(8)));
+        assert!(tab_drag_move_allowed(true, Some(t0), t0 + Duration::from_millis(16)));
+        assert!(tab_drag_move_allowed(true, None, t0));
     }
 }
