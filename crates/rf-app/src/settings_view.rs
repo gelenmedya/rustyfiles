@@ -4727,7 +4727,33 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         } else {
             t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.")
         }),
-        switch("space-ql", p, ql, move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
+        switch("space-ql", p, ql, move |_, cx| {
+            settings::update(cx, |s| {
+                s.space_quicklook = !ql;
+                if s.space_quicklook {
+                    s.space_seer = false;
+                }
+            })
+        }),
+    ));
+    let seer = s.space_seer;
+    v.push(card(
+        p,
+        L::ScanEye,
+        t!("Space opens Seer"),
+        Some(if crate::seer::installed() {
+            t!("Files go to Seer, and an open preview follows the selection. You can turn DirectLook off above.")
+        } else {
+            t!("Seer is not installed: get it from 1218.io or the Microsoft Store.")
+        }),
+        switch("space-seer", p, seer, move |_, cx| {
+            settings::update(cx, |s| {
+                s.space_seer = !seer;
+                if s.space_seer {
+                    s.space_quicklook = false;
+                }
+            })
+        }),
     ));
     if !enabled {
         return v;

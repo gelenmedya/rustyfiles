@@ -102,6 +102,7 @@ mod properties_view;
 mod quick_commands;
 mod quick_search;
 mod quicklook;
+mod seer;
 mod run_names;
 mod settings_rows;
 mod search_kinds;
