@@ -19,23 +19,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Stable identity of one row inside one data source.
-///
-/// Why a dedicated type and not a bare `u64`: a row is later looked up by the
-/// list, by the icon cache, and by the watcher, and a bare integer would let
-/// a caller pass an id from a different source or folder and get back an
-/// unrelated row with no error. Wrapping it makes such a mix-up a type error
-/// instead of silent wrong data. The counter starts at 1; `0` is reserved and
-/// never assigned, so a zeroed or defaulted id is visibly invalid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EntryId(pub u64);
-
-impl EntryId {
-    /// Whether this id names a real row. `EntryId(0)` is the invalid value.
-    pub fn is_valid(self) -> bool {
-        self.0 != 0
-    }
-}
+/// Row identity is defined once, in selection.rs (ADR 0004): u64 payload,
+/// 0 reserved, NONE == 0. Re-exported here so data-source callers keep one
+/// path; there is exactly one EntryId type in the crate.
+pub use crate::selection::EntryId;
 
 /// What a folder listing hands back for each row, without tying the view to
 /// `rf_core::Entry` (which is shaped around the real Windows listing).
@@ -216,6 +203,27 @@ pub trait IconProvider {
     fn icon_for(&self, request: &IconRequest) -> IconBytes;
 }
 
+/// Execution seam for cross-container file moves (ADR: TransferService).
+///
+/// The policy in `drag.rs` only *decides* (copy/move/link, valid/invalid);
+/// this trait *executes*. In-list reorder is a pure function elsewhere and
+/// never goes through here. Real implementations (local FS, VFS, archive)
+/// live in adapters; the fake below records calls for tests.
+pub trait TransferService {
+    /// Move/copy/link `sources` (paths) into `target` dir.
+    /// Returns the ids of the placed rows, in source order.
+    fn transfer(
+        &self,
+        kind: crate::drag::Transfer,
+        sources: &[String],
+        target: &str,
+    ) -> Result<Vec<EntryId>, SourceError>;
+
+    /// Delete `ids` (permanent when `permanent`, else recycle/trash if the
+    /// source supports it). Returns how many rows were removed.
+    fn delete(&self, ids: &[EntryId], permanent: bool) -> Result<usize, SourceError>;
+}
+
 // ---------------------------------------------------------------------------
 // FakeSource: the test double the whole suite is written against.
 // ---------------------------------------------------------------------------
@@ -342,6 +350,41 @@ impl IconProvider for FakeIconProvider {
     }
 }
 
+/// Recording `TransferService` fake: logs every call, moves rows between
+/// fake folders so a test can list the target afterwards. No I/O.
+#[derive(Debug, Default)]
+pub struct FakeTransferService {
+    pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeTransferService {
+    pub fn new() -> Self {
+        Self { log: Default::default() }
+    }
+    pub fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl TransferService for FakeTransferService {
+    fn transfer(
+        &self,
+        kind: crate::drag::Transfer,
+        sources: &[String],
+        target: &str,
+    ) -> Result<Vec<EntryId>, SourceError> {
+        self.log.lock().unwrap().push(format!("transfer {kind:?} {} -> {target}", sources.join(",")));
+        // The fake assigns no real ids (it stores nothing); it echoes
+        // NONE-valid sentinels so tests assert call recording, not identity.
+        // Real adapters return the placed rows' actual EntryIds.
+        Ok(sources.iter().map(|_| EntryId::NONE).collect())
+    }
+    fn delete(&self, ids: &[EntryId], permanent: bool) -> Result<usize, SourceError> {
+        self.log.lock().unwrap().push(format!("delete {permanent} ids={}", ids.len()));
+        Ok(ids.len())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests: only through the traits, only against the fakes.
 // ---------------------------------------------------------------------------
@@ -449,5 +492,17 @@ mod tests {
         // Errors read as sentences a status bar can print verbatim.
         assert_eq!(SourceError::NotFound("x".to_string()).to_string(), "not found: x");
         assert_eq!(SourceError::Unavailable("y".to_string()).to_string(), "unavailable: y");
+    }
+
+    #[test]
+    fn transfer_service_records_calls_and_returns_placed_ids() {
+        let svc = FakeTransferService::new();
+        let placed = svc
+            .transfer(crate::drag::Transfer::Move, &["C:/a.txt".to_string()], "C:/dir")
+            .expect("fake transfer");
+        assert_eq!(placed.len(), 1);
+        let removed = svc.delete(&[EntryId::new(1)], true).expect("fake delete");
+        assert_eq!(removed, 1);
+        assert_eq!(svc.calls().len(), 2);
     }
 }

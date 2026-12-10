@@ -278,6 +278,37 @@ pub fn drop_index(y: f32, count: usize) -> usize {
     rel.clamp(0, count as i64) as usize
 }
 
+/// Applies `drop_index` as a reorder: removes `ids` (in their original
+/// relative order) and reinserts them at `slot` of the remaining list.
+/// `slot` was computed against the full list (see [`drop_index`]), so the
+/// dragged block is discounted when the slot sits after the block.
+/// [Pure.] This is the in-list reorder the `TransferService` never sees.
+pub fn move_to_index(ids: &[crate::selection::EntryId], dragged: &[crate::selection::EntryId], slot: usize) -> Vec<crate::selection::EntryId> {
+    use crate::selection::EntryId;
+    let dragged_set: std::collections::HashSet<EntryId> = dragged.iter().copied().collect();
+    let block: Vec<EntryId> = ids.iter().copied().filter(|id| dragged_set.contains(id)).collect();
+    if block.is_empty() {
+        return ids.to_vec();
+    }
+    let mut rest: Vec<EntryId> = ids.iter().copied().filter(|id| !dragged_set.contains(id)).collect();
+    // Slot counted dragged rows before it; discount them to land in rest.
+    let before = ids.iter().take(slot.min(ids.len())).filter(|id| dragged_set.contains(*id)).count();
+    let at = slot.saturating_sub(before).min(rest.len());
+    for (i, id) in block.iter().enumerate() {
+        rest.insert(at + i, *id);
+    }
+    rest
+}
+
+/// End-to-end in-list drop: pointer `y` over `ids` -> [`drop_index`] slot
+/// -> [`move_to_index`] reorder. This is the single entry a drop handler
+/// calls; the placeholder bar and the reorder share the same slot.
+/// [Pure.]
+pub fn apply_drop(ids: &[crate::selection::EntryId], dragged: &[crate::selection::EntryId], y: f32) -> Vec<crate::selection::EntryId> {
+    let slot = drop_index(y, ids.len());
+    move_to_index(ids, dragged, slot)
+}
+
 /// The header mark for each of the 12 columns, in [`header_labels`] order
 /// (Name first): the sorted column gets the arrow from
 /// [`columns::sort_icon`], every other column gets none. [Pure.]
@@ -790,6 +821,39 @@ mod tests {
         assert_eq!(drop.h, DROP_STRIP_W);
         // No drag: no placeholder.
         assert!(render_frame(&state()).drop.is_none());
+    }
+
+    #[test]
+    fn view_move_to_index_reorders_the_dragged_block() {
+        let ids = [EntryId::new(1), EntryId::new(2), EntryId::new(3), EntryId::new(4)];
+        // Drag row 2 (id 2) to the end.
+        assert_eq!(
+            move_to_index(&ids, &[EntryId::new(2)], 4),
+            [EntryId::new(1), EntryId::new(3), EntryId::new(4), EntryId::new(2)]
+        );
+        // Drag the block {2,3} to the top.
+        assert_eq!(
+            move_to_index(&ids, &[EntryId::new(2), EntryId::new(3)], 0),
+            [EntryId::new(2), EntryId::new(3), EntryId::new(1), EntryId::new(4)]
+        );
+        // Nothing dragged: identity.
+        assert_eq!(move_to_index(&ids, &[], 2), ids);
+    }
+
+    #[test]
+    fn view_apply_drop_feeds_the_pointer_slot_into_the_reorder() {
+        let ids = [EntryId::new(1), EntryId::new(2), EntryId::new(3), EntryId::new(4)];
+        // Pointer below the last row: slot == count, row 1 ends up last.
+        let below = HEADER_H + 4. as f32 * ROW_H + 10.;
+        assert_eq!(
+            apply_drop(&ids, &[EntryId::new(1)], below),
+            [EntryId::new(2), EntryId::new(3), EntryId::new(4), EntryId::new(1)]
+        );
+        // Pointer at the first row's top edge: block {3,4} goes first.
+        assert_eq!(
+            apply_drop(&ids, &[EntryId::new(3), EntryId::new(4)], HEADER_H),
+            [EntryId::new(3), EntryId::new(4), EntryId::new(1), EntryId::new(2)]
+        );
     }
 
     #[test]

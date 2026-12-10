@@ -65,6 +65,27 @@ png = "0.18"
 flate2.workspace = true
 memchr = "2"
 zstd.workspace = true
+# The real-GPUI golden screenshot test (tests/gpui_golden.rs) only: the
+# GPUI-free view model plus GPUI's test-support at the gpui / gpui-platform
+# layer that gpui-kit 0.9.0 re-exports (HeadlessAppContext /
+# capture_screenshot). gpui-kit/test-support itself also forwards to the
+# optional gpui-fast backend, and gpui-fast 0.1.13 pins taffy =0.15.0
+# exactly, which cannot coexist with gpui-pre 0.3.11's taffy ^0.15.0
+# (locked 0.15.1) in this workspace; enabling the two layers below turns
+# on the same capture APIs without that backend.
+browser-core = { path = "../browser-core" }
+gpui-kit = { workspace = true }
+gpui = { version = "=0.3.11", package = "gpui-pre", features = ["test-support"] }
+gpui-platform = { version = "=0.3.11", package = "gpui-pre-platform", features = ["test-support"] }
+
+# Real-renderer golden screenshots, like gpui-kit 0.9.0's rendering test:
+# a self-driving binary, never run by a plain cargo test. Select it
+# explicitly with cargo test -p rf-app --test gpui_golden.
+[[test]]
+name = "gpui_golden"
+test = false
+harness = false
+required-features = ["gpui/test-support", "gpui-platform/test-support"]
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
