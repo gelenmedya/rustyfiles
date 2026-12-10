@@ -113,15 +113,19 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
     if msg != message_id() {
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     }
-    if wp.0 == HSHELL_GETMINRECT && SUPPRESS_MIN_RECT.load(Ordering::Relaxed) && shell_now() == Shell::Explorer {
-        // Explorer's taskbar is hidden: the rectangle Windows would use is the hidden button's place. A third-party
-        // rectangle is ignored, but TRUE stops the native flight, so the window fades instead of flying there. The
-        // window's own rectangle goes in so that an untouched buffer is not left; DWM ignores it in practice.
-        unsafe {
-            let info = &mut *(lp.0 as *mut SHELLHOOKINFO);
-            let _ = GetWindowRect(info.hwnd, &mut info.rc);
+    if wp.0 == HSHELL_GETMINRECT && shell_now() == Shell::Explorer && lp.0 != 0 {
+        let target = unsafe { (*(lp.0 as *const SHELLHOOKINFO)).hwnd.0 as isize };
+        if SUPPRESS_MIN_RECT.load(Ordering::Relaxed) || crate::dock::genie::owns_minimize(target) {
+            // Explorer's taskbar is hidden, or the genie effect has this window's picture ready: the rectangle Windows would
+            // use is the hidden button's place (or a flight the effect plays itself). A third-party rectangle is ignored, but
+            // TRUE stops the native flight. The window's own rectangle goes in so that an untouched buffer is not left; DWM
+            // ignores it in practice.
+            unsafe {
+                let info = &mut *(lp.0 as *mut SHELLHOOKINFO);
+                let _ = GetWindowRect(info.hwnd, &mut info.rc);
+            }
+            return LRESULT(1);
         }
-        return LRESULT(1);
     }
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let changed = {

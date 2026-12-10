@@ -155,6 +155,10 @@ pub struct Keys {
     pub pins_left: bool,
     /// The previews and the menu of the middle island's icons: read from the file when they are asked for.
     pub hover_previews: bool,
+    /// The genie minimize/restore effect: the running dock starts or stops its engine when it reads the file.
+    pub genie: bool,
+    /// The renderer chosen in Settings → Performance: a running genie with the effect on rebuilds its flight for the other one.
+    pub renderer: crate::settings::RendererPref,
     pub app_menu: bool,
     /// The room between the islands opens the dock's menu on a right click: the running dock makes or removes the windows for it.
     pub gap_menu: bool,
@@ -210,6 +214,8 @@ impl Keys {
             labels: s.dock_labels,
             pins_left: s.dock_pins_left,
             hover_previews: s.dock_hover_previews,
+            genie: s.dock_genie,
+            renderer: s.renderer,
             app_menu: s.dock_app_menu,
             gap_menu: s.dock_gap_menu,
             thin_when_maximized: s.dock_thin_when_maximized,
@@ -463,7 +469,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, hover_previews: true, app_menu: true, gap_menu: false, thin_when_maximized: true, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100 }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, hover_previews: true, genie: false, renderer: Default::default(), app_menu: true, gap_menu: false, thin_when_maximized: true, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100 }
     }
 
     #[test]
@@ -496,6 +502,8 @@ mod tests {
             Settings { dock_own_calendar: false, ..base.clone() },
             Settings { dock_own_notifications: false, ..base.clone() },
             Settings { dock_hover_previews: false, ..base.clone() },
+            Settings { dock_genie: true, ..base.clone() },
+            Settings { renderer: crate::settings::RendererPref::Cpu, ..base.clone() },
             Settings { dock_app_menu: false, ..base.clone() },
             Settings { dock_gap_menu: true, ..base.clone() },
             Settings { dock_thin_when_maximized: false, ..base.clone() },
