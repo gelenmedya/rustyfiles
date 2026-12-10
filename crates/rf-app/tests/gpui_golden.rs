@@ -18,6 +18,10 @@
 //! - macOS/Linux: `HeadlessAppContext::with_platform(text_system, assets,
 //!   current_headless_renderer)` + `capture_screenshot(handle).into_raw()`,
 //!   verbatim from gpui-kit 0.9.0 `tests/rendering.rs:51-55,97-99`.
+//!   UNVERIFIED on this machine: the branch below is cfg-excluded on
+//!   Windows, so it has never been compiled or run here; it mirrors
+//!   gpui-kit's shape only. Treat a first Mac/Linux run as a smoke test,
+//!   not as coverage already earned.
 //! - Windows: gpui-kit 0.9.0 supplies no headless renderer there —
 //!   `gpui-pre-platform`'s `current_headless_renderer` returns `Ok(None)`
 //!   on every platform that is not macOS/Linux (gpui_platform.rs:117-120
