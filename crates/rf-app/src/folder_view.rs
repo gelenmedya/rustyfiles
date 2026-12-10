@@ -5124,6 +5124,9 @@ impl FolderView {
         // the icon and the edit box to the left, issue 831)
         let list_check = (show_checkboxes && style == GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
         let corner_check = (show_checkboxes && !renaming_here && style != GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
+        let inline_compare = (!renaming_here && uses_inline_compare_badge(style))
+            .then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
+            .flatten();
         // (the rename box replaces the name line; the picture stays where it was: it was an empty box, discussion 610)
         let base = if style != GridStyle::Tiles && renaming_here {
             // the rename box replaces the name line
@@ -5170,7 +5173,7 @@ impl FolderView {
             match style {
             // (compact: the 4 px around the picture, the gap under it and half the cell's padding go, see COMPACT_TILE_SAVE)
             GridStyle::Tiles if crate::settings::compact_items() => {
-                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(label).children(size_line)
+                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(label_with_compare(label, inline_compare)).children(size_line)
             }
             // (Photos has no tile of this kind: its pictures are `photo_cell`s, what is not a picture is drawn as Tiles)
             GridStyle::Tiles | GridStyle::Photos => v_flex()
@@ -5178,7 +5181,7 @@ impl FolderView {
                 .gap_1()
                 .items_center()
                 .child(div().size(visual_px + px(4.)).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
-                .child(label)
+                .child(label_with_compare(label, inline_compare))
                 .children(size_line),
             GridStyle::Cards => h_flex()
                 .px_2()
@@ -5191,7 +5194,14 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_1()
+                                .child(div().flex_1().min_w_0().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                                .children(inline_compare),
+                        )
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 ),
             GridStyle::List => h_flex()
@@ -5214,7 +5224,8 @@ impl FolderView {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                         .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
                         .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
-                }),
+                })
+                .children(inline_compare),
         }
         };
         let a11y = (name_text.to_string(), a11y_item_description(e, card_dir_size.as_deref()));
@@ -5305,8 +5316,11 @@ impl FolderView {
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
-        // the mark of a compared split tab (Shift+F2): in the top right corner, as the checkbox is in the top left one
-        let compare_mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        // Inline styles (`List`, `Cards`, `Tiles`) reserve layout space beside the name so compare badges never cover text or thumbnails;
+        // full-bleed `photo_cell`s keep the mark in the top-right corner inside its own card pill.
+        let compare_mark = (!renaming_here && !uses_inline_compare_badge(g.style))
+            .then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
+            .flatten();
         let cell = base
             .id(("cell", vi))
             // the same reading as a Details row (see `render_rows`): the name, then what the file is, its size and date
@@ -5319,7 +5333,9 @@ impl FolderView {
             .w(tile_w)
             .h(row_h - px(4.))
             .when_some(corner_check, |d, c| d.relative().child(div().absolute().top(px(5.)).left(px(5.)).child(c)))
-            .when_some(compare_mark, |d, m| d.relative().child(div().absolute().top(px(5.)).right(px(5.)).child(m)))
+            .when_some(compare_mark, |d, m| {
+                d.relative().child(div().absolute().top(px(5.)).right(px(5.)).rounded_full().bg(p.card_bg).border_1().border_color(p.border).child(m))
+            })
             .rounded(theme::RADIUS)
             // tiles: quiet fill + a thin accent outline (a pill would read as a crop)
             // (while it is renamed the text box's frame is the only one: two frames, one inside the other, discussion 610)
@@ -11522,5 +11538,31 @@ mod heatmap_tests {
         assert_eq!(heat_fill(0, now, false), None);
         // a date in the future (a clock that was ahead) counts as just now
         assert_eq!(heat_fill(now + 3_600_000, now, true).map(|c| c.h), heat_fill(now, now, true).map(|c| c.h));
+    }
+}
+
+/// Returns `true` when the layout reserves inline flex space for the compare badge beside the item label instead of overlaying the cell corner.
+fn uses_inline_compare_badge(style: GridStyle) -> bool {
+    !matches!(style, GridStyle::Photos)
+}
+
+/// Places a compare badge inline beside a grid tile label so it never overlaps the thumbnail or item text.
+fn label_with_compare(label: AnyElement, badge: Option<Stateful<Div>>) -> AnyElement {
+    match badge {
+        Some(badge) => h_flex().w_full().items_start().justify_center().gap_0p5().child(div().flex_1().min_w_0().child(label)).child(badge).into_any_element(),
+        None => label,
+    }
+}
+
+#[cfg(test)]
+mod compare_badge_placement_tests {
+    use super::{GridStyle, uses_inline_compare_badge};
+
+    #[test]
+    fn list_cards_and_tiles_reserve_inline_space_instead_of_corner_overlay() {
+        assert!(uses_inline_compare_badge(GridStyle::List));
+        assert!(uses_inline_compare_badge(GridStyle::Cards));
+        assert!(uses_inline_compare_badge(GridStyle::Tiles));
+        assert!(!uses_inline_compare_badge(GridStyle::Photos));
     }
 }
