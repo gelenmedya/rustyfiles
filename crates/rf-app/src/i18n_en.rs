@@ -3000,4 +3000,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Mono", "Mono"),
     ("Etiketler (ad, sanatçı, kapak)", "Tags (title, artist, cover)"),
     ("Koru", "Keep"),
+    ("Bu klasörde uzantıları gizle", "Hide extensions in this folder"),
 ];
