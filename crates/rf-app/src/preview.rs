@@ -864,11 +864,12 @@ impl Preview {
         self.fetching = false;
         self.play_wait = None;
         // by the path alone (no disk access on the UI thread): a parent named like an archive
-        let in_archive = self.target.as_ref().is_some_and(|(path, _)| path.ancestors().skip(1).any(|a| a.as_os_str().len() > 3 && crate::archive_view::is_browsable(a)));
+        let remote = self.target.as_ref().is_some_and(|(path, _)| rf_win::ftp::is_remote(path));
+        let in_archive = !remote && self.target.as_ref().is_some_and(|(path, _)| path.ancestors().skip(1).any(|a| a.as_os_str().len() > 3 && crate::archive_view::is_browsable(a)));
         self.in_archive = in_archive;
         if let Some((path, e)) = &self.target {
             let p = path.clone();
-            let work: Option<Task<Option<Extra>>> = if e.is_dir() || e.is_cloud_placeholder() {
+            let work: Option<Task<Option<Extra>>> = if e.is_dir() || e.is_cloud_placeholder() || remote {
                 None
             } else if crate::archive_view::is_browsable(path) {
                 Some(cx.background_spawn(async move {
@@ -906,7 +907,7 @@ impl Preview {
         }
         if let Some((path, e)) = &self.target {
             // (an item inside an archive: from its copy, in `copy_arrived`)
-            if is_rich(e) && !e.is_dir() && !e.is_cloud_placeholder() && !in_archive {
+            if is_rich(e) && !e.is_dir() && !e.is_cloud_placeholder() && !in_archive && !remote {
                 let p = path.clone();
                 let p2 = path.clone();
                 let work = cx.background_spawn(async move { rf_win::props::media_props(&p2) });
@@ -927,7 +928,7 @@ impl Preview {
             // a folder inside an archive has no size on disk to walk; with "on request" set, it waits for the pane's button
             // (discussion 1127: a big folder or a share was walked just by being selected)
             let on_request = cx.global::<crate::settings::Settings>().preview_folder_size_on_request;
-            if e.is_dir() && !crate::archive_view::is_browsable_path(path) && !on_request {
+            if e.is_dir() && !crate::archive_view::is_browsable_path(path) && !rf_win::ftp::is_remote(path) && !on_request {
                 self.start_folder_size(path.clone(), cx);
             }
         }
@@ -945,7 +946,7 @@ impl Preview {
             }
         }
         if let Some((path, e)) = &self.target {
-            if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
+            if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && !remote && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
                 let path = path.clone();
                 let p2 = path.clone();
                 let md = is_markdown(e);
@@ -1270,7 +1271,7 @@ impl Render for Preview {
         let hash_section: Option<AnyElement> = if e.is_dir() {
             // a folder's size on request (discussion 1127): the button until it is asked for
             let asked = self.folder_size.as_ref().is_some_and(|(fp, _)| *fp == path);
-            (cx.global::<crate::settings::Settings>().preview_folder_size_on_request && !asked && !crate::archive_view::is_browsable_path(&path)).then(|| {
+            (cx.global::<crate::settings::Settings>().preview_folder_size_on_request && !asked && !crate::archive_view::is_browsable_path(&path) && !rf_win::ftp::is_remote(&path)).then(|| {
                 let path2 = path.clone();
                 div()
                     .id("folder-size-btn")
@@ -1285,8 +1286,8 @@ impl Render for Preview {
                     .on_click(cx.listener(move |this, _, _, cx| this.start_folder_size(path2.clone(), cx)))
                     .into_any_element()
             })
-        } else if rf_win::sftp::is_sftp(&path) {
-            // (no hashes for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379)
+        } else if rf_win::sftp::is_sftp(&path) || rf_win::adb::is_adb(&path) {
+            // (no hashes for a file on an SFTP server or ADB device: hashing reads the file, which is not local, issues 1379, 1677)
             None
         } else {
             let path2 = path.clone();

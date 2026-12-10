@@ -292,7 +292,7 @@ pub(crate) fn check_contents(first: &Entity<FolderView>, second: &Entity<FolderV
     let (l, r) = (first.read(cx), second.read(cx));
     let Some(checks) = l.compare.as_ref().map(|c| c.checks.clone()) else { return };
     let (Some(left_dir), Some(right_dir)) = (l.compared_folder().map(Path::to_path_buf), r.compared_folder().map(Path::to_path_buf)) else { return };
-    if l.loading || r.loading {
+    if l.loading || r.loading || rf_win::ftp::is_remote(&left_dir) || rf_win::ftp::is_remote(&right_dir) {
         return;
     }
     let pairs = {

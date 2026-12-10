@@ -207,8 +207,8 @@ impl Preview {
 
     /// The hash action of the pane: a button that opens the file's hashes in Properties. Folders have none.
     fn wide_hash(&mut self, path: &Path, e: &Entry, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // (none for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379)
-        if e.is_dir() || rf_win::sftp::is_sftp(path) {
+        // (none for a file on an SFTP server or ADB device: hashing reads the file, which is not local, issues 1379, 1677)
+        if e.is_dir() || rf_win::sftp::is_sftp(path) || rf_win::adb::is_adb(path) {
             return None;
         }
         let path2 = path.to_path_buf();
