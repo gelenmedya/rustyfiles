@@ -34,7 +34,12 @@ impl FolderView {
     }
 
     pub(super) fn shows_marking_cursor(&self, vi: usize, window: &Window) -> bool {
-        !self.parent_row_focused && self.uses_keyboard_marks() && self.cursor == Some(vi) && self.focus.is_focused(window)
+        self.marking_cursor_at(vi, self.focus.is_focused(window))
+    }
+
+    /// [`shows_marking_cursor`](Self::shows_marking_cursor) for code that has no `window`, with the focus asked beforehand.
+    pub(super) fn marking_cursor_at(&self, vi: usize, focused: bool) -> bool {
+        !self.parent_row_focused && self.uses_keyboard_marks() && self.cursor == Some(vi) && focused
     }
 
     /// The `[..]` row heads the list: a real folder with a parent, not a file dialog, and the mode on.

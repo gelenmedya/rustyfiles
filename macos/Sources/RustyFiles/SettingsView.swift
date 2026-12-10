@@ -50,6 +50,7 @@ enum SettingsPage: CaseIterable {
 @MainActor
 enum SettingsRow {
     case section(String)
+    case sidebarSectionOrder
     case card(title: String, detail: String?, icon: String?, control: SettingsControl)
     /// A card with a list under it (startup pages, folder aliases, rules…): each entry with a
     /// Remove button, the card's own buttons at its right.
@@ -60,6 +61,7 @@ enum SettingsRow {
     var searchText: String {
         switch self {
         case .section: ""
+        case .sidebarSectionOrder: String(localized: "Sidebar sections").lowercased()
         case .card(let title, let detail, _, _): (title + " " + (detail ?? "")).lowercased()
         case .list(let title, let detail, _, _, _, _, _): (title + " " + (detail ?? "")).lowercased()
         case .table(let title, let detail, _, _, _, _, _): (title + " " + (detail ?? "")).lowercased()
@@ -377,10 +379,8 @@ extension SettingsContent {
                 title: String(localized: "Double-click empty space to go up"), detail: nil, icon: "arrow-up",
                 control: .toggle(get: { AppSettings.doubleClickEmptyGoesUp }, set: { AppSettings.doubleClickEmptyGoesUp = $0 })),
             .card(
-                title: String(localized: "Swipe to go back and forward"),
-                detail: String(localized: "Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings."),
-                icon: "move-horizontal",
-                control: .toggle(get: { AppSettings.swipeNavigation }, set: { AppSettings.swipeNavigation = $0 })),
+                title: String(localized: "Rename with a slow second click"), detail: String(localized: "A click on the name of the item already selected starts renaming it, as in Finder."), icon: "text-cursor-input",
+                control: .toggle(get: { AppSettings.slowClickRename }, set: { AppSettings.slowClickRename = $0 })),
             .card(
                 title: String(localized: "Typing in a folder"), detail: String(localized: "What is typed in the search box filters this folder; Enter searches the subfolders too."), icon: "keyboard",
                 control: .choice(
@@ -416,6 +416,9 @@ extension SettingsContent {
                 title: String(localized: "Calculate folder sizes"), detail: String(localized: "The Size column shows each folder’s total, worked out in the background."),
                 icon: "calculator",
                 control: .toggle(get: { AppSettings.autoFolderSizes }, set: { AppSettings.autoFolderSizes = $0 })),
+            .card(
+                title: String(localized: "At the top of a drive too"), detail: String(localized: "Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk."), icon: "hard-drive",
+                control: .toggle(get: { AppSettings.folderSizesAtDriveTop }, set: { AppSettings.folderSizesAtDriveTop = $0 })),
             .card(
                 title: String(localized: "On network drives too"), detail: String(localized: "Off, folder sizes are calculated on this Mac's drives only, and network shares are left alone"), icon: "network",
                 control: .toggle(get: { AppSettings.folderSizesOnNetwork }, set: { AppSettings.folderSizesOnNetwork = $0 })),
@@ -1006,7 +1009,12 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
     @objc private func settingsChanged(_ note: Notification) {
         // a setting can decide which rows a page has: rebuilt, unless a slider or the colour
         // panel is being dragged
-        if !["surfaceWash", "accent", "listBackground", "listImageVisibility"].contains(AppSettings.changedKey(note)) {
+        let key = AppSettings.changedKey(note)
+        if key == "sidebarSectionOrder" {
+            for (_, view) in rows { (view as? SidebarSectionOrderView)?.reloadOrder() }
+            return
+        }
+        if !["surfaceWash", "accent", "listBackground", "listImageVisibility"].contains(key) {
             let y = scroll.contentView.bounds.origin.y
             rebuild()
             layoutSubtreeIfNeeded()
@@ -1111,6 +1119,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
             let v: NSView
             switch row {
             case .section(let title): v = SectionHeader(title)
+            case .sidebarSectionOrder: v = SidebarSectionOrderView()
             case .card(let title, let detail, let icon, let control):
                 let card = SettingsCardView(title: title, detail: detail, icon: icon, control: make(control))
                 // a choice with examples says in its card what the chosen one looks like
@@ -1192,6 +1201,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
         let minWidth = rows.reduce(CGFloat(0)) { acc, item in
             if let card = item.1 as? SettingsCardView { return max(acc, card.minWidth) }
             if let list = item.1 as? SettingsListCard { return max(acc, list.minWidth) }
+            if let order = item.1 as? SidebarSectionOrderView { return max(acc, order.minWidth) }
             return acc
         }
         let width = max(min(avail - 48, 980), minWidth)
@@ -1202,6 +1212,8 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
                 h = card.height(for: width)
             } else if let list = v as? SettingsListCard {
                 h = list.height(for: width)
+            } else if let order = v as? SidebarSectionOrderView {
+                h = order.height(for: width)
             } else {
                 h = 20 + 20 + 4
             }

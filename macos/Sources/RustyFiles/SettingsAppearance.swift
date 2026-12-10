@@ -166,10 +166,39 @@ extension AppSettings {
         }
     }
 
+    // Match the original sidebar order, independent of the old settings toggle order.
+    static let defaultSidebarSectionOrder: [SidebarSection] = [.libraries, .pinned, .cloud, .drives, .tree, .tags]
+
+    static func normalizedSidebarSectionOrder(_ saved: [String]) -> [SidebarSection] {
+        var seen = Set<SidebarSection>()
+        return (saved.compactMap(SidebarSection.init(rawValue:)) + defaultSidebarSectionOrder)
+            .filter { seen.insert($0).inserted }
+    }
+
+    static var sidebarSectionOrder: [SidebarSection] {
+        get { normalizedSidebarSectionOrder(d.stringArray(forKey: "sidebarSectionOrder") ?? []) }
+        set { store(newValue == defaultSidebarSectionOrder ? nil : newValue.map(\.rawValue), "sidebarSectionOrder") }
+    }
+
     /// The folder tree is off unless asked for, as on Windows.
     static func showsSection(_ s: SidebarSection) -> Bool {
         if s == .tree { return d.bool(forKey: "sidebarTree") }
         return !(d.stringArray(forKey: "sidebarHidden") ?? []).contains(s.rawValue)
+    }
+
+    /// Section disclosure is sidebar state, saved across launches (issue 1050).
+    private static var foldedSidebarSections: Set<String> {
+        Set(d.stringArray(forKey: "sidebarFolded") ?? [])
+    }
+
+    static func isSidebarSectionFolded(_ section: SidebarSection) -> Bool {
+        foldedSidebarSections.contains(section.rawValue)
+    }
+
+    static func toggleSidebarSection(_ section: SidebarSection) {
+        var folded = foldedSidebarSections
+        if folded.remove(section.rawValue) == nil { folded.insert(section.rawValue) }
+        store(folded.isEmpty ? nil : folded.sorted(), "sidebarFolded")
     }
 
     /// The tree opens down to the folder shown.
@@ -382,10 +411,7 @@ extension SettingsContent {
                 (String(localized: "Remove"), { i in var l = QuickCommands.all; if l.indices.contains(i) { l.remove(at: i); QuickCommands.all = l } }),
             ],
             buttons: [(String(localized: "Add command…"), { QuickCommands.edit(nil) })]))
-        rows.append(.section(String(localized: "Sidebar sections")))
-        rows += AppSettings.SidebarSection.allCases.filter { $0 != .tags || TagsSupport.ready }.map { s in
-            .card(title: s.title, detail: nil, icon: nil, control: .toggle(get: { AppSettings.showsSection(s) }, set: { AppSettings.setShowsSection(s, $0) }))
-        }
+        rows.append(.sidebarSectionOrder)
         rows.append(.card(
             title: String(localized: "Compact sidebar"), detail: String(localized: "The sidebar's rows get thinner; more places show without scrolling"), icon: nil,
             control: .toggle(get: { AppSettings.compactSidebar }, set: { AppSettings.compactSidebar = $0 })))
