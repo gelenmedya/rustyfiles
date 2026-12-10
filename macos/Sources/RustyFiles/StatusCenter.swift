@@ -496,8 +496,7 @@ final class FerryQuestions {
         p.isMovable = false
         let backdrop: NSView
         if AppSettings.isGlass {
-            let g = NSGlassEffectView()
-            g.cornerRadius = 16
+            let g = GlassBackground(cornerRadius: 16)
             backdrop = g
         } else {
             let v = NSVisualEffectView()
