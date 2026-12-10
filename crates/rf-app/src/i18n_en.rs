@@ -2495,6 +2495,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Geri Dönüşüm Kutusu ve İndirilenler'i gizle", "Hide the Recycle Bin and Downloads"),
     ("Orta adanın sonundaki Geri Dönüşüm Kutusu ve İndirilenler simgeleri gösterilmez.", "The Recycle Bin and Downloads icons at the end of the middle island are not shown."),
     ("Sabitlenenlerle çalışanlar arasında ayırıcı", "Divider between pinned and running apps"),
+    // (the genie effect: English until the maintainer gives the Turkish, as with the badges below)
+    ("Genie minimize and restore (experimental)", "Genie minimize and restore (experimental)"),
+    (
+        "A minimized window shrinks into its dock icon and unfolds back out when restored, instead of Windows' own minimize animation. Experimental: only for apps whose icon the dock knows, on the main screen. It follows the general animation setting. Off: Windows' own animation stays.",
+        "A minimized window shrinks into its dock icon and unfolds back out when restored, instead of Windows' own minimize animation. Experimental: only for apps whose icon the dock knows, on the main screen. It follows the general animation setting. Off: Windows' own animation stays.",
+    ),
     // (issue 705: the Turkish is the maintainer's to give; until then the key is the English)
     ("Show the badges apps put on their taskbar buttons", "Show the badges apps put on their taskbar buttons"),
     (
