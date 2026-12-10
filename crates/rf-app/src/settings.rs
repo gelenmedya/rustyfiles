@@ -1360,6 +1360,8 @@ pub struct Settings {
     pub directlook_enabled: bool,
     /// Space hands the file to QuickLook (QL-Win) instead of DirectLook (`quicklook`).
     pub space_quicklook: bool,
+    /// Space hands the file to Seer (1218.io) instead of DirectLook (`seer`).
+    pub space_seer: bool,
 
     // ---- Quick search (quick_search.rs)
     /// A global shortcut opens the quick search: apps, files, bookmarks, the web.
@@ -1868,6 +1870,7 @@ impl Default for Settings {
             git_integration: true,
             show_flatten: false,
             space_quicklook: false,
+            space_seer: false,
             directlook_enabled: true,
             quick_search: true,
             quick_search_keys: "alt-space".into(),
