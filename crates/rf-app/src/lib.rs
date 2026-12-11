@@ -451,12 +451,35 @@ fn open_main_window_in_front_with_start(
     Some(outcome)
 }
 
+/// Starts main-process background services (Explorer window catch, Win+E keylayer, state pipe, Dock, organizer, Ferry)
+/// once for the primary single-instance process. Idempotent: safe to call both at startup and when a `--pick` /
+/// `--quick-search` primary process later opens a main window or stays in the notification area.
+pub(crate) fn activate_main_services(cx: &mut App) {
+    if !background::try_activate_main_services() {
+        return;
+    }
+    let s = cx.global::<settings::Settings>().clone();
+    log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
+    background::sync_explorer_catch(s.catch_explorer_windows);
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
+        state_api::apply(s.state_api, cx);
+    }
+    dock::control::start_if_wanted(&s);
+    // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)
+    shell::keylayer::watch_main(cx);
+    // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
+    organizer::init(cx);
+    // Ferry (off until the user turns it on): only the main process listens
+    ferry::init(cx);
+}
+
 fn open_main_window_handle(
     start: workspace::WindowStart,
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    activate_main_services(cx);
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
@@ -1086,7 +1109,7 @@ pub fn main() {
             rf_win::single_instance::Role::Primary(guard) => Some(guard),
         }
     };
-    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
     let (ipc_tx, ipc_rx) = futures::channel::mpsc::unbounded::<String>();
     // second launches: each comes with the acknowledgement it waits for (the other senders of ipc_tx need none)
     let (launch_tx, launch_rx) = futures::channel::mpsc::unbounded::<(String, rf_win::handover::Ack)>();
@@ -1230,18 +1253,18 @@ pub fn main() {
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
             return;
         }
+        background::allow_main_services_promotion(promotable_primary);
         // the dock, when the setting is on (a separate process, started off the UI thread; it keeps running without us)
-        // (not for a picker or the quick search started on their own, not for a test copy)
+        // (not for a transient picker or quick search unless it became the primary background/main instance, not for a test copy)
         // the read-only state pipe for the user's scripts, when it is on (issue 690); a test copy only when told to
         // (RUSTYFILES_STATE_API=1): its pipe would take the user's name from the real app
-        if pick.is_none() && !quick_search && (std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some()) {
+        if background::should_activate_main_services_at_start(pick.is_some(), quick_search, cx.global::<settings::Settings>().run_in_background) {
+            activate_main_services(cx);
+        }
+        // Test copies (`multi == true`) explicitly asking for the state pipe still get it when not a picker / quick search.
+        if !promotable_primary && pick.is_none() && !quick_search && std::env::var_os("RUSTYFILES_STATE_API").is_some() {
             let on = cx.global::<settings::Settings>().state_api;
             state_api::apply(on, cx);
-        }
-        if pick.is_none() && !quick_search && !multi {
-            dock::control::start_if_wanted(cx.global::<settings::Settings>());
-            // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)
-            shell::keylayer::watch_main(cx);
         }
         // updates from GitHub Releases (installed copies only)
         installer::set_beta_updates(cx.global::<settings::Settings>().beta_updates);
@@ -1304,12 +1327,6 @@ pub fn main() {
         // With "run in the background" on, the app stays in the notification area instead.
         background::init(cx);
         quick_search::init(cx);
-        // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
-        if primary_instance {
-            organizer::init(cx);
-            // Ferry (off until the user turns it on): only the main process listens
-            ferry::init(cx);
-        }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
