@@ -147,15 +147,19 @@ impl Folder {
     pub fn gathered(
         label: String, paths: Vec<String>, column: SortColumn, ascending: bool, folders_first: bool, show_hidden: bool,
     ) -> Arc<Self> {
-        let found: Vec<(PathBuf, Entry)> = paths
-            .par_iter()
-            .filter_map(|p| {
-                let p = PathBuf::from(p);
-                let dir = p.parent()?.to_path_buf();
-                let e = entry(&dir, p.file_name()?)?;
-                Some((dir, e))
-            })
-            .collect();
+        let one = |p: &String| {
+            let p = PathBuf::from(p);
+            let dir = p.parent()?.to_path_buf();
+            let e = entry(&dir, p.file_name()?)?;
+            Some((dir, e))
+        };
+        // A short list is read on this thread: while a search runs its walk keeps every thread of
+        // the pool busy, and the first hits shown while it goes on would wait for the walk's end.
+        let found: Vec<(PathBuf, Entry)> = if paths.len() <= 2000 {
+            paths.iter().filter_map(one).collect()
+        } else {
+            paths.par_iter().filter_map(one).collect()
+        };
         let (homes, entries): (Vec<PathBuf>, Vec<Entry>) = found.into_iter().unzip();
         let folder = Folder { path: PathBuf::from(label), entries, order: RwLock::new(Vec::new()), homes, dir_sizes: Default::default() };
         folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
@@ -232,21 +236,26 @@ impl Folder {
         });
         // a part of the name, a * / ? pattern, ext:pdf or kind:video (see namequery)
         let query = crate::namequery::NameQuery::parse(&filter);
-        let mut idx: Vec<u32> = (0..self.entries.len() as u32)
-            .into_par_iter()
-            .filter(|&i| {
-                let e = &self.entries[i as usize];
-                (show_hidden || !e.is_hidden())
-                    && (show_system_files() || !is_system_file(&e.name))
-                    && (query.is_empty() || query.matches(e.shown()))
-            })
-            .collect();
+        let keep = |&i: &u32| {
+            let e = &self.entries[i as usize];
+            (show_hidden || !e.is_hidden())
+                && (show_system_files() || !is_system_file(&e.name))
+                && (query.is_empty() || query.matches(e.shown()))
+        };
+        // A short list is arranged on this thread: a search's walk keeps every thread of the pool
+        // busy, and the first hits shown while it goes on would wait for the walk's end.
+        let small = self.entries.len() <= 2000;
+        let mut idx: Vec<u32> = if small {
+            (0..self.entries.len() as u32).filter(keep).collect()
+        } else {
+            (0..self.entries.len() as u32).into_par_iter().filter(keep).collect()
+        };
         // by size, a folder counts with the size worked out for it; one not counted yet goes
         // last, whichever way the column is sorted (issue 1348: folders stayed in name order)
         let sizes = self.dir_sizes.read().unwrap().clone();
         let by_size = matches!(column, SortColumn::Size) && !sizes.is_empty();
         let size_of = |e: &Entry| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) };
-        idx.par_sort_unstable_by(|&a, &b| {
+        let cmp = |&a: &u32, &b: &u32| -> std::cmp::Ordering {
             let (ea, eb) = (&self.entries[a as usize], &self.entries[b as usize]);
             if by_size && (ea.is_dir() || eb.is_dir()) {
                 if folders_first && ea.is_dir() != eb.is_dir() {
@@ -264,7 +273,8 @@ impl Folder {
                 Some(t) => spec.compare_key(ea, eb).then_with(|| t.compare(ea, eb)),
                 None => spec.compare(ea, eb),
             }
-        });
+        };
+        if small { idx.sort_unstable_by(cmp) } else { idx.par_sort_unstable_by(cmp) }
         *self.order.write().unwrap() = idx;
     }
 }
