@@ -135,6 +135,8 @@ pub struct TrayState {
     drag: Option<Drag>,
     kb: Option<Keyboard>,
     poll: Option<Task<()>>,
+    /// The overflow panel's close that waits for a double click (`close_unless_double`); dropped (cancelled) by the next press.
+    close_wait: Option<Task<()>>,
     kb_watch: Option<Task<()>>,
     _sub: Option<tray_source::Subscription>,
 }
@@ -290,6 +292,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         drag: None,
         kb: None,
         poll: None,
+        close_wait: None,
         kb_watch: None,
         _sub: sub,
     });
@@ -847,6 +850,8 @@ pub fn press(src: Source, button: PointerButton, count: usize, cx: &mut App) {
         },
     };
     super::tray_tip::press(cx);
+    // (a new press decides for itself what becomes of the panel: a right click holds it for the menu, a drag keeps it, issue 1964)
+    cx.global_mut::<TrayState>().close_wait = None;
     cx.global_mut::<TrayState>().press = Some(PressState { press: Press { button, count, at, dragging: false }, source: src, key, id });
     let task = cx.spawn(async move |cx| {
         loop {
@@ -976,14 +981,35 @@ fn finish_click(ps: &PressState, cursor: (i32, i32), cx: &mut App) {
     let kind = ts::pointer_click(ps.press.button, ps.press.count);
     deliver(icon, kind, cursor, cx);
     // What was chosen in the panel puts the panel away. A right click is not a choice yet: it asks the program for its menu, and the
-    // panel stays up while that menu is.
+    // panel stays up while that menu is. A single left click may be the first half of a double click: the panel waits for the second.
     if matches!(ps.source, Source::Overflow(_)) {
         if ts::asks_for_menu(kind) {
             super::panel::hold_for_menu(cx);
+        } else if ts::may_become_double(kind) {
+            close_unless_double(cx);
         } else {
             super::panel::close(CloseCause::Chosen, cx);
         }
     }
+}
+
+/// Puts the overflow panel away after the system's double-click time, unless it went in the meantime (issue 1964: closed at once, the
+/// panel took the second press of a double click away, so a program that opens its window only on a double click could not be opened
+/// from it). Any press in the meantime cancels the wait (`press`): a double click on the same icon then closes the panel at once, a
+/// right click holds it for the program's menu, a click on another icon starts its own wait. A program that comes to the front closes
+/// it as any lost foreground does.
+fn close_unless_double(cx: &mut App) {
+    let Some(opening) = super::panel::overflow_opening(cx) else { return };
+    let wait = Duration::from_millis(u64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }));
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| {
+            if super::panel::overflow_opening(cx) == Some(opening) {
+                super::panel::close(CloseCause::Chosen, cx);
+            }
+        });
+    });
+    cx.global_mut::<TrayState>().close_wait = Some(task);
 }
 
 fn deliver(icon: usize, kind: ClickKind, at: (i32, i32), cx: &App) {
@@ -1221,6 +1247,7 @@ mod tests {
             drag: None,
             kb: None,
             poll: None,
+            close_wait: None,
             kb_watch: None,
             _sub: None,
         }

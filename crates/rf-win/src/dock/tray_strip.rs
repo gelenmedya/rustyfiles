@@ -299,7 +299,7 @@ pub fn picture_size(wanted: f32, own_px: u32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod picture_size_tests {
-    use super::{ClickKind, PointerButton, asks_for_menu, picture_size, pointer_click};
+    use super::{ClickKind, PointerButton, asks_for_menu, may_become_double, picture_size, pointer_click};
 
     /// The compact tray: 18 px a cell instead of 24, the picture (16) still inside it. (The switch itself is one value for the whole
     /// process and is not flipped here: other tests of this file lay strips out at the same time.)
@@ -319,6 +319,18 @@ mod picture_size_tests {
             assert!(!asks_for_menu(kind), "{kind:?} puts the panel away");
         }
         assert!(asks_for_menu(pointer_click(PointerButton::Right, 1)) && asks_for_menu(pointer_click(PointerButton::Right, 2)));
+    }
+
+    /// Issue 1964: only a single left click can be the first half of a double click; the double click itself, the middle button and the
+    /// keyboard put the panel away at once.
+    #[test]
+    fn only_a_single_left_click_may_become_a_double_click() {
+        assert!(may_become_double(pointer_click(PointerButton::Left, 1)));
+        assert!(may_become_double(pointer_click(PointerButton::Left, 3)), "the third press starts a new click");
+        assert!(!may_become_double(pointer_click(PointerButton::Left, 2)));
+        for kind in [ClickKind::Right, ClickKind::Middle, ClickKind::KeySelect, ClickKind::KeyContext] {
+            assert!(!may_become_double(kind), "{kind:?}");
+        }
     }
 
     #[test]
@@ -623,9 +635,17 @@ pub fn pointer_click(button: PointerButton, click_count: usize) -> ClickKind {
 }
 
 /// Whether a click with the pointer asks the program for its own menu (the right button). The panel of hidden icons stays up for
-/// such a click while the menu is up (`dock::panel::menu_hold`); every other click is a choice and puts the panel away.
+/// such a click while the menu is up (`dock::panel::menu_hold`); every other click is a choice and puts the panel away (a single left
+/// click after the double-click time, [`may_become_double`]).
 pub fn asks_for_menu(kind: ClickKind) -> bool {
     kind == ClickKind::Right
+}
+
+/// Whether a click with the pointer may be the first half of a double click. The panel of hidden icons waits the system's double-click
+/// time before it goes after such a click: closed at once, it took the second press away, and a program that opens its window only on a
+/// double click (and does something else on a single one) could not be opened from the panel at all (issue 1964).
+pub fn may_become_double(kind: ClickKind) -> bool {
+    kind == ClickKind::Left
 }
 
 /// How far (logical px) the pointer must go with the button held before a press on an icon is a drag and not a click.

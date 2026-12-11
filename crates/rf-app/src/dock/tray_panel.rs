@@ -101,3 +101,10 @@ pub fn overflow_rect(cx: &App) -> Option<Rect> {
     let p = panel(cx)?;
     (p.open == Some(OVERFLOW)).then_some(p.content)
 }
+
+/// Which opening of the overflow panel is up (`None`: it is closed). A close that waits (`tray_strip::close_unless_double`) acts only on
+/// the opening it was asked for, not on one the user opened since.
+pub fn overflow_opening(cx: &App) -> Option<u64> {
+    let p = panel(cx)?;
+    (p.open == Some(OVERFLOW)).then_some(p.serial)
+}
