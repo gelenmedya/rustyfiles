@@ -6028,8 +6028,9 @@ impl Workspace {
         let position = cx.global::<crate::settings::Settings>().recycle_pin_position.unwrap_or(len).min(len);
         let active = self.active_tab().read(cx).location() == &Location::RecycleBin;
         let accent = p.accent;
+        // in the accent like the other pinned items, instead of the muted grey used beside Settings at the bottom
         let item = self.sidebar_item(
-            "sb-recycle".into(), L::Trash, p.text_secondary, t!("Geri Dönüşüm Kutusu").into(),
+            "sb-recycle".into(), L::Trash, p.accent, t!("Geri Dönüşüm Kutusu").into(),
             Location::RecycleBin, active, true, None, p, cx, &["user-trash"],
         );
         div().id("sb-recycle-pin-wrap").flex_shrink_0()
