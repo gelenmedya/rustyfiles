@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder2,
     KF_FLAG_DEFAULT, SHBindToObject, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS,
     SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
-    FOF_NOCONFIRMATION, FOF_NOERRORUI, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
 use windows::core::{GUID, PCSTR, PCWSTR, s};
@@ -382,16 +382,25 @@ pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> {
     anyhow::ensure!(found.len() <= keys.len(), "more items matched than were asked for");
     // Through the shell's file engine, told not to ask: our own dialog has asked already. The bin's "delete" verb asked again in a
     // window of its own whatever the flags said (seen 2026-12-03: SEE_MASK_FLAG_NO_UI did not keep it away), with no owner, so it
-    // could open behind rustyfiles and look like an empty, frozen dialog (issue 870). The engine's progress belongs to our window.
-    unsafe {
+    // could open behind rustyfiles and look like an empty, frozen dialog (issue 870). The engine's own progress window is left out
+    // too (FOF_SILENT): it still came up empty and frozen, as it opened on the shell thread, which does not paint while the engine
+    // works, and it took the foreground from rustyfiles (issue 870 again in 1.1.6; measured with the test below).
+    let aborted = unsafe {
         let root = Pidl(SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)?);
         let children: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
         let items = SHCreateShellItemArray(Some(root.0), None, Some(&children))?;
-        let op = crate::fileops::new_op(FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0)?;
+        let op = crate::fileops::new_op(FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0 | FOF_SILENT.0)?;
         op.DeleteItems(&items)?;
         op.PerformOperations()?;
-        anyhow::ensure!(!op.GetAnyOperationsAborted()?.as_bool(), "the deletion was cancelled");
-    }
+        op.GetAnyOperationsAborted()?.as_bool()
+    };
+    finish_delete_items(aborted, crate::fastrecycle::notify_bin)
+}
+
+fn finish_delete_items(aborted: bool, notify: impl FnOnce()) -> anyhow::Result<()> {
+    // Deleting bin items through IFileOperation does not update the shell's Recycle Bin icon state on its own (issue 1844).
+    notify();
+    anyhow::ensure!(!aborted, "the deletion was cancelled");
     Ok(())
 }
 
@@ -462,6 +471,28 @@ mod tests {
         assert_eq!(std::fs::read(&arrived).ok().as_deref(), Some(&b"drop me"[..]), "restored under its own name");
         assert!(!list().unwrap().iter().any(|i| i.name == name), "it left the bin");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Issue 870: deleting items from the bin opens no window of the shell's engine. Its progress window, owned by ours, came up
+    /// empty and frozen (the engine runs on the shell thread, which does not paint while it works) and took the foreground.
+    /// Changes the user's bin (one file of this test goes in and is deleted), so it runs only when asked.
+    #[test]
+    #[ignore = "uses the real shell engine and the user's bin"]
+    fn deleting_from_the_bin_opens_no_progress_window() {
+        let dir = std::env::temp_dir().join(format!("rf-bindel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("rf-bindel-{}.txt", std::process::id());
+        std::fs::write(dir.join(&name), b"delete me").unwrap();
+        crate::fileops::delete(&[dir.join(&name)], false).unwrap();
+        let item = list().unwrap().into_iter().find(|i| i.name == name).expect("the file is in the bin");
+        let key = rf_core::recycle_bin::key_of(&item.parsing_path);
+        let (r, seen) = crate::fileops::probe::engine_windows_during(move || {
+            crate::sta::call(std::time::Duration::from_secs(60), move || delete_by_keys(&[key])).map(|r| r.map_err(|e| format!("{e:#}")))
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(r, Some(Ok(())));
+        assert!(!list().unwrap().iter().any(|i| i.name == name), "it left the bin");
+        assert!(!crate::fileops::probe::opened(&seen, "OperationStatusWindow"), "the engine showed its progress window: {seen:?}");
     }
 
     /// Cut in the bin, paste into a folder: the item arrives there under its own name and leaves the bin. Changes the user's bin
@@ -603,5 +634,17 @@ mod tests {
         assert_eq!(e.downcast_ref::<NoShellEngine>().map(|n| n.op), Some(Op::RestoreFromBin));
         let e = with_no_shell(|| delete_by_keys(&["no-such-key".to_string()])).expect_err("refused");
         assert_eq!(e.downcast_ref::<NoShellEngine>().map(|n| n.op), Some(Op::DeleteFromBin));
+    }
+
+    #[test]
+    fn permanent_bin_delete_notifies_shell_icon_on_completion_or_partial_abort() {
+        let mut notified = false;
+        super::finish_delete_items(false, || notified = true).unwrap();
+        assert!(notified);
+
+        let mut aborted_notified = false;
+        let err = super::finish_delete_items(true, || aborted_notified = true).expect_err("aborted returns error");
+        assert!(err.to_string().contains("cancelled"));
+        assert!(aborted_notified);
     }
 }

@@ -478,7 +478,7 @@ impl FolderView {
             let sel = items.to_vec();
             v.push(Item::action(t!("Seçimle klasör oluştur"), icon(L::FolderInput), act(me, move |v, _, cx| v.folder_with_selection(sel.clone(), cx))));
         }
-        if full && single_dir && crate::archive_view::split(&target_dir).is_none() && !rf_win::ftp::is_ftp(&target_dir) {
+        if full && single_dir && crate::archive_view::split(&target_dir).is_none() && !rf_win::ftp::is_remote(&target_dir) {
             let d = target_dir.clone();
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
@@ -706,7 +706,7 @@ impl FolderView {
             v.push(Item::sub(t!("Etiketler"), icon(L::Tag), tag_items(me, items, cx)));
         }
         if mp.select {
-            v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, true, cx)));
+            v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, true, self.is_compared(), cx)));
         }
         if full && mp.shelf && !in_archive {
             let shelf_items = items.to_vec();
@@ -718,6 +718,12 @@ impl FolderView {
         if !self.is_search() && !in_archive && crate::bulk_rename::can_bulk_rename(items) {
             let b = items.to_vec();
             v.push(Item::action(t!("Toplu yeniden adlandır…"), icon(L::PencilLine), act(me, move |_, _, cx| cx.emit(FolderEvent::BulkRename(b.clone())))).hint("F2"));
+        }
+        // "Move to a folder": the selection into one of this folder's own folders, or into a new one made for it, without opening
+        // the folder or cutting and pasting. Only in a plain folder: search results come from many folders, and an FTP server or a
+        // server's list of shares takes no move (as the other pane's move does not). A switch in Settings, off by default
+        if mp.move_to && !in_archive && matches!(self.location(), Location::Path(_)) && !rf_win::ftp::is_ftp(dir) && rf_win::network::server_root(dir).is_none() {
+            v.push(Item::sub(t!("Klasöre taşı"), icon(L::FolderInput), self.move_to_items(me, dir, items)));
         }
         if self.dual && !in_archive {
             let (c, m) = (items.to_vec(), items.to_vec());
@@ -761,6 +767,25 @@ impl FolderView {
         Menu { quick, items: v }
     }
 
+    /// The rows of "Klasöre taşı": a new folder for the selection (made, filled and then named in the list, as "Seçimle klasör
+    /// oluştur" does), then the folders the list shows here. From the loaded listing, so opening the menu reads nothing from the
+    /// disk; the move itself goes through the Status Center (progress, the same-name question, Undo).
+    fn move_to_items(&self, me: &Me, dir: &std::path::Path, items: &[PathBuf]) -> Vec<Item> {
+        let sel = items.to_vec();
+        let mut v = vec![Item::action(t!("Yeni klasör"), icon(L::FolderPlus), act(me, move |v, _, cx| v.folder_with_selection(sel.clone(), cx)))];
+        let shown = self.visible.iter().map(|&ei| self.entry(ei)).filter(|e| e.is_dir()).map(|e| &*e.name);
+        let targets = move_targets(shown, items);
+        if !targets.is_empty() {
+            v.push(Item::Separator);
+        }
+        let folder = MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true));
+        for name in targets {
+            let (sources, dest) = (items.to_vec(), dir.join(&name));
+            v.push(Item::action(name, folder.clone(), move |_, cx| crate::status_center::transfer(cx, Transfer::Move, sources.clone(), dest.clone())));
+        }
+        v
+    }
+
     fn background_menu(&self, me: &Me, dir: &std::path::Path, cx: &mut Context<Self>) -> Menu {
         let mode = self.view_mode;
         let sort = self.sort;
@@ -769,14 +794,14 @@ impl FolderView {
         let mut v: Vec<Item> = Vec::new();
         v.push(Item::sub(t!("Sayfa düzeni"), icon(L::LayoutGrid), layout_items(me, mode, self.grid_style, cx)));
         v.push(Item::sub(t!("Sırala"), icon(L::ArrowUpDown), sort_items(me, sort, self.sort_offers(cx), self.property_sort_items(me, cx))));
-        let mut group_menu = group_items(me, group);
+        let mut group_menu = group_items(me, group, self.items_have_paths());
         group_menu.extend(self.property_group_items(me, cx));
         v.push(Item::sub(t!("Gruplandır"), icon(L::ListTree), group_menu));
         if mp.refresh {
             v.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
         }
         if cx.global::<crate::settings::Settings>().menu.select {
-            v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, !self.selected.is_empty(), cx)));
+            v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, !self.selected.is_empty(), self.is_compared(), cx)));
         }
         v.push(Item::Separator);
         // what Ctrl+Z and Ctrl+Y would do, when there is something (issue 55: Explorer's "Undo Delete")
@@ -795,13 +820,13 @@ impl FolderView {
             v.push(Item::action(t!("Kısayol yapıştır"), icon(L::ClipboardPaste), act(me, |v, w, cx| v.paste_shortcuts(w, cx))).enabled(rf_win::clipboard::has_files()));
         }
         // HyperDownload installed: a link downloaded into this folder (it was only in the command palette)
-        if !in_archive && !rf_win::ftp::is_ftp(dir) && crate::addons::installed(crate::hyperdownload::ID).is_some() {
+        if !in_archive && !rf_win::ftp::is_remote(dir) && crate::addons::installed(crate::hyperdownload::ID).is_some() {
             v.push(Item::action(t!("Bağlantıdan indir…"), icon(L::Download), act(me, |v, w, cx| v.download_from_link(w, cx))));
         }
         let d = dir.to_path_buf();
         v.push(Item::action(t!("Kenar çubuğuna sabitle"), icon(L::Pin), act(me, move |v, _, cx| v.pin(d.clone(), cx))));
         v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))));
-        if !self.is_search() && !crate::archive_view::is_browsable_path(dir) && !rf_win::ftp::is_ftp(dir) {
+        if !self.is_search() && !crate::archive_view::is_browsable_path(dir) && !rf_win::ftp::is_remote(dir) {
             let d = dir.to_path_buf();
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
@@ -903,8 +928,9 @@ fn layout_items(me: &Me, mode: ViewMode, style: crate::folder_view::GridStyle, c
         layout(t!("Liste"), L::TextAlignJustify, ViewMode::Grid, GridStyle::List, "Ctrl+Shift+5"),
         layout(t!("Kartlar"), L::LayoutList, ViewMode::Grid, GridStyle::Cards, "Ctrl+Shift+4"),
         layout(t!("Izgara"), L::LayoutGrid, ViewMode::Grid, GridStyle::Tiles, "Ctrl+Shift+2"),
-        layout(t!("Sütunlar"), L::Columns3, ViewMode::Columns, GridStyle::Tiles, "Ctrl+Shift+3"),
+        // (Photos after the grid and Columns last, the order Ctrl+wheel goes through them, issue 1710)
         layout(t!("Fotoğraflar"), L::Images, ViewMode::Grid, GridStyle::Photos, "Ctrl+Shift+6"),
+        layout(t!("Sütunlar"), L::Columns3, ViewMode::Columns, GridStyle::Tiles, "Ctrl+Shift+3"),
     ]
 }
 
@@ -969,21 +995,47 @@ fn order_items(me: &Me, sort: rf_core::SortSpec) -> Vec<Item> {
     ]
 }
 
-fn group_items(me: &Me, group: GroupBy) -> Vec<Item> {
-    let grp = |label: &str, g: GroupBy| Item::action(label.to_string(), MenuIcon::None, act(me, move |v, _, cx| v.set_group(g, cx))).checked(group == g);
-    vec![
-        grp(t!("Yok"), GroupBy::None),
-        grp(t!("Ad"), GroupBy::Name),
-        grp(t!("Tür"), GroupBy::Type),
-        grp(t!("Değiştirme tarihi"), GroupBy::Modified),
-        grp(t!("Yıl"), GroupBy::Year),
-        grp(t!("Ay"), GroupBy::Month),
-        grp(t!("Gün"), GroupBy::Day),
-        grp(t!("Oluşturma tarihi"), GroupBy::Created),
-        grp(t!("Boyut"), GroupBy::Size),
-        grp(t!("Etiket"), GroupBy::Tag),
-        grp(t!("Klasör"), GroupBy::Folder),
-    ]
+/// Which fixed group keys the Group menu offers. Tag and Folder need file-system paths, so a shell folder without paths (a connected
+/// phone, Network; issue 1084) leaves them out unless one is already active and needs to show its check mark.
+fn group_keys(group: GroupBy, has_paths: bool) -> Vec<GroupBy> {
+    let mut v = vec![
+        GroupBy::None,
+        GroupBy::Name,
+        GroupBy::Type,
+        GroupBy::Modified,
+        GroupBy::Year,
+        GroupBy::Month,
+        GroupBy::Day,
+        GroupBy::Created,
+        GroupBy::Size,
+    ];
+    if has_paths || group == GroupBy::Tag {
+        v.push(GroupBy::Tag);
+    }
+    if has_paths || group == GroupBy::Folder {
+        v.push(GroupBy::Folder);
+    }
+    v
+}
+
+fn group_items(me: &Me, group: GroupBy, has_paths: bool) -> Vec<Item> {
+    let label_of = |g: GroupBy| match g {
+        GroupBy::None => t!("Yok"),
+        GroupBy::Name => t!("Ad"),
+        GroupBy::Type => t!("Tür"),
+        GroupBy::Modified => t!("Değiştirme tarihi"),
+        GroupBy::Year => t!("Yıl"),
+        GroupBy::Month => t!("Ay"),
+        GroupBy::Day => t!("Gün"),
+        GroupBy::Created => t!("Oluşturma tarihi"),
+        GroupBy::Size => t!("Boyut"),
+        GroupBy::Tag => t!("Etiket"),
+        GroupBy::Folder | GroupBy::Property => t!("Klasör"),
+    };
+    group_keys(group, has_paths)
+        .into_iter()
+        .map(|g| Item::action(label_of(g).to_string(), MenuIcon::None, act(me, move |v, _, cx| v.set_group(g, cx))).checked(group == g))
+        .collect()
 }
 
 /// Drop-down menus of the command bar.
@@ -1124,14 +1176,21 @@ impl FolderView {
                     Item::sub(t!("Sırala"), icon(L::ArrowUpDown), sort_items(&me, self.sort, self.sort_offers(cx), self.property_sort_items(&me, cx))),
                     Item::sub(t!("Gruplandır"), icon(L::ListTree), {
                         // (the chosen property columns follow the fixed keys; none chosen: nothing is added)
-                        let mut g = group_items(&me, self.group);
+                        let mut g = group_items(&me, self.group, self.items_have_paths());
                         g.extend(self.property_group_items(&me, cx));
                         g
                     }),
                     Item::Separator,
                 ];
                 v.extend(order_items(&me, self.sort));
-                if !cx.global::<crate::settings::Settings>().sync_layout && matches!(self.location(), Location::Path(_)) {
+                // the "Recent changes heatmap": every item's box tinted by how lately it changed (as One Commander has it); for
+                // every folder, as the alternating rows are
+                v.push(Item::Separator);
+                v.push(
+                    Item::action(t!("Son değişiklikler ısı haritası"), icon(L::CalendarClock), |_, cx| crate::settings::update(cx, |s| s.heatmap = !s.heatmap))
+                        .checked(cx.global::<crate::settings::Settings>().heatmap),
+                );
+                if !cx.global::<crate::settings::Settings>().sync_layout && matches!(self.location(), Location::Path(_) | Location::Shell { .. }) {
                     v.push(Item::Separator);
                     v.push(Item::action(t!("Tüm klasörler için varsayılan yap"), icon(L::CopyCheck), act(&me, |v, _, cx| v.make_layout_default(cx))));
                 }
@@ -1156,6 +1215,13 @@ impl FolderView {
                         .checked(dual)
                         .hint("Ctrl+Shift+D"),
                 );
+                if dual {
+                    v.push(
+                        Item::action(t!("Panelleri karşılaştır"), icon(L::GitCompareArrows), |w, cx| w.dispatch_action(Box::new(crate::actions::ComparePanes), cx))
+                            .checked(self.is_compared())
+                            .hint("Shift+F2"),
+                    );
+                }
                 v.push(Item::action(t!("Raf"), icon(L::Inbox), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleShelf), cx)).checked(shelf));
                 v
             }
@@ -1196,15 +1262,34 @@ fn new_menu_order(labels: &[&str], text_label: &str) -> Vec<Option<usize>> {
     order
 }
 
+/// The most folders "Klasöre taşı" lists. A folder with thousands of folders in it (a node_modules) made a menu that took long to
+/// open and was no way to find one anyway; the list is in name order, so the ones left out are at its end.
+const MOVE_TO_MAX: usize = 300;
+
+/// The folders "Klasöre taşı" offers: `shown` are the names of the folders the list shows, and the selected items are left out (a
+/// folder cannot be moved into itself; Windows' names ignore case). In name order, as the New menu sorts (numbers by their value,
+/// case ignored), at most [`MOVE_TO_MAX`].
+fn move_targets<'a>(shown: impl Iterator<Item = &'a str>, selected: &[PathBuf]) -> Vec<String> {
+    let picked: std::collections::HashSet<String> = selected.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_lowercase()).collect();
+    let mut names: Vec<(String, &str)> = shown.map(|n| (n.to_lowercase(), n)).filter(|(low, _)| !picked.contains(low)).collect();
+    names.sort_by(|a, b| rf_core::sort::natural_cmp(&a.0, &b.0));
+    names.into_iter().take(MOVE_TO_MAX).map(|(_, n)| n.to_string()).collect()
+}
+
 /// "Seç": select all, select none, invert (the same commands as the toolbar's "..." menu); `has_selection` enables "Hiçbirini seçme".
-fn select_items(me: &Me, has_selection: bool, cx: &App) -> Vec<Item> {
-    vec![
+/// In a compared pane (`compared`, Shift+F2) also "Farklı olanları seç".
+fn select_items(me: &Me, has_selection: bool, compared: bool, cx: &App) -> Vec<Item> {
+    let mut v = vec![
         Item::action(t!("Tümünü seç"), icon(L::SquareCheck), act(me, |v, _, cx| v.select_all_items(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+A", cx)),
         Item::action(t!("Hiçbirini seçme"), icon(L::Square), act(me, |v, _, cx| v.select_no_items(cx))).enabled(has_selection),
         Item::action(t!("Seçimi tersine çevir"), icon(L::ArrowLeftRight), act(me, |v, _, cx| v.invert_selected_items(cx))),
         // (discussion 906)
         Item::action(t!("Aynı türdekileri seç"), icon(L::Files), act(me, |v, _, cx| v.select_same_type(cx))).enabled(has_selection),
-    ]
+    ];
+    if compared {
+        v.push(Item::action(t!("Farklı olanları seç"), icon(L::ListChecks), act(me, |v, _, cx| v.select_compare_differences(cx))));
+    }
+    v
 }
 
 fn tag_items(me: &Me, items: &[PathBuf], cx: &App) -> Vec<Item> {
@@ -1935,7 +2020,7 @@ fn archive_password(dest: PathBuf, finish: Finish, first: Option<String>, window
 /// The menus leave their terminal rows out where this is false, and the two launchers below ask it again, so that the toolbar
 /// button, the shortcut and the command palette do nothing there. It asks the disk only for a name that looks like an archive's.
 pub(crate) fn can_open_terminal(dir: &std::path::Path) -> bool {
-    !rf_win::ftp::is_ftp(dir) && rf_win::network::server_root(dir).is_none() && crate::archive_view::split(dir).is_none()
+    !rf_win::ftp::is_remote(dir) && rf_win::network::server_root(dir).is_none() && crate::archive_view::split(dir).is_none()
 }
 
 pub(crate) fn open_terminal(d: PathBuf) {
@@ -2486,7 +2571,7 @@ fn send_to_targets() -> Vec<SendTarget> {
 fn send_to_fits(items: &[PathBuf], cx: &App) -> bool {
     let Some(parent) = items.first().and_then(|p| p.parent()) else { return false };
     cx.global::<crate::settings::Settings>().menu.send_to
-        && !rf_win::ftp::is_ftp(parent)
+        && !rf_win::ftp::is_remote(parent)
         && items.iter().all(|p| p.parent() == Some(parent) && !(crate::archive_view::split(p).is_some() && !p.exists()))
 }
 
@@ -2797,13 +2882,39 @@ impl FolderView {
         let mut menu = Menu::default();
         if !background {
             menu.quick.push(Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
-        }
-        menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
-        if background {
+            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+        } else {
+            // view, sort and group on the folder background, as in a disk folder (issue 1084: a phone's folder had no way to sort)
+            let mp = cx.global::<crate::settings::Settings>().menu.clone();
+            menu.items.push(Item::sub(t!("Sayfa düzeni"), icon(L::LayoutGrid), layout_items(&me, self.view_mode, self.grid_style, cx)));
+            menu.items.push(Item::sub(t!("Sırala"), icon(L::ArrowUpDown), sort_items(&me, self.sort, self.sort_offers(cx), self.property_sort_items(&me, cx))));
+            let mut group_menu = group_items(&me, self.group, self.items_have_paths());
+            group_menu.extend(self.property_group_items(&me, cx));
+            menu.items.push(Item::sub(t!("Gruplandır"), icon(L::ListTree), group_menu));
+            if mp.refresh {
+                menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
+            }
+            if mp.select {
+                menu.items.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(&me, !self.selected.is_empty(), self.is_compared(), cx)));
+            }
+            if mp.show_hidden {
+                menu.items.push(
+                    Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(&me, |v, _, cx| v.toggle_hidden(cx)))
+                        .checked(self.filter.show_hidden)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)),
+                );
+            }
             menu.items.push(Item::Separator);
-            menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
+            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+            own_access_keys(&mut menu.items);
         }
-        let menu_view = fluent_menu::show_context(menu, window.mouse_position(), window, cx);
+        // on the background "more" is held back until non-empty shell verbs arrive, so virtual folders with no background menu never
+        // flash "Show more options" or leave a failed placeholder at the end (issues 368, 1084)
+        let menu_view = if background {
+            fluent_menu::show_context_holding(menu, window.mouse_position(), "more", window, cx)
+        } else {
+            fluent_menu::show_context(menu, window.mouse_position(), window, cx)
+        };
         let target = match items.as_slice() {
             [] => ShellTarget::Background(PathBuf::from(&parsing)),
             [one] => ShellTarget::One(one.clone()),
@@ -3026,5 +3137,58 @@ mod pin_tests {
         assert_eq!(pin_kind(&p(r"C:\Users\me\Desktop\Projects.LNK"), false), Some(true));
         assert_eq!(pin_kind(&p(r"C:\Users\me\Desktop\notes.txt"), false), None);
         assert_eq!(pin_kind(&[PathBuf::from("a.lnk"), PathBuf::from("b.lnk")], false), None);
+    }
+}
+
+#[cfg(test)]
+mod move_to_tests {
+    use super::{MOVE_TO_MAX, move_targets};
+    use std::path::PathBuf;
+
+    #[test]
+    fn folders_in_name_order_without_the_selected_ones() {
+        let shown = ["photos 10", "Archive", "photos 2", "Work", "beta"];
+        let selected = [PathBuf::from(r"C:\x\work"), PathBuf::from(r"C:\x\notes.txt")];
+        // "work" is selected (in other letter case: Windows' names ignore it), and numbers sort by their value
+        assert_eq!(move_targets(shown.into_iter(), &selected), ["Archive", "beta", "photos 2", "photos 10"]);
+    }
+
+    #[test]
+    fn no_folders_no_rows() {
+        assert!(move_targets(std::iter::empty(), &[PathBuf::from(r"C:\x\a.txt")]).is_empty());
+    }
+
+    #[test]
+    fn a_huge_folder_lists_its_first_folders_by_name() {
+        let names: Vec<String> = (0..MOVE_TO_MAX + 50).rev().map(|i| format!("dir {i}")).collect();
+        let got = move_targets(names.iter().map(String::as_str), &[]);
+        assert_eq!(got.len(), MOVE_TO_MAX);
+        assert_eq!(got.first().map(String::as_str), Some("dir 0"));
+        assert_eq!(got.last(), Some(&format!("dir {}", MOVE_TO_MAX - 1)));
+    }
+}
+
+#[cfg(test)]
+mod shell_group_menu_tests {
+    use super::group_keys;
+    use crate::folder_view::GroupBy;
+
+    /// Issue 1084: shell items without a file-system path leave out Tag and Folder grouping unless already active.
+    #[test]
+    fn group_menu_hides_path_only_keys_without_paths() {
+        let shell = group_keys(GroupBy::None, false);
+        assert!(shell.contains(&GroupBy::Modified));
+        assert!(shell.contains(&GroupBy::Created));
+        assert!(!shell.contains(&GroupBy::Tag));
+        assert!(!shell.contains(&GroupBy::Folder));
+
+        let local = group_keys(GroupBy::None, true);
+        assert!(local.contains(&GroupBy::Tag));
+        assert!(local.contains(&GroupBy::Folder));
+
+        // an active grouping stays visible so its check mark shows and the user can switch off it
+        assert!(group_keys(GroupBy::Tag, false).contains(&GroupBy::Tag));
+        assert!(!group_keys(GroupBy::Tag, false).contains(&GroupBy::Folder));
+        assert!(group_keys(GroupBy::Folder, false).contains(&GroupBy::Folder));
     }
 }

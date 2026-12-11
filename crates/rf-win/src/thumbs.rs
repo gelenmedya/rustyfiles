@@ -225,7 +225,29 @@ impl Burst {
     }
 }
 
+/// The folder of [`stand_in`]s.
+fn stand_in_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("rustyfiles-icon-types")
+}
+
+/// A local stand-in whose icon is a type's, for an item the shell cannot be asked about: one on an SFTP server, whose
+/// `sftp://` address the shell takes for a web address and draws as a globe (issue 1379). An empty folder, or an empty file with
+/// the item's extension; made by the worker that asks for its icon. Pure.
+pub fn stand_in(is_dir: bool, ext: &str) -> std::path::PathBuf {
+    // (a server's name may hold what a Windows name cannot: such an extension is left out, and the file has the plain file's icon)
+    let fits = !ext.is_empty() && ext.len() <= 32 && !ext.chars().any(|c| c.is_control() || r#"<>:"/\|?*. "#.contains(c));
+    stand_in_dir().join(match (is_dir, fits) {
+        (true, _) => "folder".to_string(),
+        (false, true) => format!("item.{ext}"),
+        (false, false) => "item".to_string(),
+    })
+}
+
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    if path.starts_with(stand_in_dir()) && !path.exists() {
+        let _ = std::fs::create_dir_all(stand_in_dir());
+        let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
+    }
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);
@@ -281,7 +303,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     // picture leaves it to the shell, as before. Only a folder the shell itself would read it for: a plain folder's picture fills the
     // one slot every plain folder shares, and a NAS's `#recycle` with the Recycle Bin in its desktop.ini gave all of them that icon
     // (issue 917).
-    if matches!(kind, Kind::Icon)
+    if matches!(kind, Kind::Icon | Kind::Thumbnail)
         && std::fs::metadata(path).is_ok_and(|m| folder_has_own_icon(std::os::windows::fs::MetadataExt::file_attributes(&m)))
         && let Some((file, index)) = crate::folder_custom::folder_icon(path)
     {
@@ -728,6 +750,17 @@ mod tests {
         assert!(b.wanted(), "a second clear does not push the end further out");
     }
 
+    #[test]
+    fn a_stand_in_has_the_type_and_nothing_a_windows_name_cannot_hold() {
+        use super::stand_in;
+        assert!(stand_in(true, "txt").ends_with("rustyfiles-icon-types/folder"));
+        assert!(stand_in(false, "txt").ends_with("item.txt"));
+        assert!(stand_in(false, "").ends_with("item"));
+        for odd in ["t:x", "a/b", "x?", "..", "a b", "\u{1}"] {
+            assert!(stand_in(false, odd).ends_with("item"), "{odd}");
+        }
+    }
+
     /// Issue 1440: a JPG the shell gave no thumbnail for showed its icon. Our own decoders make one from the file alone, at the asked
     /// size, upright, whatever Windows' codecs do; only picture types every PC reads are tried this way.
     #[test]
@@ -998,11 +1031,13 @@ mod tests {
         let attrs_of = |p: &Path| unsafe { windows::Win32::Storage::FileSystem::GetFileAttributesW(windows::core::PCWSTR(crate::wide::wide(p).as_ptr())) };
         let (a_plain, a_own) = (attrs_of(&plain), attrs_of(&own));
         let (i_plain, i_own) = (get_image(&plain, 32, Kind::Icon).unwrap(), get_image(&own, 32, Kind::Icon).unwrap());
+        let (t_plain, t_own) = (get_image(&plain, 32, Kind::Thumbnail).unwrap(), get_image(&own, 32, Kind::Thumbnail).unwrap());
         // (the folder is read-only now: take the mark off so that the scratch folder can be removed)
         let _ = crate::folder_custom::set_folder_icon(&own, None);
         let _ = std::fs::remove_dir_all(&base);
         assert!(!folder_has_own_icon(a_plain) && folder_has_own_icon(a_own), "plain {a_plain:#x}, customised {a_own:#x}");
         assert!(i_plain.data != i_own.data, "the customised folder's picture is the plain folder's");
+        assert!(t_plain.data != t_own.data, "the customised folder's thumbnail must keep its custom icon");
     }
 
     /// A desktop.ini in a folder that is neither read-only nor a system folder is not read, as the shell does not read it: the
