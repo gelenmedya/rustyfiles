@@ -39,11 +39,78 @@ impl Default for ClockFormats {
     }
 }
 
-/// Fills a Windows time or date pattern. Understood: `d dd` (day), `M MM` (month number), `y yy yyyy` (year), `h hh` (12 hour clock),
-/// `H HH` (24 hour clock), `m mm`, `s ss`, `t tt` (first letter of, or the whole AM / PM word) and `'quoted text'`. A month or day
-/// NAME (`MMM`, `dddd`) would need the locale's word lists: those are written as their number, which keeps the line short and
-/// readable (the taskbar's own short date never has them). Anything else is copied as it is.
+/// Locale day-of-week and month names (`0 = Monday .. 6 = Sunday`, `0 = January .. 11 = December`), matching Windows `LOCALE_S*NAME1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocaleNames {
+    pub days_full: [String; 7],
+    pub days_short: [String; 7],
+    pub months_full: [String; 12],
+    pub months_short: [String; 12],
+}
+
+impl Default for LocaleNames {
+    fn default() -> Self {
+        Self {
+            days_full: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map(String::from),
+            days_short: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(String::from),
+            months_full: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map(String::from),
+            months_short: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(String::from),
+        }
+    }
+}
+
+/// Day of week for a Gregorian calendar date, `0 = Monday .. 6 = Sunday` (Sakamoto's algorithm).
+pub fn weekday_mon0(year: u16, month: u8, day: u8) -> usize {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let m = (month as usize).clamp(1, 12);
+    let d = i32::from(day.clamp(1, 31));
+    let mut y = i32::from(year);
+    if m < 3 {
+        y -= 1;
+    }
+    let sun0 = (y + y / 4 - y / 100 + y / 400 + T[m - 1] + d).rem_euclid(7) as usize;
+    (sun0 + 6) % 7
+}
+
+fn is_leap_year(year: u16) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+fn day_of_year(year: u16, month: u8, day: u8) -> u16 {
+    const CUM: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let m = (month as usize).clamp(1, 12);
+    let leap = u16::from(m > 2 && is_leap_year(year));
+    CUM[m - 1] + leap + u16::from(day.clamp(1, 31))
+}
+
+/// ISO-8601 week number (`1..=53`) for a Gregorian calendar date.
+pub fn iso_week_number(year: u16, month: u8, day: u8) -> u8 {
+    let doy = i32::from(day_of_year(year, month, day));
+    let dow = weekday_mon0(year, month, day) as i32 + 1; // 1 = Mon .. 7 = Sun
+    let w = (doy - dow + 10) / 7;
+    if w < 1 {
+        let prev = year.saturating_sub(1);
+        return iso_week_number(prev, 12, 31);
+    }
+    if w == 53 {
+        let dec31_dow = weekday_mon0(year, 12, 31) as i32 + 1;
+        if dec31_dow < 4 {
+            return 1;
+        }
+    }
+    w as u8
+}
+
+/// Fills a Windows time or date pattern. Understood: `d dd` (day), `ddd dddd` (weekday name when `names` is given, else day number),
+/// `M MM` (month number), `MMM MMMM` (month name when `names` is given, else month number), `y yy yyyy` (year), `h hh` (12 hour clock),
+/// `H HH` (24 hour clock), `m mm`, `s ss`, `t tt` (first letter of, or the whole AM / PM word) and `'quoted text'`. Anything else is
+/// copied as it is.
 pub fn format_pattern(pattern: &str, t: &ClockTime, am: &str, pm: &str) -> String {
+    format_pattern_named(pattern, t, am, pm, None)
+}
+
+/// [`format_pattern`] with optional locale weekday and month names for `ddd`/`dddd`/`MMM`/`MMMM`.
+pub fn format_pattern_named(pattern: &str, t: &ClockTime, am: &str, pm: &str, names: Option<&LocaleNames>) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -79,8 +146,18 @@ pub fn format_pattern(pattern: &str, t: &ClockTime, am: &str, pm: &str) -> Strin
         let hour12 = if t.hour.is_multiple_of(12) { 12 } else { t.hour % 12 };
         let two = |v: u32| format!("{v:02}");
         match c {
-            'd' => out.push_str(&if n == 1 { t.day.to_string() } else { two(t.day as u32) }),
-            'M' => out.push_str(&if n == 1 { t.month.to_string() } else { two(t.month as u32) }),
+            'd' => match (n, names) {
+                (1, _) => out.push_str(&t.day.to_string()),
+                (3, Some(ln)) => out.push_str(&ln.days_short[weekday_mon0(t.year, t.month, t.day)]),
+                (4.., Some(ln)) => out.push_str(&ln.days_full[weekday_mon0(t.year, t.month, t.day)]),
+                _ => out.push_str(&two(t.day as u32)),
+            },
+            'M' => match (n, names) {
+                (1, _) => out.push_str(&t.month.to_string()),
+                (3, Some(ln)) => out.push_str(&ln.months_short[(t.month as usize).clamp(1, 12) - 1]),
+                (4.., Some(ln)) => out.push_str(&ln.months_full[(t.month as usize).clamp(1, 12) - 1]),
+                _ => out.push_str(&two(t.month as u32)),
+            },
             'y' => match n {
                 1 => out.push_str(&(t.year % 100).to_string()),
                 2 => out.push_str(&two((t.year % 100) as u32)),
@@ -222,16 +299,53 @@ pub fn long_date() -> Option<String> {
     (n > 1).then(|| crate::wide::from_wide(&buf)).filter(|s| !s.is_empty())
 }
 
+/// Reads the user's locale weekday and month names via `GetLocaleInfoEx`, falling back to English defaults per entry.
+pub fn locale_names() -> LocaleNames {
+    use windows::Win32::Globalization::{LOCALE_SABBREVDAYNAME1, LOCALE_SABBREVMONTHNAME1, LOCALE_SDAYNAME1, LOCALE_SMONTHNAME1};
+    let d = LocaleNames::default();
+    LocaleNames {
+        days_full: std::array::from_fn(|i| locale_string(LOCALE_SDAYNAME1 + i as u32).unwrap_or_else(|| d.days_full[i].clone())),
+        days_short: std::array::from_fn(|i| locale_string(LOCALE_SABBREVDAYNAME1 + i as u32).unwrap_or_else(|| d.days_short[i].clone())),
+        months_full: std::array::from_fn(|i| locale_string(LOCALE_SMONTHNAME1 + i as u32).unwrap_or_else(|| d.months_full[i].clone())),
+        months_short: std::array::from_fn(|i| locale_string(LOCALE_SABBREVMONTHNAME1 + i as u32).unwrap_or_else(|| d.months_short[i].clone())),
+    }
+}
+
+/// The user's long time format (with seconds) if readable from Windows, else `"HH:mm:ss"`.
+pub fn system_long_time_format() -> String {
+    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
+    locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into())
+}
+
+/// Formats `(time, date)` for a moment using optional custom patterns (empty falls back to Windows locale formats) and locale names.
+pub fn format_time_date(t: &ClockTime, time_pattern: &str, date_pattern: &str, seconds: bool, f: &ClockFormats, long_time: &str, names: &LocaleNames) -> (String, String) {
+    let tp = if time_pattern.trim().is_empty() {
+        if seconds { long_time } else { f.time.as_str() }
+    } else {
+        time_pattern
+    };
+    let dp = if date_pattern.trim().is_empty() { f.date.as_str() } else { date_pattern };
+    (format_pattern_named(tp, t, &f.am, &f.pm, Some(names)), format_pattern_named(dp, t, &f.am, &f.pm, Some(names)))
+}
+
 /// The clock as the island shows it now, with or without the seconds (with them the time is in the user's long form). The
 /// formats can change while the app runs (the user switches region settings): read them again with [`system_formats`] now and
 /// then (at every minute change is cheap) rather than keeping them for ever.
 pub fn system_lines(seconds: bool) -> ClockLines {
-    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
     let mut f = system_formats();
     if seconds {
-        f.time = locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into());
+        f.time = system_long_time_format();
     }
-    lines(&local_time(), &f)
+    let t = local_time();
+    if f.date.contains("ddd") || f.date.contains("MMM") {
+        let names = locale_names();
+        ClockLines {
+            time: format_pattern_named(&f.time, &t, &f.am, &f.pm, Some(&names)),
+            date: format_pattern_named(&f.date, &t, &f.am, &f.pm, Some(&names)),
+        }
+    } else {
+        lines(&t, &f)
+    }
 }
 
 #[cfg(test)]
@@ -295,6 +409,20 @@ mod tests {
     fn the_defaults_are_sane() {
         let l = lines(&at(8, 8), &ClockFormats::default());
         assert_eq!((l.time.as_str(), l.date.as_str()), ("08:08", "12.11.2026"));
+    }
+
+    #[test]
+    fn named_patterns_and_iso_week_resolve_weekday_and_month_names() {
+        let names = LocaleNames::default();
+        // 2026-11-12 is a Thursday (mon0 = 3), ISO week 46
+        let t = at(14, 5);
+        assert_eq!(weekday_mon0(2026, 11, 12), 3);
+        assert_eq!(iso_week_number(2026, 11, 12), 46);
+        assert_eq!(weekday_mon0(2026, 12, 10), 3); // Thursday
+        assert_eq!(weekday_mon0(2024, 2, 29), 3); // leap day Thursday
+        assert_eq!(iso_week_number(2026, 1, 1), 1);
+        assert_eq!(format_pattern_named("ddd, d MMM yyyy", &t, "AM", "PM", Some(&names)), "Thu, 12 Nov 2026");
+        assert_eq!(format_pattern_named("dddd · MMMM dd", &t, "AM", "PM", Some(&names)), "Thursday · November 12");
     }
 
     /// Read-only: the machine's own formats make two non-empty lines.

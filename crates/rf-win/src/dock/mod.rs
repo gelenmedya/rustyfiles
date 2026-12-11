@@ -100,6 +100,7 @@ pub mod launch;
 pub mod layout;
 pub mod linkicon;
 pub mod magnify;
+pub mod metrics;
 pub mod model;
 pub mod monitors;
 pub mod ownpins;
