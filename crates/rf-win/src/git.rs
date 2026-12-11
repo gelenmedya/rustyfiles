@@ -3,10 +3,15 @@
 //! instead of linking libgit2: no extra binary size, and identical results to the command line
 //! (ignore rules, submodules, sparse checkout, ...). Blocking: call off the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -102,10 +107,36 @@ impl GitStatus {
     }
 }
 
+/// Returns true for paths that should never be treated as a browsable Git repository root:
+/// filesystem drive roots (e.g. `C:\`) and the user's home/profile directory (e.g. `C:\Users\<name>`),
+/// where stray `.git` folders would make `git status` crawl the entire drive or `AppData`/`iCloudDrive`.
+fn is_excluded_repo_root(dir: &Path) -> bool {
+    if dir.parent().is_none() {
+        return true;
+    }
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase()
+    };
+    let candidate = norm(dir);
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(home) = std::env::var_os(var) {
+            if !home.is_empty() && candidate == norm(Path::new(&home)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Walks up from `dir` looking for a `.git` entry (directory, or file for worktrees and
 /// submodules). Pure filesystem check, cheap enough for every navigation.
+/// Skips drive roots and the user profile directory.
 pub fn repo_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors().find(|a| a.join(".git").exists()).map(Path::to_path_buf)
+    dir.ancestors()
+        .find(|a| !is_excluded_repo_root(a) && a.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// What a repository's own settings need before git may look at its files.
@@ -176,8 +207,19 @@ fn overrides_from(listing: &[u8], scoped: bool) -> Result<RepoOverrides> {
 }
 
 fn repo_overrides(root: &Path) -> Result<RepoOverrides> {
+    repo_overrides_with(root, None)
+}
+
+fn repo_overrides_with(root: &Path, guard: Option<(&AtomicBool, Duration)>) -> Result<RepoOverrides> {
     // (by the same program that will look at the files: a Git inside WSL has other settings than one of Windows)
-    let list = |args: &[&str]| output(git_base(root).args(["config", "--list", "-z", "--name-only"]).args(args)).map_err(spawn_err);
+    let list = |args: &[&str]| {
+        let mut cmd = git_base(root);
+        cmd.args(["config", "--list", "-z", "--name-only"]).args(args);
+        match guard {
+            Some((cancel, timeout)) => output_cancellable(&mut cmd, cancel, timeout),
+            None => output(&mut cmd).map_err(spawn_err),
+        }
+    };
     let out = list(&["--show-scope"])?;
     if out.status.success() {
         return overrides_from(whole(&out.stdout, true)?, true);
@@ -227,6 +269,198 @@ fn spawn(c: &mut Command) -> std::io::Result<Child> {
     c.spawn()
 }
 
+/// Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so killing or dropping
+/// it terminates the entire `git.exe` process tree (both the Git-for-Windows wrapper and its child
+/// `mingw64/bin/git.exe`).
+struct KillTreeJob(isize);
+
+impl KillTreeJob {
+    fn create() -> Option<Self> {
+        #[repr(C)]
+        struct JobObjectBasicLimitInformation {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+        #[repr(C)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+        #[repr(C)]
+        struct JobObjectExtendedLimitInformation {
+            basic_limit_information: JobObjectBasicLimitInformation,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(lp_job_attributes: *const std::ffi::c_void, lp_name: *const u16) -> isize;
+            fn SetInformationJobObject(
+                h_job: isize,
+                job_object_information_class: u32,
+                lp_job_object_information: *const std::ffi::c_void,
+                cb_job_object_information_length: u32,
+            ) -> i32;
+        }
+
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&info as *const JobObjectExtendedLimitInformation).cast(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                let _ = KillTreeJob(job);
+                return None;
+            }
+            Some(Self(job))
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+        }
+        unsafe {
+            let _ = AssignProcessToJobObject(self.0, child.as_raw_handle() as isize);
+        }
+    }
+
+    fn terminate(&self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn TerminateJobObject(h_job: isize, u_exit_code: u32) -> i32;
+        }
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+impl Drop for KillTreeJob {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Runs `c`, capturing stdout/stderr, while honouring `cancel` and `timeout`.
+/// On cancellation or timeout, terminates the entire `git.exe` process tree via a Job Object.
+fn output_cancellable(c: &mut Command, cancel: &AtomicBool, timeout: Duration) -> Result<Output> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("git cancelled");
+    }
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(c).map_err(spawn_err)?;
+    let job = KillTreeJob::create();
+    if let Some(ref j) = job {
+        j.assign(&child);
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(spawn_err)? {
+            break st;
+        }
+        if cancel.load(Ordering::Relaxed) || start.elapsed() >= timeout {
+            if let Some(ref j) = job {
+                j.terminate();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(job);
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            if cancel.load(Ordering::Relaxed) {
+                bail!("git cancelled");
+            }
+            bail!("git timed out after {}s", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(Output { status, stdout, stderr })
+}
+
+fn in_flight_status_set() -> &'static Mutex<HashSet<String>> {
+    static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct InFlightStatusGuard(String);
+
+impl InFlightStatusGuard {
+    fn acquire(repo_root: &Path) -> Option<Self> {
+        let key = repo_root
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        let mut set = in_flight_status_set().lock().unwrap_or_else(|e| e.into_inner());
+        if set.insert(key.clone()) {
+            Some(Self(key))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for InFlightStatusGuard {
+    fn drop(&mut self) {
+        let mut set = in_flight_status_set().lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.0);
+    }
+}
+
 /// [`git_base`] for reading while browsing: nothing of the repository's settings that only a deeper look would need is run either.
 /// In a partial clone git fetches a missing object by itself, with the program (`remote.<name>.uploadpack`, `core.sshCommand`…) the
 /// repository names, and `log.showSignature` runs its `gpg.program`. The `-c` forms are for a git the environment does not reach.
@@ -266,6 +500,25 @@ pub fn status(repo_root: &Path) -> Result<GitStatus> {
         c.arg(EXACT_RENAMES);
     }
     let out = output(&mut c).map_err(spawn_err)?;
+    if !out.status.success() {
+        bail!(crate::tr::tr("git status başarısız: {error}").replace("{error}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(parse_porcelain_v2(repo_root, &out.stdout))
+}
+
+/// Like [`status`], but deduplicates concurrent runs for the same `repo_root`, honours `cancel`
+/// and `timeout`, and terminates the entire `git.exe` process tree on cancellation/timeout.
+pub fn status_cancellable(repo_root: &Path, cancel: &AtomicBool, timeout: Duration) -> Result<GitStatus> {
+    let Some(_guard) = InFlightStatusGuard::acquire(repo_root) else {
+        bail!("git status already in flight");
+    };
+    let o = repo_overrides_with(repo_root, Some((cancel, timeout)))?;
+    let mut c = git_read(repo_root);
+    c.args(o.args).args(STATUS);
+    if o.partial {
+        c.arg(EXACT_RENAMES);
+    }
+    let out = output_cancellable(&mut c, cancel, timeout)?;
     if !out.status.success() {
         bail!(crate::tr::tr("git status başarısız: {error}").replace("{error}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -1580,6 +1833,25 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
         assert_eq!(repo_root(&base.join("r/x/y")), Some(base.join("r")));
         assert_eq!(repo_root(&base.join("r")), Some(base.join("r")));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn excludes_drive_root_and_user_profile() {
+        assert!(is_excluded_repo_root(Path::new(r"C:\")));
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            assert!(is_excluded_repo_root(Path::new(&home)));
+            assert!(!is_excluded_repo_root(&Path::new(&home).join("some-sub-repo")));
+        }
+    }
+
+    #[test]
+    fn dedupes_in_flight_status_per_repo() {
+        let p = Path::new(r"C:\AI\__rf_test_dedupe_repo");
+        let g1 = InFlightStatusGuard::acquire(p);
+        assert!(g1.is_some());
+        assert!(InFlightStatusGuard::acquire(Path::new(r"c:\ai\__rf_test_dedupe_repo\")).is_none());
+        drop(g1);
+        assert!(InFlightStatusGuard::acquire(p).is_some());
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
