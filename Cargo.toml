@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/rf-core", "crates/rf-win", "crates/rf-app", "crates/rf-nearby", "crates/rf-archive", "crates/rf-dialog", "crates/rf-shellguard", "crates/rf-elevate", "crates/rf-launcher", "crates/rf-player", "crates/rustdecoder", "crates/rf-jxl", "crates/rf-convert", "tools/gpustress"]
+members = ["crates/rf-core", "crates/rf-win", "crates/rf-linux", "crates/rf-app", "crates/rf-nearby", "crates/rf-archive", "crates/rf-dialog", "crates/rf-shellguard", "crates/rf-elevate", "crates/rf-launcher", "crates/rf-player", "crates/rustdecoder", "crates/rf-jxl", "crates/rf-convert", "tools/gpustress"]
 # The macOS app (Swift in macos/, its Rust bridge in crates/rf-mac) is built on the Mac only, as a workspace of its own.
 exclude = ["crates/rf-mac", "macos", "vendor/velopack"]
 
 [workspace.package]
-version = "1.1.6"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 rf-core = { path = "crates/rf-core" }
 rf-win = { path = "crates/rf-win" }
+libc = "0.2"
 rf-player = { path = "crates/rf-player" }
 rf-nearby = { path = "crates/rf-nearby" }
 rustdecoder = { path = "crates/rustdecoder" }
@@ -29,7 +30,6 @@ anyhow = "1"
 thiserror = "2"
 log = "0.4"
 parking_lot = "0.12"
-smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
@@ -41,7 +41,6 @@ image = { version = "0.25", default-features = false }
 rayon = "1"
 dirs = "6"
 chrono = "0.4"
-natord = "1"
 md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
@@ -62,6 +61,10 @@ hadris-storage = "3.0.0-rc.3"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
 windows = { version = "0.62", features = [
     "Data_Pdf",
+    # Windows.Media.Ocr: the text in a picture, read on this PC in the user's installed languages (rf-win ocr.rs)
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
     # Windows.Graphics.Capture: the glass's screen capture that leaves chosen windows out of one capture only (glass/wgc.rs)
     "Foundation_Collections",
     # (the Store edition asks the Store for its own update: rf_win::package::store_update_available)
@@ -116,6 +119,7 @@ windows = { version = "0.62", features = [
     "Win32_Storage_EnhancedStorage",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Ime",
+    "Win32_UI_TextServices",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_WinTrust",

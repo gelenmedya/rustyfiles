@@ -38,9 +38,9 @@ fn divider(p: &Palette) -> Div {
 }
 
 fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, shelf: Rc<Cell<bool>>, p: &Palette, _window: &mut Window, cx: &mut App) -> AnyElement {
-    let (mode, style, size, hidden) = {
+    let (mode, style, size, hidden, compared) = {
         let r = v.read(cx);
-        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden)
+        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared())
     };
     let s = cx.global::<crate::settings::Settings>().clone();
     let weak = v.downgrade();
@@ -75,8 +75,9 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         .child(tile("lt-list", L::TextAlignJustify, t!("Liste"), ViewMode::Grid, GridStyle::List))
         .child(tile("lt-cards", L::LayoutList, t!("Kartlar"), ViewMode::Grid, GridStyle::Cards))
         .child(tile("lt-grid", L::LayoutGrid, t!("Izgara"), ViewMode::Grid, GridStyle::Tiles))
-        .child(tile("lt-cols", L::Columns3, t!("Sütunlar"), ViewMode::Columns, GridStyle::Tiles))
-        .child(tile("lt-photos", L::Images, t!("Fotoğraflar"), ViewMode::Grid, GridStyle::Photos));
+        // (Photos after the grid and Columns last, the order Ctrl+wheel goes through them, issue 1710)
+        .child(tile("lt-photos", L::Images, t!("Fotoğraflar"), ViewMode::Grid, GridStyle::Photos))
+        .child(tile("lt-cols", L::Columns3, t!("Sütunlar"), ViewMode::Columns, GridStyle::Tiles));
 
     // ---- size slider (Details row height / grid tile size)
     let enabled = size.is_some();
@@ -207,6 +208,16 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 window.refresh();
             }),
         ))
+        // (only while the tab is split: comparing is between its two panes)
+        .when(d, |el| {
+            el.child(row(
+                t!("Panelleri karşılaştır"),
+                crate::settings_view::switch("lt-compare", p, compared, move |window, cx| {
+                    let _ = owner.update(cx, |_, w, cx| w.dispatch_action(Box::new(crate::actions::ComparePanes), cx));
+                    window.refresh();
+                }),
+            ))
+        })
         .child(row(
             t!("Raf"),
             crate::settings_view::switch("lt-shelf", p, sh, move |window, cx| {
