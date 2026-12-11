@@ -820,15 +820,25 @@ impl AppBarCalls for RealBar {
     }
 }
 
+/// Whether the band is asked of Explorer at all: only while Explorer owns the shell window. With nobody owning it nothing answers
+/// `ABM_NEW`, so every try is refused (five of them, seconds apart, the last one a warning) - and a shell of our own keeps the strip
+/// with `SPI_SETWORKAREA` instead (`shellhost/workarea.rs`), which wants the band not asked for. Pure.
+fn registers_with_explorer(mode: ShellMode) -> bool {
+    mode == ShellMode::Beside
+}
+
 /// Brings the band in line with what the app wants (see `band.rs` for the rules) and tells the app when it changed.
 unsafe fn apply_reservation(hwnd: windows::Win32::Foundation::HWND, ctx: &mut Ctx) {
     use windows::Win32::UI::WindowsAndMessaging::SetTimer;
     // If a previous probe already timed out and `TIMER_RETRY` is waiting, skip consuming extra retries on intervening events.
     let paused_before = probe_paused() && ctx.retry_armed;
-    // While the host owns the bottom edge no band is registered (the host sets the work area itself): the wish is "none".
+    // While the host owns the bottom edge no band is registered (the host sets the work area itself), and in the session whose shell
+    // is rustyfiles there is nobody to register it with: the wish is "none" either way.
+    let beside_explorer = registers_with_explorer(ctx.shell.mode());
     let (want, edge) = {
         let shared = ctx.shared();
-        (if APPBAR_SUPPRESSED.load(Ordering::SeqCst) { None } else { shared.want }, shared.edge)
+        let wanted = shared.want.filter(|_| beside_explorer);
+        (if APPBAR_SUPPRESSED.load(Ordering::SeqCst) { None } else { wanted }, shared.edge)
     };
     let view = primary_monitor().map(|m| (m.rect, m.work));
     let applied = ctx.band.apply_on(&mut RealBar::home(hwnd, edge), want, view, edge);
@@ -888,8 +898,10 @@ unsafe fn apply_reservation(hwnd: windows::Win32::Foundation::HWND, ctx: &mut Ct
 /// changed, Explorer moved a toolbar, the screens changed, Explorer started again).
 unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut Ctx, edge: DockEdge, paused_before: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetTimer};
-    // While the host owns the edges it sets these monitors' work areas itself: no band is registered.
-    let want = if APPBAR_SUPPRESSED.load(Ordering::SeqCst) { Vec::new() } else { other_want() };
+    // While the host owns the edges it sets these monitors' work areas itself, and with nobody owning the shell window there is
+    // nobody to register these bands with either: no band is registered.
+    let wanted = if registers_with_explorer(ctx.shell.mode()) { other_want() } else { Vec::new() };
+    let want = if APPBAR_SUPPRESSED.load(Ordering::SeqCst) { Vec::new() } else { wanted };
     if want.is_empty() && ctx.others.is_empty() {
         return;
     }
@@ -1373,6 +1385,14 @@ mod tests {
         assert!(!APPBAR_SUPPRESSED.load(Ordering::SeqCst) && edge_band().is_none(), "a second give-back changes nothing");
         // (with no system window the held flag is simply false: the host's wait for the dock to let go ends at once)
         assert!(!appbar_held());
+    }
+
+    #[test]
+    fn the_band_is_asked_of_explorer_only_while_explorer_is_the_shell() {
+        // (a sign-in into rustyfiles' own shell used to spend five tries over 31 s and end with "the desktop toolbar could not be
+        // registered"; the strip is the shell host's to keep then, see shellhost/workarea.rs)
+        assert!(registers_with_explorer(ShellMode::Beside));
+        assert!(!registers_with_explorer(ShellMode::Shell));
     }
 
     #[test]
