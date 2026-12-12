@@ -51,6 +51,8 @@ struct Slot {
     rescanning: AtomicBool,
     /// The folder of the saved indexes: changes in it are not the root's.
     ignore: PathBuf,
+    /// Serializes `.tmp` / `.rfidx` writes for this slot.
+    save_lock: Mutex<()>,
     /// The recursive watcher on the root (none on a journaled root), and since when the root is let go of ([`release_drive`]).
     hold: Mutex<Hold>,
 }
@@ -181,6 +183,7 @@ fn wait_until_idle(root: &Path, cancel: &AtomicBool) -> bool {
 struct Service {
     slots: Vec<Arc<Slot>>,
     cancel: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 static SERVICE: OnceLock<Mutex<Option<Service>>> = OnceLock::new();
@@ -218,6 +221,7 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
             cloud,
             rescanning: AtomicBool::new(false),
             ignore: dir.clone(),
+            save_lock: Mutex::new(()),
             hold: Mutex::new(Hold::default()),
         });
         // NTFS: the change journal says which folders changed, once a second (cheaper than a
@@ -231,11 +235,14 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
         slot.hold.lock().watcher = watch(&slot);
         slots.push(slot);
     }
+    let mut threads = Vec::with_capacity(slots.len());
     for slot in &slots {
         let (slot, cancel) = (slot.clone(), cancel.clone());
-        let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || run(slot, cancel));
+        if let Ok(h) = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || run(slot, cancel)) {
+            threads.push(h);
+        }
     }
-    *service().lock() = Some(Service { slots, cancel });
+    *service().lock() = Some(Service { slots, cancel, threads });
 }
 
 /// Stops indexing (the indexes are dropped; saved files stay).
@@ -246,13 +253,19 @@ pub fn stop() {
             // (the watcher's callback only holds the slot weakly, but the slot holds the watcher: let it go here)
             let watcher = slot.hold.lock().watcher.take();
             drop(watcher);
+        }
+        for h in s.threads {
+            let _ = h.join();
+        }
+        for slot in &s.slots {
             save(slot);
         }
     }
 }
 
 fn save(slot: &Slot) {
-    if !slot.changed_since_save.swap(false, Ordering::Relaxed) {
+    let _save_guard = slot.save_lock.lock();
+    if !slot.changed_since_save.load(Ordering::Relaxed) {
         // unchanged: only the journal position moves on (16 bytes, not the whole file); a file
         // that doesn't match the index is written whole below
         match slot.index.read().as_ref().map(|ix| ix.save_position(&slot.file)) {
@@ -271,8 +284,9 @@ fn save(slot: &Slot) {
     }
     // writing the file only reads it: searches go on meanwhile
     if let Some(ix) = slot.index.read().as_ref() {
-        if let Err(e) = ix.save(&slot.file) {
-            log::info!("indexer: saving {}: {e}", slot.file.display());
+        match ix.save(&slot.file) {
+            Ok(()) => slot.changed_since_save.store(false, Ordering::Relaxed),
+            Err(e) => log::info!("indexer: saving {}: {e}", slot.file.display()),
         }
     }
 }
@@ -707,6 +721,7 @@ mod tests {
             cloud: false,
             rescanning: AtomicBool::new(false),
             ignore: dir.clone(),
+            save_lock: Mutex::new(()),
             hold: Mutex::new(Hold::default()),
         });
         let cancel = Arc::new(AtomicBool::new(false));
