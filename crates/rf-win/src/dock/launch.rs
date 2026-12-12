@@ -182,9 +182,30 @@ pub fn activate(hwnd: isize) {
         let minimized = IsIconic(h).as_bool();
         (minimized, minimized && ShowWindowAsync(h, SW_RESTORE).as_bool())
     };
+    if taken {
+        // Issue 2086: the restore is carried out by the window's own thread, later. Asked for the foreground while it is still
+        // minimised, Windows gave it nothing, and the window came up behind the others until the next key or click. A short wait,
+        // given up on a window that does not answer.
+        wait_restored(h, std::time::Duration::from_millis(400));
+    }
+    // Issue 2086: after Show Desktop the desktop stands above the programs until one of them gets the foreground (and only a second
+    // after Win+D). When Windows refused the dock that foreground, the restored window stayed under the desktop. The user asked
+    // for this window: Show Desktop is over whatever the foreground call answers, as it is for Explorer's taskbar.
+    if crate::desktop::cover::is_raised() {
+        crate::desktop::cover::set_raised(false);
+        crate::desktop::cover::reinsert_all();
+    }
     match way(minimized, taken) {
         Way::AltTab => unsafe { windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(h, true) },
         Way::Front => crate::window::bring_to_front(hwnd),
+    }
+}
+
+/// Waits until `h` is no longer minimised, at most `limit` (a window that hangs is left as it is).
+fn wait_restored(h: HWND, limit: std::time::Duration) {
+    let start = std::time::Instant::now();
+    while unsafe { IsIconic(h) }.as_bool() && unsafe { IsWindow(Some(h)) }.as_bool() && start.elapsed() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
