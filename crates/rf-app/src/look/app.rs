@@ -33,12 +33,52 @@ fn tray_labels() -> rf_win::tray::Labels {
     }
 }
 
-/// An arrow key: tells rustyfiles to move its selection by one (see `ToApp::Step`). Nothing happens when rustyfiles is not running
-/// or the preview was not opened from it: it then has no list to step through.
+/// An arrow key: tells rustyfiles to move its selection by one (see `ToApp::Step`).
 pub(crate) fn step(forward: bool) {
+    step_or_walk(forward, None);
+}
+
+/// An arrow on the picture itself: the same step, and when rustyfiles is not running (the picture came from Explorer, or rustyfiles
+/// was closed since) the folder around the picture is walked here instead, so the arrows flip through a folder of pictures either way.
+pub(crate) fn step_from(forward: bool, path: std::path::PathBuf) {
+    step_or_walk(forward, Some(path));
+}
+
+fn step_or_walk(forward: bool, path: Option<std::path::PathBuf>) {
     std::thread::spawn(move || {
+        // The folder of the picture is read here first, needing nothing from rustyfiles: the arrows flip through the folder whether
+        // the preview was opened from a list, from Explorer, or from the command line — and however many tabs were opened since.
+        if let Some(next) = path.as_deref().and_then(|p| neighbour(p, forward)) {
+            crate::look::ipc::send(Msg::Follow(next), false);
+            return;
+        }
+        // at the end of the folder a list rustyfiles shows may still step on (a search result, the pictures of two folders)
         let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Step(forward).encode());
     });
+}
+
+/// The picture beside `path` in its folder, in the name order the list shows; `None` at either end.
+fn neighbour(path: &std::path::Path, forward: bool) -> Option<std::path::PathBuf> {
+    let is_picture = |p: &std::path::Path| {
+        p.extension()
+            .map(|x| x.to_string_lossy().to_lowercase())
+            .is_some_and(|x| crate::look::viewers::image::EXTENSIONS.contains(&x.as_str()))
+    };
+    let mut pictures: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(path.parent()?)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && is_picture(p))
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().to_lowercase();
+            Some((name, p))
+        })
+        .collect();
+    pictures.sort_by(|a, b| rf_core::sort::natural_cmp(&a.0, &b.0));
+    let here = path.file_name()?.to_string_lossy().to_lowercase();
+    let ix = pictures.iter().position(|(n, _)| *n == here)?;
+    let next = if forward { ix + 1 } else { ix.checked_sub(1)? };
+    pictures.get(next).map(|(_, p)| p.clone())
 }
 
 /// Ayarlar sayfasını rustyfiles'ta açar (çalışmıyorsa başlatır).
@@ -303,5 +343,27 @@ mod tests {
         assert_eq!(parse_args(&["--msg", &m.encode()]), m);
         assert_eq!(parse_args(&["--look", r"C:\x.mp4", "top"]), Msg::Show(PathBuf::from(r"C:\x.mp4"), ShowOpts { topmost: true, pin: false }));
         assert_eq!(parse_args(&[r"C:\y.png"]), Msg::Show(PathBuf::from(r"C:\y.png"), ShowOpts::default()));
+    }
+
+    /// The picture beside this one in its folder: the list's order (numbers in a name count as numbers), no folders and no other
+    /// files, and either end of the folder is the end.
+    #[test]
+    fn the_neighbour_is_the_next_picture_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("rf-look-neighbour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["photo_1.png", "photo_2.png", "photo_10.png", "photo_3.jpg", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        let at = |name: &str| dir.join(name);
+        assert_eq!(super::neighbour(&at("photo_1.png"), true), Some(at("photo_2.png")));
+        assert_eq!(super::neighbour(&at("photo_2.png"), true), Some(at("photo_3.jpg")));
+        assert_eq!(super::neighbour(&at("photo_3.jpg"), true), Some(at("photo_10.png")));
+        assert_eq!(super::neighbour(&at("photo_10.png"), true), None);
+        assert_eq!(super::neighbour(&at("photo_3.jpg"), false), Some(at("photo_2.png")));
+        assert_eq!(super::neighbour(&at("photo_1.png"), false), None);
+        assert_eq!(super::neighbour(&dir.join("gone.png"), true), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

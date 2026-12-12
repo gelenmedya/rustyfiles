@@ -728,32 +728,56 @@ pub fn parse_launch(msg: &str) -> (Location, Option<String>) {
     if m.is_empty() { (Location::Home, None) } else { (Location::Path(PathBuf::from(m)), None) }
 }
 
-/// DirectLook asked for the next or the previous item (an arrow key in its window): the list of the newest window moves its
+/// DirectLook asked for the next or the previous item (an arrow key in its window): the list it shows the picture of moves its
 /// selection by one and DirectLook is sent the item now selected. Only while DirectLook was opened from our list.
 fn step_quick_look(forward: bool, cx: &mut App) {
     if !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    let showing = LOOK_FOLLOWED.lock().unwrap().clone();
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    // Every list that could be the one the picture came from: each window's tabs, the tab in front first, and in a dual pane the
+    // pane that has the focus first.
+    let mut lists: Vec<(AnyWindowHandle, Entity<FolderView>)> = Vec::new();
     for (handle, ws) in list.into_iter().rev() {
         let Some(ws) = ws.upgrade() else { continue };
-        if ws.read(cx).picker.is_some() {
+        let ws = ws.read(cx);
+        // an Open/Save picker is another program's dialog: never its list
+        if ws.picker().is_some() {
             continue;
         }
-        let done = handle
-            .update(cx, |_, _, cx| {
-                let view = ws.read(cx).active_tab().clone();
-                view.update(cx, |v, cx| v.step_selection(forward, cx));
-                view.read(cx).preview_target()
-            })
-            .ok();
-        if let Some(target) = done {
-            if let Some((path, e)) = target {
-                *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
-                crate::archive_view::look_send(path, e.size, true);
+        let active = ws.active_tab_index();
+        let (mut front, mut rest) = (Vec::new(), Vec::new());
+        for (ix, (view, other)) in ws.tab_panes().into_iter().enumerate() {
+            let side = if ix == active { &mut front } else { &mut rest };
+            side.push(view);
+            if let Some(other) = other {
+                side.push(other);
             }
-            return;
         }
+        // so that a picture no list claims steps from the list it used to step from: the tab in front of the newest window
+        for view in front.into_iter().chain(rest) {
+            lists.push((handle, view));
+        }
+    }
+    // The list the picture belongs to is the one holding that file. WHY: the step used to go to the front tab of the newest window,
+    // so with a second tab or window opened since (or looked at) it moved that one's selection instead — and when nothing was
+    // selected there, nothing happened at all and the picture stayed however many times an arrow was pressed.
+    let owner = showing.and_then(|p| lists.iter().position(|(_, v)| v.read(cx).preview_target().is_some_and(|(t, _)| t == p)));
+    if let Some(ix) = owner {
+        let mine = lists.remove(ix);
+        lists.insert(0, mine);
+    }
+    let Some((handle, view)) = lists.into_iter().next() else { return };
+    let done = handle
+        .update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.step_selection(forward, cx));
+            view.read(cx).preview_target()
+        })
+        .ok();
+    if let Some((path, e)) = done.flatten() {
+        *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
+        crate::archive_view::look_send(path, e.size, true);
     }
 }
 

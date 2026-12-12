@@ -734,7 +734,7 @@ impl Render for LookWindow {
                         if v.viewer.on_key(k, m, window, cx) {
                             cx.notify();
                         } else {
-                            crate::look::app::step(matches!(k, "right" | "down"));
+                            crate::look::app::step_from(matches!(k, "right" | "down"), v.path.clone());
                         }
                     }
                     _ => {}

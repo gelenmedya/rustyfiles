@@ -10,7 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::assets::IconName as L;
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::look::decode::DecodedSource;
@@ -699,6 +700,13 @@ impl Render for ImageView {
                     .child(div().text_xs().opacity(0.7).child(e.clone())),
             );
         }
+        // The arrows on the picture: a click steps to the previous / the next item of the list the preview was opened from, the
+        // same step the arrow keys take (a mouse-only way to flip through a folder of pictures).
+        if !matches!(self.state, State::Loading) {
+            root = root
+                .child(step_arrow("look-prev", false, self.path.clone()))
+                .child(step_arrow("look-next", true, self.path.clone()));
+        }
         if let Some(l) = label {
             root = root.child(
                 div().absolute().inset_0().flex().items_center().justify_center().child(
@@ -728,6 +736,36 @@ impl Render for ImageView {
             d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
         })
     }
+}
+
+/// A round ‹ / › lying over the picture. A click steps to the previous / the next picture, exactly as the arrow keys do, so a
+/// folder of pictures can be flipped through with the mouse alone.
+fn step_arrow(id: &'static str, forward: bool, path: std::path::PathBuf) -> impl IntoElement {
+    let chevron = if forward { L::ChevronRight } else { L::ChevronLeft };
+    h_flex()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(72.))
+        .items_center()
+        .justify_center()
+        .when(forward, |d| d.right_0())
+        .when(!forward, |d| d.left_0())
+        // the press must not start the picture's drag: the content's own handler lies under this button
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, _| crate::look::app::step_from(forward, path.clone()))
+        .child(
+            div()
+                .size(px(44.))
+                .rounded_full()
+                .bg(hsla(0., 0., 0., 0.45))
+                .hover(|s| s.bg(hsla(0., 0., 0., 0.75)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(chevron).size(px(26.)).text_color(white())),
+        )
 }
 
 #[cfg(test)]
