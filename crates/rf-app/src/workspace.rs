@@ -2573,6 +2573,16 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            // panes compared (Shift+F2) and the item under the cursor marked as not the same: it is shown beside the other pane's
+            // file of the same name (issue 1912). Only when nothing else is selected: a selection of the user's own goes first.
+            let alone = tab.selected.len() <= 1 && tab.selected.iter().all(|ei| tab.cursor_entry() == Some(*ei));
+            if let Some((left, right)) = alone.then(|| tab.compare_pair_at_cursor(cx)).flatten() {
+                *LOOK_FOLLOWED.lock().unwrap() = tab.preview_target().map(|(p, _)| p);
+                crate::look::ipc::send(crate::look::ipc::Msg::Compare(left, right), true);
+                crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
+                cx.notify();
+                return;
+            }
         }
         let target = self.active_tab().read(cx).preview_target().map(|(p, e)| (p, e.size));
         match (open, target) {
