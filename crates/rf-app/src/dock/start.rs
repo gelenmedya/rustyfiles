@@ -350,9 +350,116 @@ pub fn dock_pin_state(app: &rf_win::dock::DockApp, cx: &App) -> Option<bool> {
     Some(pinned)
 }
 
+/// The program a desktop item stands for, as far as pinning is concerned: a `.lnk` is its target (a shortcut to a document is
+/// no program), anything else is itself. A `.lnk`'s answer is remembered: a menu may ask again and again, and the shell's
+/// reading of a shortcut can wait on a dead share. COM: whichever thread calls it initializes its own.
+fn program_of(path: &std::path::Path) -> PathBuf {
+    static TARGETS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, PathBuf>>> = std::sync::Mutex::new(None);
+    let is_link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    if !is_link {
+        return path.to_path_buf();
+    }
+    {
+        let cache = TARGETS.lock().ok();
+        if let Some(target) = cache.as_ref().and_then(|c| c.as_ref()).and_then(|m| m.get(path)) {
+            return target.clone();
+        }
+    }
+    let target = rf_win::shortcut::resolve(path).ok().filter(|i| !i.target.as_os_str().is_empty()).map(|i| i.target);
+    let mut slot = TARGETS.lock().ok();
+    if let (Some(slot), Some(target)) = (slot.as_mut(), target.clone()) {
+        slot.get_or_insert_with(Default::default).insert(path.to_path_buf(), target);
+    }
+    target.unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether `by_name` holds for the program `program_of` finds: a program file by its own name, a shortcut's target by the target's.
+fn by_name_for(path: &std::path::Path, program: &std::path::Path) -> bool {
+    fn program_ext(p: &std::path::Path) -> bool {
+        p.extension().is_some_and(|e| crate::shell::desktop::drop::is_program_name(&format!("x.{}", e.to_string_lossy())))
+    }
+    // a shortcut: the target decides; a program file: itself; anything else (a document, a folder) matches by program alone
+    program_ext(program) || (!path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && program_ext(path))
+}
+
+/// Whether the program behind a desktop item is pinned in this Start, for the desktop's menu. `None`: no row is offered (Windows'
+/// own Start is in use, the program is not in "All apps", or "All apps" has not been read yet: it is read now, for the next menu).
+/// Quick: the pin file and the list already read; only a `.lnk`'s target is resolved here, and that answer is cached so the menu
+/// does not wait on the shell again.
+pub fn desktop_pin_state(path: &std::path::Path, cx: &App) -> Option<bool> {
+    if !cx.global::<Settings>().dock_own_start {
+        return None;
+    }
+    let Some(apps) = quick_search::apps_if_read() else {
+        std::thread::spawn(|| {
+            let _ = quick_search::apps();
+        });
+        return None;
+    };
+    if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
+        let s = view.read(cx);
+        let program = program_of(path);
+        let i = startpins::app_for_path(&program, by_name_for(path, &program), &s.apps)?;
+        return Some(s.pins.is_pinned(&s.apps[i].id));
+    }
+    let program = program_of(path);
+    let i = startpins::app_for_path(&program, by_name_for(path, &program), &apps)?;
+    let pinned = match pins_path().map(|p| startpins::load_checked(&p)) {
+        Some(Loaded::Found(f)) => f.is_pinned(&apps[i].id),
+        _ => false,
+    };
+    Some(pinned)
+}
+
+/// Pins (or unpins) the program behind a desktop item in this Start. In the open view's list when it has read its pins, else in
+/// the file, which the view reads when it opens. The `.lnk` is resolved on the worker thread.
+pub fn pin_desktop_item(path: PathBuf, pin: bool, cx: &mut App) {
+    let mut done = false;
+    if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
+        view.update(cx, |s, cx| {
+            let program = program_of(&path);
+            let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &s.apps) else { return };
+            let entry = s.apps[i].clone();
+            if !set_pin(&mut s.pins, &entry, pin) {
+                log::info!("start pins: pin={pin} for {} changed nothing in the open view", entry.id);
+                return;
+            }
+            s.rebuild_pin_cells();
+            save_pins(s.pins.clone());
+            done = true;
+            log::info!("start pins: pin={pin} for {} saved from the open view", entry.id);
+            cx.notify();
+        });
+        if done {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        let program = program_of(&path);
+        let apps = quick_search::apps();
+        let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &apps) else {
+            log::info!("start pins: pin={pin} for {} (program {}) is not in All apps", path.display(), program.display());
+            return;
+        };
+        let Some(mut pins) = load_or_seed_pins(&apps) else {
+            log::info!("start pins: pin={pin} for {} could not load the pin file", apps[i].id);
+            return;
+        };
+        if set_pin(&mut pins, &apps[i], pin) {
+            log::info!("start pins: pin={pin} for {} ({}) saved to the pin file", apps[i].id, apps[i].name);
+            save_pins(pins);
+        } else {
+            log::info!("start pins: pin={pin} for {} changed nothing in the pin file", apps[i].id);
+        }
+    });
+}
+
 /// Pins (or unpins) an app of the dock in this Start: in the open view's list when it has read its pins, else in the file, which
 /// the view reads when it opens.
 pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
+    // (an open view whose app list does not hold this app yet is no dead end: the fallback below re-reads the list and
+    // the pin file, exactly as when no view is open)
+    let mut done = false;
     if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
         view.update(cx, |s, cx| {
             let Some(i) = startpins::app_for_dock(&app, &s.apps) else { return };
@@ -362,9 +469,12 @@ pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
             }
             s.rebuild_pin_cells();
             save_pins(s.pins.clone());
+            done = true;
             cx.notify();
         });
-        return;
+        if done {
+            return;
+        }
     }
     std::thread::spawn(move || {
         let apps = quick_search::apps();

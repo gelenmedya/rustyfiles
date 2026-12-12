@@ -47,6 +47,9 @@ const HIDDEN_VERBS: &[&str] = &[
     "copyaspath",
     "pintohome",
     "pintohomefile",
+    // Pin/Unpin to Start in our OWN Start is below, next to "Create shortcut"; the shell's twin pins in Windows' Start
+    "pintostartscreen",
+    "unpinfromstartscreen",
     "windows.modernshare",
     "windows.share",
     "openas",
@@ -72,6 +75,8 @@ fn item_of(me: &Me, cmd: ItemCmd, cx: &App) -> Item {
         ItemCmd::OpenLocation => Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, |v, _, _| v.open_file_location())),
         ItemCmd::OpenWith => Item::action(t!("Birlikte aç…"), icon(L::AppWindow), act(me, |v, _, cx| v.open_with_selection(cx))),
         ItemCmd::CreateShortcut => Item::action(t!("Kısayol oluştur"), icon(L::Link), act(me, |v, _, cx| v.create_shortcuts(cx))),
+        ItemCmd::PinStart => Item::action(t!("Başlat'a sabitle"), icon(L::Pin), act(me, |v, _, cx| v.pin_start_selection(true, cx))),
+        ItemCmd::UnpinStart => Item::action(t!("Başlat'tan kaldır"), icon(L::PinOff), act(me, |v, _, cx| v.pin_start_selection(false, cx))),
         ItemCmd::EmptyBin => Item::action(t!("Geri Dönüşüm Kutusu'nu boşalt"), icon(L::Trash), act(me, |v, _, cx| v.empty_bin(cx))),
         ItemCmd::CopyPath => Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_paths_as_text(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx)),
         ItemCmd::Properties => Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
@@ -98,7 +103,13 @@ impl DesktopView {
         let single = ids.len() == 1;
         let kinds = self.kinds_of(&ids);
         let bin_full = ids.iter().any(|i| self.item(i).is_some_and(|it| it.recycle_full == Some(true)));
-        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch() };
+        // (Pin to Start on the desktop: one file only, and only when its program is an app we can pin; for a shortcut the program
+        // is its target, resolved in `desktop_pin_state`)
+        let pin_start = match ids.as_slice() {
+            [id] if !self.item(id).is_some_and(|it| it.is_virtual()) => self.path_of(id).and_then(|p| crate::dock::start::desktop_pin_state(&p, cx)),
+            _ => None,
+        };
+        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch(), pin_start };
         let items: Vec<Item> = item_menu(&kinds, ctx)
             .into_iter()
             .map(|row| match row {

@@ -36,6 +36,9 @@ pub struct ItemCtx {
     pub bin_full: bool,
     /// The bin on screen is the user's real one seen from a scratch desktop: it may not be emptied from there (`policy::empty_bin`).
     pub bin_locked: bool,
+    /// A single file's program is in the app list: `Some(false)` offers Pin to Start, `Some(true)` Unpin from Start. `None`: no row
+    /// (not one file, no installed app is that program, or the app list is not read yet).
+    pub pin_start: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,10 @@ pub enum ItemCmd {
     OpenWith,
     /// A shortcut (.lnk) to each selected file or folder, made on the user's Desktop.
     CreateShortcut,
+    /// Pin the one file's program in our Start (this Start panel only).
+    PinStart,
+    /// Take the one file's program out of our Start.
+    UnpinStart,
     /// Empty the Recycle Bin (Windows asks first).
     EmptyBin,
     CopyPath,
@@ -98,6 +105,15 @@ pub fn item_menu(sel: &[Kind], ctx: ItemCtx) -> Vec<Row<ItemCmd>> {
     if files {
         // the shortcut goes on the user's own Desktop, also for an item of the Public one
         open.push(Row::Cmd(CreateShortcut, !ctx.read_only));
+    }
+    // (one file only, and only when its program was found in the app list: pinning pins an app in Start, it does not change the
+    // Desktop file, so the read-only preview may pin too)
+    if single && matches!(sel[0], Kind::File { .. }) {
+        match ctx.pin_start {
+            Some(false) => open.push(Row::Cmd(PinStart, true)),
+            Some(true) => open.push(Row::Cmd(UnpinStart, true)),
+            None => {}
+        }
     }
     if one_virtual == Some(VirtualKind::RecycleBin) {
         open.push(Row::Cmd(EmptyBin, ctx.bin_full && !ctx.read_only && !ctx.bin_locked));
@@ -306,7 +322,7 @@ mod tests {
     fn cmds(rows: &[Row<ItemCmd>]) -> Vec<(ItemCmd, bool)> {
         rows.iter().filter_map(|r| if let Row::Cmd(c, e) = r { Some((*c, *e)) } else { None }).collect()
     }
-    const RW: ItemCtx = ItemCtx { read_only: false, bin_full: true, bin_locked: false };
+    const RW: ItemCtx = ItemCtx { read_only: false, bin_full: true, bin_locked: false, pin_start: None };
 
     #[test]
     fn a_file_has_open_open_with_shortcut_path_and_properties() {
@@ -333,11 +349,37 @@ mod tests {
         assert_eq!(cmds(&item_menu(&[dir()], RW))[1], (OpenLocation, true));
         assert!(cmds(&item_menu(&[public()], RW)).contains(&(OpenLocation, true)), "a Public Desktop item is somewhere too");
         // (the protected preview looks at a folder without changing anything)
-        assert!(cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false })).contains(&(OpenLocation, true)));
+        assert!(cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false, pin_start: None })).contains(&(OpenLocation, true)));
         // two items can be in two folders: no one folder holds the selection
         assert!(!cmds(&item_menu(&[file(), dir()], RW)).iter().any(|(c, _)| *c == OpenLocation));
         assert!(!cmds(&item_menu(&[file(), v(VirtualKind::ThisPc)], RW)).iter().any(|(c, _)| *c == OpenLocation));
         assert!(!cmds(&item_menu(&[v(VirtualKind::RecycleBin)], RW)).iter().any(|(c, _)| *c == OpenLocation));
+    }
+
+    #[test]
+    fn a_single_file_whose_program_is_found_offers_pin_or_unpin_in_start() {
+        let unpinned = ItemCtx { pin_start: Some(false), ..RW };
+        let m = cmds(&item_menu(&[file()], unpinned));
+        assert!(m.contains(&(PinStart, true)), "{m:?}");
+        assert!(!m.iter().any(|(c, _)| *c == UnpinStart), "{m:?}");
+        let pinned = ItemCtx { pin_start: Some(true), ..RW };
+        let m = cmds(&item_menu(&[file()], pinned));
+        assert!(m.contains(&(UnpinStart, true)), "{m:?}");
+        assert!(!m.iter().any(|(c, _)| *c == PinStart), "{m:?}");
+        // pinning changes Start, not the Desktop file: the read-only preview may pin too
+        let ro = ItemCtx { read_only: true, pin_start: Some(false), ..RW };
+        assert!(cmds(&item_menu(&[file()], ro)).contains(&(PinStart, true)));
+        // never for several items, a folder set, or a system icon, even when the facts say pinnable
+        for sel in [vec![file(), file()], vec![v(VirtualKind::ThisPc)]] {
+            let m = cmds(&item_menu(&sel, unpinned));
+            assert!(!m.iter().any(|(c, _)| matches!(c, PinStart | UnpinStart)), "{sel:?} {m:?}");
+        }
+        // and no row at all when no installed app is that program
+        assert!(!cmds(&item_menu(&[file()], RW)).iter().any(|(c, _)| matches!(c, PinStart | UnpinStart)));
+        // the row sits in the open group, right after Create shortcut
+        let m = item_menu(&[file()], unpinned);
+        let at = m.iter().position(|r| *r == Row::Cmd(PinStart, true)).expect("pin row");
+        assert_eq!(m[at - 1], Row::Cmd(CreateShortcut, true), "{m:?}");
     }
 
     #[test]
@@ -351,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_read_only_preview_makes_no_shortcut_but_still_opens_and_shows_properties() {
-        let m = cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false }));
+        let m = cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false, pin_start: None }));
         assert!(m.contains(&(CreateShortcut, false)));
         assert!(m.contains(&(Open, true)) && m.contains(&(Properties, true)));
     }
@@ -366,13 +408,13 @@ mod tests {
         let m = item_menu(&[v(VirtualKind::RecycleBin)], RW);
         assert_eq!(m, [Row::Cmd(Open, true), Row::Cmd(EmptyBin, true), Row::Sep, Row::Cmd(Properties, true), Row::Sep, Row::More]);
         // an empty bin has nothing to empty, and the protected preview does not empty it
-        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: false, bin_full: false, bin_locked: false })).contains(&(EmptyBin, false)));
-        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: true, bin_full: true, bin_locked: false })).contains(&(EmptyBin, false)));
+        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: false, bin_full: false, bin_locked: false, pin_start: None })).contains(&(EmptyBin, false)));
+        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: true, bin_full: true, bin_locked: false, pin_start: None })).contains(&(EmptyBin, false)));
     }
 
     #[test]
     fn a_scratch_desktops_bin_is_the_real_one_and_cannot_be_emptied_from_there() {
-        let scratch = ItemCtx { read_only: false, bin_full: true, bin_locked: true };
+        let scratch = ItemCtx { read_only: false, bin_full: true, bin_locked: true, pin_start: None };
         let m = cmds(&item_menu(&[v(VirtualKind::RecycleBin)], scratch));
         assert!(m.contains(&(EmptyBin, false)), "shown dimmed, not usable");
         // everything else of the bin's menu still works there
@@ -424,7 +466,7 @@ mod tests {
             vec![v(VirtualKind::Network), v(VirtualKind::UserFiles)],
         ];
         for sel in sels {
-            for ctx in [RW, ItemCtx { read_only: true, bin_full: false, bin_locked: false }] {
+            for ctx in [RW, ItemCtx { read_only: true, bin_full: false, bin_locked: false, pin_start: None }, ItemCtx { pin_start: Some(false), ..RW }] {
                 let m = item_menu(&sel, ctx);
                 assert!(matches!(m.first(), Some(Row::Cmd(Open, true))), "{sel:?}");
                 assert_eq!(m.last(), Some(&Row::More));
@@ -436,7 +478,7 @@ mod tests {
 
     #[test]
     fn the_quick_buttons_follow_who_owns_the_item() {
-        let q = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, bin_full: false, bin_locked: false });
+        let q = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, bin_full: false, bin_locked: false, pin_start: None });
         assert_eq!(q(&[file()], false), Quick { cut: true, copy: true, rename: true, delete: true });
         assert_eq!(q(&[file(), dir()], false), Quick { cut: true, copy: true, rename: false, delete: true }, "rename is for one");
         assert_eq!(q(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: false }, "the Public Desktop is copied, not changed");

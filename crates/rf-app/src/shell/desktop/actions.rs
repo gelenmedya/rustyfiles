@@ -264,6 +264,18 @@ impl DesktopView {
         }
     }
 
+    /// "Başlat'a sabitle" / "Başlat'tan kaldır": the one selected file's program in our Start. The shortcut's target is
+    /// resolved on a worker thread (`dock::start`), never here.
+    pub(super) fn pin_start_selection(&mut self, pin: bool, cx: &mut Context<Self>) {
+        let ids = self.selection_ids();
+        let [id] = ids.as_slice() else { return };
+        if self.item(id).is_none_or(|it| it.is_virtual()) {
+            return;
+        }
+        let Some(path) = self.path_of(id) else { return };
+        crate::dock::start::pin_desktop_item(path, pin, cx);
+    }
+
     // ---------- the arrangement ----------
 
     /// Auto arrange on or off. On: the icons are laid out in the sort order and stay so (an icon put down elsewhere goes back). Off: the

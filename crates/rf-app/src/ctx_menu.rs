@@ -37,6 +37,9 @@ const HIDDEN_VERBS: &[&str] = &[
     "copyaspath",
     "pintohome",
     "pintohomefile",
+    // Pin/Unpin to Start: the dock's Start is ours and pins there through the dock's own menu, not through Windows' Start
+    "pintostartscreen",
+    "unpinfromstartscreen",
     "windows.modernshare",
     "windows.share",
     "openas",
