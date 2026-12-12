@@ -3130,4 +3130,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
     ("invalid SFTP address", "invalid SFTP address"),
+    ("Auto-play videos in preview", "Auto-play videos in preview"),
+    ("Automatically start playing video files when selected in the preview pane", "Automatically start playing video files when selected in the preview pane"),
 ];

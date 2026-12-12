@@ -3164,6 +3164,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::Play,
+        t!("Auto-play videos in preview"),
+        Some(t!("Automatically start playing video files when selected in the preview pane")),
+        sw("preview-autoplay-video", p, s.preview_autoplay_video, |s, v| s.preview_autoplay_video = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::FolderSearch,
         t!("Klasör boyutu yalnızca istenince"),
         Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),

@@ -94,6 +94,7 @@ pub struct Preview {
     play_wait: Option<(bool, isize)>,
     changed_at: std::time::Instant,
     _hold_task: Option<Task<()>>,
+    _autoplay_task: Option<Task<()>>,
     /// The pane sits at the bottom of the window: the size of its box (width, height), set by the window every frame.
     /// None = at the right (the tall and narrow layout, which is all that was there before).
     wide: Option<(f32, f32)>,
@@ -232,6 +233,7 @@ impl Preview {
             play_wait: None,
             changed_at: std::time::Instant::now(),
             _hold_task: None,
+            _autoplay_task: None,
             wide: None,
             trace: Default::default(),
         }
@@ -274,6 +276,7 @@ impl Preview {
         // audio / video: our player, as in the pane
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
+        self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
         let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         let visual: AnyElement = if video_on {
             let me = cx.entity().downgrade();
@@ -398,12 +401,40 @@ impl Preview {
     pub fn set_occluded(&mut self, occluded: bool) {
         if occluded && !self.occluded {
             self.hide_host();
+            self._autoplay_task = None;
             // a video window would float over the menu / dialog: stop (audio may keep playing)
             if self.player.as_ref().is_some_and(|pl| pl.rect.is_some()) {
                 self.stop_player();
             }
         }
         self.occluded = occluded;
+    }
+
+    fn maybe_autoplay(&mut self, path: &Path, cat: Category, playable: bool, real: Option<&PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        if !playable
+            || !matches!(cat, Category::Video)
+            || self.occluded
+            || self.player.is_some()
+            || self._autoplay_task.is_some()
+            || real.is_none()
+            || !cx.global::<crate::settings::Settings>().preview_autoplay_video
+        {
+            return;
+        }
+        let Some(owner) = Self::owner(window) else { return };
+        let target_path = path.to_path_buf();
+        self._autoplay_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
+            let _ = this.update(cx, |pv, cx| {
+                pv._autoplay_task = None;
+                if pv.occluded || pv.player.is_some() {
+                    return;
+                }
+                if pv.target.as_ref().is_some_and(|(p, _)| *p == target_path) && pv.real_of(&target_path).is_some() {
+                    pv.player_start(true, owner, cx);
+                }
+            });
+        }));
     }
 
     /// The window moved: re-send the host position on the next frame.
@@ -853,6 +884,7 @@ impl Preview {
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
         self.stop_player();
+        self._autoplay_task = None;
         self._task = None;
         self.media = None;
         self._media_task = None;
@@ -1143,6 +1175,7 @@ impl Render for Preview {
         let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
+        self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
         let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         // Without the file details under it the picture takes the pane's whole height, as Explorer's preview pane does (asked on the
         // rustyfiles Discord: "full half of the screen view would make it work like Windows"); a text or an archive's list below
