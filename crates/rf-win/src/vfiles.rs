@@ -3,10 +3,10 @@
 //! WHY (issue 23, LokeYourC3PH, about Input Director, which carries the clipboard from one PC to the other: "if I simply copy a file
 //! on Desktop 1, and press CTRL+V (or Paste) on Desktop 2 ... it is automatically being transferred via LAN ... This feature on Input
 //! Director seems to so far only work when using Windows Explorer"). A program whose files are not files on THIS disk (a remote
-//! desktop session, a tool that carries the clipboard between PCs, a mail program's attachments, an archive opened in Explorer)
+//! desktop session, a tool that carries the clipboard between PCs, a mail program's attachments or messages, an archive opened in Explorer)
 //! cannot put paths on the clipboard (`CF_HDROP`), and paths were the only thing rustyfiles pasted. Such a program offers the
-//! shell's two formats instead: "FileGroupDescriptorW", a list of names with sizes and times, and "FileContents", the bytes of the
-//! i-th of them, usually as a stream that is read while the source fetches. Explorer pastes them; this module does the same.
+//! shell's two formats instead: "FileGroupDescriptorW", a list of names with sizes and times, and "FileContents", each item's
+//! contents, often as a stream that is read while the source fetches. Compound storages are saved as compound files.
 //!
 //! WHAT IS WRITTEN. Each item goes under the folder pasted into, at its relative path ("folder\sub\file.txt" makes the folders).
 //! A top-level name that is already there is handled as the user chose ([`Clash`], asked as Explorer asks, issue 673: files copied
@@ -21,22 +21,21 @@
 //! THREAD. [`paste_clipboard`] wants a thread of its own: it starts OLE there, asks for the clipboard's data object and reads. The
 //! reads run in the SOURCE program and take as long as its fetching takes.
 //!
-//! NOT READ: an item the source hands over only as a structured storage (`TYMED_ISTORAGE`: a mail program's message as a
-//! compound file). It counts as an item that could not be read.
-
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::Context;
 use windows::Win32::Foundation::HGLOBAL;
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STGMEDIUM, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STGMEDIUM, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM};
+use windows::Win32::System::Com::StructuredStorage::{IStorage, StgCreateDocfile};
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium};
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 // ------------------------------------------------------------------ pure: the list, the names, the plan
 
@@ -280,9 +279,44 @@ unsafe fn global_bytes(h: HGLOBAL, limit: Option<u64>) -> Vec<u8> {
     }
 }
 
+/// Copies a compound-file storage to `file` by serializing it through a temporary storage file.
+fn storage_bytes(storage: &IStorage, file: &mut std::fs::File) -> anyhow::Result<u64> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = loop {
+        let dir = std::env::temp_dir().join(format!("rustyfiles-storage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let path = dir.join("contents");
+    let result = (|| {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let output = unsafe {
+            StgCreateDocfile(PCWSTR(wide.as_ptr()), STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, None)?
+        };
+        let mut stat = STATSTG::default();
+        unsafe {
+            storage.Stat(&mut stat, STATFLAG_NONAME.0 as u32)?;
+            storage.CopyTo(None, None, &output)?;
+            output.SetClass(&stat.clsid)?;
+            output.SetStateBits(stat.grfStateBits, u32::MAX)?;
+            output.Commit(0)?;
+        }
+        drop(output);
+        let mut source = std::fs::File::open(&path)?;
+        Ok(std::io::copy(&mut source, file)?)
+    })();
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        log::warn!("remove temporary compound file {}: {e}", dir.display());
+    }
+    result
+}
+
 /// Pours the contents of item `index` into `file`. `Ok(false)`: cancelled part way.
 fn pour(data: &IDataObject, contents: u16, p: &Planned, file: &mut std::fs::File, wrote: &mut dyn FnMut(u64), cancel: &AtomicBool) -> anyhow::Result<bool> {
-    let medium = ask(data, contents, p.index as i32, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32).context("the source did not hand the file over")?;
+    let medium = ask(data, contents, p.index as i32, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0) as u32).context("the source did not hand the file over")?;
     if medium.0.tymed == TYMED_ISTREAM.0 as u32 {
         // SAFETY: the medium says its union holds a stream
         let stream: IStream = unsafe { (*medium.0.u.pstm).clone() }.context("the source handed over no stream")?;
@@ -310,6 +344,15 @@ fn pour(data: &IDataObject, contents: u16, p: &Planned, file: &mut std::fs::File
         file.write_all(&bytes)?;
         wrote(bytes.len() as u64);
         return Ok(true);
+    }
+    if medium.0.tymed == TYMED_ISTORAGE.0 as u32 {
+        // (Outlook may hand a message over as IStorage, not stream bytes; issue 128 added the other virtual-file formats.)
+        let storage: IStorage = unsafe { (*medium.0.u.pstg).clone() }.context("the source handed over no storage")?;
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        wrote(storage_bytes(&storage, file)?);
+        return Ok(!cancel.load(Ordering::Relaxed));
     }
     anyhow::bail!("the source hands the file over in a form that is not read here (medium {})", medium.0.tymed)
 }
@@ -495,10 +538,46 @@ fn listed(data: &IDataObject) -> Option<Vec<Item>> {
     (list.0.tymed == TYMED_HGLOBAL.0 as u32).then(|| parse_group(&unsafe { global_bytes(list.0.u.hGlobal, None) }))
 }
 
+/// WHY: New Outlook (WebView2) advertises `CF_HDROP` but answers `DV_E_FORMATETC` to a plain `GetData`; Chromium renders such a
+/// delayed file only when the target says it reads asynchronously (`IDataObjectAsyncCapability`, which Explorer does). So say it,
+/// ask once the operation has started, and report the end of it. `None` when the source takes no part in that or hands over nothing.
+fn async_hdrop(data: &IDataObject) -> Option<Vec<PathBuf>> {
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, IDataObjectAsyncCapability};
+    use windows::core::Interface;
+    let cap: IDataObjectAsyncCapability = data.cast().ok()?;
+    unsafe {
+        cap.SetAsyncMode(true).ok()?;
+        cap.StartOperation(None).ok()?;
+    }
+    let got = ask(data, CF_HDROP.0, -1, TYMED_HGLOBAL.0 as u32);
+    let paths = got.as_ref().ok().map(|m| unsafe {
+        let hdrop = HDROP(m.0.u.hGlobal.0);
+        let n = DragQueryFileW(hdrop, u32::MAX, None);
+        (0..n)
+            .map(|i| {
+                let mut buf = vec![0u16; DragQueryFileW(hdrop, i, None) as usize + 1];
+                let len = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+                PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+            })
+            .collect::<Vec<_>>()
+    });
+    match (&got, &paths) {
+        (Ok(_), Some(p)) => log::info!("a drop by asynchronous read: {} files", p.len()),
+        (Err(e), _) => log::warn!("a drop by asynchronous read: {e}"),
+        _ => {}
+    }
+    unsafe {
+        let _ = cap.EndOperation(if paths.is_some() { windows::Win32::Foundation::S_OK } else { windows::Win32::Foundation::E_FAIL }, None, 1);
+    }
+    paths.filter(|p| !p.is_empty())
+}
+
 /// The paths of a drag of virtual files under `root`: with `fetch` false the paths its files will have (nothing is written), with
 /// `fetch` true the files are written and their real paths given. `None`: the drag lists no virtual file, or none could be written.
 pub fn drag_paths_under(data: &IDataObject, fetch: bool, root: &Path) -> Option<Vec<PathBuf>> {
-    let items = listed(data)?;
+    let Some(items) = listed(data) else {
+        return if fetch { async_hdrop(data) } else { None };
+    };
     let mut slot = DROP_DIR.lock().unwrap_or_else(|e| e.into_inner());
     if !fetch {
         let dir = slot.get_or_insert_with(|| new_drop_dir(root)).clone();
@@ -786,6 +865,7 @@ mod tests {
         files: Vec<Option<Vec<u8>>>,
         /// Hand files over as streams (else as global blocks).
         streams: bool,
+        storage: Option<IStorage>,
     }
 
     fn global_medium(bytes: &[u8]) -> windows::core::Result<STGMEDIUM> {
@@ -809,6 +889,15 @@ mod tests {
             }
             if f.cfFormat != self.formats.1 {
                 return Err(DV_E_FORMATETC.into());
+            }
+            if f.tymed & TYMED_ISTORAGE.0 as u32 != 0
+                && let Some(storage) = &self.storage
+            {
+                return Ok(STGMEDIUM {
+                    tymed: TYMED_ISTORAGE.0 as u32,
+                    u: STGMEDIUM_0 { pstg: ManuallyDrop::new(Some(storage.clone())) },
+                    pUnkForRelease: ManuallyDrop::new(None),
+                });
             }
             let bytes = self.files.get(f.lindex as usize).and_then(|b| b.as_ref()).ok_or(windows::core::Error::from(DV_E_LINDEX))?;
             if self.streams && f.tymed & TYMED_ISTREAM.0 as u32 != 0 {
@@ -847,7 +936,7 @@ mod tests {
     }
 
     fn source(told: &[Told], files: Vec<Option<Vec<u8>>>, streams: bool) -> IDataObject {
-        Source { formats: formats(), group: group(told), files, streams }.into()
+        Source { formats: formats(), group: group(told), files, streams, storage: None }.into()
     }
 
     /// A folder of the test's own under the temp folder, emptied first.
@@ -954,6 +1043,56 @@ mod tests {
     #[test]
     fn a_sources_global_blocks_become_files() {
         paste_into(&scratch("blocks"), false);
+    }
+
+    #[test]
+    fn a_sources_compound_storage_becomes_a_compound_file() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::System::Com::STGM_READ;
+        use windows::Win32::System::Com::StructuredStorage::{StgCreateDocfile, StgOpenStorage};
+        use windows::core::{GUID, PCWSTR};
+
+        let dir = scratch("storage");
+        let source_path = dir.join("source");
+        let source_wide: Vec<u16> = source_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let storage = unsafe {
+            StgCreateDocfile(PCWSTR(source_wide.as_ptr()), STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, None).unwrap()
+        };
+        let class = GUID::from_u128(0x12345678_1234_5678_9abc_def012345678);
+        unsafe {
+            storage.SetClass(&class).unwrap();
+            let stream = storage.CreateStream(w!("Contents"), STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0).unwrap();
+            stream.Write(b"email message".as_ptr() as *const c_void, 13, None).ok().unwrap();
+            drop(stream);
+            storage.Commit(0).unwrap();
+        }
+        let data = Source {
+            formats: formats(),
+            group: group(&[("message.msg", None, false, None)]),
+            files: Vec::new(),
+            streams: false,
+            storage: Some(storage),
+        }.into();
+        let got = write_all(&data, &dir, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(got.failed, 0, "{:?}", got.first_error);
+        let output_path = dir.join("message.msg");
+        let output_wide: Vec<u16> = output_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let output = unsafe {
+            StgOpenStorage(PCWSTR(output_wide.as_ptr()), None, STGM_READ | STGM_SHARE_EXCLUSIVE, None, 0).unwrap()
+        };
+        let mut stat = STATSTG::default();
+        unsafe { output.Stat(&mut stat, STATFLAG_NONAME.0 as u32).unwrap() };
+        assert_eq!(stat.clsid, class, "the message storage class is preserved");
+        let stream = unsafe { output.OpenStream(w!("Contents"), None, STGM_READ | STGM_SHARE_EXCLUSIVE, 0).unwrap() };
+        let mut bytes = [0; 13];
+        let mut read = 0;
+        unsafe { stream.Read(bytes.as_mut_ptr() as *mut c_void, bytes.len() as u32, Some(&mut read)).ok().unwrap() };
+        assert_eq!(read, bytes.len() as u32);
+        assert_eq!(&bytes, b"email message");
+        drop(stream);
+        drop(output);
+        drop(data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
