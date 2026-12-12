@@ -966,6 +966,9 @@ pub struct Settings {
     /// be read back and were clicked (the archives' default app is Windows' own choice).
     pub quick_setup_closed: bool,
     pub quick_setup_clicked: Vec<String>,
+    /// What this copy's file manager preset changed, not a setting to transfer to another PC (discussion 1729).
+    #[serde(skip_serializing_if = "crate::explorer_setup::Changes::is_empty")]
+    pub(crate) explorer_setup_changes: crate::explorer_setup::Changes,
     /// The tips' strip (`suggest`): all off, the tips answered either way, the ones something on screen asked for, and when the last
     /// was answered (Unix ms; the next waits a day).
     pub tips_off: bool,
@@ -1791,6 +1794,7 @@ impl Default for Settings {
             donate_seen: 0,
             quick_setup_closed: false,
             quick_setup_clicked: Vec::new(),
+            explorer_setup_changes: Default::default(),
             tips_off: false,
             tips_done: Vec::new(),
             tips_waiting: Vec::new(),
@@ -2748,7 +2752,12 @@ pub fn prewarm_icon_pack(cx: &mut App) {
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let old = cx.global::<Settings>().clone();
     let explorer_theme_before = old.windows_file_explorer_theme;
-    cx.update_global::<Settings, _>(|s, _| f(s));
+    cx.update_global::<Settings, _>(|s, _| {
+        f(s);
+        if !s.run_in_background {
+            s.explorer_setup_changes.background = false;
+        }
+    });
     let s = cx.global::<Settings>().clone();
     // (DirectLook reads both from the file: the explorer theme, and background mode for whether it shows its own tray icon)
     let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before || s.run_in_background != old.run_in_background;

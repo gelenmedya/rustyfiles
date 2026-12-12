@@ -444,14 +444,25 @@ pub fn watch(cx: &mut App, role: Role) {
     .detach();
 }
 
+/// An in-app registration change reaches Win+E immediately. The watcher still follows changes from other processes.
+pub(crate) fn file_manager_changed(enabled: bool, cx: &mut App) {
+    if matches!(ROLE.get(), Some(Role::Main)) {
+        apply_with_default(cx, Role::Main, enabled);
+    }
+}
+
 fn apply(cx: &mut App, role: Role) {
+    apply_with_default(cx, role, rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES));
+}
+
+fn apply_with_default(cx: &mut App, role: Role, default_fm: bool) {
     let _ = ROLE.set(role);
     let (win, alt) = match role {
         Role::Dock => cx.try_global::<Settings>().map_or((false, false), wanted),
         Role::Main => (false, false),
     };
     let dock_enabled = dock_in_charge(role, cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled), DOCK_ANSWERS.load(std::sync::atomic::Ordering::Relaxed));
-    let win_e = win_e_wanted(role, rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES), dock_enabled);
+    let win_e = win_e_wanted(role, default_fm, dock_enabled);
     if !win && !alt && !win_e {
         stop_because(cx, "both settings are off");
         if role == Role::Dock {

@@ -89,6 +89,7 @@ mod settings_nav;
 mod settings_related;
 mod spring_load;
 mod suggest;
+mod explorer_setup;
 mod settings_view;
 mod share;
 mod taskbar_preview;
@@ -969,18 +970,6 @@ pub fn main() {
             crate::archive_view::clean_temp();
             crate::workspace::sweep_old_drops(&std::env::temp_dir());
         }
-        // default file manager whose registered exe vanished (moved / rebuilt elsewhere):
-        // re-point it here, or Windows can't open any folder. Not from test instances.
-        if registers {
-            if let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
-                if rf_win::default_fm::heal(&me.display().to_string(), rf_win::default_fm::CLASSES) {
-                    log::warn!("default file manager re-registered to {}", me.display());
-                }
-                if rf_win::default_fm::add_archives(&me.display().to_string(), rf_win::default_fm::CLASSES) {
-                    log::warn!("default file manager: archive registration updated");
-                }
-            }
-        }
         // Open/Save dialogs: a registration of another build is pointed at this one's copy, one whose DLL is gone is removed
         // (not from tests)
         if registers {
@@ -1168,6 +1157,21 @@ pub fn main() {
             s
         });
         start_mark("settings loaded");
+        // A preset registration has only the values it can undo. Do not expand it into the legacy registration.
+        if registers && !cx.global::<settings::Settings>().explorer_setup_changes.owns_folders() {
+            std::thread::spawn(|| {
+                if let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
+                    let classes = rf_win::default_fm::CLASSES;
+                    if rf_win::default_fm::heal(&me.display().to_string(), classes) {
+                        log::warn!("default file manager re-registered to {}", me.display());
+                        DEFAULT_FM.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if rf_win::default_fm::add_archives(&me.display().to_string(), classes) {
+                        log::warn!("default file manager: archive registration updated");
+                    }
+                }
+            });
+        }
         // (an update may have written the shortcuts again: the chosen icon goes back on them)
         if !dock {
             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
