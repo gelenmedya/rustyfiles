@@ -27,7 +27,7 @@ pub fn decode(bytes: &[u8]) -> Approval {
     let ft = (ft != 0).then_some(ft);
     match first {
         2 | 6 => Approval::Enabled { changed: ft },
-        3 => Approval::Disabled { since: ft },
+        n if n & 1 != 0 => Approval::Disabled { since: ft },
         _ => Approval::Unknown,
     }
 }
