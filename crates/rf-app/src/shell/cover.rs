@@ -225,10 +225,12 @@ struct CoverHost {
     _zwatch: Option<rf_win::desktop::cover::ZWatch>,
 }
 
-/// Window backdrop for desktop cover windows: transparent while live wallpaper apps are enabled so
-/// apps behind the icons show through, opaque otherwise.
-pub(crate) fn cover_background(live_wallpaper: bool) -> WindowBackgroundAppearance {
-    if live_wallpaper { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque }
+/// Window backdrop for desktop cover windows: always transparent. A subpixel (ClearType) glyph needs
+/// the pixels under it, and this window is transparent over the wallpaper, so Opaque would hand the
+/// labels red/blue fringes. The view paints the wallpaper itself, so nothing shows through that
+/// should not; live wallpaper apps behind the icons show through the same way.
+pub(crate) fn cover_background(_live_wallpaper: bool) -> WindowBackgroundAppearance {
+    WindowBackgroundAppearance::Transparent
 }
 
 impl Global for CoverHost {}
@@ -1138,7 +1140,7 @@ mod tests {
         use gpui_kit::WindowBackgroundAppearance;
         let def = Settings::default();
         assert!(!def.desktop_live_wallpaper, "off by default so static desktops stay opaque");
-        assert_eq!(super::cover_background(false), WindowBackgroundAppearance::Opaque);
+        assert_eq!(super::cover_background(false), WindowBackgroundAppearance::Transparent);
         assert_eq!(super::cover_background(true), WindowBackgroundAppearance::Transparent);
         let on = Settings { desktop_live_wallpaper: true, ..Default::default() };
         let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
