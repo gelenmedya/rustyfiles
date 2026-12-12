@@ -406,6 +406,30 @@ fn on_window_close(cx: &mut App) {
     close(CloseCause::WindowClose, cx);
 }
 
+/// Places the island menu: a right click on empty glass opens just above the pointer instead of clearing magnified icons
+/// above the glass top (issue 2069).
+#[allow(clippy::too_many_arguments)]
+fn menu_rect(spot: Spot, anchor_x: f32, cursor: Option<(i32, i32)>, glass_edge: i32, size: (f32, f32), scale: f32, dock: f32, work: Rect, vertical: bool) -> Rect {
+    if vertical {
+        let y = cursor.map_or(anchor_x.round() as i32, |(_, y)| y);
+        return place::beside_icon(y, glass_edge, size, scale, dock, work);
+    }
+    if spot == Spot::Glass {
+        if let Some((cx, cy)) = cursor {
+            let w = (size.0 * scale).round().max(1.0) as i32;
+            let w = w.clamp(1, work.width().max(1));
+            let gap = (4.0 * scale).round() as i32;
+            let bottom = (cy - gap).max(work.top + 1);
+            let room = (bottom - work.top).max(1);
+            let h = ((size.1 * scale).round().max(1.0) as i32).clamp(1, room);
+            let top = (bottom - h).max(work.top);
+            let left = (cx - w / 2).clamp(work.left, (work.right - w).max(work.left));
+            return Rect::from_xywh(left, top, w, h);
+        }
+    }
+    place::above_icon(anchor_x.round() as i32, glass_edge, size, scale, dock, work)
+}
+
 fn open_now(req: MenuRequest, cx: &mut App) {
     if host::is_fullscreen(cx) {
         return;
@@ -462,7 +486,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     let ime = req.ime.clone();
     let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, req.glass.clone(), cx));
     let k = if req.kind == host::Kind::Middle { host::size_on(req.mon, cx) } else { host::side_size_on(req.mon, cx) };
-    let rect = if host::vertical(cx) { let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y); place::beside_icon(y, glass_top, (w, h), scale, k, work) } else { place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work) };
+    let rect = menu_rect(req.spot, req.anchor_x, geo::cursor(), glass_top, (w, h), scale, k, work, host::vertical(cx));
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
@@ -1047,5 +1071,17 @@ mod tests {
         assert_eq!(step(&m, Some(Row::Magnify(DockMagnify::Full)), 1), Some(Row::Shown(Status::Network)));
         assert_eq!(step(&m, Some(Row::DockSettings), 1), Some(Row::TaskManager), "round");
         assert_eq!(height(&[Item::Row(Row::TaskManager), Item::Separator]), 2.0 * PAD + ROW_H + SEPARATOR_H);
+    }
+
+    #[test]
+    fn glass_right_click_opens_near_cursor() {
+        let work = super::Rect::from_xywh(0, 0, 1920, 1000);
+        // Right-clicking empty glass near the bottom of the dock (y = 1045, well below glass_top = 1004) opens right above the cursor.
+        let r = super::menu_rect(Spot::Glass, 960.0, Some((960, 1045)), 1004, (268.0, 300.0), 1.0, 1.0, work, false);
+        assert_eq!(r.bottom, 1041);
+        assert_eq!(r.height(), 300);
+        // Icon right-clicks keep using above_icon to clear magnified icons.
+        let icon_r = super::menu_rect(Spot::Clock, 1800.0, Some((1800, 1045)), 1004, (268.0, 120.0), 1.0, 1.0, work, false);
+        assert_eq!(icon_r.bottom, 1004 - 16);
     }
 }
