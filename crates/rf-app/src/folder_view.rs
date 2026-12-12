@@ -1578,6 +1578,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::Path(p) if rf_win::adb::is_adb(p) => L::Usb,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
             // the archive itself or a folder inside it (name check only: no disk access here, not even for a `.001` name)
             Location::Path(p) if crate::archive_view::is_browsable_path_by_name(p) => L::FileArchive,
@@ -2122,7 +2123,7 @@ impl FolderView {
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.git_last = Some(Instant::now());
-        let Some(dir) = self.location().path().map(|p| p.to_path_buf()).filter(|_| !self.is_search() && cx.global::<crate::settings::Settings>().git_integration) else {
+        let Some(dir) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)).map(|p| p.to_path_buf()).filter(|_| !self.is_search() && cx.global::<crate::settings::Settings>().git_integration) else {
             self.git = None;
             return;
         };
@@ -2273,6 +2274,9 @@ impl FolderView {
     /// slow to answer cannot hold the window: until the answer comes the folders show under their real names.
     fn warm_labels(&self, cx: &mut Context<Self>) {
         let (Location::Path(path) | Location::Search { root: path, .. }) = self.location() else { return };
+        if rf_win::ftp::is_remote(path) {
+            return;
+        }
         let paths = crate::nav_touch::label_paths(path);
         if paths.iter().all(|p| rf_win::localized::is_known(p)) {
             return;
@@ -2446,7 +2450,7 @@ impl FolderView {
         }
         let Some(path) = self.location().path().map(|p| p.to_path_buf()) else { return };
         if rf_win::ftp::is_remote(&path) {
-            return; // no change notifications over FTP; F5 refreshes
+            return; // no change notifications over remote URLs; F5 refreshes
         }
         let (tx, mut rx) = mpsc::unbounded::<Option<Vec<(String, Option<Entry>)>>>();
         // a plain folder is patched with what changed; inside an archive it is listed again
@@ -2755,12 +2759,13 @@ impl FolderView {
         let generation = self.generation;
         let cancel = self.cancel.clone();
         let (tx, mut rx) = mpsc::unbounded::<Msg>();
-        if rf_win::ftp::is_ftp(&path) {
+        if !self.is_search() && rf_win::ftp::is_remote(&path) {
+            // (for SFTP, an error may be a question for the user: the server's key, or a password; see the Done below)
             let url = path.to_string_lossy().into_owned();
             std::thread::Builder::new()
-                .name("rf-ftp".into())
+                .name("rf-remote".into())
                 .spawn(move || {
-                    let r = rf_win::ftp::list(&url).map(|es| {
+                    let r = rf_win::remote::list(&url).map(|es| {
                         let n = es.len();
                         let _ = tx.unbounded_send(Msg::Batch(es));
                         n
@@ -2768,21 +2773,7 @@ impl FolderView {
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
                 })
                 .ok();
-        } else if rf_win::sftp::is_sftp(&path) {
-            // (an error may be a question for the user: the server's key, or a password; see the Done below)
-            let url = path.to_string_lossy().into_owned();
-            std::thread::Builder::new()
-                .name("rf-sftp-list".into())
-                .spawn(move || {
-                    let r = rf_win::sftp::list(&url).map(|es| {
-                        let n = es.len();
-                        let _ = tx.unbounded_send(Msg::Batch(es));
-                        n
-                    });
-                    let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
-                })
-                .ok();
-        } else if let Some(server) = rf_win::network::server_root(&path) {
+        } else if !self.is_search() && let Some(server) = rf_win::network::server_root(&path) {
             std::thread::Builder::new()
                 .name("rf-shares".into())
                 .spawn(move || {
@@ -2799,6 +2790,13 @@ impl FolderView {
                 })
                 .ok();
         } else if let Location::Search { root, query } = self.location().clone() {
+            // Recursive search on remote URLs (`adb://`, `ftp://`) is not supported yet; finish cleanly instead of
+            // listing the folder unfiltered or waiting on Windows Search / local disk walks (issue 1677).
+            if rf_win::ftp::is_remote(&root) {
+                self.loading = false;
+                cx.notify();
+                return;
+            }
             let include_hidden = self.filter.show_hidden;
             let use_index = cx.global::<crate::settings::Settings>().search_index;
             // "tag:Kırmızı" / "etiket:kırmızı": tagged items under this folder (Files' tag: query)
@@ -3465,7 +3463,7 @@ impl FolderView {
     fn read_windows_tags(&mut self, cx: &mut Context<Self>) {
         const READ_ONLY: u32 = 0x1;
         const SYSTEM: u32 = 0x4;
-        if self.group != GroupBy::Tag {
+        if self.group != GroupBy::Tag || self.location().path().is_some_and(rf_win::ftp::is_remote) {
             return;
         }
         let dirs: Vec<PathBuf> = (0..self.entries.len() as u32)
@@ -6604,6 +6602,10 @@ impl FolderView {
                 return Some(renamed);
             }
         }
+        if rf_win::adb::is_adb(dir) {
+            let s = dir.to_string_lossy();
+            return Some(PathBuf::from(if s.ends_with('/') { format!("{s}{name}") } else { format!("{s}/{name}") }));
+        }
         Some(dir.join(name))
     }
 
@@ -7179,6 +7181,7 @@ impl FolderView {
         // somewhere opened as a folder instead)
         let browse = !e.is_dir()
             && !self.picking
+            && !rf_win::ftp::is_remote(&path)
             && cx.global::<crate::settings::Settings>().browse_archives
             && crate::archive_view::is_browsable(&path);
         // an archive goes where the setting says (its own tab or window, or here as a folder)
@@ -7193,12 +7196,12 @@ impl FolderView {
             } else {
                 self.navigate(Location::Path(path), cx);
             }
-        } else if self.picking && is_lnk(&path) {
+        } else if self.picking && !rf_win::ftp::is_remote(&path) && is_lnk(&path) {
             // a shortcut to a folder opens the folder in the dialog, one to a file is picked as before (issue 1298)
             self.open_shortcut(path, cx);
         } else if self.picking {
             cx.emit(FolderEvent::Picked(vec![path]));
-        } else if is_lnk(&path) {
+        } else if !rf_win::ftp::is_remote(&path) && is_lnk(&path) {
             self.open_shortcut(path, cx);
         } else if crate::workspace::opens_in_look(&path, cx) {
             // Settings → DirectLook → "Open pictures in DirectLook": the picture shows in the preview window instead of going to
@@ -7272,8 +7275,8 @@ impl FolderView {
                             // extracted together, one Status Center entry
                             in_archive.push(p);
                         } else if rf_win::ftp::is_remote(&p) {
-                            // (an SFTP item is refused there with the read-only notice; given to the shell, its address would open
-                            // whatever program claims sftp:// links)
+                            // (an SFTP item is refused there with the read-only notice and ADB downloads through Status Center;
+                            // given to the shell, either address would open whatever program claims its URI scheme)
                             open_in_background(p, cx);
                         } else {
                             plain.push(p);
@@ -10048,21 +10051,38 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
         return;
     }
     // (the name test first: it costs nothing, and `exists` on a place that has to wake up holds the UI thread)
-    if !rf_win::ftp::is_ftp(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
+    if !rf_win::ftp::is_remote(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
         // an item inside an archive: extract just it (Status Center), open the real file
         crate::archive_view::open_items(cx, vec![path]);
         return;
     }
+    // ADB: download through Status Center so large files show activity and an unplug mid-download surfaces the error (issue 1677).
+    if rf_win::adb::is_adb(&path) {
+        let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = format!("{} {raw}", t!("Aç"));
+        crate::status_center::start(cx, title, move |_| {
+            let local = rf_win::adb::temp_open_path(&raw)?;
+            if let Err(e) = rf_win::remote::download(&path.to_string_lossy(), &local) {
+                if let Some(parent) = local.parent() {
+                    let _ = std::fs::remove_dir_all(parent);
+                }
+                return Err(e.into());
+            }
+            rf_win::openrules::open_in_order(&local, key, ascending)?;
+            Ok(true)
+        });
+        return;
+    }
     std::thread::spawn(move || {
-        // FTP: download to a temp copy, then open that
-        let own = !rf_win::ftp::is_ftp(&path);
+        // Remote (FTP): download to a temp copy, then open that
+        let own = !rf_win::ftp::is_remote(&path);
         let path = if !own {
             let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
             let dir = std::env::temp_dir().join("rustyfiles-ftp");
             let _ = std::fs::create_dir_all(&dir);
             let local = dir.join(name);
-            if let Err(e) = rf_win::ftp::download(&path.to_string_lossy(), &local) {
-                log::warn!("ftp download {path:?}: {e}");
+            if let Err(e) = rf_win::remote::download(&path.to_string_lossy(), &local) {
+                log::warn!("remote download {path:?}: {e}");
                 return;
             }
             local

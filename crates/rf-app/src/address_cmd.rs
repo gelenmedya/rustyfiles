@@ -82,7 +82,7 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                let dest = if p.is_relative() && open_dir.is_some() { Location::Path(candidate) } else { loc };
+                let dest = if p.is_relative() && !rf_win::ftp::is_remote(p) && open_dir.is_some() { Location::Path(candidate) } else { loc };
                 self.navigate(dest, window, cx);
                 self.focus_active(window, cx);
                 cx.notify();
@@ -99,7 +99,7 @@ impl Workspace {
             self.picker.is_some(),
             cx.global::<crate::settings::Settings>().address_commands,
             &text,
-            typed.is_relative() && open_dir.is_some(),
+            typed.is_relative() && !rf_win::ftp::is_remote(&typed) && open_dir.is_some(),
         );
         if !command_possible {
             // the way it always was: go to the place
@@ -210,6 +210,9 @@ fn path_is_file_in_time(p: &Path, began: Instant) -> bool {
 /// against the open folder ONLY when there is one: the folder of the process (the system folder after an autostart) is not where the
 /// user is looking, and a file there must not hide a program (`notepad.exe`).
 fn resolve_typed_path(typed: &Path, open_dir: Option<&Path>) -> PathBuf {
+    if rf_win::ftp::is_remote(typed) {
+        return typed.to_path_buf();
+    }
     let one = match open_dir.filter(|_| typed.is_relative()) {
         Some(dir) => dir.join(typed),
         None => typed.to_path_buf(),
@@ -410,6 +413,12 @@ mod tests {
         assert!(!check(r"\\nas", r"\\nas", None, false), "server root");
         assert!(!check(r"\\nas\share", r"\\nas\share", None, false), "share root");
         assert!(!check("ftp://host/file.txt", "ftp://host/file.txt", None, false), "FTP path");
+        assert!(!check("adb://SER/sdcard/file.txt", "adb://SER/sdcard/file.txt", None, false), "ADB path");
+        assert_eq!(
+            super::resolve_typed_path(Path::new("adb://SER/sdcard/DCIM"), Some(open)),
+            PathBuf::from("adb://SER/sdcard/DCIM"),
+            "remote URLs are never joined onto open_dir even though Path::is_relative is true on Windows"
+        );
     }
 
     #[test]

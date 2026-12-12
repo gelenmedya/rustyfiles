@@ -290,7 +290,7 @@ impl FolderView {
         self.library_save.as_ref().filter(|(f, _)| f == file).map(|(_, d)| d.clone())
     }
 
-    /// A shell folder (a phone…) is read-only here: says so and returns true.
+    /// A shell folder (a phone…) or the first read-only ADB/SFTP version is read-only here: says so and returns true.
     pub(crate) fn shell_read_only(&self, cx: &mut Context<Self>) -> bool {
         let shell = matches!(self.location(), rf_core::Location::Shell { .. });
         if shell {
@@ -300,13 +300,21 @@ impl FolderView {
         if sftp {
             crate::shell_view::sftp_read_only_notice(cx);
         }
-        shell || sftp
+        let adb = self.location().path().is_some_and(rf_win::adb::is_adb);
+        if adb {
+            crate::shell_view::adb_read_only_notice(cx);
+        }
+        shell || sftp || adb
     }
 
     pub fn copy_to_clipboard(&mut self, kind: Transfer, _window: &mut Window, cx: &mut Context<Self>) {
         if self.location().path().is_some_and(rf_win::sftp::is_sftp) {
             // (an SFTP item on the clipboard would be pasted as a local path: transfers come later, issue 1379)
             crate::shell_view::sftp_read_only_notice(cx);
+            return;
+        }
+        if self.location().path().is_some_and(rf_win::adb::is_adb) {
+            crate::shell_view::adb_read_only_notice(cx);
             return;
         }
         if matches!(self.location(), rf_core::Location::Shell { .. }) {
@@ -349,7 +357,7 @@ impl FolderView {
     /// notice. The usual reason a delete or a move says another program uses a file; asked here, the program is named (a Discord
     /// request, 2026-11-28).
     pub fn show_lockers(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        if paths.is_empty() || paths.iter().all(|p| rf_win::ftp::is_remote(p)) {
             return;
         }
         cx.spawn_in(window, async move |_, cx| {
@@ -390,10 +398,14 @@ impl FolderView {
     /// Files' "Rotate left / right" on the selected images (JPEG: orientation tag only, others
     /// rotated losslessly through WIC). The list reloads; new thumbnails follow the new mtime.
     pub fn rotate_selection(&mut self, clockwise: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location().path().is_some_and(rf_win::adb::is_adb) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         let paths: Vec<PathBuf> = self
             .selection_paths()
             .into_iter()
-            .filter(|p| rf_win::rotate::can_rotate(p) && crate::archive_view::split(p).is_none())
+            .filter(|p| !rf_win::ftp::is_remote(p) && rf_win::rotate::can_rotate(p) && crate::archive_view::split(p).is_none())
             .collect();
         if paths.is_empty() {
             return;
@@ -559,7 +571,7 @@ impl FolderView {
             return;
         }
         let Some(dir) = self.current_dir() else { return };
-        if rf_win::ftp::is_ftp(&dir) {
+        if rf_win::ftp::is_remote(&dir) {
             return;
         }
         let (tx, rx) = oneshot::channel();
@@ -591,6 +603,10 @@ impl FolderView {
     }
 
     fn paste_now(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if rf_win::adb::is_adb(&dir) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run(move |owner| {
@@ -691,7 +707,7 @@ impl FolderView {
             return;
         }
         let Some(dir) = self.current_dir() else { return };
-        if rf_win::ftp::is_ftp(&dir) || crate::archive_view::split(&dir).is_some() {
+        if rf_win::ftp::is_remote(&dir) || crate::archive_view::split(&dir).is_some() {
             return;
         }
         let paths = self.selection_paths();
@@ -744,6 +760,10 @@ impl FolderView {
     pub fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::settings::DeletePref;
         if paths.is_empty() {
+            return;
+        }
+        if rf_win::adb::is_adb(&paths[0]) {
+            crate::shell_view::adb_read_only_notice(cx);
             return;
         }
         if rf_win::ftp::is_ftp(&paths[0]) {
@@ -948,6 +968,9 @@ impl FolderView {
     /// "Create folder with selection": a new folder here, the selected items moved into it,
     /// then rename the folder inline.
     pub fn folder_with_selection(&mut self, items: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.shell_read_only(cx) {
+            return;
+        }
         let Some(dir) = self.current_dir() else { return };
         if items.is_empty() {
             return;
@@ -987,6 +1010,12 @@ impl FolderView {
     /// "Flatten folder": every file in the subfolders of `dir` moves up into `dir` (unique
     /// names on collisions), then the emptied subfolders are removed. Asks first.
     pub fn flatten_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if rf_win::ftp::is_remote(&dir) {
+            if rf_win::adb::is_adb(&dir) {
+                crate::shell_view::adb_read_only_notice(cx);
+            }
+            return;
+        }
         let name = rf_core::history::display_name(&dir);
         crate::prompt::show(
             t!("Klasör düzleştirilsin mi?"),
@@ -1425,8 +1454,12 @@ impl FolderView {
     }
 
     /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…).
-    pub fn start_drag_out(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    pub fn start_drag_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let items = self.selection_paths();
+        if items.first().is_some_and(|p| rf_win::adb::is_adb(p)) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         // Members of an archive: Windows' own ZIP folder would hand them over as virtual files, which our windows (and many programs)
         // cannot take, so a drop on the sidebar did nothing. Up to a size they are extracted first and dragged as real files, as WinRAR
         // and 7-Zip do; dropping them anywhere then copies them there.

@@ -12,7 +12,7 @@ pub const DIALOGS_KEY: &str = "open_save_dialogs";
 /// Settings that name a program rustyfiles starts, or a file or folder it loads from wherever the value points: a settings file from
 /// someone else must not change them without the user saying so (a private security report: an imported file set the Git program,
 /// which runs as soon as a Git folder is browsed). [`changed_programs`] finds them in a file; the import asks first.
-pub const PROGRAM_KEYS: &[&str] = &["git_path", "ide_path", "terminal_path", "text_editor_path", "open_rules", "toolbar_commands", "app_icon", "theme_folder"];
+pub const PROGRAM_KEYS: &[&str] = &["adb_path", "git_path", "ide_path", "terminal_path", "text_editor_path", "open_rules", "toolbar_commands", "app_icon", "theme_folder"];
 
 /// What this PC keeps to itself: the history of searches and of the folders open, the sessions, the folders apps' dialogs start in,
 /// the weather city, and Ferry's name and inbox. Left out of an export (a private security report: an exported file shared with others
@@ -135,6 +135,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
             s.ferry_inbox = old.ferry_inbox.clone();
             s.recent_cleared_ms = old.recent_cleared_ms;
             if !take_programs {
+                s.adb_path = old.adb_path.clone();
                 s.git_path = old.git_path.clone();
                 s.ide_path = old.ide_path.clone();
                 s.terminal_path = old.terminal_path.clone();
@@ -157,8 +158,8 @@ mod tests {
     #[test]
     fn programs_are_found_and_private_things_neither_leave_nor_arrive() {
         let current: toml::Table = toml::from_str("git_path = \"\"\nterminal_path = \"wt.exe\"\n").unwrap();
-        let imported: toml::Table = toml::from_str("git_path = \"\\\\\\\\host\\\\x.exe\"\nterminal_path = \"wt.exe\"\nshow_hidden = true\n").unwrap();
-        assert_eq!(changed_programs(&imported, &current), ["git_path"]);
+        let imported: toml::Table = toml::from_str("adb_path = \"C:\\\\adb.exe\"\ngit_path = \"\\\\\\\\host\\\\x.exe\"\nterminal_path = \"wt.exe\"\nshow_hidden = true\n").unwrap();
+        assert_eq!(changed_programs(&imported, &current), ["adb_path", "git_path"]);
         let mut s = toml::Table::new();
         s.insert("search_history".into(), toml::Value::Array(vec!["secret".into()]));
         s.insert("show_hidden".into(), true.into());
