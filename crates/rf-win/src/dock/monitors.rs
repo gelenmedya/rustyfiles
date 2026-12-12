@@ -229,12 +229,12 @@ pub struct Content {
 impl Content {
     /// The weather is on the primary monitor's left island only.
     pub fn weather(&self) -> bool {
-        self.primary
+        true
     }
 
-    /// The tray strip and the network and volume buttons (and the separator after them) are on the primary monitor's right island only.
+    /// The tray strip and the network and volume buttons (and the separator after them) are shown on every monitor's right island.
     pub fn system_controls(&self) -> bool {
-        self.primary
+        true
     }
 
     /// The dock of the primary monitor: all of it, whatever the width (the squeeze of a narrow screen is the middle island's, as before).
@@ -489,10 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn a_secondary_dock_never_has_the_weather_the_tray_the_network_or_the_volume() {
+    fn a_secondary_dock_has_the_weather_the_tray_the_network_and_the_volume() {
         for area in [400.0, 1440.0, 2560.0] {
             let c = content(false, &wants(area));
-            assert!(!c.weather() && !c.system_controls(), "{area}");
+            assert!(c.weather() && c.system_controls(), "{area}");
         }
     }
 

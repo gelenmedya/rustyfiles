@@ -1575,25 +1575,30 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         told_bands: Vec::new(),
     };
     dock.content = host.content_of(&dock);
-    // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
-    dock.widths.left = plan::left_width_secondary(dock.content.search);
-    dock.widths.right = plan::right_width_secondary(plan::clock_width(&lines), dock.content.bell);
+    dock.widths.left = plan::left_width(None);
+    dock.widths.right = plan::right_width(&lines);
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
+    let (city, location) = (host.prefs.city.clone(), host.prefs.location);
     dock.geo = Some(geo);
     // (all three or none: a dock that got only some of its islands would stay that way)
-    if !make_islands(&mut dock, &geo, scale, &lines, "", false, cx) || dock.placed.len() < 3 {
+    if !make_islands(&mut dock, &geo, scale, &lines, &city, location, cx) || dock.placed.len() < 3 {
         log::error!("dock: the islands could not be opened on {}", d.name);
-        close_windows(&mut dock, cx);
+        super::tray_strip::detach(dock.id, cx);
+    close_windows(&mut dock, cx);
         reopen_later(cx);
         return;
     }
     REOPEN_TRIES.store(0, std::sync::atomic::Ordering::Relaxed);
     log::info!("dock: a dock on {} ({}x{} at {} %)", d.name, d.info.rect.width(), d.info.rect.height(), d.info.dpi * 100 / 96);
     let setup = setup_jobs(&dock, &geo);
+    let tray_right = dock.right.clone();
     if let Some(h) = host_mut(cx) {
         h.next_id += 1;
         h.docks.push(dock);
+    }
+    if let Some(right) = tray_right {
+        super::tray_strip::attach(id, right, cx);
     }
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     on_message_loop(cx, move || start_windows(setup, dark));
@@ -2236,7 +2241,6 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let ch = changes(&host.prefs, &new);
     rf_win::dock::layout::set_radius(new.radius as f32);
     host.prefs = new.clone();
-    let left = host.home().left.clone();
     if ch.size {
         // A size from the file: everything at once (what a drag does step by step and at its end).
         perform(size_live::FROM_FILE, cx);
@@ -2253,10 +2257,10 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if ch.opaque {
         apply_opaque(cx);
     }
-    if ch.city
-        && let Some(left) = left
-    {
-        left.update(cx, |v, cx| v.set_weather_source(&new.city, new.location, cx));
+    if ch.city {
+        for island in left_islands(cx) {
+            island.update(cx, |v, cx| v.set_weather_source(&new.city, new.location, cx));
+        }
     }
     if ch.search {
         // every monitor's left island is drawn again and tells its new width
