@@ -5675,7 +5675,7 @@ impl Workspace {
         let req_px = crate::image_cache::ICON_PX;
         let themed = if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
             None
-        } else if let Some(path) = target.path() {
+        } else if let Some(path) = target.path().filter(|p| should_probe_sidebar_path(p)) {
             let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let folder = theme_names == crate::icon_theme::FOLDER_NAMES;
@@ -5773,7 +5773,7 @@ impl Workspace {
                 _ => {
                     let parsing = shell_icon
                         .map(str::to_string)
-                        .or_else(|| target.path().map(|path| path.to_string_lossy().into_owned()))
+                        .or_else(|| target.path().filter(|p| should_probe_sidebar_path(p)).map(|path| path.to_string_lossy().into_owned()))
                         .or_else(|| match &target {
                             Location::Shell { parsing, .. } => Some(parsing.clone()),
                             _ => None,
@@ -9723,10 +9723,18 @@ fn filter_button_enabled(filter_open: bool, loc: &Location) -> bool {
     filter_open || can_sort_or_filter(loc)
 }
 
+/// Whether `sidebar_item` may ask Windows or the filesystem for an icon at `path`.
+///
+/// WHY (issue 2059): asking the shell or filesystem for `\\wsl.localhost\<distro>` wakes a stopped WSL2 VM on startup even when
+/// the user never opens WSL.
+fn should_probe_sidebar_path(path: &Path) -> bool {
+    !rf_win::fastcopy::on_wsl(path)
+}
+
 #[cfg(test)]
 mod picker_single_pane_tests {
-    use super::{Location, can_sort_or_filter, dual_pane_allowed, filter_button_enabled};
-    use std::path::PathBuf;
+    use super::{Location, can_sort_or_filter, dual_pane_allowed, filter_button_enabled, should_probe_sidebar_path};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn dual_pane_is_disallowed_in_picker_and_settings() {
@@ -9751,5 +9759,12 @@ mod picker_single_pane_tests {
         assert!(!filter_button_enabled(false, &Location::Home));
         assert!(filter_button_enabled(true, &Location::Home));
         assert!(filter_button_enabled(false, &phone));
+    }
+
+    #[test]
+    fn wsl_paths_are_not_probed_for_sidebar_icons() {
+        assert!(!should_probe_sidebar_path(Path::new(r"\\wsl.localhost\Ubuntu")));
+        assert!(!should_probe_sidebar_path(Path::new(r"\\wsl$\Debian\home")));
+        assert!(should_probe_sidebar_path(Path::new(r"C:\Users\me\Documents")));
     }
 }
