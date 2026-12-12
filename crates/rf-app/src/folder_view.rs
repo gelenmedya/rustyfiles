@@ -80,8 +80,7 @@ pub enum GroupBy {
     Tag,
     /// The folder the item is in (search results).
     Folder,
-    /// The value of a Windows property column (not in `ALL`: it is not remembered with a folder's layout, the
-    /// property is not part of it). Needs the values read first, so the groups come from the property state.
+    /// The value of a Windows property column. Needs the values read first, so the groups come from the property state.
     Property,
 }
 
@@ -1210,6 +1209,7 @@ pub struct FolderView {
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
     /// Settings → Layout → "Adaptive": decide details/grid once this folder's listing is in.
     adaptive_pending: bool,
+    pending_layout_properties: Option<(Option<String>, Option<String>)>,
     /// The view's first folder has been given its layout (with "sync layout" on, only that first one takes the shared layout).
     layout_seeded: bool,
     /// The folder the layout was last applied for: Columns stays on only while walking up and down from there (issue 254).
@@ -1499,6 +1499,7 @@ impl FolderView {
             column_pending: HashSet::new(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
+            pending_layout_properties: None,
             layout_seeded: false,
             layout_dir: None,
             size_queue: Default::default(),
@@ -3131,6 +3132,7 @@ impl FolderView {
             self.apply_reselect(cx);
             // a sort by tag or path makes its ranks now that the listing is complete
             self.sortx_ensure(cx);
+            self.restore_layout_properties(cx);
         }
         cx.notify();
     }
@@ -3625,6 +3627,7 @@ impl FolderView {
     }
 
     fn layout_now(&self) -> crate::layouts::FolderLayout {
+        let property_sort = self.props.stored_sort();
         crate::layouts::FolderLayout {
             view: match self.view_mode {
                 ViewMode::Details => 0,
@@ -3637,13 +3640,15 @@ impl FolderView {
                 ViewMode::Columns => 2,
             },
             sort: self.sort.key,
-            desc: self.sort.dir == SortDir::Desc,
+            desc: property_sort.as_ref().map_or(self.sort.dir, |(_, dir)| *dir) == SortDir::Desc,
             dirs_first: self.sort.dirs_first,
             files_first: self.sort.files_first,
             row_size: self.row_size,
             grid_size: self.grid_size,
             group: self.group.index(),
             then: self.sort_then,
+            sort_property: property_sort.map(|(name, _)| name),
+            group_property: self.props.stored_group(),
         }
     }
 
@@ -3709,6 +3714,7 @@ impl FolderView {
     /// Per-folder memory: the user changed the view, sort or grouping of this folder.
     fn remember_layout(&mut self, cx: &mut Context<Self>) {
         self.adaptive_pending = false;
+        self.pending_layout_properties = None;
         // "the same layout in all folders": one layout, kept for every new tab and the next start (Threads report: the size went back
         // to the second step after a restart; nothing was saved at all)
         if cx.global::<crate::settings::Settings>().sync_layout {
@@ -3761,6 +3767,7 @@ impl FolderView {
     }
 
     fn apply_folder_layout_inner(&mut self, cx: &mut Context<Self>) {
+        self.pending_layout_properties = None;
         // the folder's own Details columns, when it keeps its own layout (issues 755, 1084)
         self.own_cols = (!cx.global::<crate::settings::Settings>().sync_layout)
             .then(|| own_layout_key(self.location()))
@@ -3779,6 +3786,8 @@ impl FolderView {
                         self.grid_size = s.default_grid_size.min(GRID_SIZES.len() as u8 - 1);
                     }
                 }
+            } else {
+                self.pending_layout_properties = Some((self.props.stored_sort().map(|(name, _)| name), self.props.stored_group()));
             }
             return;
         }
@@ -3812,7 +3821,7 @@ impl FolderView {
     }
 
     fn apply_layout_values(&mut self, l: crate::layouts::FolderLayout, adaptive: bool, cx: &mut Context<Self>) {
-
+        self.pending_layout_properties = Some((l.sort_property, l.group_property));
         self.view_mode = match l.view {
             1 | 3 | 4 | 5 => ViewMode::Grid,
             2 => ViewMode::Columns,
@@ -3837,6 +3846,16 @@ impl FolderView {
             self.refresh_tag_snap(cx);
         }
         self.adaptive_pending = adaptive;
+    }
+
+    fn restore_layout_properties(&mut self, cx: &mut Context<Self>) {
+        let Some((sort, group)) = self.pending_layout_properties.take() else { return };
+        if let Some(name) = sort {
+            self.props_sort_by(Arc::from(name), cx);
+        }
+        if let Some(name) = group {
+            self.props_group_by(Arc::from(name), cx);
+        }
     }
 
 }
@@ -3869,6 +3888,8 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
                         group: if grid { crate::settings_view::group_ix(&s.default_group) as u8 } else { 3 },
                         then: SortThen::NONE,
+                        sort_property: None,
+                        group_property: None,
                     },
                     false,
                 )
@@ -3890,6 +3911,8 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
                     group: crate::settings_view::group_ix(&s.default_group) as u8,
                     then: SortThen::NONE,
+                    sort_property: None,
+                    group_property: None,
                 },
                 s.default_view == crate::settings::DefaultView::Adaptive,
             ),
