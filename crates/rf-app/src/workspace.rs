@@ -2113,6 +2113,12 @@ impl Workspace {
         if other {
             // a bin shown in the tab that comes to the front is read again (issue 609)
             self.active_tab().update(cx, |v, cx| v.reload_bin(cx));
+            if let Some(t) = self.tabs.get(ix) {
+                t.left.update(cx, |v, cx| v.play_tab_entrance(cx));
+                if let Some(r) = &t.right {
+                    r.update(cx, |v, cx| v.play_tab_entrance(cx));
+                }
+            }
         }
         let q = self.active_tab().read(cx).filter.query.clone();
         self.search.update(cx, |s, cx| s.set_value(q, window, cx));

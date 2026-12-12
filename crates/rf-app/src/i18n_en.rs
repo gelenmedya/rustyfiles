@@ -3122,4 +3122,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
     ("invalid SFTP address", "invalid SFTP address"),
+    ("Klasör geçiş animasyonları", "Folder transition animations"),
+    ("Klasörler ve sekmeler arasında geçerken WinUI benzeri kısa kayma ve belirme animasyonu. Hiçbir işi geciktirmez.", "Brief WinUI-style slide and fade transitions when navigating folders or switching tabs. Never delays any work."),
+    ("Otomatik (WinUI)", "Auto (WinUI)"),
+    ("Alttan üste", "Bottom to top"),
+    ("Üstten alta", "Top to bottom"),
+    ("Sağdan sola", "Right to left"),
+    ("Soldan sağa", "Left to right"),
 ];

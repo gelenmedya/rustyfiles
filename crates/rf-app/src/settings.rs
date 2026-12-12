@@ -194,6 +194,53 @@ pub enum AnimPref {
     Off,
 }
 
+/// Settings → Appearance → Window → Folder transition animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderAnimPref {
+    /// No folder content transition (default).
+    #[default]
+    Off,
+    /// Context-aware WinUI 3 motion: right-to-left on subfolder/Forward, left-to-right on Back/Up, bottom-to-top on tabs/jumps.
+    Auto,
+    /// Slide gently from bottom to top on every folder or tab transition.
+    BottomToTop,
+    /// Slide gently from top to bottom on every folder or tab transition.
+    TopToBottom,
+    /// Slide gently from right to left on every folder or tab transition.
+    RightToLeft,
+    /// Slide gently from left to right on every folder or tab transition.
+    LeftToRight,
+}
+
+impl FolderAnimPref {
+    const fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Auto => 1,
+            Self::BottomToTop => 2,
+            Self::TopToBottom => 3,
+            Self::RightToLeft => 4,
+            Self::LeftToRight => 5,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Auto,
+            2 => Self::BottomToTop,
+            3 => Self::TopToBottom,
+            4 => Self::RightToLeft,
+            5 => Self::LeftToRight,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn is_on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 /// Settings -> Dock: how much the dock's icons grow under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1072,6 +1119,8 @@ pub struct Settings {
     /// Folder name of a freedesktop pack under `%APPDATA%\rustyfiles\icon-themes` (empty = none).
     pub icon_theme_pack: String,
     pub animations: AnimPref,
+    /// Brief WinUI-style slide and fade transitions when navigating folders or switching tabs (off by default).
+    pub folder_animations: FolderAnimPref,
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
@@ -1831,6 +1880,7 @@ impl Default for Settings {
             icon_theme: IconThemePref::Windows,
             icon_theme_pack: String::new(),
             animations: AnimPref::System,
+            folder_animations: FolderAnimPref::Off,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
             compact_window: false,
@@ -2103,6 +2153,7 @@ static COMMAND_BAR_HEIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::Atom
 static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static ANIM: AtomicU8 = AtomicU8::new(0);
+static FOLDER_ANIM: AtomicU8 = AtomicU8::new(0);
 
 /// [`Settings::dock_hypertask`], read by the Dock's actions (where there is no `App`).
 static DOCK_HYPERTASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2122,6 +2173,14 @@ pub fn animations() -> bool {
         x if x == AnimPref::Off as u8 => false,
         _ => rf_win::sysparams::client_area_animation(),
     }
+}
+
+/// Active folder navigation and tab content transition mode (opt-in; returns [`FolderAnimPref::Off`] whenever [`animations`] is off).
+pub fn folder_animations() -> FolderAnimPref {
+    if !animations() {
+        return FolderAnimPref::Off;
+    }
+    FolderAnimPref::from_u8(FOLDER_ANIM.load(Ordering::Relaxed))
 }
 
 /// "Solid" background material: the palette paints an opaque window background. Also on a Windows without materials, whatever the
@@ -2597,6 +2656,7 @@ impl Settings {
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
         ANIM.store(if dock_still { AnimPref::Off as u8 } else { self.animations as u8 }, Ordering::Relaxed);
+        FOLDER_ANIM.store(self.folder_animations.to_u8(), Ordering::Relaxed);
         SCROLLBAR_ALWAYS.store(self.scrollbar_always, Ordering::Relaxed);
         DOCK_HYPERTASK.store(self.dock_hypertask, Ordering::Relaxed);
         // HyperGlass: the engine redraws every glass window once when the look changes, and does nothing for the same look again
@@ -3300,6 +3360,29 @@ theme = \"dark\"
         assert!(back.statusbar_media_duration);
         let lenient_back = Settings::parse_lenient(&text).unwrap();
         assert!(lenient_back.statusbar_media_duration);
+    }
+
+    #[test]
+    fn folder_animations_defaults_off_and_round_trips_all_modes() {
+        use super::FolderAnimPref;
+
+        assert_eq!(Settings::default().folder_animations, FolderAnimPref::Off);
+        assert_eq!(toml::from_str::<Settings>("").unwrap().folder_animations, FolderAnimPref::Off);
+
+        for mode in [
+            FolderAnimPref::Off,
+            FolderAnimPref::Auto,
+            FolderAnimPref::BottomToTop,
+            FolderAnimPref::TopToBottom,
+            FolderAnimPref::RightToLeft,
+            FolderAnimPref::LeftToRight,
+        ] {
+            let s = Settings { folder_animations: mode, ..Default::default() };
+            let text = toml::to_string_pretty(&s).unwrap();
+            assert_eq!(toml::from_str::<Settings>(&text).unwrap().folder_animations, mode);
+            assert_eq!(Settings::parse_lenient(&text).unwrap().folder_animations, mode);
+            assert_eq!(FolderAnimPref::from_u8(mode.to_u8()), mode);
+        }
     }
 }
 

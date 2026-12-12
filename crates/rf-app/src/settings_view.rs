@@ -15,7 +15,7 @@ use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, IconThemePref, IdePref, PlaceholderIconsPref, ProgramCommands, RendererPref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref, ProgramCommands, RendererPref,
     Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
@@ -2767,6 +2767,26 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     (AnimPref::Off, t!("Kapalı").into()),
                 ],
                 |s, v| s.animations = v,
+            ),
+        )),
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Layers,
+            t!("Klasör geçiş animasyonları"),
+            Some(t!("Klasörler ve sekmeler arasında geçerken WinUI benzeri kısa kayma ve belirme animasyonu. Hiçbir işi geciktirmez.")),
+            dropdown(
+                "folder-animations",
+                p,
+                s.folder_animations,
+                vec![
+                    (FolderAnimPref::Off, t!("Kapalı").into()),
+                    (FolderAnimPref::Auto, t!("Otomatik (WinUI)").into()),
+                    (FolderAnimPref::BottomToTop, t!("Alttan üste").into()),
+                    (FolderAnimPref::TopToBottom, t!("Üstten alta").into()),
+                    (FolderAnimPref::RightToLeft, t!("Sağdan sola").into()),
+                    (FolderAnimPref::LeftToRight, t!("Soldan sağa").into()),
+                ],
+                |s, v| s.folder_animations = v,
             ),
         )),
         (ag(AppearanceGroup::Window), card(
