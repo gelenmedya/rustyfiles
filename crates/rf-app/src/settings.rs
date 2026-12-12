@@ -951,6 +951,9 @@ pub struct Settings {
     /// that IS a beta takes the next betas whatever this says (`installer::takes_betas`): whoever installed one by hand is in the
     /// beta program until a release arrives, which is newer than its betas.
     pub beta_updates: bool,
+    /// The downloaded update version the user put off with Later on its card (issue 2076): it waits for the Restart button
+    /// instead of being applied by itself at the next start. A newer version is offered again.
+    pub dismissed_update: Option<String>,
     /// The one-time "star it on GitHub" strip: first start (Unix ms), starts so far, and
     /// whether it was answered (starred or dismissed).
     pub first_start_ms: i64,
@@ -1783,6 +1786,7 @@ impl Default for Settings {
             sound_long_ops: false,
             auto_update: true,
             beta_updates: false,
+            dismissed_update: None,
             first_start_ms: 0,
             starts: 0,
             star_asked: false,
