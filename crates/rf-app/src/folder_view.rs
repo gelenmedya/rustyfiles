@@ -10238,6 +10238,12 @@ impl Render for FolderView {
                     this.cancel_rename(window, cx);
                     return;
                 }
+                // Esc cancels a pending cut before it clears the selection (issue 1927): the items stop waiting to be
+                // moved, and the selection stays for whatever comes next; a second Esc clears it
+                if crate::cut_marks::cancel() {
+                    cx.notify();
+                    return;
+                }
                 this.selected.clear();
                 this.focus_walk = false;
                 cx.emit(FolderEvent::Escape);
