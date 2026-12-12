@@ -4831,12 +4831,29 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::ScanEye,
         t!("Boşluk QuickLook'u açsın"),
-        Some(if crate::quicklook::installed() {
+        Some(if !s.quicklook_path.is_empty() || crate::quicklook::installed() {
             t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz.")
         } else {
             t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.")
         }),
         switch("space-ql", p, ql, move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
+    ));
+    v.push(card(
+        p,
+        L::ScanEye,
+        t!("QuickLook program yolu"),
+        Some(if s.quicklook_path.is_empty() {
+            t!("Otomatik algılanır. Taşınabilir sürümler için QuickLook.exe veya QuickLook.Next.App.exe seçin.")
+        } else {
+            &s.quicklook_path
+        }),
+        h_flex()
+            .gap_2()
+            .child(button("ql-browse", p, t!("Gözat"), |window, cx| pick_into(window, cx, t!("QuickLook program yolu"), PickTarget::QuickLook)))
+            .when(!s.quicklook_path.is_empty(), |row| {
+                row.child(button("ql-auto", p, t!("Otomatik"), |_, cx| settings::update(cx, |s| s.quicklook_path.clear())))
+            })
+            .into_any_element(),
     ));
     if !enabled {
         return v;
@@ -5865,6 +5882,7 @@ enum PickTarget {
     Terminal,
     TextEditor,
     Git,
+    QuickLook,
 }
 
 /// Runs a Windows file dialog on the shell thread and applies the result.
@@ -5887,6 +5905,7 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
         PickTarget::Terminal => 4,
         PickTarget::TextEditor => 5,
         PickTarget::Git => 6,
+        PickTarget::QuickLook => 7,
     };
     rf_win::sta::run(move |owner| {
         use rf_win::dialogs::{Pick, pick};
@@ -5896,6 +5915,7 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
         let r = match kind {
             0 => pick(owner, &title, Pick::File { filters: &f(&images) }),
             1 | 4 | 5 | 6 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
+            7 => pick(owner, &title, Pick::File { filters: &[("QuickLook", "QuickLook.exe;QuickLook.Next.App.exe")] }),
             2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: "rustyfiles-ayarlar.toml" }),
             _ => pick(owner, &title, Pick::File { filters: &f(&toml) }),
         };
@@ -5911,6 +5931,15 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
                 s.terminal_profile.clear();
             }),
             5 => settings::update(cx, |s| s.text_editor_path = path.display().to_string()),
+            7 => {
+                if crate::quicklook::valid_override(&path) {
+                    settings::update(cx, |s| s.quicklook_path = path.display().to_string());
+                } else if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        crate::prompt::notice(t!("QuickLook program yolu"), t!("QuickLook.exe veya QuickLook.Next.App.exe dosyasını seçin.").into(), window, cx);
+                    });
+                }
+            }
             6 => {
                 let program = path.display().to_string();
                 rf_win::git_program::forget(&program);
@@ -5987,6 +6016,7 @@ fn program_key_name(key: &str) -> &'static str {
         "git_path" => t!("Git programı"),
         "ide_path" => t!("Kod düzenleyici"),
         "terminal_path" => t!("Terminal"),
+        "quicklook_path" => t!("QuickLook program yolu"),
         "text_editor_path" => t!("Metin düzenleyici"),
         "open_rules" => t!("Dosya türlerinin açıldığı programlar"),
         "toolbar_commands" => t!("Özel komutlar"),

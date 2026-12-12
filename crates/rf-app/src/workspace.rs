@@ -2548,11 +2548,11 @@ impl Workspace {
     /// Boşluk: DirectLook'a (ayrı süreç) aç/kapat iletisi. DirectLook kapalıyken bir şey yapmaz.
     fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         use std::sync::atomic::Ordering;
-        // Settings › DirectLook › "Space opens QuickLook": the file goes to QuickLook (a file inside an archive has no path it can open)
-        if cx.global::<crate::settings::Settings>().space_quicklook {
-            match self.active_tab().read(cx).preview_target() {
-                Some((path, _)) if crate::archive_view::split_inside(&path).is_none() => crate::quicklook::space(path),
-                target => log::info!("quicklook: Space with nothing QuickLook can open ({:?})", target.map(|(p, _)| p)),
+        // Settings › DirectLook › "Space opens QuickLook": the worker resolves the chosen program and checks for archive members.
+        let settings = cx.global::<crate::settings::Settings>();
+        if settings.space_quicklook {
+            if let Some((path, _)) = self.active_tab().read(cx).preview_target() {
+                crate::quicklook::space(path, Path::new(&settings.quicklook_path));
             }
             return;
         }
@@ -8596,11 +8596,10 @@ impl Render for Workspace {
             rf_win::fileops::set_dialog_owner(crate::look::window::hwnd_of(window));
         }
         // an open QuickLook preview follows the focused item too (`quicklook::selection_is` sends only what changed)
-        if cx.global::<crate::settings::Settings>().space_quicklook
-            && window.is_window_active()
-            && let Some((path, _)) = self.active_tab().read(cx).preview_target()
-        {
-            crate::quicklook::selection_is(&path);
+        let settings = cx.global::<crate::settings::Settings>();
+        if settings.space_quicklook && window.is_window_active() {
+            let target = self.active_tab().read(cx).preview_target();
+            crate::quicklook::selection_is(target.as_ref().map(|(path, _)| path.as_path()), Path::new(&settings.quicklook_path));
         }
         // Hızlı Bakış penceresi uygulamadan açıldıysa odaktaki öğeyi izler (oklar burada çalışır)
         let look_open = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);
