@@ -104,6 +104,7 @@ pub mod model;
 pub mod monitors;
 pub mod ownpins;
 pub mod panel;
+pub mod peek;
 pub mod pinorder;
 pub mod pins;
 pub mod preview;
