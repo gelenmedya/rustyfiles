@@ -9079,7 +9079,7 @@ impl Render for Workspace {
                 theme::titlebar_h() + px(if windows_theme { 60. } else { theme::address_row_h(false) - 4. }),
                 cx,
             ))
-            .children(crate::status_center::update_toast(&p, self.picker.is_some()))
+            .children(crate::status_center::update_toast(&p, self.picker.is_some(), cx.global::<crate::settings::Settings>().dismissed_update.as_deref()))
             .children(quick_look_layer)
             .children(self.palette.clone())
             .children(crate::fluent_menu::current(window, cx))

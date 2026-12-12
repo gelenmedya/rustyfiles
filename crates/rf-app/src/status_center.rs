@@ -2874,10 +2874,10 @@ static TOAST_CLOSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 
 /// A small card at the bottom of the window once an update is downloaded: the version, Restart
 /// and Later. Slides in once; "Later" (or restarting) hides it for that version.
-pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
+pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Option<AnyElement> {
     let crate::installer::State::Ready(v) = crate::installer::state() else { return None };
-    // file dialogs of other apps don't get it
-    if picker || TOAST_CLOSED.lock().unwrap().as_deref() == Some(v.as_str()) {
+    // file dialogs of other apps don't get it; a version put off with Later stays put off across starts (issue 2076)
+    if picker || dismissed == Some(v.as_str()) || TOAST_CLOSED.lock().unwrap().as_deref() == Some(v.as_str()) {
         return None;
     }
     let ver = v.clone();
@@ -2949,8 +2949,10 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
                             .child(t!("Sonra"))
-                            .on_click(move |_, window, _| {
+                            .on_click(move |_, window, cx| {
                                 *TOAST_CLOSED.lock().unwrap() = Some(ver.clone());
+                                // remembered, so the next start does not apply this version by itself (issue 2076)
+                                crate::settings::update(cx, |s| s.dismissed_update = Some(ver.clone()));
                                 window.refresh();
                             }),
                     )
