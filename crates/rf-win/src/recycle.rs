@@ -2,6 +2,7 @@
 //! Blocking + COM: call off the UI thread.
 
 use windows::Win32::Foundation::{HWND, PROPERTYKEY, S_OK};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, STRRET};
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
@@ -437,6 +438,146 @@ pub fn info() -> anyhow::Result<(u64, u64)> {
     Ok((i.i64NumItems.max(0) as u64, i.i64Size.max(0) as u64))
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading the bin from its own files
+// ---------------------------------------------------------------------------------------------------------------------
+//
+// WHY (issue 2113): the shell's view of the bin asks the file system for every item one after the other (125,000 items took the shell thread
+// half an hour of one core, and the shared shell thread is the one the start menu's app list, the dock's icons and the context
+// menus wait on). The bin keeps the same facts in a small `$I...` record beside every item (`crate::fastrecycle` writes them
+// itself), and listing the folders took 168 ms. So what only asks "what is in the bin" reads those records and never touches
+// the shell thread; restore, delete and drag are still the shell's own verbs.
+
+/// The longest a record is taken to be. The longest path Windows can write is 32,767 characters (65,534 bytes with the header).
+const RECORD_MAX: u64 = 128 * 1024;
+
+/// What a bin record (`$I...`) says about the item beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoRecord {
+    /// The item's size in bytes when it was recycled.
+    pub size: u64,
+    /// The deletion time as a FILETIME (UTC).
+    pub deleted: u64,
+    /// Where the item was deleted from, as a full path.
+    pub original: String,
+}
+
+/// Reads a bin record, in either format Windows writes (`crate::fastrecycle::info_bytes` makes version 2). `None` when the
+/// bytes are not a record of a version this knows, or say nothing about a path.
+pub fn parse_info_record(bytes: &[u8]) -> Option<InfoRecord> {
+    let word = |at: usize| -> Option<u64> { bytes.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())) };
+    let version = word(0)?;
+    let size = word(8)?;
+    let deleted = word(16)?;
+    let units: Vec<u16> = match version {
+        // (the path's length in UTF-16 units comes first, the NUL at its end counted)
+        2 => {
+            let len = u32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?) as usize;
+            bytes.get(28..28 + len.checked_mul(2)?)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+        }
+        // (Windows Vista and 7: no length, the path always takes 260 characters)
+        1 => bytes.get(24..24 + 260 * 2)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(),
+        _ => return None,
+    };
+    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    let original = String::from_utf16_lossy(&units[..end]);
+    (!original.is_empty()).then_some(InfoRecord { size, deleted, original })
+}
+
+/// The record in the file `path`; `None` when it cannot be read or is not one.
+fn read_record(path: &std::path::Path) -> Option<InfoRecord> {
+    // (a record is a few hundred bytes: anything longer is not one and must not be read whole)
+    if std::fs::metadata(path).ok()?.len() > RECORD_MAX {
+        return None;
+    }
+    parse_info_record(&std::fs::read(path).ok()?)
+}
+
+/// The bin folders of this user on every drive that has one. Unlike [`crate::desktop::binwatch::existing_bin_dirs`] no drive is
+/// left out: that one holds a watch open on the folder (which kept a disk from being ejected, issue 622), and a listing is over
+/// as soon as it is read. A network drive is skipped: a share that is gone would have us wait on it.
+pub fn bin_dirs_of_user() -> Vec<std::path::PathBuf> {
+    let Some(sid) = crate::dock::startuser::current_sid() else { return Vec::new() };
+    let mask = unsafe { GetLogicalDrives() };
+    let letters: Vec<char> = (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| (b'A' + i as u8) as char)
+        .filter(|c| {
+            let root: Vec<u16> = format!("{c}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+            let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+            kind != 4
+        })
+        .collect();
+    crate::desktop::binwatch::bin_dirs(&letters, &sid).into_iter().filter(|d| d.is_dir()).collect()
+}
+
+/// The bin item the record `record` (an `$I...` file's name) in the bin folder `dir` stands for, as the shell's listing shows it.
+/// `None` when the item's own `$R...` file is not there any more (the bin no longer has it, and the shell does not show it).
+fn item_of_record(dir: &std::path::Path, record: &str, rec: &InfoRecord) -> Option<RecycleItem> {
+    let parsing = dir.join(format!("$R{}", record.strip_prefix("$I")?));
+    let meta = std::fs::symlink_metadata(&parsing).ok()?;
+    // (the file system says what it is; a junction or a directory link is left to the shell's rule, as in `read_item`)
+    let is_dir = rf_core::recycle_bin::is_real_folder(true, false, rf_core::recycle_bin::fs_dir_answer(meta.is_dir(), meta.file_type().is_symlink()));
+    let (original_location, name) = match rec.original.rsplit_once('\\') {
+        // (the shell shows the root of a drive with its backslash: "D:\", not "D:")
+        Some((folder, name)) => (if folder.ends_with(':') { format!("{folder}\\") } else { folder.to_string() }, name.to_string()),
+        None => (String::new(), rec.original.clone()),
+    };
+    Some(RecycleItem {
+        name,
+        original_location,
+        deleted_ms: rf_core::format::filetime_to_unix_ms(rec.deleted),
+        size: rec.size,
+        parsing_path: parsing.to_string_lossy().into_owned(),
+        is_dir,
+    })
+}
+
+/// The items in the bin folders `dirs`, read from their records and handed over `batch` at a time as they are found, so that a
+/// page shows what it has while the rest is still being read. Stops as soon as `cancel` says so (what is in the batch being
+/// filled is dropped). Returns how many records could not be read.
+pub fn list_records(dirs: &[std::path::PathBuf], batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<RecycleItem>)) -> usize {
+    let mut unreadable = 0;
+    let mut out: Vec<RecycleItem> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            if cancel() {
+                return unreadable;
+            }
+            let record = e.file_name().to_string_lossy().into_owned();
+            if !record.starts_with("$I") {
+                continue;
+            }
+            match read_record(&e.path()).and_then(|rec| item_of_record(dir, &record, &rec)) {
+                Some(item) => {
+                    out.push(item);
+                    if out.len() >= batch.max(1) {
+                        on_batch(std::mem::take(&mut out));
+                    }
+                }
+                None => unreadable += 1,
+            }
+        }
+    }
+    if !out.is_empty() {
+        on_batch(out);
+    }
+    unreadable
+}
+
+/// Whether any of the bin folders `dirs` holds an item at all (a record file). The folders are only listed, nothing is opened:
+/// what the dock and the desktop ask the bin for, instead of `SHQueryRecycleBin` on the shell thread.
+pub fn has_records(dirs: &[std::path::PathBuf]) -> bool {
+    dirs.iter().any(|d| {
+        std::fs::read_dir(d)
+            .ok()
+            .into_iter()
+            .flatten()
+            .any(|e| e.map(|e| e.file_name().to_string_lossy().starts_with("$I")).unwrap_or(false))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +787,96 @@ mod tests {
         let err = super::finish_delete_items(true, || aborted_notified = true).expect_err("aborted returns error");
         assert!(err.to_string().contains("cancelled"));
         assert!(aborted_notified);
+    }
+
+    /// A record reads back as what was written for it, in both formats Windows uses; anything else is not a record.
+    #[test]
+    fn a_record_reads_back_as_it_was_written_and_older_ones_too() {
+        let bytes = crate::fastrecycle::info_bytes(78_391, 133_000_000_000_000_000, r"D:\a\b\c.o");
+        assert_eq!(parse_info_record(&bytes), Some(InfoRecord { size: 78_391, deleted: 133_000_000_000_000_000, original: r"D:\a\b\c.o".into() }));
+
+        // version 1: no length, the path always takes 260 characters
+        let mut v1 = 1u64.to_le_bytes().to_vec();
+        v1.extend_from_slice(&7u64.to_le_bytes());
+        v1.extend_from_slice(&9u64.to_le_bytes());
+        let mut path: Vec<u16> = r"C:\eski.txt".encode_utf16().collect();
+        path.resize(260, 0);
+        for u in path {
+            v1.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(parse_info_record(&v1), Some(InfoRecord { size: 7, deleted: 9, original: r"C:\eski.txt".into() }));
+
+        // not records
+        assert_eq!(parse_info_record(&[]), None);
+        assert_eq!(parse_info_record(&bytes[..20]), None, "shorter than a header");
+        let mut other_version = bytes.clone();
+        other_version[0] = 3;
+        assert_eq!(parse_info_record(&other_version), None, "a version this does not know");
+        let mut lying_length = bytes.clone();
+        lying_length[24] = 200;
+        assert_eq!(parse_info_record(&lying_length), None, "says the path is longer than the file");
+        let mut no_path = 2u64.to_le_bytes().to_vec();
+        no_path.extend_from_slice(&0u64.to_le_bytes());
+        no_path.extend_from_slice(&0u64.to_le_bytes());
+        no_path.extend_from_slice(&1u32.to_le_bytes());
+        no_path.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(parse_info_record(&no_path), None, "says nothing about where the item came from");
+    }
+
+    /// The items of a bin folder are listed from their records, a batch at a time, as the shell's listing would show them.
+    #[test]
+    fn the_items_of_a_bin_folder_are_listed_from_their_records() {
+        let root = std::env::temp_dir().join(format!("rf-binrecords-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let record = |rest: &str, size: u64, deleted: u64, original: &str| {
+            std::fs::write(bin.join(format!("$I{rest}")), crate::fastrecycle::info_bytes(size, deleted, original)).unwrap();
+        };
+        record("AAAAAA.txt", 1234, 133_000_000_000_000_000, r"D:\İş\rapor.txt");
+        std::fs::write(bin.join("$RAAAAAA.txt"), b"x").unwrap();
+        record("BBBBBB", 0, 133_000_000_001_000_000, r"C:\klasör");
+        std::fs::create_dir_all(bin.join("$RBBBBBB")).unwrap();
+        // a record whose item is gone is not listed (the shell does not show it either), and one that is no record at all
+        record("CCCCCC.txt", 5, 0, r"C:\gone.txt");
+        std::fs::write(bin.join("$IDDDDDD.txt"), b"not a record").unwrap();
+        std::fs::write(bin.join("$RDDDDDD.txt"), b"x").unwrap();
+
+        let mut batches: Vec<Vec<RecycleItem>> = Vec::new();
+        let unreadable = list_records(&[bin.clone()], 1, &|| false, &mut |b| batches.push(b));
+        assert_eq!(unreadable, 2, "the record without its item and the one that is no record");
+        assert_eq!(batches.len(), 2, "one item in a batch");
+        let items: Vec<&RecycleItem> = batches.iter().flatten().collect();
+        assert_eq!(items.len(), 2);
+
+        let file = items.iter().find(|i| i.name == "rapor.txt").expect("the file");
+        assert_eq!(file.original_location, r"D:\İş");
+        assert_eq!(file.size, 1234);
+        assert_eq!(file.deleted_ms, rf_core::format::filetime_to_unix_ms(133_000_000_000_000_000));
+        assert_eq!(file.parsing_path, bin.join("$RAAAAAA.txt").to_string_lossy());
+        assert!(!file.is_dir);
+
+        let folder = items.iter().find(|i| i.name == "klasör").expect("the folder");
+        assert_eq!(folder.original_location, r"C:\", "the root of a drive keeps its backslash");
+        assert!(folder.is_dir);
+        assert_eq!(folder.parsing_path, bin.join("$RBBBBBB").to_string_lossy());
+
+        // asked to stop before the first item: nothing is handed over
+        let calls = std::cell::Cell::new(0);
+        let mut none: Vec<Vec<RecycleItem>> = Vec::new();
+        let _ = list_records(&[bin.clone()], 10, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        }, &mut |b| none.push(b));
+        assert!(none.is_empty(), "cancelled before the first item was handed over");
+
+        // a folder that is not there holds nothing, and one without records is empty
+        assert!(has_records(&[bin.clone()]), "it has records");
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!has_records(&[empty.clone()]), "a folder without records is an empty bin");
+        assert!(!has_records(&[empty.clone(), root.join("no-such-folder")]));
+        assert!(has_records(&[empty, bin.clone()]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
