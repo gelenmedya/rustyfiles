@@ -3122,4 +3122,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
     ("invalid SFTP address", "invalid SFTP address"),
+    ("Ana menü", "Main menu"),
+    ("Her komutun ana menüde mi, Diğer seçeneklerde mi görüneceği yoksa gizli mi olacağı", "Choose whether each command appears in the main menu, under Show more options, or is hidden"),
+    ("Sabitlenen ve gizlenen komutlar", "Pinned and hidden commands"),
+    ("Her program komutunun ana menüde mi, Diğer seçeneklerde mi görüneceğini yoksa gizli mi kalacağını seçin. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve kayıtlı olanlar var.", "Choose whether each program's command appears in the main menu, under Show more options, or is hidden. Lists commands seen in menus since rustyfiles started as well as saved ones."),
+    ("Programların komutlarını burada görmek için bir dosya ya da klasöre sağ tıklayın.", "Right-click a file or folder first to list installed programs' commands here."),
 ];

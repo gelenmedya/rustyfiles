@@ -237,6 +237,8 @@ pub struct MenuView {
     pending: std::collections::HashMap<&'static str, Pending>,
     /// Rows held back until their lazy items arrive (`hold_back`): added at the end, after a line, only when something came.
     held: std::collections::HashMap<&'static str, Item>,
+    /// Range `(start, len)` of cached pinned-command rows pre-inserted before `"more"` until live shell items arrive.
+    pinned_span: Option<(usize, usize)>,
     hover_gen: u64,
     focus: FocusHandle,
     /// Set when the levels live in their own Acrylic popup windows.
@@ -307,37 +309,51 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, 0., window, cx)
+    show_ex(menu, pos, None, false, false, None, Vec::new(), 0., window, cx)
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, None, Vec::new(), 0., window, cx)
 }
 
 /// [`show_context`] with the lazy submenu `hold` held back from the start (see [`MenuView::hold_back`]): taken out before the menu's
 /// window is made, so the window does not open with the row's height and then shrink (issue 368).
 pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, Some(hold), Vec::new(), 0., window, cx)
+}
+
+/// [`show_context`] with optional held-back lazy submenu `hold` and cached `pinned` rows pre-inserted before `"more"`
+/// before the popup window is created, so pinned shell items appear immediately at final menu height with no pop-in.
+pub fn show_context_seeded(
+    menu: Menu,
+    pos: Point<Pixels>,
+    hold: Option<&'static str>,
+    pinned: Vec<Item>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<MenuView> {
+    let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+    show_ex(menu, pos, None, explorer_context, false, hold, pinned, 0., window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, true, None, Vec::new(), 0., window, cx)
 }
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, Vec::new(), 0., window, cx)
 }
 
 /// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
 /// the usual width would cut short. Its submenus are as wide.
 pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, width, window, cx)
+    show_ex(menu, pos, None, false, false, None, Vec::new(), width, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -348,6 +364,7 @@ fn show_ex(
     explorer_context: bool,
     original_icons: bool,
     hold: Option<&'static str>,
+    pinned: Vec<Item>,
     min_w: f32,
     window: &mut Window,
     cx: &mut App,
@@ -369,6 +386,7 @@ fn show_ex(
         hl: None,
         pending: Default::default(),
         held: Default::default(),
+        pinned_span: None,
         hover_gen: 0,
         focus: cx.focus_handle(),
         popup: None,
@@ -386,6 +404,13 @@ fn show_ex(
     }
     if !cx.global::<crate::settings::Settings>().menu_side_buttons {
         view.update(cx, |m, _| m.root = Rc::new(expand_sides((*m.root).clone())));
+    }
+    if !pinned.is_empty() {
+        view.update(cx, |m, _| {
+            let (root, span) = insert_before_pending_items(&m.root, "more", pinned);
+            m.root = Rc::new(root);
+            m.pinned_span = span;
+        });
     }
 
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
@@ -969,6 +994,61 @@ fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
     }
 }
 
+/// Inserts `extra` into `root` right before the lazy submenu `key` (or at the end when `key` was held back),
+/// separated cleanly from surrounding rows. Returns `(new_root, inserted_span)` where `inserted_span` is
+/// `Some((start_index_in_new_root, inserted_len))`.
+fn insert_before_pending_items(root: &[Item], key: &str, extra: Vec<Item>) -> (Vec<Item>, Option<(usize, usize)>) {
+    if extra.is_empty() {
+        return (root.to_vec(), None);
+    }
+    let pos = root.iter().position(|it| matches!(it, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key));
+    let (prefix, suffix) = match pos {
+        Some(ix) => (&root[..ix], &root[ix..]),
+        None => (root, &[][..]),
+    };
+    let mut out = without_stray_separators(prefix.to_vec());
+    if !out.is_empty() {
+        out.push(Item::Separator);
+    }
+    let extra = without_stray_separators(extra);
+    if extra.is_empty() {
+        return (root.to_vec(), None);
+    }
+    let start = out.len();
+    let len = extra.len();
+    out.extend(extra);
+    let suffix = without_stray_separators(suffix.to_vec());
+    if !suffix.is_empty() {
+        out.push(Item::Separator);
+        out.extend(suffix);
+    }
+    (out, Some((start, len)))
+}
+
+/// Replaces the seeded pinned placeholder range `span = (start, len)` in `root` with live `replacement` items.
+/// Returns `(new_root, same_geometry)`: when `same_geometry` is true, every row height and index stayed identical so
+/// the popup window can repaint in place without rebuilding or closing any open submenu.
+fn replace_pinned_span_items(root: &[Item], span: (usize, usize), replacement: Vec<Item>) -> (Vec<Item>, bool) {
+    let (start, len) = span;
+    let end = (start + len).min(root.len());
+    let replacement = without_stray_separators(replacement);
+    let old_slice = &root[start..end];
+    let same_geometry = old_slice.len() == replacement.len()
+        && old_slice.iter().zip(&replacement).all(|(a, b)| matches!(a, Item::Separator) == matches!(b, Item::Separator));
+    if same_geometry {
+        let mut out = root.to_vec();
+        for (slot, item) in out[start..end].iter_mut().zip(replacement) {
+            *slot = item;
+        }
+        return (out, true);
+    }
+    let mut out = Vec::with_capacity(root.len().saturating_sub(end - start) + replacement.len());
+    out.extend(root[..start].iter().cloned());
+    out.extend(replacement);
+    out.extend(root[end..].iter().cloned());
+    (without_stray_separators(out), false)
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -1015,6 +1095,48 @@ impl MenuView {
         cx.notify();
     }
 
+    /// Replaces pre-seeded cached pinned rows in place (avoiding any popup rebuild when heights match),
+    /// or inserts `extra` before the lazy submenu `key` when nothing was pre-seeded.
+    pub fn replace_pinned_before_pending(&mut self, key: &'static str, mut extra: Vec<Item>, cx: &mut Context<Self>) {
+        if !cx.global::<crate::settings::Settings>().menu_side_buttons {
+            extra = expand_sides(extra);
+        }
+        if let Some(span) = self.pinned_span.take() {
+            let (root, same_geometry) = replace_pinned_span_items(&self.root, span, extra);
+            self.root = Rc::new(root);
+            if !same_geometry {
+                self.root_gen += 1;
+                if !keep_open_before_inlined(&self.open, Some(span.0)) {
+                    self.open.clear();
+                }
+                if let Some((0, hl)) = self.hl
+                    && hl >= self.root.len()
+                {
+                    self.hl = None;
+                }
+                self.glides.borrow_mut().clear();
+            }
+            cx.notify();
+            return;
+        }
+        if extra.is_empty() {
+            return;
+        }
+        let (root, span) = insert_before_pending_items(&self.root, key, extra);
+        self.root = Rc::new(root);
+        self.root_gen += 1;
+        if !keep_open_before_inlined(&self.open, span.map(|(s, _)| s)) {
+            self.open.clear();
+        }
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
+        self.glides.borrow_mut().clear();
+        cx.notify();
+    }
+
     /// Takes the lazy submenu `key` out of the menu for now: it is added at the end (after a line) when its items arrive and are not
     /// empty, and never shown when they are (issue 368: "Show more options" showed for a moment and then went).
     pub fn hold_back(&mut self, key: &'static str) {
@@ -1027,7 +1149,12 @@ impl MenuView {
         }
     }
 
-    pub fn set_pending(&mut self, key: &'static str, p: Pending, cx: &mut Context<Self>) {
+    pub fn set_pending(&mut self, key: &'static str, mut p: Pending, cx: &mut Context<Self>) {
+        if !cx.global::<crate::settings::Settings>().menu_side_buttons
+            && let Pending::Ready(items) = p
+        {
+            p = Pending::Ready(Rc::new(expand_sides((*items).clone())));
+        }
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
         // a held-back row whose items came: it joins the menu at the end
         if !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
@@ -1500,6 +1627,9 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
             }
             Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(inner), click } => {
                 out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
+            }
+            Item::Sub { hint, mnemonic, label, icon, items: Sub::Pending { key, fallback: Some(inner) }, click } => {
+                out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Pending { key, fallback: Some(Rc::new(expand_sides((*inner).clone()))) }, click })
             }
             other => out.push(other),
         }
@@ -2061,5 +2191,50 @@ mod tests {
         assert_eq!(menu_y(ay, bottom, 1200., 300.), 772., "the pointer below the area: the bottom edge, above it");
         // a menu at a display that does not start at the screen's top (a monitor above the main one)
         assert_eq!(menu_y(-1200., -120., -1190., 600.), -1190., "the pointer's own display is the area");
+    }
+
+    #[test]
+    fn inserting_pinned_items_before_more_preserves_trailing_properties_and_avoids_double_separators() {
+        use super::{Item, MenuIcon, Sub, insert_before_pending_items, replace_pinned_span_items};
+
+        let act = |name: &'static str| Item::action(name, MenuIcon::None, |_, _| {});
+        let more = Item::Sub {
+            hint: None,
+            mnemonic: None,
+            label: "Show more options".into(),
+            icon: MenuIcon::None,
+            items: Sub::Pending { key: "more", fallback: None },
+            click: None,
+        };
+        fn names_of(items: &[Item]) -> Vec<&str> {
+            items
+                .iter()
+                .map(|it| match it {
+                    Item::Action { label, .. } | Item::Sub { label, .. } => label.as_ref(),
+                    Item::Separator => "---",
+                    Item::Pair { .. } => "pair",
+                })
+                .collect()
+        }
+        let root = vec![act("Open"), Item::Separator, more.clone(), act("Properties")];
+        let (out, span) = insert_before_pending_items(&root, "more", vec![act("Edit with Notepad++")]);
+        assert_eq!(span, Some((2, 1)));
+        assert_eq!(names_of(&out), ["Open", "---", "Edit with Notepad++", "---", "Show more options", "Properties"]);
+
+        // Same-length live swap preserves geometry so the popup window repaints in place without flickering.
+        let (swapped, same_geom) = replace_pinned_span_items(&out, span.unwrap(), vec![act("Edit with Notepad++ (live)")]);
+        assert!(same_geom);
+        assert_eq!(names_of(&swapped), ["Open", "---", "Edit with Notepad++ (live)", "---", "Show more options", "Properties"]);
+
+        // Empty live replacement removes the seeded block and collapses the extra separator cleanly.
+        let (shrunk, same_geom_shrunk) = replace_pinned_span_items(&out, span.unwrap(), Vec::new());
+        assert!(!same_geom_shrunk);
+        assert_eq!(names_of(&shrunk), ["Open", "---", "Show more options", "Properties"]);
+
+        // When "more" was held back, pinned items append cleanly after one separator.
+        let held_root = vec![act("Open")];
+        let (held_out, held_span) = insert_before_pending_items(&held_root, "more", vec![act("7-Zip")]);
+        assert_eq!(held_span, Some((2, 1)));
+        assert_eq!(names_of(&held_out), ["Open", "---", "7-Zip"]);
     }
 }
