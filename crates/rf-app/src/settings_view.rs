@@ -3164,6 +3164,23 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::PanelRight,
+        t!("Narrow window preview"),
+        Some(t!("Preview pane behavior on narrow or vertical monitors: Close, Float over list, or Normal (always open)")),
+        dropdown(
+            "preview-narrow-mode",
+            p,
+            s.preview_narrow_mode,
+            vec![
+                (crate::settings::NarrowPreviewMode::Hide, t!("Kapat").into()),
+                (crate::settings::NarrowPreviewMode::Float, t!("Float").into()),
+                (crate::settings::NarrowPreviewMode::Normal, t!("Normal (always open)").into()),
+            ],
+            |s, v| s.preview_narrow_mode = v,
+        ),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::FolderSearch,
         t!("Klasör boyutu yalnızca istenince"),
         Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),
