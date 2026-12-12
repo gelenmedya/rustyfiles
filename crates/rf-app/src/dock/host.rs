@@ -1966,21 +1966,42 @@ fn autohide_step(cx: &mut App) -> bool {
             let unit = host.scale_size_of(d).map_or(1.0, |(s, z)| rf_win::dock::size::unit(s, z));
             let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
             let rect = host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect);
-            // (where the islands stand when they are up: a window there covers the dock)
-            let covered = !for_windows || d.geo.as_ref().is_none_or(|g| rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right]));
+            // (where the islands' windows stand when they are up: a window there covers the dock)
+            let covered = !for_windows || d.geo.as_ref().is_none_or(|g| {
+                rf_win::dock::covered::window_over(&[
+                    g.placements.left.window,
+                    g.placements.middle.window,
+                    g.placements.right.window,
+                ])
+            });
             (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered)
         })
         .collect();
+    // Auto-hide is one setting for every dock: a window covering the dock on
+    // any monitor tucks all of them in the same step, so the secondary dock
+    // does not linger up just because its own screen has no covering window.
+    // (A dock still untucks on its own edge, a kept panel, or when nothing
+    // covers any dock any more — the decision's `!covered` branch.)
+    let any_covered = looks.iter().any(|(_, _, _, covered)| *covered);
     let now = Instant::now();
     let mut changed = Vec::new();
     let Some(h) = host_mut(cx) else { return false };
-    for (id, r, band, covered) in looks {
+    for (id, r, band, _covered) in looks {
+        let covered = any_covered;
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
         let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
         let in_x = x >= r.left && x < r.right;
-        let (at_edge, near, kept) = (in_x && y >= r.bottom - 2, in_x && y >= r.bottom - band - 16, busy && id == active);
+        // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
+        // `y >= bottom - band` also matches every point of the next monitor below, so the upper
+        // dock would think the pointer is at its own edge while the user works underneath it)
+        let in_y = y < r.bottom;
+        let (at_edge, near, kept) = (
+            in_x && in_y && y >= r.bottom - 2,
+            in_x && in_y && y >= r.bottom - band - 16,
+            busy && id == active,
+        );
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
