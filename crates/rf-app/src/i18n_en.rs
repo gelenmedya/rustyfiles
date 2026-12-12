@@ -1739,6 +1739,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.", "Places a full-width blurred, solid, or merged glass bar behind the dock when space is reserved and a window is maximized."),
     ("Birleşik cam çubuk", "Merged glass bar"),
     ("Dock tarzı", "Dock style"),
+    ("Tek çubukta pencere başlıklarını göster", "Show window titles in the One bar"),
+    ("Tek çubuk tarzında, Dock alttayken çalışan her uygulama simgesiyle ve penceresinin başlığıyla bir düğme olur; çubuk ince kalır ve simgeler büyümez.", "In the One bar style with the Dock at the bottom, each running app is a button with its icon and its window's title; the bar stays thin and the icons do not grow."),
     ("Ayrı adalar", "Separate islands"),
     ("Tek çubuk", "One bar"),
     ("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir; çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.", "With One bar, the three islands join into one bar across the whole screen; how the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."),
