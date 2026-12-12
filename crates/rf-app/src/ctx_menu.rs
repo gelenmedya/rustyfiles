@@ -1796,7 +1796,7 @@ fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat
 
 /// The "Sıkıştır" submenu for `items`: the archive dialog, then ZIP, 7z and (with WinRAR) RAR at once. Also the toolbar's Compress
 /// button's menu (discussion 677).
-fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
+pub(crate) fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
     let zip_items = items.to_vec();
     let z7_items = items.to_vec();
     let dlg_items = items.to_vec();
@@ -1843,7 +1843,7 @@ fn extract_menu(items: &[PathBuf]) -> Vec<Item> {
 }
 
 /// What a click on "Sıkıştır" makes: `None` when it only opens the submenu (or RAR is chosen and WinRAR is gone).
-fn quick_compress_format(q: crate::settings::QuickCompress) -> Option<Option<rf_archive::Format>> {
+pub(crate) fn quick_compress_format(q: crate::settings::QuickCompress) -> Option<Option<rf_archive::Format>> {
     use crate::settings::QuickCompress as Q;
     match q {
         Q::Menu => None,
@@ -1857,7 +1857,7 @@ fn quick_compress_format(q: crate::settings::QuickCompress) -> Option<Option<rf_
     }
 }
 
-fn quick_compress(cx: &mut App, items: Vec<PathBuf>, format: Option<rf_archive::Format>) {
+pub(crate) fn quick_compress(cx: &mut App, items: Vec<PathBuf>, format: Option<rf_archive::Format>) {
     match format {
         Some(f) => compress(cx, items, f),
         None => {
