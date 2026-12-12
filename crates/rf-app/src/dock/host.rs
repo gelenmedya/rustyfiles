@@ -294,6 +294,10 @@ struct Dock {
     left: Option<Entity<LeftIsland>>,
     /// The middle island, told when the dock's size changes (its icons are asked for again at the new size).
     middle: Option<Entity<MiddleIsland>>,
+    /// Whether that island holds nothing at all (no pin, no running app, no place): it is hidden then, since an empty dock would only
+    /// draw a 24 px capsule (see [`island_shown`], issue 1971). The view says so through [`set_middle_empty`] rather than being asked
+    /// here, because its own update is what calls this: an entity cannot be read while it is being updated.
+    middle_empty: bool,
     right: Option<Entity<RightIsland>>,
     /// The islands' logical widths (what their contents need).
     widths: Widths,
@@ -1010,6 +1014,26 @@ fn region_differs(last: Option<&[hit::Part]>, parts: &[hit::Part]) -> bool {
     last != Some(parts)
 }
 
+/// Whether one island's window is shown: the dock's islands are hidden while a full-screen program is in front on that monitor (or
+/// while the dock is tucked away), and the middle island is hidden as well while it holds nothing at all (issue 1971) - an empty dock
+/// would otherwise draw a 24 px capsule in the middle of the screen (the two paddings of `middle_width`), which says nothing to anyone.
+/// Hiding it takes the empty glass's gestures with it until something is in the dock again: the right click that opens Windows' Task
+/// Manager, the double click that shows the desktop and the drop of an app dragged out of the Start panel.
+fn island_shown(dock_visible: bool, kind: Kind, middle_empty: bool) -> bool {
+    dock_visible && !(kind == Kind::Middle && middle_empty)
+}
+
+/// The middle island holds nothing now, or held nothing until now (an app came, a place was hidden, the pins were read again): an
+/// island that holds nothing hides itself, and one that got its first icon shows itself again (see [`island_shown`], issue 1971).
+pub fn set_middle_empty(mon: MonId, empty: bool, cx: &mut App) {
+    let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { return };
+    if dock.middle_empty == empty {
+        return;
+    }
+    dock.middle_empty = empty;
+    apply_visibility(mon, cx);
+}
+
 /// Shows or hides the islands of one dock (a full-screen application is in front on its monitor, or left it).
 fn apply_visibility(mon: MonId, cx: &mut App) {
     // a slide under way stops here, and its windows go back to their places
@@ -1020,15 +1044,17 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(dock) = host.dock(mon) else { return };
     let visible = !dock.fullscreen && !dock.tucked;
-    let hwnds: Vec<isize> = dock.placed.iter().map(|p| p.hwnd).collect();
+    // an island that holds nothing draws nothing (the middle one): the view said so when its items changed, see `set_middle_empty`
+    let middle_empty = dock.middle_empty;
+    let hwnds: Vec<(isize, bool)> = dock.placed.iter().map(|p| (p.hwnd, island_shown(visible, p.kind, middle_empty))).collect();
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     on_message_loop(cx, move || {
         for (h, r) in home {
             island::place(h, r);
         }
-        for h in hwnds {
-            island::set_visible(h, visible);
+        for (h, shown) in hwnds {
+            island::set_visible(h, shown);
         }
     });
     // a panel above a hidden island would float on its own
@@ -1555,6 +1581,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         placed: Vec::new(),
         left: None,
         middle: None,
+        middle_empty: false,
         right: None,
         widths,
         geo: None,
@@ -1693,7 +1720,15 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::cl
     let (city, lg) = (city.to_string(), left_glass.clone());
     let left = open_island(geo.placements.left.window, scale, display, mon, Kind::Left, true, move |_, cx| LeftIsland::new(lg, mon, &city, locate, content, cx), cx);
     let mg = middle_glass.clone();
-    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, move |_, cx| MiddleIsland::new(mg, mon, cx), cx);
+    // what the island holds is noted as it is made, so nothing has to read the view later (an entity cannot be read while it is being
+    // updated, and the view's own `refresh` is what asks for the window to be hidden)
+    let middle_empty = Rc::new(std::cell::Cell::new(false));
+    let noted = middle_empty.clone();
+    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, move |_, cx| {
+        let view = MiddleIsland::new(mg, mon, cx);
+        noted.set(view.holds_nothing());
+        view
+    }, cx);
     let (rg, right_lines) = (right_glass.clone(), lines.clone());
     let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, true, move |_, cx| RightIsland::new(rg, mon, right_lines, content, cx), cx);
     if let Some((handle, hwnd, entity)) = left {
@@ -1702,6 +1737,7 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::cl
     }
     if let Some((handle, hwnd, entity)) = middle {
         dock.placed.push(Placed { kind: Kind::Middle, handle, hwnd, glass: middle_glass });
+        dock.middle_empty = middle_empty.get();
         dock.middle = Some(entity);
     }
     if let Some((handle, hwnd, entity)) = right {
@@ -2531,6 +2567,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         placed: Vec::new(),
         left: None,
         middle: None,
+        middle_empty: false,
         right: None,
         widths,
         geo: Some(geo),
@@ -2789,7 +2826,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_offset, slide_progress, slide_time_at, switch_stops};
+    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, island_shown, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_offset, slide_progress, slide_time_at, switch_stops};
     use super::DockEdge;
 
     /// A dock hides for a full-screen program, except in the moment after it was brought up over one for the Start panel.
@@ -2806,6 +2843,18 @@ mod tests {
         assert!(!super::hidden_for_fullscreen(false, Some(until), now), "nothing full-screen in front: shown either way");
     }
     use rf_win::dock::hit::{self, Part};
+
+    /// A dock that holds nothing draws no capsule: its middle island is hidden until its first icon arrives. The side islands are
+    /// never asked, and a full-screen program hides every island as it always did.
+    #[test]
+    fn an_island_that_holds_nothing_is_hidden() {
+        assert!(island_shown(true, Kind::Middle, false), "a dock with something in it is shown");
+        assert!(!island_shown(true, Kind::Middle, true), "an empty dock draws nothing at all");
+        assert!(island_shown(true, Kind::Left, true), "the side islands keep their buttons either way");
+        assert!(island_shown(true, Kind::Right, true));
+        assert!(!island_shown(false, Kind::Left, false), "a full-screen program still hides the dock");
+        assert!(!island_shown(false, Kind::Middle, true));
+    }
     use rf_win::dock::layout::{self, Rect, Widths};
     use rf_win::dock::panel::{self as panel_geo, Side};
     use std::time::{Duration, UNIX_EPOCH};

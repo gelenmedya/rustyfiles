@@ -328,6 +328,13 @@ impl MiddleIsland {
         plan::middle_width_at_rest(icon_count(&self.slots), self.slots.iter().filter(|s| **s == Slot::Separator).count())
     }
 
+    /// Whether the island holds nothing at all: no pinned app, no running app, no place and no separator. Such an island draws no
+    /// glass - a 24 px capsule in the middle of the screen says nothing to anyone (issue 1971) - so the host hides its window
+    /// (`island_shown` in `host.rs`, where the two other reasons an island is hidden live).
+    pub fn holds_nothing(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     /// Looks at the running windows again and rebuilds the items. The windows are listed on a worker thread; several requests that
     /// come close together run as one more round.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -431,6 +438,7 @@ impl MiddleIsland {
                 }
             }
         }
+        let was_empty = self.slots.is_empty();
         self.slots = model::slots(&self.items);
         let icon_srcs = icon_sources(&self.items);
         // An app whose chain changed what the icon can come from (a lone window became a group, a pin's picture gave way to the
@@ -450,6 +458,10 @@ impl MiddleIsland {
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
             super::host::set_width(self.mon, Kind::Middle, w, cx);
+        }
+        // the dock's first icon, or its last one: an island that holds nothing is hidden and one that holds something is shown
+        if self.slots.is_empty() != was_empty {
+            super::host::set_middle_empty(self.mon, self.slots.is_empty(), cx);
         }
         cx.notify();
     }
