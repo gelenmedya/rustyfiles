@@ -1232,6 +1232,12 @@ pub struct FolderView {
     col_scrolls: std::collections::HashMap<PathBuf, UniformListScrollHandle>,
     col_scrolled: HashSet<(PathBuf, String)>,
     _git_task: Option<Task<()>>,
+    /// Set to cancel and terminate an in-flight `git status` process tree when superseded or closed.
+    git_cancel: Arc<AtomicBool>,
+    /// True while a background `git status` is currently running for this view.
+    git_in_flight: bool,
+    /// True when a disk-change refresh arrived while `git_in_flight` was true (run once more after it finishes).
+    git_dirty: bool,
     /// The overlays other programs put on the current folder's icons (Google Drive, TortoiseGit, ...; `rf_win::overlays`): item name →
     /// picture index. Settings > "show_overlays".
     overlays: Option<Arc<std::collections::HashMap<Arc<str>, i32>>>,
@@ -1513,6 +1519,9 @@ impl FolderView {
             col_scrolls: Default::default(),
             col_scrolled: HashSet::new(),
             _git_task: None,
+            git_cancel: Arc::new(AtomicBool::new(false)),
+            git_in_flight: false,
+            git_dirty: false,
             overlays: None,
             overlay_cancel: Arc::new(AtomicBool::new(false)),
             _overlay_task: None,
@@ -2101,6 +2110,10 @@ impl FolderView {
     /// change always followed by one.
     fn refresh_git_soon(&mut self, cx: &mut Context<Self>) {
         const GAP: std::time::Duration = std::time::Duration::from_secs(2);
+        if self.git_in_flight {
+            self.git_dirty = true;
+            return; // wait for the running `git status` to finish instead of piling up processes
+        }
         if self.git_soon.is_some() {
             return; // one is already waiting
         }
@@ -2121,23 +2134,45 @@ impl FolderView {
     }
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        struct CancelOnDrop(Arc<AtomicBool>);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
         self.git_last = Some(Instant::now());
+        self.git_cancel.store(true, Ordering::Relaxed);
+        self.git_cancel = Arc::new(AtomicBool::new(false));
+        self.git_dirty = false;
         let Some(dir) = self.location().path().map(|p| p.to_path_buf()).filter(|_| !self.is_search() && cx.global::<crate::settings::Settings>().git_integration) else {
+            self.git_in_flight = false;
+            self._git_task = None;
             self.git = None;
             return;
         };
+        self.git_in_flight = true;
         let commits = self.commit_cols_on(cx);
         let d = dir.clone();
+        let cancel = self.git_cancel.clone();
         let work = cx.background_spawn(async move {
             let root = rf_win::git::repo_root(&d)?;
-            Some((rf_win::git::status(&root).ok().map(Arc::new)?, root))
+            let st = rf_win::git::status_cancellable(&root, &cancel, std::time::Duration::from_secs(15)).ok().map(Arc::new)?;
+            Some((st, root))
         });
+        let cancel_guard = CancelOnDrop(self.git_cancel.clone());
         self._git_task = Some(cx.spawn(async move |this, cx| {
+            let _cancel_guard = cancel_guard;
             let got = work.await;
             let Ok(Some(log)) = this.update(cx, |v, cx| {
+                v.git_in_flight = false;
+                let dirty = std::mem::take(&mut v.git_dirty);
                 let (st, root) = got.map_or((None, None), |(s, r)| (Some(s), Some(r)));
                 v.git = st.clone();
                 cx.notify();
+                if dirty && v.git.is_some() {
+                    v.refresh_git_soon(cx);
+                }
                 // the status shows first; the commit columns follow from a slower `git log`
                 let (st, root) = (st?, root?);
                 commits.then(|| {
