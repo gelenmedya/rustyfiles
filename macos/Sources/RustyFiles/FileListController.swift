@@ -310,8 +310,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: preview pane
 
     let previewPane = PreviewPane()
-    /// Columns: the two parents at the left (farthest first) and the selected folder's column.
-    let millerLeft = [MillerColumn(), MillerColumn()]
+    /// Columns: the most columns left of the list's own.
+    static let millerAncestorsMost = 6
+    /// Columns: the folders above the open one at the left (farthest first, filled from the left so a folder keeps its column and scroll position while it stays at its index) and the selected folder's column.
+    let millerLeft = (0..<FileListController.millerAncestorsMost).map { _ in MillerColumn() }
+    /// The folder the leftmost column showed when the columns were last drawn (folder_view.rs `col_root`, issue 319).
+    private var millerRoot: String?
     let millerNext = MillerColumn()
     private let millerDivider = MillerDivider()
 
@@ -321,22 +325,34 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             (millerLeft + [millerNext]).forEach { $0.show(nil, showHidden: showHidden) }
             return
         }
-        var chain: [(URL, String)] = []
+        // The leftmost column stays while the open folder is that folder or lies under it, so a click in any column leaves the
+        // columns where they are and only the ones right of it change, as in Finder; anywhere else, and more than
+        // `millerAncestorsMost` folders under it, the two parents (folder_view.rs `column_ancestors`, issue 319).
+        var parents: [(URL, String)] = []  // the parent first
         // Rebuilt from the path: a root URL that came from mountedVolumeURLs is `file:///` in a form
         // whose deletingLastPathComponent() gives "/..", "/../.." and never equals itself, so the
         // loop below never stopped at "/" and the Columns view listed "/" in two side columns.
         var child = URL(fileURLWithPath: url.path, isDirectory: true)
-        for _ in 0..<2 {
+        for _ in 0..<64 {
             let parent = child.deletingLastPathComponent()
             guard parent.path != child.path else { break }
-            chain.insert((parent, child.lastPathComponent), at: 0)
+            parents.append((parent, child.lastPathComponent))
             child = parent
         }
+        let keep: Int
+        if let root = millerRoot, root == url.path {
+            keep = 0
+        } else if let root = millerRoot, let i = parents.firstIndex(where: { $0.0.path == root }), i < Self.millerAncestorsMost {
+            keep = i + 1
+        } else {
+            keep = min(parents.count, 2)
+        }
+        let chain = Array(parents[..<keep].reversed())
+        millerRoot = chain.first?.0.path ?? url.path
         for (i, col) in millerLeft.enumerated() {
-            let k = i - (millerLeft.count - chain.count)
-            if k >= 0 {
-                col.show(chain[k].0, showHidden: showHidden)
-                col.marked = chain[k].1
+            if i < chain.count {
+                col.show(chain[i].0, showHidden: showHidden)
+                col.marked = chain[i].1
             } else {
                 col.show(nil, showHidden: showHidden)
             }
@@ -450,9 +466,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             let w = ColumnMetrics.width, h = b.height - statusH - barH
             let next = millerNext.dir != nil
             let fit = max(min(millerLeft.filter { $0.dir != nil }.count, Int((b.width - w * (next ? 2 : 1)) / w)), 0)
+            let count = millerLeft.filter { $0.dir != nil }.count
             var x: CGFloat = 0
             for (i, col) in millerLeft.enumerated() {
-                let shown = col.dir != nil && i >= millerLeft.count - fit
+                let shown = col.dir != nil && i >= count - fit
                 col.isHidden = !shown
                 if shown {
                     col.frame = NSRect(x: x, y: barH, width: w, height: h)
