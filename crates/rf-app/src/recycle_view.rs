@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use futures::StreamExt;
 use gpui_kit::assets::IconName as L;
@@ -87,7 +87,9 @@ struct Band {
 }
 
 pub struct RecycleView {
-    items: Vec<RecycleItem>,
+    /// Shared with the background task that puts the rows in order (the search box asks for it at every key, and a bin of 130,000
+    /// items takes a moment to filter and sort: that must not hold the interface thread).
+    items: Arc<Vec<RecycleItem>>,
     /// The rows shown: indices into `items`, filtered and in sort order.
     order: Vec<usize>,
     /// Indices into `items`.
@@ -122,6 +124,8 @@ pub struct RecycleView {
     cancel: Option<Arc<AtomicBool>>,
     /// Counts the readings of the bin, so that what an older one sends is not taken for the newer one's.
     load_gen: u64,
+    /// Counts the orderings asked for, so that an answer that is not the newest is dropped (and its work not even done).
+    arrange_gen: Arc<AtomicU64>,
     /// The view takes the keyboard once, so Delete and Shift+Delete reach it (and not the folder list behind it).
     focus: FocusHandle,
     took_focus: bool,
@@ -173,7 +177,7 @@ impl RecycleView {
         // (an icon arrives later than the row: the page draws again when the cache has news)
         let _images_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let mut this = Self {
-            items: Vec::new(),
+            items: Arc::new(Vec::new()),
             order: Vec::new(),
             selected: HashSet::new(),
             anchor: None,
@@ -197,6 +201,7 @@ impl RecycleView {
             _task: None,
             cancel: None,
             load_gen: 0,
+            arrange_gen: Arc::new(AtomicU64::new(0)),
             focus: cx.focus_handle(),
             took_focus: false,
             status: None,
@@ -220,8 +225,10 @@ impl RecycleView {
         self.cancel = Some(Arc::clone(&cancel));
         self.load_gen += 1;
         let reading = self.load_gen;
+        // (an ordering still on its way is for rows that are gone now)
+        self.arrange_gen.fetch_add(1, Ordering::Relaxed);
         self.loading = true;
-        self.items.clear();
+        self.items = Arc::new(Vec::new());
         self.order.clear();
         self.selected.clear();
         let sort = self.sort;
@@ -285,7 +292,8 @@ impl RecycleView {
     fn push_batch(&mut self, batch: Vec<RecycleItem>, cx: &mut Context<Self>) {
         let q = rf_core::entry::fold_case(self.query(cx).trim());
         let from = self.items.len();
-        self.items.extend(batch);
+        // (copies the items only while an ordering made a moment ago still holds them)
+        Arc::make_mut(&mut self.items).extend(batch);
         let shown: Vec<usize> = (from..self.items.len()).filter(|&i| matches(&self.items[i], &q)).collect();
         self.order.extend(shown);
         cx.notify();
@@ -312,12 +320,42 @@ impl RecycleView {
         cx.notify();
     }
 
-    fn rearrange(&mut self, cx: &App) {
-        let query = self.query(cx);
-        self.order = arrange(&self.items, &query, self.sort.0, self.sort.1);
-        // an item filtered away is not acted on
-        let shown: HashSet<usize> = self.order.iter().copied().collect();
-        self.selected.retain(|i| shown.contains(i));
+    /// Puts the rows in order for the search box and the sort, off the interface thread (issue 2113): a bin of 130,000 items takes a moment to
+    /// filter and sort, and the search box asks for it at every key. Until the answer comes the rows stay as they were; an answer
+    /// that is not the newest any more (or that was made for rows that have changed since) is dropped, and its work not even done.
+    fn rearrange(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            // (the rows are still coming: what arrives is filtered by the search as it is now, and the whole list is put in order
+            // when the reading is over; an ordering made for half a list would be thrown away at the next batch)
+            return;
+        }
+        let turn = self.arrange_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let items = Arc::clone(&self.items);
+        let len = items.len();
+        let (query, sort) = (self.query(cx), self.sort);
+        let newest = Arc::clone(&self.arrange_gen);
+        cx.spawn(async move |this, cx| {
+            let order = cx
+                .background_spawn(async move {
+                    if newest.load(Ordering::Relaxed) != turn {
+                        return None;
+                    }
+                    Some(arrange(items.as_slice(), &query, sort.0, sort.1))
+                })
+                .await;
+            let Some(order) = order else { return };
+            let _ = this.update(cx, |v, cx| {
+                if v.arrange_gen.load(Ordering::Relaxed) != turn || v.items.len() != len {
+                    return;
+                }
+                v.order = order;
+                // an item filtered away is not acted on
+                let shown: HashSet<usize> = v.order.iter().copied().collect();
+                v.selected.retain(|i| shown.contains(i));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The search box over the list, made at the first ask (it needs the window): by the page, or by the command bar over it, which is
