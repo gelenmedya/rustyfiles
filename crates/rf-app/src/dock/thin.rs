@@ -60,6 +60,25 @@ const READ_GAP_MS: u64 = 50;
 
 /// The setting is on (read by the task-list callback on another thread: one atomic, nothing else, when it is off).
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Settings > Dock > "Show window titles" in the One bar style on a bottom dock: the middle island is a row of task buttons that stays
+/// as thin as the bar (read by the middle island, which has no `App` when it gives its width, and by the task feed's thread).
+static TITLES: AtomicBool = AtomicBool::new(false);
+
+/// The middle island shows task buttons with window titles in the thin One bar (see `TITLES`).
+pub fn window_titles() -> bool {
+    TITLES.load(Ordering::Relaxed)
+}
+
+/// What `TITLES` is for these settings: the switch, the One bar style, a dock at the bottom.
+pub fn titles_wanted(s: &Settings) -> bool {
+    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && s.dock_position == crate::settings::DockPosition::Bottom
+}
+
+/// Called with the settings before the islands lay themselves out (the dock's start and each reading of the file).
+pub fn set_window_titles(on: bool) {
+    TITLES.store(on, Ordering::Relaxed);
+}
 /// Where the task-list callback leaves its news for the UI thread.
 static KICK: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
 
@@ -308,7 +327,8 @@ pub fn docks_changed(cx: &mut App) {
 /// The settings were read: follow the thin-dock and maximised-backdrop switches.
 pub fn on_settings(cx: &mut App) {
     let (want_thin, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false), |s| {
-        (s.dock_thin_when_maximized, s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always), s.dock_backdrop_always && s.dock_maximized_backdrop.is_on())
+        // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
+        (s.dock_thin_when_maximized || titles_wanted(s), s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always), s.dock_backdrop_always && s.dock_maximized_backdrop.is_on())
     });
     let want_watch = want_thin || want_backdrop;
     let Some(h) = me(cx) else { return };
@@ -546,11 +566,13 @@ fn poll(cx: &mut App) -> Option<u64> {
         // (no zone known: neither near nor away; no cursor position, as on a locked desktop: away)
         // (the thin glass to become near, the whole grown dock to stay near: see `Zone`)
         let near = m.model.inputs.near;
-        let inside = m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near)));
+        // (task buttons do not grow: the pointer and an open panel leave the bar thin, see `TITLES`)
+        let titles = window_titles();
+        let inside = if titles { Some(false) } else { m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near))) };
         // (a panel, a menu or a preview keeps the dock it belongs to grown, and no other)
         // (a pointer over the thin glass is near only once it has come to rest there, or pressed: `thin::Intent`)
         let at = pointer.map(|(x, y, _)| (x, y));
-        let (moved, waits) = m.model.observe_pointer(now, at, inside, button, open && active == m.mon, m.zone.map_or(0, |z| z.slack));
+        let (moved, waits) = m.model.observe_pointer(now, at, inside, button, !titles && open && active == m.mon, m.zone.map_or(0, |z| z.slack));
         waiting |= waits;
         if moved {
             changed.push(m.mon);
@@ -643,9 +665,20 @@ fn reevaluate(mon: MonId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
-    use super::{ENABLED, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, task_changed};
+    use super::{ENABLED, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, task_changed, titles_wanted};
     use rf_win::dock::layout::{self, ICON_REST};
     use rf_win::dock::magnify::{self, Frame};
+
+    #[test]
+    fn window_titles_count_only_in_the_one_bar_at_the_bottom() {
+        use crate::settings::{DockPosition, Settings};
+        let mut one_bar = Settings { dock_window_titles: true, ..Default::default() };
+        assert!(!titles_wanted(&one_bar), "separate islands: the icons as always");
+        one_bar.set_dock_backdrop_always(true);
+        assert!(titles_wanted(&one_bar));
+        assert!(!titles_wanted(&Settings { dock_position: DockPosition::Right, ..one_bar.clone() }), "a dock on the right has no room for titles");
+        assert!(!titles_wanted(&Settings { dock_window_titles: false, ..one_bar }));
+    }
 
     const BASELINE: f32 = 12.0;
 
