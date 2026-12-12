@@ -6008,7 +6008,9 @@ impl Workspace {
                         .when(!after, |d| d.top(px(-2.))),
                 )
             })
-            // files dropped on the Recycle Bin go into it, as on macOS' Trash and Explorer's own bin (issue 232)
+            // files dropped on the Recycle Bin go into it, as on macOS' Trash and Explorer's own bin (issue 232). Through the
+            // active tab's delete as the sidebar's folder menu does: the same question first and the same Status Center work.
+            // Straight to the Status Center from here the drop was taken and nothing happened (issue 1936).
             .when(matches!(target3, Location::RecycleBin), |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                     .on_drag_move::<ExternalPaths>(|ev, _, _| {
@@ -6016,12 +6018,13 @@ impl Workspace {
                             gpui_windows::dnd_hint::set(gpui_windows::dnd_hint::MOVE);
                         }
                     })
-                    .on_drop(|paths: &ExternalPaths, _, cx| {
-                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_remote(p)).cloned().collect();
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        let items = recycle_drop_items(paths.paths());
+                        log::info!("sidebar: {} item(s) dropped on the Recycle Bin", items.len());
                         if !items.is_empty() {
-                            crate::status_center::delete(cx, items, false);
+                            this.active_tab().clone().update(cx, |v, cx| v.delete_paths(items, false, window, cx));
                         }
-                    })
+                    }))
             })
     }
 
@@ -7151,6 +7154,12 @@ fn sidebar_bin_layout(
     }
 }
 
+/// What a drop on the sidebar's Recycle Bin sends into it (issue 1936): local items only. A remote item has no bin here
+/// and an item already in the bin stays where it is.
+fn recycle_drop_items(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().filter(|p| !rf_win::ftp::is_remote(p) && !rf_win::recycle::in_bin(p)).cloned().collect()
+}
+
 /// `None` is the virtual bin, never a path passed to file or bookmark operations.
 /// Resolve identities again at drop time because Places refreshes asynchronously.
 fn reordered_sidebar_pins(
@@ -7171,7 +7180,7 @@ fn reordered_sidebar_pins(
 
 #[cfg(test)]
 mod recycle_pin_order_tests {
-    use super::{reordered_sidebar_pins, sidebar_bin_layout, SidebarBinLayout};
+    use super::{recycle_drop_items, reordered_sidebar_pins, sidebar_bin_layout, SidebarBinLayout};
     use crate::settings::SidebarRecyclePlace;
     use std::path::{Path, PathBuf};
 
@@ -7198,6 +7207,17 @@ mod recycle_pin_order_tests {
             assert!(!layout.recycle_in_pinned && !layout.recycle_in_list && !layout.recycle_at_bottom);
             assert!(!layout.hd_in_list && !layout.hd_at_bottom);
         }
+    }
+
+    #[test]
+    fn a_drop_on_the_bin_takes_local_items_only() {
+        let paths = vec![
+            PathBuf::from(r"C:\Users\a\Desktop\report.txt"),
+            PathBuf::from("ftp://example.com/report.txt"),
+            PathBuf::from(r"C:\$Recycle.Bin\S-1-5-21\$RABC123.txt"),
+        ];
+        assert_eq!(recycle_drop_items(&paths), [PathBuf::from(r"C:\Users\a\Desktop\report.txt")]);
+        assert!(recycle_drop_items(&[]).is_empty());
     }
 
     #[test]
