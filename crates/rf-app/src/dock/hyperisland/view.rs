@@ -175,10 +175,12 @@ impl Render for HyperView {
         };
         let cover = self.cover_of(&a);
         let body = if form == Form::Expanded { expanded(&a, cover, ink, cx) } else { capsule(&a, cover, minimal.as_ref(), ink) };
+        let font = super::super::host::dock_font(cx);
         div()
             .id("hyperisland")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .child(div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).rounded(px(cap[3] / 2.0)).bg(fill).bg(ink.capsule))
             .text_size(px(13.))
             .text_color(ink.text)

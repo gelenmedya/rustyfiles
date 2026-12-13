@@ -1157,7 +1157,9 @@ fn apply_input_theme(dark: bool, cx: &mut App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| t.background = gpui_kit::transparent_black());
-    if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
+    if let Some(font) = super::host::dock_font(cx) {
+        Theme::update(cx, |t| t.font_family = font.into());
+    } else if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
         Theme::update(cx, |t| t.font_family = "Segoe UI Variable Text".into());
     }
 }
