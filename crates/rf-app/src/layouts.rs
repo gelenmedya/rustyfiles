@@ -32,6 +32,12 @@ pub struct FolderLayout {
     pub group: u8,
     /// The keys after `sort` when the list is sorted by several columns (Shift+click on headers).
     pub then: rf_core::SortThen,
+    /// Hide file extensions in this folder even while the global setting shows them (issue 2208).
+    pub hide_extensions: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The shape in the file. `sort` is always a key every build knows; `sort_x` names a newer one.
@@ -54,6 +60,8 @@ struct FolderLayoutFile {
     /// the field and sorts by the first key alone; a file without it reads as no further keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     then: Vec<(rf_core::SortKey, rf_core::SortDir)>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    hide_extensions: bool,
 }
 
 impl From<FolderLayout> for FolderLayoutFile {
@@ -70,6 +78,7 @@ impl From<FolderLayout> for FolderLayoutFile {
             grid_size: l.grid_size,
             group: l.group,
             then: l.then.to_list(),
+            hide_extensions: l.hide_extensions,
         }
     }
 }
@@ -87,6 +96,7 @@ impl From<FolderLayoutFile> for FolderLayout {
             row_size: f.row_size,
             grid_size: f.grid_size,
             group: f.group,
+            hide_extensions: f.hide_extensions,
         }
     }
 }
@@ -288,7 +298,7 @@ mod tests {
     use super::{FolderLayout, WriteJob, default_grid, default_row, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
-        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE }
+        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, hide_extensions: false }
     }
 
     #[test]
@@ -396,5 +406,16 @@ mod tests {
         let text = r#"{"view":0,"sort":"Modified","sort_x":"owner","desc":false,"dirs_first":true,"group":0}"#;
         let l: FolderLayout = serde_json::from_str(text).unwrap();
         assert_eq!(l.sort, SortKey::Modified);
+        assert!(!l.hide_extensions);
+    }
+
+    #[test]
+    fn hide_extensions_round_trips_and_omits_when_false() {
+        let off = layout(SortKey::Name);
+        assert!(!serde_json::to_string(&off).unwrap().contains("hide_extensions"));
+        let on = FolderLayout { hide_extensions: true, ..off };
+        let text = serde_json::to_string(&on).unwrap();
+        let back: FolderLayout = serde_json::from_str(&text).unwrap();
+        assert!(back.hide_extensions);
     }
 }

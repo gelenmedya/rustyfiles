@@ -245,7 +245,11 @@ pub(crate) struct ExtDisplay {
 
 impl ExtDisplay {
     pub(crate) fn from_settings(s: &crate::settings::Settings) -> Self {
-        Self { show: s.show_extensions, hide_shortcuts: s.hide_shortcut_extensions }
+        Self::for_folder(s, false)
+    }
+
+    pub(crate) fn for_folder(s: &crate::settings::Settings, hide_folder_extensions: bool) -> Self {
+        Self { show: s.show_extensions && !hide_folder_extensions, hide_shortcuts: s.hide_shortcut_extensions }
     }
 
     /// Whether a file's non-empty extension `ext` (with or without a leading dot) is hidden.
@@ -1210,6 +1214,7 @@ pub struct FolderView {
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
     /// Settings → Layout → "Adaptive": decide details/grid once this folder's listing is in.
     adaptive_pending: bool,
+    pub(crate) hide_extensions: bool,
     /// The view's first folder has been given its layout (with "sync layout" on, only that first one takes the shared layout).
     layout_seeded: bool,
     /// The folder the layout was last applied for: Columns stays on only while walking up and down from there (issue 254).
@@ -1499,6 +1504,7 @@ impl FolderView {
             column_pending: HashSet::new(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
+            hide_extensions: false,
             layout_seeded: false,
             layout_dir: None,
             size_queue: Default::default(),
@@ -1790,7 +1796,7 @@ impl FolderView {
     fn render_col_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let list_text = crate::settings::list_text_px(window);
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
-        let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+        let ext = ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), self.hide_extensions);
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
         let heat_now = cx.global::<crate::settings::Settings>().heatmap.then(now_ms);
         let p = Palette::for_window(window);
@@ -3665,6 +3671,7 @@ impl FolderView {
             grid_size: self.grid_size,
             group: self.group.index(),
             then: self.sort_then,
+            hide_extensions: self.hide_extensions,
         }
     }
 
@@ -3858,6 +3865,7 @@ impl FolderView {
             self.refresh_tag_snap(cx);
         }
         self.adaptive_pending = adaptive;
+        self.hide_extensions = l.hide_extensions;
     }
 
 }
@@ -3890,6 +3898,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
                         group: if grid { crate::settings_view::group_ix(&s.default_group) as u8 } else { 3 },
                         then: SortThen::NONE,
+                        hide_extensions: false,
                     },
                     false,
                 )
@@ -3911,6 +3920,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
                     group: crate::settings_view::group_ix(&s.default_group) as u8,
                     then: SortThen::NONE,
+                    hide_extensions: false,
                 },
                 s.default_view == crate::settings::DefaultView::Adaptive,
             ),
@@ -4097,6 +4107,12 @@ impl FolderView {
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
         let v = !self.filter.show_hidden;
         crate::settings::update(cx, |s| s.show_hidden = v);
+    }
+
+    pub fn toggle_hide_extensions(&mut self, cx: &mut Context<Self>) {
+        self.hide_extensions = !self.hide_extensions;
+        self.remember_layout(cx);
+        cx.notify();
     }
 
     pub fn set_sort_spec(&mut self, spec: SortSpec, cx: &mut Context<Self>) {
@@ -4546,7 +4562,7 @@ impl FolderView {
         if rows != before || view.size.height <= px(1.) {
             window.request_animation_frame();
         }
-        let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+        let ext = ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), self.hide_extensions);
         let widths = self.list_column_widths(rows, ext, window);
         let mut x = LIST_PAD_LEFT;
         self.list_cols = widths
@@ -4822,7 +4838,7 @@ impl FolderView {
             thumb_px: GRID_SIZES[0].2,
             style: GridStyle::Photos,
             visual_px: px(GRID_SIZES[0].2 as f32 * TILE_VISUAL),
-            ext: ExtDisplay::from_settings(cx.global::<crate::settings::Settings>()),
+            ext: ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), self.hide_extensions),
             renamed: self.renamed.clone(),
             hover: p.hover,
             compare_marks: self.compare_marks(cx),
@@ -4888,7 +4904,7 @@ impl FolderView {
         // the picture is asked for at the screen's pixels: at 150 % and more the tile shows more pixels than the size step's own,
         // and a folder (Windows' own picture of it) came out blurred (issue 253)
         let thumb_px = picture_px(thumb_px, visual_px, window.scale_factor());
-        let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+        let ext = ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), self.hide_extensions);
         let renamed = self.renamed.clone();
         let mut out = Vec::with_capacity(range.len());
         let units = self.grid_grouped().then(|| self.grid_units_now());
@@ -5369,7 +5385,7 @@ impl FolderView {
         // (a picture reads as any other item: its name, then what it is, its size and date)
         let a11y = {
             let e = &self.entries[ei as usize];
-            let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+            let ext = ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), self.hide_extensions);
             (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), a11y_item_description(e, None))
         };
         self.finish_cell(base, vi, ei, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
@@ -7833,7 +7849,7 @@ impl FolderView {
         let list_text = crate::settings::list_text_px(window);
         let search_mode = self.is_search();
         let prefs = cx.global::<crate::settings::Settings>();
-        let ext = ExtDisplay::from_settings(prefs);
+        let ext = ExtDisplay::for_folder(prefs, self.hide_extensions);
         let renamed = self.renamed.clone();
         let checkboxes = prefs.show_checkboxes;
         let hover_select = prefs.select_on_hover;
@@ -8330,7 +8346,7 @@ impl FolderView {
             let avail = self.content_width - px(12.);
             if self.grid_style == GridStyle::List {
                 let s = cx.global::<crate::settings::Settings>();
-                let (size, ext) = (s.list_item_width.min(LIST_WIDTHS.len() as u8), ExtDisplay::from_settings(s));
+                let (size, ext) = (s.list_item_width.min(LIST_WIDTHS.len() as u8), ExtDisplay::for_folder(s, self.hide_extensions));
                 self.list_size = size;
                 self.list_tile_w = self.list_cell_width(f32::from(avail), ext, window);
             }
@@ -9782,7 +9798,7 @@ fn static_column(
             uniform_list(id.clone(), n, move |range: std::ops::Range<usize>, _, cx: &mut App| {
                 // the same name and icon as the current column's rows: hidden extensions stay hidden (issue 242) and the icons are
                 // the ones the list uses, not the app's own beside the system's (issues 225, 265)
-                let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+                let ext = ExtDisplay::for_folder(cx.global::<crate::settings::Settings>(), view.read(cx).hide_extensions);
                 // Settings → "Alternating row colors", as in Details; the folder on the path is as dark as a hovered row, so that it
                 // still stands out from the shaded rows
                 let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
@@ -11114,6 +11130,14 @@ mod rename_name_tests {
 
         let renamed: (Arc<str>, Arc<str>) = ("4-Media.lnk".into(), "5-Media.lnk".into());
         assert_eq!(row_name(&file("4-Media.lnk"), no_links, Some(&renamed)), "5-Media");
+    }
+
+    #[test]
+    fn per_folder_hide_extensions_overrides_global_show() {
+        let mut s = crate::settings::Settings::default();
+        s.show_extensions = true;
+        assert_eq!(shown_name(&file("movie.mkv"), ExtDisplay::for_folder(&s, false)), "movie.mkv");
+        assert_eq!(shown_name(&file("movie.mkv"), ExtDisplay::for_folder(&s, true)), "movie");
     }
 }
 

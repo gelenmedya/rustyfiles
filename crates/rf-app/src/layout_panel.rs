@@ -38,9 +38,9 @@ fn divider(p: &Palette) -> Div {
 }
 
 fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, shelf: Rc<Cell<bool>>, p: &Palette, _window: &mut Window, cx: &mut App) -> AnyElement {
-    let (mode, style, size, hidden, compared) = {
+    let (mode, style, size, hidden, compared, hide_ext, has_path) = {
         let r = v.read(cx);
-        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared())
+        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared(), r.hide_extensions, r.location().path().is_some())
     };
     let s = cx.global::<crate::settings::Settings>().clone();
     let weak = v.downgrade();
@@ -152,6 +152,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         h_flex().px_4().h(px(44.)).items_center().child(div().flex_1().text_sm().child(label.to_string())).child(control)
     };
     let w_hidden = weak.clone();
+    let w_hide_ext = weak.clone();
     let ext = s.show_extensions;
     let thumbs = s.show_thumbnails;
     let adaptive = s.default_view == crate::settings::DefaultView::Adaptive;
@@ -186,6 +187,15 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 window.refresh();
             }),
         ))
+        .when(ext && has_path, |d| {
+            d.child(row(
+                t!("Bu klasörde uzantıları gizle"),
+                crate::settings_view::switch("lt-hide-ext", p, hide_ext, move |window, cx| {
+                    let _ = w_hide_ext.update(cx, |v, cx| v.toggle_hide_extensions(cx));
+                    window.refresh();
+                }),
+            ))
+        })
         // (here as well as in Settings: a switch one changes while looking at a folder, discussion 1418)
         .child(row(
             t!("Küçük resimler"),
