@@ -357,6 +357,41 @@ fn entry_heat(e: &Entry, now: i64, dark: bool) -> Option<Hsla> {
     heat_fill(e.modified_ms.max(e.created_ms), now, dark)
 }
 
+/// The icon, colour and text of one sync state (issue 2198): the Status column's cell and the badge beside the name say the
+/// same thing, and the picture and tone come from `rf_core::syncstate`.
+fn sync_look(state: rf_core::syncstate::SyncState, p: &Palette) -> (Option<L>, Hsla, SharedString) {
+    use rf_core::syncstate::{BadgeIcon as I, BadgeTone as T, SyncState as S};
+    let text: SharedString = match state {
+        S::None => return (None, p.text_tertiary, "".into()),
+        S::Synced => t!("Bu cihazda kullanılabilir"),
+        S::Pinned => t!("Her zaman bu cihazda"),
+        S::OnlineOnly => t!("Yalnızca çevrimiçi"),
+        S::Excluded => t!("Eşitleme dışında"),
+        S::Pending => t!("Eşitleme bekliyor"),
+        S::Syncing => t!("Eşitleniyor"),
+        S::Error => t!("Eşitleme hatası"),
+    }
+    .into();
+    let Some(badge) = state.badge() else { return (None, p.text_tertiary, text) };
+    let icon = match badge.icon {
+        I::Cloud => L::Cloud,
+        I::CloudDownload => L::CloudDownload,
+        I::Check => L::CircleCheck,
+        I::Pin => L::Pin,
+        I::Sync => L::RefreshCw,
+        I::Alert => L::CircleAlert,
+        I::Slash => L::CircleSlash,
+    };
+    let color = match badge.tone {
+        T::Accent => p.accent,
+        T::Muted => p.text_tertiary,
+        T::Success => gpui_kit::rgb(0x2EA043).into(),
+        T::Warning => p.text_secondary,
+        T::Danger => p.danger,
+    };
+    (Some(icon), color, text)
+}
+
 /// One line of the GROUPED Grid (issue 130: "grouping is only drawn in the Details view"). The list draws lines of one height,
 /// so the grouped Grid is made of slices one group header high: a header is one slice, a row of tiles spans `grid_slices().0`
 /// of them, each slice showing its part of the row.
@@ -1391,6 +1426,13 @@ pub struct FolderView {
     overlay_want: Vec<Arc<str>>,
     _overlay_task: Option<Task<()>>,
     overlay_soon: Option<Task<()>>,
+    /// The sync engine's transfer status (`System.SyncTransferStatus`) of the current folder's items, by name, when a cloud
+    /// item is listed (issue 2198). The Status column and the badge fold it with the attributes (`rf_core::syncstate`).
+    sync_status: Option<Arc<std::collections::HashMap<Arc<str>, u32>>>,
+    /// Set to stop the questions of a folder left.
+    sync_cancel: Arc<AtomicBool>,
+    _sync_task: Option<Task<()>>,
+    sync_soon: Option<Task<()>>,
     /// When git status was last asked for, and a later ask waiting (changes coming in fast).
     git_last: Option<Instant>,
     /// The Git program (`Settings::git_path`) the status was read with.
@@ -1759,6 +1801,10 @@ impl FolderView {
             overlay_want: Vec::new(),
             _overlay_task: None,
             overlay_soon: None,
+            sync_status: None,
+            sync_cancel: Arc::new(AtomicBool::new(false)),
+            _sync_task: None,
+            sync_soon: None,
             git_last: None,
             git_path: prefs.git_path.clone(),
             git_soon: None,
@@ -2593,6 +2639,53 @@ impl FolderView {
         }));
     }
 
+    /// Asks for the sync transfer status of the current folder's items in the background (`rf_win::syncstatus`), after a
+    /// listing: only when a cloud item is listed (the same test the Status column makes), for a plain folder on a disk or a
+    /// share, and for a huge folder's first items only.
+    fn refresh_sync_status(&mut self, cx: &mut Context<Self>) {
+        const MOST: usize = 5_000;
+        self.sync_cancel.store(true, Ordering::Relaxed);
+        self.sync_cancel = Arc::new(AtomicBool::new(false));
+        let dir = self.location().path().map(|p| p.to_path_buf()).filter(|d| {
+            let s = d.to_string_lossy();
+            let plain = (s.len() >= 2 && s.as_bytes()[1] == b':') || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"));
+            plain && !self.is_search() && !crate::nav_touch::may_hold_archive(d)
+        });
+        let cloud = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.cloud || e.attrs & rf_core::syncstate::ATTR_PINNED != 0);
+        let Some(dir) = dir.filter(|_| cloud) else {
+            self.sync_status = None;
+            return;
+        };
+        let names: Vec<String> = self.entries.iter().take(MOST).map(|e| e.name.to_string()).collect();
+        let cancel = self.sync_cancel.clone();
+        let work = cx.background_spawn(async move { rf_win::syncstatus::indexes(&dir, names, cancel) });
+        self._sync_task = Some(cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |v, cx| {
+                let map: std::collections::HashMap<Arc<str>, u32> = got.into_iter().map(|(n, f)| (Arc::from(n), f)).collect();
+                if v.sync_status.as_ref().is_none_or(|m| **m != map) {
+                    v.sync_status = Some(Arc::new(map));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// [`Self::refresh_sync_status`] for changes on the disk: once things calm down for a moment (a sync program writes a file
+    /// and only then updates its status).
+    fn refresh_sync_status_soon(&mut self, cx: &mut Context<Self>) {
+        if self.sync_soon.is_some() {
+            return;
+        }
+        self.sync_soon = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |v, cx| {
+                v.sync_soon = None;
+                v.refresh_sync_status(cx);
+            });
+        }));
+    }
+
     /// The overlay picture over item `ei`'s icon drawn `size` wide, when another program marks it.
     fn overlay_of(&mut self, ei: u32, size: Pixels, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
         if !cx.global::<crate::settings::Settings>().show_overlays {
@@ -2645,6 +2738,10 @@ impl FolderView {
         self.overlay_asked.clear();
         self.overlay_want.clear();
         self.overlay_soon = None;
+        self.sync_cancel.store(true, Ordering::Relaxed);
+        self.sync_status = None;
+        self._sync_task = None;
+        self.sync_soon = None;
         self.renaming = None;
         self._rename_sub = None;
         self.multi = None;
@@ -3554,6 +3651,7 @@ impl FolderView {
         if done {
             self.resort_for_sizes(cx);
             self.refresh_overlays(cx);
+            self.refresh_sync_status(cx);
             self.apply_reselect(cx);
             // a sort by tag or path makes its ranks now that the listing is complete
             self.sortx_ensure(cx);
@@ -3800,6 +3898,7 @@ impl FolderView {
         self.entries = new_entries;
         self.entries_gen += 1;
         self.refresh_overlays_soon(cx);
+        self.refresh_sync_status_soon(cx);
         if let Some(s) = sorted {
             self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
         }
@@ -8665,16 +8764,11 @@ impl FolderView {
                     row
                 })
             });
+            // The sync engine's transfer status of this item, when it was read (issue 2198), folded with its attributes.
+            let sync_state = e.sync_state(self.sync_status.as_ref().and_then(|m| m.get(&*e.name)).copied().unwrap_or(0));
+            let (sync_icon, sync_color, sync_text) = sync_look(sync_state, &p);
             // OneDrive & co. (Files' sync status): online-only = cloud, always kept here = check
             let sync_cell = col_sync.then(|| {
-                const PINNED: u32 = 0x80000;
-                let (icon, color, label) = if e.is_cloud_placeholder() {
-                    (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi"))
-                } else if e.attrs & PINNED != 0 {
-                    (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))
-                } else {
-                    (Some(L::CircleCheck), p.text_tertiary, t!("Bu cihazda kullanılabilir"))
-                };
                 h_flex()
                     .w(px(cw[6]))
                     .flex_shrink_0()
@@ -8683,25 +8777,18 @@ impl FolderView {
                     .items_center()
                     .overflow_hidden()
                     .text_color(p.text_secondary)
-                    .children(icon.map(|ic| Icon::new(ic).size(px(14.)).text_color(color)))
-                    .child(Self::held_text(label, cx))
+                    .children(sync_icon.map(|ic| Icon::new(ic).size(px(14.)).text_color(sync_color)))
+                    .child(Self::held_text(sync_text.clone(), cx))
             });
-            let cloud_badge = if col_sync { None } else {
-                const PINNED: u32 = 0x80000;
-                let (icon, color, tip) = if e.is_cloud_placeholder() {
-                    (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi"))
-                } else if e.attrs & PINNED != 0 {
-                    (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))
-                } else {
-                    (None, p.text, "")
-                };
-                icon.map(|ic| {
+            let cloud_badge = if col_sync || !sync_state.is_compact() { None } else {
+                sync_icon.map(|ic| {
+                    let tip = sync_text.clone();
                     div()
                         .id(("cloud", vi))
                         .flex_shrink_0()
                         .px_1()
-                        .child(Icon::new(ic).size(px(14.)).text_color(color))
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                        .child(Icon::new(ic).size(px(14.)).text_color(sync_color))
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 })
             };
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());

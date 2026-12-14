@@ -77,6 +77,11 @@ impl Entry {
     pub fn is_cloud_placeholder(&self) -> bool {
         self.attrs & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) != 0
     }
+    /// The sync state of this item (issue 2198): its cloud availability folded with the sync
+    /// engine's transfer status (`System.SyncTransferStatus`, read by the platform layer).
+    pub fn sync_state(&self, transfer_flags: u32) -> crate::syncstate::SyncState {
+        crate::syncstate::state(self, transfer_flags)
+    }
     /// Name without the extension (for rename selection).
     pub fn stem_len(&self) -> usize {
         // From the original name: `ext` is lower-cased and may differ in byte length

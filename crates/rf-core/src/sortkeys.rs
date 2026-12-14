@@ -7,7 +7,7 @@
 //!   item has; no tag at all is [`NO_RANK`], which sorts last in both directions.
 //! - Path: the rank is the place of the item's folder among all the folders present (compared
 //!   component by component, digits as numbers), so a comparison is one integer compare.
-//! - Sync: no side table, the state is in the entry's attributes ([`sync_rank`]).
+//! - Sync: no side table, the state is in the entry's attributes ([`sync_rank`], [`crate::syncstate`]).
 //!
 //! The per-folder layout file keeps the key in two places ([`SortKey::stored`]) so that a build
 //! that does not know the new keys still reads the file: see `rf-app/src/layouts.rs`.
@@ -21,8 +21,9 @@ use crate::sort::{SortKey, natural_cmp};
 /// "No value": an item without a tag. Sorts after every real rank whatever the direction.
 pub const NO_RANK: u32 = u32::MAX;
 
-/// FILE_ATTRIBUTE_PINNED (OneDrive & co.: "always keep on this device").
-pub const ATTR_PINNED: u32 = 0x0008_0000;
+/// FILE_ATTRIBUTE_PINNED (OneDrive & co.: "always keep on this device"); defined with the sync
+/// badge model ([`crate::syncstate`]).
+pub use crate::syncstate::ATTR_PINNED;
 
 /// The states of the sync column, in the order a sort by it puts them (ascending): what is only in
 /// the cloud first, what is here, what is kept here on purpose last.
@@ -30,15 +31,10 @@ pub const SYNC_ONLINE_ONLY: u8 = 0;
 pub const SYNC_AVAILABLE: u8 = 1;
 pub const SYNC_ALWAYS_HERE: u8 = 2;
 
-/// The sync column's state of an entry: the same three cases the column draws.
+/// The sync column's rank of an entry: its [`crate::syncstate::SyncState`] (what the column's
+/// badge says) as those three groups.
 pub fn sync_rank(e: &Entry) -> u8 {
-    if e.is_cloud_placeholder() {
-        SYNC_ONLINE_ONLY
-    } else if e.attrs & ATTR_PINNED != 0 {
-        SYNC_ALWAYS_HERE
-    } else {
-        SYNC_AVAILABLE
-    }
+    e.sync_state(0).rank()
 }
 
 /// The tag rank of an item: the lowest `order_of(tag)` among its tags (the position of the tag in
