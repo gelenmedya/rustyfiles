@@ -2,20 +2,22 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, WPARAM};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoTaskMemFree, IServiceProvider, IServiceProvider_Impl};
 use windows::Win32::System::Ole::IObjectWithSite;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_ASYNCVERBSTATE, CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE,
-    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3, IFolderView, IFolderView_Impl, ILFindLastID,
-    IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList, SHCreateShellItemArrayFromShellItem, SHParseDisplayName, SVGIO_SELECTION, SVGIO_TYPE_MASK, _SVGIO,
+    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, FOLDERVIEWMODE, FVTEXTTYPE, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3, IFolderView, IFolderView2,
+    IFolderView2_Impl, IFolderView_Impl, ILFindLastID, IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList,
+    SHCreateShellItemArrayFromShellItem, SHParseDisplayName, SORTCOLUMN, SORTDIRECTION, SORT_ASCENDING, SORT_DESCENDING, SVGIO_SELECTION, SVGIO_TYPE_MASK, _SVGIO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, InsertMenuW, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
 };
-use windows::core::{GUID, IUnknown, IUnknownImpl, Interface, PCSTR, PCWSTR, PSTR, implement};
+use windows::core::{BOOL, GUID, IUnknownImpl, Interface, PCSTR, PCWSTR, PSTR, implement};
 
 use crate::sta::MENU_HOOK;
 
@@ -168,10 +170,17 @@ fn menu_for_one(owner: HWND, item: &Path) -> anyhow::Result<IContextMenu> {
 /// IID_IShellItemArray)` to get the folder the command applies to. Without a site, `WM_INITMENUPOPUP`
 /// leaves the submenu empty — the Fluent menu drops the parent entry and Shift+right-click cannot
 /// expand it.
-#[implement(IServiceProvider, IFolderView, Agile = false)]
+#[implement(IServiceProvider, IFolderView, IFolderView2, Agile = false)]
 struct BackgroundSite {
     folder: IShellFolder,
-    item: IShellItem,
+    folder_item: IShellItem,
+    selection_item: IShellItem,
+    sort: Option<(PROPERTYKEY, bool)>,
+}
+
+/// The shell direction for a list order. Pure.
+fn sort_direction(ascending: bool) -> SORTDIRECTION {
+    if ascending { SORT_ASCENDING } else { SORT_DESCENDING }
 }
 
 impl IServiceProvider_Impl for BackgroundSite_Impl {
@@ -181,17 +190,9 @@ impl IServiceProvider_Impl for BackgroundSite_Impl {
         }
         unsafe {
             *ppvobject = std::ptr::null_mut();
-            if *guidservice == IFolderView::IID {
-                if *riid == IFolderView::IID {
-                    let fv: IFolderView = self.to_interface();
-                    *ppvobject = fv.into_raw();
-                    return Ok(());
-                }
-                if *riid == IUnknown::IID {
-                    let unk: IUnknown = self.to_interface::<IFolderView>().cast()?;
-                    *ppvobject = unk.into_raw();
-                    return Ok(());
-                }
+            if *guidservice == IFolderView::IID || *guidservice == IFolderView2::IID {
+                let fv: IFolderView2 = self.to_interface();
+                return fv.query(riid, ppvobject).ok();
             }
         }
         Err(E_NOINTERFACE.into())
@@ -208,7 +209,7 @@ impl IFolderView_Impl for BackgroundSite_Impl {
         unsafe {
             *ppv = std::ptr::null_mut();
             if *riid == IShellItem::IID {
-                return self.item.query(riid, ppv).ok();
+                return self.folder_item.query(riid, ppv).ok();
             }
             self.folder.query(riid, ppv).ok()
         }
@@ -222,7 +223,7 @@ impl IFolderView_Impl for BackgroundSite_Impl {
         unsafe {
             *ppv = std::ptr::null_mut();
             if (uflags.0 & SVGIO_TYPE_MASK.0) == SVGIO_SELECTION.0 && *riid == IShellItemArray::IID {
-                let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&self.item)?;
+                let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&self.selection_item)?;
                 return arr.query(riid, ppv).ok();
             }
         }
@@ -236,6 +237,58 @@ impl IFolderView_Impl for BackgroundSite_Impl {
     fn GetAutoArrange(&self) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
     fn SelectItem(&self, _: i32, _: u32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
     fn SelectAndPositionItems(&self, _: u32, _: *const *const ITEMIDLIST, _: *const POINT, _: u32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+}
+
+/// The sort half of the site. Issue 2098: a packaged app opened through the shell verb asks the site for the folder view and builds its neighbouring files query from the sort columns. Without this answer Photos lists the folder in its own order and a descending list walks backwards.
+impl IFolderView2_Impl for BackgroundSite_Impl {
+    fn SetGroupBy(&self, _: *const PROPERTYKEY, _: BOOL) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetGroupBy(&self, pkey: *mut PROPERTYKEY, pfascending: *mut BOOL) -> windows::core::Result<()> {
+        if pkey.is_null() || pfascending.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe {
+            *pkey = PROPERTYKEY::default();
+            *pfascending = BOOL(1);
+        }
+        Ok(())
+    }
+    fn SetViewProperty(&self, _: *const ITEMIDLIST, _: *const PROPERTYKEY, _: *const PROPVARIANT) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetViewProperty(&self, _: *const ITEMIDLIST, _: *const PROPERTYKEY) -> windows::core::Result<PROPVARIANT> { Err(E_NOTIMPL.into()) }
+    fn SetTileViewProperties(&self, _: *const ITEMIDLIST, _: &PCWSTR) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn SetExtendedTileViewProperties(&self, _: *const ITEMIDLIST, _: &PCWSTR) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn SetText(&self, _: FVTEXTTYPE, _: &PCWSTR) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn SetCurrentFolderFlags(&self, _: u32, _: u32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetCurrentFolderFlags(&self) -> windows::core::Result<u32> { Ok(0) }
+    fn GetSortColumnCount(&self) -> windows::core::Result<i32> { Ok(i32::from(self.sort.is_some())) }
+    fn SetSortColumns(&self, _: *const SORTCOLUMN, _: i32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetSortColumns(&self, rgsortcolumns: *mut SORTCOLUMN, ccolumns: i32) -> windows::core::Result<()> {
+        let Some((propkey, ascending)) = self.sort else { return Err(E_NOTIMPL.into()) };
+        if rgsortcolumns.is_null() {
+            return Err(E_POINTER.into());
+        }
+        if ccolumns < 1 {
+            return Err(E_INVALIDARG.into());
+        }
+        unsafe {
+            *rgsortcolumns = SORTCOLUMN { propkey, direction: sort_direction(ascending) };
+        }
+        Ok(())
+    }
+    fn GetItem(&self, _: i32, _: *const GUID, _: *mut *mut core::ffi::c_void) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetVisibleItem(&self, _: i32, _: BOOL) -> windows::core::Result<i32> { Err(E_NOTIMPL.into()) }
+    fn GetSelectedItem(&self, _: i32) -> windows::core::Result<i32> { Err(E_NOTIMPL.into()) }
+    fn GetSelection(&self, _: BOOL) -> windows::core::Result<IShellItemArray> {
+        unsafe { SHCreateShellItemArrayFromShellItem(&self.selection_item) }
+    }
+    fn GetSelectionState(&self, _: *const ITEMIDLIST) -> windows::core::Result<u32> { Err(E_NOTIMPL.into()) }
+    fn InvokeVerbOnSelection(&self, _: &PCSTR) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn SetViewModeAndIconSize(&self, _: FOLDERVIEWMODE, _: i32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetViewModeAndIconSize(&self, _: *mut FOLDERVIEWMODE, _: *mut i32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn SetGroupSubsetCount(&self, _: u32) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn GetGroupSubsetCount(&self) -> windows::core::Result<u32> { Ok(0) }
+    fn SetRedraw(&self, _: BOOL) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn IsMoveInSameFolder(&self) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
+    fn DoRename(&self) -> windows::core::Result<()> { Err(E_NOTIMPL.into()) }
 }
 
 /// Clears a [`BackgroundSite`] we successfully attached via `SetSite` when the menu finishes.
@@ -254,7 +307,7 @@ fn menu_for_background(owner: HWND, dir: &Path) -> anyhow::Result<(IContextMenu,
     if let Ok(item) = unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0) }
         && let Ok(ows) = cm.cast::<IObjectWithSite>()
     {
-        let site: IServiceProvider = BackgroundSite { folder: sf, item }.into();
+        let site: IServiceProvider = BackgroundSite { folder: sf, folder_item: item.clone(), selection_item: item, sort: None }.into();
         if unsafe { ows.SetSite(&site) }.is_ok() {
             attached = Some(AttachedSite(ows));
         }
@@ -730,10 +783,33 @@ pub fn invoke_verb(owner: HWND, target: &ShellTarget, verb: &str, screen: (i32, 
 /// hands a selection to the program this way, and a player that keeps one copy running gets every file of it (issue 1363). Call on
 /// the shell STA thread.
 pub fn invoke_default(owner: HWND, target: &ShellTarget) -> anyhow::Result<()> {
-    use windows::Win32::UI::Shell::CMF_DEFAULTONLY;
-    use windows::Win32::UI::WindowsAndMessaging::{GMDI_GOINTOPOPUPS, GetMenuDefaultItem};
     let (cm, _, _site) = context_menu_for(owner, target)?;
     let dir = working_dir(target);
+    invoke_default_on(owner, &cm, dir.as_deref())
+}
+
+/// Runs the default command of one item with the list order as its folder view site. Issue 2098: the shell verb asks the site for the folder view and a packaged app builds its neighbouring files query from the sort columns it finds there. Call on the shell STA thread.
+pub fn invoke_default_sorted(owner: HWND, item: &Path, property: &str, ascending: bool) -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
+    let parent = item.parent().ok_or_else(|| anyhow::anyhow!("the file has no folder"))?;
+    let folder_pidl = parse(parent)?;
+    let folder_item: IShellItem = unsafe { SHCreateItemFromIDList(folder_pidl.0)? };
+    let item_pidl = parse(item)?;
+    let selection_item: IShellItem = unsafe { SHCreateItemFromIDList(item_pidl.0)? };
+    let name = wide(property);
+    let mut propkey = PROPERTYKEY::default();
+    unsafe { PSGetPropertyKeyFromName(PCWSTR(name.as_ptr()), &mut propkey)? };
+    let cm = menu_for_one(owner, item)?;
+    let ows: IObjectWithSite = cm.cast()?;
+    let site: IServiceProvider = BackgroundSite { folder: folder(parent)?, folder_item, selection_item, sort: Some((propkey, ascending)) }.into();
+    unsafe { ows.SetSite(&site)? };
+    let _attached = AttachedSite(ows);
+    invoke_default_on(owner, &cm, Some(parent))
+}
+
+fn invoke_default_on(owner: HWND, cm: &IContextMenu, dir: Option<&Path>) -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::CMF_DEFAULTONLY;
+    use windows::Win32::UI::WindowsAndMessaging::{GMDI_GOINTOPOPUPS, GetMenuDefaultItem};
     unsafe {
         let hmenu = CreatePopupMenu()?;
         let _ = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_DEFAULTONLY);
@@ -741,7 +817,7 @@ pub fn invoke_default(owner: HWND, target: &ShellTarget) -> anyhow::Result<()> {
         let r = if id == u32::MAX || id == 0 {
             Err(anyhow::anyhow!("the shell menu has no default command"))
         } else {
-            invoke_offset(owner, &cm, dir.as_deref(), &[], id - 1, (0, 0)).map(|_| ())
+            invoke_offset(owner, cm, dir, &[], id - 1, (0, 0)).map(|_| ())
         };
         let _ = DestroyMenu(hmenu);
         crate::extpin::pin_loaded();
@@ -1465,6 +1541,14 @@ mod tests {
     }
 
     #[test]
+    fn a_descending_list_gives_the_shell_a_descending_sort_column() {
+        use super::sort_direction;
+        use windows::Win32::UI::Shell::{SORT_ASCENDING, SORT_DESCENDING};
+        assert_eq!(sort_direction(true), SORT_ASCENDING);
+        assert_eq!(sort_direction(false), SORT_DESCENDING);
+    }
+
+    #[test]
     fn open_with_is_for_the_items_one_extension() {
         use super::{ShellTarget, open_with_ext};
         use std::path::PathBuf;
@@ -1606,12 +1690,14 @@ mod background_cascading_menus {
     /// unsupported services/IIDs and null pointers cleanly without touching the registry.
     #[test]
     fn background_site_serves_folder_view_and_enforces_com_contract() {
-        use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, E_POINTER};
+        use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, PROPERTYKEY, S_OK};
         use windows::Win32::System::Com::IServiceProvider;
+        use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
         use windows::Win32::UI::Shell::{
-            IFolderView, IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList,
+            IFolderView, IFolderView2, IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList, SORTCOLUMN, SORT_DESCENDING,
             SVGIO_ALLVIEW, SVGIO_FLAG_VIEWORDER, SVGIO_SELECTION, _SVGIO,
         };
+        use windows::core::PCWSTR;
         use windows::core::{GUID, IUnknown, Interface};
 
         let dir_guard = TempDirGuard::new("site");
@@ -1622,9 +1708,18 @@ mod background_cascading_menus {
                 let pidl = super::parse(&dir)?;
                 let sf: IShellFolder = unsafe { SHBindToObject(None, pidl.0, None)? };
                 let item: IShellItem = unsafe { SHCreateItemFromIDList(pidl.0)? };
-                let sp: IServiceProvider = super::BackgroundSite { folder: sf, item }.into();
+                let name = crate::wide::wide("System.ItemNameDisplay");
+                let mut propkey = PROPERTYKEY::default();
+                unsafe { PSGetPropertyKeyFromName(PCWSTR(name.as_ptr()), &mut propkey)? };
+                let sp: IServiceProvider = super::BackgroundSite { folder: sf, folder_item: item.clone(), selection_item: item.clone(), sort: Some((propkey, false)) }.into();
 
                 let fv: IFolderView = unsafe { sp.QueryService(&IFolderView::IID)? };
+                let fv2: IFolderView2 = unsafe { sp.QueryService(&IFolderView2::IID)? };
+                anyhow::ensure!(unsafe { fv2.GetSortColumnCount()? } == 1);
+                let mut column = SORTCOLUMN::default();
+                anyhow::ensure!(unsafe { (Interface::vtable(&fv2).GetSortColumns)(fv2.as_raw(), &mut column, 1) } == S_OK);
+                anyhow::ensure!(column.propkey == propkey);
+                anyhow::ensure!(column.direction == SORT_DESCENDING);
                 let unk: IUnknown = unsafe { sp.QueryService(&IFolderView::IID)? };
                 anyhow::ensure!(unk.cast::<IFolderView>().is_ok());
 
