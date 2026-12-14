@@ -96,6 +96,7 @@ windows = { version = "0.62", features = [
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinInet",
     "Win32_System_Com",
+    "Win32_System_Com_Marshal",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Threading",
@@ -219,4 +220,4 @@ incremental = true
 # Velopack with one change: its downloads trust the Windows certificate store (issue 121), see vendor/velopack/VENDORED.md
 velopack = { path = "vendor/velopack" }
 # our fork of GPUI's Windows layer (GPU/CPU hot-swap renderer), see its FORK.md
-gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "ab57f3e815f5b4b13c41d7faeaf43e1881ab0805" }
+gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "5ed82ff" }
