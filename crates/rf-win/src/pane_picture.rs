@@ -14,7 +14,6 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICBitmapTransformFlipHorizontal, WICBitmapTransformFlipVertical,
@@ -22,7 +21,8 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapTransformRotate90, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STGM_READ, STGM_SHARE_DENY_NONE};
+use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
 use windows::core::{Interface, PCWSTR, w};
 
 use crate::shell::ensure_com;
@@ -67,7 +67,12 @@ pub fn decode(path: &Path, size: u32) -> anyhow::Result<Bgra> {
     let name = wide(path);
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = factory.CreateDecoderFromFilename(PCWSTR(name.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        // The picture is opened through a stream of our own, with every kind of sharing allowed, and not through
+        // `CreateDecoderFromFilename`: that one opens the file forbidding writes, so while the pane was decoding a picture nothing could
+        // turn it — a second turn was refused with "being used by another process" until the pane had finished. A read that forbids
+        // nothing costs nothing.
+        let stream = SHCreateStreamOnFileEx(PCWSTR(name.as_ptr()), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, false, None)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         let (mut fw, mut fh) = (0u32, 0u32);
         frame.GetSize(&mut fw, &mut fh)?;
