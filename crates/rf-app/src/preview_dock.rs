@@ -129,7 +129,7 @@ impl Workspace {
         if bottom {
             pp::bottom_fits(self.viewport_w - side_w - card_side(), self.preview_dock.area_h(viewport_h), stacked)
         } else {
-            pp::right_fits(self.viewport_w, side_w, self.preview_w)
+            pp::right_fits(self.viewport_w, side_w, PREVIEW_MIN)
         }
     }
 

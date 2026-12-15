@@ -669,6 +669,8 @@ pub struct Workspace {
     /// The window has no room for the open preview pane, which then hides (`preview_room`): the toolbar's button shows it off, and a
     /// press closes the preview (issue 1458: the button stayed lit while the pane was gone).
     preview_no_room: bool,
+    /// User explicitly opened the right preview pane while the window was too narrow to dock it side-by-side: float it until closed or widened.
+    preview_narrow_float: bool,
     /// Space: big preview of the focused item over the file list.
     quick_look: Option<Entity<Preview>>,
     shelf: Entity<crate::shelf_view::ShelfView>,
@@ -2084,6 +2086,7 @@ impl Workspace {
             quick_look: None,
             preview_open: prefs.preview_open,
             preview_no_room: false,
+            preview_narrow_float: false,
             shelf,
             shelf_open: false,
             address,
@@ -2224,8 +2227,23 @@ impl Workspace {
 
     /// Open/Save dialog window: its answer, filter and session (see `picker`).
     /// The preview pane on/off: the saved setting, or only this window when it is a file dialog.
+    /// If the right pane is currently hidden for lack of room, an explicit press opens it as a floating overlay.
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview_no_room && !self.preview_at_bottom(cx) {
+            self.preview_narrow_float = true;
+            if self.picker.is_some() {
+                self.preview_open = true;
+                crate::settings::update(cx, |s| s.picker_preview_open = true);
+            } else {
+                crate::settings::update(cx, |s| s.preview_open = true);
+            }
+            cx.notify();
+            return;
+        }
         let v = !self.preview_open;
+        if !v {
+            self.preview_narrow_float = false;
+        }
         if self.picker.is_some() {
             self.preview_open = v;
             crate::settings::update(cx, |s| s.picker_preview_open = v);
@@ -8974,6 +8992,12 @@ const PREVIEW_MIN: f32 = 220.;
 /// (720 px used to be the end: too narrow to read a whole PDF page, a user asked on Threads, 2026-11-18).
 const PREVIEW_MAX: f32 = 2400.;
 
+/// Width given to the docked right preview pane: shrinks from `wanted` to `PREVIEW_MIN` as the window narrows, preserving `wanted` when widened again.
+fn right_preview_width(wanted: f32, viewport_w: f32, side_used: f32, force_normal: bool) -> f32 {
+    let list_min = if force_normal { 220. } else { rf_core::previewpane::LIST_MIN_W };
+    wanted.min((viewport_w - side_used - list_min).max(PREVIEW_MIN))
+}
+
 /// Drag payloads for the pane edges.
 #[derive(Clone)]
 struct ResizeSidebar;
@@ -10377,8 +10401,11 @@ impl Render for Workspace {
             let loc = self.active_tab().read(cx).location();
             loc.path().is_some() || matches!(loc, Location::Search { .. })
         };
+        if room_for_preview || !self.preview_open {
+            self.preview_narrow_float = false;
+        }
         let narrow_mode = cx.global::<crate::settings::Settings>().preview_narrow_mode;
-        let floating_preview = !preview_bottom && !room_for_preview && narrow_mode == crate::settings::NarrowPreviewMode::Float;
+        let floating_preview = !preview_bottom && !room_for_preview && (narrow_mode == crate::settings::NarrowPreviewMode::Float || self.preview_narrow_float);
         let force_normal_preview = !room_for_preview && narrow_mode == crate::settings::NarrowPreviewMode::Normal;
         let has_room = room_for_preview || floating_preview || force_normal_preview;
         let pane_shown = self.preview_open && self.compact.is_none() && has_room && previewable;
@@ -10486,11 +10513,7 @@ impl Render for Workspace {
                         .child(resize_handle("preview-resize", ResizePreview, true)),
                 )
             } else {
-                let pw = if force_normal_preview {
-                    self.preview_w.min((self.viewport_w - content_side_used - 220.).max(PREVIEW_MIN))
-                } else {
-                    self.preview_w
-                };
+                let pw = right_preview_width(self.preview_w, self.viewport_w, content_side_used, force_normal_preview);
                 Some(
                     div()
                         .w(px(pw))
@@ -11789,5 +11812,18 @@ mod picker_single_pane_tests {
         assert_eq!(super::next_click_pref(ClickPref::Never), ClickPref::Always);
         assert_eq!(super::next_click_pref(ClickPref::Always), ClickPref::Never);
         assert_eq!(super::next_click_pref(ClickPref::Folders), ClickPref::Never);
+    }
+
+    #[test]
+    fn right_preview_width_shrinks_to_available_room_and_clamps_to_min() {
+        use super::{PREVIEW_MIN, right_preview_width};
+        // Ample room keeps the user's saved width.
+        assert_eq!(right_preview_width(500., 1400., 220., false), 500.);
+        // Moderately narrow window shrinks the pane to leave LIST_MIN_W (380) for the file list.
+        assert_eq!(right_preview_width(500., 800., 100., false), 320.);
+        // Very narrow window stops at PREVIEW_MIN.
+        assert_eq!(right_preview_width(500., 600., 100., false), PREVIEW_MIN);
+        // Force-normal mode uses the smaller 220px list reserve.
+        assert_eq!(right_preview_width(500., 700., 100., true), 380.);
     }
 }

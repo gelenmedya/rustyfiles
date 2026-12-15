@@ -93,10 +93,14 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);
-            let inside: AnyElement = match thumb {
-                Some(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
-                None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+            let inside: AnyElement = match self.pick_thumb(&dir, &e, &path, PREVIEW_PX, cx) {
+                ThumbPick::Own(im) => {
+                    self.last_thumb = Some(LastThumb { path: path.clone(), img: im.clone(), band: 232., img_h: None });
+                    img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element()
+                }
+                ThumbPick::Held(im, _, _) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
+                ThumbPick::Waiting => div().into_any_element(),
+                ThumbPick::None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
             };
             div()
                 .w(px(vw))
@@ -178,7 +182,13 @@ impl Preview {
                     .text_xs()
                     // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                     .when(!md, |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(crate::look::viewers::rtl_markdown::plain_text(&text, window, cx)))
-                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
+                    .when(md, |d| {
+                        let md_el = match self.md_view.as_ref().filter(|(mp, _)| *mp == path) {
+                            Some((_, state)) => TextView::new(state).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                            None => TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                        };
+                        d.child(md_el)
+                    })
                     .into_any_element(),
             )
         } else {

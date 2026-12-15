@@ -2,9 +2,11 @@
 //! focused item. Content is read on background threads; nothing here blocks the UI.
 
 use crate::t;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as L;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,6 +28,118 @@ const PREVIEW_PX: u32 = 384;
 fn pane_picture_px(device_px: f32) -> u32 {
     const STEPS: [u32; 5] = [PREVIEW_PX, 640, 960, 1440, 2048];
     STEPS.into_iter().find(|&s| s as f32 >= device_px).unwrap_or(2048)
+}
+
+/// Bounded LRU lookup: returns a cloned value and bumps the entry to the back (most recently used).
+fn lru_get<K: PartialEq, V: Clone>(q: &mut VecDeque<(K, V)>, key: &K) -> Option<V> {
+    let pos = q.iter().position(|(k, _)| k == key)?;
+    let (k, val) = q.remove(pos)?;
+    let out = val.clone();
+    q.push_back((k, val));
+    Some(out)
+}
+
+/// Bounded LRU insert: updates an existing entry or appends a new one, evicting the oldest if over `cap`.
+fn lru_put<K: PartialEq, V>(q: &mut VecDeque<(K, V)>, key: K, val: V, cap: usize) {
+    if let Some(pos) = q.iter().position(|(k, _)| *k == key) {
+        q.remove(pos);
+    }
+    q.push_back((key, val));
+    while q.len() > cap {
+        q.pop_front();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PicShape {
+    aspect: f32,
+    /// Logical px height cap for genuinely small images (`None` when the thumbnail was downscaled to `want` or is not an image).
+    natural_h: Option<f32>,
+}
+
+/// Derives `PicShape` from a decoded thumbnail's pixel dimensions (`px_w`, `px_h`) and the requested `want` size.
+fn shape_from_size(px_w: u32, px_h: u32, want: u32, scale: f32, is_image: bool) -> PicShape {
+    let w = (px_w as f32).max(1.);
+    let h = (px_h as f32).max(1.);
+    let aspect = (w / h).max(0.01);
+    let downscaled = px_w.max(px_h) >= want.saturating_sub(2);
+    let natural_h = (is_image && !downscaled).then(|| (h / scale.max(0.5)).max(1.));
+    PicShape { aspect, natural_h }
+}
+
+/// Parses the larger dimension from a resolution string like `"2880 x 5120"` or `"1920 × 1080"`.
+fn parse_resolution_max(media: &[(&'static str, String)]) -> Option<u32> {
+    let (_, val) = media.iter().find(|(k, _)| *k == "Çözünürlük")?;
+    let mut parts = val.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    let w: u32 = parts.next()?.parse().ok()?;
+    let h: u32 = parts.next()?.parse().ok()?;
+    Some(w.max(h))
+}
+
+/// The height the picture gets in the pane. A picture is shown as big as the pane's width makes it, but never taller than the
+/// pane (less the name row, so the file's name stays in sight) and never taller than the picture itself (a small picture is not
+/// blown up). The file's details then sit under the picture, in the column that scrolls, instead of taking room from it. While
+/// the shape of a new picture is not known yet (its first frame) the band the details were laid out under is kept, so nothing
+/// jumps on every selection.
+fn picture_band_px(shape: Option<PicShape>, pane_w: f32, pane_h: f32) -> f32 {
+    const BAND: f32 = 232.;
+    const NAME_ROW: f32 = 44.;
+    let max = (pane_h - NAME_ROW).max(BAND);
+    match shape {
+        Some(s) if s.aspect > 0. && pane_w > 0. => {
+            let by_w = pane_w / s.aspect;
+            let wanted = s.natural_h.map_or(by_w, |nh| by_w.min(nh));
+            wanted.clamp(BAND, max)
+        }
+        _ => BAND,
+    }
+}
+
+#[cfg(test)]
+mod picture_band_tests {
+    use super::{PicShape, lru_get, lru_put, picture_band_px, shape_from_size};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn a_picture_is_as_big_as_the_pane_makes_it_without_blowing_small_ones_up() {
+        // a wide picture (aspect 1.7) in an 850 px pane: 850 / 1.7 = 500 px, which the pane (800 less the name row) has room for
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 1.7, natural_h: Some(528.) }), 850., 800.), 500.);
+        // a downscaled portrait one (aspect 0.4, natural_h None because downscaled): the pane is the limit
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 0.4, natural_h: None }), 850., 800.), 756.);
+        // a genuinely small picture is not blown up: 2.0 asks for 425, its own 300 is the limit
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 2., natural_h: Some(300.) }), 850., 800.), 300.);
+        // nothing known yet (the frame a new picture arrives in), and a pane too short to help
+        assert_eq!(picture_band_px(None, 850., 800.), 232.);
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 1.7, natural_h: Some(528.) }), 850., 200.), 232.);
+        // a narrow pane: the picture is as big as 300 / 0.4 = 750 px and the pane has room for it
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 0.4, natural_h: None }), 300., 2000.), 750.);
+    }
+
+    #[test]
+    fn shape_from_size_distinguishes_downscaled_and_small_images() {
+        // downscaled portrait thumbnail (360x640 at want=640) is NOT capped as small
+        let s = shape_from_size(360, 640, 640, 1.0, true);
+        assert!(s.natural_h.is_none());
+        assert!((s.aspect - 360.0 / 640.0).abs() < 0.001);
+        // genuinely small image (400x300 at want=640, 100% scale) keeps natural_h
+        let small = shape_from_size(400, 300, 640, 1.0, true);
+        assert_eq!(small.natural_h, Some(300.0));
+        // non-image (e.g. PDF) is never capped as small
+        let doc = shape_from_size(400, 300, 640, 1.0, false);
+        assert!(doc.natural_h.is_none());
+    }
+
+    #[test]
+    fn lru_get_and_put_bump_recency_and_evict_oldest() {
+        let mut q = VecDeque::new();
+        lru_put(&mut q, "a", 1, 2);
+        lru_put(&mut q, "b", 2, 2);
+        assert_eq!(lru_get(&mut q, &"a"), Some(1));
+        lru_put(&mut q, "c", 3, 2);
+        assert_eq!(lru_get(&mut q, &"b"), None);
+        assert_eq!(lru_get(&mut q, &"a"), Some(1));
+        assert_eq!(lru_get(&mut q, &"c"), Some(3));
+    }
 }
 
 #[cfg(test)]
@@ -78,9 +192,9 @@ pub struct Preview {
     player: Option<PlayerUi>,
     /// The file whose playback was last stopped part way, where (seconds) and its length: Play on it goes on from there (`left_at`).
     resume: Option<(PathBuf, f64, f64)>,
-    /// The last thumbnail shown, and when the target last changed: while the next file's
-    /// thumbnail loads, the previous one stays up briefly instead of flashing the type icon.
-    last_thumb: Option<std::sync::Arc<RenderImage>>,
+    /// The last thumbnail shown, with its path and band height: while the next file's
+    /// thumbnail loads, the previous one stays up briefly at its own band height instead of flashing the type icon.
+    last_thumb: Option<LastThumb>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
     archive_copy: Option<(PathBuf, PathBuf)>,
     _archive_task: Option<Task<()>>,
@@ -95,6 +209,18 @@ pub struct Preview {
     changed_at: std::time::Instant,
     _hold_task: Option<Task<()>>,
     _autoplay_task: Option<Task<()>>,
+    /// Recent picture shapes by `(path, modified_ms, size)` so revisiting an image uses its exact band on Frame 1.
+    pic_shapes: VecDeque<((PathBuf, i64, u64), PicShape)>,
+    /// Recent text/markdown previews by `(path, modified_ms, size)` so revisiting a text file renders on Frame 1.
+    text_cache: VecDeque<((PathBuf, i64, u64), Option<CachedText>)>,
+    /// Recent media properties by `(path, modified_ms, size)` so revisiting a file does not shift rows on Frame 2.
+    media_cache: VecDeque<((PathBuf, i64, u64), Vec<(&'static str, String)>)>,
+    /// Path whose text preview is currently being read off-thread (suppresses the 1-frame icon flash).
+    text_pending: Option<PathBuf>,
+    /// Pre-parsed Markdown state for the current target (avoids 1-frame empty box on `TextView::markdown`).
+    md_view: Option<(PathBuf, Entity<TextViewState>)>,
+    /// Measured right-pane box `(width, height)` in logical pixels from the previous frame.
+    pane_box: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     /// The pane sits at the bottom of the window: the size of its box (width, height), set by the window every frame.
     /// None = at the right (the tall and narrow layout, which is all that was there before).
     wide: Option<(f32, f32)>,
@@ -102,6 +228,26 @@ pub struct Preview {
     trace: crate::preview_trace::PaneTrace,
     /// Sniffed `.ts` classification for the current target (`true` = MPEG transport stream, `false` = text/TypeScript).
     ts_video: Option<(PathBuf, bool)>,
+}
+
+struct LastThumb {
+    path: PathBuf,
+    img: std::sync::Arc<RenderImage>,
+    band: f32,
+    img_h: Option<f32>,
+}
+
+#[derive(Clone)]
+struct CachedText {
+    text: SharedString,
+    md: Option<Entity<TextViewState>>,
+}
+
+enum ThumbPick {
+    Own(std::sync::Arc<RenderImage>),
+    Held(std::sync::Arc<RenderImage>, f32, Option<f32>),
+    Waiting,
+    None,
 }
 
 /// How long the previous thumbnail may stand in for one that is still loading.
@@ -255,19 +401,27 @@ impl Preview {
             _autoplay_task: None,
             wide: None,
             trace: Default::default(),
+            pic_shapes: VecDeque::new(),
+            text_cache: VecDeque::new(),
+            media_cache: VecDeque::new(),
+            text_pending: None,
+            md_view: None,
+            pane_box: Default::default(),
             ts_video: None,
         }
     }
 
-    /// The thumbnail to draw for `e`: its own once loaded; meanwhile, for a short while, the
-    /// previous one (arrow-keying through photos shouldn't flash an icon between them).
-    fn thumb_or_hold(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
-        // an item inside an archive: its extracted copy, once there
-        let copy_dir = self
-            .archive_copy
+    fn archive_copy_dir(&self, dir: &Path, e: &Entry) -> Option<PathBuf> {
+        self.archive_copy
             .as_ref()
             .filter(|(p, _)| p.parent() == Some(dir) && p.file_name().is_some_and(|n| n.to_string_lossy() == *e.name))
-            .and_then(|(_, real)| real.parent().map(Path::to_path_buf));
+            .and_then(|(_, real)| real.parent().map(Path::to_path_buf))
+    }
+
+    /// The thumbnail to draw for `e`: its own once loaded; meanwhile, for a short while, the
+    /// previous one (or an empty spacer for sure-thumbnail types so we don't flash a giant icon).
+    fn pick_thumb(&mut self, dir: &Path, e: &Entry, path: &Path, size: u32, cx: &mut Context<Self>) -> ThumbPick {
+        let copy_dir = self.archive_copy_dir(dir, e);
         let dir = copy_dir.as_deref().unwrap_or(dir);
         let wants = icons::has_thumbnail(e);
         if wants {
@@ -275,15 +429,22 @@ impl Preview {
         }
         // (the pane's picture is what the user waits for: it is not made behind the list's own tiles)
         let thumb = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, size, cx)) } else { None };
-        match thumb {
-            Some(im) => {
-                self.trace.shown();
-                self.last_thumb = Some(im.clone());
-                Some(im)
-            }
-            None if wants && self.changed_at.elapsed() < HOLD => self.last_thumb.clone(),
-            None => None,
+        if let Some(im) = thumb {
+            self.trace.shown();
+            return ThumbPick::Own(im);
         }
+        if wants && let Some(last) = self.last_thumb.as_ref().filter(|l| l.path == path) {
+            return ThumbPick::Own(last.img.clone());
+        }
+        if wants && self.changed_at.elapsed() < HOLD {
+            if let Some(last) = self.last_thumb.as_ref() {
+                return ThumbPick::Held(last.img.clone(), last.band, last.img_h);
+            }
+            if icons::has_sure_thumbnail(e) {
+                return ThumbPick::Waiting;
+            }
+        }
+        ThumbPick::None
     }
 
     fn render_large(&mut self, path: PathBuf, e: Entry, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -342,11 +503,26 @@ impl Preview {
                 // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                 .when(is_table(&e), |d| d.child(table_preview("ql-table", &text, &e.ext, &p)))
                 .when(!is_markdown(&e) && !is_table(&e), |d| d.font_family("Cascadia Mono").child(crate::look::viewers::rtl_markdown::plain_text(&text, window, cx)))
-                .when(is_markdown(&e), |d| d.child(gpui_kit::component::text::TextView::markdown("ql-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
+                .when(is_markdown(&e), |d| {
+                    let md_el = match self.md_view.as_ref().filter(|(mp, _)| *mp == path) {
+                        Some((_, state)) => TextView::new(state).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                        None => TextView::markdown("ql-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                    };
+                    d.child(md_el)
+                })
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, 1280, cx);
+            let pick = self.pick_thumb(&dir, &e, &path, 1280, cx);
+            let thumb = match pick {
+                ThumbPick::Own(im) => {
+                    self.last_thumb = Some(LastThumb { path: path.clone(), img: im.clone(), band: 232., img_h: None });
+                    Some(im)
+                }
+                ThumbPick::Held(im, _, _) => Some(im),
+                ThumbPick::Waiting => return div().size_full().into_any_element(),
+                ThumbPick::None => None,
+            };
             match thumb {
                 Some(im) => {
                     // fit by hand: GPUI sizes images by their aspect ratio from the width, which
@@ -922,6 +1098,12 @@ impl Preview {
         self.stop_player();
         self._autoplay_task = None;
         self._task = None;
+        self.text = None;
+        self.md_view = None;
+        self.text_pending = None;
+        if self.target.as_ref().is_none_or(|(_, e)| !icons::has_thumbnail(e)) {
+            self.last_thumb = None;
+        }
         self.ts_video = None;
         self.media = None;
         self._media_task = None;
@@ -976,18 +1158,24 @@ impl Preview {
         if let Some((path, e)) = &self.target {
             // (an item inside an archive: from its copy, in `copy_arrived`)
             if is_rich(e) && !e.is_dir() && !e.is_cloud_placeholder() && !in_archive {
-                let p = path.clone();
-                let p2 = path.clone();
-                let work = cx.background_spawn(async move { rf_win::props::media_props(&p2) });
-                self._media_task = Some(cx.spawn(async move |this, cx| {
-                    let props = work.await;
-                    let _ = this.update(cx, |v, cx| {
-                        if v.target.as_ref().is_some_and(|(tp, _)| *tp == p) {
-                            v.media = Some((p, props));
-                            cx.notify();
-                        }
-                    });
-                }));
+                let key = (path.clone(), e.modified_ms, e.size);
+                if let Some(props) = lru_get(&mut self.media_cache, &key) {
+                    self.media = Some((path.clone(), props));
+                } else {
+                    let p = path.clone();
+                    let p2 = path.clone();
+                    let work = cx.background_spawn(async move { rf_win::props::media_props(&p2) });
+                    self._media_task = Some(cx.spawn(async move |this, cx| {
+                        let props = work.await;
+                        let _ = this.update(cx, |v, cx| {
+                            lru_put(&mut v.media_cache, (p.clone(), key.1, key.2), props.clone(), 64);
+                            if v.target.as_ref().is_some_and(|(tp, _)| *tp == p) {
+                                v.media = Some((p, props));
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             }
         }
         self.size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1028,32 +1216,54 @@ impl Preview {
                 self._task = Some(cx.spawn(async move |this, cx| {
                     let (is_video, text) = read.await;
                     let _ = this.update(cx, |v, cx| {
-                        v.ts_video = Some((path.clone(), is_video));
-                        v.text = text.map(|t| (path, t.into()));
-                        cx.notify();
+                        if v.target.as_ref().is_some_and(|(tp, _)| *tp == path) {
+                            v.ts_video = Some((path.clone(), is_video));
+                            v.text = text.map(|t| (path, t.into()));
+                            cx.notify();
+                        }
                     });
                 }));
             } else if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
-                let path = path.clone();
-                let p2 = path.clone();
-                let md = is_markdown(e);
-                let read = cx.background_spawn(async move {
-                    // inside an archive: the extracted copy (small members only)
-                    let real = if p2.exists() { Some(p2) } else { crate::archive_view::real_copy(&p2) };
-                    // (Markdown without HTML blocks: they close the app, see `html_blocks_as_text`; GitHub's alerts as titled quotes,
-                    // as DirectLook shows them, Discord 2026-12-09)
-                    real.and_then(|r| read_text_head(&r)).map(|t| {
-                        use crate::look::viewers::markdown::{github_alerts, html_blocks_as_text};
-                        if md { html_blocks_as_text(&github_alerts(&t)) } else { t }
-                    })
-                });
-                self._task = Some(cx.spawn(async move |this, cx| {
-                    let text = read.await;
-                    let _ = this.update(cx, |v, cx| {
-                        v.text = text.map(|t| (path, t.into()));
-                        cx.notify();
+                let key = (path.clone(), e.modified_ms, e.size);
+                if let Some(hit) = lru_get(&mut self.text_cache, &key) {
+                    if let Some(ct) = hit {
+                        self.text = Some((path.clone(), ct.text));
+                        self.md_view = ct.md.map(|m| (path.clone(), m));
+                    }
+                } else {
+                    let path = path.clone();
+                    let p2 = path.clone();
+                    let md = is_markdown(e);
+                    self.text_pending = Some(path.clone());
+                    let read = cx.background_spawn(async move {
+                        // inside an archive: the extracted copy (small members only)
+                        let real = if p2.exists() { Some(p2) } else { crate::archive_view::real_copy(&p2) };
+                        // (Markdown without HTML blocks: they close the app, see `html_blocks_as_text`; GitHub's alerts as titled quotes,
+                        // as DirectLook shows them, Discord 2026-12-09)
+                        real.and_then(|r| read_text_head(&r)).map(|t| {
+                            use crate::look::viewers::markdown::{github_alerts, html_blocks_as_text};
+                            if md { html_blocks_as_text(&github_alerts(&t)) } else { t }
+                        })
                     });
-                }));
+                    self._task = Some(cx.spawn(async move |this, cx| {
+                        let text = read.await;
+                        let _ = this.update(cx, |v, cx| {
+                            let cached = text.map(|t| {
+                                let md_state = md.then(|| cx.new(|cx| TextViewState::markdown(&t, cx)));
+                                CachedText { text: t.into(), md: md_state }
+                            });
+                            lru_put(&mut v.text_cache, (path.clone(), key.1, key.2), cached.clone(), 32);
+                            if v.target.as_ref().is_some_and(|(tp, _)| *tp == path) {
+                                v.text_pending = None;
+                                if let Some(ct) = cached {
+                                    v.text = Some((path.clone(), ct.text));
+                                    v.md_view = ct.md.map(|m| (path, m));
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             }
         }
         cx.notify();
@@ -1293,30 +1503,81 @@ impl Render for Preview {
                 .into_any_element()
         } else {
             self.hide_host();
+            // The picture is given the room its shape needs for the pane's width (never more than the pane's height, never bigger than
+            // the picture itself), and the file's details move below it in the column that scrolls, as the Opus viewer shows a picture.
+            let (box_w, box_h) = self.pane_box.get();
+            let pane_w = if box_w > 1. { box_w - 24. } else { cx.global::<crate::settings::Settings>().preview_width - 24. }.max(120.);
+            let pane_h = if box_h > 1. { box_h - 24. } else { f32::from(window.bounds().size.height) - 150. }.max(240.);
+            let shape_key = (path.clone(), e.modified_ms, e.size);
+            let cached_shape = lru_get(&mut self.pic_shapes, &shape_key);
+            let initial_band = picture_band_px(cached_shape, pane_w, pane_h);
+            let scale = window.scale_factor();
             // as many pixels as the pane shows (issue 805: a fixed 384 px picture was blown up in a wide pane or on a 150 % screen)
-            let want = {
-                let st = cx.global::<crate::settings::Settings>();
-                let logical = if st.preview_position.is_right() { st.preview_width } else { st.preview_height.max(st.preview_width) };
-                pane_picture_px(logical * window.scale_factor())
+            let base_want = pane_picture_px(pane_w.max(initial_band) * scale);
+            let mut pick = self.pick_thumb(&dir, &e, &path, base_want, cx);
+            let is_img = matches!(cat, Category::Image);
+            let media_max = self.media.as_ref().filter(|(mp, _)| *mp == path).and_then(|(_, list)| parse_resolution_max(list));
+            let shape_of = |im: &RenderImage, ask: u32| -> PicShape {
+                let s = im.size(0);
+                let (pw, ph) = (s.width.0.max(1) as u32, s.height.0.max(1) as u32);
+                let mut sh = shape_from_size(pw, ph, ask, scale, is_img);
+                if media_max.is_some_and(|m| m > pw.max(ph) + 2) {
+                    sh.natural_h = None;
+                }
+                sh
             };
-            let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            let mut own_layout: Option<(f32, Option<f32>)> = None;
+            if let ThumbPick::Own(im) = pick {
+                let mut final_shape = shape_of(&im, base_want);
+                let mut final_band = picture_band_px(Some(final_shape), pane_w, pane_h);
+                let sharper_want = pane_picture_px(pane_w.max(final_band) * scale);
+                let mut final_im = im;
+                if sharper_want > base_want {
+                    let copy_dir = self.archive_copy_dir(&dir, &e);
+                    let ask_dir = copy_dir.as_deref().unwrap_or(&dir);
+                    if let Some(hi) = self.images.update(cx, |c, cx| c.pane_picture(ask_dir, &e, sharper_want, cx)) {
+                        final_shape = shape_of(&hi, sharper_want);
+                        final_band = picture_band_px(Some(final_shape), pane_w, pane_h);
+                        final_im = hi;
+                    }
+                }
+                lru_put(&mut self.pic_shapes, shape_key, final_shape, 256);
+                let img_h = final_shape.natural_h.filter(|&nh| !fill && nh < final_band);
+                self.last_thumb = Some(LastThumb { path: path.clone(), img: final_im.clone(), band: final_band, img_h });
+                own_layout = Some((final_band, img_h));
+                pick = ThumbPick::Own(final_im);
+            }
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
-            let windows_icon = if thumb.is_none() && preview_win_icons {
+            let windows_icon = if matches!(pick, ThumbPick::None) && preview_win_icons {
                 self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 256, cx))
             } else {
                 None
             };
-            let visual: AnyElement = match (thumb, windows_icon) {
-                (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
-                (None, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
-                (None, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
-                (None, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+            let (band, visual): (f32, AnyElement) = match pick {
+                ThumbPick::Own(im) => {
+                    let (final_band, img_h) = own_layout.unwrap_or((initial_band, None));
+                    let el = img(im).w_full().map(|i| match img_h { Some(h) if !fill => i.h(px(h)), _ => i.h_full() }).object_fit(ObjectFit::Contain).into_any_element();
+                    (final_band, el)
+                }
+                ThumbPick::Held(im, held_band, held_img_h) => {
+                    let el = img(im).w_full().map(|i| match held_img_h { Some(h) if !fill => i.h(px(h)), _ => i.h_full() }).object_fit(ObjectFit::Contain).into_any_element();
+                    (held_band, el)
+                }
+                ThumbPick::Waiting => (initial_band, div().into_any_element()),
+                ThumbPick::None => {
+                    let el = match windows_icon {
+                        Some(icon) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
+                        None if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
+                        None => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+                    };
+                    (232., el)
+                }
             };
             div()
                 .w_full()
-                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(232.)) })
+                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(band)).flex_shrink_0() })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1326,7 +1587,8 @@ impl Render for Preview {
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
-        let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let text_expected = self.text_pending.as_ref().is_some_and(|tp| *tp == path);
+        let text_only = !playable && !icons::has_thumbnail(&e) && (self.text.as_ref().is_some_and(|(tp, _)| *tp == path) || text_expected);
         col = col
             .when(!text_only, |c| c.child(visual_box))
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
@@ -1355,7 +1617,13 @@ impl Render for Preview {
                         // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                         .when(is_table(&e), |d| d.p_0().child(table_preview("pv-table", text, &e.ext, &p)))
                         .when(!md && !is_table(&e), |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(crate::look::viewers::rtl_markdown::plain_text(text, window, cx)))
-                        .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
+                        .when(md, |d| {
+                            let md_el = match self.md_view.as_ref().filter(|(mp, _)| *mp == path) {
+                                Some((_, state)) => TextView::new(state).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                                None => TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()),
+                            };
+                            d.child(md_el)
+                        }),
                 );
             }
         }
@@ -1410,20 +1678,36 @@ impl Render for Preview {
         };
         // (the details can be switched off: Settings, "File details in the preview")
         if !cx.global::<crate::settings::Settings>().preview_details {
-            return self.with_scrollbar(col.into_any_element());
+            return self.with_scrollbar(col.into_any_element(), cx);
         }
-        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element())
+        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element(), cx)
     }
 }
 
 impl Preview {
     /// The pane's column with the file list's scrollbar beside it (shown as the list's is: Settings › scrollbars).
-    fn with_scrollbar(&self, body: AnyElement) -> AnyElement {
+    fn with_scrollbar(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let cell = self.pane_box.clone();
+        let me = cx.entity().downgrade();
         div()
             .relative()
             .size_full()
             .child(body)
             .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.scroll).id("preview-scrollbar").mode(crate::folder_view::scrollbar_mode()))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let now = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        let prev = cell.replace(now);
+                        if (now.0 - prev.0).abs() > 1.0 || (now.1 - prev.1).abs() > 1.0 {
+                            let _ = me.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element()
     }
 }
