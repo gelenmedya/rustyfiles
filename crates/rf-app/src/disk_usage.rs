@@ -437,7 +437,7 @@ impl Render for DiskUsageView {
             let label = if i == 0 { root_name.clone() } else { t.name(c).to_string() };
             let last = i + 1 == crumbs.len();
             if i > 0 {
-                path_row = path_row.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary));
+                path_row = path_row.child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(12.)).text_color(p.text_tertiary));
             }
             path_row = path_row.child(
                 div()

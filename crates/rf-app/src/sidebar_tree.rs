@@ -901,7 +901,7 @@ impl SidebarTree {
                 })
                 .into_any_element()
         } else if can_expand {
-            Icon::new(if expanded { L::ChevronDown } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary).into_any_element()
+            Icon::new(if expanded { L::ChevronDown } else { crate::rtl::reading_icon(L::ChevronRight) }).size(px(12.)).text_color(p.text_tertiary).into_any_element()
         } else {
             div().into_any_element()
         };

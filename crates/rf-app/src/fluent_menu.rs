@@ -1837,7 +1837,7 @@ fn row_content(
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .children(end_side.map(|b| div().flex_shrink_0().flex().items_center().justify_center().child(b)))
         .children(hint.map(|h| div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(h)))
-        .when(sub, |d| d.child(Icon::new(L::ChevronRight).size(px(sized(12.))).text_color(p.text_secondary)))
+        .when(sub, |d| d.child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(sized(12.))).text_color(p.text_secondary)))
         .into_any_element()
 }
 
@@ -1902,7 +1902,10 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
+                    // (right to left, Hebrew: the menu opens leftward from the point, as in Windows in Hebrew)
+                    let mut x = if gpui_kit::layout_rtl() {
+                        if px_ - self.width() < ax + EDGE { px_ } else { px_ - self.width() }
+                    } else if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
                     x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
                     let y = menu_y(ay, bottom, py_, h);
                     (x, y)
@@ -1916,7 +1919,10 @@ impl MenuView {
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h(&m) } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
                     let mut x = px0 + self.width() - 2.;
-                    if x + self.width() > right - EDGE {
+                    // (right to left: a submenu opens on its parent's left)
+                    if gpui_kit::layout_rtl() && px0 - self.width() + 2. >= ax + EDGE {
+                        x = px0 - self.width() + 2.;
+                    } else if x + self.width() > right - EDGE {
                         x = px0 - self.width() + 2.;
                     }
                     x = x.max(ax + EDGE);

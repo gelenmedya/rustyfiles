@@ -68,6 +68,62 @@ enum VisualDirection {
     Right,
 }
 
+/// In the right-to-left (Hebrew) layout every one-line text field starts at its right edge while it is empty or holds Hebrew, as in
+/// Windows in Hebrew, and at its left edge once it holds a path or a Latin text. WHY: the toolkit lays a field out left to right, so
+/// an empty path field showed its caret at the left end, on the last letter of the right-aligned "הזן נתיב".
+///
+/// The kit's `Input` sets the field's alignment from the element each time it is drawn (left unless told), so `text_menu::input`
+/// asks `field_is_right` and tells it; the answer is kept here, per field, as its text changes (also a text the program puts in,
+/// which sends no Change). While typing the field's view is not drawn again, so the alignment is also set on the field itself.
+pub fn align_text_fields(cx: &mut App) {
+    use gpui_kit::component::input::{InputEvent, InputState};
+    fn note(state: &InputState, cx: &Context<InputState>) -> bool {
+        let right = gpui_kit::layout_rtl() && field_reads_rtl(state);
+        let id = cx.entity_id();
+        RIGHT_FIELDS.with(|f| if right { f.borrow_mut().insert(id) } else { f.borrow_mut().remove(&id) });
+        right
+    }
+    cx.observe_new(|state: &mut InputState, _, cx| {
+        note(state, cx);
+        cx.subscribe_self(|state, ev: &InputEvent, cx| {
+            if let InputEvent::Change = ev
+                && gpui_kit::layout_rtl()
+            {
+                let right = note(state, cx);
+                state.set_text_align(if right { gpui_kit::TextAlign::Right } else { gpui_kit::TextAlign::Left }, cx);
+            }
+        })
+        .detach();
+        // (only the note: setting the alignment here would answer the kit's own setting at each drawing, back and forth)
+        cx.observe_self(|state, cx| {
+            note(state, cx);
+        })
+        .detach();
+        let id = cx.entity_id();
+        cx.on_release(move |_, _| {
+            RIGHT_FIELDS.with(|f| f.borrow_mut().remove(&id));
+        })
+        .detach();
+    })
+    .detach();
+}
+
+thread_local! {
+    static RIGHT_FIELDS: std::cell::RefCell<std::collections::HashSet<gpui_kit::EntityId>> = Default::default();
+}
+
+/// Whether the text field `id` is drawn aligned right (see `align_text_fields`).
+pub fn field_is_right(id: gpui_kit::EntityId) -> bool {
+    RIGHT_FIELDS.with(|f| f.borrow().contains(&id))
+}
+
+/// Whether a text field starts at its right edge in the right-to-left layout: empty (then its hint decides) or holding Hebrew.
+pub fn field_reads_rtl(state: &gpui_kit::component::input::InputState) -> bool {
+    let value = state.value();
+    let shown = if value.is_empty() { state.presentation().placeholder().to_string() } else { value.to_string() };
+    first_strong_is_rtl(&shown) || shown.trim().is_empty()
+}
+
 pub fn first_strong_is_rtl(text: &str) -> bool {
     text.chars()
         .find_map(|c| match bidi_class(c) {
@@ -76,6 +132,55 @@ pub fn first_strong_is_rtl(text: &str) -> bool {
             _ => None,
         })
         .unwrap_or(false)
+}
+
+/// An interface text of a right-to-left language as it is shown: each part between tabs (a menu item's text and its key) in a
+/// right-to-left isolate when it has Hebrew in it and mixes in Latin words, digits, or punctuation at an end. WHY: the toolkit lays
+/// every line out left to right, so "במקום סייר הקבצים, עם Dock" came out as "Dock במקום סייר הקבצים, עם" and a full stop stood at
+/// the right end. The isolate makes the shaper order the part right to left, as `display_text` does for file names. A text of
+/// Hebrew letters and spaces only is left as it is: it already reads right, and some become names ("תיקייה חדשה" for a new folder)
+/// that must not carry invisible marks.
+pub fn ui_text(text: &str) -> String {
+    text.split('\t').map(|part| if needs_isolate(part) { format!("\u{2067}{part}\u{2069}") } else { part.to_owned() }).collect::<Vec<_>>().join("\t")
+}
+
+fn needs_isolate(text: &str) -> bool {
+    if !has_rtl(text) || text.starts_with('\u{2067}') {
+        return false;
+    }
+    let rtl = |c: char| matches!(bidi_class(c), BidiClass::R | BidiClass::AL);
+    let trimmed = text.trim();
+    text.chars().any(|c| matches!(bidi_class(c), BidiClass::L | BidiClass::EN | BidiClass::AN))
+        || !trimmed.starts_with(rtl)
+        || !trimmed.ends_with(rtl)
+}
+
+/// An arrow or chevron that points along the reading direction, turned around in the right-to-left (Hebrew) layout: Back points
+/// right and a closed branch or a submenu points left there, as in Windows in Hebrew. Other icons are returned as they are.
+pub fn reading_icon(icon: gpui_kit::assets::IconName) -> gpui_kit::assets::IconName {
+    use gpui_kit::assets::IconName as L;
+    if !gpui_kit::layout_rtl() {
+        return icon;
+    }
+    match icon {
+        L::ArrowLeft => L::ArrowRight,
+        L::ArrowRight => L::ArrowLeft,
+        L::ChevronLeft => L::ChevronRight,
+        L::ChevronRight => L::ChevronLeft,
+        other => other,
+    }
+}
+
+/// A drag's sideways move as the reading direction sees it: in the right-to-left layout a column, a pane or a slider grows
+/// towards the left, so a move to the left is a positive step there.
+pub fn drag_dx(dx: f32) -> f32 {
+    if gpui_kit::layout_rtl() { -dx } else { dx }
+}
+
+/// A pointer's x inside a box `left`..`left + width`, mirrored in the right-to-left layout, so code that measures from the box's
+/// left edge measures from its right edge there (where the mirrored layout put the start of the sidebar, a slider's track…).
+pub fn reading_x(x: f32, left: f32, width: f32) -> f32 {
+    if gpui_kit::layout_rtl() { left + width - (x - left) } else { x }
 }
 
 pub fn has_rtl(text: &str) -> bool {
@@ -404,6 +509,17 @@ mod tests {
         // "ab אב": bytes 3 and 5 are drawn in the reverse order, a selection of "b א" lies in two places
         let glyphs = vec![(0, px(0.)), (1, px(10.)), (2, px(20.)), (3, px(40.)), (5, px(30.))];
         assert_eq!(selection_spans(glyphs.into_iter(), px(50.), 1..5), vec![px(10.)..px(30.), px(40.)..px(50.)]);
+    }
+
+    #[test]
+    fn ui_text_isolates_only_mixed_hebrew() {
+        assert_eq!(ui_text("תיקייה חדשה"), "תיקייה חדשה");
+        assert_eq!(ui_text("במקום סייר הקבצים, עם Dock"), "\u{2067}במקום סייר הקבצים, עם Dock\u{2069}");
+        assert_eq!(ui_text("לא נמצאו כפילויות."), "\u{2067}לא נמצאו כפילויות.\u{2069}");
+        assert_eq!(ui_text("העתק נתיב\tCtrl+Shift+C"), "העתק נתיב\tCtrl+Shift+C");
+        assert_eq!(ui_text("{n} פריטים"), "\u{2067}{n} פריטים\u{2069}");
+        assert_eq!(ui_text("Dock ומעטפת"), "\u{2067}Dock ומעטפת\u{2069}");
+        assert_eq!(ui_text("Ctrl+Shift+C"), "Ctrl+Shift+C");
     }
 
     #[test]

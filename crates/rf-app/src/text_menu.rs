@@ -10,10 +10,14 @@ use gpui_kit::*;
 use crate::fluent_menu::{Item, Menu, MenuIcon};
 use crate::t;
 
-/// `Input::new(state)` with our right-click menu instead of the kit's.
+/// `Input::new(state)` with our right-click menu instead of the kit's, and in the right-to-left layout aligned right while it is
+/// empty or holds Hebrew (the kit sets the field's alignment from the element each time it is drawn, left unless told otherwise).
 pub fn input(state: &Entity<InputState>) -> Input {
     let st = state.clone();
-    Input::new(state).context_menu(move |nothing, window, cx| {
+    let right = crate::rtl::field_is_right(state.entity_id());
+    let input = Input::new(state);
+    let input = if right { input.text_right() } else { input };
+    input.context_menu(move |nothing, window, cx| {
         show_mode(&st, window, cx);
         // (the kit shows nothing for an empty menu: ours is the one on the screen)
         nothing

@@ -287,7 +287,7 @@ impl ChoiceView {
                 .rounded(px(4.))
                 .when(folder, |d| {
                     d.hover(|s| s.bg(p.hover))
-                        .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(px(14.)).text_color(p.text_secondary))
+                        .child(Icon::new(if open { L::ChevronDown } else { crate::rtl::reading_icon(L::ChevronRight) }).size(px(14.)).text_color(p.text_secondary))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             cx.stop_propagation();
                             v.tree.open[n] = !v.tree.open[n];

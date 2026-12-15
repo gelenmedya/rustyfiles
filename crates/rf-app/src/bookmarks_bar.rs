@@ -258,8 +258,8 @@ impl Workspace {
             .text_color(p.text_secondary)
             // two chevrons, one over the other, as big as a bookmark's icon (browsers draw it so): a "»" in the bar's text was a speck,
             // and a bigger one sat low, as the glyph does in its line
-            .child(Icon::new(L::ChevronRight).size(px(16.)).text_color(p.text_secondary))
-            .child(div().ml(px(-10.)).child(Icon::new(L::ChevronRight).size(px(16.)).text_color(p.text_secondary)))
+            .child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(16.)).text_color(p.text_secondary))
+            .child(div().ml(px(-10.)).child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(16.)).text_color(p.text_secondary)))
             .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Daha fazla yer imi")).build(w, cx))
             .on_click(cx.listener(move |_, ev: &ClickEvent, window, cx| {
                 let items = bookmarks::items(cx);

@@ -263,7 +263,7 @@ impl ConflictView {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
                             .child(div().text_xs().text_color(p.text_secondary).child(desc)),
                     )
-                    .when(r.is_none(), |d| d.child(Icon::new(L::ChevronRight).size(px(14.)).text_color(p.text_secondary)))
+                    .when(r.is_none(), |d| d.child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(14.)).text_color(p.text_secondary)))
                     .on_hover(cx.listener(move |v, on: &bool, _, cx| {
                         if *on && v.hl != ix {
                             v.hl = ix;

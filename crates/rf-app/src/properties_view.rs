@@ -1336,7 +1336,7 @@ impl PropsView {
                 .text_color(p.accent)
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.8))
-                .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(px(14.)))
+                .child(Icon::new(if open { L::ChevronDown } else { crate::rtl::reading_icon(L::ChevronRight) }).size(px(14.)))
                 .child(t!("Gelişmiş öznitelikler"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.advanced_open = !open;

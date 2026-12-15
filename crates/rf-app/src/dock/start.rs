@@ -1841,7 +1841,7 @@ impl StartView {
                         .opacity(if sel { 1.0 } else { 0.0 })
                         .group_hover("start-result", |s| s.opacity(1.0))
                         .when(!sel, |d| d.hover(move |s| s.bg(hover)))
-                        .child(Icon::new(L::ChevronRight).size(px(14.)).text_color(tertiary))
+                        .child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(14.)).text_color(tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.selection = Selection::at(&this.entries, ix);

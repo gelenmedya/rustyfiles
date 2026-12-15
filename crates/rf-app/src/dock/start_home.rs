@@ -180,9 +180,9 @@ impl StartView {
             .focus_visible(move |s| s.border_color(ring))
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .when(back, |d| d.child(Icon::new(L::ChevronLeft).size(px(12.)).text_color(secondary)))
+            .when(back, |d| d.child(Icon::new(crate::rtl::reading_icon(L::ChevronLeft)).size(px(12.)).text_color(secondary)))
             .child(div().text_size(px(12.)).child(label))
-            .when(!back, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(secondary)))
+            .when(!back, |d| d.child(Icon::new(crate::rtl::reading_icon(L::ChevronRight)).size(px(12.)).text_color(secondary)))
             .on_click(cx.listener(move |this, _, window, cx| this.set_page(target, window, cx)))
     }
 

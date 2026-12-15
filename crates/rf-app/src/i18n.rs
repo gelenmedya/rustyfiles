@@ -71,10 +71,11 @@ impl Lang {
     }
 
     /// Every language offered: Turkish, English, then the locale files, by name. Right-to-left
-    /// languages are left out until GPUI lays text out right to left (they draw reversed now).
+    /// languages are left out until GPUI lays text out right to left (they draw reversed now),
+    /// except Hebrew, whose texts are drawn through `rtl::display_text`.
     pub fn all() -> Vec<Lang> {
         let mut v = vec![Lang::Tr, Lang::En];
-        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl()).collect();
+        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl() || l.code() == "he-IL").collect();
         others.sort_by_key(|l| l.native_name().to_lowercase());
         v.extend(others);
         v
@@ -162,7 +163,8 @@ fn match_tag(tag: &str) -> Lang {
         "tr" => return Lang::Tr,
         "en" if lower != "en-gb" => return Lang::En,
         // right to left: English until GPUI can draw it
-        "ar" | "he" | "iw" | "fa" => return Lang::En,
+        "ar" | "fa" => return Lang::En,
+        "he" | "iw" => return LOCALES.iter().position(|l| l.0 == "he-IL").map_or(Lang::En, |i| Lang::Other(i as u16)),
         _ => {}
     }
     let pick = |code: &str| LOCALES.iter().position(|l| l.0.eq_ignore_ascii_case(code)).map(|i| Lang::Other(i as u16));
@@ -229,6 +231,9 @@ pub fn set(lang: Lang) {
     TEST_ACTIVE.set(Some(code));
     #[cfg(not(test))]
     ACTIVE.store(code, Ordering::Relaxed);
+    // Hebrew: the whole window is laid out right to left (the vendored GPUI mirrors every element in its parent)
+    #[cfg(not(test))]
+    gpui_kit::set_layout_rtl(l.code() == "he-IL");
     rf_core::format::set_english(l != Lang::Tr);
     rf_core::format::set_relative_words(relative_words);
     // (the size names of the language, where it has its own: issue 283, "МБ instead of MB" in Russian)
@@ -291,8 +296,13 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
+        // Hebrew is drawn left to right by the toolkit: its mixed texts get a right-to-left isolate (see `rtl::ui_text`)
+        let rtl = LOCALES[i as usize].0 == "he-IL";
         raw.into_iter()
-            .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str()))))
+            .filter_map(|(k, v)| {
+                let v = if rtl { crate::rtl::ui_text(&v) } else { v };
+                Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str())))
+            })
             .collect()
     }))
 }
@@ -483,7 +493,7 @@ mod tests {
         for l in Lang::all() {
             assert_eq!(Lang::from_code(l.code()), l);
             assert!(!l.native_name().is_empty());
-            assert!(!l.is_rtl());
+            assert!(!l.is_rtl() || l.code() == "he-IL");
         }
         assert_eq!(match_tag("ar-SA"), Lang::En);
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "de-DE") {

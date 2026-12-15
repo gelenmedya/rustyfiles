@@ -328,7 +328,7 @@ impl FolderView {
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .text_color(if sorted.is_some() { p.text } else { p.text_secondary })
-                    .when(right, |d| d.justify_end())
+                    .when(right && !gpui_kit::layout_rtl(), |d| d.justify_end())
                     .overflow_hidden()
                     .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label_of(&col.name)))
                     .when(sorted.is_some(), |d| d.child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary)))
@@ -402,7 +402,7 @@ impl FolderView {
         let (name0, spare0) = self.drag_room;
         let sw = f32::from(sw);
         let most = (sw + spare0 + (name0 - 180.).max(0.)).clamp(sw.min(600.), 600.);
-        let w = (sw + (f32::from(e.event.position.x) - sx)).clamp(70., most.max(70.)).round();
+        let w = (sw + crate::rtl::drag_dx(f32::from(e.event.position.x) - sx)).clamp(70., most.max(70.)).round();
         widths[ix] = w as u16;
         let past = (w - sw - spare0).max(0.);
         self.name_live = Some((name0 - past).max(180.).min(name0).round());
@@ -468,7 +468,7 @@ impl FolderView {
                     .flex_shrink_0()
                     .px_2()
                     .flex()
-                    .when(right, |d| d.justify_end())
+                    .when(right && !gpui_kit::layout_rtl(), |d| d.justify_end())
                     .text_color(p.text_secondary)
                     .whitespace_nowrap()
                     .overflow_hidden()

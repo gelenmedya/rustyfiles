@@ -955,7 +955,7 @@ impl Render for RecycleView {
                 .pr(px(8.))
                 .gap_1()
                 .items_center()
-                .when(col == Col::Size, |d| d.justify_end())
+                .when(col == Col::Size && !gpui_kit::layout_rtl(), |d| d.justify_end())
                 .cursor_pointer()
                 .hover(|s| s.text_color(p.text))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
@@ -1118,7 +1118,7 @@ impl Render for RecycleView {
                                         .whitespace_nowrap()
                                         .flex_shrink_0()
                                         .flex()
-                                        .justify_end()
+                                        .when(!gpui_kit::layout_rtl(), |d| d.justify_end())
                                         .text_color(p.text_secondary)
                                         .child(format::size(it.size)),
                                 )
@@ -1274,7 +1274,7 @@ impl Render for RecycleView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_press(cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Col>, _, cx| {
                 let Some(drag) = &this.column_resize else { return };
-                let width = drag.width + f32::from(ev.event.position.x - drag.start_x);
+                let width = drag.width + crate::rtl::drag_dx(f32::from(ev.event.position.x - drag.start_x));
                 // Keep the Name width at the start of the drag so growing a column moves the columns after it.
                 this.name_width.get_or_insert(drag.name_width);
                 match drag.column {
