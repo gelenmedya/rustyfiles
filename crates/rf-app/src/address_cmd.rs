@@ -53,7 +53,8 @@ impl Workspace {
     ///
     /// Called by the Enter handler of the address field only.
     pub(super) fn enter_address_text(&mut self, text: String, from_completion: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(loc) = parse_location(&text) else {
+        let mode = self.address_mode(cx);
+        let Some(loc) = parse_location_mode(&text, &mode) else {
             self.focus_active(window, cx);
             cx.notify();
             return;
