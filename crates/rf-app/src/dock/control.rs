@@ -181,6 +181,8 @@ pub struct Keys {
     pub thin_when_maximized: bool,
     /// Keep a maximised dock thin while the pointer is over it: the running dock changes its thin-state rule on reload.
     pub keep_thin_on_hover: bool,
+    /// The thin middle island's icons stand lower: the running dock lays its icons out again when it reads the file.
+    pub thin_icons_low: bool,
     /// The thin middle island is also narrower (issue 998): the running dock lays itself out again when it reads the file.
     pub compact_when_thin: bool,
     /// The One bar's task buttons with window titles: the middle island lays itself out again.
@@ -251,13 +253,15 @@ impl Keys {
             labels: s.dock_labels,
             pins_left: s.dock_pins_left,
             apps_left: s.dock_apps_left,
-            left_centre: s.dock_left_centre.then_some(s.dock_left_centre_space),
+            // (with the apps on the left the space is theirs too: `layout::islands_sized_on_edge`)
+            left_centre: (s.dock_left_centre || s.dock_apps_left).then_some(s.dock_left_centre_space),
             hover_previews: s.dock_hover_previews,
             hyperisland: s.dock_hyperisland,
             app_menu: s.dock_app_menu,
             gap_menu: s.dock_gap_menu,
             thin_when_maximized: s.dock_thin_when_maximized,
             keep_thin_on_hover: s.dock_keep_thin_on_hover,
+            thin_icons_low: s.dock_thin_icons_low,
             compact_when_thin: s.dock_compact_when_thin,
             window_titles: s.dock_window_titles,
             maximized_backdrop: s.dock_maximized_backdrop,
@@ -619,7 +623,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, thin_icons_low: false }
     }
 
     #[test]
@@ -657,6 +661,7 @@ mod tests {
             Settings { dock_gap_menu: true, ..base.clone() },
             Settings { dock_thin_when_maximized: false, ..base.clone() },
             Settings { dock_keep_thin_on_hover: true, ..base.clone() },
+            Settings { dock_thin_icons_low: true, ..base.clone() },
             Settings { dock_compact_when_thin: true, ..base.clone() },
             Settings { dock_window_titles: true, ..base.clone() },
             Settings { dock_maximized_backdrop: crate::settings::DockMaximizedBackdrop::Blur, ..base.clone() },

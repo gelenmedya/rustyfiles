@@ -1508,7 +1508,15 @@ impl Render for MiddleIsland {
         let (vw, vh) = if vertical { (physical_h, physical_w) } else { (physical_w, physical_h) };
         let real = vw - ml - mr;
         let rest_width = if real > 0.0 { real.min(self.width()) } else { self.width() };
-        let rest = if titles { plan::task_rest_layout(&self.slots, &self.running_flags(), rest_width) } else { plan::rest_layout(&self.slots, rest_width) };
+        let mut rest = if titles { plan::task_rest_layout(&self.slots, &self.running_flags(), rest_width) } else { plan::rest_layout(&self.slots, rest_width) };
+        if !vertical && !titles && strength == magnify::Strength::Off {
+            let settings = cx.global::<Settings>();
+            let merged = self.glass.borrow().merged();
+            inset_left_apps(&mut rest, merged, settings.dock_apps_left);
+            if merged && settings.dock_apps_left && !settings.dock_compact_when_thin && !settings.dock_labels {
+                tighten_thin_apps(&mut rest, &self.slots, sq.grow);
+            }
+        }
         let compact = !titles && cx.try_global::<Settings>().is_some_and(|s| s.dock_compact_when_thin);
         let entry_width = compact.then(|| (rest_width - rf_win::dock::thin::Squeeze::at(0.0).removed_width(&self.slots, &rest)) * host::env_on(mon, cx).unit());
         super::thin::set_entry_width(mon, entry_width, cx);
@@ -1536,7 +1544,11 @@ impl Render for MiddleIsland {
         };
         // with the names under the icons the icons stand a line higher (issue 137)
         let labels = !titles && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_labels);
-        let baseline = BASELINE + if labels { LABEL_H } else { 0.0 };
+        // "Icons lower in the thin Dock": while thin the icons stand lower and their marks nearer the edge (not with the names under them,
+        // which need the room)
+        let low = !labels && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_thin_icons_low);
+        let baseline = if low { rf_win::dock::thin::low_baseline(BASELINE, &sq) } else { BASELINE + if labels { LABEL_H } else { 0.0 } };
+        let dot_drop = if low { rf_win::dock::thin::low_dot_drop(DOT_DROP, &sq) } else { DOT_DROP };
         let pic = if titles {
             // (the thin glass, as `thin::picture` lays it at the thin end, with the buttons where the layout put them)
             plan::DockPicture {
@@ -1563,7 +1575,7 @@ impl Render for MiddleIsland {
         if titles {
             self.last_icons.extend(super::empty::task_icon_boxes(&self.slots, &pic));
         } else {
-            self.last_icons.extend(super::empty::middle_icon_boxes(&self.slots, &pic, inset.margins[1], baseline, DOT_DROP + if labels { LABEL_H } else { 0.0 }));
+            self.last_icons.extend(super::empty::middle_icon_boxes(&self.slots, &pic, inset.margins[1], baseline, dot_drop + if labels { LABEL_H } else { 0.0 }));
         }
 
         // Where every item is drawn in this frame and how its picture is posed (the press, the answer to a click, being in the hand, the
@@ -1966,7 +1978,7 @@ impl Render for MiddleIsland {
                             };
                             let (dw, dh) = (dw * size, dh * size);
                             // the mark stays under its icon: it is the icon's child, and the icons stand on one baseline
-                            d.child(div().absolute().when(!vertical, |d| d.bottom(u(-DOT_DROP - if labels { LABEL_H } else { 0.0 })).left(u((w - dw) / 2.0)).w(u(dw)).h(u(dh))).when(vertical, |d| d.right(u(-DOT_DROP - if labels { LABEL_H } else { 0.0 })).top(u((w - dw) / 2.0)).w(u(dh)).h(u(dw))).rounded_full().bg(color))
+                            d.child(div().absolute().when(!vertical, |d| d.bottom(u(-dot_drop - if labels { LABEL_H } else { 0.0 })).left(u((w - dw) / 2.0)).w(u(dw)).h(u(dh))).when(vertical, |d| d.right(u(-dot_drop - if labels { LABEL_H } else { 0.0 })).top(u((w - dw) / 2.0)).w(u(dh)).h(u(dw))).rounded_full().bg(color))
                         })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |me, ev: &MouseDownEvent, _, cx| me.item_pressed(ix, ev.position, cx)))
                         .on_click(cx.listener(move |me, _, _, cx| me.click(ix, cx)))
@@ -2072,6 +2084,36 @@ impl Render for MiddleIsland {
     }
 }
 
+/// On a merged bar the apps need no floating end cap beside Start. Move the whole row
+/// before computing hit boxes, preview anchors and minimize targets.
+fn inset_left_apps(row: &mut [(f32, f32)], merged: bool, apps_left: bool) {
+    if merged && apps_left {
+        let shift = row.first().map_or(0.0, |&(x, _)| (x - 4.0).max(0.0));
+        for (x, _) in row {
+            *x -= shift;
+        }
+    }
+}
+
+/// Thin icons shrink in their original slots. Recover six units per gap without
+/// squeezing narrow rows further or changing the space around separators.
+fn tighten_thin_apps(row: &mut [(f32, f32)], slots: &[Slot], grow: f32) {
+    let mut shift = 0.0;
+    let mut previous_end = None;
+    for ((x, width), slot) in row.iter_mut().zip(slots) {
+        if matches!(slot, Slot::Icon) {
+            if let Some(end) = previous_end {
+                let gap: f32 = *x - end;
+                shift += (gap - 4.0).clamp(0.0, 6.0) * (1.0 - grow);
+            }
+            previous_end = Some(*x + *width);
+        } else {
+            previous_end = None;
+        }
+        *x -= shift;
+    }
+}
+
 /// The keys of the apps that have a window asking for attention.
 /// One app's badge as the dock draws it: the picture's side and the picture with its pixels repeated once, twice, ... (`images[k - 1]`,
 /// as many as `rf_win::dock::badges::repeated` keeps), so that each icon size finds one to draw without stretching it.
@@ -2144,6 +2186,34 @@ fn shows_desktop(clicks: usize, glass: rf_win::dock::empty_spot::Box4, icons: &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thin_apps_are_six_units_closer_without_moving_the_first_icon() {
+        use super::Slot::{Icon, Separator};
+        let slots = [Icon, Icon, Icon, Separator, Icon];
+        let mut row = [(4., 44.), (58., 44.), (112., 44.), (166., 1.), (177., 44.)];
+        let original = row;
+        super::tighten_thin_apps(&mut row, &slots, 1.0);
+        assert_eq!(row, original);
+        super::tighten_thin_apps(&mut row, &slots, 0.0);
+        assert_eq!(row, [(4., 44.), (52., 44.), (100., 44.), (154., 1.), (165., 44.)]);
+        let mut narrow = [(4., 30.), (36., 30.)];
+        super::tighten_thin_apps(&mut narrow, &[Icon, Icon], 0.0);
+        assert_eq!(narrow, [(4., 30.), (36., 30.)]);
+    }
+
+    #[test]
+    fn left_apps_keep_four_units_in_the_merged_bar() {
+        let slots = [super::Slot::Icon, super::Slot::Icon];
+        let width = super::plan::middle_width_at_rest(2, 0);
+        let normal = super::plan::rest_layout(&slots, width);
+        for (merged, left, expected) in [(true, true, 4.), (true, false, 12.), (false, true, 12.), (false, false, 12.)] {
+            let mut row = normal.clone();
+            super::inset_left_apps(&mut row, merged, left);
+            assert_eq!(row[0].0, expected);
+            assert_eq!(row[1].0 - row[0].0, normal[1].0 - normal[0].0);
+            assert_eq!(row[0].1, normal[0].1);
+        }
+    }
     use super::format_task_title;
     use super::nth_app;
     use super::take_idle_pins;

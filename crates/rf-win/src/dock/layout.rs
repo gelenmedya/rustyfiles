@@ -207,8 +207,11 @@ fn islands_sized_cross(work: Rect, scale: f32, side_scale: f32, widths: Widths, 
     let centred = work.left + (work.width() - w) / 2;
     // The apps beside Start and search, as Windows 10 had them (issue 2004). Not right against the left island: the glass widens on
     // both sides while the icons grow under the pointer (`growth_room` takes the smaller side), so it keeps the room its window
-    // reserves for that, as far as the screen allows; a centred island has it on both sides anyway.
-    let x = if apps_left { room_l + px(MIDDLE_RESERVE, scale).min((room_r - w - room_l).max(0)) } else { centred.clamp(room_l, (room_r - w).max(room_l)) };
+    // reserves for that, as far as the screen allows; a centred island has it on both sides anyway. The space the user chose for
+    // Start and the apps (`left_centred`, issue 971) counts here too: icons that do not grow need no
+    // room to grow into, and the default space is the room above, so nothing moves unless a smaller one is chosen.
+    let left_room = left_centred.map_or(px(MIDDLE_RESERVE, scale), |space| px((space - MIN_GAP).max(0.0), scale));
+    let x = if apps_left { room_l + left_room.min((room_r - w - room_l).max(0)) } else { centred.clamp(room_l, (room_r - w).max(room_l)) };
     // Start and search right before the apps, the two centred together as one group, as Windows 11 has them (issue 971), with the
     // space between them that the user chose, never less than the least gap. The default (`LEFT_CENTRE_SPACE`) keeps the room the
     // glass widens into while the icons grow (as the apps on the left do); a smaller space leaves the icons less of it, because
@@ -252,6 +255,8 @@ pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32,
 /// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
 /// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
 /// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
+/// With `apps_left` it is the space between the left island and the apps instead (`None`: `LEFT_CENTRE_SPACE`, the room it always
+/// kept).
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
     let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
@@ -441,6 +446,23 @@ mod tests {
             assert_eq!(place(DockEdge::Right, false, Some(LEFT_CENTRE_SPACE)), place(DockEdge::Right, false, None));
             assert_eq!(place(DockEdge::Bottom, true, Some(LEFT_CENTRE_SPACE)), place(DockEdge::Bottom, true, None));
         }
+    }
+
+    #[test]
+    fn with_the_apps_on_the_left_the_space_after_start_is_the_chosen_one_too() {
+        let work = Rect::from_xywh(-1920, 0, 1920, 1080);
+        let place = |space| islands_sized_on_edge(work, 1.25, 1.0, W, false, DockEdge::Bottom, true, space);
+        // the default space is the room it always kept: the least gap and the room the glass widens into while the icons grow
+        assert_eq!(place(Some(LEFT_CENTRE_SPACE)), place(None));
+        assert_eq!(place(None).middle.left - place(None).left.right, px(MIN_GAP, 1.25) + px(MIDDLE_RESERVE, 1.25));
+        // a smaller one brings the apps closer to Start, down to the least gap; the left island does not move
+        let close = place(Some(MIN_GAP));
+        assert_eq!(close.left, place(None).left);
+        assert_eq!(close.middle.left - close.left.right, px(MIN_GAP, 1.25));
+        let some = place(Some(20.0));
+        assert_eq!(some.middle.left - some.left.right, px(MIN_GAP, 1.25) + px(20.0 - MIN_GAP, 1.25));
+        // the middle island keeps its size and height
+        assert_eq!((close.middle.width(), close.middle.top, close.middle.bottom), (place(None).middle.width(), place(None).middle.top, place(None).middle.bottom));
     }
 
     #[test]

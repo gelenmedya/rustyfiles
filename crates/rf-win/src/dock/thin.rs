@@ -30,6 +30,24 @@ pub const THIN_HEIGHT: f32 = SIDE_HEIGHT;
 /// left 6 over the head against 12 under the foot (issue 185: "when the taskbar shrinks the space is less compared to the space
 /// under the icons").
 pub const THIN_ICON: f32 = 26.0;
+/// "Icons lower in the thin Dock" (a setting, off by default): the thin dock's icon foot stands this far above the glass's edge instead
+/// of the full dock's 14, and its running mark this far under the foot instead of 7, so the mark sits 1 unit off the edge, 5 under
+/// the icon, and the icon has more room over its head than under its foot, as on Windows' taskbar. Off, the thin dock is what issue
+/// 185 asked for.
+pub const LOW_BASELINE: f32 = 10.0;
+pub const LOW_DOT_DROP: f32 = 9.0;
+
+/// The icon foot's height over the glass's edge at this squeeze with "Icons lower in the thin Dock": `LOW_BASELINE` when thin,
+/// `full` (the full dock's) when full, and between the two while the dock grows, so the icons move with the glass.
+pub fn low_baseline(full: f32, sq: &Squeeze) -> f32 {
+    lerp(LOW_BASELINE, full, sq.grow)
+}
+
+/// The running mark's drop under the icon foot at this squeeze, the same way as [`low_baseline`].
+pub fn low_dot_drop(full: f32, sq: &Squeeze) -> f32 {
+    lerp(LOW_DOT_DROP, full, sq.grow)
+}
+
 /// What the application desktop toolbar reserves while the dock is thin: the thin glass and the margin above and below it, as the full
 /// band is the full glass and its margins (`layout::RESERVED_HEIGHT`).
 pub const THIN_RESERVED_HEIGHT: f32 = THIN_HEIGHT + 2.0 * MARGIN_BOTTOM;
@@ -1030,6 +1048,32 @@ mod tests {
             assert!(top < glass, "unit {unit}: the icon's top is {top}, the glass {glass}");
             assert!(px(BASELINE, unit) - px(DOT_DROP, unit) - px(DOT_HEIGHT, unit) >= -1, "unit {unit}: the mark is inside the glass");
         }
+    }
+
+    #[test]
+    fn low_icons_stand_lower_in_the_thin_glass_and_where_they_were_when_full() {
+        // the full dock's numbers (rf-app's dock/middle.rs): the foot 14 above the glass's edge, the mark 7 under the foot, 4 high
+        const FULL_BASELINE: f32 = 14.0;
+        const FULL_DOT_DROP: f32 = 7.0;
+        const DOT_HEIGHT: f32 = 4.0;
+        let thin = Squeeze::at(0.0);
+        let (foot, drop) = (low_baseline(FULL_BASELINE, &thin), low_dot_drop(FULL_DOT_DROP, &thin));
+        assert_eq!((foot, drop), (LOW_BASELINE, LOW_DOT_DROP));
+        // lower than before, the mark still inside the glass and a little off its edge, as on Windows' taskbar
+        assert!(foot < FULL_BASELINE);
+        assert!(foot - drop >= 1.0, "the mark's lower edge is {} over the glass's edge", foot - drop);
+        assert!(drop - DOT_HEIGHT >= 5.0, "the mark keeps clear of the icon");
+        // more room over the head than under the foot now, and the icon inside the glass at every dock size
+        assert!(THIN_HEIGHT - (foot + THIN_ICON) > foot);
+        for unit in [0.85, 1.0, 1.2, 1.4, 1.5 * 1.4] {
+            assert!(px(foot, unit) + px(THIN_ICON, unit) < px(THIN_HEIGHT, unit), "unit {unit}");
+            assert!(px(foot, unit) - px(drop, unit) >= 1, "unit {unit}: the mark is inside the glass");
+        }
+        // full: exactly where they always were; between the two: between
+        assert_eq!(low_baseline(FULL_BASELINE, &Squeeze::FULL), FULL_BASELINE);
+        assert_eq!(low_dot_drop(FULL_DOT_DROP, &Squeeze::FULL), FULL_DOT_DROP);
+        let half = low_baseline(FULL_BASELINE, &Squeeze::at(0.5));
+        assert!(LOW_BASELINE < half && half < FULL_BASELINE);
     }
 
     #[test]

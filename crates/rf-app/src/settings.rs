@@ -1799,6 +1799,9 @@ pub struct Settings {
     pub dock_thin_when_maximized: bool,
     /// Keep a thin middle island thin under the pointer while a maximised window stands on its band (off; magnification still works).
     pub dock_keep_thin_on_hover: bool,
+    /// While the middle island is thin its icons stand lower, their running marks near the bottom edge, as on Windows' taskbar
+    /// (`rf_win::dock::thin::LOW_BASELINE`; off: the thin dock of issue 185).
+    pub dock_thin_icons_low: bool,
     /// Opt-in: contract the middle island horizontally while thin.
     pub dock_compact_when_thin: bool,
     /// In the One bar style at the bottom the middle island is a row of task buttons, a running app's with its window's title, that
@@ -2330,6 +2333,7 @@ impl Default for Settings {
             dock_gap_menu: false,
             dock_thin_when_maximized: true,
             dock_keep_thin_on_hover: false,
+            dock_thin_icons_low: false,
             dock_compact_when_thin: false,
             dock_window_titles: false,
             dock_start_recommended: true,

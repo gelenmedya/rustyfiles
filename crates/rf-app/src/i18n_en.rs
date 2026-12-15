@@ -2701,6 +2701,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Pencere büyütüldüğünde dock'u incelt", "Make the dock thin when a window is maximized"),
     ("Ekranda büyütülmüş bir pencere varken orta ada yan adalar kadar inceleşir ve pencere o kadar yer kazanır; fareyi yaklaştırınca eski boyutuna döner.", "While a window is maximized on the screen the middle island shrinks to the height of the side islands and the window gains that room; it grows back when the pointer comes near."),
     ("İşaretçi üzerindeyken ince kalsın", "Keep the dock thin under the pointer"),
+    ("Icons lower in the thin Dock", "Icons lower in the thin Dock"),
+    ("While the Dock is thin, its icons stand lower, with the marks of the running apps close to the bottom edge, as on Windows' taskbar.", "While the Dock is thin, its icons stand lower, with the marks of the running apps close to the bottom edge, as on Windows' taskbar."),
     ("Açıkken, büyütülmüş bir pencere varken fare orta adaya gelse bile dock tam yüksekliğe dönmez. Simge büyütme ayarı etkilenmez.", "When on, the dock does not return to full height when the pointer reaches the middle island while a window is maximized. Icon magnification remains controlled by its own setting."),
     ("Ekran alıntısı", "Screen snip"),
     ("Her alıntıyı Resimler içindeki Ekran Görüntüleri klasörüne kaydet", "Save every snip to Pictures > Screenshots"),
