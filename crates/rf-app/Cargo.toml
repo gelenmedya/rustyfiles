@@ -62,6 +62,7 @@ windows-registry = "0.6"
 windows.workspace = true
 
 [dev-dependencies]
+gpui-pre = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
 png = "0.18"
 flate2.workspace = true
 memchr = "2"

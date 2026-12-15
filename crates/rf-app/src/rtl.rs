@@ -222,6 +222,207 @@ fn move_selection(
 /// "מסמך חדש 2.png" lit only the "מ" beside ".png" although the whole name was selected (typing replaced all of it).
 /// This wraps the box: under it, the selected letters are lit where they are drawn, and the toolkit's band is made clear
 /// for that frame. Boxes without right-to-left letters are left to the toolkit as before.
+
+// Click-to-caret mapping probe (issue 2863): the rename box's click resolution, end to end.
+//
+// The Details/List/Columns and Cards rename boxes wrap the kit input in this module's
+// `selection` and lift it by 2 px (`RENAME_TEXT_LIFT`); the reporter finds the caret a glyph
+// short of where the click was made, as if the click's x were read against a text origin
+// shifted right of the drawn one. The kit's scan (`closest_index_for_x`) itself was measured
+// correct, so the probe drives the real stack: it shapes the text in the box's own font,
+// places the selection at every caret position in turn, reads the caret's painted x from the
+// toolkit's published geometry, then clicks at the painted position of each boundary (and at
+// three-quarter points inside each glyph) and reads back the landed index. The painted x is
+// the ground truth a user clicks on; any systematic shift between the two shows up here.
+// The caret x is taken from `range_to_bounds` of the collapsed caret range, which the toolkit
+// computes as text origin plus `x_for_index` of the same shaped line it paints.
+#[cfg(test)]
+mod click_probe {
+    use gpui_pre::{TestAppContext, VisualTestContext};
+    use gpui_kit::base::input::{InputBaseState, InputModeKind};
+    use gpui_kit::component::{Sizable as _, input::{InputState, TextareaState}};
+    use gpui_kit::{
+        AbsoluteLength, AnyElement, App, AppContext, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Styled, Window, WindowHandle, div, point, px,
+    };
+
+    use super::selection;
+
+    /// The probe window's root: the rename editor in a fixed 500x40 frame. The editor element is
+    /// rebuilt on every render (as the rows rebuild it each frame), so the root holds the input
+    /// entity and rebuilds the element from it, through the same `rtl::selection` wrap the rows use.
+    struct ProbeRoot<M: InputModeKind> {
+        input: Entity<InputBaseState<M>>,
+        element: fn(&Entity<InputBaseState<M>>) -> AnyElement,
+        boxed: bool,
+    }
+
+    impl<M: InputModeKind> gpui_kit::Render for ProbeRoot<M> {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            if self.boxed {
+                // The Details/List/Columns and Cards rename container, verbatim from
+                // folder_view.rs (border, RENAME_INSET padding, negative margins): the
+                // negative margins shift the box left of its slot, so the painted text and
+                // the input's own bounds must still agree after the shift (issue 2863).
+                const RENAME_INSET: f32 = 5.;
+                div()
+                    .w(px(500.))
+                    .h(px(64.))
+                    .pt(px(20.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(24.))
+                            .ml(px(-RENAME_INSET))
+                            .mr(px(-(RENAME_INSET + 2.)))
+                            .px(px(RENAME_INSET - 1.))
+                            .border_1()
+                            .child((self.element)(&self.input)),
+                    )
+            } else {
+                div().w(px(500.)).h(px(40.)).child((self.element)(&self.input))
+            }
+        }
+    }
+
+    fn rename_box<M: InputModeKind>(
+        cx: &mut TestAppContext,
+        make: impl FnOnce(&mut Window, &mut App) -> Entity<InputBaseState<M>> + 'static,
+        element: fn(&Entity<InputBaseState<M>>) -> AnyElement,
+        boxed: bool,
+    ) -> (Entity<InputBaseState<M>>, WindowHandle<ProbeRoot<M>>)
+    where
+        M: 'static,
+    {
+        let mut made: Option<Entity<InputBaseState<M>>> = None;
+        let window = cx.update(|cx| {
+            crate::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let state = make(window, cx);
+                made = Some(state.clone());
+                cx.new(|_| ProbeRoot { input: state, element, boxed })
+            })
+            .unwrap()
+        });
+        (made.unwrap(), window)
+    }
+
+    fn rename_single_element(state: &Entity<InputState>) -> AnyElement {
+        selection(state, AbsoluteLength::from(px(14.)), crate::text_menu::input(state).appearance(false).small().px_0().text_size(px(14.)).mt(px(-2.))).into_any_element()
+    }
+
+    fn rename_single(cx: &mut TestAppContext, text: &str) -> (Entity<InputState>, WindowHandle<ProbeRoot<gpui_kit::component::input::InputMode>>) {
+        rename_box_in(cx, text, false)
+    }
+
+    fn rename_boxed_single(cx: &mut TestAppContext, text: &str) -> (Entity<InputState>, WindowHandle<ProbeRoot<gpui_kit::component::input::InputMode>>) {
+        rename_box_in(cx, text, true)
+    }
+
+    fn rename_box_in(cx: &mut TestAppContext, text: &str, boxed: bool) -> (Entity<InputState>, WindowHandle<ProbeRoot<gpui_kit::component::input::InputMode>>) {
+        let text = text.to_string();
+        rename_box(
+            cx,
+            move |window, cx| cx.new(|cx| InputState::new(window, cx).default_value(text.to_string())),
+            rename_single_element,
+            boxed,
+        )
+    }
+
+    fn rename_multi_element(state: &Entity<TextareaState>) -> AnyElement {
+        selection(state, AbsoluteLength::from(px(14.)), crate::text_menu::textarea(state).appearance(false).small().px_0().text_size(px(14.)).mt(px(-2.))).into_any_element()
+    }
+
+    fn rename_multi(cx: &mut TestAppContext, text: &str) -> (Entity<TextareaState>, WindowHandle<ProbeRoot<gpui_kit::component::input::TextareaMode>>) {
+        let text = text.to_string();
+        rename_box(
+            cx,
+            move |window, cx| cx.new(|cx| TextareaState::new(window, cx).default_value(text.to_string())),
+            rename_multi_element,
+            false,
+        )
+    }
+
+    /// The painted x of the caret at byte offset `index`, and the y of the text's line centre:
+    /// `range_to_bounds` of the collapsed range is the toolkit's own caret geometry.
+    fn caret_x<M: InputModeKind>(
+        cx: &mut VisualTestContext,
+        input: &Entity<InputBaseState<M>>,
+        index: usize,
+    ) -> (f32, f32) {
+        input.read_with(cx, |state, _| {
+            let b = state.range_to_bounds(&(index..index)).expect("caret bounds after a draw");
+            (f32::from(b.origin.x), f32::from(b.origin.y + b.size.height / 2.))
+        })
+    }
+
+    fn click<M: InputModeKind>(cx: &mut VisualTestContext, input: &Entity<InputBaseState<M>>, x: f32, y: f32) -> usize {
+        let at = point(px(x), px(y));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        input.read_with(cx, |state, _| state.cursor())
+    }
+
+    fn sweep<M: InputModeKind>(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<ProbeRoot<M>>,
+        input: &Entity<InputBaseState<M>>,
+        text: &str,
+        label: &str,
+    ) {
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        // Place the caret at the end so every boundary can be read, then sweep the clicks.
+        visual.update(|window, cx| {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        });
+        let mut painted: Vec<f32> = Vec::new();
+        for index in 0..=text.len() {
+            visual.update(|window, cx| {
+                input.update(cx, |state, cx| state.set_selected_range(index..index, cx));
+            });
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            painted.push(caret_x(&mut visual, input, index).0);
+        }
+        let y = caret_x(&mut visual, input, 0).1;
+        for index in 0..text.len() {
+            let at = painted[index] + (painted[index + 1] - painted[index]) * 0.75;
+            let landed = click(&mut visual, input, at, y);
+            assert_eq!(
+                landed,
+                index + 1,
+                "{label}: click at x={at:.2} (75% across glyph {index} of {text:?}, painted boundaries {painted:?}) landed at {landed}"
+            );
+        }
+        for index in 1..=text.len() {
+            let landed = click(&mut visual, input, painted[index], y);
+            assert_eq!(
+                landed, index,
+                "{label}: click exactly on painted boundary {index} of {text:?} (x={:.2}, boundaries {painted:?}) landed at {landed}",
+                painted[index]
+            );
+        }
+    }
+
+    #[gpui_pre::test]
+    fn a_click_past_a_glyphs_midpoint_lands_after_it_in_the_single_line_rename_box(cx: &mut TestAppContext) {
+        let (input, handle) = rename_single(cx, "TESTFILE");
+        sweep(cx, handle, &input, "TESTFILE", "single-line rename");
+    }
+
+    #[gpui_pre::test]
+    fn a_click_past_a_glyphs_midpoint_lands_after_it_in_the_boxed_rename(cx: &mut TestAppContext) {
+        let (input, handle) = rename_boxed_single(cx, "TESTFILE");
+        sweep(cx, handle, &input, "TESTFILE", "boxed single-line rename");
+    }
+
+    #[gpui_pre::test]
+    fn a_click_past_a_glyphs_midpoint_lands_after_it_in_the_multiline_rename_box(cx: &mut TestAppContext) {
+        let (input, handle) = rename_multi(cx, "TESTFILE");
+        sweep(cx, handle, &input, "TESTFILE", "multi-line rename");
+    }
+}
+
 pub fn selection<M: InputModeKind, E: IntoElement>(
     state: &Entity<InputBaseState<M>>,
     font_size: impl Into<AbsoluteLength>,
