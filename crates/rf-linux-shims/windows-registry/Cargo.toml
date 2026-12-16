@@ -1,0 +1,10 @@
+[package]
+name = "rf-linux-shims-windows-registry"
+description = "Linux stand-in for the windows-registry crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "windows_registry"

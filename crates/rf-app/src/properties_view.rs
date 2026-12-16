@@ -2100,9 +2100,12 @@ fn walk(dir: &Path, cancel: &AtomicBool) -> Vec<PathBuf> {
             let p = e.path();
             if ft.is_dir() {
                 // a junction is a directory with a reparse point
-                use std::os::windows::fs::MetadataExt;
-                if e.metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
-                    continue;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if e.metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
+                        continue;
+                    }
                 }
                 stack.push(p.clone());
             }

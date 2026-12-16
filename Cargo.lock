@@ -7382,6 +7382,11 @@ dependencies = [
  "rf-core",
  "rf-dialog",
  "rf-elevate",
+ "rf-linux",
+ "rf-linux-shims-gpui-windows",
+ "rf-linux-shims-rf-elevate",
+ "rf-linux-shims-windows",
+ "rf-linux-shims-windows-registry",
  "rf-nearby",
  "rf-player",
  "rf-win",
@@ -7525,6 +7530,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crc32fast",
+ "crossbeam-channel",
  "dirs 6.0.0",
  "image",
  "libc",
@@ -7534,11 +7540,28 @@ dependencies = [
  "png 0.18.1",
  "rf-convert",
  "rf-core",
+ "rf-linux-shims-windows",
  "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "rf-linux-shims-gpui-windows"
+version = "1.3.0-beta.1"
+
+[[package]]
+name = "rf-linux-shims-rf-elevate"
+version = "1.3.0-beta.1"
+
+[[package]]
+name = "rf-linux-shims-windows"
+version = "1.3.0-beta.1"
+
+[[package]]
+name = "rf-linux-shims-windows-registry"
+version = "1.3.0-beta.1"
 
 [[package]]
 name = "rf-nearby"
@@ -7947,6 +7970,7 @@ dependencies = [
  "flate2",
  "log",
  "rayon",
+ "rf-linux-shims-windows",
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-core 0.62.2",

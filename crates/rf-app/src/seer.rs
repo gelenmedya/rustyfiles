@@ -10,6 +10,7 @@
 //! Everything here may block (`SendMessageTimeoutW`, process start): the callers never wait on the UI thread.
 
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,9 +48,15 @@ fn normalize_path(path: &Path) -> Cow<'_, str> {
 }
 
 /// Encodes `path` as UTF-16LE with a trailing NUL, as `SEER_INVOKE_W32` expects.
+#[cfg(windows)]
 fn encode_path(path: &Path) -> Vec<u16> {
     let norm = normalize_path(path);
     std::ffi::OsStr::new(norm.as_ref()).encode_wide().chain(std::iter::once(0)).collect()
+}
+#[cfg(not(windows))]
+fn encode_path(path: &Path) -> Vec<u16> {
+    let norm = normalize_path(path);
+    norm.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Seer's IPC window, if Seer is running.

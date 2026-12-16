@@ -72,6 +72,15 @@ pub use av1dec::Av1Decoder;
 #[cfg(windows)]
 pub use video::VideoDecoder;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::decoder::{Frame, HevcDecoder, StreamInfo};
+#[cfg(target_os = "linux")]
+pub use linux::video::VideoDecoder;
+#[cfg(target_os = "linux")]
+pub use linux::{present, window};
+
 /// Errors from reading a file.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

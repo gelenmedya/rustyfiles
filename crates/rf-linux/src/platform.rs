@@ -255,7 +255,7 @@ pub mod apppkg {
 pub mod apps {
     use std::path::{Path, PathBuf};
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct App {
         pub name: String,
         pub id: String,
@@ -566,7 +566,7 @@ pub mod clipboard {
     pub fn can_paste() -> bool { false }
     pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(None) }
     pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
-    pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
+    pub fn set_image(_owner: windows::Win32::Foundation::HWND, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
 }
 
 pub mod complete {
@@ -796,6 +796,7 @@ pub mod diskusage {
         pub fn build(root: &Path, _cancel: &AtomicBool, _progress: &Progress) -> DiskTree {
             DiskTree { root: root.to_path_buf() }
         }
+        pub fn from_mft(_root: &Path, _table: &crate::mft::Table, _cancel: &AtomicBool, _progress: &Progress) -> Option<DiskTree> { None }
         pub fn root_path(&self) -> &Path { &self.root }
         pub fn len(&self) -> usize { 0 }
         pub fn is_empty(&self) -> bool { true }
@@ -839,6 +840,8 @@ pub mod diskusage {
         }
         pub fn cancel(&self) {}
     }
+
+    pub fn mft_volume(_root: &Path) -> Option<char> { None }
 }
 
 pub mod docs {
@@ -920,6 +923,8 @@ pub mod drives {
 
     /// The mounted and mountable volumes (crate::devices: sysfs, udev and mountinfo).
     pub fn list_drives() -> Vec<Drive> { crate::devices::drives().into_iter().map(|(d, _)| d).collect() }
+    pub fn space_of(_root: &Path) -> Option<(u64, u64)> { None }
+    pub fn label_and_fs_of(_root: &Path) -> Option<(String, String)> { None }
 
     pub fn share_label(_share: &str) -> Option<String> { None }
     pub fn mapped_label(_share: &str) -> Option<String> { None }
@@ -1376,13 +1381,18 @@ pub mod fileinfo {
         pub type_name: Option<String>,
     }
 
-    pub fn info(path: &Path) -> std::io::Result<Info> {
+    /// [`info`] without the default app's and the type's names ([`info`] adds neither on Linux).
+    pub fn info_for_totals(path: &Path) -> std::io::Result<Info> {
         let meta = std::fs::symlink_metadata(path)?;
         Ok(Info {
             is_dir: meta.is_dir(),
             size: if meta.is_dir() { 0 } else { meta.len() },
             ..Default::default()
         })
+    }
+
+    pub fn info(path: &Path) -> std::io::Result<Info> {
+        info_for_totals(path)
     }
     pub fn size_on_disk(_path: &Path) -> Option<u64> { None }
     pub fn opens_with(_path: &Path) -> Option<String> { None }
@@ -1410,6 +1420,19 @@ pub mod fileops {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Held { Delete, Move }
+
+    #[derive(Debug, Clone)]
+    pub struct HeldSkipped {
+        pub held: Held,
+        pub left: Vec<PathBuf>,
+    }
+    impl std::fmt::Display for HeldSkipped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let verb = if self.held == Held::Delete { "deleted" } else { "moved" };
+            write!(f, "{} item(s) skipped because another program has them open; the rest was {verb}", self.left.len())
+        }
+    }
+    impl std::error::Error for HeldSkipped {}
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum NoRoom { Retry, Anyway, Cancel }
@@ -2695,6 +2718,7 @@ pub mod look {
         pub fn selected_path(_kind: TargetKind, _hwnd: isize) -> Option<PathBuf> { None }
         pub fn explorer_place(_hwnd: isize) -> Option<crate::explorer_catch::Caught> { None }
         pub fn explorer_place_now(_hwnd: isize) -> ExplorerPlace { ExplorerPlace::None }
+        pub fn open_explorer_folders() -> Vec<PathBuf> { Vec::new() }
     }
 
     pub mod hook {
@@ -2820,7 +2844,7 @@ pub mod openrules {
     pub fn set_open_alone(_on: bool) {}
     pub fn rules() -> Arc<Vec<OpenRule>> { store().read().clone() }
     pub fn programs_for(_path: &Path) -> Vec<String> { Vec::new() }
-    pub fn open_many(files: Vec<std::path::PathBuf>) {
+    pub fn open_many(files: Vec<std::path::PathBuf>, _sort: rf_core::SortSpec) {
         for f in files {
             let _ = open(&f);
         }
@@ -3015,6 +3039,9 @@ pub mod recycle {
     }
 
     pub struct ShellBin;
+    impl ShellBin {
+        pub fn new(_paths: &[String]) -> Self { ShellBin }
+    }
     impl crate::organize::Recycler for ShellBin {
         fn can_recycle(&self, _path: &Path) -> bool { false }
         fn recycle(&self, _paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
@@ -3142,6 +3169,16 @@ pub mod recycle {
             let _ = std::fs::remove_dir_all(&d);
         }
     }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Listing {
+        pub skipped: usize,
+        pub errors: usize,
+    }
+    pub fn items_by_keys(_keys: &[String]) -> anyhow::Result<Vec<RecycleItem>> { Ok(Vec::new()) }
+    pub fn latest_item() -> anyhow::Result<Option<RecycleItem>> { Ok(None) }
+    pub fn load_records(_batch: usize, _cancel: &dyn Fn() -> bool, _on_batch: &mut dyn FnMut(Vec<RecycleItem>)) -> anyhow::Result<Listing> { Ok(Listing::default()) }
+    pub fn is_full() -> Option<bool> { None }
 }
 
 pub mod rotate {
@@ -3237,11 +3274,16 @@ pub mod shell {
     pub fn records_recent(_path: &Path) -> bool { false }
     pub fn set_terminal(_program: &str, _profile: &str) {}
     pub fn is_windows_terminal(_program: &str) -> bool { false }
+    /// Whether a terminal program (its path or name) is the inalterm add-on (a Windows add-on).
+    pub fn is_inalterm(_program: &str) -> bool { false }
+    /// Whether the configured terminal is inalterm: nothing is configured on Linux.
+    pub fn is_inalterm_selected() -> bool { false }
     pub fn open(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open not implemented on Linux yet") }
     pub fn open_with(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open_with not implemented on Linux yet") }
-    pub fn open_with_dialog(_owner: isize, _path: &Path) -> anyhow::Result<()> {
+    pub fn open_with_dialog(_owner: windows::Win32::Foundation::HWND, _path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("open_with_dialog not implemented on Linux yet")
     }
+    pub fn open_run_dialog() -> bool { false }
     pub fn properties(_path: &Path) -> anyhow::Result<()> { Ok(()) }
     pub fn run_program(_program: &Path, _args: &str, _dir: Option<&Path>) -> anyhow::Result<()> {
         anyhow::bail!("run_program not implemented on Linux yet")
@@ -3416,6 +3458,7 @@ pub mod single_instance {
     pub fn runs_elevated_elsewhere(_app: &str) -> bool { false }
     pub fn elevated_copy_runs() -> bool { false }
     pub fn notice(_title: &str, _text: &str) {}
+    pub fn wait_for_process(_pid: u32) -> bool { false }
 
     #[cfg(test)]
     mod tests {
@@ -3443,6 +3486,8 @@ pub mod sta {
     pub fn run(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_drag(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_preview(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
+    pub fn run_clipboard(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
+    pub fn run_menu(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn call<R: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = tx.send(f()); });
@@ -3466,6 +3511,7 @@ pub mod thumbs {
     pub enum Kind { Icon, Thumbnail, ThumbnailOnly }
 
     pub fn has_provider(ext: &str) -> bool { crate::thumbnails::has_provider(ext) }
+    pub fn set_video_thumbnail(f: fn(&Path, u32) -> Option<Bgra>) { let _ = f; }
     pub fn stand_in(_is_dir: bool, _ext: &str) -> PathBuf { PathBuf::new() }
     pub fn keep_gdiplus_alive() {}
     pub fn folder_has_own_icon(_attrs: u32) -> bool { false }
@@ -3768,6 +3814,7 @@ pub mod wide {
 }
 
 pub mod window {
+    pub fn reveal_workspace(_hwnd: isize) {}
     pub fn set_topmost(_hwnd: isize, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn is_topmost(_hwnd: isize) -> bool { false }
     pub fn app_in_front() -> bool { true }
@@ -3790,7 +3837,7 @@ pub mod window {
     pub fn raise_above_owner(_hwnd: isize) {}
     pub fn owner_chain_topmost(_hwnd: isize) -> bool { false }
     pub fn enable(_hwnd: isize) {}
-    pub fn hand_foreground(_owner: isize) {}
+    pub fn hand_foreground(_owner: isize) -> (isize, bool) { (0, false) }
     pub fn bring_to_front(_hwnd: isize) {}
     pub fn bring_to_front_quietly(_hwnd: isize) {}
     pub fn is_foreground(_hwnd: isize) -> bool { true }
@@ -3803,4 +3850,9 @@ pub mod window {
     pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
     pub fn set_click_through(_hwnd: isize) {}
     pub fn rect_of(_hwnd: isize) -> Option<[i32; 4]> { None }
+    pub fn look_active(_hwnd: isize) {}
+    pub fn place_behind(_hwnd: isize, _behind: isize) {}
+    pub fn raise_no_activate(_hwnd: isize) {}
+    pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
 }

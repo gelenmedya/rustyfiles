@@ -1,0 +1,10 @@
+[package]
+name = "rf-linux-shims-rf-elevate"
+description = "Linux stand-in for the rf-elevate administrator helper crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rf_elevate"

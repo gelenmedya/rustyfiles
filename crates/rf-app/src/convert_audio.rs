@@ -155,7 +155,7 @@ fn parse_line(line: &str) -> Option<Line> {
 /// Converts one file in a helper. `progress(0..=1)` as it goes. `Ok(None)`: `cancel` was set, the helper was ended and its
 /// half-written file removed.
 pub fn convert_one(source: &Path, format: AudioFormat, options: &AudioOptions, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> anyhow::Result<Option<PathBuf>> {
-    use std::os::windows::process::CommandExt;
+    use crate::proc_ext::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // (a test names the built rustyfiles.exe: its own exe is the test harness)

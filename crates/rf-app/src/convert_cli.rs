@@ -182,7 +182,7 @@ pub fn menu_picture(source: &Path, format: PictureFormat, options: &PictureOptio
         return rf_win::convert::picture(source, format, options);
     }
 
-    use std::os::windows::process::CommandExt;
+    use crate::proc_ext::CommandExt;
     use std::process::{Command, Stdio};
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 

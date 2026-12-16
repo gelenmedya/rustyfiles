@@ -58,15 +58,20 @@ pub fn startup() {
     // read only: the settings are loaded properly later, with their side effects
     let dismissed = crate::settings::Settings::load_readonly().and_then(|s| s.dismissed_update);
     let pending = dismissed.as_ref().and_then(|_| manager()).and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
-    VelopackApp::build()
-        .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
-        .on_after_install_fast_callback(|_| {
-            after_install_or_update();
-            dialogs_on_by_default();
-        })
-        .on_after_update_fast_callback(|_| after_install_or_update())
-        .on_before_uninstall_fast_callback(|_| before_uninstall())
-        .run();
+    let mut app = VelopackApp::build()
+        .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()));
+    // the fast callbacks exist only in Velopack's Windows build (never called on other systems)
+    #[cfg(windows)]
+    {
+        app = app
+            .on_after_install_fast_callback(|_| {
+                after_install_or_update();
+                dialogs_on_by_default();
+            })
+            .on_after_update_fast_callback(|_| after_install_or_update())
+            .on_before_uninstall_fast_callback(|_| before_uninstall());
+    }
+    app.run();
 }
 
 /// Registrations that are on follow this install: the default file manager, DirectLook's start

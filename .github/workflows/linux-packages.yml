@@ -1,0 +1,114 @@
+name: Linux packages
+
+on:
+  push:
+    tags:
+      - "v*-linux*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish packages to (leave empty to build artifacts only)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev \
+            rpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Debian package
+        run: ./packaging/linux/build-deb.sh
+
+      - name: Build AppImage
+        run: ./packaging/linux/build-appimage.sh
+
+      - name: Build RPM
+        env:
+          RPM_DIST: .fc45
+        run: ./packaging/linux/build-rpm.sh
+
+      - name: Collect artifacts and checksums
+        id: collect
+        run: |
+          mkdir -p dist
+          cp target/linux-deb/rustyfiles_*.deb dist/
+          cp target/linux-appimage/rustyfiles-*.AppImage dist/
+          cp target/linux-rpm/rpmbuild/RPMS/x86_64/rustyfiles-*.rpm dist/
+          (
+            cd dist
+            for f in *.deb *.AppImage *.rpm; do
+              gh_name="${f//\~/.}"
+              printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$gh_name"
+            done > SHA256SUMS
+          )
+          TAG="${{ inputs.tag != '' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          cat dist/SHA256SUMS
+          ls -lah dist
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyfiles-linux-packages
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.event_name == 'push' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.collect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            {
+              echo "# rustyfiles Linux packages — ${TAG}"
+              echo
+              echo "Automated Linux build from \`${TAG}\` (\`${GITHUB_SHA}\`)."
+              echo
+              echo "## Packages"
+              echo
+              echo "- \`rustyfiles_*.deb\` — Debian / Ubuntu / Linux Mint"
+              echo "- \`rustyfiles-*.fc45.x86_64.rpm\` — Fedora 45 / RHEL-compatible"
+              echo "- \`rustyfiles-*.AppImage\` — portable AppImage"
+              echo
+              echo "## Checksums"
+              echo
+              echo '```'
+              cat SHA256SUMS
+              echo '```'
+              echo
+              echo "Full engineering notes, installation instructions and known limitations:"
+              echo "https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/linux-port.md"
+            } > release-notes.md
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "rustyfiles ${TAG} — Linux packages" \
+              --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" *.deb *.AppImage *.rpm SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+            -F prerelease=false -F make_latest=true >/dev/null

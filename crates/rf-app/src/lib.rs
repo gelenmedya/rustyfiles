@@ -51,6 +51,7 @@ mod liquid;
 mod layout_panel;
 mod git_ui;
 mod prompt;
+mod proc_ext;
 mod text_menu;
 mod hover_tip;
 mod prop_chooser;
@@ -393,14 +394,22 @@ struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
 
 impl FileLock {
     fn take(path: &std::path::Path) -> FileLock {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        for _ in 0..60 {
-            if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path) {
-                return FileLock(Some(f));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            for _ in 0..60 {
+                if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path) {
+                    return FileLock(Some(f));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            FileLock(None)
         }
-        FileLock(None)
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            FileLock(None)
+        }
     }
 }
 
@@ -409,7 +418,7 @@ impl FileLock {
 /// picker fail (Snipping Tool crashed on Save as). Read and execute for ALL APPLICATION PACKAGES
 /// and ALL RESTRICTED APPLICATION PACKAGES, inherited by the files copied in after.
 fn grant_app_packages(dir: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
+    use crate::proc_ext::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("icacls")
         .arg(dir)

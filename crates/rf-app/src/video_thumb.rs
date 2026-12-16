@@ -98,9 +98,34 @@ fn read_u32(r: &mut impl Read) -> io::Result<u32> {
     Ok(u32::from_le_bytes(b))
 }
 
+/// An `OsStr` as UTF-16 units for the helper protocol (the same on every platform for valid Unicode).
+fn os_wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        s.encode_wide().collect()
+    }
+    #[cfg(not(windows))]
+    {
+        s.to_string_lossy().encode_utf16().collect()
+    }
+}
+
+/// UTF-16 units back to an `OsString`.
+fn os_from_wide(w: &[u16]) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(w)
+    }
+    #[cfg(not(windows))]
+    {
+        std::ffi::OsString::from(String::from_utf16_lossy(w))
+    }
+}
+
 pub fn write_request(w: &mut impl Write, path: &Path, size: u32) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let wide: Vec<u16> = os_wide(path.as_os_str());
     if wide.is_empty() || wide.len() > MAX_PATH_UNITS {
         return Err(bad("path length"));
     }
@@ -118,7 +143,6 @@ pub fn write_request(w: &mut impl Write, path: &Path, size: u32) -> io::Result<(
 
 /// Reads one request; `Ok(None)` when the input ended cleanly before a request began.
 pub fn read_request(r: &mut impl Read) -> io::Result<Option<(PathBuf, u32)>> {
-    use std::os::windows::ffi::OsStringExt;
     let mut magic = [0u8; 4];
     // (a clean end is no byte at all; a cut inside the magic is an error)
     let mut got = 0;
@@ -143,7 +167,7 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<(PathBuf, u32)>> {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let wide: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    Ok(Some((PathBuf::from(std::ffi::OsString::from_wide(&wide)), size)))
+    Ok(Some((PathBuf::from(os_from_wide(&wide)), size)))
 }
 
 pub fn write_reply(w: &mut impl Write, pic: Option<&Bgra>) -> io::Result<()> {
@@ -345,7 +369,7 @@ pub fn set_helper_exe(path: PathBuf) {
 
 /// Starts `rustyfiles.exe --thumb-helper` with its input and output piped to us.
 fn spawn_helper() -> io::Result<Conn> {
-    use std::os::windows::process::CommandExt;
+    use crate::proc_ext::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = match HELPER_EXE.get() {

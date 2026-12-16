@@ -220,11 +220,23 @@ fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32)) -> std::io::Result<()>
     Ok(())
 }
 
+/// A path as NUL-terminated UTF-16 for the Win32 calls below (UTF-16 from the lossy string off Windows).
+fn wide_path(p: &Path) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        p.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
 /// The "done" marker, hidden so it doesn't show in the listings.
 fn hide(p: &Path) -> std::io::Result<()> {
     std::fs::write(p, b"")?;
-    use std::os::windows::ffi::OsStrExt;
-    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let w = wide_path(p);
     unsafe {
         let _ = windows::Win32::Storage::FileSystem::SetFileAttributesW(
             windows::core::PCWSTR(w.as_ptr()),
@@ -326,8 +338,7 @@ pub fn delete_test_files() -> std::io::Result<()> {
 }
 
 fn free_space(p: &Path) -> u64 {
-    use std::os::windows::ffi::OsStrExt;
-    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let w = wide_path(p);
     let mut free = 0u64;
     unsafe {
         let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None);

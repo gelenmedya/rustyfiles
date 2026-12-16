@@ -51,6 +51,20 @@ chrono.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
 
+# The Linux port is in progress: rf-linux mirrors rf-win's API (parity stubs), so on Linux it is
+# wired in under the name rf_win and rf-app's rf_win:: calls resolve against it.
+[target.'cfg(target_os = "linux")'.dependencies]
+rf_win = { package = "rf-linux", path = "../rf-linux" }
+# Linux stand-ins for the Windows-only crates the shared code names directly (see crates/rf-linux-shims)
+# (keyed by package name: Cargo refuses the same key `windows` from two sources on different targets;
+# the shim's [lib] name is `windows`, so the code still writes `windows::...`)
+rf-linux-shims-windows = { path = "../rf-linux-shims/windows" }
+gpui_windows = { package = "rf-linux-shims-gpui-windows", path = "../rf-linux-shims/gpui-windows" }
+rf_elevate = { package = "rf-linux-shims-rf-elevate", path = "../rf-linux-shims/rf-elevate" }
+windows_registry = { package = "rf-linux-shims-windows-registry", path = "../rf-linux-shims/windows-registry" }
+# the updater is cross-platform; on Linux it finds no Velopack install and runs without updates
+velopack = "=1.2.161"
+
 [target.'cfg(windows)'.dependencies]
 rf-win.workspace = true
 rf-elevate = { path = "../rf-elevate" }

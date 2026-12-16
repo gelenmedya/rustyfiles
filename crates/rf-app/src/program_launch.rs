@@ -7,6 +7,7 @@ use gpui_kit::{App, Window};
 
 use crate::i18n::tx;
 
+#[cfg(windows)]
 pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -28,6 +29,59 @@ pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
         let _ = LocalFree(Some(HLOCAL(argv.cast())));
         Ok(args)
     }
+}
+
+/// Off Windows, the same CommandLineToArgvW splitting (quotes and backslashes) over the text.
+#[cfg(not(windows))]
+pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
+    anyhow::ensure!(!text.contains('\0'), "Invalid command arguments");
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_token = true;
+            }
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        cur.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                    has_token = true;
+                } else {
+                    cur.extend(std::iter::repeat_n('\\', n));
+                    has_token = true;
+                }
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_token {
+                    args.push(OsString::from(std::mem::take(&mut cur)));
+                    has_token = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        args.push(OsString::from(cur));
+    }
+    Ok(args)
 }
 
 /// One argument for [`launch`]: text the user wrote in the command, or a path rustyfiles put in (a selected file, the folder).
@@ -78,7 +132,7 @@ pub(crate) fn takes_drops(path: &Path) -> bool {
 /// Starts an executable or a batch script, or returns the directory a shortcut points to.
 /// Run off the UI thread. Paths are passed as individual arguments.
 pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
-    use std::os::windows::process::CommandExt as _;
+    use crate::proc_ext::CommandExt as _;
     let uses_paths = arguments.iter().any(|a| matches!(a, Arg::Path(_)));
     let (exe, existing, working_dir) = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
         let shortcut = rf_win::shortcut::resolve(&program)?;

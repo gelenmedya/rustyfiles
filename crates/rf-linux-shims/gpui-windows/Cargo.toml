@@ -1,0 +1,10 @@
+[package]
+name = "rf-linux-shims-gpui-windows"
+description = "Linux stand-ins for the parts of gpui_windows rf-app uses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "gpui_windows"

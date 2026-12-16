@@ -15,6 +15,10 @@ log.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# (keyed by package name: the shim's [lib] name is `windows`, so the code writes `windows::...`)
+rf-linux-shims-windows = { path = "../rf-linux-shims/windows" }
+
 [dev-dependencies]
 flate2.workspace = true
 crc32fast.workspace = true
