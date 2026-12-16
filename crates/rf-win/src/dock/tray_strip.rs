@@ -177,14 +177,20 @@ pub fn cell_rect(glass: Rect, scale: f32, j: usize) -> Rect {
     let r = rows();
     let (w, h) = (px(cell_w(), scale), px(cell_height_for(r), scale));
     let block_top = glass.top + (glass.height() - r as i32 * h) / 2;
-    Rect::from_xywh(glass.left + px(SIDE_PAD, scale) + (j / r) as i32 * w, block_top + (j % r) as i32 * h, w, h)
+    sided(glass, Rect::from_xywh(glass.left + px(SIDE_PAD, scale) + (j / r) as i32 * w, block_top + (j % r) as i32 * h, w, h))
+}
+
+/// A place counted from the island's left edge, as it stands on the screen: mirrored across the glass while the side islands
+/// read right to left (`layout::sides_active`; the strip is drawn mirrored then, `rf-app`'s `tray_strip::strip_element`).
+fn sided(glass: Rect, r: Rect) -> Rect {
+    if super::layout::sides_active() { super::layout::flip_in(glass, r) } else { r }
 }
 
 /// The chevron's cell when `visible` cells stand before it: one ordinary cell high, centred in the island.
 pub fn chevron_rect(glass: Rect, scale: f32, visible: usize) -> Rect {
     let h = px(CELL, scale);
     let left = glass.left + px(SIDE_PAD, scale) + cols_for(visible, rows()) as i32 * px(cell_w(), scale);
-    Rect::from_xywh(left, glass.top + (glass.height() - h) / 2, px(CHEVRON_W, scale), h)
+    sided(glass, Rect::from_xywh(left, glass.top + (glass.height() - h) / 2, px(CHEVRON_W, scale), h))
 }
 
 /// Where a dragged icon would land.
@@ -226,6 +232,8 @@ pub fn drop_target(g: &Geometry, cursor: (i32, i32)) -> DropTarget {
     if y < g.glass.top || y >= g.glass.bottom {
         return DropTarget::Nowhere;
     }
+    // (a strip drawn right to left is counted from the glass's right edge: the pointer is mirrored, and the rest is as before)
+    let x = if super::layout::sides_active() { super::layout::flip_x_in(g.glass, x) } else { x };
     let cell = px(cell_w(), g.scale).max(1);
     let origin = g.glass.left + px(SIDE_PAD, g.scale);
     let rows = rows();

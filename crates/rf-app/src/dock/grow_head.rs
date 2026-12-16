@@ -84,6 +84,9 @@ pub struct Layout {
     /// away meanwhile, `grow_host::IslandFade::weather`), or to the pinned apps when the island holds them (`pins_room`, dock units):
     /// they stay where they are and keep taking clicks, so the field never covers them. Never less than the island's own field.
     pub field_wide: f32,
+    /// The island's row reads right to left ([`layout_mirrored`]): the field keeps its right edge and widens to the left, and
+    /// its picture stands at its right end.
+    pub field_from_right: bool,
 }
 
 impl Layout {
@@ -91,6 +94,11 @@ impl Layout {
     /// row at 1, so the field widens with the glass and narrows with it (when Start opens, the search field widens too).
     pub fn field_width(&self, u: f32) -> f32 {
         self.field[2] + (self.field_wide - self.field[2]) * u.clamp(0.0, 1.0)
+    }
+
+    /// The field's left edge when it is `w` wide (`field_width`): its own, or, widening to the left, its right edge less `w`.
+    pub fn field_left(&self, w: f32) -> f32 {
+        if self.field_from_right { self.field[0] + self.field[2] - w } else { self.field[0] }
     }
 }
 
@@ -166,7 +174,19 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
         field: [field_x, row_top + (row_height - field_h) / 2.0, field_w, field_h],
         field_k: k,
         field_wide,
+        field_from_right: false,
     }
+}
+
+/// rustyfiles: [`layout_with_field`] for a left island whose row reads right to left (`left.rs`, `rf_win::dock::layout::sides_active`):
+/// the island's row is the left-to-right one mirrored across itself, so the field is worked out for the island mirrored across the
+/// glass and then mirrored back. It keeps its right edge and widens to the left, over the weather, up to the launchers or the padding.
+pub fn layout_mirrored(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32) -> Layout {
+    let flipped = rf_win::dock::layout::flip_in(grown, island);
+    let mut l = layout_with_field(flipped, panel, grown, unit, scale, pins_room, field_units);
+    l.field[0] = l.head.width - l.field[0] - l.field[2];
+    l.field_from_right = true;
+    l
 }
 
 #[cfg(test)]
@@ -304,6 +324,29 @@ mod tests {
                 // and it lies inside the row, with room above and below
                 assert!(fy > l.row_top * dpi && fy + fh < (l.row_top + l.row_height) * dpi);
             }
+        }
+    }
+
+    /// A row read right to left puts the field where the left-to-right one is, mirrored across the island: as far in from
+    /// the island's right edge, as wide, widening to the left by as much, and never past the glass's left padding.
+    #[test]
+    fn a_right_to_left_row_mirrors_the_field_across_the_island() {
+        for dpi in DPIS {
+            let (island, panel_rect, grown, unit) = setup(dpi, 1.0, 330.0);
+            // the island at the glass's right end, as the Start panel grows from its right corner on a mirrored dock
+            let island_r = rf_win::dock::layout::flip_in(grown, island);
+            let ltr = layout(island, panel_rect, grown, unit, dpi, 0.0);
+            let rtl = layout_mirrored(island_r, panel_rect, grown, unit, dpi, 0.0, plan::SEARCH_W);
+            let w = grown.width() as f32 / dpi;
+            assert!(rtl.field_from_right && !ltr.field_from_right);
+            assert!((rtl.field[0] - (w - ltr.field[0] - ltr.field[2])).abs() < 1e-3, "{dpi}");
+            assert_eq!((rtl.field[1], rtl.field[2], rtl.field[3], rtl.field_wide), (ltr.field[1], ltr.field[2], ltr.field[3], ltr.field_wide));
+            let right = rtl.field[0] + rtl.field[2];
+            for u in [0.0, 0.5, 1.0] {
+                let fw = rtl.field_width(u);
+                assert!((rtl.field_left(fw) + fw - right).abs() < 1e-3, "the right edge stays: {dpi} {u}");
+            }
+            assert!(rtl.field_left(rtl.field_wide) >= plan::SIDE_PAD - 1e-3, "open: not past the padding, {dpi}");
         }
     }
 

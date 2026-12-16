@@ -977,6 +977,15 @@ pub struct Settings {
     pub theme: ThemePref,
     /// UI language (`system` follows the Windows UI language).
     pub language: Lang,
+    /// The right-to-left layout for a right-to-left language (Arabic, Hebrew, Persian), Settings › General › Language. The
+    /// three below say what it mirrors; they are drawn, and count, only while it is on (`Settings::rtl_active`).
+    pub rtl_enabled: bool,
+    /// The windows are mirrored: the sidebar on the right, the caption buttons on the left, rows and columns turned round.
+    pub rtl_windows: bool,
+    /// The bottom dock's ends swap: Start and search at the right end, the clock and the notifications at the left.
+    pub mirror_dock_rtl: bool,
+    /// The dock's apps line up from the right: the pinned ones first at the right end, the places at the left.
+    pub rtl_dock_apps: bool,
     pub default_view: DefaultView,
     /// The size a folder without a layout of its own opens at (Discussion 730): the row size of Details and List, and the tile size
     /// of the grid, as indexes of their size steps (0 the smallest, 4 the largest).
@@ -2105,6 +2114,10 @@ impl Default for Settings {
         Self {
             theme: ThemePref::System,
             language: Lang::System,
+            rtl_enabled: true,
+            rtl_windows: true,
+            mirror_dock_rtl: true,
+            rtl_dock_apps: true,
             default_view: DefaultView::Adaptive,
             default_row_size: 1,
             default_grid_size: 2,
@@ -3092,12 +3105,37 @@ impl Settings {
         Self::parse_lenient(text)
     }
 
+    /// Whether the interface language is written right to left (the language chosen, or Windows' when it follows the system).
+    pub fn rtl_language(&self) -> bool {
+        match self.language {
+            Lang::System => crate::i18n::active().is_rtl(),
+            lang => lang.is_rtl(),
+        }
+    }
+
+    /// Whether the right-to-left layout is on: a right-to-left language and its switch (Settings › General › Language).
+    pub fn rtl_active(&self) -> bool {
+        self.rtl_enabled && self.rtl_language()
+    }
+
+    /// Whether the dock's apps line up from the right (`rtl_dock_apps`, while the right-to-left layout is on).
+    pub fn rtl_dock_apps_active(&self) -> bool {
+        self.rtl_active() && self.rtl_dock_apps
+    }
+
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
+        // The right-to-left layout after the language it follows (vendor/gpui-pre/src/rtl.rs, rf_win::dock::layout). Not in
+        // a test build: the setting is the process's, and tests lay elements out on threads of their own.
+        let rtl = self.rtl_active();
+        #[cfg(not(test))]
+        gpui_kit::set_layout_rtl(rtl && self.rtl_windows);
+        rf_win::dock::layout::set_mirrored(rtl && self.mirror_dock_rtl);
+        rf_win::dock::layout::set_sides_reversed(self.rtl_dock_apps_active());
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());

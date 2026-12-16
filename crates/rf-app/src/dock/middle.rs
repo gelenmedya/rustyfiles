@@ -397,6 +397,11 @@ impl MiddleIsland {
         // docks kept them in the middle island, so the setting worked on the main monitor only)
         let left = if cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
         model::drop_lone_separator(&mut items);
+        // In a right-to-left layout the apps line up from the right (Settings › General › Language): the list itself is
+        // turned round, so every place, click, magnification and preview still goes by the order the island draws
+        if cx.try_global::<Settings>().is_some_and(Settings::rtl_dock_apps_active) {
+            items.reverse();
+        }
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);
         let attention_changed = wanting != self.wanting;
@@ -1099,7 +1104,10 @@ impl MiddleIsland {
     /// Win+1 .. Win+9 (issue 91): the `n`-th app of the island (pinned or running; the places and the separator do not count), as a
     /// click on its icon: it starts, comes to the front, or goes down when it is in front, as on Windows' taskbar.
     pub(super) fn open_app_number(&mut self, n: usize, cx: &mut Context<Self>) {
-        if let Some(ix) = nth_app(&self.items, n) {
+        // (with the apps lined up from the right, the first is the one at the right end)
+        let from_right = cx.try_global::<Settings>().is_some_and(Settings::rtl_dock_apps_active);
+        let ix = if from_right { nth_app_from_end(&self.items, n) } else { nth_app(&self.items, n) };
+        if let Some(ix) = ix {
             self.click(ix, cx);
         }
     }
@@ -1218,6 +1226,11 @@ impl MiddleIsland {
     fn begin_drag(&mut self, ix: usize, x: f32, cx: &mut Context<Self>) {
         // "Simgeleri kilitle": the press stays a press
         if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_lock_icons) {
+            return;
+        }
+        // The order a drop writes is counted with the pinned apps first; with the apps lined up from the right the list is
+        // turned round, so an icon is not carried (Settings says so beside the switch)
+        if cx.try_global::<crate::settings::Settings>().is_some_and(crate::settings::Settings::rtl_dock_apps_active) {
             return;
         }
         let dur = if crate::settings::animations() { reorder::SLIDE_MS } else { 0 };
@@ -1455,6 +1468,9 @@ struct Draw {
 
 impl Render for MiddleIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An island counts its clicks, its magnification and its region from its left edge, so its own layout stays left
+        // to right in a right-to-left interface; the dock mirrors where the islands stand instead (host.rs, `geo_for`)
+        window.keep_left_to_right(true);
         let env = host::env_on(self.mon, cx);
         let mon = self.mon;
         let vertical = host::vertical(cx);
@@ -2139,6 +2155,11 @@ fn wanting_attention(items: &[DockItem]) -> Vec<String> {
 /// The index of the `n`-th app among the island's items (0-based; places and separators are skipped).
 fn nth_app(items: &[DockItem], n: usize) -> Option<usize> {
     items.iter().enumerate().filter(|(_, i)| matches!(i, DockItem::App(_))).nth(n).map(|(ix, _)| ix)
+}
+
+/// The index of the `n`th app counted from the end (the apps lined up from the right).
+fn nth_app_from_end(items: &[DockItem], n: usize) -> Option<usize> {
+    items.iter().enumerate().rev().filter(|(_, i)| matches!(i, DockItem::App(_))).nth(n).map(|(ix, _)| ix)
 }
 
 /// Takes the pinned apps that are not running out of `items` (in their order), for the left island; the rest stay as they were.

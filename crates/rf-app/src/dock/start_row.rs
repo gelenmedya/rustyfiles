@@ -131,12 +131,15 @@ impl StartView {
     /// given the dock's text size, its inset is taken back, and the word is drawn here, as the island draws it, while nothing is typed
     /// (the input's own placeholder is empty in this row, `sync_placeholder`). `grow` is the glass's progress: the field widens by it.
     pub(super) fn render_row_field(&mut self, layout: Layout, alpha: f32, grow: f32, pal: Palette, cx: &App) -> Div {
-        let [x, y, _, h] = layout.field;
+        let [_, y, _, h] = layout.field;
         let w = layout.field_width(grow);
+        // (in a row read right to left the field keeps its right edge, and its picture and word stand at its right end)
+        let x = layout.field_left(w);
+        let rev = layout.field_from_right;
         let k = layout.field_k;
         let secondary = pal.text_secondary().hsla();
         let word = self.input.read(cx).value().is_empty().then(|| {
-            div().absolute().left_0().top_0().bottom_0().flex().items_center().text_size(px(14. * k)).text_color(secondary).child(placeholder_for(FieldAt::Bottom))
+            div().absolute().when(!rev, |d| d.left_0()).when(rev, |d| d.right_0()).top_0().bottom_0().flex().items_center().text_size(px(14. * k)).text_color(secondary).child(placeholder_for(FieldAt::Bottom))
         });
         h_flex()
             .absolute()
@@ -147,6 +150,7 @@ impl StartView {
             .px(px(plan::FIELD_PAD_X * k))
             .gap(px(plan::FIELD_GAP * k))
             .items_center()
+            .when(rev, |d| d.flex_row_reverse())
             .rounded_full()
             .bg(pal.field_fill().hsla())
             .opacity(alpha)

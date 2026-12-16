@@ -3452,5 +3452,16 @@ pub const EN: &[(&str, &str)] = &[
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
+    ("Pil azaldı", "Battery low"),
+    ("Pilde", "On battery"),
+    ("Çıkarılabilir", "Safe to remove"),
+    ("Sağdan sola düzen (RTL)", "Right-to-left layout (RTL)"),
+    ("Arapça gibi sağdan sola yazılan diller için. Açıkken aşağıdaki seçenekler neyin yansıtılacağını belirler.", "For languages written right to left, such as Arabic. While it is on, the options below choose what is mirrored."),
+    ("Pencereleri yansıt", "Mirror the windows"),
+    ("Kenar çubuğu sağa, pencere düğmeleri sola geçer; düğmeler ve sütunlar ters sıraya girer.", "The sidebar goes to the right and the window buttons to the left; buttons and columns turn round."),
+    ("Dock'un iki ucunu değiştir", "Swap the Dock's ends"),
+    ("Alttaki Dock'ta Başlat ve arama sağ uca, saat ve bildirimler sol uca geçer.", "On the bottom Dock, Start and search go to the right end, the clock and the notifications to the left end."),
+    ("Dock simgelerini sağdan sola diz", "Line the Dock's icons up from the right"),
+    ("Sabitlenen uygulamalar sağdan başlar; Başlat ve saat adaları da sağdan sola dizilir. Bu açıkken simgeler sürüklenerek yeniden sıralanamaz.", "Pinned apps start at the right; the Start and clock islands also read right to left. While this is on, icons cannot be dragged into another order."),
 ];
 

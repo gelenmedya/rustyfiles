@@ -334,6 +334,7 @@ impl RightIsland {
     fn status_target(&self, cursor: (i32, i32), cx: &App) -> Option<usize> {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let (first, step, button, glass) = self.status_geo(cx)?;
+        let cursor = sided_cursor(cursor, glass);
         let near = cursor.1 >= glass.top - glass.height() && cursor.1 < glass.bottom + glass.height() && cursor.0 >= glass.left - step && cursor.0 < glass.right + step;
         near.then(|| status_order::drop_index(self.status_buttons(cx).len(), first, step, button, cursor.0))
     }
@@ -342,6 +343,7 @@ impl RightIsland {
     fn status_hit(&self, which: Status, cursor: (i32, i32), cx: &App) -> bool {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
+        let cursor = sided_cursor(cursor, glass);
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
         rf_win::dock::layout::Rect::from_xywh(first + i as i32 * step, glass.top + (glass.height() - button) / 2, button, button).contains(cursor.0, cursor.1)
     }
@@ -597,6 +599,24 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
+        let boxes = self.controls_ltr(cx);
+        self.sided_boxes(boxes, cx)
+    }
+
+    /// rustyfiles: `boxes` (counted from the glass's left edge, in the left-to-right row's order) as they stand: mirrored across the island
+    /// while its row reads right to left (`layout::sides_active`; the row is drawn turned round then, each gap on the other side).
+    fn sided_boxes(&self, mut boxes: Vec<[f32; 4]>, cx: &App) -> Vec<[f32; 4]> {
+        if rf_win::dock::layout::sides_active() {
+            let width = self.wanted_width(cx);
+            for b in &mut boxes {
+                b[0] = width - b[0] - b[2];
+            }
+        }
+        boxes
+    }
+
+    /// The boxes of the left-to-right row (`controls`).
+    fn controls_ltr(&self, cx: &App) -> Vec<[f32; 4]> {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
             let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
@@ -677,6 +697,8 @@ impl RightIsland {
             }
             _ => return None,
         };
+        // (a row read right to left: the box mirrored across the island, `sided_boxes`)
+        let b = self.sided_boxes(vec![b], cx)[0];
         let d = |v: f32| rf_win::dock::layout::px(v, unit);
         let edge = super::host::dock_edge(cx);
         let logical = rf_win::dock::layout::edge_axes(glass, edge);
@@ -892,14 +914,18 @@ fn show_desktop_on(cx: &App) -> bool {
 
 /// The "Show desktop" strip: a thin bar with a hairline on its left, as at the end of Windows' taskbar. A click minimizes every window
 /// and shows the desktop, the next one brings them back (Win+D's own toggle, `shell::keylayer`).
-fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement {
+fn show_desktop_strip(pal: Palette, k: f32, vertical: bool, rev: bool) -> impl IntoElement {
+    // (`rev`: the island's row reads right to left, so the strip stands at its left end, its gap and its line on its right)
     div()
         .id("dock-show-desktop")
-        .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px(plan::SHOW_DESKTOP_W * k)).h(px(plan::BUTTON * k)))
+        .when(!vertical && !rev, |d| d.ml(px(plan::RIGHT_GAP * k)))
+        .when(rev, |d| d.mr(px(plan::RIGHT_GAP * k)))
+        .when(!vertical, |d| d.w(px(plan::SHOW_DESKTOP_W * k)).h(px(plan::BUTTON * k)))
         .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px(plan::SHOW_DESKTOP_W * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
-        .border_l_1()
+        .when(!rev, |d| d.border_l_1())
+        .when(rev, |d| d.border_r_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
         .on_click(|_, _, _| crate::shell::keylayer::toggle_show_desktop())
@@ -1062,6 +1088,9 @@ fn open_output_devices(cx: &mut App) {
 
 impl Render for RightIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An island counts its clicks, its magnification and its region from its left edge, so its own layout stays left
+        // to right in a right-to-left interface; the dock mirrors where the islands stand instead (host.rs, `geo_for`)
+        window.keep_left_to_right(true);
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         // While a panel's glass has grown out of this island (grow_host.rs) the island's own glass is put away and the whole row stays on
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
@@ -1085,6 +1114,10 @@ impl Render for RightIsland {
         }
         let (mon, home) = (self.mon, self.mon.is_home());
         let vertical = super::host::vertical(cx);
+        // The row reads right to left (`layout::sides_active`): the tray at the island's right end, then the island's own
+        // buttons, the clock and the bell towards the left. The row is turned round and each gap moves to the other side of its element,
+        // so every box is the left-to-right one mirrored across the island (`sided_boxes`, `rf_win::dock::tray_strip::cell_rect`).
+        let rev = !vertical && rf_win::dock::layout::sides_active();
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
         let badge = super::notif_state::badge(cx);
@@ -1116,11 +1149,13 @@ impl Render for RightIsland {
         let clock = v_flex()
             .id("dock-clock")
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
-            .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
+            .when(!vertical && !rev, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)))
+            .when(rev, |d| d.mr(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)))
+            .when(!vertical, |d| d.w(px(plan::clock_width(&self.lines) * k)))
             .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
             .h(px(clock_h * k))
             .px(px(plan::CLOCK_PAD / 2.0 * k))
-            .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())
+            .when(!vertical && !rev, |d| d.items_end()).when(rev, |d| d.items_start()).when(vertical, |d| d.items_center())
             .justify_center()
             .rounded(px(8. * k))
             .cursor_pointer()
@@ -1139,7 +1174,7 @@ impl Render for RightIsland {
         // colour stands where it would land (as in the tray strip beside them).
         let dragged = self.status_press.as_ref().filter(|p| p.press.dragging).map(|p| (p.which, p.target));
         let status_row = (!buttons.is_empty()).then(|| {
-            let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col());
+            let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col()).when(rev, |d| d.flex_row_reverse());
             for (i, which) in buttons.iter().copied().enumerate() {
                 let button = match which {
                     Status::Eject => icon_button("dock-eject", L::Eject, pal, k).into_any_element(),
@@ -1156,7 +1191,8 @@ impl Render for RightIsland {
                 };
                 row = row.child(
                     div()
-                        .when(!vertical, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k))).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(!vertical && !rev, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(rev, |d| d.mr(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k))).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
                         .when(dragged.is_some_and(|(w, _)| w == which), |d| d.opacity(0.35))
                         .id(("dock-status", i))
                         .on_hover(cx.listener(move |me, on: &bool, _, cx| me.own_hover(OwnTip::Status(which), *on, cx)))
@@ -1183,13 +1219,13 @@ impl Render for RightIsland {
             {
                 let x = insert as f32 * (plan::BUTTON + plan::RIGHT_GAP) - plan::RIGHT_GAP / 2.0;
                 let accent: Hsla = gpui_kit::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
-                row = row.child(div().absolute().when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
+                row = row.child(div().absolute().when(!vertical && !rev, |d| d.left(px(x * k - 1.0))).when(rev, |d| d.right(px(x * k - 1.0))).when(!vertical, |d| d.top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
             }
             row
         });
 
         // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); the primary monitor's
-        let tray = if home { super::tray_strip::strip_element(pal, cx) } else { None };
+        let tray = if home { super::tray_strip::strip_element(pal, rev, cx) } else { None };
 
         // (keys are listened to, and focus tracked, only while a strip is drawn)
         let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
@@ -1214,19 +1250,20 @@ impl Render for RightIsland {
             h_flex()
                 .size_full()
                 .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
+                .when(rev, |d| d.flex_row_reverse())
                 .items_center()
                 .children(tray)
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)
                 .when(!buttons.is_empty(), |d| {
-                    d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+                    d.child(div().when(!vertical && !rev, |d| d.ml(px(plan::RIGHT_SEP_GAP * k))).when(rev, |d| d.mr(px(plan::RIGHT_SEP_GAP * k))).when(!vertical, |d| d.w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
                 .child(clock)
                 .when(self.content.bell, |d| {
                     d.child(
                         div()
                             .id("dock-bell-tip")
-                            .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k))).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
+                            .when(!vertical && !rev, |d| d.ml(px(plan::RIGHT_GAP * k))).when(rev, |d| d.mr(px(plan::RIGHT_GAP * k))).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Bell, *on, cx)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
                             .child(bell_button(pal, badge, k, move |cx| open_notifications(mon, cx))),
@@ -1238,11 +1275,17 @@ impl Render for RightIsland {
                             .id("dock-show-desktop-tip")
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::ShowDesktop, *on, cx)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
-                            .child(show_desktop_strip(pal, k, vertical)),
+                            .child(show_desktop_strip(pal, k, vertical, rev)),
                     )
                 }),
         )
     }
+}
+
+/// The pointer at `cursor` (device px) counted as in the left-to-right row: mirrored across the island's `glass` while its row
+/// reads right to left (`layout::sides_active`), so the buttons' places worked out from the glass's left edge still hold.
+fn sided_cursor(cursor: (i32, i32), glass: rf_win::dock::layout::Rect) -> (i32, i32) {
+    if rf_win::dock::layout::sides_active() { (rf_win::dock::layout::flip_x_in(glass, cursor.0), cursor.1) } else { cursor }
 }
 
 /// Classifies a hit control index on the home right island into its menu spot.

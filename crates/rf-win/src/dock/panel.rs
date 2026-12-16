@@ -28,6 +28,18 @@ pub enum Side {
     Right,
 }
 
+impl Side {
+    /// The side on screen: swapped while the bottom dock is mirrored (`layout::mirror_active`), so a panel lines up with its
+    /// island's outer edge wherever the island stands.
+    pub fn on_screen(self) -> Side {
+        match (self, super::layout::mirror_active()) {
+            (Side::Left, true) => Side::Right,
+            (Side::Right, true) => Side::Left,
+            (side, false) => side,
+        }
+    }
+}
+
 /// A panel's name. Only one panel is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PanelId(pub &'static str);
@@ -49,7 +61,8 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
     let h = px(size.1, scale).clamp(1, room);
     let bottom = glass.top - px(GAP, scale);
     let top = (bottom - h).max(work.top);
-    let wanted = match side {
+    // (on a mirrored dock the left island stands at the right end, and its panels line up with its right edge)
+    let wanted = match side.on_screen() {
         Side::Left => glass.left,
         Side::Right => glass.right - w,
     };

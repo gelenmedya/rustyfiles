@@ -659,7 +659,9 @@ pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
 
 /// The strip for the right island: the cells, the chevron (when the overflow panel holds something) and the thin separator after them.
 /// `None` when there is nothing to show (no source, the host off, no icon): the island is then what it was without a strip.
-pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
+/// `rev`: the island's row reads right to left: the cells are counted from the strip's right edge and the separator stands
+/// before them, so each cell is where `rf_win::dock::tray_strip::cell_rect` tells the programs it is.
+pub fn strip_element(pal: Palette, rev: bool, cx: &App) -> Option<AnyElement> {
     let st = cx.try_global::<TrayState>()?;
     if st.snap.is_none() || (st.lay.visible.is_empty() && !st.lay.chevron) {
         return None;
@@ -686,7 +688,8 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let cell = div()
             .id(("tray-cell", j))
             .absolute()
-            .when(!vertical, |d| d.left(px(bx * k)).top(px(by * k)).w(px(bw * k)).h(px(bh * k)))
+            .when(!vertical && !rev, |d| d.left(px(bx * k))).when(rev, |d| d.right(px(bx * k)))
+            .when(!vertical, |d| d.top(px(by * k)).w(px(bw * k)).h(px(bh * k)))
             .when(vertical, |d| d.top(px(bx * k)).left(px(by * k)).h(px(bw * k)).w(px(bh * k)))
             .flex()
             .items_center()
@@ -713,7 +716,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         // (at the cell it goes before; after the last cell, at that cell's right edge)
         let [bx, by, bw, bh] = if drop_at < n { ts::cell_box(drop_at) } else { n.checked_sub(1).map(ts::cell_box).map_or([0.0, 0.0, 0.0, ts::CELL], |b| [b[0] + b[2], b[1], 0.0, b[3]]) };
         let _ = bw;
-        row = row.child(div().absolute().when(!vertical, |d| d.left(px(bx * k - 1.0)).top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
+        row = row.child(div().absolute().when(!vertical && !rev, |d| d.left(px(bx * k - 1.0))).when(rev, |d| d.right(px(bx * k - 1.0))).when(!vertical, |d| d.top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
     }
     // (the chevron stands only while the overflow panel holds something: with every icon on the strip there is nothing behind it)
     if st.lay.chevron {
@@ -722,7 +725,8 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let chevron = div()
             .id("tray-chevron")
             .absolute()
-            .when(!vertical, |d| d.left(px(ts::chevron_x(n) * k)).top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
+            .when(!vertical && !rev, |d| d.left(px(ts::chevron_x(n) * k))).when(rev, |d| d.right(px(ts::chevron_x(n) * k)))
+            .when(!vertical, |d| d.top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
             .when(vertical, |d| d.top(px(ts::chevron_x(n) * k)).left(px((ts::strip_h() - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
             .flex()
             .items_center()
@@ -739,7 +743,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
     Some(
         div()
             .flex()
-            .when(!vertical, |d| d.flex_row()).when(vertical, |d| d.flex_col())
+            .when(!vertical && !rev, |d| d.flex_row()).when(rev, |d| d.flex_row_reverse()).when(vertical, |d| d.flex_col())
             .items_center()
             .flex_shrink_0()
             .child(row)

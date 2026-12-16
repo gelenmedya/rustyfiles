@@ -71,10 +71,12 @@ impl Lang {
     }
 
     /// Every language offered: Turkish, English, then the locale files, by name. Right-to-left
-    /// languages are left out until GPUI lays text out right to left (they draw reversed now).
+    /// languages are offered too: the GPUI fork places the glyphs of a right-to-left run from the
+    /// right (its FORK.md, "Right-to-left glyph runs"), so Arabic, Hebrew and Persian words read
+    /// the right way, and [`set`] lays the windows out mirrored for them.
     pub fn all() -> Vec<Lang> {
         let mut v = vec![Lang::Tr, Lang::En];
-        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).filter(|l| !l.is_rtl()).collect();
+        let mut others: Vec<Lang> = (0..LOCALES.len() as u16).map(Lang::Other).collect();
         others.sort_by_key(|l| l.native_name().to_lowercase());
         v.extend(others);
         v
@@ -82,12 +84,13 @@ impl Lang {
 }
 
 impl Lang {
-    fn is_rtl(self) -> bool {
+    /// Written right to left (Arabic, Hebrew, Persian).
+    pub fn is_rtl(self) -> bool {
         RTL.contains(&self.code())
     }
 }
 
-/// Written right to left; translated, but not offered yet (see [`Lang::all`]).
+/// The languages written right to left.
 const RTL: &[&str] = &["ar", "he-IL", "fa-IR"];
 
 impl Serialize for Lang {
@@ -161,8 +164,8 @@ fn match_tag(tag: &str) -> Lang {
     match lang {
         "tr" => return Lang::Tr,
         "en" if lower != "en-gb" => return Lang::En,
-        // right to left: English until GPUI can draw it
-        "ar" | "he" | "iw" | "fa" => return Lang::En,
+        // Hebrew's old tag ("iw-IL") is the "he-IL" file
+        "iw" => return LOCALES.iter().position(|l| l.0 == "he-IL").map_or(Lang::En, |i| Lang::Other(i as u16)),
         _ => {}
     }
     let pick = |code: &str| LOCALES.iter().position(|l| l.0.eq_ignore_ascii_case(code)).map(|i| Lang::Other(i as u16));
@@ -483,9 +486,13 @@ mod tests {
         for l in Lang::all() {
             assert_eq!(Lang::from_code(l.code()), l);
             assert!(!l.native_name().is_empty());
-            assert!(!l.is_rtl());
         }
-        assert_eq!(match_tag("ar-SA"), Lang::En);
+        // right to left: offered, and picked for a Windows in that language
+        let ar = Lang::from_code("ar");
+        assert!(ar.is_rtl() && Lang::all().contains(&ar));
+        assert_eq!(match_tag("ar-SA"), ar);
+        assert_eq!(match_tag("ar-EG"), ar);
+        assert_eq!(match_tag("iw-IL"), Lang::from_code("he-IL"));
         if let Some(i) = LOCALES.iter().position(|l| l.0 == "de-DE") {
             assert_eq!(match_tag("de-AT"), Lang::Other(i as u16));
         }

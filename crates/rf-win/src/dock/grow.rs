@@ -77,7 +77,8 @@ pub enum Corner {
 
 impl From<Side> for Corner {
     fn from(side: Side) -> Corner {
-        match side {
+        // (a mirrored dock grows its panels from the outer corner of the island where it now stands)
+        match side.on_screen() {
             Side::Left => Corner::BottomLeft,
             Side::Right => Corner::BottomRight,
         }
