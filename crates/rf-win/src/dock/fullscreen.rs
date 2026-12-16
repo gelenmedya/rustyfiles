@@ -166,7 +166,7 @@ pub const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 /// `Shell_LightDismissOverlay` is the invisible, click-catching sheet Windows lays over every monitor behind the clipboard (Win+V)
 /// and emoji (Win+.) panels so a click outside closes them: it covers the screen without a title bar, so it looked like a full-screen
 /// program and the dock hid on the monitors where the panel was not (issues 1538, 1695).
-pub const SHELL_CLASSES: [&str; 9] = [
+pub const SHELL_CLASSES: [&str; 10] = [
     "Shell_LightDismissOverlay",
     "Progman",
     "WorkerW",
@@ -175,6 +175,8 @@ pub const SHELL_CLASSES: [&str; 9] = [
     "Windows.UI.Core.CoreWindow",
     "XamlExplorerHostIslandWindow",
     "MultitaskingViewFrame",
+    // During Win+Ctrl+Left/Right the centre probe can hit Explorer's borderless switcher on each monitor (#2675).
+    "VirtualDesktopHotkeySwitcher",
     "TaskListThumbnailWnd",
 ];
 
@@ -607,6 +609,18 @@ mod tests {
         f.caption = false;
         f.shell = is_shell_class("Shell_LightDismissOverlay");
         assert!(!is_fullscreen(Some(&f), Rect::new(0, 0, 2560, 1440)));
+    }
+
+    #[test]
+    fn switching_virtual_desktops_does_not_hide_the_dock_on_any_monitor() {
+        // Explorer covered each of three monitors with a separate popup (#2675).
+        for left in [-1920, 0, 1920] {
+            let monitor = Rect::new(left, 0, left + 1920, 1080);
+            let popup = Foreground { borderless_popup: true, ..fg(monitor) };
+            assert!(is_fullscreen(Some(&popup), monitor));
+            let switcher = Foreground { shell: is_shell_class("VirtualDesktopHotkeySwitcher"), ..popup };
+            assert!(!is_fullscreen(Some(&switcher), monitor));
+        }
     }
 
     #[test]
