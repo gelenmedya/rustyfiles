@@ -2024,6 +2024,8 @@ pub const EN: &[(&str, &str)] = &[
     // (the charge limit's words: written in English in both places, the Turkish is the maintainer's to give)
     ("Protected", "Protected"),
     ("Charge limit", "Charge limit"),
+    ("Battery as a filled block", "Battery as a filled block"),
+    ("The battery button is a rounded block filled as far as the level, with the number in it and a bolt while charging, a shield while the charge limit holds the battery, a leaf with battery saver. Only on computers with a battery.", "The battery button is a rounded block filled as far as the level, with the number in it and a bolt while charging, a shield while the charge limit holds the battery, a leaf with battery saver. Only on computers with a battery."),
     ("Pil", "Battery"),
     ("Ses aygıtı", "Sound device"),
     ("Şimdi çalıyor", "Now playing"),

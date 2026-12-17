@@ -1030,8 +1030,36 @@ pub fn battery_badge(s: &BatterySnapshot, limited: bool) -> Option<L> {
 pub enum BatteryTone {
     Plain,
     Charging,
+    /// Held by the charge limit (the battery block's blue: `battery_block`; `battery_tone` never says it).
+    Protected,
     Low,
     Critical,
+}
+
+/// The battery button with `dock_battery_block` on, drawn as Samsung's One UI 7 draws its status bar battery: a rounded block whose
+/// background fills from the left as far as the level, with the number in it and before the number a small picture of the state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatteryBlock {
+    /// How far the background is filled, 0..=1.
+    pub fill: f32,
+    /// The number in it ("85"), without the percent sign as on the phone; empty when Windows does not know the level.
+    pub number: String,
+    /// A bolt while it charges, the shield while the charge limit holds it, a leaf with battery saver.
+    pub glyph: Option<L>,
+    /// The fill's colour: the text's, green while it charges, blue while the limit holds it, orange and red as it runs low.
+    pub tone: BatteryTone,
+}
+
+pub fn battery_block(s: &BatterySnapshot, limited: bool) -> BatteryBlock {
+    let held = battery_held(s, limited);
+    BatteryBlock {
+        fill: s.percent.map_or(0.0, |p| f32::from(p.min(100)) / 100.0),
+        number: s.percent.map(|p| p.to_string()).unwrap_or_default(),
+        // (the block shows no symbol, so the bolt is its picture too)
+        glyph: if s.charging && !held { Some(L::Zap) } else { battery_badge(s, limited) },
+        // (held at the limit the firmware may still say "charging": it is not, so not green but the charge limit's blue)
+        tone: if held { BatteryTone::Protected } else { battery_tone(s) },
+    }
 }
 
 /// The battery's tone, from its last reading. 25 % and 15 % are where the orange and the red start.
@@ -1726,6 +1754,19 @@ mod tests {
         assert_eq!(battery_text(&bat(Some(80), false, true, false), true, EN).subtitle, "80% · Protected");
         assert_eq!(battery_text(&bat(Some(60), true, true, false), true, EN).subtitle, "60% · Charging");
         assert_eq!(battery_text(&bat(Some(60), false, false, false), true, EN).subtitle, "60%");
+    }
+
+    #[test]
+    fn the_battery_block_fills_to_the_level_and_says_the_state_before_the_number() {
+        let held = battery_block(&bat(Some(80), true, true, false), true);
+        assert_eq!(held, BatteryBlock { fill: 0.8, number: "80".into(), glyph: Some(L::ShieldCheck), tone: BatteryTone::Protected }, "held: blue, not green");
+        let charging = battery_block(&bat(Some(45), true, true, false), true);
+        assert_eq!((charging.glyph, charging.tone), (Some(L::Zap), BatteryTone::Charging));
+        let low = battery_block(&bat(Some(12), false, false, false), false);
+        assert_eq!((low.glyph, low.tone, low.number.as_str()), (None, BatteryTone::Critical, "12"));
+        assert_eq!(battery_block(&bat(Some(30), false, false, true), false).glyph, Some(L::Leaf));
+        let unknown = battery_block(&bat(None, false, true, false), false);
+        assert_eq!((unknown.fill, unknown.number.as_str()), (0.0, ""));
     }
 
     #[test]

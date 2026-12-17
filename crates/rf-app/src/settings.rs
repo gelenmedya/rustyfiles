@@ -1943,6 +1943,10 @@ pub struct Settings {
     /// The battery button shows the percentage under its symbol, and both take a colour when it runs low or charges (off). A user
     /// on Discord, 2026-12-05: "I forget to charge my laptop because the icon remains white and with no battery level".
     pub dock_battery_level: bool,
+    /// The battery button is a rounded block filled as far as the level, with the number and a small picture of the state (a bolt,
+    /// the charge limit's shield, battery saver's leaf) in it, as Samsung's One UI 7 draws its battery (off). Asked for with the
+    /// charge limit: the state pictures could not be made out on the small symbol.
+    pub dock_battery_block: bool,
     /// The app's name under each icon of the middle island (off). Issue 137: "would really like to see app names under the icon".
     pub dock_labels: bool,
     /// One colour for the Dock's text, `#RRGGBB` (empty: the look's own, light on dark glass and dark on light glass). A user wanted
@@ -2589,6 +2593,7 @@ impl Default for Settings {
             dock_clock_seconds: false,
             dock_clock_hide_date: false,
             dock_battery_level: false,
+            dock_battery_block: false,
             dock_labels: false,
             dock_text_color: String::new(),
             dock_pins_left: false,
