@@ -378,34 +378,52 @@ fn note_setting(title: &str, desc: Option<&str>) {
 }
 
 /// The words people use for a setting when they ask for it (on Discord and GitHub, December 2026) that its own title and description
-/// do not hold: the search finds the setting by them too, in English and in Turkish. Keyed by the setting's title (its Turkish
+/// do not hold: the search finds the setting by them too, in English, Turkish and Russian. Keyed by the setting's title (its Turkish
 /// source text, as drawn); a test checks that every title still exists.
 const SEARCH_WORDS: &[(&str, &str)] = &[
-    ("Arka plan malzemesi", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım"),
-    ("Açılır menü malzemesi", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık"),
-    ("Düz arka plan", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü"),
-    ("Simge büyütme", "zoom magnify hover grow bigger animation icons taskbar yakınlaştır büyüt büyüme hover animasyon simge görev çubuğu"),
-    ("Pencere büyütüldüğünde dock'u incelt", "zoom grow hover bigger smaller shrink taskbar animation maximized büyüme küçülme görev çubuğu animasyon"),
-    ("Windows görev çubuğu tamamen gizli kalsın", "taskbar slides pops up auto-hide autohide windows taskbar shows görev çubuğu otomatik gizle çıkıyor beliriyor"),
-    ("Dock'u otomatik gizle", "taskbar auto-hide autohide hide görev çubuğu otomatik gizle sakla"),
-    ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),
-    ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı"),
-    ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi"),
-    ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş"),
-    ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
-    ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
-    ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),
-    ("Sağ tık menüsünde her zaman tüm komutlar", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur"),
-    ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt"),
-    ("Hızlı dosya işlemleri", "copy move speed slow stuck engine kopyala taşı hız yavaş takılıyor motor"),
-    ("Başka yerden açılan klasörler", "new tab new window separate windows open folder tabs explorer win+e double click desktop yeni sekme yeni pencere ayrı pencere klasör aç sekmeler masaüstü"),
-    ("Varsayılan dosya yöneticisi olarak ayarla", "default file explorer win+e replace explorer open folders varsayılan dosya gezgini explorer yerine"),
-    ("Explorer'da açılan klasör pencereleri", "file explorer windows replace explorer catch dosya gezgini explorer yerine"),
-    ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
-    ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
-    ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
-    ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
-    ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
+    ("Arka plan malzemesi", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım стекло прозрачный размытие акрил слюда непрозрачный скриншот демонстрация экрана"),
+    ("Açılır menü malzemesi", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık стекло прозрачный размытие контекстное меню правая кнопка"),
+    ("Düz arka plan", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü стекло прозрачный размытие непрозрачный панель задач скриншот демонстрация экрана убрать прозрачность"),
+    ("Simge büyütme", "zoom magnify hover grow bigger animation icons taskbar yakınlaştır büyüt büyüme hover animasyon simge görev çubuğu увеличение значков значки иконки растут при наведении ховер анимация док панель задач"),
+    ("Pencere büyütüldüğünde dock'u incelt", "zoom grow hover bigger smaller shrink taskbar animation maximized büyüme küçülme görev çubuğu animasyon док растет уменьшается тонкий развернутое окно на весь экран"),
+    ("Windows görev çubuğu tamamen gizli kalsın", "taskbar slides pops up auto-hide autohide windows taskbar shows görev çubuğu otomatik gizle çıkıyor beliriyor панель задач windows всплывает показывается автоскрытие скрыть совсем"),
+    ("Dock'u otomatik gizle", "taskbar auto-hide autohide hide görev çubuğu otomatik gizle sakla док автоскрытие скрывать панель задач прячется"),
+    ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi размер дока больше меньше значки масштаб панель задач"),
+    ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı трей значки тесно область уведомлений системный трей расстояние"),
+    ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi диспетчер задач taskmgr ctrl shift esc процессы"),
+    ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş диспетчер задач горячие клавиши сочетание"),
+    ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu размер папок сколько весит папка столбец размер"),
+    ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel миниатюры превью картинки изображения фото эскизы"),
+    ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme пробел предпросмотр быстрый просмотр quick look"),
+    ("Sağ tık menüsünde her zaman tüm komutlar", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur контекстное меню правая кнопка нет пунктов отсутствуют команды shift создать ярлык"),
+    ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt анимации движение эффекты отключить уменьшить"),
+    ("Hızlı dosya işlemleri", "copy move speed slow stuck engine kopyala taşı hız yavaş takılıyor motor копирование перемещение скорость медленно зависло движок"),
+    ("Başka yerden açılan klasörler", "new tab new window separate windows open folder tabs explorer win+e double click desktop yeni sekme yeni pencere ayrı pencere klasör aç sekmeler masaüstü новая вкладка новое окно отдельные окна папка открывается браузер рабочий стол двойной щелчок"),
+    ("Varsayılan dosya yöneticisi olarak ayarla", "default file explorer win+e replace explorer open folders varsayılan dosya gezgini explorer yerine файловый менеджер по умолчанию проводник explorer win+e заменить"),
+    ("Explorer'da açılan klasör pencereleri", "file explorer windows replace explorer catch dosya gezgini explorer yerine проводник explorer окна папок перехватывать заменить"),
+    ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat оболочка shell explorer.exe заменить проводник рабочий стол панель задач пуск"),
+    ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış фон трей быстрый запуск win+e скорость закрыл окно работает"),
+    ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış автозапуск загрузка вход в систему старт windows"),
+    ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı звук громкость правая кнопка меню устройства вывода динамики микшер"),
+    ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay выключение перезагрузка подтверждение спрашивает питание"),
+    ("Öğeleri tek tıklamayla aç", "single click double click один клик двойной щелчок открывать папки одним кликом нажатием сразу главная быстрый доступ плитки"),
+    ("Alt+Tab'da cam arka plan", "alt tab стекло прозрачный жидкое стекло убрать прозрачность сплошной фон переключатель окон"),
+    ("Kenar çubuğu: Ağ", "сеть боковая панель убрать скрыть сетевое окружение sidebar network"),
+    ("Açılışta sekmeleri geri yükle", "вкладки при запуске восстанавливать закрытые возвращаются стартовая страница continue where left off"),
+    ("Dosya uzantılarını göster", "расширения файлов показывать скрывать .txt .exe тип файла"),
+    ("Silmeden önce onay iste", "подтверждение удаления спрашивает перед удалением корзина"),
+    ("Önizleme paneli", "предпросмотр панель справа превью preview pane"),
+    ("Açık / koyu tema", "тема темная светлая оформление dark light mode ночной режим"),
+    ("Tema", "тема оформление цвета темная светлая"),
+    ("Yazı tipi", "шрифт размер текста font"),
+    ("Akıcı kaydırma", "плавная прокрутка скролл мышь колесо smooth scrolling"),
+    ("Kaydırma çubuğu hep görünsün", "полоса прокрутки скроллбар всегда показывать scrollbar"),
+    ("Simge boyutu", "размер значков иконок крупные мелкие icon size"),
+    ("Varsayılan simge boyutu", "размер значков по умолчанию иконки крупные мелкие"),
+    ("Dil / Language", "язык интерфейса русский english language"),
+    ("Tepsi iki satırda", "трей два ряда значки область уведомлений"),
+    ("Sabitlenenler", "закрепленные избранное быстрый доступ pinned"),
+    ("Hızlı Erişim", "быстрый доступ главная плитки загрузки документы рабочий стол quick access"),
 ];
 
 /// [`SEARCH_WORDS`] of a setting by its title as drawn, in whatever language is active ("" when it has none).
@@ -413,25 +431,79 @@ fn search_words(title: &str) -> &'static str {
     SEARCH_WORDS.iter().find(|(t, _)| *t == title || crate::i18n::t(t) == title).map_or("", |(_, w)| w)
 }
 
-/// The settings whose title, description or [`SEARCH_WORDS`] have every word of `query` (case-insensitive). The name and blurb of
-/// the sub-page a setting lives on count too (issue 3448): "HyperMouse" and "hyper mouse" find that page's settings although
-/// neither setting spells the page's name, and "Scrolling and mouse" finds the one setting on that page.
+/// The settings a query finds, best first (issue 3546). A setting whose title, description or [`SEARCH_WORDS`] hold every word
+/// of the query (case-insensitive) is an exact result, and exact results keep their page order, as before. When nothing matches
+/// every word, the settings matching the most words come back ranked instead of an empty list, so one wrong word no longer hides
+/// everything; a word one typo away from a word of the setting (four letters or more) counts as a weaker match. The name and
+/// blurb of the sub-page a setting lives on count too (issue 3448): "HyperMouse" and "hyper mouse" find that page's settings
+/// although neither setting spells the page's name, and "Scrolling and mouse" finds the one setting on that page.
 fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
     let words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
     let mut seen = HashSet::new();
-    all.into_iter()
-        .filter(|f| {
-            // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
-            let desc = f.desc.as_deref().unwrap_or("");
-            let info = nav::info(f.sub);
-            let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
-            let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
-            let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
-            !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
-        })
-        // (a setting drawn twice on a page is one result)
-        .filter(|f| seen.insert((f.title.clone(), f.sub)))
-        .collect()
+    let mut scored: Vec<(usize, usize, Found)> = Vec::new();
+    for f in all {
+        if !seen.insert((f.title.clone(), f.sub)) {
+            continue;
+        }
+        // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
+        let desc = f.desc.as_deref().unwrap_or("");
+        let info = nav::info(f.sub);
+        let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
+        let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
+        let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
+        let exact = words.iter().filter(|w| text.contains(w.as_str())).count();
+        let fuzzy = if exact == words.len() {
+            0
+        } else {
+            let tokens: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect();
+            words.iter().filter(|w| !text.contains(w.as_str()) && one_typo_away(w, &tokens)).count()
+        };
+        if exact + fuzzy > 0 {
+            scored.push((exact, fuzzy, f));
+        }
+    }
+    // every word matched somewhere: only those settings, in page order, as the search behaved before
+    if scored.iter().any(|(exact, _, _)| *exact == words.len()) {
+        return scored.into_iter().filter(|(exact, _, _)| *exact == words.len()).map(|(_, _, f)| f).collect();
+    }
+    // nothing matched every word: rank by words matched, exact before typo matches, page order inside a rank (stable sort)
+    let best = scored.iter().map(|(exact, fuzzy, _)| exact + fuzzy).max().unwrap_or(0);
+    if best == 0 || (words.len() > 2 && best < words.len() - 1) {
+        return Vec::new();
+    }
+    scored.retain(|(exact, fuzzy, _)| exact + fuzzy >= best);
+    scored.sort_by(|a, b| (b.0 + b.1, b.0).cmp(&(a.0 + a.1, a.0)));
+    scored.into_iter().map(|(_, _, f)| f).collect()
+}
+
+/// Whether `word` is one typo (one letter changed, added, dropped or swapped with its neighbour) away from a word of the
+/// setting. Short words are left alone: at three letters a typo is another word as often as a mistake.
+fn one_typo_away(word: &str, tokens: &[&str]) -> bool {
+    let w: Vec<char> = word.chars().collect();
+    if w.len() < 4 {
+        return false;
+    }
+    tokens.iter().any(|t| {
+        let t: Vec<char> = t.chars().collect();
+        if t.len().abs_diff(w.len()) > 1 {
+            return false;
+        }
+        // one substitution or one neighbouring swap, same length
+        if t.len() == w.len() {
+            let diff: Vec<usize> = (0..w.len()).filter(|&i| w[i] != t[i]).collect();
+            return diff.len() == 1 || (diff.len() == 2 && diff[1] == diff[0] + 1 && w[diff[0]] == t[diff[1]] && w[diff[1]] == t[diff[0]]);
+        }
+        // one letter added or dropped
+        let (short, long) = if w.len() < t.len() { (&w, &t) } else { (&t, &w) };
+        let mut i = 0;
+        while i < short.len() && short[i] == long[i] {
+            i += 1;
+        }
+        short[i..] == long[i + 1..]
+    })
 }
 
 /// Every setting of every page: the pages are built once with the builders noting their texts.
@@ -7485,9 +7557,12 @@ mod search_tests {
         ];
         let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
         assert_eq!(titles("arşiv"), vec!["Arşivleri klasör gibi aç"]);
-        // a word of the description; every word must be there
+        // a word of the description; every word there is an exact result
         assert_eq!(titles("zip klasör"), vec!["Arşivleri klasör gibi aç"]);
-        assert!(titles("zip panel").is_empty());
+        // no setting holds both words (issue 3546): the one-word matches come back ranked, not an empty list
+        assert_eq!(titles("zip panel"), vec!["Arşivleri klasör gibi aç", "Önizleme paneli"]);
+        // a query far from everything still finds nothing
+        assert!(titles("zip panel bilinmeyen").is_empty());
         // the same setting drawn twice is one result; the Turkish İ folds
         assert_eq!(titles("ÖNİZLEME"), vec!["Önizleme paneli"]);
         assert_eq!(titles("ilerleme"), vec!["İlerleme çubuğu"]);
@@ -7507,6 +7582,25 @@ mod search_tests {
         assert_eq!(titles("zoom"), vec!["Simge büyütme"]);
         assert_eq!(titles("folder size"), vec!["Klasör boyutlarını hesapla"]);
         assert_eq!(titles("şeffaf"), vec!["Düz arka plan"]);
+    }
+
+    /// Issue 3546: a Russian user typing everyday words, one wrong word, or a typo still finds the setting; an exact
+    /// query keeps its old order.
+    #[test]
+    fn settings_are_found_by_russian_intent_words_and_typos() {
+        let f = |title: &str| Found { title: title.into(), desc: None, sub: Sub::AppearanceTheme, expander: None };
+        let all = vec![f("Simge büyütme"), f("Öğeleri tek tıklamayla aç"), f("Alt+Tab'da cam arka plan"), f("Önizleme paneli")];
+        let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        // everyday Russian intent words, none of them in the titles
+        assert_eq!(titles("значки растут при наведении"), vec!["Simge büyütme"]);
+        assert_eq!(titles("открывать папки одним кликом"), vec!["Öğeleri tek tıklamayla aç"]);
+        assert_eq!(titles("убрать стекло"), vec!["Alt+Tab'da cam arka plan"]);
+        // one wrong word among right ones: the best partial match, not an empty list
+        assert_eq!(titles("значки растут при наведении курсора"), vec!["Simge büyütme"]);
+        // one typo in a word of four letters or more
+        assert_eq!(titles("значкм растут"), vec!["Simge büyütme"]);
+        // an exact query is unchanged: only full matches, page order
+        assert_eq!(titles("cam"), vec!["Alt+Tab'da cam arka plan"]);
     }
 
     /// Issue 3448: a setting is found by the name of the sub-page it lives on, although its own title and description never
