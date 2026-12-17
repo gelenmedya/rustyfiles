@@ -31,6 +31,10 @@ mod address_cmd;
 #[path = "sidebar_groups_view.rs"]
 mod sidebar_groups_view;
 
+// Alt+F1 / Alt+F2: the list of drives for the left or the right pane
+#[path = "drive_picker.rs"]
+mod drive_picker;
+
 // the bookmarks bar under the address bar (setting `bookmarks_bar`, issue 694)
 #[path = "bookmarks_bar.rs"]
 mod bookmarks_bar;
@@ -7209,6 +7213,9 @@ impl Workspace {
                     this.crumb_menu(dir.clone(), window, cx);
                 }))
         };
+        // Settings → "drive_menu_on_path_click": the first segment opens the list of drives under itself (see `drive_picker`)
+        let drive_menu = cx.global::<crate::settings::Settings>().drive_menu_on_path_click;
+        let first_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
         let mut prev_dir: Option<PathBuf> = None;
         let last_dir = crumbs.last().and_then(|(_, t)| t.path().map(Path::to_path_buf));
         for (i, (label, target)) in crumbs.into_iter().enumerate() {
@@ -7238,9 +7245,19 @@ impl Workspace {
             row = row.child(chevron(("crumb-chev", i), prev_dir.clone(), p, cx));
             prev_dir = target.path().map(Path::to_path_buf);
             let last = i + 1 == n;
+            let opens_drives = drive_picker::path_click_opens_drives(drive_menu, self.editing_address, i, target.path().is_some_and(drive_picker::is_drive_path));
+            let seg_bounds = first_bounds.clone();
             row = row.child(
                 div()
                     .id(("crumb", i))
+                    .relative()
+                    .when(opens_drives, |d| {
+                        d.child(
+                            canvas(move |bounds, _, _| seg_bounds.set(bounds), |_, _, _, _| ())
+                                .absolute()
+                                .size_full(),
+                        )
+                    })
                     .role(Role::Button)
                     .aria_label(label.clone())
                     .h(px(CRUMB_H))
@@ -7288,10 +7305,19 @@ impl Workspace {
                             this.open_tab_as_set(target.clone(), ev.modifiers.shift, window, cx);
                         })
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.go_by_crumb(target.clone(), window, cx);
-                    })),
+                    .on_click({
+                        let seg_bounds = first_bounds.clone();
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if opens_drives {
+                                // under the segment, for the pane the bar shows; the current drive in the list is the way to its root
+                                let b = seg_bounds.get();
+                                this.open_drive_picker_at(None, Some(point(b.left(), b.bottom() + px(2.))), window, cx);
+                            } else {
+                                this.go_by_crumb(target.clone(), window, cx);
+                            }
+                        })
+                    }),
             );
         }
         if let Some(d) = last_dir {
@@ -10649,6 +10675,10 @@ impl Render for Workspace {
                     // the pane's own folder above it (Discussion 732): the address bar shows only the active pane's
                     // Each folder of the path is a step to click, as in the address bar (issue 1619): a folder above the one shown is
                     // gone up to as Up goes (`go_up_to`, keeping one's place in it). A place without a path is its name alone.
+                    // Settings → `drive_menu_on_path_click`: the step that is the drive opens the list of drives under itself (for this
+                    // pane), as the first segment of the address bar does
+                    let drive_menu = cx.global::<crate::settings::Settings>().drive_menu_on_path_click;
+                    let drive_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
                     let path_strip = show_paths.then(|| {
                         let v = view.read(cx);
                         let steps: Vec<(String, PathBuf)> = match v.location().path() {
@@ -10687,6 +10717,8 @@ impl Render for Workspace {
                             .when_some(title, |d, t| d.px_3().text_ellipsis().child(t))
                             .children(steps.into_iter().enumerate().map(|(i, (name, dir))| {
                                 let view = view.clone();
+                                let opens_drives = drive_picker::path_click_opens_drives(drive_menu, false, i, drive_picker::is_drive_path(&dir));
+                                let (seg_bounds, click_bounds) = (drive_bounds.clone(), drive_bounds.clone());
                                 h_flex()
                                     .flex_none()
                                     .items_center()
@@ -10694,12 +10726,24 @@ impl Render for Workspace {
                                     .child(
                                         div()
                                             .id(("pane-step", usize::from(is_right) * 4096 + i))
+                                            .relative()
                                             .px_1()
                                             .rounded(px(3.))
                                             .when(i == last, |d| d.font_weight(FontWeight::MEDIUM))
-                                            .when(i < last, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                                            .when(i < last || opens_drives, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                                            .when(opens_drives, |d| {
+                                                d.child(canvas(move |bounds, _, _| seg_bounds.set(bounds), |_, _, _, _| ()).absolute().size_full())
+                                            })
                                             .child(name)
-                                            .when(i < last, |d| {
+                                            .when(opens_drives, |d| {
+                                                // the list of drives under the step, for this pane; the current drive in it is the way to its root
+                                                d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    let b = click_bounds.get();
+                                                    this.open_drive_picker_at(Some(is_right), Some(point(b.left(), b.bottom() + px(2.))), window, cx);
+                                                }))
+                                            })
+                                            .when(i < last && !opens_drives, |d| {
                                                 d.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                                     view.update(cx, |v, cx| v.go_up_to(Location::Path(dir.clone()), cx));
                                                 }))
@@ -11104,6 +11148,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, _| this.toggle_always_on_top(window)))
             .on_action(cx.listener(|this, _: &ToggleCompactOverlay, window, cx| this.toggle_compact(window, cx)))
+            // Alt+F1 / Alt+F2: the list of drives for the left / right pane (see `drive_picker`)
+            .on_action(cx.listener(|this, _: &DrivePickerLeft, window, cx| this.open_drive_picker(false, window, cx)))
+            .on_action(cx.listener(|this, _: &DrivePickerRight, window, cx| this.open_drive_picker(true, window, cx)))
             .on_action(cx.listener(|_, _: &ToggleSingleClick, _, cx| {
                 crate::settings::update(cx, |s| s.single_click = next_click_pref(s.single_click));
             }))
