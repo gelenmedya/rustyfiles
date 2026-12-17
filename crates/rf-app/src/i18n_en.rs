@@ -2021,6 +2021,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Pil tasarrufu", "Battery saver"),
     ("Şarj oluyor", "Charging"),
     ("Prize takılı", "Plugged in"),
+    // (the charge limit's words: written in English in both places, the Turkish is the maintainer's to give)
+    ("Protected", "Protected"),
+    ("Charge limit", "Charge limit"),
     ("Pil", "Battery"),
     ("Ses aygıtı", "Sound device"),
     ("Şimdi çalıyor", "Now playing"),
