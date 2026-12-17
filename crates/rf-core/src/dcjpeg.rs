@@ -372,7 +372,7 @@ pub fn decode(bytes: &[u8], size: u32, threads: usize, skip_rows: bool, prep: &(
     let mut starts = vec![0usize];
     if dri > 0 {
         let mut j = 0;
-        while let Some(k) = memchr::memchr(0xFF, &data[j..]) {
+        while let Some(k) = crate::bytes::find_byte(0xFF, &data[j..]) {
             let at = j + k;
             match data.get(at + 1) {
                 Some(&(0xD0..=0xD7)) => {
@@ -564,7 +564,7 @@ mod prog {
         let mut starts = vec![0usize];
         if dri > 0 {
             let mut j = 0;
-            while let Some(k) = memchr::memchr(0xFF, &data[j..]) {
+            while let Some(k) = crate::bytes::find_byte(0xFF, &data[j..]) {
                 let at = j + k;
                 match data.get(at + 1) {
                     Some(&(0xD0..=0xD7)) => {
@@ -625,7 +625,7 @@ mod spec {
     fn unstuff(data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(data.len() + 16);
         let mut j = 0;
-        while let Some(k) = memchr::memchr(0xFF, &data[j..]) {
+        while let Some(k) = crate::bytes::find_byte(0xFF, &data[j..]) {
             out.extend_from_slice(&data[j..j + k + 1]);
             match data.get(j + k + 1) {
                 Some(0) => j = j + k + 2,
@@ -635,7 +635,7 @@ mod spec {
                 }
             }
         }
-        if memchr::memchr(0xFF, &data[j..]).is_none() {
+        if crate::bytes::find_byte(0xFF, &data[j..]).is_none() {
             out.extend_from_slice(&data[j..]);
         }
         out.extend_from_slice(&[0; PAD]);

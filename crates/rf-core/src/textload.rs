@@ -141,9 +141,9 @@ impl TextFile {
         }
         let mut found = Vec::new();
         match self.wide() {
-            None => found.extend(memchr::memchr_iter(b'\n', &buf).map(|i| from + i as u64 + 1)),
+            None => found.extend(crate::bytes::find_byte_iter(b'\n', &buf).map(|i| from + i as u64 + 1)),
             Some(le) => {
-                for i in memchr::memchr_iter(b'\n', &buf) {
+                for i in crate::bytes::find_byte_iter(b'\n', &buf) {
                     let pos = from + i as u64;
                     let (lo, other) = if le { (pos, i + 1) } else { (pos - 1, i.wrapping_sub(1)) };
                     if (lo - self.start) % 2 == 0 && buf.get(other) == Some(&0) {

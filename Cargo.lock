@@ -7717,7 +7717,6 @@ dependencies = [
  "chrono",
  "encoding_rs",
  "log",
- "memchr",
  "parking_lot",
  "regex",
  "serde",
