@@ -963,6 +963,10 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
@@ -1574,6 +1578,10 @@ pub struct Settings {
     /// The preview pane measures a selected folder's size only when its "Calculate size" button is pressed (off: at once). Discussion
     /// 1127: selecting a big folder or a network one walked all of it.
     pub preview_folder_size_on_request: bool,
+    /// Keyboard-editable `.md` / `.txt` in the preview pane (issue 2205). Off by default: an ordinary
+    /// preview stays read-only unless the user asks for in-place edits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preview_edit_text: bool,
     /// With two files selected (or one in each pane of a split tab) the preview pane offers to show their diff (issue 1915). Off:
     /// the bar would come up for any two files, most of which are not two versions of one file.
     pub preview_compare: bool,
@@ -2374,6 +2382,7 @@ impl Default for Settings {
             binary_prefixes: false,
             calculate_folder_sizes: false,
             preview_folder_size_on_request: false,
+            preview_edit_text: false,
             preview_compare: false,
             folder_sizes_on_network: true,
             folder_sizes_everything: false,

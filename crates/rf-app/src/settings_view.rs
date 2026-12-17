@@ -3890,6 +3890,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::Pencil,
+        t!("Önizlemede metni düzenle"),
+        Some(t!("Markdown ve düz metin dosyaları önizleme panelinde düzenlenebilir; varsayılan kapalıdır")),
+        sw("preview-edit-text", p, s.preview_edit_text, |s, v| s.preview_edit_text = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::FileDiff,
         t!("Önizlemede iki dosyayı karşılaştır"),
         Some(t!("İki dosya seçiliyken (ya da bölünmüş sekmenin her panelinde birer dosya) önizleme farklarını göstermeyi önerir")),
