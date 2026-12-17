@@ -131,7 +131,8 @@ pub mod convert_documents;
 pub mod device_eject;
 pub mod scrollbars;
 pub mod sendto;
-pub mod startup;
+/// Windows sign-in start-up entries live in their own crate (`rf-startup`) so add-ons can use them without the rest of `rf-win`.
+pub use rf_startup as startup;
 pub mod single_instance;
 pub mod snip;
 // the text in a picture, read by Windows' own OCR engine (the snip's Copy text)

@@ -3,6 +3,7 @@
 //! When rustyfiles is the shell, nobody else starts the user's start-up programs: Explorer did, and it is not running. This module
 //! is the read-only half of that job plus a plan of what a run would do; the run itself exists only over traits and is covered by
 //! fakes. NOTHING HERE STARTS A PROGRAM OR DELETES A VALUE BY ITSELF: `list()`, `plan::build` and the formatters are pure reads.
+//! `set_approval()` writes only the caller's per-user `HKCU` `StartupApproved` toggle when explicitly asked.
 //!
 //! | file | what it is | tested with |
 //! |---|---|---|
@@ -62,8 +63,12 @@ pub mod run;
 pub mod runonce;
 pub mod system;
 
+mod shortcut;
+mod sta;
+mod wide;
+
+pub use gate::{Refusal, ShellModeToken};
 pub use model::{Approval, Counts, Presence, Running, ShortcutState, Source, SourceKind, StartupEntry, counts_by_source};
 pub use plan::{Names, Plan, PlanOptions, PlanSummary, SkipReason, Step, format_plan, format_summary};
-pub use gate::{Refusal, ShellModeToken};
 pub use run::{Launcher, Pacer, RunOnceStore, RunReport, SessionMarker, run_all, run_session};
-pub use system::{FileSessionMarker, ShellLauncher, RegistryRunOnce, ThreadPacer, is_safe_mode, list, logon_session_key, session_options};
+pub use system::{FileSessionMarker, RegistryRunOnce, ShellLauncher, ThreadPacer, is_safe_mode, list, logon_session_key, session_options, set_approval};

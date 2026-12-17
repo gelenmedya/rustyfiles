@@ -13,9 +13,28 @@
 //! (a different project's rule) was NOT adopted: with 7, 1 or 5 nobody here has seen what Windows writes, so those stay unknown and
 //! the plan (`plan.rs`) says out loud what it does with them.
 
-use super::model::Approval;
+use super::model::{Approval, Source};
 
 const LEN: usize = 12;
+
+/// Validates `source` and `name` for `set_approval`, returning the per-user `HKCU` `StartupApproved` subkey path.
+pub(crate) fn validate_target(source: Source, name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains('\0') {
+        return Err("no valid startup entry name".into());
+    }
+    source
+        .user_approval_key()
+        .ok_or_else(|| "this startup source cannot be enabled or disabled".to_string())
+}
+
+/// Encodes one `StartupApproved` value in Windows' 12-byte format (`2` = enabled, `3` = disabled, followed by an 8-byte FILETIME).
+pub fn encode(enabled: bool, filetime: u64) -> [u8; LEN] {
+    let mut out = [0u8; LEN];
+    let first: u32 = if enabled { 2 } else { 3 };
+    out[0..4].copy_from_slice(&first.to_le_bytes());
+    out[4..12].copy_from_slice(&filetime.to_le_bytes());
+    out
+}
 
 /// Decodes one StartupApproved value.
 pub fn decode(bytes: &[u8]) -> Approval {
@@ -50,6 +69,34 @@ mod tests {
         assert_eq!(decode(&value(2, 0x01dd_2918_20f7_f7f1)), Approval::Enabled { changed: Some(0x01dd_2918_20f7_f7f1) });
         assert_eq!(decode(&value(3, 0x01dc_b048_e34a_99c1)), Approval::Disabled { since: Some(0x01dc_b048_e34a_99c1) });
         assert_eq!(decode(&value(3, 0)), Approval::Disabled { since: None });
+    }
+
+    #[test]
+    fn encode_round_trips_through_decode() {
+        assert_eq!(decode(&encode(true, 0)), Approval::Enabled { changed: None });
+        let ft = 0x01dc_b048_da4a_99c1;
+        assert_eq!(decode(&encode(false, ft)), Approval::Disabled { since: Some(ft) });
+        assert_eq!(decode(&encode(false, 0)), Approval::Disabled { since: None });
+        assert_eq!(decode(&encode(true, ft)), Approval::Enabled { changed: Some(ft) });
+    }
+
+    #[test]
+    fn validate_target_refuses_policy_runonce_and_invalid_names() {
+        for src in [
+            Source::PolicyRunMachine,
+            Source::PolicyRunMachine32,
+            Source::PolicyRunUser,
+            Source::RunOnceMachine,
+            Source::RunOnceMachine32,
+            Source::RunOnceUser,
+        ] {
+            assert!(validate_target(src, "x").is_err(), "{}", src.label());
+        }
+        for src in [Source::RunUser, Source::RunMachine, Source::RunMachine32, Source::StartupFolderUser, Source::StartupFolderCommon] {
+            assert!(validate_target(src, "").is_err(), "empty name for {}", src.label());
+            assert!(validate_target(src, "a\0b").is_err(), "NUL in name for {}", src.label());
+            assert!(validate_target(src, "MyApp").is_ok(), "{}", src.label());
+        }
     }
 
     #[test]

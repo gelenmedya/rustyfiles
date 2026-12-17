@@ -4,6 +4,8 @@
 //! folders), [`SystemShortcuts`] (reads a `.lnk` on the shell thread), [`SystemProcesses`], [`SystemFiles`], [`SystemEnv`],
 //! [`is_safe_mode`].
 //!
+//! EXPLICIT USER ACTION: [`set_approval`] writes a per-user `HKCU\...\StartupApproved` binary toggle when called directly.
+//!
 //! COMPILED AND NEVER RUN (nothing in this increment starts a start-up program or deletes a value): [`ShellLauncher`] starts a
 //! program, [`RegistryRunOnce`] deletes one RunOnce value, [`ThreadPacer`] waits, [`FileSessionMarker`] remembers that a sign-in
 //! ran. The first two cannot be built without a [`ShellModeToken`] (see `gate.rs`).
@@ -18,29 +20,34 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ELEVATION_REQUIRED, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ELEVATION_REQUIRED, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLongPathNameW};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD,
-    REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegSetValueExW,
 };
-use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemTimePreciseAsFileTime, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW, WaitForSingleObject,
+    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, STARTF_USESHOWWINDOW, STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartup, FOLDERID_Startup, KF_FLAG_DEFAULT, SEE_MASK_DOENVSUBST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
-    SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+    FOLDERID_CommonStartup, FOLDERID_Startup, KF_FLAG_DEFAULT, SEE_MASK_DOENVSUBST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CLEANBOOT, SW_SHOWNORMAL};
 use windows::core::{GUID, PCWSTR, PWSTR};
 
+use super::approved;
 use super::collect::{FolderFile, Machine, ProcessSnapshot, RegistryRead, RunningImages, RunningSet, ShortcutData, Shortcuts, StartupFolders, collect};
 use super::command::{Environment, Files, expand_with};
 use super::gate::ShellModeToken;
-use super::model::{Hive, Presence, RegData, RegValue, Source, SourceKind, StartupEntry, View};
+use super::model::{Approval, Hive, Presence, RegData, RegValue, Source, SourceKind, StartupEntry, View};
 use super::plan::PlanOptions;
 use super::run::{LaunchError, LaunchOutcome, LaunchRequest, Launcher, Pacer, RunOnceStore, SessionMarker};
 use crate::wide::{from_wide, wide};
@@ -77,6 +84,48 @@ pub fn list() -> Vec<StartupEntry> {
         files: &SystemFiles::default(),
         env: &SystemEnv,
     })
+}
+
+fn current_filetime_u64() -> u64 {
+    // SAFETY: returns the current system time as a FILETIME struct.
+    let ft = unsafe { GetSystemTimePreciseAsFileTime() };
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+/// Enables or disables a start-up entry for the current user by writing its `HKCU\...\StartupApproved` value.
+///
+/// Always targets `HKEY_CURRENT_USER` (matching Task Manager's per-user override behavior for both user and machine-wide sources).
+/// Refuses sources without a `StartupApproved` key (`PolicyRun*`, `RunOnce*`) and empty or NUL-containing entry names.
+pub fn set_approval(source: Source, name: &str, enabled: bool) -> Result<Approval, String> {
+    let subkey = approved::validate_target(source, name)?;
+    let ft = if enabled { 0 } else { current_filetime_u64() };
+    let bytes = approved::encode(enabled, ft);
+    let sub = wide(&subkey);
+    let val = wide(name);
+    let mut h = HKEY::default();
+    // SAFETY: `sub` and `val` are NUL-terminated UTF-16 buffers that outlive the calls; `h` is closed before returning.
+    unsafe {
+        let created = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            None,
+            &mut h,
+            None,
+        );
+        if created != ERROR_SUCCESS {
+            return Err(format!("opening StartupApproved key failed ({})", created.0));
+        }
+        let written = RegSetValueExW(h, PCWSTR(val.as_ptr()), None, REG_BINARY, Some(&bytes));
+        let _ = RegCloseKey(h);
+        if written != ERROR_SUCCESS {
+            return Err(format!("writing StartupApproved value failed ({})", written.0));
+        }
+    }
+    Ok(approved::decode(&bytes))
 }
 
 // ------------------------------------------------------------------------------------------------ registry (read)
@@ -261,6 +310,18 @@ fn session_of(pid: u32) -> Option<u32> {
     (unsafe { ProcessIdToSessionId(pid, &mut s) } != 0).then_some(s)
 }
 
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(p);
+        r.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    }
+}
+
 /// The image paths of the processes of THIS session that can be asked. A process the user's token may not open (an elevated one, a
 /// protected one) has no readable path; its file name is kept in the snapshot's second list instead.
 pub struct SystemProcesses;
@@ -281,7 +342,7 @@ impl RunningImages for SystemProcesses {
             while more {
                 let pid = e.th32ProcessID;
                 if pid != 0 && ours.is_some() && session_of(pid) == ours {
-                    match crate::tasklist::exe_of(pid) {
+                    match exe_of(pid) {
                         Some(p) => out.images.push(p.to_string_lossy().into_owned()),
                         None => out.unreadable_names.push(from_wide(&e.szExeFile)),
                     }
@@ -407,7 +468,7 @@ impl Environment for SystemEnv {
 // ------------------------------------------------------------------------------------------------ the parts that act (never run here)
 
 /// The Windows folder (`C:\Windows`), or "" when the system does not say.
-pub(crate) fn windows_dir() -> String {
+pub fn windows_dir() -> String {
     let mut buf = vec![0u16; 512];
     // SAFETY: the buffer is as long as it is said to be.
     let n = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
@@ -450,7 +511,7 @@ fn shell_execute(file: &str, params: &str, dir: &str, show: i32, keep_process: b
         nShow: show,
         ..Default::default()
     };
-    crate::shell::ensure_com();
+    crate::shortcut::ensure_com();
     // SAFETY: the strings outlive the call; `info` is initialised as the API asks.
     unsafe { ShellExecuteExW(&mut info) }.map_err(|e| LaunchError::Failed(e.to_string()))?;
     Ok((keep_process && !info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize))
@@ -743,6 +804,25 @@ impl Pacer for ThreadPacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_approval_refuses_policy_runonce_and_invalid_names_without_touching_registry() {
+        for src in [
+            Source::PolicyRunMachine,
+            Source::PolicyRunMachine32,
+            Source::PolicyRunUser,
+            Source::RunOnceMachine,
+            Source::RunOnceMachine32,
+            Source::RunOnceUser,
+        ] {
+            assert!(set_approval(src, "x", false).is_err(), "{}", src.label());
+            assert!(set_approval(src, "x", true).is_err(), "{}", src.label());
+        }
+        for src in [Source::RunUser, Source::RunMachine, Source::RunMachine32, Source::StartupFolderUser, Source::StartupFolderCommon] {
+            assert!(set_approval(src, "", false).is_err(), "empty name for {}", src.label());
+            assert!(set_approval(src, "a\0b", true).is_err(), "NUL in name for {}", src.label());
+        }
+    }
 
     /// Read-only: lists the machine's own sources. Whatever is there, the list must be consistent.
     #[test]
