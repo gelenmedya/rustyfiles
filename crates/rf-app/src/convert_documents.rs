@@ -1,5 +1,5 @@
 //! The converter's document family in the app: Markdown / HTML / TXT into PDF and DOCX, DOCX / EPUB / ODT into text, Markdown and
-//! HTML, pictures into a PDF, the pages of a PDF into pictures. The work is `rf_convert` (pure) and `rf_win::convert_documents`
+//! HTML, DOCX and pictures into PDF, the pages of a PDF into pictures. The work is `rf_convert` (pure) and `rf_win::convert_documents`
 //! (decoding, Windows' PDF engine); this file is the Status Center jobs, the options dialogs and the menu's questions of which
 //! selection gets which targets. Every job runs on a worker thread, shows its progress by files, can be cancelled, and says what a
 //! conversion could not keep beside its title when it ends.
@@ -12,11 +12,22 @@ use gpui_kit::{App, SharedString, Window};
 use rf_convert::{DocFormat, PictureFormat, PictureOptions};
 
 use crate::t;
+#[cfg(windows)]
+pub(crate) use rf_win::convert_documents::convert_document_file;
+#[cfg(not(windows))]
+pub(crate) use rf_convert::convert_document_file;
 
-/// The document targets a selection of files gets (`rf_convert::document_targets`): told by the names alone, like the picture ones.
+/// Word can export DOCX alongside the sources our own PDF writer supports.
 pub fn doc_targets(items: &[PathBuf]) -> Vec<DocFormat> {
     let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
-    rf_convert::document_targets(exts.iter().map(String::as_str))
+    let targets = rf_convert::document_targets(exts.iter().map(String::as_str));
+    #[cfg(windows)]
+    let mut targets = targets;
+    #[cfg(windows)]
+    if exts.iter().any(|ext| ext == "docx") && exts.iter().all(|ext| ext == "docx" || rf_convert::document_targets([ext.as_str()]).contains(&DocFormat::Pdf)) {
+        targets.push(DocFormat::Pdf);
+    }
+    targets
 }
 
 /// Whether every item of the selection is a PDF (they turn into pictures, one a page).
@@ -117,8 +128,7 @@ pub fn convert_documents(cx: &mut App, sources: Vec<PathBuf>, format: DocFormat)
             }
             let name = rf_core::history::display_name(source);
             (t.on_progress)(n, i as u32, Some(name.clone()));
-            // (the readers are our own safe Rust; a panic in one still ends only this file where panics unwind)
-            let result = std::panic::catch_unwind(|| rf_convert::convert_document_file(source, format)).unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
+            let result = std::panic::catch_unwind(|| convert_document_file(source, format)).unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
             match result {
                 Ok(done) => report.note(&name, sources.len() > 1, &done.notes),
                 Err(e) => {
@@ -258,9 +268,17 @@ mod tests {
     #[test]
     fn the_menu_gets_the_targets_that_make_sense() {
         assert_eq!(doc_targets(&[p("a.md"), p("b.txt")]), [DocFormat::Pdf, DocFormat::Docx]);
+        #[cfg(windows)]
+        assert_eq!(doc_targets(&[p("a.DOCX")]), [DocFormat::Txt, DocFormat::Md, DocFormat::Html, DocFormat::Pdf]);
+        #[cfg(not(windows))]
         assert_eq!(doc_targets(&[p("a.DOCX")]), [DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
         assert_eq!(doc_targets(&[p("a.epub"), p("b.odt")]), [DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
+        #[cfg(windows)]
+        assert_eq!(doc_targets(&[p("a.md"), p("b.docx")]), [DocFormat::Pdf]);
+        #[cfg(not(windows))]
         assert!(doc_targets(&[p("a.md"), p("b.docx")]).is_empty());
+        assert_eq!(doc_targets(&[p("a.docx"), p("b.odt")]), [DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
+        assert!(doc_targets(&[p("a.docx"), p("b.png")]).is_empty());
         assert!(doc_targets(&[p("a.png")]).is_empty());
         assert!(doc_targets(&[]).is_empty());
         assert!(all_pdf(&[p("a.pdf"), p("B.PDF")]));
