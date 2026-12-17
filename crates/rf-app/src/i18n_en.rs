@@ -1730,6 +1730,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayarlar yalnızca sizin hesabınız için kaydedilir.", "Settings are saved for your account only."),
     ("Nesne adı", "Object name"),
     ("Sahip", "Owner"),
+    ("Grup", "Group"),
     ("Bu öğenin izin listesi yok: herkes her şeyi yapabilir.", "This item has no permission list: everyone can do everything."),
     ("Grup veya kullanıcı adları", "Group or user names"),
     ("için izinler", "permissions"),
