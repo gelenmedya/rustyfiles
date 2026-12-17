@@ -539,6 +539,22 @@ pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> {
     })
 }
 
+/// The free and the total bytes of the disk that holds `url`, as the server's `statvfs@openssh.com` says them (issue 1379), for the
+/// status bar. None when the server does not list the extension: then nothing is shown, as before.
+pub fn space(url: &str) -> std::io::Result<Option<(u64, u64)>> {
+    on_server(url, async |sftp, path| {
+        let s = sftp.fs_info(path.as_str()).await.map_err(|e| sftp_error("SFTP free space", &path, e))?;
+        Ok(s.as_ref().map(free_and_total))
+    })
+}
+
+/// What `df` shows: free is what this user may still write (`f_bavail`, without the part kept for root), in the unit the counts are
+/// in (`f_frsize`; `f_bsize` where a server leaves that out).
+fn free_and_total(s: &russh_sftp::extensions::Statvfs) -> (u64, u64) {
+    let unit = if s.fragment_size > 0 { s.fragment_size } else { s.block_size };
+    (s.blocks_avail.saturating_mul(unit), s.blocks.saturating_mul(unit))
+}
+
 /// Whether `a` and `b` are on the same server, as the same user: a move between them can be done on the server.
 pub fn same_server(a: &str, b: &str) -> bool {
     matches!((SftpUrl::parse(a), SftpUrl::parse(b)), (Some(a), Some(b)) if a.target() == b.target())
@@ -924,6 +940,34 @@ mod tests {
         // asked again, the kept connection answers
         let again = list(&base).expect("list again");
         assert_eq!(again.len(), entries.len());
+        // free space, where the server lists statvfs@openssh.com (only read)
+        if let Some((free, total)) = space(&base).expect("free space") {
+            eprintln!("free {free} of {total}");
+            assert!(total > 0 && free <= total);
+        }
+    }
+
+    /// Free is what this user may still write, not what root may; the counts are in fragments, or in blocks where a server sends no
+    /// fragment size (issue 1379).
+    #[test]
+    fn free_space_is_what_df_shows() {
+        let s = |fragment_size, block_size| russh_sftp::extensions::Statvfs {
+            block_size,
+            fragment_size,
+            blocks: 1000,
+            blocks_free: 300,
+            blocks_avail: 250,
+            inodes: 0,
+            inodes_free: 0,
+            inodes_avail: 0,
+            fs_id: 0,
+            flags: 0,
+            name_max: 255,
+        };
+        assert_eq!(free_and_total(&s(4096, 1 << 20)), (250 * 4096, 1000 * 4096));
+        assert_eq!(free_and_total(&s(0, 512)), (250 * 512, 1000 * 512));
+        let huge = russh_sftp::extensions::Statvfs { blocks: u64::MAX, ..s(4096, 4096) };
+        assert_eq!(free_and_total(&huge).1, u64::MAX, "a count past u64 stays at the top, not wrapped round");
     }
 
     /// The whole way in, against four local servers with known_hosts and keys of a home of their own (USERPROFILE set to a test
