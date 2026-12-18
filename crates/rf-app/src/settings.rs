@@ -3456,8 +3456,9 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let explorer_theme_before = old.windows_file_explorer_theme;
     cx.update_global::<Settings, _>(|s, _| f(s));
     let s = cx.global::<Settings>().clone();
-    // (DirectLook reads both from the file: the explorer theme, and background/tray settings for whether it shows its own tray icon)
+    // (DirectLook reads these from the file: explorer theme, language, and background/tray settings for whether it shows its own tray icon)
     let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before
+        || s.language != old.language
         || s.run_in_background != old.run_in_background
         || s.hide_tray_icon != old.hide_tray_icon;
     // the dialog DLL reads its per-app list from a file of its own (issue 371)
@@ -3656,6 +3657,21 @@ mod tests {
         let mut s = super::Settings::parse_lenient("seasonal_decor = true\nseasonal_reset_done = true\n").unwrap();
         s.migrate();
         assert!(s.seasonal_decor);
+    }
+
+    #[test]
+    fn arabic_language_persists_through_settings_save_and_load() {
+        let ar = crate::i18n::Lang::from_code("ar");
+        assert_eq!(ar.code(), "ar");
+        let s = super::Settings { language: ar, ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("language = \"ar\""), "serialized settings should record language = \"ar\": {text}");
+        let loaded = super::Settings::parse_lenient(&text).unwrap();
+        assert_eq!(loaded.language, ar);
+
+        let en = super::Settings { language: crate::i18n::Lang::En, ..Default::default() };
+        let en_text = toml::to_string_pretty(&en).unwrap();
+        assert_eq!(super::Settings::parse_lenient(&en_text).unwrap().language, crate::i18n::Lang::En);
     }
 
     #[test]

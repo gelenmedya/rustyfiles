@@ -283,6 +283,7 @@ impl CalView {
     fn render_others(&self, look: &Look) -> Vec<AnyElement> {
         let today = clock::local_time();
         let short = self.pattern.replace(":ss", "").replace(".ss", "");
+        let rtl = crate::i18n::is_rtl();
         clock::other_clocks()
             .into_iter()
             .filter_map(|c| {
@@ -297,9 +298,10 @@ impl CalView {
                         .flex_shrink_0()
                         .justify_between()
                         .items_center()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .px_2()
-                        .child(div().text_color(look.pal.text_secondary().hsla()).truncate().child(c.name))
-                        .child(div().child(when))
+                        .child(div().text_color(look.pal.text_secondary().hsla()).truncate().when(rtl, |d| d.text_right()).child(c.name))
+                        .child(div().child(crate::rtl::ltr_isolate(&when)))
                         .into_any_element(),
                 )
             })
@@ -309,9 +311,11 @@ impl CalView {
     // ------------------------------------------------------------------ drawing the parts
 
     fn render_nav(&self, look: &Look, labels: &calendar::LocalizedLabels, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (prev_ok, next_ok) = (self.model.can_step(-1), self.model.can_step(1));
         let (prev_focus, title_focus, next_focus) = (self.stop("cal-prev", 0, cx), self.stop("cal-title", 0, cx), self.stop("cal-next", 0, cx));
         let (hover, pressed, ring) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
+        let today_tip = crate::rtl::ui_text(t!("Bugüne dön"));
         let title = div()
             .id("cal-title")
             .flex_1()
@@ -320,6 +324,7 @@ impl CalView {
             .px(px(8.))
             .flex()
             .items_center()
+            .when(rtl, |d| d.justify_end().text_right())
             .rounded(px(8.))
             .border_2()
             .border_color(transparent_black())
@@ -330,26 +335,29 @@ impl CalView {
             .focus_visible(move |s| s.border_color(ring))
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Bugüne dön")).build(w, cx))
-            .child(labels.month_title().to_owned())
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(today_tip.clone()).build(w, cx))
+            .child(crate::rtl::ui_text(labels.month_title()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.go_today();
                 cx.notify();
             }));
+        let prev_icon = if rtl { L::ChevronRight } else { L::ChevronLeft };
+        let next_icon = if rtl { L::ChevronLeft } else { L::ChevronRight };
         h_flex()
             .h(px(NAV_H))
             .flex_shrink_0()
             .items_center()
             .gap(px(4.))
+            .when(rtl, |d| d.flex_row_reverse())
             .child(title)
             .child(
-                panel_parts::round_button("cal-prev", L::ChevronLeft, 32.0, look, Some(&prev_focus), Some(t!("Önceki ay")), prev_ok).on_click(cx.listener(|this, _, _, cx| {
+                panel_parts::round_button("cal-prev", prev_icon, 32.0, look, Some(&prev_focus), Some(t!("Önceki ay")), prev_ok).on_click(cx.listener(|this, _, _, cx| {
                     this.model.step_month(-1);
                     cx.notify();
                 })),
             )
             .child(
-                panel_parts::round_button("cal-next", L::ChevronRight, 32.0, look, Some(&next_focus), Some(t!("Sonraki ay")), next_ok).on_click(cx.listener(|this, _, _, cx| {
+                panel_parts::round_button("cal-next", next_icon, 32.0, look, Some(&next_focus), Some(t!("Sonraki ay")), next_ok).on_click(cx.listener(|this, _, _, cx| {
                     this.model.step_month(1);
                     cx.notify();
                 })),
@@ -358,11 +366,12 @@ impl CalView {
     }
 
     fn render_grid(&self, look: &Look, labels: &calendar::LocalizedLabels, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let secondary = look.pal.text_secondary().hsla();
         let hover = look.pal.hover_fill().hsla();
-        let mut heads = h_flex().w_full().h(px(HEAD_H)).flex_shrink_0();
+        let mut heads = h_flex().w_full().h(px(HEAD_H)).flex_shrink_0().when(rtl, |d| d.flex_row_reverse());
         for wd in calendar::column_weekdays(self.first_dow) {
-            heads = heads.child(div().flex_1().min_w_0().flex().items_center().justify_center().text_xs().text_color(secondary).child(labels.day_short(wd).to_owned()));
+            heads = heads.child(div().flex_1().min_w_0().flex().items_center().justify_center().text_xs().text_color(secondary).child(crate::rtl::ui_text(labels.day_short(wd))));
         }
         let mut rows = v_flex().w_full().flex_shrink_0().child(heads);
         let grid = self.model.grid(self.first_dow);
@@ -375,7 +384,7 @@ impl CalView {
             _ => Default::default(),
         };
         for (r, row) in grid.iter().enumerate() {
-            let mut line = h_flex().w_full().h(px(CELL_H)).flex_shrink_0();
+            let mut line = h_flex().w_full().h(px(CELL_H)).flex_shrink_0().when(rtl, |d| d.flex_row_reverse());
             for (c, cell) in row.iter().enumerate() {
                 let date = cell.date;
                 let chosen = date == self.model.chosen && !cell.today;
@@ -442,33 +451,37 @@ impl CalView {
         if !super::cal_feed::has_feed() {
             return None;
         }
+        let rtl = crate::i18n::is_rtl();
         let secondary = look.pal.text_secondary().hsla();
         let day = super::cal_feed::events(self.model.chosen, self.model.chosen);
         let mut col = v_flex().h(px(AGENDA_H)).flex_shrink_0().overflow_hidden();
         if day.is_empty() {
-            col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().text_color(secondary).child(t!("Etkinlik yok")));
+            col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().when(rtl, |d| d.justify_end().text_right()).text_color(secondary).child(crate::rtl::ui_text(t!("Etkinlik yok"))));
         }
         for o in day.iter().take(AGENDA_LINES) {
-            let when = o.time.map_or_else(|| t!("Tüm gün").to_string(), |t| t.format("%H:%M").to_string());
+            let when = o.time.map_or_else(|| crate::rtl::ui_text(t!("Tüm gün")), |t| crate::rtl::ltr_isolate(&t.format("%H:%M").to_string()));
             col = col.child(
                 h_flex()
                     .h(px(AGENDA_LINE_H))
                     .gap_2()
                     .min_w_0()
-                    .child(div().w(px(52.)).flex_shrink_0().text_color(secondary).child(when))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(o.summary.clone()))
+                    .when(rtl, |d| d.flex_row_reverse())
+                    .child(div().w(px(52.)).flex_shrink_0().text_color(secondary).when(rtl, |d| d.text_right()).child(when))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(o.summary.clone()))
                     .when(!o.location.is_empty(), |d| {
-                        d.child(div().max_w(px(90.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(secondary).child(o.location.clone()))
+                        d.child(div().max_w(px(90.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(secondary).when(rtl, |d| d.text_right()).child(o.location.clone()))
                     }),
             );
         }
         if day.len() > AGENDA_LINES {
-            col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().text_color(secondary).child(t!("+{n} daha").replace("{n}", &(day.len() - AGENDA_LINES).to_string())));
+            let more = t!("+{n} daha").replace("{n}", &(day.len() - AGENDA_LINES).to_string());
+            col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().when(rtl, |d| d.justify_end().text_right()).text_color(secondary).child(crate::rtl::ui_text(&more)));
         }
         Some(col.into_any_element())
     }
 
     fn render_link(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let focus = self.stop("cal-settings", 0, cx);
         let (hover, pressed, ring) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
         let secondary = look.pal.text_secondary().hsla();
@@ -479,6 +492,7 @@ impl CalView {
             .px(px(10.))
             .gap(px(8.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(10.))
             .border_2()
             .border_color(transparent_black())
@@ -489,7 +503,7 @@ impl CalView {
             .focus_visible(move |s| s.border_color(ring))
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .child(div().flex_1().min_w_0().truncate().child(t!("Tarih ve saat ayarları")))
+            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Tarih ve saat ayarları"))))
             .child(Icon::new(L::ExternalLink).size(px(14.)).text_color(secondary))
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .into_any_element()
@@ -518,13 +532,14 @@ impl Render for CalView {
             window.request_animation_frame();
         }
 
+        let rtl = crate::i18n::is_rtl();
         let body = v_flex()
             .size_full()
             .p(px(PAD))
             .gap(px(GAP))
             .opacity(frame.opacity)
             .mt(px(frame.drop_px))
-            .child(div().h(px(DATE_H)).flex_shrink_0().flex().items_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(labels.long_date().to_owned()))
+            .child(div().h(px(DATE_H)).flex_shrink_0().flex().items_center().when(rtl, |d| d.justify_end().text_right()).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(labels.long_date())))
             .child(self.render_nav(&look, labels, cx))
             .child(self.render_grid(&look, labels, cx))
             .children(self.render_agenda(&look))
@@ -564,7 +579,11 @@ impl Render for CalView {
                     } else {
                         window.focus_next(cx);
                     }
-                } else if let Some(k) = Key::from_name(key) {
+                } else if let Some(k) = Key::from_name(match (crate::i18n::is_rtl(), key) {
+                    (true, "left") => "right",
+                    (true, "right") => "left",
+                    _ => key,
+                }) {
                     cx.stop_propagation();
                     this.model.key(k);
                     cx.notify();

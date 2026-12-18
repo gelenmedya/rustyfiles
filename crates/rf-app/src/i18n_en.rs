@@ -3552,6 +3552,10 @@ pub const EN: &[(&str, &str)] = &[
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
+    // HyperIsland status labels (dock/hyperisland/view.rs)
+    ("Pil azaldı", "Low battery"),
+    ("Pilde", "On battery"),
+    ("Çıkarılabilir", "Removable"),
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),

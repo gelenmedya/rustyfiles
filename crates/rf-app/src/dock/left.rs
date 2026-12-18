@@ -693,8 +693,10 @@ impl Render for LeftIsland {
         // (issue 907: "Start only on the main screen" leaves the button off the other screens' docks, the vertical dock aside)
         let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
         let button = vertical || shown == Some(Search::Button);
+        let rtl = crate::i18n::is_rtl();
         let search = shown.is_some().then(|| h_flex()
             .id("dock-search")
+            .when(rtl && !button, |d| d.flex_row_reverse())
             .when(!vertical && show_logo, |d| d.ml(px(plan::LOGO_GAP * k)))
             .when(vertical, |d| d.mt(px(plan::LOGO_GAP * k)))
             .w(px(if button { plan::SEARCH_BUTTON } else { plan::SEARCH_W } * k))
@@ -726,8 +728,8 @@ impl Render for LeftIsland {
             // activated, so it cannot)
             .when(!button, |d| {
                 d.child(match typed {
-                    Some(text) => text_14(div().flex_1().min_w_0().truncate(), k).child(text),
-                    None => text_14(div(), k).text_color(secondary).child(t!("Ara")),
+                    Some(text) => text_14(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()), k).child(if rtl { crate::rtl::ui_text(&text) } else { text }),
+                    None => text_14(div().when(rtl, |d| d.flex_1().min_w_0().text_right()), k).text_color(secondary).child(if rtl { crate::rtl::ui_text(t!("Ara")) } else { t!("Ara").to_string() }),
                 })
             })
             .when(!field_hidden, |d| {
@@ -761,12 +763,13 @@ impl Render for LeftIsland {
                     .w(column)
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .child(text_14(div(), k).line_height(px(17. * k)).child(o.text()))
-                    .child(div().text_size(px(11. * k)).line_height(px(14. * k)).text_color(secondary).truncate().child(words))
+                    .child(text_14(div().when(rtl, |d| d.text_right()), k).line_height(px(17. * k)).child(if rtl { crate::rtl::ltr_isolate(&o.text()) } else { o.text() }))
+                    .child(div().text_size(px(11. * k)).line_height(px(14. * k)).text_color(secondary).truncate().when(rtl, |d| d.text_right()).child(if rtl { crate::rtl::ui_text(words) } else { words.to_string() }))
                     .into_any_element(),
                 None => text_14(div(), k).child(o.text()).into_any_element(),
             };
             h_flex()
+                .when(!vertical && rtl, |d| d.flex_row_reverse())
                 .when(!vertical, |d| d.ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
                 .when(vertical, |d| d.flex_col().mt(px(plan::WEATHER_GAP * k)).gap(px(2. * k)))
                 .items_center()

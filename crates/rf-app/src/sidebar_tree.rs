@@ -668,11 +668,12 @@ impl SidebarTree {
         if m.shift {
             return;
         }
+        let rtl = crate::i18n::is_rtl();
         let k = match key {
             "up" => TreeKey::Up,
             "down" => TreeKey::Down,
-            "left" => TreeKey::Left,
-            "right" => TreeKey::Right,
+            "left" => if rtl { TreeKey::Right } else { TreeKey::Left },
+            "right" => if rtl { TreeKey::Left } else { TreeKey::Right },
             "home" => TreeKey::Home,
             "end" => TreeKey::End,
             "enter" => TreeKey::Enter,
@@ -809,7 +810,8 @@ impl SidebarTree {
         let b = self.scroll.bounds();
         let top = f32::from(b.origin.y) + f32::from(self.scroll.offset().y) + self.tree_top.get() + row as f32 * self.row_h;
         let y = (top + self.row_h).clamp(f32::from(b.origin.y) + self.row_h, f32::from(b.origin.y + b.size.height).max(f32::from(b.origin.y) + self.row_h));
-        point(b.origin.x + px(40.), px(y))
+        let x = if crate::i18n::is_rtl() { b.origin.x + b.size.width - px(40.) } else { b.origin.x + px(40.) };
+        point(x, px(y))
     }
 
     /// Moves the sidebar's scroll position to a wanted row. The content height is known by the time this runs (the rows are
@@ -858,13 +860,15 @@ impl SidebarTree {
         let cut = lead.min(0.);
         let deep = row.depth > TOOLTIP_PAST_LEVEL;
         if row.kind == RowKind::Error {
+            let rtl = crate::i18n::is_rtl();
             let text = if info.not_found { t!("Klasör bulunamadı").to_string() } else { format!("{}: {}", t!("Açılamadı"), info.error.unwrap_or_default()) };
             return h_flex()
                 .id(("tree-err", id as usize))
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(self.row_h))
                 .w_full()
-                .pl(px((lead + 16. + 4.).max(0.)))
-                .pr_2()
+                .when(!rtl, |d| d.pl(px((lead + 16. + 4.).max(0.))).pr_2())
+                .when(rtl, |d| d.pr(px((lead + 16. + 4.).max(0.))).pl_2())
                 .gap_1()
                 .items_center()
                 .rounded(theme::RADIUS_SM)
@@ -872,7 +876,7 @@ impl SidebarTree {
                 .text_color(p.text_tertiary)
                 .hover(|s| s.bg(p.hover))
                 .child(Icon::new(L::TriangleAlert).size(px(12.)).flex_shrink_0())
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text))
+                .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(if rtl { crate::rtl::ui_text(&text) } else { text }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(id, cx)))
                 .into_any_element();
         }
@@ -926,6 +930,7 @@ impl SidebarTree {
             None => theme::kind_color(crate::icons::Category::Folder, p.dark),
         };
         let icon_color = if hidden { icon_color.opacity(0.55) } else { icon_color };
+        let rtl = crate::i18n::is_rtl();
         let chevron: AnyElement = if slow {
             // the first listing is taking long: a quiet pulse where the chevron goes
             div()
@@ -936,7 +941,7 @@ impl SidebarTree {
                 })
                 .into_any_element()
         } else if can_expand {
-            Icon::new(if expanded { L::ChevronDown } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary).into_any_element()
+            Icon::new(if expanded { L::ChevronDown } else if rtl { L::ChevronLeft } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary).into_any_element()
         } else {
             div().into_any_element()
         };
@@ -951,6 +956,7 @@ impl SidebarTree {
         let row_h = self.row_h;
         h_flex()
             .id(("tree-row", id as usize))
+            .when(rtl, |d| d.flex_row_reverse())
             // (a folder the screen reader reads by its name, its level and whether its branch is open)
             .role(Role::TreeItem)
             .aria_label(info.label.to_string())
@@ -959,8 +965,8 @@ impl SidebarTree {
             .when(can_expand, |d| d.aria_expanded(expanded))
             .h(px(self.row_h))
             .w_full()
-            .pl(px(pad))
-            .pr_2()
+            .when(!rtl, |d| d.pl(px(pad)).pr_2())
+            .when(rtl, |d| d.pr(px(pad)).pl_2())
             .gap_1()
             .items_center()
             .rounded(theme::RADIUS_SM)
@@ -983,7 +989,8 @@ impl SidebarTree {
                     .w(px(16.))
                     .h(px(self.row_h))
                     .flex_shrink_0()
-                    .when(cut < 0., |d| d.ml(px(cut)))
+                    .when(cut < 0. && !rtl, |d| d.ml(px(cut)))
+                    .when(cut < 0. && rtl, |d| d.mr(px(cut)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1019,6 +1026,7 @@ impl SidebarTree {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
+                    .when(rtl, |d| d.text_right())
                     .when(hidden, |d| d.opacity(0.7))
                     .child(crate::rtl::display_text(&info.label)),
             )
@@ -1189,7 +1197,8 @@ impl Render for SidebarTree {
                     // (a wheel set to one screen at a time: a page is one notch, three levels)
                 };
                 // (taken here, or the sidebar would scroll up or down by it as well: seen in a test copy)
-                if dx.abs() > 0.01 && this.slide_by(-dx, cx) {
+                let step = if crate::i18n::is_rtl() { dx } else { -dx };
+                if dx.abs() > 0.01 && this.slide_by(step, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1333,9 +1342,11 @@ impl Workspace {
         if self.tree_folded(cx) {
             return None;
         }
+        let rtl = crate::i18n::is_rtl();
         let view = self.side_tree.view.clone().filter(|_| !self.side_tree.in_peek)?;
         let (x, most, width) = view.read(cx).sideways_state()?;
-        let (start, share) = bar_thumb(x, most, width);
+        let (raw_start, share) = bar_thumb(x, most, width);
+        let start = if rtl { (1.0 - share - raw_start).max(0.0) } else { raw_start };
         let (track, grab) = (self.side_tree.bar_track.clone(), self.side_tree.bar_grab.clone());
         let probe = canvas(
             {
@@ -1382,14 +1393,26 @@ impl Workspace {
                         if wide > 1.0
                             && let Some(view) = this.side_tree.view.clone()
                         {
-                            let at = f32::from(ev.position.x) - left - wide * share / 2.0;
+                            let raw_at = f32::from(ev.position.x) - left - wide * share / 2.0;
+                            let at = if rtl {
+                                let travel = wide * (1.0 - share);
+                                (travel - raw_at).clamp(0.0, travel.max(0.0))
+                            } else {
+                                raw_at
+                            };
                             view.update(cx, |t, cx| t.slide_bar_to(at, wide, cx));
                         }
                     }),
                 )
-                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TreeBarDrag>, _, cx| {
+                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<TreeBarDrag>, _, cx| {
                     let (left, wide) = (f32::from(ev.bounds.origin.x), f32::from(ev.bounds.size.width));
-                    let at = f32::from(ev.event.position.x) - left - this.side_tree.bar_grab.get();
+                    let raw_at = f32::from(ev.event.position.x) - left - this.side_tree.bar_grab.get();
+                    let at = if rtl {
+                        let travel = wide * (1.0 - share);
+                        (travel - raw_at).clamp(0.0, travel.max(0.0))
+                    } else {
+                        raw_at
+                    };
                     if let Some(view) = this.side_tree.view.clone() {
                         view.update(cx, |t, cx| t.slide_bar_to(at, wide, cx));
                     }

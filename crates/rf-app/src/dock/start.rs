@@ -216,6 +216,8 @@ pub struct StartView {
     input: Entity<InputState>,
     /// Whether the field shows the short placeholder of the island's row (the field stands there) and not the panel's own sentence.
     placeholder_short: bool,
+    /// The UI language the search field's placeholder was last set for.
+    placeholder_lang: crate::i18n::Lang,
     query: String,
     /// What the user opened most for these letters before is a file or a folder (`quick_search::best_is_a_file`): Enter waits for
     /// the files, which arrive after the other rows.
@@ -429,7 +431,8 @@ fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
 
 impl StartView {
     pub fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
+        let placeholder_lang = crate::i18n::active();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(placeholder_for(FieldAt::Top))));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 this.on_query_changed(cx);
@@ -467,6 +470,7 @@ impl StartView {
             _recs_task: None,
             input,
             placeholder_short: false,
+            placeholder_lang,
             query: String::new(),
             best_is_file: false,
             page: Page::Home,
@@ -593,10 +597,12 @@ impl StartView {
     /// ends (`panel.rs`'s redraw) and when the window is shown; nothing happens when it is already right.
     pub fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let short = field_at(cx) == FieldAt::Bottom;
-        if short != self.placeholder_short {
+        let lang = crate::i18n::active();
+        if short != self.placeholder_short || lang != self.placeholder_lang {
             self.placeholder_short = short;
+            self.placeholder_lang = lang;
             // (in the island's row the word is drawn by the row itself, in the island's own colour and place: `render_row_field`)
-            let text = if short { "" } else { placeholder_for(FieldAt::Top) };
+            let text = if short { String::new() } else { crate::rtl::ui_text(placeholder_for(FieldAt::Top)) };
             self.input.update(cx, |s, cx| s.set_placeholder(text, window, cx));
         }
     }
@@ -1148,8 +1154,9 @@ impl StartView {
                 }
                 let app = self.pin_cells.get(i).and_then(|&a| self.apps.get(a)).cloned()?;
                 let (col, row) = (i % self.dims.cols, (i % self.layout.per_page.max(1)) / self.dims.cols);
+                let vis_col = if crate::i18n::is_rtl() { self.dims.cols - 1 - col } else { col };
                 let top = RESULTS_TOP + page::HEAD_H;
-                Some((app, point(px(PAD + col as f32 * CELL_W + CELL_W / 2.0), px(top + row as f32 * page::TILE_H + page::TILE_H / 2.0))))
+                Some((app, point(px(PAD + vis_col as f32 * CELL_W + CELL_W / 2.0), px(top + row as f32 * page::TILE_H + page::TILE_H / 2.0))))
             }
             // (a recommended entry is a document: it has no app menu)
             (_, _, Some(Cursor::App(j))) => {
@@ -1545,7 +1552,9 @@ impl StartView {
             // left and right are the text field's, except while the cursor is in the pinned grid or the recommended entries
             "left" | "right" if !searching && self.page == Page::Home && self.spot.is_some() => {
                 cx.stop_propagation();
-                self.move_cursor(if key == "left" { Move::Left } else { Move::Right }, field_at(cx));
+                let rtl = crate::i18n::is_rtl();
+                let mv = if (key == "right") ^ rtl { Move::Right } else { Move::Left };
+                self.move_cursor(mv, field_at(cx));
                 cx.notify();
             }
             // (on a button of the bottom row Enter is the button's: it is clicked by the key's release)
@@ -1668,8 +1677,9 @@ impl StartView {
                 return true;
             }
             "tab" if shift => -1,
-            "tab" | "right" => 1,
-            "left" => -1,
+            "tab" => 1,
+            "right" => if crate::i18n::is_rtl() { -1 } else { 1 },
+            "left" => if crate::i18n::is_rtl() { 1 } else { -1 },
             "down" => INDEX_COLS as isize,
             "up" => -(INDEX_COLS as isize),
             _ => return false,
@@ -1794,12 +1804,13 @@ impl Render for StartView {
         let own_row = grown_head.is_none().then(|| (div().h(px(page::DIVIDER_H)).w_full().bg(pal.separator().hsla()), self.render_footer(pal, theme, cx)));
         // (the grown panel's content stands in the rectangle `grow_head::layout` gives, 24 px under the header; the ordinary panel's
         // follows its field in the flow, with the same 24 px between)
+        let rtl = crate::i18n::is_rtl();
         let rest = v_flex()
             .flex_1()
             .min_h_0()
             .when_some(grown, |d, g| d.opacity(g.content))
             .child(div().flex_1().min_h_0().when(grown_head.is_none(), |d| d.mt(px(page::SECTION_GAP))).child(body))
-            .when_some(notice, |d, n| d.child(div().h(px(page::NOTICE_H)).flex_shrink_0().px(px(PAD)).flex().items_center().text_xs().text_color(pal.text_secondary().hsla()).truncate().child(n)))
+            .when_some(notice, |d, n| d.child(div().h(px(page::NOTICE_H)).flex_shrink_0().px(px(PAD)).flex().items_center().when(rtl, |d| d.justify_end().text_right()).text_xs().text_color(pal.text_secondary().hsla()).truncate().child(if rtl { crate::rtl::ui_text(&n).into() } else { n })))
             .when_some(own_row, |d, (line, footer)| d.child(line).child(footer));
         // the panel's search field in the island's row, and the hairline over the row (the right island's panels have the same)
         let row_field = grown_head.map(|(l, g)| self.render_row_field(l, g.field_alpha, g.grow, pal, cx));
@@ -1874,12 +1885,16 @@ fn theme_of(pal: Palette) -> ThemePalette {
 impl StartView {
     /// With a query: the rows of the quick search, sectioned.
     fn render_results(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (hover, sel_fill) = (pal.hover_fill().hsla(), theme.selection);
         let (secondary, tertiary) = (pal.text_secondary().hsla(), pal.text_secondary().hsla());
         let entries = self.entries.clone();
-        // (a row's own padding is 10 px: the text lines up with the pages' content; the pane stands at the list's right, so the list
+        // (a row's own padding is 10 px: the text lines up with the pages' content; the pane stands at the list's trailing edge, so the list
         // keeps only a little room on that side)
-        let mut list = v_flex().pl(px(PAD - 10.0)).pr(px(8.)).pb(px(8.));
+        let mut list = v_flex()
+            .when(!rtl, |d| d.pl(px(PAD - 10.0)).pr(px(8.)))
+            .when(rtl, |d| d.pr(px(PAD - 10.0)).pl(px(8.)))
+            .pb(px(8.));
         let mut last: Option<Section> = None;
         let (mut child, mut selected_child) = (0usize, 0usize);
         for (ix, entry) in entries.iter().enumerate() {
@@ -1889,7 +1904,8 @@ impl StartView {
             };
             if last != Some(section) {
                 last = Some(section);
-                list = list.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_xs().text_color(tertiary).child(quick_search::section_title(section)));
+                let heading = quick_search::section_title(section);
+                list = list.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).when(rtl, |d| d.text_right()).text_xs().text_color(tertiary).child(if rtl { crate::rtl::ui_text(heading) } else { heading.to_string() }));
                 child += 1;
             }
             if ix == self.sel_ix {
@@ -1897,10 +1913,11 @@ impl StartView {
             }
             child += 1;
             let sel = ix == self.sel_ix;
-            let (title, detail, icon): (SharedString, String, AnyElement) = match entry {
+            let (title, detail, is_path_like, icon): (SharedString, String, bool, AnyElement) = match entry {
                 Entry::StartMain => (
                     t!("Dosyaları aramak için rustyfiles'ı arka planda başlat").into(),
                     t!("Dosya dizini ana uygulamada tutulur; 10 dakika aranmazsa kendiliğinden kapanır").to_string(),
+                    false,
                     Icon::new(L::HardDrive).size(px(20.)).text_color(secondary).into_any_element(),
                 ),
                 Entry::Item(item) => {
@@ -1908,6 +1925,7 @@ impl StartView {
                         Target::Web { query } => format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
                         _ => item.title.clone().into(),
                     };
+                    let path_like = matches!(&item.target, Target::Path { .. } | Target::Url { .. });
                     let icon = match &item.target {
                         Target::App { id, name } => self.app_picture(&AppEntry { id: id.clone(), name: name.clone() }, 28.0, pal, cx),
                         Target::Path { path, .. } => self.picture(format!("file:{}", path.to_string_lossy().to_lowercase()), IconSource::File(path.clone()), &item.title, 28.0, pal, cx),
@@ -1917,8 +1935,14 @@ impl StartView {
                         Target::Calc { .. } => Icon::new(L::Copy).size(px(20.)).text_color(secondary).into_any_element(),
                         Target::RecycleBin => Icon::new(L::Trash).size(px(20.)).text_color(secondary).into_any_element(),
                     };
-                    (title, item.detail.clone(), icon)
+                    (title, item.detail.clone(), path_like, icon)
                 }
+            };
+            let shown_title: SharedString = if rtl { crate::rtl::ui_text(&title).into() } else { title };
+            let shown_detail = if rtl {
+                if is_path_like { crate::rtl::ltr_isolate(&detail) } else { crate::rtl::ui_text(&detail) }
+            } else {
+                detail
             };
             let app_for_menu = match entry {
                 Entry::Item(Item { target: Target::App { id, name }, .. }) => Some(AppEntry { id: id.clone(), name: name.clone() }),
@@ -1926,6 +1950,7 @@ impl StartView {
             };
             let mut row = h_flex()
                 .id(("start-result", ix))
+                .when(rtl, |d| d.flex_row_reverse())
                 .group("start-result")
                 .relative()
                 .h(px(RESULT_H))
@@ -1941,8 +1966,8 @@ impl StartView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().truncate().child(title))
-                        .when(!detail.is_empty(), |d| d.child(div().text_xs().text_color(tertiary).truncate().child(detail))),
+                        .child(div().text_sm().truncate().when(rtl, |d| d.text_right()).child(shown_title))
+                        .when(!shown_detail.is_empty(), |d| d.child(div().text_xs().text_color(tertiary).truncate().when(rtl, |d| d.text_right()).child(shown_detail))),
                 )
                 // The small arrow at the row's end: this row's details beside the list, without opening it (a click on the row itself
                 // opens it). It shows on the row under the pointer and stays on the selected one, pointing at the pane.
@@ -1958,7 +1983,7 @@ impl StartView {
                         .opacity(if sel { 1.0 } else { 0.0 })
                         .group_hover("start-result", |s| s.opacity(1.0))
                         .when(!sel, |d| d.hover(move |s| s.bg(hover)))
-                        .child(Icon::new(L::ChevronRight).size(px(14.)).text_color(tertiary))
+                        .child(Icon::new(if rtl { L::ChevronLeft } else { L::ChevronRight }).size(px(14.)).text_color(tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.selection = Selection::at(&this.entries, ix);
@@ -1993,9 +2018,10 @@ impl StartView {
         let has_pane = pane.is_some();
         v_flex()
             .size_full()
-            .when_some(note, |d, n| d.child(div().px(px(PAD)).pt(px(8.)).text_xs().text_color(tertiary).child(n)))
+            .when_some(note, |d, n| d.child(div().px(px(PAD)).pt(px(8.)).when(rtl, |d| d.text_right()).text_xs().text_color(tertiary).child(if rtl { crate::rtl::ui_text(n) } else { n.to_string() })))
             .child(
                 h_flex()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .flex_1()
                     .min_h_0()
                     .items_start()
@@ -2010,11 +2036,23 @@ impl StartView {
                             .track_scroll(&self.results_scroll)
                             .child(list),
                     )
-                    .when_some(pane, |d, pane| d.child(div().h_full().flex_1().min_w_0().border_l_1().border_color(pal.separator().hsla()).child(pane))),
+                    .when_some(pane, |d, pane| {
+                        d.child(
+                            div()
+                                .h_full()
+                                .flex_1()
+                                .min_w_0()
+                                .when(!rtl, |d| d.border_l_1())
+                                .when(rtl, |d| d.border_r_1())
+                                .border_color(pal.separator().hsla())
+                                .child(pane),
+                        )
+                    }),
             )
             .when(!entries.is_empty(), |d| {
                 d.child(
                     h_flex()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h(px(30.))
                         .px(px(PAD))
                         .gap_4()
@@ -2023,10 +2061,10 @@ impl StartView {
                         .border_color(pal.separator().hsla())
                         .text_xs()
                         .text_color(tertiary)
-                        .child(t!("Enter: aç"))
-                        .child(t!("Tab: eylemler"))
-                        .when(can_show, |d| d.child(t!("Ctrl+Enter: klasörde göster")))
-                        .child(t!("Esc: temizle")),
+                        .child(if rtl { crate::rtl::ui_text(t!("Enter: aç")) } else { t!("Enter: aç").to_string() })
+                        .child(if rtl { crate::rtl::ui_text(t!("Tab: eylemler")) } else { t!("Tab: eylemler").to_string() })
+                        .when(can_show, |d| d.child(if rtl { crate::rtl::ui_text(t!("Ctrl+Enter: klasörde göster")) } else { t!("Ctrl+Enter: klasörde göster").to_string() }))
+                        .child(if rtl { crate::rtl::ui_text(t!("Esc: temizle")) } else { t!("Esc: temizle").to_string() }),
                 )
             })
             .into_any_element()
@@ -2048,9 +2086,11 @@ impl StartView {
         // the power menu opens just over its button in the panel's own bottom row, or just under it in the header while the glass has grown
         let head = super::grow_host::head_layout(cx).map(|l| l.head);
         let power_right = head.map_or(PAD, |h| h.side);
+        let rtl = crate::i18n::is_rtl();
         let item = move |id: (&'static str, usize), icon: L, label: &'static str, hot: bool| {
             h_flex()
                 .id(id)
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(MENU_ROW))
                 .px(px(10.))
                 .gap_3()
@@ -2061,7 +2101,7 @@ impl StartView {
                 .when(hot, |d| d.bg(pressed))
                 .when(!hot, |d| d.hover(move |s| s.bg(hover)))
                 .child(Icon::new(icon).size(px(16.)).text_color(text))
-                .child(label)
+                .child(div().when(rtl, |d| d.flex_1().min_w_0().text_right()).child(if rtl { crate::rtl::ui_text(label) } else { label.to_string() }))
         };
         let dismiss = dismiss_listener;
         let backdrop = backdrop_of;
@@ -2170,9 +2210,9 @@ impl StartView {
                                 .border_color(border)
                                 .shadow_lg()
                                 .occlude()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(power_label(action)))
-                                .child(div().text_sm().child(t!("Emin misiniz?")))
-                                .child(h_flex().gap_2().mt(px(4.)).child(no_button).child(yes_button)),
+                                .child(div().when(rtl, |d| d.text_right()).text_sm().font_weight(FontWeight::SEMIBOLD).child(if rtl { crate::rtl::ui_text(power_label(action)) } else { power_label(action).to_string() }))
+                                .child(div().when(rtl, |d| d.text_right()).text_sm().child(if rtl { crate::rtl::ui_text(t!("Emin misiniz?")) } else { t!("Emin misiniz?").to_string() }))
+                                .child(h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().mt(px(4.)).child(no_button).child(yes_button)),
                         )
                         .into_any_element(),
                 );
