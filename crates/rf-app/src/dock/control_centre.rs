@@ -384,6 +384,24 @@ impl CcView {
     fn take_detail_ask(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(detail) = cx.try_global::<DetailAsk>().and_then(|a| a.0).filter(|(_, at)| at.elapsed() < DETAIL_ASK_LIFE).map(|(d, _)| d) else { return false };
         cx.set_global(DetailAsk(None));
+        // (the network symbol asks for the Wi-Fi list; a PC without Wi-Fi gets its wired card's, and a list whose tile is not shown is
+        // not opened at all)
+        let tiles = self.tiles_now(cx);
+        let detail = match detail {
+            Detail::Wifi if !tiles.contains(&Tile::Wifi) => Detail::Network,
+            d => d,
+        };
+        if matches!(detail, Detail::Wifi | Detail::Network | Detail::Battery) && !tiles.iter().any(|t| cc_model::detail_of(*t) == Some(detail)) {
+            return false;
+        }
+        if detail == Detail::Battery {
+            sysstate::read_charge_limit(cx);
+        }
+        if detail == Detail::Wifi
+            && let Some(live) = &self.live
+        {
+            live.wifi.scan();
+        }
         // (asked for from outside: it is there, it does not open out; cancel any pending fold-away timer)
         self.detail = Some(detail);
         self.unfold = Unfold::open();

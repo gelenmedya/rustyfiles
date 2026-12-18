@@ -707,7 +707,8 @@ fn run_status(which: Status, cx: &mut App) {
         // (the island's own: `RightIsland::open_methods_menu`, `RightIsland::toggle_ime`)
         Status::Language | Status::ImeMode => {}
         Status::Volume => open_volume(cx),
-        Status::Network | Status::Battery => open_controls(cx),
+        Status::Network => open_controls_with(super::cc_model::Detail::Wifi, cx),
+        Status::Battery => open_controls_with(super::cc_model::Detail::Battery, cx),
     }
 }
 
@@ -1116,6 +1117,16 @@ fn open_controls(cx: &mut App) {
         super::panel::toggle_control_centre_on(MonId::HOME, cx);
     } else {
         rf_win::dock::triggers::quick_settings();
+    }
+}
+
+/// What a click on the network or the battery symbol does: as `open_controls`, or with `dock_status_opens_detail` the control centre
+/// with the symbol's own list open (the Wi-Fi networks, or the wired card's list on a PC without Wi-Fi: `control_centre::take_detail_ask`).
+fn open_controls_with(detail: super::cc_model::Detail, cx: &mut App) {
+    if own_control_centre(cx) && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_status_opens_detail) {
+        super::panel::toggle_control_centre_with(detail, MonId::HOME, cx);
+    } else {
+        open_controls(cx);
     }
 }
 

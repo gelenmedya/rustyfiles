@@ -2024,6 +2024,8 @@ pub const EN: &[(&str, &str)] = &[
     // (the charge limit's words: written in English in both places, the Turkish is the maintainer's to give)
     ("Protected", "Protected"),
     ("Charge limit", "Charge limit"),
+    ("Symbols open their own list", "Symbols open their own list"),
+    ("A click on the network or battery symbol opens the control centre with the Wi-Fi networks or the battery's list already open. Only while the rustyfiles control centre is used.", "A click on the network or battery symbol opens the control centre with the Wi-Fi networks or the battery's list already open. Only while the rustyfiles control centre is used."),
     ("Pil", "Battery"),
     ("Ses aygıtı", "Sound device"),
     ("Şimdi çalıyor", "Now playing"),
