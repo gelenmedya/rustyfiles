@@ -2020,6 +2020,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Kullanılamıyor", "Unavailable"),
     ("Pil tasarrufu", "Battery saver"),
     ("Şarj oluyor", "Charging"),
+    ("Rounder Start logo", "Rounder Start logo"),
+    ("The outer corners of the Start button's logo are clearly rounded.", "The outer corners of the Start button's logo are clearly rounded."),
     ("Prize takılı", "Plugged in"),
     ("Pil", "Battery"),
     ("Ses aygıtı", "Sound device"),
