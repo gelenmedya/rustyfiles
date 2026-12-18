@@ -479,20 +479,41 @@ impl Actions for GpuiActions<'_> {
 /// Our Show Desktop. The driver remembers which windows it minimized, so it lives as long as the process; the work is done on a thread
 /// of its own (it enumerates every window and asks each to minimize or restore, without waiting).
 pub(crate) fn toggle_show_desktop() {
+    use rf_core::desktop::cover::showdesktop::Action;
     use rf_win::desktop::showdesktop::{Driver, SystemOps};
     static DRIVER: parking_lot::Mutex<Option<Driver<SystemOps>>> = parking_lot::Mutex::new(None);
     let spawned = std::thread::Builder::new().name("rf-show-desktop".into()).spawn(|| {
-        // Over Explorer's own desktop (no cover of ours): Explorer's Show Desktop. Ours minimizes the windows that have a minimize box
-        // and then raises OUR desktop above the rest; without our desktop there was nothing to raise, so a program with no minimize
-        // box (a game launcher drawing its own frame) stayed in front (issue 1811). Explorer's puts its desktop above those too.
-        let driver_busy = DRIVER.lock().as_ref().is_some_and(|d| d.showing());
-        if !driver_busy && !rf_win::desktop::cover::has_covers() && rf_win::desktop::showdesktop::explorer_running() {
-            match rf_win::desktop::showdesktop::explorer_toggle_desktop() {
+        let mut driver = DRIVER.lock();
+        let driver = driver.get_or_insert_with(|| Driver::new(SystemOps));
+        // Over Explorer's own desktop (no cover of ours): the toggle is still decided from what is on the screen, in the
+        // driver, but carried out by Explorer's Minimize All and its undo. Explorer's own ToggleDesktop decides from its
+        // remembered state, which goes stale when windows are minimized or restored by other means, and then the first
+        // click brought every window back instead of showing the desktop (a user report, 2026-12-18). Minimize All is not
+        // a toggle, and the undo is asked for only when our own last click did the minimizing and nothing changed since.
+        // A program with no minimize box stays up through Minimize All, where ToggleDesktop put the desktop above it
+        // (issue 1811); it does not block the restore click.
+        if !rf_win::desktop::cover::has_covers() && rf_win::desktop::showdesktop::explorer_running() {
+            let action = driver.decide_toggle_show_desktop();
+            let explorer_batch = driver.take_explorer_batch();
+            let asked = match &action {
+                Action::Minimize { windows, .. } if !windows.is_empty() => rf_win::desktop::showdesktop::explorer_minimize_all(),
+                Action::Restore { windows, .. } if !windows.is_empty() && explorer_batch => rf_win::desktop::showdesktop::explorer_undo_minimize_all(),
+                Action::Restore { windows, .. } if !windows.is_empty() => {
+                    driver.apply(action);
+                    return;
+                }
+                _ => Ok(()),
+            };
+            match asked {
                 Ok(()) => return,
-                Err(e) => log::info!("show desktop: Explorer's did not answer ({e}), ours instead"),
+                Err(e) => {
+                    log::info!("show desktop: Explorer's did not answer ({e}), ours instead");
+                    driver.apply(action);
+                    return;
+                }
             }
         }
-        DRIVER.lock().get_or_insert_with(|| Driver::new(SystemOps)).toggle_show_desktop();
+        driver.toggle_show_desktop();
     });
     if let Err(e) = spawned {
         log::warn!("win+d: the thread did not start: {e}");

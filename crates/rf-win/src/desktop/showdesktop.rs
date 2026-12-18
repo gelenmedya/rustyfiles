@@ -29,11 +29,14 @@ pub trait WindowOps {
 pub struct Driver<O: WindowOps> {
     pub ops: O,
     state: State,
+    /// The remembered batch was minimized by Explorer's Minimize All, so its undo is the restore. A batch we minimized
+    /// ourselves is restored by us: Explorer's undo would undo someone else's minimize instead.
+    explorer_batch: bool,
 }
 
 impl<O: WindowOps> Driver<O> {
     pub fn new(ops: O) -> Driver<O> {
-        Driver { ops, state: State::default() }
+        Driver { ops, state: State::default(), explorer_batch: false }
     }
 
     /// Something we minimized has not been brought back.
@@ -69,11 +72,36 @@ impl<O: WindowOps> Driver<O> {
         }
     }
 
-    /// Win+D.
+    /// Win+D and the dock's Show desktop strip over our own cover.
     pub fn toggle_show_desktop(&mut self) {
         let z = self.ops.z_order();
         let now = self.ops.now(self.state.remembered());
         let action = self.state.toggle_show_desktop(&z, &now);
+        self.explorer_batch = false;
+        self.run(action);
+    }
+
+    /// The same toggle decided from the screen, for Explorer's desktop: the caller carries the action out with Explorer's
+    /// Minimize All / Undo Minimize All, which are not toggles, so a stale flag inside Explorer cannot invert the click.
+    /// The state here remembers the batch, so the restore happens only when nothing changed since our minimize.
+    pub fn decide_toggle_show_desktop(&mut self) -> Action {
+        let had_batch = !self.state.remembered().is_empty();
+        let z = self.ops.z_order();
+        let now = self.ops.now(self.state.remembered());
+        let action = self.state.toggle_show_desktop_minimizable_only(&z, &now);
+        if matches!(&action, Action::Minimize { windows, .. } if !windows.is_empty()) && !had_batch {
+            self.explorer_batch = true;
+        }
+        action
+    }
+
+    /// Whether the remembered batch is Explorer's to undo. Taken, so a restore clears it.
+    pub fn take_explorer_batch(&mut self) -> bool {
+        std::mem::take(&mut self.explorer_batch)
+    }
+
+    /// Carries an action out ourselves, when Explorer did not answer.
+    pub fn apply(&mut self, action: Action) {
         self.run(action);
     }
 
@@ -99,15 +127,29 @@ pub fn explorer_running() -> bool {
     unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|h| !h.0.is_null())
 }
 
-/// Explorer's own Show Desktop (what Win+D does there): every program goes, including those with no minimize box, whose window the
-/// desktop is put above. Done again, it brings them back. Only with Explorer as the shell; call from a thread of its own (COM).
-pub fn explorer_toggle_desktop() -> windows::core::Result<()> {
+/// Explorer's own Minimize All: every program with a minimize box goes, and it is not a toggle, so it can never bring
+/// windows back instead. Over Explorer's desktop the toggle is decided from the screen (see
+/// [`Driver::decide_toggle_show_desktop`]) and carried out with this and its undo, instead of Explorer's ToggleDesktop,
+/// whose remembered state goes stale. Only with Explorer as the shell; call from a thread of its own (COM).
+pub fn explorer_minimize_all() -> windows::core::Result<()> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
-    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+    use windows::Win32::UI::Shell::{IShellDispatch, Shell};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
-        shell.ToggleDesktop()
+        let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
+        shell.MinimizeAll()
+    }
+}
+
+/// The undo of Explorer's Minimize All, for the toggle's restore click. Only ever called when our own last click did the
+/// minimizing and nothing changed since, so it cannot undo a minimize of someone else's.
+pub fn explorer_undo_minimize_all() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::UI::Shell::{IShellDispatch, Shell};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
+        shell.UndoMinimizeALL()
     }
 }
 
@@ -273,6 +315,22 @@ mod tests {
         assert_eq!(d.ops.log()[4..], ["desktop down", "restore 30", "restore 20", "restore 10", "order [10, 20, 30]"]);
         assert!(!d.showing());
         assert!(d.ops.z_order().iter().all(|w| !w.minimized));
+    }
+
+    #[test]
+    fn a_new_window_up_means_minimize_not_restore() {
+        let mut d = Driver::new(Fake::new(&[10, 20]));
+        d.toggle_show_desktop();
+        assert_eq!(d.ops.log(), ["min 10", "min 20", "desktop up"]);
+        // a new window appeared while the desktop was showing: the click puts it away, it does not restore the others
+        d.ops.z.borrow_mut().insert(0, Win { hwnd: 30, visible: true, cloaked: false, tool_window: false, minimizable: true, minimized: false, ours: false, shell: false });
+        d.toggle_show_desktop();
+        assert_eq!(d.ops.log()[3..], ["min 30", "desktop up"]);
+        assert!(d.ops.z_order().iter().all(|w| w.minimized));
+        // nothing up now and the batch unchanged: the next click brings them all back
+        d.toggle_show_desktop();
+        assert!(d.ops.z_order().iter().all(|w| !w.minimized));
+        assert!(!d.showing());
     }
 
     #[test]
