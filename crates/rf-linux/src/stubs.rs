@@ -2054,6 +2054,11 @@ pub mod remote {
     }
 
     pub fn delete(_url: &str, _is_dir: bool) -> std::io::Result<()> { Err(unsupported()) }
+    pub fn list(_url: &str) -> std::io::Result<Vec<rf_core::Entry>> { Err(unsupported()) }
+    pub fn upload_tree_as(_local: &Path, _dir_url: &str, _name: &str) -> std::io::Result<()> { Err(unsupported()) }
+    // (no server folder is listed on Linux yet, so these two only have to stand in)
+    pub fn same_name(_dir_url: &str, a: &str, b: &str) -> bool { a == b }
+    pub fn kept_name(name: &str, _is_dir: bool, _taken: &dyn Fn(&str) -> bool) -> String { name.to_string() }
     pub fn rename(_url: &str, _new_name: &str) -> std::io::Result<()> { Err(unsupported()) }
     pub fn make_dir(_dir_url: &str, _name: &str) -> std::io::Result<()> { Err(unsupported()) }
     pub fn new_file(_dir_url: &str, _name: &str) -> std::io::Result<()> { Err(unsupported()) }
