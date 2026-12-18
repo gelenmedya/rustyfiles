@@ -357,6 +357,49 @@ pub(crate) fn copy_folder_name(dir: &std::path::Path, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(clipboard_name(dir)));
 }
 
+/// Moves the items `urls` of an SFTP server into its folder `url` (a cut pasted on the same server), then removes `copies`, the cut's
+/// temp copies on the clipboard, which have done their part: the items are where they were moved, or stayed.
+async fn move_on_server(urls: Vec<String>, copies: Vec<PathBuf>, url: String, this: WeakEntity<FolderView>, cx: &mut AsyncApp) {
+    let (tx, done) = oneshot::channel();
+    let _ = cx.update(|cx| {
+        crate::status_center::start(cx, t!("Moving on the SFTP server").to_string(), move |_| {
+            let r = rf_win::sftp::move_into(&urls, &url);
+            for p in &copies {
+                let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            }
+            let _ = tx.send(());
+            r.map(|()| true).map_err(Into::into)
+        });
+    });
+    let _ = done.await;
+    let _ = this.update(cx, |v, cx| v.refresh(cx));
+}
+
+/// Copies the items `urls` of an SFTP server into its folder `url` on the server itself (`copy-data`, issue 1379): nothing goes down to
+/// the PC and back up. `false` when the server cannot copy by itself: nothing was done, and the paste goes through the PC as before.
+async fn copy_on_server(urls: Vec<String>, url: String, this: WeakEntity<FolderView>, cx: &mut AsyncApp) -> bool {
+    let at = url.clone();
+    if !cx.background_executor().spawn(async move { rf_win::sftp::copies_itself(&at).unwrap_or(false) }).await {
+        return false;
+    }
+    let (tx, done) = oneshot::channel();
+    let _ = cx.update(|cx| {
+        crate::status_center::start(cx, t!("Copying on the SFTP server").to_string(), move |t| {
+            let r = rf_win::sftp::into_folder(&urls, &url, false, &t);
+            let _ = tx.send(());
+            match r {
+                Ok(Some(left)) if left.is_empty() => Ok(true),
+                Ok(left) => Err(anyhow::anyhow!("{} {}", t!("Left out:"), left.unwrap_or_default().join(", "))),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(false),
+                Err(e) => Err(e.into()),
+            }
+        });
+    });
+    let _ = done.await;
+    let _ = this.update(cx, |v, cx| v.refresh(cx));
+    true
+}
+
 impl FolderView {
     pub fn current_dir(&self) -> Option<PathBuf> {
         if let rf_core::Location::Library { file, .. } = self.location() {
@@ -681,6 +724,28 @@ impl FolderView {
     }
 
     pub(crate) fn paste_to(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        // a cut on this same SFTP server whose items are still coming down: moved on the server now, the download stops
+        if rf_win::sftp::is_sftp(&dir) {
+            let url = dir.to_string_lossy().into_owned();
+            if let Some(urls) = crate::shell_view::take_pending_server_cut(&url) {
+                cx.spawn(async move |this, cx| move_on_server(urls, Vec::new(), url, this, cx).await).detach();
+                return;
+            }
+            // a copy from this same server still coming down: copied by the server now, unless it cannot (issue 1379)
+            if let Some(urls) = crate::shell_view::pending_server_copy(&url) {
+                cx.spawn(async move |this, cx| {
+                    if !copy_on_server(urls, url, this.clone(), cx).await {
+                        let _ = this.update(cx, |v, cx| v.paste_when_down(dir, cx));
+                    }
+                })
+                .detach();
+                return;
+            }
+        }
+        self.paste_when_down(dir, cx);
+    }
+
+    fn paste_when_down(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         // a copy from a phone still pulling its files (issue 475): the paste waits for it (the Status Center shows that copy going on)
         // and then goes on by itself
         if crate::shell_view::device_copy_pending() {
@@ -709,20 +774,13 @@ impl FolderView {
                 if let Ok(Some((paths, kind))) = rx.await {
                     // items cut on this same SFTP server: moved there by a rename on the server, nothing goes down and back up
                     if let Some(urls) = crate::shell_view::take_server_cut(&paths, &url) {
-                        let (tx, done) = oneshot::channel();
-                        let _ = cx.update(|cx| {
-                            crate::status_center::start(cx, t!("Moving on the SFTP server").to_string(), move |_| {
-                                let r = rf_win::sftp::move_into(&urls, &url);
-                                // (the copies on the clipboard have done their part: the items are where they were moved, or stayed)
-                                for p in &paths {
-                                    let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-                                }
-                                let _ = tx.send(());
-                                r.map(|()| true).map_err(Into::into)
-                            });
-                        });
-                        let _ = done.await;
-                        let _ = this.update(cx, |v, cx| v.refresh(cx));
+                        move_on_server(urls, paths, url, this, cx).await;
+                        return;
+                    }
+                    // the copies of items copied on this same server: copied there by the server, unless it cannot (issue 1379)
+                    if let Some(urls) = crate::shell_view::server_copy_of(&paths, &url)
+                        && copy_on_server(urls, url, this.clone(), cx).await
+                    {
                         return;
                     }
                     // The upload a drop makes, with the clipboard's own verb (#1716: a cut pasted onto the server was only copied
