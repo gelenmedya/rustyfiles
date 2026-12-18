@@ -2243,9 +2243,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private func offerDeleteForGood(_ urls: [URL], then: @escaping () -> Void) {
         let a = NSAlert()
         a.alertStyle = .warning
-        a.messageText = urls.count == 1
-            ? String(localized: "“\(urls[0].lastPathComponent)” can’t be moved to the Trash because its volume doesn’t have one.")
-            : String(localized: "\(urls.count) items can’t be moved to the Trash because their volume doesn’t have one.")
+        a.messageText = TrashBin.noTrashText(urls)
         a.informativeText = String(localized: "Do you want to delete them immediately? This can’t be undone.")
         a.addButton(withTitle: String(localized: "Delete Immediately"))
         a.addButton(withTitle: String(localized: "Cancel"))

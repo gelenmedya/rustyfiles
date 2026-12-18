@@ -47,6 +47,13 @@ enum TrashBin {
         return done
     }
 
+    /// Why `urls` can't go to the Trash: their volume has none (an SMB share, say).
+    static func noTrashText(_ urls: [URL]) -> String {
+        urls.count == 1
+            ? String(localized: "“\(urls[0].lastPathComponent)” can’t be moved to the Trash because its volume doesn’t have one.")
+            : String(localized: "\(urls.count) items can’t be moved to the Trash because their volume doesn’t have one.")
+    }
+
     /// Asks, then deletes for good (this can't be undone).
     static func confirmDelete(_ urls: [URL], everything: Bool, in window: NSWindow?) -> Bool {
         let alert = NSAlert()

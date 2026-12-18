@@ -36,6 +36,265 @@ enum SelfTest {
             check(SidebarListView.pinnedTreeIndex([pin, row], target: root, followTree: false) == nil, "keep pin when follow is off")
             check(SidebarListView.pinnedTreeIndex([pin], target: root, followTree: true) == nil, "pin fallback")
         }
+        // the Dock's arithmetic (Dock.swift `DockLayout`: the numbers and rules of the Windows dock's magnify.rs)
+        let dockSlots: [DockLayout.Slot] = [.icon, .separator, .icon, .icon, .icon, .icon, .icon, .separator, .icon]
+        let dockRest = DockLayout.rest(dockSlots, maxWidth: 2000)
+        let dockWidth: CGFloat = 414  // 2 × 12 padding, 7 × 44 icons, 2 × 1 separators, 8 × 10 gaps
+        let dockThird: CGFloat = 77  // 12 + 44 + 10 + 1 + 10
+        check(dockRest.width == dockWidth && dockRest.spans[0] == DockSpan(x: 12, width: 44) && dockRest.spans[2].x == dockThird,
+            "the Dock at rest: 44 pt icons, 10 pt gaps, 12 pt padding")
+        let dockUnder = dockRest.spans[4].x + 22
+        let dockGrown = DockLayout.frame(dockSlots, rest: dockRest, pointerX: dockUnder, presence: 1, peak: 1.55, maxWidth: dockRest.width + 80)
+        let dockPeak: CGFloat = 68.2  // 44 × 1.55
+        let dockBeside = dockGrown.spans[3].width, dockShift = dockGrown.left + (dockGrown.width - dockRest.width) / 2
+        check(abs(dockGrown.spans[4].width - dockPeak) < 0.01 && dockBeside > 44 && dockBeside < dockPeak && dockGrown.width > dockRest.width && abs(dockShift) < 0.01,
+            "the Dock's icon under the pointer grows 1.55 times, its neighbours less, and the glass widens around its centre")
+        let dockApart = dockGrown.spans.indices.dropFirst().allSatisfy { i in dockGrown.spans[i - 1].x + dockGrown.spans[i - 1].width <= dockGrown.spans[i].x + 0.01 }
+        check(dockApart, "the Dock's grown icons push their neighbours and never overlap")
+        let dockAway = DockLayout.frame(dockSlots, rest: dockRest, pointerX: dockUnder, presence: 0, peak: 1.55, maxWidth: 2000)
+        let dockOff = DockLayout.frame(dockSlots, rest: dockRest, pointerX: dockUnder, presence: 1, peak: 1, maxWidth: 2000)
+        check(dockAway == dockRest && dockOff == dockRest, "with the pointer away, or magnification off, the Dock is at rest")
+        let dockNarrow = DockLayout.rest(dockSlots, maxWidth: 300)
+        let dockEnd: CGFloat = dockNarrow.spans.last.map { $0.x + $0.width } ?? 0
+        check(dockNarrow.width == 300 && abs(dockEnd - 288) < 0.01 && dockNarrow.spans[0].width < 44, "a Dock wider than the screen gives its gaps and then its icons")
+        func dockTile(_ url: String) -> [String: Any] { ["tile-data": ["file-data": ["_CFURLString": url] as [String: Any]] as [String: Any]] }
+        let dockTiles: [[String: Any]] = [
+            dockTile("file:///Applications/Safari.app/"), dockTile("/Applications/Old App.app"), ["tile-data": ["file-label": "a tile without a file"] as [String: Any]],
+            dockTile("file:///Applications/Two%20Words.app/"),
+        ]
+        check(SystemDock.apps(in: dockTiles) == ["/Applications/Safari.app", "/Applications/Old App.app", "/Applications/Two Words.app"],
+            "the macOS Dock's kept apps are read from its list of tiles")
+        check(UserDefaults.standard.object(forKey: "dockHidesSystemDock") != nil || !AppSettings.dockHidesSystemDock,
+            "the macOS Dock stays visible until hiding it is switched on")
+        // an app on a disk that does not answer: the others are there, and the late answer is the newest one
+        let dockLooks = DockLookups<Int>(), dockDisk = DispatchSemaphore(value: 0)
+        let dockReads = OSAllocatedUnfairLock(initialState: 0)
+        func dockWait(_ ready: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        let dockSlow: () -> Int = {
+            dockDisk.wait()
+            return dockReads.withLock { $0 += 1; return $0 }
+        }
+        dockLooks.look("slow", dockSlow, then: {})
+        dockLooks.look("quick", { 7 }, then: {})
+        dockWait { dockLooks.values["quick"] != nil }
+        check(dockLooks.values == ["quick": 7], "an app on a slow disk holds up neither the Dock nor its other apps")
+        for _ in 0..<3 { dockLooks.look("slow", dockSlow, then: {}) }
+        for _ in 0..<2 { dockDisk.signal() }
+        dockWait { dockLooks.values["slow"] == 2 }
+        check(dockLooks.values["slow"] == 2, "an app asked about again while its disk was slow is read once more")
+        // the macOS Dock's settings are put back, tried on a scratch domain and never on the Dock's own
+        let dockScratch = "com.rustyfiles.selftest.dock" as CFString
+        func dockSet(_ hide: Bool?, _ delay: Double?) {
+            CFPreferencesSetAppValue("autohide" as CFString, hide.map { $0 ? kCFBooleanTrue : kCFBooleanFalse }, dockScratch)
+            CFPreferencesSetAppValue("autohide-delay" as CFString, delay.map { $0 as CFNumber }, dockScratch)
+            CFPreferencesAppSynchronize(dockScratch)
+        }
+        func dockIs(_ hide: Bool?, _ delay: Double?) -> Bool {
+            let now = SystemDock.current(dockScratch)
+            return now["autohide"] as? Bool == hide && now["autohide-delay"] as? Double == delay
+        }
+        for (hide, delay) in [(nil, nil), (false, 0.5), (true, nil)] as [(Bool?, Double?)] {
+            dockSet(hide, delay)
+            let saved = SystemDock.current(dockScratch)
+            _ = SystemDock.keepAway(dockScratch)
+            let away = dockIs(true, 1000)
+            _ = SystemDock.giveBack(saved, dockScratch)
+            check(away && dockIs(hide, delay), "the macOS Dock's settings come back as they were (\(String(describing: hide)), \(String(describing: delay)))")
+        }
+        dockSet(true, nil)
+        let dockSaved = SystemDock.current(dockScratch)
+        _ = SystemDock.keepAway(dockScratch)
+        dockSet(false, 0.2)
+        _ = SystemDock.giveBack(dockSaved, dockScratch)
+        check(dockIs(false, 0.2), "macOS Dock settings changed in the meantime stay as the user made them")
+        // settings that can't be written: which of the writes fail, counted from 1
+        let dockBackup = "com.rustyfiles.selftest.dockbackup"
+        if let d = UserDefaults(suiteName: dockBackup) {
+            var restarts = 0
+            func syncing(failing: Set<Int>) -> (CFString) -> Bool {
+                var n = 0
+                return { domain in
+                    n += 1
+                    return failing.contains(n) ? false : CFPreferencesAppSynchronize(domain)
+                }
+            }
+            func hide(failing: Set<Int> = []) { SystemDock.hide(dockScratch, defaults: d, sync: syncing(failing: failing), restart: { restarts += 1 }) }
+            func notKept() { SystemDock.hide(dockScratch, defaults: d, keep: { _ in false }, sync: syncing(failing: []), restart: { restarts += 1 }) }
+            func restore(failing: Set<Int> = []) { SystemDock.restore(dockScratch, defaults: d, sync: syncing(failing: failing), restart: { restarts += 1 }) }
+            func saved() -> Bool { d.dictionary(forKey: SystemDock.savedKey) != nil }
+            d.removePersistentDomain(forName: dockBackup)
+            dockSet(false, 0.5)
+            hide(failing: [1])
+            check(!saved() && dockIs(false, 0.5) && restarts == 0, "the macOS Dock is left alone when its settings can't be read")
+            notKept()
+            check(!saved() && dockIs(false, 0.5) && restarts == 0, "the macOS Dock is left alone when its old settings can't be saved")
+            var untouched = false
+            SystemDock.hide(dockScratch, defaults: d, keep: { untouched = saved() && dockIs(false, 0.5); return $0.synchronize() }, restart: {})
+            check(untouched && saved() && dockIs(true, 1000), "the macOS Dock's old settings are saved before it is hidden, also after saving them failed")
+            SystemDock.restore(dockScratch, defaults: d, restart: {})
+            check(!saved() && dockIs(false, 0.5), "the macOS Dock's settings come back after saving them had failed once")
+            hide(failing: [2])
+            check(!saved() && dockIs(false, 0.5) && restarts == 0, "hiding the macOS Dock is undone when its settings can't be written")
+            hide(failing: [2, 3])
+            check(saved() && restarts == 0, "the macOS Dock's old settings are kept when undoing the hiding fails too")
+            restore()
+            check(!saved() && dockIs(false, 0.5) && restarts == 1, "the macOS Dock's settings come back after a failed hiding")
+            hide()
+            check(saved() && dockIs(true, 1000) && restarts == 2, "the macOS Dock can be hidden after an earlier try failed")
+            for failing in [1, 2] {
+                restore(failing: [failing])
+                check(saved() && restarts == 2, "the macOS Dock's old settings are kept when putting them back fails (write \(failing))")
+            }
+            restore()
+            check(!saved() && dockIs(false, 0.5) && restarts == 3, "the macOS Dock's settings come back on the next try")
+            d.removePersistentDomain(forName: dockBackup)
+        }
+        dockSet(nil, nil)
+        // hiding the macOS Dock and bringing it back, each step slow, with nothing of the macOS Dock touched
+        let dockDone = OSAllocatedUnfairLock(initialState: [String]()), dockGate = DispatchSemaphore(value: 0)
+        func dockStep(_ name: String) -> () -> Void {
+            { dockGate.wait(); dockDone.withLock { $0.append(Thread.isMainThread ? "main thread" : name) } }
+        }
+        let dockSwitch = SystemDockSwitch(hide: dockStep("hide"), restore: dockStep("restore"), hasSaved: { false })
+        for hidden in [false, true, false, true] { dockSwitch.set(hidden: hidden) }
+        check(dockDone.withLock { $0.isEmpty }, "switching the macOS Dock off and on doesn't hold up rustyfiles")
+        var dockQuit: [String]?
+        let dockWaits = dockSwitch.quit { dockQuit = dockDone.withLock { $0 } }
+        dockSwitch.set(hidden: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        check(dockWaits && dockQuit == nil, "quitting waits until the macOS Dock is back")
+        for _ in 0..<5 { dockGate.signal() }
+        // (only the mode AppKit waits for the answer in)
+        let dockEndWait = Date().addingTimeInterval(5)
+        while dockQuit == nil, Date() < dockEndWait { RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.05)) }
+        check(dockQuit == ["hide", "restore", "hide", "restore"], "the macOS Dock is hidden and brought back in the order asked for, and is back before rustyfiles quits")
+        let dockUnused = SystemDockSwitch(hide: {}, restore: {}, hasSaved: { false }), dockCrashed = SystemDockSwitch(hide: {}, restore: {}, hasSaved: { true })
+        check(!dockUnused.quit {} && dockCrashed.quit {}, "quitting waits for the macOS Dock only when it was hidden, also by an earlier run that crashed")
+        // a settings file from another Mac, or from a version that still wrote everything
+        let dockImport = "com.rustyfiles.selftest.dockimport"
+        if let d = UserDefaults(suiteName: dockImport) {
+            d.removePersistentDomain(forName: dockImport)
+            d.set(["autohide": false], forKey: SystemDock.savedKey)
+            let file: [String: Any] = [
+                "dockEnabled": true, "dockSize": "large", SystemDock.savedKey: ["autohide": true],
+            ]
+            check(Set(SettingsFile.toExport(file).keys) == ["dockEnabled", "dockSize"], "exported settings leave out what is true of this Mac only")
+            SettingsFile.take(file, into: d)
+            check(d.bool(forKey: "dockEnabled") && d.string(forKey: "dockSize") == "large", "imported settings include the Dock's")
+            check(d.dictionary(forKey: SystemDock.savedKey)?["autohide"] as? Bool == false, "imported settings don't replace the macOS Dock's saved settings")
+            check(Dock.concerns("import"), "imported Dock settings take effect at once")
+            d.removePersistentDomain(forName: dockImport)
+        }
+        // a menu opened on the Dock can close after the Dock has gone
+        if let screen = NSScreen.main {
+            let panel = DockPanel(screen: screen, items: []), view = panel.dockView
+            let middle = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            view.pointerChanged(at: middle)
+            let ran = view.isAnimating
+            view.tearDown()
+            view.pointerChanged(at: middle)
+            check(ran && !view.isAnimating, "a Dock that has gone doesn't start moving again")
+            panel.close()
+        }
+        // files dropped on the Dock: the answer is always one the drag's source offers
+        let dockApp = DockItem(kind: .app(URL(fileURLWithPath: "/Applications/Some.app"))), dockBin = DockItem(kind: .trash)
+        let dockFile = [root.appendingPathComponent("drop.txt")], dockDroppedApp = [URL(fileURLWithPath: "/Applications/Some.app")]
+        func dockDrop(_ urls: [URL], _ item: DockItem?, _ allowed: NSDragOperation) -> NSDragOperation? { Dock.shared.dropKind(urls, on: item, allowed: allowed) }
+        let dockList: NSDragOperation = [.copy, .move]
+        check(dockDrop(dockFile, dockApp, dockList) == .copy && dockDrop(dockDroppedApp, nil, dockList) == .copy && dockDrop(dockFile, dockBin, dockList) == .move,
+            "files dragged from rustyfiles' list can be dropped on the Dock's apps, its glass and its Trash")
+        check(dockDrop(dockFile, dockApp, .every) == .link && dockDrop(dockFile, dockApp, .generic) == .generic && dockDrop(dockFile, dockApp, .move) == nil
+            && dockDrop(dockDroppedApp, nil, .move) == nil, "opening a file with an app or keeping an app in the Dock is never a move")
+        check([DockItem(kind: .home), DockItem(kind: .downloads)].allSatisfy { dockDrop(dockDroppedApp, $0, dockList) == .copy && dockDrop(dockFile, $0, dockList) == nil },
+            "an app can be dropped on the Dock's Home and Downloads to keep it, a file can't")
+        check(dockDrop(dockFile, dockBin, .copy) == nil && dockDrop(dockFile, nil, .every) == nil, "a drag that only offers a copy can't go to the Dock's Trash")
+        // a drop on the Dock's Trash of which only a part can go (into a folder of the test's own, never the real Trash)
+        let dockBinFolder = root.appendingPathComponent("dock-trash"), dockFrom = root.appendingPathComponent("dock-from")
+        for d in [dockBinFolder, dockFrom] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let dockFiles = ["goes", "stuck", "share"].map { dockFrom.appendingPathComponent($0) }
+        for u in dockFiles { try? "x".write(to: u, atomically: true, encoding: .utf8) }
+        var dockSaid: [String]?
+        Dock.shared.moveToTrash(dockFiles, move: { urls in
+            let to = dockBinFolder.appendingPathComponent("goes")
+            try? FileManager.default.moveItem(at: urls[0], to: to)
+            return (moved: [(from: to, to: urls[0])], noTrash: [urls[2]], error: FileOps.Failure(message: "stuck is locked"))
+        }, tell: { dockSaid = $0 })
+        dockWait { dockSaid != nil }
+        check(dockSaid == ["stuck is locked", TrashBin.noTrashText([dockFiles[2]])], "what can't go to the Dock's Trash is said, also for a disk without a Trash")
+        check(!fm.fileExists(atPath: dockFiles[0].path) && fm.fileExists(atPath: dockFiles[2].path), "a file on a disk without a Trash is not deleted")
+        um.undo()
+        check(dockFiles.allSatisfy { fm.fileExists(atPath: $0.path) }, "what did go to the Dock's Trash comes back with Undo")
+        um.removeAllActions()
+        dockSaid = nil
+        Dock.shared.moveToTrash([dockFiles[1]], move: { _ in (moved: [], noTrash: [], error: FileOps.Failure(message: "no")) }, tell: { dockSaid = $0 })
+        dockWait { dockSaid != nil }
+        check(dockSaid == ["no"] && !um.canUndo, "a drop on the Dock's Trash that moved nothing leaves nothing to undo")
+        // another app fills and empties the Trash
+        var dockTold = 0
+        let dockTrash = DockTrash(dockBinFolder) { dockTold += 1 }
+        try? "x".write(to: dockBinFolder.appendingPathComponent("old"), atomically: false, encoding: .utf8)
+        dockTrash.watch()
+        dockWait { dockTrash.full }
+        try? fm.removeItem(at: dockBinFolder.appendingPathComponent("old"))
+        dockWait { !dockTrash.full }
+        let dockEmptied = !dockTrash.full
+        try? "x".write(to: dockBinFolder.appendingPathComponent("new"), atomically: false, encoding: .utf8)
+        dockWait { dockTrash.full }
+        let dockFilled = dockTrash.full
+        try? fm.removeItem(at: dockBinFolder.appendingPathComponent("new"))
+        dockWait { !dockTrash.full }
+        check(dockEmptied && dockFilled && !dockTrash.full && dockTold == 4, "the Dock's Trash follows what other apps put in it and take out")
+        let dockKnewEmpty = dockTrash.knownEmpty
+        func dockPut(_ name: String) { try? "x".write(to: dockBinFolder.appendingPathComponent(name), atomically: false, encoding: .utf8) }
+        // the folder is deleted and made again, twice: the second time the new one must be watched
+        for round in 1...2 {
+            dockPut("old")
+            dockWait { dockTrash.full }
+            try? fm.removeItem(at: dockBinFolder)
+            dockWait { !dockTrash.full }
+            let gone = !dockTrash.full
+            try? fm.createDirectory(at: dockBinFolder, withIntermediateDirectories: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            dockPut("new")
+            dockWait { dockTrash.full }
+            check(gone && dockTrash.full, "the Dock's Trash follows a Trash folder that was deleted and made again (\(round))")
+        }
+        dockTrash.stop()
+        try? fm.removeItem(at: dockBinFolder)
+        let dockLate = DockTrash(dockBinFolder) {}
+        dockLate.watch()
+        dockWait { dockLate.knownEmpty }
+        let dockNone = dockLate.knownEmpty
+        try? fm.createDirectory(at: dockBinFolder, withIntermediateDirectories: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        dockPut("new")
+        dockWait { dockLate.full }
+        check(dockNone && dockLate.full, "the Dock's Trash follows a Trash folder that is made later")
+        dockLate.stop()
+        // a Trash that can't be read, as without Full Disk Access
+        try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: dockBinFolder.path)
+        var dockLockedReads = 0
+        let dockLocked = DockTrash(dockBinFolder) { dockLockedReads += 1 }
+        dockLocked.watch()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let dockUnknown = !dockLocked.knownEmpty && !dockLocked.full
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dockBinFolder.path)
+        dockLocked.retry()
+        dockWait { dockLocked.full }
+        check(dockKnewEmpty && dockUnknown, "only a Trash that was read counts as empty")
+        check(dockLocked.full && dockLockedReads == 1, "the Dock's Trash is read once it can be")
+        dockLocked.stop()
+        check(Dock.shared.menu(for: dockBin).items.first { $0.title == String(localized: "Empty Trash…") }?.isEnabled == true,
+            "the Dock offers Empty Trash while it isn't known whether there is anything in it")
+        // Settings › Dock has no card to carry the mark, as it is its category's only page
+        let dockSettings = SettingsView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        dockSettings.show(category: .dock)
+        dockSettings.layoutSubtreeIfNeeded()
+        func dockTexts(_ v: NSView) -> [String] { ((v as? NSTextField).map { [$0.stringValue] } ?? []) + v.subviews.flatMap(dockTexts) }
+        check(dockTexts(dockSettings).contains("Dock (\(String(localized: "Experimental").lowercased()))"), "the Dock's page in Settings says that it is experimental")
 
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder
         check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,

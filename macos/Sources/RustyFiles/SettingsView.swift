@@ -6,9 +6,10 @@ import AppKit
 /// its sub-pages; a category of several shows a card per sub-page, a card opens the sub-page with
 /// the category's name above its title to go back. Seventeen long pages made people look for a
 /// setting where it was not; the Windows app split them on 2026-12-07 and the Mac follows its
-/// order. Its Dock, desktop, DirectLook and search pages have nothing on the Mac.
+/// order. Its desktop, DirectLook and search pages have nothing on the Mac; its Dock and shell
+/// category is the Mac's Dock, a page of its own.
 enum SettingsCategory: CaseIterable {
-    case general, appearance, tabs, files, contextMenu, input, addons, advanced, about
+    case general, appearance, tabs, files, contextMenu, input, dock, addons, advanced, about
 
     var title: String {
         switch self {
@@ -18,6 +19,7 @@ enum SettingsCategory: CaseIterable {
         case .files: String(localized: "Files")
         case .contextMenu: String(localized: "Right-click menu")
         case .input: String(localized: "Keyboard and mouse")
+        case .dock: "Dock"
         case .addons: String(localized: "Add-ons")
         case .advanced: String(localized: "Advanced")
         case .about: String(localized: "About")
@@ -32,6 +34,7 @@ enum SettingsCategory: CaseIterable {
         case .files: "folder"
         case .contextMenu: "menu"
         case .input: "keyboard"
+        case .dock: "panel-bottom"
         case .addons: "package"
         case .advanced: "wrench"
         case .about: "info"
@@ -49,12 +52,16 @@ enum SettingsPage: CaseIterable {
     case view, layout, behaviour, delete, copy, archives, sizes, preview, tags, aliases, fileTypes
     case contextMenu
     case shortcuts
+    case dock
     case addons, ferry, organizer
     case performance, developer, diagnostics, speed
     case about
 
-    /// Marked "Experimental" on its card, as on Windows.
-    var isExperimental: Bool { self == .ferry }
+    /// Marked "Experimental" on its card, as on Windows; a page that is its category's only one
+    /// has no card and is marked in its own title.
+    var isExperimental: Bool { self == .ferry || self == .dock }
+
+    var markedTitle: String { isExperimental ? "\(title) (\(String(localized: "Experimental").lowercased()))" : title }
 
     var category: SettingsCategory {
         switch self {
@@ -64,6 +71,7 @@ enum SettingsPage: CaseIterable {
         case .view, .layout, .behaviour, .delete, .copy, .archives, .sizes, .preview, .tags, .aliases, .fileTypes: .files
         case .contextMenu: .contextMenu
         case .shortcuts: .input
+        case .dock: .dock
         case .addons, .ferry, .organizer: .addons
         case .performance, .developer, .diagnostics, .speed: .advanced
         case .about: .about
@@ -96,6 +104,7 @@ enum SettingsPage: CaseIterable {
         case .fileTypes: String(localized: "File types")
         case .contextMenu: String(localized: "Right-click menu")
         case .shortcuts: String(localized: "Keyboard shortcuts")
+        case .dock: "Dock"
         case .addons: String(localized: "Add-on store")
         case .ferry: "Ferry"
         case .organizer: String(localized: "File organizer")
@@ -134,6 +143,7 @@ enum SettingsPage: CaseIterable {
         case .fileTypes: String(localized: "Which app opens which file")
         case .contextMenu: String(localized: "The commands in the menu")
         case .shortcuts: String(localized: "Keyboard shortcuts, swiping")
+        case .dock: String(localized: "A Dock of rustyfiles' own, its size and place")
         case .addons: String(localized: "Installing and removing add-ons")
         case .ferry: String(localized: "Sending files to devices nearby")
         case .organizer: String(localized: "Tidying folders with rules")
@@ -171,6 +181,7 @@ enum SettingsPage: CaseIterable {
         case .fileTypes: "file-type"
         case .contextMenu: "menu"
         case .shortcuts: "keyboard"
+        case .dock: "panel-bottom"
         case .addons: "package"
         case .ferry: "send"
         case .organizer: "wand-sparkles"
@@ -316,6 +327,8 @@ enum SettingsContent {
             return menuRows().filter { $0.title != nil } + pick(advancedRows(), ["Show “Flatten folder” in the menu"])
         case .shortcuts:
             return shortcutRows()
+        case .dock:
+            return dockRows()
         case .addons:
             return AddonsPage.rows()
         case .ferry:
@@ -338,7 +351,7 @@ enum SettingsContent {
     /// Every row the pages had before they were split (for the self-test).
     static func everyRow() -> [SettingsRow] {
         generalPool() + appearancePool() + layoutRows() + filesPool() + tagRows() + fileTypeRows() + shortcutRows() + advancedRows()
-            + speedRows() + organizerRows() + FerryPage.rows() + AddonsPage.rows() + aboutRows()
+            + speedRows() + organizerRows() + FerryPage.rows() + dockRows() + AddonsPage.rows() + aboutRows()
     }
 
     static func generalPool() -> [SettingsRow] {
@@ -1425,7 +1438,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
             // the category's cards: one per sub-page
             for p in category.pages {
                 let card = SettingsCardView(
-                    title: p.isExperimental ? "\(p.title) (\(String(localized: "Experimental").lowercased()))" : p.title,
+                    title: p.markedTitle,
                     detail: p.blurb, icon: p.icon, control: ChevronMark())
                 card.onOpen = { [weak self] in self?.show(p) }
                 content.addSubview(card)
@@ -1552,7 +1565,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
         }
         content.frame = NSRect(x: 0, y: 0, width: max(avail, width + 48), height: max(y + 24, scroll.contentSize.height))
         content.needsDisplay = true
-        pageTitle.stringValue = !query.isEmpty ? String(localized: "Search results") : page?.title ?? category.title
+        pageTitle.stringValue = !query.isEmpty ? String(localized: "Search results") : (category.pages.count == 1 ? page?.markedTitle : page?.title) ?? category.title
         if pageTitle.superview == nil { content.addSubview(pageTitle) }
         pageTitle.frame = NSRect(x: 24, y: top, width: width, height: titleHeight)
         if pathLink.superview == nil { content.addSubview(pathLink) }

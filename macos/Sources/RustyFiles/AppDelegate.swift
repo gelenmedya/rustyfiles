@@ -144,6 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.mainMenu = MainMenu.make()
         DefaultFileManager.listenForReveal()
+        // Settings › Dock: rustyfiles' own Dock (not for RF_SNAPSHOT, which ends without an ordinary
+        // quit and would leave the macOS Dock hidden; the self-test never comes here)
+        if ProcessInfo.processInfo.environment["RF_SNAPSHOT"] == nil { Dock.shared.apply() }
+        // RF_DEMO_DOCK=<n> (development): the pointer held over the Dock's n-th item;
+        // RF_DEMO_DOCK=edge: the pointer touching the screen's edge where the hidden Dock is
+        if let what = ProcessInfo.processInfo.environment["RF_DEMO_DOCK"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Dock.shared.demo(what) }
+        }
         // Settings › File organizer: automatic rules watch their folders
         if ProcessInfo.processInfo.environment["RF_NOFERRY"] == nil { Organizer.watch() }
         if controllers.isEmpty {
@@ -205,15 +213,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A copy or a move still running is asked about, and stopped cleanly, before the app goes.
+    /// A copy or a move still running is asked about, and stopped cleanly, before the app goes;
+    /// then the macOS Dock comes back, if ours hid it.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !Quit.settled, !RunningWork.current.isEmpty else { return .terminateNow }
-        Quit.stopWork { sender.reply(toApplicationShouldTerminate: $0) }
+        let systemDock = Dock.shared.systemDock
+        let go: @MainActor () -> Void = { sender.reply(toApplicationShouldTerminate: true) }
+        guard !Quit.settled, !RunningWork.current.isEmpty else { return systemDock.quit(then: go) ? .terminateLater : .terminateNow }
+        Quit.stopWork { stopped in
+            guard stopped else { return sender.reply(toApplicationShouldTerminate: false) }
+            if !systemDock.quit(then: go) { go() }
+        }
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         saveSession()
+        Dock.shared.stop()
         FerryService.shared.stop()
     }
 
@@ -255,8 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? controllers.first
     }
 
-    /// Advanced › Keep running when the last window closes.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !AppSettings.keepRunning }
+    /// Advanced › Keep running when the last window closes. The Dock needs rustyfiles running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !AppSettings.keepRunning && !AppSettings.dockEnabled }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { openWindow(at: home) }
