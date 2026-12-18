@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,19 @@ fn server_message(body: &str) -> Option<String> {
 }
 
 fn get_download_agent(options: Option<&HttpOptions>) -> Result<ureq::Agent, Error> {
+    // rustyfiles (issue 3752): keep one agent for the whole process so its connection pool can be reused.
+    // A check asks for the release feed of every release one after another; each call used to build a fresh agent and
+    // pay for a new TLS handshake to GitHub. Here that handshake takes 3 s through the system proxy (13 s without it),
+    // which pushed the six sequential downloads past the check's timeout. Clones of an agent share its pool.
+    static SHARED: OnceLock<ureq::Agent> = OnceLock::new();
+    let timeout_ms = options.map(|o| o.TimeoutMilliseconds).unwrap_or(0);
+    if timeout_ms == 0 {
+        return Ok(SHARED.get_or_init(|| build_download_agent(0)).clone());
+    }
+    Ok(build_download_agent(timeout_ms))
+}
+
+fn build_download_agent(timeout_ms: u64) -> ureq::Agent {
     // let tls_builder = native_tls::TlsConnector::builder();
     // let tls_connector = tls_builder.build()?;
     // Ok(ureq::AgentBuilder::new().tls_connector(tls_connector.into()).build())
@@ -137,11 +151,116 @@ fn get_download_agent(options: Option<&HttpOptions>) -> Result<ureq::Agent, Erro
     let mut config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
-    let timeout_ms = options.map(|o| o.TimeoutMilliseconds).unwrap_or(0);
+    if let Some(proxy) = system_proxy() {
+        config = config.proxy(Some(proxy));
+    }
     if timeout_ms > 0 {
         config = config.timeout_global(Some(Duration::from_millis(timeout_ms)));
     }
-    Ok(config.build().into())
+    config.build().into()
+}
+
+/// The proxy the user's own traffic goes through, if there is one. ureq reads only the environment by itself (rustyfiles issue
+/// 1477: with a global proxy on, the add-on list still ended in "timeout: connect"). The environment comes first, then Windows'
+/// system proxy from the registry (issue 3752), as in the add-on list's own client (crates/rf-app/src/addons.rs).
+fn system_proxy() -> Option<ureq::Proxy> {
+    if let Some(from_env) = ureq::Proxy::try_from_env() {
+        return Some(from_env);
+    }
+    #[cfg(windows)]
+    {
+        windows_proxy().and_then(|server| ureq::Proxy::new(&server).ok())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Windows' system proxy as a URL: `ProxyEnable` switches it on, `ProxyServer` is either `host:port` for every protocol or a
+/// `;`-separated list of `protocol=host:port`.
+#[cfg(windows)]
+fn windows_proxy() -> Option<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+
+    const SETTINGS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut enabled = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `enabled` and `bytes` are valid for the call; the subkey and value name are static strings.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SETTINGS,
+            w!("ProxyEnable"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut enabled as *mut u32).cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status != ERROR_SUCCESS || enabled == 0 {
+        return None;
+    }
+    let mut bytes = 0u32;
+    // Ask for the size first: `ProxyServer` is a string, possibly a `;` list.
+    // SAFETY: the output buffer is null so the call only writes the size.
+    let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, SETTINGS, w!("ProxyServer"), RRF_RT_REG_SZ, None, None, Some(&mut bytes)) };
+    if status != ERROR_SUCCESS || bytes == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; (bytes as usize).div_ceil(2)];
+    // SAFETY: `buffer` has room for `bytes` from the call above.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SETTINGS,
+            w!("ProxyServer"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let length = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    proxy_url(&String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// The proxy address out of a `ProxyServer` value: the first entry that names a usable protocol, or the bare `host:port`
+/// that counts for every protocol.
+fn proxy_url(server: &str) -> Option<String> {
+    for part in server.split(';') {
+        let (protocol, address) = match part.trim().split_once('=') {
+            Some((p, a)) => (p.trim().to_ascii_lowercase(), a.trim()),
+            None => ("http".to_string(), part.trim()),
+        };
+        let scheme = match protocol.as_str() {
+            "http" | "https" => "http",
+            "socks" | "socks5" => "socks5",
+            _ => continue,
+        };
+        if !address.is_empty() {
+            return Some(format!("{scheme}://{address}"));
+        }
+    }
+    None
+}
+
+#[test]
+fn the_registry_proxy_value_turns_into_a_proxy_url() {
+    // one proxy for every protocol
+    assert_eq!(proxy_url("127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+    // per-protocol entries: the proxy itself is still plain HTTP
+    assert_eq!(proxy_url("http=10.0.0.2:8080;https=10.0.0.2:8080").as_deref(), Some("http://10.0.0.2:8080"));
+    // SOCKS5, as WinINET writes it
+    assert_eq!(proxy_url("socks=10.0.0.3:1080").as_deref(), Some("socks5://10.0.0.3:1080"));
+    // entries of protocols we cannot speak are skipped
+    assert_eq!(proxy_url("ftp=10.0.0.4:21;http=10.0.0.4:8080").as_deref(), Some("http://10.0.0.4:8080"));
+    assert!(proxy_url(";=;").is_none());
 }
 
 #[test]
