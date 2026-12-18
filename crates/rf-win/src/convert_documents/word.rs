@@ -59,10 +59,19 @@ impl Drop for Word {
     }
 }
 
-fn render(source: &Path, output: &Path, check_fonts: bool, notes: &mut Vec<String>) -> Result<()> {
+// Only a missing installation should select the built-in writer. A failed
+// Word export must not silently replace the requested layout with reflow.
+fn start(class: &GUID) -> Result<Option<Word>> {
+    use windows::Win32::Foundation::{CO_E_APPNOTFOUND, REGDB_E_CLASSNOTREG};
     crate::shell::ensure_com();
-    let word = Word(unsafe { CoCreateInstance(&WORD_APPLICATION, None, CLSCTX_LOCAL_SERVER) }
-        .context("DOCX to PDF requires Microsoft Word for desktop. Word could not start")?);
+    match unsafe { CoCreateInstance(class, None, CLSCTX_LOCAL_SERVER) } {
+        Ok(app) => Ok(Some(Word(app))),
+        Err(e) if matches!(e.code(), REGDB_E_CLASSNOTREG | CO_E_APPNOTFOUND) => Ok(None),
+        Err(e) => Err(e).context("Microsoft Word could not start"),
+    }
+}
+
+fn render(word: Word, source: &Path, output: &Path, check_fonts: bool, notes: &mut Vec<String>) -> Result<()> {
     let app = &word.0;
     invoke(app, "Visible", DISPATCH_PROPERTYPUT, &mut [false.into()])?;
     invoke(app, "DisplayAlerts", DISPATCH_PROPERTYPUT, &mut [0i32.into()])?;
@@ -124,26 +133,35 @@ fn private_copy(source: &Path, dir: &Path) -> Result<std::path::PathBuf> {
     Ok(input)
 }
 
-fn export_bytes(input: &Path, output: &Path, check_fonts: bool, notes: &mut Vec<String>) -> Result<Vec<u8>> {
-    render(input, output, check_fonts, notes)?;
+fn export_bytes(word: Word, input: &Path, output: &Path, check_fonts: bool, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+    render(word, input, output, check_fonts, notes)?;
     let bytes = std::fs::read(output)?;
     ensure!(bytes.starts_with(b"%PDF-"), "Word did not produce a PDF");
     Ok(bytes)
 }
 
 pub(super) fn export(source: &Path) -> Result<rf_convert::Converted> {
+    export_with(source, &WORD_APPLICATION)
+}
+
+fn export_with(source: &Path, class: &GUID) -> Result<rf_convert::Converted> {
     let path = std::env::temp_dir().join(format!("rf-word-{:?}", GUID::new()?));
     std::fs::create_dir(&path)?;
     let dir = Scratch(path);
     let input = private_copy(source, &dir.0)?;
     let mut notes = Vec::new();
     let expected = repair::prepare(&input, &mut notes)?;
-    let mut bytes = export_bytes(&input, &dir.0.join("export.pdf"), !expected.is_empty(), &mut notes)?;
+    let Some(word) = start(class)? else {
+        return rf_convert::convert_document_file(source, rf_convert::DocFormat::Pdf);
+    };
+    let mut bytes = export_bytes(word, &input, &dir.0.join("export.pdf"), !expected.is_empty(), &mut notes)?;
     let mut missing = fonts::missing(&bytes, &expected);
     if !missing.is_empty() {
         // A fresh Word session reopens the embedded fonts. Keep the first
         // PDF if the retry fails or loses a font that worked the first time.
-        let retry = export_bytes(&input, &dir.0.join("retry.pdf"), true, &mut Vec::new());
+        let retry = start(class).and_then(|word| {
+            export_bytes(word.context("Word is unavailable")?, &input, &dir.0.join("retry.pdf"), true, &mut Vec::new())
+        });
         if let Ok(other) = retry {
             let remaining = fonts::missing(&other, &expected);
             if remaining.len() < missing.len() && remaining.iter().all(|name| missing.contains(name)) {
@@ -158,4 +176,24 @@ pub(super) fn export(source: &Path) -> Result<rf_convert::Converted> {
     let parent = source.parent().context("the document has no folder")?;
     let path = rf_convert::write_new(parent, &rf_convert::target_name(source, "pdf"), &bytes)?;
     Ok(rf_convert::Converted { files: vec![path], notes })
+}
+
+#[test]
+fn missing_word_uses_the_builtin_writer_with_its_layout_note() {
+    use rf_convert::DocFormat;
+    let dir = std::env::temp_dir().join(format!("rf-test-{:?}", GUID::new().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    let md = dir.0.join("sample.md");
+    std::fs::write(&md, "# Sample").unwrap();
+    let source = rf_convert::convert_document_file(&md, DocFormat::Docx).unwrap().files.remove(0);
+    let original = std::fs::read(&source).unwrap();
+    let expected = rf_convert::convert_document_file(&source, DocFormat::Pdf).unwrap();
+    // An unregistered class exercises the missing-Word path even on Office PCs.
+    let made = export_with(&source, &GUID::new().unwrap()).unwrap();
+    assert!(!made.notes.is_empty());
+    assert_eq!(made.notes, expected.notes);
+    assert_ne!(made.files, expected.files);
+    assert!(std::fs::read(&made.files[0]).unwrap().starts_with(b"%PDF-"));
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }
