@@ -21,6 +21,9 @@ use russh::client::{self, AuthResult};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh_sftp::client::SftpSession;
 
+mod server_copy;
+pub use server_copy::{copies_itself, into_folder};
+
 /// How long connecting and signing in may take.
 const CONNECT_FOR: Duration = Duration::from_secs(15);
 /// How long one request to the server may take once connected.
@@ -469,6 +472,11 @@ pub fn list(url: &str) -> std::io::Result<Vec<Entry>> {
 /// Runs `work` on `url`'s server with the server's path of `url` (`/~` resolved). A connection the server already closed is opened
 /// again first; nothing that changes the server is tried twice, since a connection lost halfway may have done its part.
 fn on_server<T>(url: &str, work: impl AsyncFn(&SftpSession, String) -> std::io::Result<T>) -> std::io::Result<T> {
+    on_conn(url, async |c, path| work(&c.sftp, path).await)
+}
+
+/// [`on_server`] for work that needs the connection itself, not only its session.
+fn on_conn<T>(url: &str, work: impl AsyncFn(&Conn, String) -> std::io::Result<T>) -> std::io::Result<T> {
     let u = SftpUrl::parse(url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
     runtime().block_on(async {
         let mut c = conn(&u).await?;
@@ -477,7 +485,7 @@ fn on_server<T>(url: &str, work: impl AsyncFn(&SftpSession, String) -> std::io::
             c = conn(&u).await?;
         }
         let path = real_path(&c.sftp, &u.path).await?;
-        work(&c.sftp, path).await
+        work(&c, path).await
     })
 }
 
@@ -537,47 +545,15 @@ pub fn same_server(a: &str, b: &str) -> bool {
 }
 
 /// Moves the items `urls` into the folder `dir_url` on the same server, each by a rename on the server: nothing goes down to the
-/// PC and back up (a move cut and pasted within a server was downloaded, uploaded and deleted, PR 1490 / issue 1379). Uses
-/// `posix-rename@openssh.com` when the server lists it, the plain rename otherwise. A name already in the folder is never
-/// replaced (posix-rename would replace it): that item is left where it was and reported, the others still move. A folder is
-/// not moved into itself.
+/// PC and back up (a move cut and pasted within a server was downloaded, uploaded and deleted, PR 1490 / issue 1379). A name already
+/// in the folder is never replaced: that item is left where it was and reported, the others still move. A folder is not moved into
+/// itself. Between two of the server's disks, where a rename fails, the item is copied by the server (`copy-data`) and its original
+/// removed ([`into_folder`]).
 pub fn move_into(urls: &[String], dir_url: &str) -> std::io::Result<()> {
-    let target = SftpUrl::parse(dir_url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?.target();
-    let mut from = Vec::new();
-    for url in urls {
-        let u = SftpUrl::parse(url).filter(|u| u.target() == target).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
-        from.push(u.path);
+    match into_folder(urls, dir_url, true, &crate::fileops::quiet_tracker())?.unwrap_or_default().first() {
+        Some(left) => Err(fail(left.clone())),
+        None => Ok(()),
     }
-    on_server(dir_url, async |sftp, dir| {
-        let mut first_error = None;
-        for path in &from {
-            let path = real_path(sftp, path).await?;
-            let name = path.rsplit('/').next().unwrap_or_default();
-            if !safe_name(name) {
-                continue;
-            }
-            let to = join(&dir, name);
-            if to == path {
-                continue;
-            }
-            let moved = async {
-                if dir == path || dir.starts_with(&format!("{path}/")) {
-                    return Err(sftp_error("SFTP move", &path, crate::tr::tr("a folder cannot go into itself")));
-                }
-                if sftp.symlink_metadata(to.as_str()).await.is_ok() {
-                    return Err(sftp_error("SFTP move", &to, crate::tr::tr("already exists")));
-                }
-                if !sftp.posix_rename(path.as_str(), to.as_str()).await.map_err(|e| sftp_error("SFTP move", &path, e))? {
-                    sftp.rename(path.as_str(), to.as_str()).await.map_err(|e| sftp_error("SFTP move", &path, e))?;
-                }
-                Ok(())
-            };
-            if let Err(e) = moved.await {
-                first_error.get_or_insert(e);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    })
 }
 
 /// Makes the folder `name` inside `dir_url`.

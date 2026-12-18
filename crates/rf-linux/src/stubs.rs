@@ -1981,6 +1981,8 @@ pub mod sftp {
     pub fn move_into(_urls: &[String], _dir_url: &str) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SFTP is not implemented on Linux yet"))
     }
+    pub fn copies_itself(_url: &str) -> std::io::Result<bool> { Ok(false) }
+    pub fn into_folder<T>(_urls: &[String], _dir_url: &str, _cut: bool, _t: &T) -> std::io::Result<Option<Vec<String>>> { Ok(None) }
     pub fn list(_url: &str) -> std::io::Result<Vec<rf_core::Entry>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SFTP is not implemented on Linux yet"))
     }

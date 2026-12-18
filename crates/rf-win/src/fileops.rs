@@ -68,7 +68,7 @@ pub fn set_dialog_owner(hwnd: isize) {
 
 /// A tracker nobody listens to and nobody cancels (the untracked operations still attach the progress sink: it is how the supervisor
 /// learns that the engine started).
-fn quiet_tracker() -> Arc<Tracker> {
+pub(crate) fn quiet_tracker() -> Arc<Tracker> {
     Arc::new(Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))))
 }
 
