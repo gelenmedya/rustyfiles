@@ -2150,6 +2150,46 @@ pub struct Settings {
     pub hd_downloads: String,
     /// Files from a trusted device are taken without asking, into the folder above (on).
     pub ferry_auto_accept_trusted: bool,
+
+    // ---- Auto-Tiling Window Manager (tiling.rs, tiling_page.rs; off by default)
+    /// Master switch for the COSMIC-inspired auto-tiling window manager (off by default).
+    pub tiling_enabled: bool,
+    /// Default layout algorithm for workspaces.
+    pub tiling_layout: rf_core::tiling::LayoutKind,
+    /// Inner gap between tiled windows (device px).
+    pub tiling_inner_gap: u8,
+    /// Outer margin around the monitor work area (device px).
+    pub tiling_outer_gap: u8,
+    /// Omit gaps when a workspace has only one tiled window.
+    pub tiling_smart_gaps: bool,
+    /// Master split share in percent (20..=80) for Master + Stack.
+    pub tiling_master_percent: u8,
+    /// Minimum tiled window width (device px).
+    pub tiling_min_width: u16,
+    /// Minimum tiled window height (device px).
+    pub tiling_min_height: u16,
+    /// Number of virtual workspaces (1..=12).
+    pub tiling_workspace_count: u8,
+    /// Independent per-monitor workspaces (COSMIC style).
+    pub tiling_per_monitor_workspaces: bool,
+    /// Move focus automatically to whichever window is under the mouse cursor.
+    pub tiling_focus_follows_cursor: bool,
+    /// Move the mouse cursor to the center of newly focused windows.
+    pub tiling_cursor_follows_focus: bool,
+    /// Suspend tiling on a monitor while a fullscreen window is active on it.
+    pub tiling_respect_fullscreen: bool,
+    /// Highlight the active tiled window border via DWM on Windows 11+.
+    pub tiling_active_border: bool,
+    /// Active border color as `#RRGGBB`.
+    pub tiling_active_border_color: String,
+    /// Persist workspace layouts across restarts.
+    pub tiling_persist_layouts: bool,
+    /// Register global tiling hotkeys while enabled.
+    pub tiling_hotkeys_enabled: bool,
+    /// Application-specific float / tile / ignore / workspace rules.
+    pub tiling_rules: Vec<rf_core::tiling::WindowRule>,
+    /// Configurable global keyboard shortcuts for tiling operations.
+    pub tiling_keybindings: rf_core::tiling::TilingKeybindings,
 }
 
 /// Settings -> General: closing the window's only tab.
@@ -2649,6 +2689,25 @@ impl Default for Settings {
             ferry_inbox: String::new(),
             hd_downloads: String::new(),
             ferry_auto_accept_trusted: true,
+            tiling_enabled: false,
+            tiling_layout: rf_core::tiling::LayoutKind::Bsp,
+            tiling_inner_gap: 8,
+            tiling_outer_gap: 8,
+            tiling_smart_gaps: false,
+            tiling_master_percent: 55,
+            tiling_min_width: 200,
+            tiling_min_height: 140,
+            tiling_workspace_count: 6,
+            tiling_per_monitor_workspaces: true,
+            tiling_focus_follows_cursor: false,
+            tiling_cursor_follows_focus: false,
+            tiling_respect_fullscreen: true,
+            tiling_active_border: true,
+            tiling_active_border_color: "#4C8BF5".to_string(),
+            tiling_persist_layouts: true,
+            tiling_hotkeys_enabled: true,
+            tiling_rules: Vec::new(),
+            tiling_keybindings: rf_core::tiling::TilingKeybindings::default(),
         }
     }
 }
@@ -3249,6 +3308,7 @@ impl Settings {
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
+        crate::tiling::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),
