@@ -3578,6 +3578,11 @@ pub const EN: &[(&str, &str)] = &[
     // Discussion 2907: rename a new item right away
     ("Yeni öğeyi hemen yeniden adlandır", "Rename a new item right away"),
     ("Yeni bir dosya ya da klasör oluşturulunca adı seçili olarak hemen düzenlemeye açılır. Kapalıyken yeni öğe yalnızca seçilir.", "After creating a new file or folder, open its name for editing at once with the name selected. Off: the new item is only selected."),
+    // Per-drive USB stop hotkeys (#3065 follow-up): one shortcut per connected removable drive
+    ("USB sürücüsü kısayolları", "USB drive shortcuts"),
+    ("Bağlı her çıkarılabilir USB sürücüsüne kendi kısayolunu verin: kısayol yalnızca o sürücüyü zorla durdurur, o sürücü durdurulmuşsa yeniden bağlar. Kaydederken Delete ya da Backspace kısayolu kaldırır. Zorla durdurma yönetici yardımcısını ister", "Give each connected removable USB drive its own shortcut: it force-stops only that drive, or reconnects it while it is stopped. Press Delete or Backspace while recording to clear a shortcut. Force-stopping needs the administrator helper"),
+    ("Bağlı çıkarılabilir USB sürücüsü yok. Bir sürücü taktığınızda burada görünür.", "No removable USB drive is connected. A drive you plug in shows up here."),
+    ("Bu kısayolu başka bir uygulama ya da başka bir rustyfiles kısayolu kullanıyor: başka bir kısayol seçin", "Another app or another rustyfiles shortcut uses this key: choose another shortcut"),
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
