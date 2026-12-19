@@ -1595,6 +1595,9 @@ pub struct Settings {
     /// searches"): the folder is filtered live by the letters and Enter searches its subfolders too, as the search box always does.
     /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
+    /// The filter and the search box also find a name's Chinese characters by the pinyin initials of their
+    /// readings (issue 3691): `P` finds 苹果, `PRO` a name whose next syllables run p, r, o.
+    pub filter_pinyin: bool,
     pub double_click_up: bool,
     /// A ".." row first in the file list, the folder above, as in Total Commander: a double click or Enter on it goes up. It is no
     /// item (nothing selects, counts, drags or deletes it). Off.
@@ -2449,6 +2452,7 @@ impl Default for Settings {
             preview_narrow_mode: NarrowPreviewMode::Hide,
             renderer: RendererPref::Auto,
             type_to_filter: false,
+            filter_pinyin: false,
             filter_arrow_navigation: false,
             type_to_search: false,
             double_click_up: true,
