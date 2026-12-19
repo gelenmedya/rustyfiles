@@ -756,6 +756,9 @@ pub struct MenuPrefs {
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
+    /// Always use a classic-style menu rendered by rustyfiles itself (quick buttons as text rows, classic shell commands
+    /// inlined without "Show more options"), keeping rustyfiles' own theme, Liquid Glass, and animations.
+    pub classic_style: bool,
     /// Shift+right-click opens Windows' classic menu, as it did until issue 833 (off: rustyfiles' menu with every command, which the
     /// settings and tips had promised).
     pub shift_classic: bool,
@@ -800,6 +803,7 @@ impl Default for MenuPrefs {
             program_commands: ProgramCommands::Both,
             hidden_commands: Vec::new(),
             always_classic: false,
+            classic_style: false,
             shift_classic: false,
             home_recent_own_menu: false,
             prepare_on_hover: false,
@@ -808,6 +812,24 @@ impl Default for MenuPrefs {
             refresh: true,
             show_hidden: true,
         }
+    }
+}
+
+impl MenuPrefs {
+    pub fn effective_quick_as_rows(&self) -> bool {
+        self.quick_as_rows || self.classic_style
+    }
+
+    pub fn effective_inline_more(&self) -> bool {
+        !self.shell_submenu || self.classic_style
+    }
+
+    pub fn effective_prefer_classic(&self) -> bool {
+        self.prefer_classic_commands || self.classic_style
+    }
+
+    pub fn effective_program_commands(&self) -> ProgramCommands {
+        if self.classic_style { ProgramCommands::Classic } else { self.program_commands }
     }
 }
 
@@ -4814,6 +4836,28 @@ dock_own_notifications = 3
         let custom = Settings { hide_shortcut_extensions: true, ..Default::default() };
         let text = toml::to_string_pretty(&custom).unwrap();
         assert!(Settings::parse_lenient(&text).unwrap().hide_shortcut_extensions);
+    }
+
+    #[test]
+    fn menu_classic_style_defaults_off_and_overrides_layout_helpers() {
+        use super::{MenuPrefs, ProgramCommands};
+        let d = MenuPrefs::default();
+        assert!(!d.classic_style);
+        assert!(!d.effective_quick_as_rows());
+        assert!(!d.effective_inline_more());
+        assert!(!d.effective_prefer_classic());
+        assert_eq!(d.effective_program_commands(), ProgramCommands::Both);
+
+        let c = MenuPrefs { classic_style: true, ..Default::default() };
+        assert!(c.effective_quick_as_rows());
+        assert!(c.effective_inline_more());
+        assert!(c.effective_prefer_classic());
+        assert_eq!(c.effective_program_commands(), ProgramCommands::Classic);
+
+        let s = Settings { menu: c, ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("classic_style = true"), "{text}");
+        assert!(Settings::parse_lenient(&text).unwrap().menu.classic_style);
     }
 }
 
