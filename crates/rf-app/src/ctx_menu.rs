@@ -210,6 +210,8 @@ impl FolderView {
         };
         let MenuJob { first: rx, later: rx_later, open_with: rx_ow } = job;
         let menu_weak = menu_view.downgrade();
+        #[cfg(windows)]
+        self.offer_airdrop(&items, menu_weak.clone(), cx);
         // "Open with" on its own thread (issue 2115, 2756): it must not wait for the menu job above.
         let ow_weak = menu_weak.clone();
         let ow_me = me.clone();
