@@ -1603,6 +1603,9 @@ pub struct Settings {
     /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
     pub double_click_up: bool,
+    /// Ctrl+double-click on a folder opens it in a new tab, as a middle click does (discussion 3256). On by default, as the
+    /// gesture itself is; off, Ctrl only picks items, as in Explorer.
+    pub ctrl_double_new_tab: bool,
     /// A ".." row first in the file list, the folder above, as in Total Commander: a double click or Enter on it goes up. It is no
     /// item (nothing selects, counts, drags or deletes it). Off.
     pub parent_row: bool,
@@ -2463,6 +2466,7 @@ impl Default for Settings {
             filter_arrow_navigation: false,
             type_to_search: false,
             double_click_up: true,
+            ctrl_double_new_tab: true,
             parent_row: false,
             row_selection_box: true,
             details_name_only: false,
