@@ -27,6 +27,8 @@ pub enum BulkRenameEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Find,
+    /// Directory Opus' standard wildcard rename: an old-name mask (`*`, `?`) picking the parts a new name puts back.
+    Wildcard,
     Pattern,
     Case,
     Affix,
@@ -41,11 +43,15 @@ pub struct BulkRename {
     find: Entity<InputState>,
     replace: Entity<InputState>,
     pattern: Entity<InputState>,
+    mask_old: Entity<InputState>,
+    mask_new: Entity<InputState>,
     start: Entity<InputState>,
     step: Entity<InputState>,
     prefix: Entity<InputState>,
     suffix: Entity<InputState>,
     case_insensitive: bool,
+    /// Names that would clash are numbered instead of refused (on: what a user typing one new name for several pictures expects).
+    number_conflicts: bool,
     regex: bool,
     include_ext: bool,
     case_kind: CaseKind,
@@ -123,13 +129,16 @@ impl BulkRename {
         let find = mk(window, cx, t!("Aranacak metin"), "");
         let replace = mk(window, cx, t!("Yerine yazılacak"), "");
         let pattern = mk(window, cx, t!("Tatil_{n:03}"), "{name}_{n:02}");
+        // (the mask tab opens on a mask that fits every name and a new name that already shows the numbering)
+        let mask_old = mk(window, cx, "IMG_*", "*");
+        let mask_new = mk(window, cx, "{name}_{n:03}", "{name}_{n:03}");
         let start = mk(window, cx, "1", "1");
         let step = mk(window, cx, "1", "1");
         let prefix = mk(window, cx, t!("Önek"), "");
         let suffix = mk(window, cx, t!("Sonek"), "");
 
         let mut subs = Vec::new();
-        for input in [&find, &replace, &pattern, &start, &step, &prefix, &suffix] {
+        for input in [&find, &replace, &pattern, &mask_old, &mask_new, &start, &step, &prefix, &suffix] {
             subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.recompute(cx);
@@ -147,11 +156,14 @@ impl BulkRename {
             find,
             replace,
             pattern,
+            mask_old,
+            mask_new,
             start,
             step,
             prefix,
             suffix,
             case_insensitive: true,
+            number_conflicts: true,
             regex: false,
             include_ext: false,
             case_kind: CaseKind::Lower,
@@ -176,11 +188,24 @@ impl BulkRename {
                 case_insensitive: self.case_insensitive,
                 regex: self.regex,
             },
+            Tab::Wildcard => Mode::Wildcard { old: text(&self.mask_old), new: text(&self.mask_new), start: num(&self.start), step: num(&self.step) },
             Tab::Pattern => Mode::Pattern { pattern: text(&self.pattern), start: num(&self.start), step: num(&self.step) },
             Tab::Case => Mode::Case(self.case_kind),
             Tab::Affix => Mode::PrefixSuffix { prefix: text(&self.prefix), suffix: text(&self.suffix) },
         };
-        RenameSpec { mode, include_ext: self.include_ext, existing: self.siblings.clone() }
+        // Names that would clash are numbered (Directory Opus' "名称冲突时自动对文件进行编号"), the number the item's own place gives
+        // with the digits the start says: "001" typed there means three.
+        let start_text = text(&self.start);
+        let digits = start_text.trim().chars().filter(|c| c.is_ascii_digit()).count().max(1);
+        RenameSpec {
+            mode,
+            include_ext: self.include_ext,
+            existing: self.siblings.clone(),
+            number_conflicts: self.number_conflicts,
+            number_start: num(&self.start),
+            number_step: num(&self.step),
+            number_digits: digits,
+        }
     }
 
     fn recompute(&mut self, cx: &mut Context<Self>) {
@@ -376,7 +401,13 @@ impl Render for BulkRename {
             );
 
         // Mode segmented control
-        let tabs = [(Tab::Find, t!("Bul ve değiştir")), (Tab::Pattern, t!("Desen")), (Tab::Case, t!("Büyük/küçük harf")), (Tab::Affix, t!("Önek/sonek"))];
+        let tabs = [
+            (Tab::Find, t!("Bul ve değiştir")),
+            (Tab::Wildcard, t!("Joker")),
+            (Tab::Pattern, t!("Desen")),
+            (Tab::Case, t!("Büyük/küçük harf")),
+            (Tab::Affix, t!("Önek/sonek")),
+        ];
         let mut seg = h_flex().p_0p5().gap_0p5().rounded(theme::RADIUS).bg(p.hover);
         for (i, (t, label)) in tabs.into_iter().enumerate() {
             seg = seg.child(chip(("br-tab", i), label, self.tab == t, &p).on_click(cx.listener(move |this, _, _, cx| {
@@ -385,6 +416,7 @@ impl Render for BulkRename {
             })));
         }
 
+        let bad_regex = self.regex && self.tab == Tab::Find && self.results.iter().any(|r| matches!(r, Err(RenameError::BadRegex(_))));
         let controls: AnyElement = match self.tab {
             Tab::Find => v_flex()
                 .gap_2()
@@ -404,6 +436,22 @@ impl Render for BulkRename {
                                 this.recompute(cx);
                             },
                         ))),
+                )
+                // the mistake a mask user makes first: a bare `*` is no regular expression, and the rows would only show the
+                // regex crate's own words ("repetition operator missing")
+                .children(bad_regex.then(|| div().text_xs().text_color(p.danger).child(t!("\"*\" ve \"?\" düzenli ifadede geçersizdir: \".*\" yazın ya da Joker sekmesini kullanın."))))
+                .into_any_element(),
+            // Directory Opus' standard wildcard rename, as a tab of its own: the old name picks with `*` and `?`, and the same
+            // places in the new name take the picked text (the start and step the pattern tab uses count here too).
+            Tab::Wildcard => v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(field(t!("Eski ad kalıbı (* ve ?)"), &self.mask_old, &p))
+                        .child(field(t!("Yeni ad"), &self.mask_new, &p))
+                        .child(div().w(px(80.)).child(field(t!("Başlangıç"), &self.start, &p)))
+                        .child(div().w(px(80.)).child(field(t!("Adım"), &self.step, &p))),
                 )
                 .into_any_element(),
             Tab::Pattern => v_flex()
@@ -441,12 +489,6 @@ impl Render for BulkRename {
                     }
                     row
                 })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.text_secondary)
-                        .child(t!("{n} sayaç ({n:03} sıfırla doldurur) · {name} özgün ad · {ext} uzantı · {date} değiştirme, {created} oluşturma, {today} bugünün tarihi (YYYY-AA-GG)")),
-                )
                 .into_any_element(),
             Tab::Case => {
                 let mut row = h_flex().p_0p5().gap_0p5().rounded(theme::RADIUS).bg(p.hover).w_auto();
@@ -468,17 +510,28 @@ impl Render for BulkRename {
                 .into_any_element(),
         };
 
-        let options = h_flex().items_center().child(
-            checkbox("br-ext", t!("Uzantıyı da değiştir"), self.include_ext, &p).on_click(cx.listener(|this, _, _, cx| {
+        // the two options of the dialog: the extension, and what happens to names two items would share
+        let options = h_flex()
+            .gap_4()
+            .items_center()
+            .child(checkbox("br-ext", t!("Uzantıyı da değiştir"), self.include_ext, &p).on_click(cx.listener(|this, _, _, cx| {
                 this.include_ext = !this.include_ext;
                 this.recompute(cx);
-            })),
-        );
+            })))
+            .child(
+                checkbox("br-num", t!("Ad çakışırsa numaralandır (001, 002…)"), self.number_conflicts, &p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.number_conflicts = !this.number_conflicts;
+                        this.recompute(cx);
+                    },
+                )),
+            );
 
         let top = v_flex().px_4().py_3().gap_3().child(h_flex().child(seg)).child(controls).child(options);
 
+        // the three columns of Directory Opus' preview: the name as it is, what it becomes, and the extension on its own
         let list_head = h_flex()
-            .px_4()
+            .px(px(18.))
             .py_1()
             .gap_2()
             .text_xs()
@@ -487,8 +540,9 @@ impl Render for BulkRename {
             .border_b_1()
             .border_color(p.divider)
             .child(div().flex_1().child(t!("Eski ad")))
-            .child(div().w(px(16.)))
-            .child(div().flex_1().child(t!("Yeni ad")));
+            .child(div().w(px(14.)).flex_shrink_0())
+            .child(div().flex_1().child(t!("Yeni ad")))
+            .child(div().w(px(56.)).flex_shrink_0().child(t!("Yeni uzantı")));
 
         let n = self.names.len();
         let list = uniform_list(
@@ -499,11 +553,16 @@ impl Render for BulkRename {
                 range
                     .map(|i| {
                         let old = this.names[i].clone();
+                        let is_dir = this.items[i].is_dir;
                         let (new_text, err, changed) = match &this.results[i] {
                             Ok(nn) => (nn.clone(), None, *nn != old),
                             Err(e) => (String::new(), Some(crate::i18n::td(&e.to_string())), false),
                         };
                         let bad = err.is_some();
+                        // the extension on its own, as Directory Opus shows it: the base name and what follows it are two columns
+                        let (_, old_ext) = rename::split_ext(&old, is_dir);
+                        let (new_base, new_ext) = rename::split_ext(&new_text, is_dir);
+                        let ext_changed = !bad && new_ext != old_ext;
                         h_flex()
                             .id(("br-row", i))
                             .w_full()
@@ -543,9 +602,22 @@ impl Render for BulkRename {
                                     .whitespace_nowrap()
                                     .when(changed, |d| d.text_color(p.text).font_weight(FontWeight::MEDIUM))
                                     .when(!changed, |d| d.text_color(p.text_tertiary))
-                                    .child(new_text)
+                                    .child(new_base.to_string())
                                     .into_any_element(),
                             })
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .when(bad, |d| d.text_color(p.danger))
+                                    .when(!bad && ext_changed, |d| d.text_color(p.text).font_weight(FontWeight::MEDIUM))
+                                    .when(!bad && !ext_changed, |d| d.text_color(p.text_tertiary))
+                                    .child(new_ext.trim_start_matches('.').to_string()),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
