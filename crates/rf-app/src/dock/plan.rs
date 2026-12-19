@@ -343,7 +343,7 @@ pub fn right_width_for(lines: &ClockLines, buttons: usize) -> f32 {
 
 /// The "Show desktop" strip at the right end of the primary monitor's right island (issue 127): its width, and what it adds to the
 /// island with the gap before it.
-pub const SHOW_DESKTOP_W: f32 = 10.0;
+pub const SHOW_DESKTOP_W: f32 = 2.0;
 pub const SHOW_DESKTOP_EXTRA: f32 = RIGHT_GAP + SHOW_DESKTOP_W;
 
 /// What `buttons` of the island's own buttons take, with the separator and its gaps after them. Nothing for none.

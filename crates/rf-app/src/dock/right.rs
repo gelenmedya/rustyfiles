@@ -1361,6 +1361,11 @@ mod tests {
     }
 
     #[test]
+    fn show_desktop_strip_is_a_thin_sliver() {
+        assert_eq!(super::plan::SHOW_DESKTOP_W, 2.0);
+    }
+
+    #[test]
     fn status_glyphs_fit_within_buttons_and_separator_height() {
         use super::{BELL_BADGE_H, BELL_BADGE_RIGHT, BELL_BADGE_TEXT, BELL_BADGE_TOP, STATUS_GLYPH, plan};
         use rf_win::dock::tray_strip as ts;
