@@ -439,10 +439,11 @@ impl MiddleIsland {
         // (the task list comes in Z order; the island's order must not follow the clicks)
         let groups = model::keep_order(&mut self.seen_order, groups);
         let (pins_left, pins_main_only) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_pins_left, s.dock_pins_main_only));
+        let secondary_extras = super::host::secondary_extras_on(cx);
         // The left island's own launchers (apps dropped on it) are merged in front as pins of their own, so that each takes its
         // running windows by the pins' rules, and are then taken out again: running or not they stand on the left island and are not
         // this island's. Not on another monitor's dock while the pins are the main dock's only (`dock_pins_main_only`): there their
-        // windows show as any running app's.
+        // windows show as any running app's. (Unlike the idle pins below, the island's own launchers stand on every dock.)
         let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { self.left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&self.pins, groups, foreground), Vec::new())
@@ -459,14 +460,14 @@ impl MiddleIsland {
         if cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps) {
             items = super::recent_apps::with_recents(items, &self.running_everywhere, cx);
         }
-        // the pinned apps that are not running go to the left island when the setting says so, on every dock (issue 3072: the other
-        // docks kept them in the middle island, so the setting worked on the main monitor only)
+        // the pinned apps that are not running go to the left island when the setting says so (the home dock's, and every dock's
+        // with the secondary extras on: the other docks stay quiet while they are off, as decided; issue 3072 for every dock)
         // On the other monitors' docks they are dropped instead when `dock_pins_main_only` is on (issue 1644).
         // (an app that stands on the left island is not offered a second time as a recent one)
         if !left.is_empty() {
             items.retain(|i| !matches!(i, DockItem::App(a) if !a.pinned && !a.running() && left.iter().any(|l| l.key == a.key || l.launch == a.launch)));
         }
-        left.extend(split_idle_pins(&mut items, self.mon.is_home(), pins_left, pins_main_only));
+        left.extend(split_idle_pins(&mut items, self.mon.is_home(), pins_left && (self.mon.is_home() || secondary_extras), pins_main_only));
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);
         let attention_changed = wanting != self.wanting;

@@ -20973,6 +20973,18 @@
   "en": "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"
  },
  {
+  "id": "a2aeca93",
+  "key": "İkinci ekranlarda da tepsi, hava durumu ve kontroller",
+  "tr": "İkinci ekranlarda da tepsi, hava durumu ve kontroller",
+  "en": "Tray, weather and controls on secondary monitors too"
+ },
+ {
+  "id": "83962fc1",
+  "key": "\"Dock'u her ekranda göster\" açıkken ikinci ekranlardaki dock'larda da tepsi simgeleri, hava durumu, ağ ve ses gibi sistem düğmeleri ve çalışmayan sabit uygulamalar gösterilir. Kapalıyken (varsayılan) ikinci ekranlardaki dock'lar sessiz kalır: Başlat logosu ve arama, uygulamalar, saat ve zil.",
+  "tr": "\"Dock'u her ekranda göster\" açıkken ikinci ekranlardaki dock'larda da tepsi simgeleri, hava durumu, ağ ve ses gibi sistem düğmeleri ve çalışmayan sabit uygulamalar gösterilir. Kapalıyken (varsayılan) ikinci ekranlardaki dock'lar sessiz kalır: Başlat logosu ve arama, uygulamalar, saat ve zil.",
+  "en": "With \"Show the dock on every monitor\" on, the docks on the other monitors also show the tray icons, the weather, the system buttons like network and volume, and the idle pinned apps. Off (the default), the secondary docks stay quiet: the Start logo and search, the apps, the clock and the bell."
+ },
+ {
   "id": "dd3ac6b0",
   "key": "Yenile\tCtrl+R",
   "tr": "Yenile\tCtrl+R",
