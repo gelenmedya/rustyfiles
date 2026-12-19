@@ -86,7 +86,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private var displayedFolder: Folder?
     var folder: Folder? { card.blocksFileInteraction ? nil : displayedFolder }
-    private(set) var url: URL?
+    private var dragHover: FolderDragHover?
+    private weak var flashingName: NSTextField?
+    private(set) var url: URL? { didSet { if url != oldValue { clearDragHover() } } }
     /// The archive and the folder in it, while one is shown.
     private(set) var archive: ArchiveView?
     var sortKey: ListColumn = AppSettings.sortKey
@@ -3022,7 +3024,7 @@ extension FileListController {
         if let row, row >= 0, let item = folder.item(row: UInt32(row)), item.isDir, !display.isPackage(item),
             let p = folder.childPath(row: UInt32(row))
         {
-            return URL(fileURLWithPath: p)
+            return URL(fileURLWithPath: p, isDirectory: true)
         }
         return url
     }
@@ -3048,7 +3050,42 @@ extension FileListController {
         return Self.dropKind(info, urls, into: dest) == .copy ? .copy : .move
     }
 
+    func clearDragHover() {
+        if let field = flashingName { field.textColor = Palette.of(field).text }
+        flashingName = nil
+        dragHover = nil
+    }
+
+    private func validateHover(_ info: NSDraggingInfo, row: Int?, into dest: URL?) -> NSDragOperation {
+        let operation = validate(info, into: dest)
+        guard let row, let dest, dest != url, !operation.isEmpty else {
+            clearDragHover()
+            return operation
+        }
+        if dragHover?.index != row || dragHover?.url != dest {
+            clearDragHover()
+            dragHover = FolderDragHover(index: row, url: dest)
+        }
+        return operation
+    }
+
+    // AppKit can reuse a validation result while the pointer rests on the same row.
+    func updateDragHover() {
+        guard let hover = dragHover else { return }
+        guard dropTarget(row: hover.index) == hover.url, let field = nameField(hover.index, make: false),
+              !field.isHiddenOrHasHiddenAncestor else { return clearDragHover() }
+        hover.update { strength in
+            let p = Palette.of(field)
+            flashingName = field
+            field.textColor = p.text.blended(withFraction: strength, of: p.accent) ?? p.accent
+        } open: {
+            clearDragHover()
+            onOpenFolder?(hover.url)
+        }
+    }
+
     fileprivate func accept(_ info: NSDraggingInfo, into dest: URL?) -> Bool {
+        clearDragHover()
         if archive != nil {
             let urls = Self.droppedURLs(info).filter { !$0.path.hasPrefix(archive?.place.archive.path ?? "\u{0}") }
             guard archiveEditable, !urls.isEmpty, info.draggingSource as AnyObject? !== table, info.draggingSource as AnyObject? !== tiles else { return false }
@@ -3079,9 +3116,10 @@ extension FileListController {
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
-        let onFolder = op == .on && dropTarget(row: row) != url
+        let target = op == .on ? dropTarget(row: row) : nil
+        let onFolder = op == .on && target != url
         if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
-        return validate(info, into: dropTarget(row: onFolder ? row : nil))
+        return validateHover(info, row: onFolder ? row : nil, into: onFolder ? target : dropTarget(row: nil))
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation op: NSTableView.DropOperation) -> Bool {
@@ -3090,9 +3128,10 @@ extension FileListController {
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop info: NSDraggingInfo, proposedIndexPath path: AutoreleasingUnsafeMutablePointer<NSIndexPath>, dropOperation op: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
         let row = gridRow(path.pointee as IndexPath)
-        let onFolder = op.pointee == .on && dropTarget(row: row) != url
+        let target = op.pointee == .on ? dropTarget(row: row) : nil
+        let onFolder = op.pointee == .on && target != url
         if !onFolder { op.pointee = .before }
-        return validate(info, into: dropTarget(row: onFolder ? row : nil))
+        return validateHover(info, row: onFolder ? row : nil, into: onFolder ? target : dropTarget(row: nil))
     }
 
     func collectionView(_ collectionView: NSCollectionView, acceptDrop info: NSDraggingInfo, indexPath: IndexPath, dropOperation op: NSCollectionView.DropOperation) -> Bool {

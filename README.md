@@ -448,6 +448,10 @@ the Shelf, colour tags, Git status, Connect to Server, Ferry and the same 49 lan
 desktop, HyperSearch and DirectLook stay on Windows for now, and HyperDownload's Mac build follows in
 its own release. Apple silicon and Intel Macs with macOS 26 (Tahoe). It updates itself like the Windows app.
 
+While dragging files or folders, hover over a folder in the file list, grid or address bar. Its name
+pulses after 1.5 seconds. Keep holding there for one more second to open it in the same tab without
+dropping the files.
+
 ## Install
 
 > **Only download rustyfiles from this repository's Releases, [rustyfiles.com](https://rustyfiles.com), Scoop, Homebrew or [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org and other look-alike sites are not ours: rustyfiles.org serves a copy with a hidden cryptocurrency miner ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).

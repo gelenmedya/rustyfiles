@@ -543,6 +543,24 @@ final class TextCellView: HoverView {
 final class FileTableView: NSTableView, NSServicesMenuRequestor {
     weak var list: FileListController?
 
+    override func wantsPeriodicDraggingUpdates() -> Bool { true }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        if operation.isEmpty { list?.clearDragHover() } else { list?.updateDragHover() }
+        return operation
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        list?.clearDragHover()
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        list?.clearDragHover()
+        super.draggingEnded(sender)
+    }
+
     override func magnify(with event: NSEvent) { list?.pinched(event) }
     override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2 else { return super.otherMouseUp(with: event) }

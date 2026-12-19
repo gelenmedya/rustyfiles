@@ -1,5 +1,21 @@
 import AppKit
 
+@MainActor
+struct FolderDragHover {
+    let index: Int
+    let url: URL
+    private let start = ProcessInfo.processInfo.systemUptime
+
+    func update(flash: (CGFloat) -> Void, open: () -> Void) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        if elapsed >= 2.5 {
+            open()
+        } else if elapsed >= 1.5 {
+            flash(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : sin((elapsed - 1.5) * .pi))
+        }
+    }
+}
+
 /// The address pill's breadcrumb (workspace.rs `breadcrumb`): ⌂ › Macintosh HD › Users › ali ›
 /// Every separator, the one after the last segment too, opens a menu of the folders in that
 /// place; the current folder's segment is medium weight in the text colour.
@@ -10,7 +26,13 @@ final class BreadcrumbView: HoverView {
         let url: URL
     }
 
-    var segments: [Segment] = [] { didSet { needsLayout = true; needsDisplay = true } }
+    var segments: [Segment] = [] {
+        didSet {
+            if oldValue.last?.url != segments.last?.url { clearDragHover() }
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
     var onNavigate: ((URL) -> Void)?
     var onHome: (() -> Void)?
     /// A click on empty space: the pill turns into a text field.
@@ -28,6 +50,57 @@ final class BreadcrumbView: HoverView {
     }
 
     private var parts: [(Part, NSRect)] = []
+    private var dragHover: FolderDragHover?
+    private var flash: CGFloat = 0 { didSet { if flash != oldValue { needsDisplay = true } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL] + ArchiveDrag.draggedTypes)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func clearDragHover() {
+        dragHover = nil
+        flash = 0
+    }
+
+    // AppKit keeps sending updates while the pointer rests. No timer outlives the drag.
+    override func wantsPeriodicDraggingUpdates() -> Bool { true }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        clearDragHover()
+        return draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let point = convert(sender.draggingLocation, from: nil)
+        guard !isHiddenOrHasHiddenAncestor, let (part, _) = part(at: point),
+              case .segment(let i) = part, i < segments.count - 1, segments[i].url.isFileURL else {
+            clearDragHover()
+            return []
+        }
+        let url = segments[i].url
+        guard let hover = dragHover, hover.index == i, hover.url == url else {
+            clearDragHover()
+            dragHover = FolderDragHover(index: i, url: url)
+            return []
+        }
+        hover.update { flash = $0 } open: {
+            clearDragHover()
+            onNavigate?(url)
+        }
+        return [] // Hover navigates; releasing here does not transfer files.
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { clearDragHover() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { clearDragHover() }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        clearDragHover()
+    }
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -117,9 +190,14 @@ final class BreadcrumbView: HoverView {
                 Draw.text("…", in: r, font: Metrics.textSm, color: hot ? p.text : p.textSecondary, align: .center)
             case .segment(let i):
                 let last = i == segments.count - 1
+                var color = (last || hot) ? p.text : p.textSecondary
+                if dragHover?.index == i, flash > 0 {
+                    Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.accent.withAlphaComponent(0.16 * flash))
+                    color = color.blended(withFraction: flash, of: p.accent) ?? p.accent
+                }
                 Draw.text(
                     segments[i].title, in: r.insetBy(dx: 6, dy: 0), font: last ? Metrics.textSmMedium : Metrics.textSm,
-                    color: (last || hot) ? p.text : p.textSecondary)
+                    color: color)
             }
         }
     }
