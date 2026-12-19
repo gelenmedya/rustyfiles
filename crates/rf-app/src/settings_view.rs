@@ -370,7 +370,7 @@ pub(crate) fn collecting() -> bool {
 }
 
 /// Notes a setting's texts (the card and row builders call it; a no-op outside a search).
-fn note_setting(title: &str, desc: Option<&str>) {
+pub(crate) fn note_setting(title: &str, desc: Option<&str>) {
     COLLECT.with(|c| {
         if let Some(list) = c.borrow_mut().as_mut() {
             let (sub, expander) = COLLECT_AT.with(|a| a.get());
@@ -7650,11 +7650,12 @@ mod search_tests {
                     let noted = noted_on_the_dock_page(&s, &p);
                     let entries = crate::dock_page::entries();
                     // (the weather-from-position card stands right after the weather city's row, inside the page, and notes its texts too)
-                    // (and the card of the right island's own buttons, at the end of the right island's section: one more)
+                    // (and the card of the right island's own buttons, before that island's switches for the other monitors: one more)
                     // (and the card of what our control centre shows, right under that switch: one more)
-                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 2;
+                    // (and the titles of the two cards that hold the side islands' switches for every monitor: two more)
+                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 4;
                     assert_eq!(noted.len(), entries.len() + extra, "one card per entry, none dropped and none twice");
-                    assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Durum simgeleri"), "the buttons' card closes the page");
+                    assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Durum simgeleri her ekranda"), "the switches for the other monitors close the page");
                     for e in &entries {
                         // searched by its own title, and by a word of its description, it is found and opens the Dock page
                         let hits = matching(noted.clone(), e.title);

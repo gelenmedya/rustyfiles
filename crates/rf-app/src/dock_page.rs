@@ -19,7 +19,7 @@ use gpui_kit::*;
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
 use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
-use crate::settings_view::{SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_for, sw, switch};
+use crate::settings_view::{SliderSpec, button, card_body, dropdown, dropdown_with_disabled, found_mark, hg_focus, note_setting, section, shell, slider_dragged, slider_for, sw, switch};
 use crate::t;
 use crate::theme::Palette;
 
@@ -670,16 +670,6 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::StartIcon(|s| s.dock_start_icon.as_str(), |s, v| s.dock_start_icon = v),
         ),
         e(
-            "dock-start-main-only",
-            "dock_start_main_only",
-            Left,
-            dock,
-            L::Monitor,
-            t!("Başlat yalnızca ana ekranda"),
-            Some(t!("Her ekranda bir Dock varken Başlat düğmesi yalnızca ana ekranın Dock'unda durur ve Başlat her zaman orada açılır.")),
-            Control::Switch(|s| s.dock_start_main_only, |s, v| s.dock_start_main_only = v),
-        ),
-        e(
             "dock-start-app-overview",
             "dock_start_app_overview",
             Left,
@@ -761,6 +751,27 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.shell_clip_panel, |s, v| s.shell_clip_panel = v),
         ),
         e("dock-city-edit", "dock_weather_city", Left, dock, L::MapPin, t!("Hava durumu şehri"), None, Control::City(|s| s.dock_weather_city.as_str(), |s, v| s.dock_weather_city = v)),
+        // (the rows of one card, after the weather's cards: `every_monitor_card`)
+        e(
+            "dock-start-all-monitors",
+            "dock_start_all_monitors",
+            Left,
+            dock,
+            L::Search,
+            t!("Başlat ve arama her ekranda"),
+            Some(left_everywhere()),
+            Control::Switch(|s| s.dock_start_all_monitors, |s, v| s.dock_start_all_monitors = v),
+        ),
+        e(
+            "dock-weather-all-monitors",
+            "dock_weather_all_monitors",
+            Left,
+            dock,
+            L::CloudSun,
+            t!("Hava durumu her ekranda"),
+            Some(left_everywhere()),
+            Control::Switch(|s| s.dock_weather_all_monitors, |s, v| s.dock_weather_all_monitors = v),
+        ),
         // ---- ORTA ADA
         e(
             "dock-hyperisland",
@@ -1055,7 +1066,55 @@ pub(crate) fn entries() -> Vec<Entry> {
             Some(t!("Klavye dili değişince (Win+Boşluk, Alt+Shift ya da başka bir yolla) yeni dilin kısa adı bir anlığına yazı imlecinin yanında, imleç bulunamazsa fare işaretçisinin yanında görünür.")),
             Control::Switch(|s| s.dock_language_hint, |s, v| s.dock_language_hint = v),
         ),
+        // (the rows of one card, after the card of the symbols: `every_monitor_card`)
+        e(
+            "dock-tray-all-monitors",
+            "dock_tray_all_monitors",
+            Right,
+            dock,
+            L::LayoutGrid,
+            t!("Tepsi simgeleri her ekranda"),
+            Some(right_everywhere()),
+            Control::Switch(|s| s.dock_tray_all_monitors, |s, v| s.dock_tray_all_monitors = v),
+        ),
+        e(
+            "dock-status-all-monitors",
+            "dock_status_all_monitors",
+            Right,
+            dock,
+            L::Volume2,
+            t!("Durum simgeleri her ekranda"),
+            Some(right_everywhere()),
+            Control::Switch(|s| s.dock_status_all_monitors, |s, v| s.dock_status_all_monitors = v),
+        ),
     ]
+}
+
+/// What the left island's card of switches for every monitor says ([`every_monitor_card`]); its rows have no text of their own.
+fn left_everywhere() -> &'static str {
+    t!("Bu adanın öteki ekranların dock'larında da gösterdikleri; kapalı olanlar yalnızca ana ekrandadır. Başlat ve arama kapalıyken Başlat her zaman ana ekranda açılır. Yalnızca \"Dock'u her ekranda göster\" açıkken bir şey değiştirir.")
+}
+
+/// The same for the right island's card.
+fn right_everywhere() -> &'static str {
+    t!("Bu adanın öteki ekranların dock'larında da gösterdikleri; kapalı olanlar yalnızca ana ekrandadır. Simgelerin sırası ve gizlenenler her ekranda aynıdır; dar bir ekrana daha az tepsi simgesi sığar. Paneller tıklandıkları ekranda açılır. Yalnızca \"Dock'u her ekranda göster\" açıkken bir şey değiştirir.")
+}
+
+/// The title of the card of switches for every monitor.
+fn every_monitor_title() -> &'static str {
+    t!("Her ekranda göster")
+}
+
+/// The name of a row in the card of switches for every monitor, whose title says the rest (`None`: the setting has a card of its own).
+/// The search lists the row by the entry's own title, which says it whole.
+fn every_monitor_row(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "dock_start_all_monitors" => t!("Başlat ve arama"),
+        "dock_weather_all_monitors" => t!("Hava durumu"),
+        "dock_tray_all_monitors" => t!("Tepsi simgeleri"),
+        "dock_status_all_monitors" => t!("Durum simgeleri"),
+        _ => return None,
+    })
 }
 
 /// The entries of each section, in the order of the page; a section with no entry is not listed.
@@ -1138,6 +1197,15 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
         let mut rows = rows.into_iter().peekable();
         while let Some(e) = rows.next() {
             if e.field == "dock_keep_thin_on_hover" && !s.dock_thin_when_maximized {
+                continue;
+            }
+            // what a side island holds on the other monitors: one card with a row for each
+            if every_monitor_row(e.field).is_some() {
+                let mut group = vec![e];
+                while let Some(next) = rows.next_if(|n| every_monitor_row(n.field).is_some()) {
+                    group.push(next);
+                }
+                out.push(every_monitor_card(p, s, &group));
                 continue;
             }
             let slider = if matches!(e.control, Control::Size(..)) {
@@ -1261,6 +1329,32 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
             .when(open, |d| d.child(note_line(p, parts::keyboard_warning(), false)).child(note_line(p, parts::taskbar_warning(), false)))
             .children(faults.into_iter().map(|line| note_line(p, line, true)))
         })
+        .into_any_element()
+}
+
+/// The card for what a side island shows on every monitor: a row with a switch for each of `entries`, as in the card of the right
+/// island's own buttons (`dock/status_card.rs`). Dimmed and inert with its line while the Dock is off.
+fn every_monitor_card(p: &Palette, s: &Settings, entries: &[Entry]) -> AnyElement {
+    let live = entries.iter().all(|e| e.state(s) != RowState::Inert);
+    let rows = entries.iter().map(|e| {
+        note_setting(e.title, e.desc);
+        let row = h_flex()
+            .h(px(44.))
+            .pl(px(50.))
+            .pr_4()
+            .gap_3()
+            .items_center()
+            .border_t_1()
+            .border_color(p.border)
+            .child(Icon::new(e.icon).size(px(16.)).flex_shrink_0().text_color(p.text))
+            .child(div().flex_1().min_w_0().text_sm().child(every_monitor_row(e.field).unwrap_or(e.title)))
+            .child(if live { live_control(p, s, e) } else { inert_control(p, s, e) });
+        found_mark(e.title, p, row)
+    });
+    let inner = v_flex().child(card_body(p, L::Monitor, every_monitor_title().into(), entries[0].desc.map(Into::into), None)).children(rows);
+    shell(p)
+        .child(if live { inner } else { inner.opacity(0.55) })
+        .when(!live, |d| d.child(note_line(p, Needs::DockOn.reason(), false)))
         .into_any_element()
 }
 
@@ -1629,7 +1723,7 @@ mod tests {
     use std::collections::HashSet;
 
     // (not `super::*`: the glob of gpui_kit up there brings a `test` of its own that would shadow `#[test]`)
-    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, maximized_backdrop_choices, page, row_state, search_choices, while_turkish};
+    use super::{every_monitor_row, every_monitor_title, Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, maximized_backdrop_choices, page, row_state, search_choices, while_turkish};
     use crate::dock::parts::{self, Part};
     use crate::dock::size_pref::DockSizePref;
     use crate::settings::Settings;
@@ -1656,7 +1750,8 @@ mod tests {
                 // (`shell_submenu` is the context menu's "Show more options" switch, nothing to do with the shell host)
                 // (the five parts' own values are overrides in the file: no switch on any page, the one switch brings them: `dock/parts.rs`)
                 // (`dock_one_switch` is the marker that the one switch's migration ran: written by the program, never shown: `settings.rs`)
-                // (`dock_hide_places` is the legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load: `settings.rs`)
+                // (`dock_start_main_only` is the legacy switch migrated into `dock_start_all_monitors` on load, and
+                // `dock_hide_places` is the legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load: `settings.rs`)
                 // (`dock_weather_location` is on this page too, drawn by a card of its own right after the weather city's row: `dock/weather_card.rs`,
                 // added by `page` above; it shows Windows' own permission, which an entry cannot)
                 // (`dock_status_order` and `dock_status_hidden` are on this page too: the list of the right island's own buttons, a card of
@@ -1664,7 +1759,7 @@ mod tests {
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
                 // (`dock_side_same`, `dock_side_size` live in the side-islands size card right under `dock_size`: `dock/side_card.rs`)
                 let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
-                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
+                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places" && name != "dock_start_main_only";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
             .collect()
@@ -1733,9 +1828,9 @@ mod tests {
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
-        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
+        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city", "dock_start_all_monitors", "dock_weather_all_monitors"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
-        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
+        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint", "dock_tray_all_monitors", "dock_status_all_monitors"]);
     }
 
     #[test]
@@ -1866,12 +1961,13 @@ mod tests {
                 }
                 assert!(has(e.title), "no English for the title of {}", e.field);
                 assert!(e.desc.is_none_or(has), "no English for the description of {}", e.field);
+                assert!(every_monitor_row(e.field).is_none_or(has), "no English for the row of {}", e.field);
             }
             for sec in Section::ALL {
                 assert!(has(sec.title()), "{sec:?}");
                 assert!(has(sec.title_at(crate::settings::DockPosition::Right)), "{sec:?}");
             }
-            for text in [intro(), Needs::DockOn.reason()] {
+            for text in [intro(), Needs::DockOn.reason(), every_monitor_title()] {
                 assert!(has(text), "{text}");
             }
             for (_, l) in magnify_choices() {
@@ -1963,11 +2059,14 @@ mod tests {
         let p = Palette::light();
         let s = Settings { dock_enabled: true, ..Default::default() };
         let sections = grouped(&all).len();
+        // (the side islands' switches for every monitor are four entries in two cards)
+        assert_eq!(all.iter().filter(|e| every_monitor_row(e.field).is_some()).count(), 4);
+        let rows = all.len() - 4 + 2;
         let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
-        let ungrouped = 1 + sections + all.len() + extras;
-        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
+        let ungrouped = 1 + sections + rows + extras;
+        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every other entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
         let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
-        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + rows + off_extras);
     }
 }
