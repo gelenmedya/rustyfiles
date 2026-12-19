@@ -23,6 +23,15 @@ final class ItemDisplay {
         c.countLimit = 5000
         return c
     }()
+    /// A folder alias drawn as its folder with Finder's arrow badge, by the alias's path and
+    /// change time, or NSNull when the alias does not resolve to a folder (issue 2344). The
+    /// lookup comes first, so a file that is no folder alias pays it once per listing, not per
+    /// cell draw.
+    private let aliasFolderIcons: NSCache<NSString, AnyObject> = {
+        let c = NSCache<NSString, AnyObject>()
+        c.countLimit = 5000
+        return c
+    }()
     /// Whether a folder's items lie on a local disk: on a network share every folder's attributes
     /// would be a round trip, so there folders keep the plain icon.
     private var localParents: [String: Bool] = [:]
@@ -75,6 +84,9 @@ final class ItemDisplay {
             return image
         }
         if item.isDir { return ownFolderIcon(item, path: path) ?? folderIcon }
+        // a Finder alias of a folder is listed as a file, but Finder draws the folder it points
+        // to with the alias arrow on it (issue 2344)
+        if let aliased = aliasFolderIcon(item, path: path) { return aliased }
         if let cached = iconByExt[item.ext] { return cached }
         let type = item.ext.isEmpty ? UTType.data : (UTType(filenameExtension: item.ext) ?? .data)
         let image = NSWorkspace.shared.icon(for: type)
@@ -97,6 +109,45 @@ final class ItemDisplay {
         let icon = local && Self.hasOwnIcon(path) ? NSWorkspace.shared.icon(forFile: path) : nil
         ownFolderIcons.setObject(icon ?? NSNull(), forKey: key)
         return icon
+    }
+
+    /// The icon of the folder a Finder alias points to, with Finder's alias arrow, or nil when
+    /// the file is no alias of a folder (a file's alias included: those keep their own icon).
+    /// Resolving an alias touches the disk, so the answer — nil included — is cached by the
+    /// alias's path and change time, exactly as a folder's own icon is.
+    private func aliasFolderIcon(_ item: FileItem, path: String) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        let key = "\(path)\u{0}\(item.modifiedMs)" as NSString
+        if let hit = aliasFolderIcons.object(forKey: key) { return hit as? NSImage }
+        // a symbolic link is not a Finder alias and keeps the icon it had
+        let icon: NSImage? = item.link ? nil : FinderAlias.folder(URL(fileURLWithPath: path)).map { target in
+            let base = Self.hasOwnIcon(target.path) ? NSWorkspace.shared.icon(forFile: target.path) : folderIcon
+            // icon(forFile:) on the alias badges the generic page, not the folder, so the
+            // arrow is taken from that image and drawn on the folder's own icon
+            return Self.badged(base, arrowFrom: NSWorkspace.shared.icon(forFile: path))
+        }
+        aliasFolderIcons.setObject(icon ?? NSNull(), forKey: key)
+        return icon
+    }
+
+    /// `base` with Finder's alias arrow in its bottom-left corner, copied from the system
+    /// image that already carries the arrow, so the badge matches Finder's pixel for pixel.
+    /// The arrow sits in a disc of about a quarter of the icon's width (measured on the
+    /// system's own alias icon); clipping to that disc keeps the page behind it out.
+    private static func badged(_ base: NSImage, arrowFrom system: NSImage) -> NSImage {
+        let fractions = (x: 0.088, y: 0.020, d: 0.252)
+        return NSImage(size: base.size, flipped: false) { rect in
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            let disc = NSRect(x: rect.minX + rect.width * fractions.x, y: rect.minY + rect.height * fractions.y,
+                              width: rect.width * fractions.d, height: rect.height * fractions.d)
+            let from = NSRect(x: system.size.width * fractions.x, y: system.size.height * fractions.y,
+                              width: system.size.width * fractions.d, height: system.size.height * fractions.d)
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(ovalIn: disc).setClip()
+            system.draw(in: disc, from: from, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            return true
+        }
     }
 
     /// Finder marks a folder with an icon of its own in its attributes: the custom-icon flag of
