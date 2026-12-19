@@ -46,6 +46,15 @@ struct PinDrag {
     title: SharedString,
 }
 
+/// Active vertical scrollbar drag started in the window's right margin (default look, issue 2964).
+struct EdgeScrollDrag {
+    view: Entity<FolderView>,
+    scroll: UniformListScrollHandle,
+    origin_y: f32,
+    viewport_h: f32,
+    grab_y: f32,
+}
+
 impl Render for PinDrag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
@@ -954,6 +963,7 @@ pub struct Workspace {
     /// `addons::CHANGES` when `hd_installed` was looked at.
     hd_seen: u64,
     last_session: Vec<String>,
+    edge_scroll_drag: Option<EdgeScrollDrag>,
     _bulk_sub: Option<Subscription>,
     _palette_sub: Option<Subscription>,
     _quick_jump_sub: Option<Subscription>,
@@ -2706,6 +2716,7 @@ impl Workspace {
             single_pane_once: false,
             hd_seen: crate::addons::CHANGES.load(std::sync::atomic::Ordering::Relaxed),
             last_session: Vec::new(),
+            edge_scroll_drag: None,
             _bulk_sub: None,
             _palette_sub: None,
             _quick_jump_sub: None,
@@ -5011,6 +5022,24 @@ impl Workspace {
         self.search_hist_sel = search_history_step(self.search_hist_sel, history + 1, down);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Scrollable list view(s) whose vertical scrollbar touches the content card's right edge (issue 2964).
+    fn edge_scroll_targets(&self, show_scrollbar: bool, right_occupied: bool, cx: &App) -> Vec<(Entity<FolderView>, Bounds<Pixels>, UniformListScrollHandle)> {
+        if !show_scrollbar || right_occupied {
+            return Vec::new();
+        }
+        let tab = &self.tabs[self.active];
+        let side_by_side = cx.global::<crate::settings::Settings>().dual_pane_vertical;
+        let views: Vec<Entity<FolderView>> = match &tab.right {
+            Some(right) if side_by_side => vec![right.clone()],
+            Some(right) => vec![tab.left.clone(), right.clone()],
+            None => vec![tab.left.clone()],
+        };
+        views
+            .into_iter()
+            .filter_map(|view| view.read(cx).vertical_scroll_target().map(|(bounds, scroll)| (view, bounds, scroll)))
+            .collect()
     }
 
     /// Searches the active tab's folder and its subfolders for `q`, and remembers the search.
@@ -11746,7 +11775,10 @@ impl Render for Workspace {
             })
             // a tab let go of outside the window goes into the window under the pointer, or into a new one (issue 305; the capture
             // phase's listeners run only for a pointer over the element, this one for a pointer outside it)
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.tab_released_outside(ev, window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                this.edge_scroll_drag = None;
+                this.tab_released_outside(ev, window, cx);
+            }))
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
@@ -11957,11 +11989,106 @@ impl Render for Workspace {
             .relative()
             .children(backdrop_layers)
             .child({
+                // Issue 2964: in the default look, `content_card` leaves a 9 px right margin (`mr_2()` + `border_1()`).
+                // Extend the vertical scrollbar's clickable and draggable hit area to the extreme right edge of the window.
+                let right_occupied = self.shelf_open || (pane_shown && !preview_bottom);
+                let show_scrollbar = cx.global::<crate::settings::Settings>().show_scrollbar;
+                let edge_scrollbar_hit = (!windows_theme && !compact && (self.edge_scroll_drag.is_some() || (show_scrollbar && !right_occupied))).then(|| {
+                    let me = cx.entity().downgrade();
+                    div()
+                        .id("edge-scrollbar-hit")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(9.))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let py = f32::from(ev.position.y);
+                            let edge_targets = this.edge_scroll_targets(cx.global::<crate::settings::Settings>().show_scrollbar, right_occupied, cx);
+                            let Some((view, bounds, scroll)) = edge_targets
+                                .into_iter()
+                                .find(|(_, b, _)| ev.position.y >= b.top() && ev.position.y <= b.bottom())
+                            else {
+                                return;
+                            };
+                            let (max_y, cur) = {
+                                let base = &scroll.0.borrow().base_handle;
+                                (f32::from(base.max_offset().y), base.offset())
+                            };
+                            let origin_y = f32::from(bounds.origin.y);
+                            let viewport_h = f32::from(bounds.size.height);
+                            let Some((thumb_top, thumb_len, travel)) = crate::folder_view::edge_thumb_span(origin_y, viewport_h, max_y, f32::from(cur.y)) else {
+                                return;
+                            };
+                            let grab_y = if py >= thumb_top && py <= thumb_top + thumb_len {
+                                py - thumb_top
+                            } else {
+                                let center = thumb_len / 2.0;
+                                let new_y = crate::folder_view::edge_scroll_offset(py, origin_y, center, travel, max_y);
+                                scroll.0.borrow_mut().base_handle.set_offset(point(cur.x, px(new_y)));
+                                view.update(cx, |_, cx| cx.notify());
+                                center
+                            };
+                            this.edge_scroll_drag = Some(EdgeScrollDrag { view, scroll, origin_y, viewport_h, grab_y });
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .when(self.edge_scroll_drag.is_some(), |d| {
+                            d.child(canvas(
+                                |_, _, _| {},
+                                move |_, _, window, _| {
+                                    let move_me = me.clone();
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                        if phase != DispatchPhase::Capture {
+                                            return;
+                                        }
+                                        let handled = move_me
+                                            .update(cx, |this, cx| {
+                                                let Some(drag) = &this.edge_scroll_drag else { return false };
+                                                if ev.pressed_button != Some(MouseButton::Left) {
+                                                    this.edge_scroll_drag = None;
+                                                    cx.notify();
+                                                    return false;
+                                                }
+                                                let (max_y, cur) = {
+                                                    let base = &drag.scroll.0.borrow().base_handle;
+                                                    (f32::from(base.max_offset().y), base.offset())
+                                                };
+                                                let Some((_, _, travel)) = crate::folder_view::edge_thumb_span(drag.origin_y, drag.viewport_h, max_y, f32::from(cur.y)) else {
+                                                    return true;
+                                                };
+                                                let new_y = crate::folder_view::edge_scroll_offset(f32::from(ev.position.y), drag.origin_y, drag.grab_y, travel, max_y);
+                                                drag.scroll.0.borrow_mut().base_handle.set_offset(point(cur.x, px(new_y)));
+                                                drag.view.update(cx, |_, cx| cx.notify());
+                                                cx.notify();
+                                                true
+                                            })
+                                            .unwrap_or(false);
+                                        if handled {
+                                            cx.stop_propagation();
+                                        }
+                                    });
+                                    let up_me = me.clone();
+                                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                        if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                                            return;
+                                        }
+                                        let _ = up_me.update(cx, |this, cx| {
+                                            if this.edge_scroll_drag.take().is_some() {
+                                                cx.notify();
+                                            }
+                                        });
+                                    });
+                                },
+                            ))
+                        })
+                });
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
                 // browser's vertical tabs. With the strip at the top it is the window it always was.
                 let content_area = h_flex()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
                         let s = cx.global::<crate::settings::Settings>();
                         // (the content card's right margin and border: none in the Explorer look, none at the right when compact)
@@ -12143,6 +12270,7 @@ impl Render for Workspace {
                             content_card.into_any_element()
                         }
                     })
+                    .children(edge_scrollbar_hit)
                 ;
                 let right = v_flex()
                     .flex_1()

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1769,6 +1769,7 @@ pub struct FolderView {
     load_started: Instant,
     _load_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    has_vertical_scrollbar: bool,
     // Inactive tabs leave the element tree, but their settings scroll position lives with the pane.
     settings_scroll: ScrollHandle,
     /// A wheel click's auto-scroll while it runs (see [`FolderView::begin_autoscroll`]).
@@ -2277,6 +2278,7 @@ impl FolderView {
             load_started: Instant::now(),
             _load_task: None,
             scroll: UniformListScrollHandle::new(),
+            has_vertical_scrollbar: false,
             settings_scroll: ScrollHandle::new(),
             autoscroll: None,
             drag_edge: None,
@@ -10359,6 +10361,8 @@ impl FolderView {
         // (the pane got wider, a column narrower: the sideways offset stays within what there is to scroll to)
         let details = self.view_mode == ViewMode::Details && list_body;
         self.h_off = if details { self.h_off.clamp(0., self.sideways_most(cx)) } else { 0. };
+        let show_vscroll = list_body && cx.global::<crate::settings::Settings>().show_scrollbar;
+        self.has_vertical_scrollbar = show_vscroll;
         let sideways = if details { self.sideways_bar(p, cx) } else { None };
         let header = (self.view_mode == ViewMode::Details).then(|| self.render_header(p, cx));
         let parent_row = self.render_parent_row(p, window, cx);
@@ -10701,8 +10705,8 @@ impl FolderView {
                     // while scrolling and fading out after, like File Explorer's on Windows 11,
                     // so it doesn't sit over the right-aligned Size column; always, when Windows is
                     // told to keep scrollbars shown (issue 86)
-                    .when(list_body && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
-                        d.child(Scrollbar::vertical(&self.scroll).id("list-scrollbar").mode(scrollbar_mode()))
+                    .when(show_vscroll, |d| {
+                        d.child(list_vertical_scrollbar(&self.scroll, "list-scrollbar"))
                     })
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         let base = self.scroll.0.borrow().base_handle.clone();
@@ -13069,6 +13073,7 @@ impl Render for FolderView {
         if self.view_mode == ViewMode::Details {
             self.refresh_auto_cols(window, cx);
         }
+        self.has_vertical_scrollbar = false;
         let content = match self.location() {
             Location::Home => {
                 let page = self.render_home(&p, window, cx);
@@ -13539,11 +13544,45 @@ enum Release {
 /// then: Windows still called it a double click, so the folder there was opened too (a double click on drive C: ended inside
 /// `C:\MSI`), or, on the empty area with "double-click an empty area to go up" on, the drive was left again. Windows counts clicks by
 /// time and place alone; what was under them is ours to know.
+
 /// The list's and the Settings page's scrollbars: shown while scrolling, or all the time when Windows is set to always show
 /// scrollbars (Windows 10's "Automatically hide scroll bars" off) or Settings says so.
 pub(crate) fn scrollbar_mode() -> ScrollbarMode {
     let always = crate::settings::SCROLLBAR_ALWAYS.load(std::sync::atomic::Ordering::Relaxed) || rf_win::scrollbars::always_shown();
     if always { ScrollbarMode::Always } else { ScrollbarMode::Scrolling }
+}
+
+/// A list's vertical scrollbar aligned flush with its container's right edge (issue 2964): gpui-base's default 4 px inset leaves
+/// a gap to the right of the thumb and shifts the draggable thumb hitbox away from the edge.
+pub(crate) fn list_vertical_scrollbar<H: ScrollbarHandle + Clone>(scroll: &H, id: impl Into<ElementId>) -> Scrollbar {
+    Scrollbar::vertical(scroll).id(id).mode(scrollbar_mode()).styles(|s| {
+        s.thumb(|t| t.inset(px(0.)))
+            .thumb_hover(|t| t.inset(px(0.)))
+            .thumb_active(|t| t.inset(px(0.)))
+    })
+}
+
+/// Matches `gpui-base`'s private `scrollbar::MIN_THUMB_SIZE` (`gpui-kit = "=0.9.0"`).
+const MIN_THUMB_SIZE: f32 = 48.0;
+
+/// Vertical thumb geometry `(thumb_top, thumb_len, travel)` matching `gpui-base`'s `Scrollbar` with zero inset.
+pub(crate) fn edge_thumb_span(origin_y: f32, viewport_h: f32, max_offset_y: f32, offset_y: f32) -> Option<(f32, f32, f32)> {
+    if viewport_h <= 0.0 || max_offset_y <= 0.0 {
+        return None;
+    }
+    let content_h = viewport_h + max_offset_y;
+    let thumb_len = (viewport_h / content_h * viewport_h).max(MIN_THUMB_SIZE).min(viewport_h);
+    let travel = viewport_h - thumb_len;
+    let ratio = (-offset_y / max_offset_y).clamp(0.0, 1.0);
+    Some((origin_y + ratio * travel, thumb_len, travel))
+}
+
+/// New vertical scroll offset (`y <= 0`) when dragging a scrollbar thumb grabbed at `grab_y` to `pointer_y`.
+pub(crate) fn edge_scroll_offset(pointer_y: f32, origin_y: f32, grab_y: f32, travel: f32, max_offset_y: f32) -> f32 {
+    if travel <= 0.0 || max_offset_y <= 0.0 {
+        return 0.0;
+    }
+    -max_offset_y * ((pointer_y - origin_y - grab_y) / travel).clamp(0.0, 1.0)
 }
 
 /// The grid's name of a right-to-left name in as many lines as the grid gives a name (issue 115): GPUI wraps such a run after every
@@ -14455,6 +14494,15 @@ fn link_marked(icon: AnyElement, size: Pixels, link: bool, overlay: Option<Arc<g
 }
 
 impl FolderView {
+    /// The vertical scrollbar's target (viewport bounds and handle) when a scrollable list is on screen.
+    pub(crate) fn vertical_scroll_target(&self) -> Option<(Bounds<Pixels>, UniformListScrollHandle)> {
+        if !self.has_vertical_scrollbar {
+            return None;
+        }
+        let base = &self.scroll.0.borrow().base_handle;
+        (base.max_offset().y > px(0.) && base.bounds().size.height > px(0.)).then(|| (base.bounds(), self.scroll.clone()))
+    }
+
     /// Every shown item selected (the toolbar's "…" menu; Ctrl+A does the same through its action).
     pub(crate) fn select_all_items(&mut self, cx: &mut Context<Self>) {
         self.selected = self.visible.iter().copied().collect();
@@ -15357,6 +15405,33 @@ mod view_cost_tests {
         let after = super::patch_entries(&es, found.clone(), None);
         assert_eq!(before.2, after.kept);
         assert_eq!(before.1, after.remap);
+    }
+
+    #[test]
+    fn edge_scrollbar_thumb_and_drag_match_viewport_geometry() {
+        assert_eq!(super::edge_thumb_span(100.0, 0.0, 500.0, 0.0), None);
+        assert_eq!(super::edge_thumb_span(100.0, 400.0, 0.0, 0.0), None);
+
+        // content = 400 + 400 = 800 -> thumb = 200, travel = 200
+        let (top, len, travel) = super::edge_thumb_span(100.0, 400.0, 400.0, 0.0).unwrap();
+        assert_eq!((top, len, travel), (100.0, 200.0, 200.0));
+        let (mid_top, _, _) = super::edge_thumb_span(100.0, 400.0, 400.0, -200.0).unwrap();
+        assert_eq!(mid_top, 200.0);
+        let (bot_top, _, _) = super::edge_thumb_span(100.0, 400.0, 400.0, -400.0).unwrap();
+        assert_eq!(bot_top, 300.0);
+
+        // Huge list clamps thumb to GPUI's minimum 48 px
+        let (_, min_len, min_travel) = super::edge_thumb_span(50.0, 400.0, 40_000.0, 0.0).unwrap();
+        assert_eq!((min_len, min_travel), (48.0, 352.0));
+
+        // Grabbing the thumb preserves grab offset and clamps at top and bottom
+        assert_eq!(super::edge_scroll_offset(240.0, 100.0, 40.0, 200.0, 400.0), -200.0);
+        assert_eq!(super::edge_scroll_offset(0.0, 100.0, 40.0, 200.0, 400.0), 0.0);
+        assert_eq!(super::edge_scroll_offset(900.0, 100.0, 40.0, 200.0, 400.0), -400.0);
+
+        // Track click centers thumb at pointer without zero-travel division by zero
+        assert_eq!(super::edge_scroll_offset(300.0, 100.0, 100.0, 200.0, 400.0), -200.0);
+        assert_eq!(super::edge_scroll_offset(300.0, 100.0, 20.0, 0.0, 400.0), 0.0);
     }
 }
 

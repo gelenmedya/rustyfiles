@@ -1388,7 +1388,7 @@ impl Render for RecycleView {
                     // over the visible part, whatever the columns' sideways scroll
                     .when(cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         let rows = VisibleRows { rows: self.scroll.clone(), visible: self.column_scroll.clone() };
-                        d.child(Scrollbar::vertical(&rows).id("recycle-scrollbar").mode(crate::folder_view::scrollbar_mode()))
+                        d.child(crate::folder_view::list_vertical_scrollbar(&rows, "recycle-scrollbar"))
                     })
                     .into_any_element()
             })
