@@ -875,6 +875,8 @@ pub struct Workspace {
     /// workspace is known at a glance (a Reddit suggestion, 2026-11-18). Shown only while a session of that name is saved.
     session_name: Option<String>,
     session_label_cache: Option<SessionLabelCache>,
+    /// Hover fade progress for Minimize / Maximize / Close titlebar buttons (used when `ui_animations` is enabled).
+    win_ctrl_hover: [ControlHover; 3],
     palette: Option<Entity<crate::command_palette::CommandPalette>>,
     quick_jump: Option<Entity<crate::quick_jump::QuickJump>>,
     quick_jump_return_to_name: bool,
@@ -2673,6 +2675,7 @@ impl Workspace {
             _width_save: None,
             session_name: None,
             session_label_cache: None,
+            win_ctrl_hover: [ControlHover::default(); 3],
             palette: None,
             quick_jump: None,
             quick_jump_return_to_name: false,
@@ -5723,10 +5726,12 @@ impl Workspace {
             (Some(tabs), Some(plus))
         };
 
-        TitleBar::new()
+        let fade = cfg!(target_os = "windows") && crate::settings::ui_animations();
+        let bar = TitleBar::new()
             .h(theme::titlebar_h())
-            .bg(p.titlebar_bg)
+            .bg(if fade { gpui_kit::transparent_black() } else { p.titlebar_bg })
             .border_color(gpui_kit::transparent_black())
+            .when(fade, |b| b.window_controls(false))
             .child(
                 h_flex()
                     .h_full()
@@ -5760,7 +5765,82 @@ impl Workspace {
                     .children(session_label)
                     .children(tabs)
                     .children(new_tab),
-            )
+            );
+        // Keep the Windows control buttons as a sibling of `TitleBar`: nesting them inside `TitleBar`'s `#bar` puts them under
+        // `WindowControlArea::Drag`, and GPUI's `on_hit_test_window_control` returns the first matching hitbox in paint order.
+        #[cfg(target_os = "windows")]
+        if fade {
+            use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+            let now = std::time::Instant::now();
+            let mut animating = false;
+            for h in &mut self.win_ctrl_hover {
+                animating |= h.step(now);
+            }
+            if animating {
+                window.request_animation_frame();
+            }
+            let ease = |t: f32| {
+                let t = t.clamp(0.0, 1.0);
+                1.0 - (1.0 - t).powi(5)
+            };
+            let lerp_hsla = |a: Hsla, b: Hsla, f: f32| {
+                let ra = a.to_rgb();
+                let rb = b.to_rgb();
+                Hsla::from(Rgba {
+                    r: ra.r + (rb.r - ra.r) * f,
+                    g: ra.g + (rb.g - ra.g) * f,
+                    b: ra.b + (rb.b - ra.b) * f,
+                    a: ra.a + (rb.a - ra.a) * f,
+                })
+            };
+            let th = cx.theme();
+            let hover_bg = th.secondary_hover;
+            let hover_fg = th.secondary_foreground;
+            let active_bg = th.secondary_active;
+            let close_hover_bg = th.danger;
+            let close_hover_fg = th.danger_foreground;
+            let close_active_bg = th.danger_active;
+            let base_fg = p.text_secondary;
+            let max_icon = if window.is_maximized() { IconName::WindowRestore } else { IconName::WindowMaximize };
+            let make_btn = |idx: usize, id: &'static str, area: WindowControlArea, icon: IconName, h_bg: Hsla, h_fg: Hsla, a_bg: Hsla, cx: &mut Context<Self>| {
+                let f = ease(self.win_ctrl_hover[idx].t);
+                let bg = Hsla { a: h_bg.a * f, ..h_bg };
+                let fg = lerp_hsla(base_fg, h_fg, f);
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .flex()
+                    .w(px(34.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .bg(bg)
+                    .text_color(fg)
+                    .active(move |s| s.bg(a_bg).text_color(h_fg))
+                    .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                        this.win_ctrl_hover[idx].set_hovered(*on, std::time::Instant::now());
+                        cx.notify();
+                    }))
+                    .window_control_area(area)
+                    .child(Icon::new(icon).small())
+            };
+            let controls = h_flex()
+                .h_full()
+                .flex_shrink_0()
+                .child(make_btn(0, "minimize", WindowControlArea::Min, IconName::WindowMinimize, hover_bg, hover_fg, active_bg, cx))
+                .child(make_btn(1, "maximize", WindowControlArea::Max, max_icon, hover_bg, hover_fg, active_bg, cx))
+                .child(make_btn(2, "close", WindowControlArea::Close, IconName::WindowClose, close_hover_bg, close_hover_fg, close_active_bg, cx));
+            return h_flex()
+                .flex_shrink_0()
+                .w_full()
+                .h(theme::titlebar_h())
+                .bg(p.titlebar_bg)
+                .child(div().flex_1().min_w_0().h_full().child(bar))
+                .child(controls)
+                .into_any_element();
+        }
+        bar.into_any_element()
     }
 
     /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
@@ -9979,6 +10059,43 @@ const RAIL_OUT_MS: u64 = 240;
 const RAIL_BOUNCE: f32 = 0.18;
 const RAIL_IN_MS: u64 = 130;
 
+#[derive(Clone, Copy, Default)]
+struct ControlHover {
+    hovered: bool,
+    t: f32,
+    last_at: Option<std::time::Instant>,
+}
+
+impl ControlHover {
+    fn set_hovered(&mut self, hovered: bool, now: std::time::Instant) {
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            self.last_at = Some(now);
+        }
+    }
+
+    fn step(&mut self, now: std::time::Instant) -> bool {
+        let target = if self.hovered { 1.0 } else { 0.0 };
+        if (self.t - target).abs() <= 0.001 {
+            self.t = target;
+            self.last_at = None;
+            return false;
+        }
+        let dt = self.last_at.map_or(0.0, |prev| now.saturating_duration_since(prev).as_secs_f32());
+        self.last_at = Some(now);
+        let dur = if self.hovered { 0.22 } else { 0.18 };
+        let delta = dt / dur;
+        self.t = if self.hovered { (self.t + delta).min(1.0) } else { (self.t - delta).max(0.0) };
+        if (self.t - target).abs() <= 0.001 {
+            self.t = target;
+            self.last_at = None;
+            false
+        } else {
+            true
+        }
+    }
+}
+
 fn titlebar_content_width(viewport_width: f32, vertical_tabs_width: f32) -> f32 {
     (viewport_width - vertical_tabs_width - TITLEBAR_WINDOW_BUTTONS_W).max(0.)
 }
@@ -12926,6 +13043,26 @@ mod responsive_chrome_tests {
             let tabs = 2. * (super::equal_tab_width(strip, 2, margin) + margin);
             assert_eq!(tabs + margin + label + TITLEBAR_LEAD + margin + TITLEBAR_NEW_TAB_SIZE + TITLEBAR_WINDOW_BUTTONS_W, 600.);
         }
+    }
+
+    #[test]
+    fn control_hover_fades_in_and_out() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut h = super::ControlHover::default();
+        assert!(!h.step(t0));
+        assert_eq!(h.t, 0.0);
+        h.set_hovered(true, t0);
+        assert!(h.step(t0 + Duration::from_millis(110)));
+        assert!(h.t > 0.4 && h.t < 0.6);
+        assert!(!h.step(t0 + Duration::from_millis(280)));
+        assert_eq!(h.t, 1.0);
+        let t1 = t0 + Duration::from_millis(400);
+        h.set_hovered(false, t1);
+        assert!(h.step(t1 + Duration::from_millis(90)));
+        assert!(h.t > 0.4 && h.t < 0.6);
+        assert!(!h.step(t1 + Duration::from_millis(240)));
+        assert_eq!(h.t, 0.0);
     }
 
     #[test]

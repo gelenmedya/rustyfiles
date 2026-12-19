@@ -4,8 +4,9 @@
 //! or an expander with child settings.
 
 use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for, pulse_opacity};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -103,8 +104,22 @@ struct Ui {
     /// How wide the Settings pane was at its last paint, logical px (0: not painted yet). The list of pages is drawn as a strip of
     /// icons when the pane is narrow ([`nav_is_strip`]).
     pane_w: f32,
+    /// When each expander card was last opened (for optional expand reveal animation).
+    exp_anim: HashMap<&'static str, Instant>,
 }
 impl Global for Ui {}
+
+const EXP_ANIM_DUR_S: f32 = 0.28;
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_quint(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(5)
+}
 
 /// The pane's width under which the list of pages is a strip of icons, and the widths of the list in its two forms.
 const NAV_STRIP_BELOW: f32 = 640.0;
@@ -120,7 +135,7 @@ pub(crate) fn nav_is_strip(pane_w: f32) -> bool {
 
 fn ui(cx: &mut App) -> &mut Ui {
     if !cx.has_global::<Ui>() {
-        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
+        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0, exp_anim: HashMap::new() });
     }
     cx.global_mut::<Ui>()
 }
@@ -1099,6 +1114,11 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
             let u = ui(cx);
             if !u.open.remove(key) {
                 u.open.insert(key);
+                if settings::ui_animations() {
+                    u.exp_anim.insert(key, Instant::now());
+                }
+            } else {
+                u.exp_anim.remove(key);
             }
             window.refresh();
         })
@@ -1113,7 +1133,34 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
     } else {
         None
     };
-    shell(p).child(body).when_some(kids.filter(|_| open), |d, kids| d.child(div().h(px(1.)).bg(p.divider)).child(v_flex().py_1().children(kids))).into_any_element()
+    let exp_progress = if open && settings::ui_animations() {
+        let elapsed = ui(cx).exp_anim.get(key).map(|t| t.elapsed().as_secs_f32());
+        match elapsed {
+            Some(e) if e < EXP_ANIM_DUR_S => {
+                let u = (e / EXP_ANIM_DUR_S).clamp(0.0, 1.0);
+                Some((ease_out_cubic((u / 0.65).min(1.0)), ease_out_quint(u)))
+            }
+            Some(_) => {
+                ui(cx).exp_anim.remove(key);
+                None
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    shell(p)
+        .child(body)
+        .when_some(kids.filter(|_| open), |d, kids| {
+            let content = v_flex().py_1().children(kids);
+            let content = if let Some((op, ep)) = exp_progress {
+                content.opacity(op).mt(px(-12.0 * (1.0 - ep)))
+            } else {
+                content
+            };
+            d.child(div().h(px(1.)).bg(p.divider)).child(content)
+        })
+        .into_any_element()
 }
 
 /// A child row inside an expander (no icon, indented like Files).
@@ -1419,6 +1466,9 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         }
         (t!("Arama sonuçları").to_string(), rows)
     };
+    if settings::ui_animations() && !ui(cx).exp_anim.is_empty() {
+        window.request_animation_frame();
+    }
     h_flex()
         .size_full()
         .relative()
@@ -3566,6 +3616,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ],
                 |s, v| s.folder_animations = v,
             ),
+        )),
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Sparkles,
+            t!("Arayüz animasyonları"),
+            Some(t!("Ayar genişleticileri ve pencere düğmelerinde renk geçişi için WinUI tarzı animasyonlar ekler.")),
+            sw("ui-animations", p, s.ui_animations, |s, v| s.ui_animations = v),
         )),
         (ag(AppearanceGroup::Window), card(
             p,
@@ -8154,6 +8211,15 @@ mod placement_tests {
         assert_eq!(on("look", "Her zaman üstte"), None, "a window setting stays on DirectLook › Pencere");
         assert_eq!(on("look", "Videoları döngüde oynat").as_deref(), Some("LookContent"));
         assert_eq!(on("look", "Önizlenecek uzantılar").as_deref(), Some("LookTypes"));
+    }
+
+    #[test]
+    fn expander_curves_settle_cleanly() {
+        assert_eq!(super::ease_out_cubic(0.0), 0.0);
+        assert_eq!(super::ease_out_quint(0.0), 0.0);
+        assert!(super::ease_out_quint(0.25) > super::ease_out_cubic(0.25));
+        assert!((super::ease_out_cubic(1.0) - 1.0).abs() < 1e-5);
+        assert!((super::ease_out_quint(1.0) - 1.0).abs() < 1e-5);
     }
 
     #[test]

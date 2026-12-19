@@ -1376,6 +1376,9 @@ pub struct Settings {
     pub animations: AnimPref,
     /// Brief WinUI-style slide and fade transitions when navigating folders or switching tabs (off by default).
     pub folder_animations: FolderAnimPref,
+    /// Optional WinUI-style animations for settings expanders and titlebar button hover fades (off by default).
+    #[serde(default)]
+    pub ui_animations: bool,
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
@@ -2363,6 +2366,7 @@ impl Default for Settings {
             icon_theme_pack: String::new(),
             animations: AnimPref::System,
             folder_animations: FolderAnimPref::Off,
+            ui_animations: false,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
             compact_window: false,
@@ -2730,6 +2734,7 @@ static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 static ANIM: AtomicU8 = AtomicU8::new(0);
 static FOLDER_ANIM: AtomicU8 = AtomicU8::new(0);
+static UI_ANIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// [`Settings::dock_hypertask`], read by the Dock's actions (where there is no `App`).
 static DOCK_HYPERTASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2757,6 +2762,11 @@ pub fn folder_animations() -> FolderAnimPref {
         return FolderAnimPref::Off;
     }
     FolderAnimPref::from_u8(FOLDER_ANIM.load(Ordering::Relaxed))
+}
+
+/// Optional WinUI-style animations for settings expanders and window control hover fades (off by default).
+pub fn ui_animations() -> bool {
+    animations() && UI_ANIM.load(Ordering::Relaxed)
 }
 
 /// "Solid" background material: the palette paints an opaque window background. Also on a Windows without materials, whatever the
@@ -3303,6 +3313,7 @@ impl Settings {
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
         ANIM.store(if dock_still { AnimPref::Off as u8 } else { self.animations as u8 }, Ordering::Relaxed);
         FOLDER_ANIM.store(self.folder_animations.to_u8(), Ordering::Relaxed);
+        UI_ANIM.store(self.ui_animations, Ordering::Relaxed);
         SCROLLBAR_ALWAYS.store(self.scrollbar_always, Ordering::Relaxed);
         DOCK_HYPERTASK.store(self.dock_hypertask, Ordering::Relaxed);
         // HyperGlass: the engine redraws every glass window once when the look changes, and does nothing for the same look again
@@ -4845,6 +4856,16 @@ mod hidden_recent_tests {
         assert!(bad != good, "the test file really has a theme line to spoil");
         let slow = Settings::parse_lenient(&bad).unwrap();
         assert!(slow.show_hidden && slow.dismissed_update.as_deref() == Some("9.9.9"));
+    }
+
+    #[test]
+    fn ui_animations_defaults_off_and_round_trips() {
+        use super::Settings;
+        assert!(!Settings::default().ui_animations);
+        assert!(!Settings::parse_lenient("").unwrap().ui_animations);
+        let s = Settings { ui_animations: true, ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(Settings::parse_lenient(&text).unwrap().ui_animations);
     }
 
     /// Measurement for the perf review (finding 3): `cargo test -p rf-app --lib settings_parse_timing --release -- --ignored --nocapture`
