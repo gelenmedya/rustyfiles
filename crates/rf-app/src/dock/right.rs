@@ -344,7 +344,20 @@ impl RightIsland {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
-        rf_win::dock::layout::Rect::from_xywh(first + i as i32 * step, glass.top + (glass.height() - button) / 2, button, button).contains(cursor.0, cursor.1)
+        // (a wider battery block moves the buttons after it and is wider itself: `status_widths`)
+        let Some(unit) = super::host::side_unit_on(self.mon, cx) else { return false };
+        let widths = self.status_widths(cx);
+        let extra = |w: f32| rf_win::dock::layout::px(w - plan::BUTTON, unit);
+        let left = first + i as i32 * step + widths[..i].iter().map(|w| extra(*w)).sum::<i32>();
+        rf_win::dock::layout::Rect::from_xywh(left, glass.top + (glass.height() - button) / 2, button + extra(widths[i]), button).contains(cursor.0, cursor.1)
+    }
+
+    /// The widths of the island's own buttons, in their order (dock units): `plan::BUTTON`, and the battery block's wider one
+    /// (`plan::BATTERY_BLOCK_BUTTON`) with `dock_battery_block` on a horizontal dock (along a side edge the column keeps its width,
+    /// and the block's button stays square).
+    fn status_widths(&self, cx: &App) -> Vec<f32> {
+        let block = battery_block_wide(cx);
+        self.status_buttons(cx).iter().map(|s| if *s == Status::Battery && block { plan::BATTERY_BLOCK_BUTTON } else { plan::BUTTON }).collect()
     }
 
     /// The left button went down on one of the island's own buttons: the pointer is looked at until it is up again.
@@ -433,7 +446,7 @@ impl RightIsland {
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
-            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::right_width_with(&self.lines, &self.status_widths(cx)) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
         }
@@ -600,7 +613,7 @@ impl RightIsland {
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
+            let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
@@ -642,7 +655,7 @@ impl RightIsland {
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
-            (super::empty::right_controls(clock_w, shape, self.tray_extra, self.status_buttons(cx).len()), cells)
+            (super::empty::right_controls_with(clock_w, shape, self.tray_extra, &self.status_widths(cx)), cells)
         } else {
             (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
         };
@@ -760,37 +773,169 @@ fn network_button(icon: L, pal: Palette, k: f32) -> gpui::AnyElement {
 }
 
 /// The battery button: its symbol alone, or (`dock_battery_level`) a smaller symbol over the percentage, both coloured when the
-/// battery charges or runs low (see `cc_model::battery_tone`). The same 32 px square either way, so the island keeps its width.
+/// battery charges or runs low (see `cc_model::battery_tone`), or (`dock_battery_block`) a filled block (`battery_level_block`). The
+/// same 32 px square in each case, so the island keeps its width.
+///
+/// A small picture sits on the middle of the symbol's top when the symbol cannot say it (`cc_model::battery_badge`): a blue shield
+/// while the firmware's charge limit holds the battery, a green leaf while battery saver is on.
 fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
     let icon = super::sysstate::battery_icon(cx);
+    let badge = super::sysstate::battery_badge(cx);
     let level = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_level);
+    let block = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block);
     let snap = cx.try_global::<super::sysstate::SysState>().map(|s| s.battery);
-    let Some(snap) = snap.filter(|_| level) else { return icon_button("dock-battery", icon, pal, k).into_any_element() };
-    let color: gpui::Hsla = match super::cc_model::battery_tone(&snap) {
-        super::cc_model::BatteryTone::Plain => pal.text().hsla(),
-        super::cc_model::BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
-        super::cc_model::BatteryTone::Low => gpui::rgb(0xf0a030).into(),
-        super::cc_model::BatteryTone::Critical => gpui::rgb(0xf0504a).into(),
-    };
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
-    let mut b = div()
+    let button = div()
         .id("dock-battery")
         .size(px(plan::BUTTON * k))
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
-        .child(Icon::new(icon).size(px(14. * k)).text_color(color));
+        .active(move |s| s.bg(pressed));
+    if let Some(snap) = snap.filter(|_| block) {
+        let b = super::cc_model::battery_block(&snap, super::sysstate::charge_limited(cx));
+        let button = if battery_block_wide(cx) { button.w(px(plan::BATTERY_BLOCK_BUTTON * k)) } else { button };
+        return button.child(battery_level_block(&b, pal, k)).into_any_element();
+    }
+    let Some(snap) = snap.filter(|_| level) else {
+        let Some(badge) = badge else { return icon_button("dock-battery", icon, pal, k).into_any_element() };
+        let glyph = px(STATUS_GLYPH * k);
+        return button.child(div().relative().size(glyph).child(Icon::new(icon).size(glyph).text_color(pal.text().hsla())).child(battery_badge_mark(badge, STATUS_GLYPH * k))).into_any_element();
+    };
+    // (held at the limit the firmware may still say "charging": it is not, so not green)
+    let held = super::cc_model::battery_held(&snap, super::sysstate::charge_limited(cx));
+    let tone = if held { super::cc_model::BatteryTone::Plain } else { super::cc_model::battery_tone(&snap) };
+    let color: gpui::Hsla = match tone {
+        super::cc_model::BatteryTone::Plain | super::cc_model::BatteryTone::Protected => pal.text().hsla(),
+        super::cc_model::BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
+        super::cc_model::BatteryTone::Low => gpui::rgb(0xf0a030).into(),
+        super::cc_model::BatteryTone::Critical => gpui::rgb(0xf0504a).into(),
+    };
+    let mut b = button.flex_col().child(div().relative().size(px(14. * k)).child(Icon::new(icon).size(px(14. * k)).text_color(color)).children(badge.map(|g| battery_badge_mark(g, 14. * k))));
     if let Some(p) = snap.percent {
         b = b.child(
             div().text_size(px(9. * k)).line_height(px(10. * k)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(color).child(SharedString::from(format!("{p}%"))),
         );
     }
     b.into_any_element()
+}
+
+/// Whether the battery button is the battery block's wider one (`dock_battery_block`, a horizontal dock, a battery to show).
+fn battery_block_wide(cx: &App) -> bool {
+    !super::host::vertical(cx)
+        && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block)
+        && cx.try_global::<super::sysstate::SysState>().is_some_and(|s| s.battery.present)
+}
+
+/// `dock_battery_block`: the level as Samsung's One UI 7 shows it, a rounded block, its track the text's colour faint, filled from
+/// the left (`cc_model::battery_block`'s tone) as far as the level, and in it the state's small picture and the number in the
+/// island's own dark (on the dark glass) or light (on the light glass), so they read on the fill and on the track alike. The whole
+/// width of the button's square: smaller, the picture before the number could not be made out.
+fn battery_level_block(b: &super::cc_model::BatteryBlock, pal: Palette, k: f32) -> gpui::AnyElement {
+    use super::cc_model::BatteryTone;
+    const W: f32 = 32.;
+    // (19 high it stood out above the other symbols; 16 is about Windows' own battery's height)
+    const H: f32 = 16.;
+    const R: f32 = 5.;
+    let fill: Hsla = match b.tone {
+        BatteryTone::Plain => pal.text().hsla(),
+        BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
+        BatteryTone::Protected => gpui::rgb(PROTECTED_BLUE).into(),
+        BatteryTone::Low => gpui::rgb(0xf0a030).into(),
+        BatteryTone::Critical => gpui::rgb(0xf0504a).into(),
+    };
+    // (the colours at full strength jumped out of the island; half their saturation reads as the state without shouting)
+    let mut fill = fill;
+    fill.s *= 0.55;
+    let mut track = pal.text().hsla();
+    track.a *= 0.4;
+    // (dark on the dark glass's white fill, white on the light glass's dark one; the palette turns between the two)
+    let ink = super::look::Tint::mix(super::look::Tint::new(0x101010, 1.0), super::look::Tint::new(0xffffff, 1.0), pal.mix).hsla();
+    let mut bar = div().absolute().left_0().top_0().h_full().w(px(W * b.fill * k)).bg(fill).rounded_l(px(R * k));
+    if b.fill >= 0.97 {
+        bar = bar.rounded_r(px(R * k));
+    }
+    let glyph = b.glyph.map(|g| match g {
+        L::Zap => filled_bolt(ink, 11. * k),
+        L::ShieldCheck => bold_shield(ink, 11. * k),
+        _ => Icon::new(g).size(px(11. * k)).text_color(ink).into_any_element(),
+    });
+    let content = h_flex()
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(1. * k))
+        .children(glyph)
+        .child(div().text_size(px(11. * k)).line_height(px(H * k)).font_weight(gpui::FontWeight::BOLD).text_color(ink).child(SharedString::from(b.number.clone())));
+    div().relative().w(px(W * k)).h(px(H * k)).rounded(px(R * k)).bg(track).child(bar).child(content).into_any_element()
+}
+
+/// Lucide's bolt filled (its own is an outline, which at a dozen pixels reads as a scribble).
+fn filled_bolt(color: Hsla, size: f32) -> gpui::AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // Lucide's bolt on its 24 grid, as a polygon
+            const BOLT: [(f32, f32); 6] = [(4., 14.), (14., 2.), (12., 10.), (20., 10.), (10., 22.), (12., 14.)];
+            let s = f32::from(bounds.size.width) / 24.;
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let pts: Vec<Point<Pixels>> = BOLT.iter().map(|&(a, b)| point(px(x + a * s), px(y + b * s))).collect();
+            let mut b = PathBuilder::fill();
+            b.add_polygon(&pts, true);
+            if let Ok(path) = b.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size))
+    .into_any_element()
+}
+
+/// The colour of the battery held by the charge limit (a calm blue, apart from the charging green and the warnings' orange and red).
+const PROTECTED_BLUE: u32 = 0x4a9eff;
+
+/// The shield of the charge limit, drawn with lines half as thick again as Lucide's (2 on its 24 grid, too thin to read at the
+/// few pixels of a picture on the battery symbol).
+fn bold_shield(color: Hsla, size: f32) -> gpui::AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // the shield's outline and the check, on Lucide's 24 grid
+            const SHIELD: [(f32, f32); 10] = [(4., 6.), (12., 2.5), (20., 6.), (20., 13.), (18.8, 17.), (16., 19.8), (12., 21.9), (8., 19.8), (5.2, 17.), (4., 13.)];
+            const CHECK: [(f32, f32); 3] = [(8.6, 12.2), (11., 14.6), (15.6, 10.)];
+            let s = f32::from(bounds.size.width) / 24.;
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let at = |&(a, b): &(f32, f32)| point(px(x + a * s), px(y + b * s));
+            for (pts, closed) in [(SHIELD.iter().map(at).collect::<Vec<_>>(), true), (CHECK.iter().map(at).collect(), false)] {
+                let mut b = PathBuilder::stroke(px(3. * s));
+                b.add_polygon(&pts, closed);
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .size(px(size))
+    .into_any_element()
+}
+
+/// The battery symbol's small picture, over the middle of its top edge as Windows' own battery shows its bolt (the symbol's body is
+/// the middle half of its square, so the picture sits on the body's top line): the shield blue, the leaf green. `glyph`: the
+/// symbol's size.
+fn battery_badge_mark(badge: L, glyph: f32) -> gpui::AnyElement {
+    let size = glyph * 0.6;
+    let mark = if badge == L::ShieldCheck {
+        bold_shield(gpui::rgb(PROTECTED_BLUE).into(), size)
+    } else {
+        Icon::new(badge).size(px(size)).text_color(gpui::rgb(0x3fb950)).into_any_element()
+    };
+    div().absolute().left_0().w_full().top(px(glyph * 0.25 - size * 0.6)).flex().justify_center().child(mark).into_any_element()
 }
 
 /// The input language as the island reads it. `RUSTYFILES_DOCK_LANG=ENG` stands in for a second keyboard layout on a PC that has one,
