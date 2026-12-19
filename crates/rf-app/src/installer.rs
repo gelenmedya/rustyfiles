@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use velopack::sources::GithubSource;
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
+use velopack::sources::{GithubSource, HttpSource};
+use velopack::{UpdateCheck, UpdateInfo, UpdateManager, UpdateOptions, VelopackApp};
 
 pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
@@ -252,6 +252,213 @@ pub fn ready_since() -> Option<std::time::Instant> {
 /// A check or download is running (the About page redraws while this is true).
 pub fn busy() -> bool {
     matches!(state(), State::Checking | State::Downloading(..))
+        || matches!(stable_return_state(), StableReturnState::Checking | StableReturnState::Downloading(..))
+}
+
+/// Returning to stable is a separate, explicitly confirmed action (issue 3454). A beta's ordinary checks still follow betas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StableReturnState {
+    Idle,
+    Checking,
+    Available(String),
+    Downloading(String, u8),
+    Ready(String),
+    Failed(String),
+}
+
+static STABLE_RETURN: Mutex<StableReturnState> = Mutex::new(StableReturnState::Idle);
+static STABLE_OFFER: Mutex<Option<(UpdateManager, UpdateInfo)>> = Mutex::new(None);
+static STABLE_SETTINGS_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// A normal check or download must not replace the package explicitly chosen for the return.
+static UPDATE_OPERATION: Mutex<()> = Mutex::new(());
+
+pub fn stable_return_state() -> StableReturnState {
+    STABLE_RETURN.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+fn set_stable(s: StableReturnState) {
+    *STABLE_RETURN.lock().unwrap_or_else(|p| p.into_inner()) = s;
+}
+
+fn returning_to_stable(s: &StableReturnState) -> bool {
+    !matches!(s, StableReturnState::Idle | StableReturnState::Failed(_))
+}
+
+pub fn can_return_to_stable() -> bool {
+    static ELIGIBLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ELIGIBLE.get_or_init(|| !rf_win::package::is_packaged() && manager().is_some_and(|m| !m.get_is_portable() && is_beta(&m.get_current_version_as_string())))
+}
+
+/// Only a real release with the versioning scheme used by the release workflow is a candidate.
+fn stable_tag(release: &serde_json::Value) -> Option<&str> {
+    if release["draft"].as_bool() != Some(false) || release["prerelease"].as_bool() != Some(false) {
+        return None;
+    }
+    let tag = release["tag_name"].as_str()?;
+    let version = tag.strip_prefix('v')?;
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()) || part.parse::<u64>().is_err() {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(tag)
+}
+
+fn stable_package(info: &UpdateInfo, tag: &str, app_id: &str) -> bool {
+    let asset = &info.TargetFullRelease;
+    let file = asset.FileName.as_str();
+    asset.Version == tag.trim_start_matches('v')
+        && asset.PackageId == app_id
+        && asset.Type.eq_ignore_ascii_case("Full")
+        && !is_beta(&asset.Version)
+        && !file.is_empty()
+        && file.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        && file.ends_with("-full.nupkg")
+        && asset.Size > 0
+}
+
+fn look_for_stable() -> anyhow::Result<(UpdateManager, UpdateInfo)> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(CHECK_TIMEOUT)).build().into();
+    // The latest stable endpoint skips an arbitrary number of pre-releases. Pin the source to that tag so the package cannot
+    // change between showing the confirmation and downloading it.
+    let release: serde_json::Value = serde_json::from_str(&agent
+        .get("https://api.github.com/repos/gelenmedya/rustyfiles/releases/latest")
+        .header("User-Agent", format!("rustyfiles/{}", version()))
+        .header("Accept", "application/vnd.github+json")
+        .call()?.body_mut().read_to_string()?)?;
+    let tag = stable_tag(&release).ok_or_else(|| anyhow::anyhow!("GitHub did not return a stable release"))?;
+    let source = HttpSource::new(format!("{REPO}/releases/download/{tag}"));
+    let um = UpdateManager::new(source, Some(UpdateOptions { AllowVersionDowngrade: true, ..Default::default() }), None)?;
+    if um.get_is_portable() || !is_beta(&um.get_current_version_as_string()) {
+        anyhow::bail!("Only installed beta versions can return to stable");
+    }
+    let UpdateCheck::UpdateAvailable(mut info) = um.check_for_updates()? else {
+        anyhow::bail!("No compatible stable package was found");
+    };
+    if !stable_package(&info, tag, &um.get_app_id()) {
+        anyhow::bail!("No compatible full stable package was found");
+    }
+    // Even if the stable release is newer, download the full package for this explicit change of channel.
+    info.BaseRelease = None;
+    info.DeltasToTarget.clear();
+    Ok((um, *info))
+}
+
+/// Look up the release, but download no package until the user accepts the exact version. Blocking, off the UI thread.
+pub fn check_stable_return() {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    if !can_return_to_stable() || returning_to_stable(&stable_return_state()) {
+        return;
+    }
+    STABLE_SETTINGS_SAVED.store(false, std::sync::atomic::Ordering::Release);
+    set_stable(StableReturnState::Checking);
+    match within(CHECK_TIMEOUT, look_for_stable) {
+        Some(Ok((um, info))) => {
+            let version = info.TargetFullRelease.Version.clone();
+            *STABLE_OFFER.lock().unwrap_or_else(|p| p.into_inner()) = Some((um, info));
+            set_stable(StableReturnState::Available(version));
+        }
+        Some(Err(e)) => set_stable(StableReturnState::Failed(e.to_string())),
+        None => set_stable(StableReturnState::Failed("GitHub did not answer within 20 seconds; check the connection".into())),
+    }
+}
+
+pub fn cancel_stable_return() {
+    // Only a displayed offer can be cancelled. No cached package has been touched at this point.
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    if matches!(stable_return_state(), StableReturnState::Available(_) | StableReturnState::Failed(_)) {
+        *STABLE_OFFER.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        set_stable(StableReturnState::Idle);
+    }
+}
+
+fn cached_stable_is_valid(file: &Path, asset: &velopack::VelopackAsset) -> std::io::Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(file)?;
+    if file.metadata()?.len() != asset.Size || asset.SHA256.is_empty() {
+        return Ok(false);
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&asset.SHA256))
+}
+
+fn clear_newer_packages(locator: &velopack::locator::VelopackLocator, target: &Path, version: (u64, u64, u64)) -> anyhow::Result<()> {
+    let _lock = locator.try_get_exclusive_lock()?;
+    // Velopack skips download and its cleanup when the target already exists. Check all local full packages here too;
+    // a newer cached beta would otherwise be applied automatically the next time the user opens the stable copy.
+    for (path, manifest) in velopack::locator::find_local_full_packages(&locator.get_packages_dir()) {
+        let candidate = manifest.version.to_string();
+        if path != target && (version_parts(&candidate).is_some_and(|v| v > version) || is_beta(&candidate)) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_stable_download(um: &UpdateManager, info: &UpdateInfo) -> anyhow::Result<()> {
+    use velopack::locator::{LocationContext, auto_locate_app_manifest};
+    let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
+    let asset = &info.TargetFullRelease;
+    let target = locator.get_packages_dir().join(&asset.FileName);
+    // Unlike new downloads, pre-existing files are not verified by Velopack. Discard an unverified cached target so
+    // the updater verifies the freshly downloaded package instead.
+    {
+        let _lock = locator.try_get_exclusive_lock()?;
+        if target.exists() && !cached_stable_is_valid(&target, asset)? {
+            std::fs::remove_file(&target)?;
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<i16>();
+    let v = asset.Version.clone();
+    let progress = std::thread::spawn(move || {
+        for pct in rx {
+            set_stable(StableReturnState::Downloading(v.clone(), pct.clamp(0, 100) as u8));
+        }
+    });
+    let downloaded = um.download_updates(info, Some(tx));
+    let _ = progress.join();
+    downloaded?;
+    let version = version_parts(&asset.Version).ok_or_else(|| anyhow::anyhow!("Invalid stable package version"))?;
+    clear_newer_packages(&locator, &target, version)?;
+    Ok(())
+}
+
+/// Apply no update here: wait for the UI to save the channel preference and for the existing Restart button.
+pub fn download_stable_return() {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    if !matches!(stable_return_state(), StableReturnState::Available(_)) {
+        return;
+    }
+    let Some((um, info)) = STABLE_OFFER.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+    let version = info.TargetFullRelease.Version.clone();
+    // A successful download can replace the earlier cached package. Do not leave the ordinary Restart button pointing at it.
+    *PENDING.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    set(State::Idle);
+    set_stable(StableReturnState::Downloading(version.clone(), 0));
+    match prepare_stable_download(&um, &info) {
+        Ok(()) => {
+            *PENDING.lock().unwrap_or_else(|p| p.into_inner()) = Some(info);
+            set_stable(StableReturnState::Ready(version.clone()));
+            set(State::Ready(version));
+        }
+        Err(e) => set_stable(StableReturnState::Failed(e.to_string())),
+    }
+}
+
+pub fn stable_return_settings_saved() {
+    if matches!(stable_return_state(), StableReturnState::Ready(_)) {
+        STABLE_SETTINGS_SAVED.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
@@ -419,6 +626,14 @@ fn rate_limit_left(limited_at: Option<std::time::Instant>, now: std::time::Insta
 }
 
 fn check_with(download: bool, quiet: bool) {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    if returning_to_stable(&stable_return_state()) {
+        return;
+    }
+    check_locked(download, quiet);
+}
+
+fn check_locked(download: bool, quiet: bool) {
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_check(download);
     }
@@ -515,13 +730,17 @@ fn check_with(download: bool, quiet: bool) {
 /// Downloads the update a check found and left (`State::Available`), or looks again and downloads when there is none kept.
 /// Blocking: call off the UI thread.
 pub fn download_available() {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    if returning_to_stable(&stable_return_state()) {
+        return;
+    }
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_download();
     }
     let kept = AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()).take();
     match (kept, manager()) {
         (Some(info), Some(um)) => fetch(&um, info),
-        _ => check(true),
+        _ => check_locked(true, false),
     }
 }
 
@@ -611,6 +830,12 @@ pub fn restart_to_update_saving(cx: &mut gpui_kit::App) {
 /// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced). From the interface, call
 /// [`restart_to_update_saving`].
 pub fn restart_to_update() {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
+    match stable_return_state() {
+        StableReturnState::Checking | StableReturnState::Available(_) | StableReturnState::Downloading(..) => return,
+        StableReturnState::Ready(_) if !STABLE_SETTINGS_SAVED.load(std::sync::atomic::Ordering::Acquire) => return,
+        _ => {}
+    }
     // (inside a package the new version would land in the package's private folder: see `applies_update_at_start`)
     if let Some(package) = rf_win::package::full_name() {
         log::warn!("update: not applied, this process runs inside the package {package}");
@@ -642,7 +867,12 @@ pub fn restart_to_update() {
             if let Some(mut s) = splash {
                 let _ = s.kill();
             }
-            set(State::Failed(e.to_string()));
+            if matches!(stable_return_state(), StableReturnState::Ready(_)) {
+                log::warn!("return to stable: {e}");
+                // Keep the downloaded target and the explicit restart action available for another try.
+            } else {
+                set(State::Failed(e.to_string()));
+            }
         }
     }
 }
@@ -1102,5 +1332,125 @@ mod waiting_tests {
         // the local packages' names ("-local.N") and a leading v
         assert!(newer_than_waiting("v1.1.6", "1.1.5-local.4"));
         assert!(!newer_than_waiting("1.1.5-local.3", "1.1.5-local.4"));
+    }
+}
+
+#[cfg(test)]
+mod stable_return_tests {
+    use super::*;
+
+    #[test]
+    fn the_latest_release_must_be_a_published_stable_version() {
+        let release = |tag: &str, draft: bool, prerelease: bool| serde_json::json!({
+            "tag_name": tag, "draft": draft, "prerelease": prerelease,
+        });
+        assert_eq!(stable_tag(&release("v1.3.0", false, false)), Some("v1.3.0"));
+        assert_eq!(stable_tag(&release("v1.3.1-beta.2", false, true)), None);
+        assert_eq!(stable_tag(&release("v1.3.1-beta.2", false, false)), None);
+        assert_eq!(stable_tag(&release("v1.3.1", true, false)), None);
+        assert_eq!(stable_tag(&release("v1.3.1/other", false, false)), None);
+        assert_eq!(stable_tag(&release("v1.3", false, false)), None);
+    }
+
+    #[test]
+    fn a_return_uses_the_full_package_of_the_confirmed_release_and_app() {
+        let mut info = UpdateInfo {
+            TargetFullRelease: velopack::VelopackAsset {
+                PackageId: "rustyfiles".into(),
+                Version: "1.3.0".into(),
+                Type: "Full".into(),
+                FileName: "rustyfiles-1.3.0-full.nupkg".into(),
+                Size: 123,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(stable_package(&info, "v1.3.0", "rustyfiles"));
+        assert!(!stable_package(&info, "v1.2.2", "rustyfiles"));
+        assert!(!stable_package(&info, "v1.3.0", "another-app"));
+        info.TargetFullRelease.Type = "Delta".into();
+        assert!(!stable_package(&info, "v1.3.0", "rustyfiles"));
+        info.TargetFullRelease.Type = "Full".into();
+        info.TargetFullRelease.FileName = "../rustyfiles-1.3.0-full.nupkg".into();
+        assert!(!stable_package(&info, "v1.3.0", "rustyfiles"));
+    }
+
+    #[test]
+    fn normal_updates_wait_for_an_active_return() {
+        assert!(!returning_to_stable(&StableReturnState::Idle));
+        assert!(!returning_to_stable(&StableReturnState::Failed("offline".into())));
+        assert!(returning_to_stable(&StableReturnState::Checking));
+        assert!(returning_to_stable(&StableReturnState::Available("1.3.0".into())));
+        assert!(returning_to_stable(&StableReturnState::Downloading("1.3.0".into(), 42)));
+        assert!(returning_to_stable(&StableReturnState::Ready("1.3.0".into())));
+    }
+
+    #[test]
+    fn the_cached_package_must_have_the_expected_size_and_sha256() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("rf-stable-return-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cached-full.nupkg");
+        std::fs::write(&path, b"valid stable package").unwrap();
+        let mut asset = velopack::VelopackAsset {
+            Size: b"valid stable package".len() as u64,
+            SHA256: format!("{:x}", Sha256::digest(b"valid stable package")),
+            ..Default::default()
+        };
+        assert!(cached_stable_is_valid(&path, &asset).unwrap());
+        asset.Size -= 1;
+        assert!(!cached_stable_is_valid(&path, &asset).unwrap());
+        asset.Size += 1;
+        asset.SHA256 = format!("{:x}", Sha256::digest(b"wrong package"));
+        assert!(!cached_stable_is_valid(&path, &asset).unwrap());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Manual network test for a private Velopack install: copy this test executable into current/, provide a beta sq.version,
+    /// Update.exe, and an isolated RUSTYFILES_CONFIG_DIR under the test root. Never run against an actual installation.
+    #[test]
+    #[ignore]
+    fn stable_return_downloads_the_real_release_in_a_private_install() {
+        use velopack::locator::{LocationContext, auto_locate_app_manifest, find_local_full_packages};
+        let root = std::fs::canonicalize(std::env::var_os("RUSTYFILES_STABLE_RETURN_TEST_ROOT").expect("a private test root is required")).unwrap();
+        let config = std::fs::canonicalize(std::env::var_os("RUSTYFILES_CONFIG_DIR").expect("private settings are required")).unwrap();
+        let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe).unwrap();
+        assert_eq!(std::fs::canonicalize(locator.get_root_dir()).unwrap(), root);
+        assert_eq!(std::fs::canonicalize(std::env::current_exe().unwrap().parent().unwrap()).unwrap(), root.join("current"));
+        assert!(config.starts_with(&root));
+        assert!(root.join(".rf-stable-return-test").is_file());
+        assert!(std::fs::canonicalize(locator.get_packages_dir()).unwrap().starts_with(&root));
+        assert!(can_return_to_stable());
+        let package_dir = locator.get_packages_dir();
+        let packages = || {
+            let mut paths: Vec<_> = find_local_full_packages(&package_dir).into_iter().map(|(p, _)| p).collect();
+            paths.sort();
+            paths
+        };
+        let before = packages();
+        check_stable_return();
+        let StableReturnState::Available(version) = stable_return_state() else {
+            panic!("no stable package: {:?}", stable_return_state());
+        };
+        println!("Confirmed available stable version: {version}");
+        assert!(!is_beta(&version));
+        cancel_stable_return();
+        assert_eq!(stable_return_state(), StableReturnState::Idle);
+        assert_eq!(packages(), before, "cancelling must leave existing packages alone");
+        check_stable_return();
+        assert_eq!(stable_return_state(), StableReturnState::Available(version.clone()));
+        download_stable_return();
+        assert_eq!(stable_return_state(), StableReturnState::Ready(version.clone()));
+        let info = PENDING.lock().unwrap().clone().unwrap();
+        assert_eq!(info.TargetFullRelease.Version, version);
+        assert!(!STABLE_SETTINGS_SAVED.load(std::sync::atomic::Ordering::Acquire), "restart is still gated until settings are saved");
+        let target = package_dir.join(&info.TargetFullRelease.FileName);
+        assert!(target.is_file());
+        if !info.TargetFullRelease.SHA256.is_empty() {
+            assert!(cached_stable_is_valid(&target, &info.TargetFullRelease).unwrap());
+        }
+        assert!(!find_local_full_packages(&package_dir).iter().any(|(_, m)| !m.version.pre.is_empty()));
+        println!("Downloaded and checked {version}; no cached beta remains; installer was not run");
     }
 }
