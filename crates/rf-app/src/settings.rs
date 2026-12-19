@@ -1866,7 +1866,7 @@ pub struct Settings {
     /// The order of the right island's own buttons, as keys ("eject", "security", "network", "volume"); empty: the usual order. A list
     /// that names only some, or names a key this version does not know, is completed (`rf_win::dock::status_order`).
     pub dock_status_order: Vec<String>,
-    /// Which of those buttons the user hid (the same keys); empty: all are shown.
+    /// Hidden status keys. The VPN shield is opt-in (#2097), recorded as "show-vpn".
     pub dock_status_hidden: Vec<String>,
     /// When the input language is switched in the window the user types in, its short name ("ENG", "RUS") shows for a moment next to
     /// the text caret, or the pointer when the window has no caret to find, as on a Mac (off; `dock/lang_hint.rs`). The dock shows it:
@@ -3726,6 +3726,21 @@ mod tests {
     }
 
     use super::{ArchiveOpen, Settings, SidebarRecyclePlace, ThemePref};
+
+    #[test]
+    fn vpn_status_and_control_centre_visibility_roundtrip_independently() {
+        use rf_win::dock::status_order::{Status, is_hidden, with_hidden};
+
+        let mut settings = Settings::parse_migrated("dock_status_hidden = ['volume']").unwrap();
+        assert!(is_hidden(&settings.dock_status_hidden, Status::Vpn));
+        assert!(settings.dock_cc_hidden.is_empty());
+        settings.dock_status_hidden = with_hidden(&settings.dock_status_hidden, Status::Vpn, true);
+        settings.dock_cc_hidden.push("vpn".into());
+        let back = Settings::parse_migrated(&toml::to_string(&settings).unwrap()).unwrap();
+        assert!(is_hidden(&back.dock_status_hidden, Status::Volume));
+        assert!(!is_hidden(&back.dock_status_hidden, Status::Vpn));
+        assert_eq!(back.dock_cc_hidden, ["vpn"]);
+    }
 
     #[test]
     fn dock_hide_places_migrates_and_independent_switches_roundtrip() {
