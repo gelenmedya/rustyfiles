@@ -172,6 +172,8 @@ mod theme;
 mod themes;
 mod themes_market;
 mod thumb_cache;
+pub mod tiling;
+mod tiling_page;
 mod workspace;
 
 use std::path::PathBuf;
@@ -1862,6 +1864,7 @@ pub fn main() {
         cx.activate(true);
     });
     rf_win::handover::trace("main: event loop ended");
+    crate::tiling::stop();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {
