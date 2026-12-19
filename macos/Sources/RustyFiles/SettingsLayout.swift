@@ -22,6 +22,11 @@ extension AppSettings {
         get { d.object(forKey: "syncLayout") == nil ? true : d.bool(forKey: "syncLayout") }
         set { store(newValue, "syncLayout") }
     }
+    /// Layout › Expandable folders in Details view (off by default).
+    static var expandableFolders: Bool {
+        get { d.bool(forKey: "expandableFolders") }
+        set { store(newValue, "expandableFolders") }
+    }
 
     /// Folders that are mostly pictures and videos open as tiles.
     static var adaptiveLayout: Bool {
@@ -147,6 +152,11 @@ extension SettingsContent {
                 title: String(localized: "Same layout and sort in every folder"),
                 detail: String(localized: "Off: each folder remembers its own layout, sort and grouping."), icon: "folder-sync",
                 control: .toggle(get: { AppSettings.syncLayout }, set: { AppSettings.syncLayout = $0 })),
+            .card(
+                title: String(localized: "Expandable folders in Details view"),
+                detail: String(localized: "Show a disclosure arrow next to folders in Details view to expand them inline."),
+                icon: "chevron-right",
+                control: .toggle(get: { AppSettings.expandableFolders }, set: { AppSettings.expandableFolders = $0 })),
             .card(
                 title: String(localized: "Default layout"),
                 detail: String(localized: "Adaptive: folders that are mostly pictures and videos open as tiles."), icon: "layout-grid",
