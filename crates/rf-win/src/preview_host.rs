@@ -863,7 +863,14 @@ fn type_of(path: &Path) -> Option<String> {
 
 /// Whether `path`'s type had its handler stop answering this session.
 pub fn stopped_answering(path: &Path) -> bool {
-    type_of(path).is_some_and(|t| HUNG_TYPES.lock().unwrap_or_else(|e| e.into_inner()).contains(&t))
+    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| ext_stopped_answering(&e))
+}
+
+/// Whether files of this extension (without the dot, case-insensitive) had their handler stop
+/// answering this session.
+pub fn ext_stopped_answering(ext: &str) -> bool {
+    let kind = format!(".{}", ext.to_ascii_lowercase());
+    HUNG_TYPES.lock().unwrap_or_else(|e| e.into_inner()).contains(&kind)
 }
 
 /// Watches the handler just shown for `path` in `host` while generation `epoch` lasts: every [`WATCH_EVERY`] each window the handler
@@ -1503,6 +1510,8 @@ mod watch_tests {
     fn a_hung_type_is_known_by_its_extension_in_any_case() {
         super::HUNG_TYPES.lock().unwrap().push(".rfwatchtest".into());
         assert!(super::stopped_answering(Path::new(r"C:\books\A Book.RFWATCHTEST")));
+        assert!(super::ext_stopped_answering("RFWatchTest"));
+        assert!(!super::ext_stopped_answering("rfwatchtest2"));
         assert!(super::handler_for(Path::new(r"C:\books\a.rfwatchtest")).is_none());
         assert!(!super::stopped_answering(Path::new(r"C:\books\a.pdf")));
         assert!(!super::stopped_answering(Path::new(r"C:\books\no extension")));

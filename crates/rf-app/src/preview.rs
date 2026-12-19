@@ -67,6 +67,13 @@ pub struct Preview {
     scroll: ScrollHandle,
     /// What the hosted preview handler currently shows: (file, screen rect).
     host: Option<(PathBuf, [i32; 4])>,
+    /// A show of this file asked of the preview thread whose answer has not come back yet: while
+    /// it is out, the same file is not asked for again on every frame.
+    host_pending: Option<PathBuf>,
+    /// A show of this file that came back as not having taken, and when: it is not asked for again
+    /// at once (a broken handler would be loaded again on every frame), the next paint after
+    /// [`HOST_RETRY`] tries once more.
+    host_failed: Option<(PathBuf, std::time::Instant)>,
     /// Pane hidden or covered by a dialog/flyout: the host window must not show.
     occluded: bool,
     /// Quick Look (Space): one big visual and a one-line summary instead of the pane layout.
@@ -114,6 +121,9 @@ pub struct Preview {
 
 /// How long the previous picture may stand in for one that is still loading.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// How long a file whose show did not take keeps the pane from asking for it again on every frame.
+const HOST_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct PlayerUi {
     path: PathBuf,
@@ -262,6 +272,41 @@ enum TargetDecision {
     New,
 }
 
+/// What [`Preview::place_host`] does for a paint of `path` at `r`, from the bookkeeping the last
+/// shows left. Pure so it can be tested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostPlace {
+    /// Already shown at this very box: nothing to do.
+    Shown,
+    /// A show of this file is on its way: its answer decides.
+    Incoming,
+    /// A show of this file did not take a moment ago: not asked for again at once.
+    CoolingDown,
+    /// Ask the preview thread for the show.
+    Ask,
+}
+
+fn host_place_decision(
+    shown: &Option<(PathBuf, [i32; 4])>,
+    pending: Option<&Path>,
+    failed: Option<&(PathBuf, std::time::Instant)>,
+    path: &Path,
+    r: [i32; 4],
+    retry_after: std::time::Duration,
+    now: std::time::Instant,
+) -> HostPlace {
+    if shown.as_ref().is_some_and(|(p, rr)| *p == path && *rr == r) {
+        return HostPlace::Shown;
+    }
+    if pending.is_some_and(|p| p == path) {
+        return HostPlace::Incoming;
+    }
+    if failed.is_some_and(|(p, at)| *p == path && now.duration_since(*at) < retry_after) {
+        return HostPlace::CoolingDown;
+    }
+    HostPlace::Ask
+}
+
 /// Whether the pane keeps, refreshes or reloads for `next` beside the entry it already shows.
 fn target_decision(shown: &Option<(PathBuf, Entry)>, next: &Option<(PathBuf, Entry)>) -> TargetDecision {
     match (shown, next) {
@@ -289,6 +334,8 @@ impl Preview {
             handlers: Default::default(),
             scroll: ScrollHandle::new(),
             host: None,
+            host_pending: None,
+            host_failed: None,
             occluded: false,
             large: false,
             ql_box: Default::default(),
@@ -391,7 +438,7 @@ impl Preview {
                 .child(
                     canvas(
                         move |bounds, window, cx| {
-                            let _ = me.update(cx, |pv, _| pv.place_host(hp.clone(), bounds, window));
+                            let _ = me.update(cx, |pv, cx| pv.place_host(hp.clone(), bounds, window, cx));
                         },
                         |_, _, _, _| {},
                     )
@@ -878,7 +925,13 @@ impl Preview {
         }
         let playable = self.playable(path, e);
         match self.handlers.get(&ext) {
-            Some(Some(rf_win::preview_host::HandlerLookup::Found(_))) => true,
+            Some(Some(rf_win::preview_host::HandlerLookup::Found(_))) => {
+                // A handler that stopped answering is not shown again this session (issue 748). The
+                // pane then draws the type like one without a handler, instead of asking for a show
+                // that returns at once — which used to leave the pane, or the file shown before it,
+                // in place (issue 3747).
+                !rf_win::preview_host::ext_stopped_answering(&ext)
+            }
             Some(_) => false,
             None => {
                 self.handlers.insert(ext.clone(), None);
@@ -910,7 +963,7 @@ impl Preview {
     }
 
     /// Shows / moves the hosted preview over `bounds` (window coordinates).
-    fn place_host(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window) {
+    fn place_host(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.occluded {
             return;
         }
@@ -922,8 +975,9 @@ impl Preview {
             ((f32::from(origin.x) + f32::from(bounds.origin.x + bounds.size.width)) * scale).round() as i32,
             ((f32::from(origin.y) + f32::from(bounds.origin.y + bounds.size.height)) * scale).round() as i32,
         ];
-        if self.host.as_ref().is_some_and(|(p, rr)| *p == path && *rr == r) {
-            return;
+        match host_place_decision(&self.host, self.host_pending.as_deref(), self.host_failed.as_ref(), &path, r, HOST_RETRY, std::time::Instant::now()) {
+            HostPlace::Shown | HostPlace::Incoming | HostPlace::CoolingDown => return,
+            HostPlace::Ask => {}
         }
         let same_file = self.host.as_ref().is_some_and(|(p, _)| *p == path);
         self.host = Some((path.clone(), r));
@@ -941,17 +995,51 @@ impl Preview {
         let rect = r;
         if same_file {
             rf_win::sta::run_preview(move |_| rf_win::preview_host::reposition(rect));
-        } else {
-            let epoch = rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| {
-                let colors = if dark {
-                    rf_win::preview_host::Colors { background: 0x2B2B2B, text: 0xF0F0F0 }
-                } else {
-                    rf_win::preview_host::Colors { background: 0xF9F9F9, text: 0x1B1B1B }
-                };
-                rf_win::preview_host::show_gen(epoch, owner, &path, rect, &colors);
-            });
+            return;
         }
+        let epoch = rf_win::preview_host::begin_show(owner);
+        self.host_pending = Some(path.clone());
+        let colors = if dark {
+            rf_win::preview_host::Colors { background: 0x2B2B2B, text: 0xF0F0F0 }
+        } else {
+            rf_win::preview_host::Colors { background: 0xF9F9F9, text: 0x1B1B1B }
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let show_path = path.clone();
+        rf_win::sta::run_preview(move |_| {
+            let ok = rf_win::preview_host::show_gen(epoch, owner, &show_path, rect, &colors);
+            let _ = tx.send(ok);
+        });
+        // What the show answered decides the pane's bookkeeping. A show that did not take (the
+        // generation moved on, the window went away, the handler did not load) used to be recorded
+        // as shown all the same and never asked for again: the pane was then left empty, or with
+        // the previous file's preview still in place under the new file's name (issue 3747). The
+        // answer is polled, never waited on from the interface thread.
+        let answer = cx.spawn(async move |this, cx| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let ok = loop {
+                match rx.try_recv() {
+                    Ok(ok) => break ok,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                    Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() >= deadline => break false,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => cx.background_executor().timer(std::time::Duration::from_millis(40)).await,
+                }
+            };
+            let _ = this.update(cx, |pv, cx| {
+                if pv.host_pending.as_ref() == Some(&path) {
+                    pv.host_pending = None;
+                }
+                if ok {
+                    return;
+                }
+                if pv.host.as_ref().is_some_and(|(p, _)| *p == path) {
+                    pv.host = None;
+                    pv.host_failed = Some((path, std::time::Instant::now()));
+                    cx.notify();
+                }
+            });
+        });
+        answer.detach();
     }
 
     /// The lines of the property block, in order (label, value): the same for the pane at the right and at the bottom.
@@ -1504,7 +1592,7 @@ impl Preview {
                 .child(
                     canvas(
                         move |bounds, window, cx| {
-                            let _ = me.update(cx, |pv, _| pv.place_host(hp.clone(), bounds, window));
+                            let _ = me.update(cx, |pv, cx| pv.place_host(hp.clone(), bounds, window, cx));
                         },
                         |_, _, _, _| {},
                     )
@@ -2009,6 +2097,33 @@ mod tests {
         assert!(!super::hold_between_same_kind(&photo, &None));
         assert!(super::hold_between_same_kind(&photo, &file("two.png")));
         assert!(super::hold_between_same_kind(&video, &file("other.mkv")));
+    }
+
+    #[test]
+    fn the_pane_asks_again_after_a_show_that_did_not_take() {
+        use std::path::PathBuf;
+        let now = std::time::Instant::now();
+        let path = Path::new(r"C:\belge.pdf");
+        let r = [10, 20, 300, 400];
+        let retry = std::time::Duration::from_secs(1);
+        let shown = Some((PathBuf::from(path), r));
+        // already shown at this very box: nothing to do
+        assert_eq!(super::host_place_decision(&shown, None, None, path, r, retry, now), super::HostPlace::Shown);
+        // the pane moved: asked again
+        assert_eq!(super::host_place_decision(&shown, None, None, path, [10, 20, 300, 500], retry, now), super::HostPlace::Ask);
+        // a show is on its way: its answer decides, not the next frame
+        assert_eq!(super::host_place_decision(&None, Some(path), None, path, r, retry, now), super::HostPlace::Incoming);
+        // a show that did not take is not asked for again at once (a broken handler would be
+        // loaded on every frame) …
+        let failed = Some((PathBuf::from(path), now));
+        assert_eq!(super::host_place_decision(&None, None, failed.as_ref(), path, r, retry, now), super::HostPlace::CoolingDown);
+        // … and after the pause it is asked again. Without the ask again, a show that did not take
+        // left the pane empty, or the file shown before it in place, for good (issue 3747).
+        let later = now + retry + std::time::Duration::from_millis(1);
+        assert_eq!(super::host_place_decision(&None, None, failed.as_ref(), path, r, retry, later), super::HostPlace::Ask);
+        // another file is not held back by this one's failed show
+        let other = Path::new(r"C:\belge.docx");
+        assert_eq!(super::host_place_decision(&None, None, failed.as_ref(), other, r, retry, now), super::HostPlace::Ask);
     }
 
     #[test]

@@ -925,6 +925,7 @@ pub mod preview_host {
     pub fn begin_show(_hwnd: isize) -> u64 { 0 }
     pub fn show_gen(_epoch: u64, _hwnd: isize, _path: &Path, _rect: [i32; 4], _colors: &Colors) -> bool { false }
     pub fn reposition(_rect: [i32; 4]) {}
+    pub fn ext_stopped_answering(_ext: &str) -> bool { false }
     pub fn hide() {}
     pub fn release_paths(_paths: &[std::path::PathBuf], _limit: std::time::Duration) -> bool { true }
     pub fn detach_for_hide() {}
