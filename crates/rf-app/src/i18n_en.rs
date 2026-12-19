@@ -2562,6 +2562,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Köşe yuvarlaklığı", "Corner roundness"),
     ("Önizleme boyutu", "Preview size"),
     ("Her zaman klasik Windows menüsü", "Always the classic Windows menu"),
+    ("Her zaman klasik tarzda menü (rustyfiles)", "Always classic-style menu (rustyfiles)"),
+    ("Menüyü rustyfiles'ın kendi görünümüyle (tema, HyperGlass ve animasyonlarla) çizer; simge düğmelerini metin satırı olarak gösterir ve klasik kabuk komutlarını doğrudan açar.", "Renders the menu with rustyfiles' own styling (theme, HyperGlass, and animations), showing quick buttons as text rows and classic shell commands inline."),
     ("Shift+sağ tık Windows'un klasik menüsünü açsın", "Shift+right-click opens Windows' classic menu"),
     ("Kapalıyken Shift+sağ tık rustyfiles'ın menüsünü bütün komutlarıyla açar.", "Off, Shift+right-click opens rustyfiles' menu with every command."),
     ("Klasörleri başka bir program açıyor", "Another program opens folders"),
