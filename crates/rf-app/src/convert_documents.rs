@@ -12,6 +12,10 @@ use gpui_kit::{App, SharedString, Window};
 use rf_convert::{DocFormat, PictureFormat, PictureOptions};
 
 use crate::t;
+#[cfg(windows)]
+pub(crate) use rf_win::convert_documents::convert_document_file;
+#[cfg(not(windows))]
+pub(crate) use rf_convert::convert_document_file;
 
 /// The document targets a selection of files gets (`rf_convert::document_targets`): told by the names alone, like the picture ones.
 pub fn doc_targets(items: &[PathBuf]) -> Vec<DocFormat> {
@@ -117,8 +121,7 @@ pub fn convert_documents(cx: &mut App, sources: Vec<PathBuf>, format: DocFormat)
             }
             let name = rf_core::history::display_name(source);
             (t.on_progress)(n, i as u32, Some(name.clone()));
-            // (the readers are our own safe Rust; a panic in one still ends only this file where panics unwind)
-            let result = std::panic::catch_unwind(|| rf_convert::convert_document_file(source, format)).unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
+            let result = std::panic::catch_unwind(|| convert_document_file(source, format)).unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
             match result {
                 Ok(done) => report.note(&name, sources.len() > 1, &done.notes),
                 Err(e) => {
@@ -261,6 +264,8 @@ mod tests {
         assert_eq!(doc_targets(&[p("a.DOCX")]), [DocFormat::Pdf, DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
         assert_eq!(doc_targets(&[p("a.epub"), p("b.odt")]), [DocFormat::Pdf, DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
         assert_eq!(doc_targets(&[p("a.md"), p("b.docx")]), [DocFormat::Pdf], "the one thing both can become");
+        assert_eq!(doc_targets(&[p("a.docx"), p("b.odt")]), [DocFormat::Pdf, DocFormat::Txt, DocFormat::Md, DocFormat::Html]);
+        assert!(doc_targets(&[p("a.docx"), p("b.png")]).is_empty());
         assert!(doc_targets(&[p("a.png")]).is_empty());
         assert!(doc_targets(&[]).is_empty());
         assert!(all_pdf(&[p("a.pdf"), p("B.PDF")]));
