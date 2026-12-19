@@ -433,7 +433,15 @@ impl DockSystem {
         let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         let band = edge_band().or(shared.band).or(own_band());
         // The active band may still belong to the previous edge during a change.
-        let edge = band.map_or(shared.edge, |b| if b.width() < b.height() { DockEdge::Right } else { DockEdge::Bottom });
+        let edge = band.map_or(shared.edge, |b| {
+            if b.width() >= b.height() {
+                if b.top - m.rect.top < m.rect.bottom - b.bottom { DockEdge::Top } else { DockEdge::Bottom }
+            } else if b.left - m.rect.left < m.rect.right - b.right {
+                DockEdge::Left
+            } else {
+                DockEdge::Right
+            }
+        });
         Some((m, placement_area_on_edge(m.work, band, m.rect, edge)))
     }
 
@@ -764,6 +772,16 @@ struct RealBar {
 }
 
 impl RealBar {
+    // Windows must query and reserve the same edge (issues 3035 and 3238).
+    fn appbar_edge(&self) -> u32 {
+        match self.edge {
+            DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
+            DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
+            DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
+            DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
+        }
+    }
+
     fn home(hwnd: windows::Win32::Foundation::HWND, edge: DockEdge) -> RealBar {
         RealBar { hwnd, edge, other: false }
     }
@@ -794,10 +812,7 @@ impl AppBarCalls for RealBar {
 
     fn query(&mut self, edge: Rect) -> Rect {
         let mut d = bar_data(self.hwnd);
-        d.uEdge = match self.edge {
-            DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
-            DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
-        };
+        d.uEdge = self.appbar_edge();
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
         rect_of(d.rc)
@@ -805,10 +820,7 @@ impl AppBarCalls for RealBar {
 
     fn set_pos(&mut self, rc: Rect) {
         let mut d = bar_data(self.hwnd);
-        d.uEdge = match self.edge {
-            DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
-            DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
-        };
+        d.uEdge = self.appbar_edge();
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };
     }
