@@ -1,0 +1,51 @@
+# Argus Mono — a monochrome palette for rustyfiles.
+# Copy this folder to %APPDATA%\rustyfiles\themes\Argus Mono\
+# and choose it in Settings > Appearance > Theme folder.
+# Solid background material shows the palette as written.
+# [dark] is the primary palette; [light] is its paper-grey counterpart for Light mode.
+
+[dark]
+window_bg = "#090909"
+titlebar_bg = "#101010"
+sidebar_bg = "#101010"
+content_bg = "#090909"
+card_bg = "#181818"
+bar_bg = "#141414"
+tile_bg = "#1B1B1B"
+tile_hover = "#2B2B2B"
+border = "#404040"
+divider = "#292929"
+text = "#F4F4F4"
+text_secondary = "#C2C2C2"
+text_tertiary = "#A3A3A3"
+accent = "#E4E4E4"
+accent_text = "#101010"
+hover = "#FFFFFF14"
+pressed = "#FFFFFF26"
+selection = "#FFFFFF24"
+selection_border = "#BDBDBD"
+tab_active = "#252525"
+danger = "#FFFFFF"
+
+[light]
+window_bg = "#F2F2F2"
+titlebar_bg = "#E9E9E9"
+sidebar_bg = "#E9E9E9"
+content_bg = "#F7F7F7"
+card_bg = "#FFFFFF"
+bar_bg = "#EDEDED"
+tile_bg = "#E4E4E4"
+tile_hover = "#D6D6D6"
+border = "#B5B5B5"
+divider = "#D2D2D2"
+text = "#0E0E0E"
+text_secondary = "#3C3C3C"
+text_tertiary = "#5E5E5E"
+accent = "#1C1C1C"
+accent_text = "#F7F7F7"
+hover = "#0000000D"
+pressed = "#0000001A"
+selection = "#00000014"
+selection_border = "#4A4A4A"
+tab_active = "#E2E2E2"
+danger = "#111111"
