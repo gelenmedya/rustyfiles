@@ -345,8 +345,9 @@ pub fn deltas_are_the_smaller_download(deltas: &[u64], full: u64) -> bool {
 /// How long a check may wait on GitHub before it is called a failure. The update source has no timeout of its own: a connection that
 /// is made and then stalls (a proxy holding the socket, a half-open link) left the card saying "Checking…" until the app was closed
 /// (a user in China, 2026-12-04: `api.github.com` answered its headers and then took over 20 s for the body, and the check never
-/// came back).
-const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// came back). Thirty more seconds than before: on a slow link one check is one API answer and a release feed for every release,
+/// and with measurement on this PC (issue 3752) that took 16 s with reused connections. A shorter limit failed every time.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs `f` on a thread of its own and gives up after `timeout`: `None` means it did not return in time, and its result is dropped.
 fn within<T: Send + 'static>(timeout: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -506,7 +507,7 @@ fn check_with(download: bool, quiet: bool) {
         }
         None => {
             if !keep_waiting("GitHub did not answer") {
-                set(State::Failed("GitHub did not answer within 20 seconds; check the connection".into()))
+                set(State::Failed(format!("GitHub did not answer within {} seconds; check the connection", CHECK_TIMEOUT.as_secs())))
             }
         }
     }
