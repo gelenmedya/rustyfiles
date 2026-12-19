@@ -1989,6 +1989,9 @@ pub struct Settings {
     /// The dock's springs swing a little past their target and back (off): the icons' growth as the pointer comes in, an icon's
     /// slide into its new place.
     pub dock_lively: bool,
+    /// The dock's motions are drawn at the display's frames (the compositor's vertical blank), not at the moment a window happens to
+    /// be painted (off; `rf_win::dock::frame_clock`).
+    pub dock_frame_clock: bool,
     /// The dock's icons stay where they are: a drag does not move them (off; a Discord request, 2026-11-28: "fixing the icon
     /// position").
     pub dock_lock_icons: bool,
@@ -1996,6 +1999,9 @@ pub struct Settings {
     pub dock_corner_radius: u8,
     /// The size of the window previews over the Dock's icons, in percent of the normal (issue 463): 80, 100, 130 or 160.
     pub dock_preview_size: u8,
+    /// The window previews stand a small step over the glass (8 px, clear of a grown icon: `rf_win::dock::preview::preview_gap`)
+    /// instead of the pop-ups' 16 px (off).
+    pub dock_preview_near: bool,
     /// Apps never shown in the dock: program file names or app names, separated by commas (the same request).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dock_ignored_apps: String,
@@ -2605,9 +2611,11 @@ impl Default for Settings {
             dock_switcher_glass: true,
             dock_app_badges: false,
             dock_lively: false,
+            dock_frame_clock: false,
             dock_lock_icons: false,
             dock_corner_radius: 24,
             dock_preview_size: 100,
+            dock_preview_near: false,
             dock_ignored_apps: String::new(),
             dock_fullscreen_ignored_apps: String::new(),
             dock_search: DockSearch::Field,
@@ -3254,6 +3262,7 @@ impl Settings {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
+        rf_win::dock::frame_clock::set_on(self.dock_frame_clock);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());

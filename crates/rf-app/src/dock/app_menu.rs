@@ -187,7 +187,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
             (model::WIDTH, v.height())
         })
         .unwrap_or((model::WIDTH, 160.0));
-    let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
+    let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, place::icon_gap(host::size_on(host::active(cx), cx)), work) };
     host_g(cx).rect = rect;
     // show, bring to the front, then glass (in this order: the engine attaches to a window that is on the screen)
     cx.spawn(async move |cx| {
@@ -239,14 +239,14 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
     let (basis, anchor_x) = (h.basis, h.anchor_x);
     let Some(basis) = basis else { return };
     // (the room above the dock: a long jump list is cut to what fits, so that the fixed rows at the bottom are never cut off)
-    let room = if host::vertical(cx) { basis.work.height() as f32 / basis.scale } else { place::room_above(basis.glass_top, basis.scale, host::size_on(host::active(cx), cx), basis.work) };
+    let room = if host::vertical(cx) { basis.work.height() as f32 / basis.scale } else { place::room_above(basis.glass_top, basis.scale, place::icon_gap(host::size_on(host::active(cx), cx)), basis.work) };
     let Ok(height) = handle.update(cx, |v, _, cx| {
         v.set_sections(sections, room, cx);
         v.height()
     }) else {
         return;
     };
-    let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) };
+    let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, place::icon_gap(host::size_on(host::active(cx), cx)), basis.work) };
     if cx.global::<MenuHost>().rect == rect {
         return;
     }
@@ -330,9 +330,11 @@ pub fn close(cause: CloseCause, cx: &mut App) {
     }
     let _ = handle.update(cx, |v, window, cx| v.on_close(window, cx));
     let restore = cause.restores_foreground();
+    // (the easing is drawn on the frame clock: the window goes once its last frame is on the screen)
+    let wait = rf_win::dock::frame_clock::until_shown(rf_win::dock::frame_clock::now() + Duration::from_millis(u64::from(geo::ANIM_MS))) + Duration::from_millis(20);
     cx.spawn(async move |cx| {
         if animate {
-            cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 20)).await;
+            cx.background_executor().timer(wait).await;
         }
         // opened again meanwhile: leave everything as it is
         if cx.update(|cx| is_open(cx)) {
@@ -427,7 +429,7 @@ impl MenuView {
         self.shown = true;
         self.closing = false;
         // (a menu that moves from one icon to another does not ease in again from nothing)
-        self.anim = Some((Instant::now(), true));
+        self.anim = Some((rf_win::dock::frame_clock::now(), true));
         self._tasks.clear();
         self.asked.clear();
         cx.notify();
@@ -444,7 +446,7 @@ impl MenuView {
 
     fn on_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.closing = true;
-        self.anim = Some((Instant::now(), false));
+        self.anim = Some((rf_win::dock::frame_clock::now(), false));
         cx.notify();
     }
 
@@ -799,7 +801,7 @@ impl Render for MenuView {
         let dark = pal.mix < 0.5;
         let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let frame = match self.anim {
-            Some((t, opening)) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
+            Some((t, opening)) => geo::frame(rf_win::dock::frame_clock::ms_since(t) as u32, opening, crate::settings::animations()),
             None => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
         };
         if !frame.done {

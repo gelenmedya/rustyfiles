@@ -3581,5 +3581,9 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    ("Animasyonları ekranın karelerine göre zamanla", "Time animations by the display's frames"),
+    ("Dock'un hareketleri, pencerenin çizildiği an yerine ekranın yenilendiği ana göre hesaplanır: yüksek yenileme hızlı ekranlarda daha düzgün akar.", "The Dock's motions are timed by the moment the display refreshes instead of the moment a window is drawn: smoother on high refresh rate displays."),
+    ("Önizlemeyi Dock'a yaklaştır", "Preview closer to the Dock"),
+    ("Pencere önizlemeleri Dock'un hemen üstünde, büyüyen simgeye değmeden açılır. Kapalıyken diğer açılır pencereler kadar yukarıda durur.", "Window previews open just above the Dock, clear of the growing icon. When off, they stand as high as the other pop-ups."),
 ];
 

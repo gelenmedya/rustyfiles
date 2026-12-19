@@ -363,8 +363,10 @@ impl MiddleIsland {
         me
     }
 
+    /// The clock of the island's own motions (the magnification, the answers to a click, the slides), at the display's frame
+    /// (`rf_win::dock::frame_clock`).
     fn now_ms(&self) -> u64 {
-        self.t0.elapsed().as_millis() as u64
+        rf_win::dock::frame_clock::ms_since(self.t0)
     }
 
     /// The island's width at rest (logical px).
@@ -976,7 +978,9 @@ impl MiddleIsland {
             self.hover_ix = Some(ix);
             let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+                    let s = cx.global::<crate::settings::Settings>();
+                    let reach = rf_win::dock::preview::icon_reach(s.dock_magnify.strength().peak(), BASELINE + if s.dock_labels { LABEL_H } else { 0.0 });
+                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, reach, glass: self.glass.clone() })
                 }
                 _ => None,
             };
