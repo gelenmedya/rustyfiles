@@ -3442,6 +3442,11 @@ pub fn apply_component_theme(cx: &mut App) {
     }
 }
 
+/// Effective font family for the dock islands and panels: follows the app's `font`, trimmed (`None` when unset or blank).
+pub fn effective_dock_font(s: &Settings) -> Option<String> {
+    s.font.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string)
+}
+
 /// Rasterize the common pack icons before the next paint. A new pack (or a new light/dark variant)
 /// would otherwise make the first folder render parse every SVG on the UI thread.
 pub fn prewarm_icon_pack(cx: &mut App) {
@@ -3621,6 +3626,13 @@ mod tests {
         s.shell_clip_panel = false;
         let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.shell_clip_panel);
+    }
+
+    #[test]
+    fn effective_dock_font_trims_and_ignores_blank() {
+        assert_eq!(super::effective_dock_font(&super::Settings::default()), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some("   ".into()), ..Default::default() }), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some(" GoldmanUI ".into()), ..Default::default() }), Some("GoldmanUI".into()));
     }
 
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
