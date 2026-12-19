@@ -201,6 +201,13 @@ or an injected key make the hold an ordinary one. Beside Explorer the keys are l
 after five minutes. The log has `keys: ready - ...` when the layer is up or its state changes and the reason in `keys: layer off, hook removed (...)`. The table of the
 keys Explorer answers is in `shell-gaps.md`.
 
+Win+E for the default file manager (issue 4033) is backed by a registered hotkey: while the chord is ours (`win_e_wanted`, whether the
+layer runs for the dock or for the file manager alone) Win+E is also held with `RegisterHotKey`, as Win+Shift+S is for the snip. A
+hook without administrator rights is not given the keys pressed over a program running as administrator (UIPI), and Windows' newer
+Win+E path skips the registry key the default-file-manager setting writes (issue 44): there the hotkey is what still opens rustyfiles.
+The two never both fire — when the hook sees the chord it swallows the E, and Windows never matches the hotkey. In log-only mode the
+hotkey is not held: nothing is opened.
+
 WIN+SHIFT+S (our screen snip, `snip.md`) is the one chord with a modifier. `WinMachine::feed_ex` takes it when the Windows key was held alone (a Shift may come before it or after it; Ctrl or Alt
 anywhere in the hold makes it Windows' again), S is pressed with Shift down and nothing else, and the hold is clean. The layer then swallows S (and its repeats and release), sends the one mask key and posts
 `WinCombo(Snip)`; the Shift and the Windows key pass as always. Win+S alone, Win+Shift+E and Win+Ctrl+Shift+S are untouched. Beside Explorer the chord is Explorer's.

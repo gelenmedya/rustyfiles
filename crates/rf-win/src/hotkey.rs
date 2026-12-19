@@ -21,9 +21,11 @@ use windows::core::w;
 const ID: i32 = 0x5251; // "RQ"
 const ID_SECOND: i32 = 0x5252; // "RR"
 const ID_THIRD: i32 = 0x5253; // "RS"
+const ID_FOURTH: i32 = 0x5254; // "RT"
 const WM_SET: u32 = WM_APP + 31;
 const WM_SET_SECOND: u32 = WM_APP + 32;
 const WM_SET_THIRD: u32 = WM_APP + 33;
+const WM_SET_FOURTH: u32 = WM_APP + 34;
 
 /// Why a shortcut can't be the hotkey.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,9 @@ struct Hotkey {
     /// see it (a program running as administrator is in front).
     pending_third: Mutex<Option<(Option<(HOT_KEY_MODIFIERS, u32)>, Sender<Result<(), HotkeyError>>)>>,
     on_press_third: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The fourth: Win+E while rustyfiles is the default file manager, for the same times the keyboard hook cannot see the chord.
+    pending_fourth: Mutex<Option<(Option<(HOT_KEY_MODIFIERS, u32)>, Sender<Result<(), HotkeyError>>)>>,
+    on_press_fourth: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 fn hotkey() -> &'static Hotkey {
@@ -78,6 +83,8 @@ fn hotkey() -> &'static Hotkey {
             on_press_second: Mutex::new(None),
             pending_third: Mutex::new(None),
             on_press_third: Mutex::new(None),
+            pending_fourth: Mutex::new(None),
+            on_press_fourth: Mutex::new(None),
         }
     })
 }
@@ -114,6 +121,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(f) = hotkey().on_press_third.lock().as_ref() {
                 f();
             }
+            LRESULT(0)
+        }
+        WM_HOTKEY if wp.0 as i32 == ID_FOURTH => {
+            if let Some(f) = hotkey().on_press_fourth.lock().as_ref() {
+                f();
+            }
+            LRESULT(0)
+        }
+        WM_SET_FOURTH => {
+            apply_pending(hwnd, ID_FOURTH, &hotkey().pending_fourth);
             LRESULT(0)
         }
         WM_SET_THIRD => {
@@ -181,6 +198,17 @@ pub fn set_third_handler(f: impl Fn() + Send + 'static) {
 /// [`set`].
 pub fn set_third(keys: Option<&str>) -> Result<(), HotkeyError> {
     set_on(&hotkey().pending_third, WM_SET_THIRD, keys)
+}
+
+/// Where a press of the fourth hotkey (Win+E for the default file manager) goes (called on the hotkey thread; the newest caller wins).
+pub fn set_fourth_handler(f: impl Fn() + Send + 'static) {
+    *hotkey().on_press_fourth.lock() = Some(Box::new(f));
+}
+
+/// The fourth hotkey (Win+E while rustyfiles is the default file manager): makes `keys` the hotkey, or drops it. Same answer as
+/// [`set`].
+pub fn set_fourth(keys: Option<&str>) -> Result<(), HotkeyError> {
+    set_on(&hotkey().pending_fourth, WM_SET_FOURTH, keys)
 }
 
 /// "alt-space" → (MOD_ALT, VK_SPACE). A modifier is required (a bare key would be taken from
@@ -272,5 +300,13 @@ mod tests {
         assert_eq!(set_second(Some("ctrl-alt-shift-f22")), Ok(()));
         assert_eq!(set_second(None), Ok(()));
         assert_eq!(set_second(Some("space")), Err(HotkeyError::Invalid));
+    }
+
+    /// The fourth hotkey (Win+E) registers and unregisters on its own, without touching the others.
+    #[test]
+    fn registers_and_drops_the_fourth() {
+        assert_eq!(set_fourth(Some("ctrl-alt-shift-f21")), Ok(()));
+        assert_eq!(set_fourth(None), Ok(()));
+        assert_eq!(set_fourth(Some("space")), Err(HotkeyError::Invalid));
     }
 }

@@ -333,6 +333,66 @@ pub fn is_windows_start(described: &str) -> bool {
     d.contains("startmenuexperiencehost.exe") || d.contains("searchhost.exe")
 }
 
+/// What Win+E does, in whichever process caught it. In the file manager's own process: a window of its own, at the start place; in
+/// the dock: the program itself, as the dock's places do (the running rustyfiles takes it, none running starts one; "This PC" is a
+/// place we show ourselves, so this never goes to Explorer). The trait's [`Actions::open_files_window`], and also called from the
+/// registered hotkey's thread (see [`set_backup_hotkey`]), so it must not touch hook state.
+fn open_files_window_for_role(cx: &mut App) {
+    if ROLE.get() == Some(&Role::Main) {
+        // With Settings › "Open folders from other programs in a new window" off, a window that is open takes it as a tab, as it
+        // does when the dock hands Win+E over: the same way in, so the setting holds whichever process caught the key (it was
+        // a new window every time here).
+        let prefs = cx.global::<crate::settings::Settings>();
+        if !prefs.launch_in_new_window || (crate::workspace::can_restore_win_e_session(prefs) && !crate::workspace::has_browser_window(cx)) {
+            crate::workspace::route_ipc_shown(crate::workspace::WIN_E_ARG.to_string(), cx);
+            return;
+        }
+        // (in front: this program is not the one in front when the key comes, issue 367)
+        if let Some(rf_win::switcher::activate::Outcome::Flashed) = crate::open_main_window_in_front(None, cx) {
+            log::info!("win+e: Windows would not let the new window come to the front; its taskbar button flashes");
+        }
+        return;
+    }
+    crate::dock::actions::run_rustyfiles(vec![crate::workspace::WIN_E_ARG.to_string()]);
+}
+
+/// Win+E as a registered hotkey too, while the chord is ours (`win_e_wanted`).
+///
+/// WHY (issue 4033): the layer's hook runs without administrator rights, and Windows does not give such a hook the keys pressed while
+/// a program running as administrator is in front (UIPI). There the press of Win+E reached Windows, and File Explorer started: the
+/// registry key the default-file-manager setting writes is skipped by Windows' newer Win+E path anyway (issue 44), and on the
+/// reporter's PC the keyboard hook was not there to catch the chord instead. A hotkey registered with Windows is answered whatever is
+/// in front. The two never both fire: when the hook sees the chord it swallows the E, and Windows never matches the hotkey.
+/// Registering waits for the hotkey thread's answer, so it is done off the interface thread.
+pub fn set_backup_hotkey(on: bool, cx: &mut App) {
+    static WANT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let want = if on { 2 } else { 1 };
+    if WANT.swap(want, std::sync::atomic::Ordering::Relaxed) == want {
+        return;
+    }
+    if on {
+        static ROUTED: std::sync::Once = std::sync::Once::new();
+        ROUTED.call_once(|| {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            rf_win::hotkey::set_fourth_handler(move || {
+                let _ = tx.unbounded_send(());
+            });
+            cx.spawn(async move |cx| {
+                while rx.next().await.is_some() {
+                    log::info!("win+e: the registered hotkey answered (the keyboard hook did not see the chord)");
+                    cx.update(open_files_window_for_role);
+                }
+            })
+            .detach();
+        });
+    }
+    let _ = std::thread::Builder::new().name("win-e-hotkey".into()).spawn(move || {
+        if let Err(e) = rf_win::hotkey::set_fourth(on.then_some("win-e")) {
+            log::warn!("win+e could not be registered as a hotkey: {e:?}");
+        }
+    });
+}
+
 struct GpuiActions<'a> {
     cx: &'a mut App,
     shared: Arc<Shared>,
@@ -377,25 +437,7 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_files_window(&mut self) {
-        // in the file manager's own process: a window of its own, at the start place; in the dock: the program itself, as the dock's
-        // places do (the running rustyfiles takes it, none running starts one; "This PC" is a place we show ourselves, so this never
-        // goes to Explorer)
-        if ROLE.get() == Some(&Role::Main) {
-            // With Settings › "Open folders from other programs in a new window" off, a window that is open takes it as a tab, as it
-            // does when the dock hands Win+E over: the same way in, so the setting holds whichever process caught the key (it was
-            // a new window every time here).
-            let prefs = self.cx.global::<crate::settings::Settings>();
-            if !prefs.launch_in_new_window || (crate::workspace::can_restore_win_e_session(prefs) && !crate::workspace::has_browser_window(self.cx)) {
-                crate::workspace::route_ipc_shown(crate::workspace::WIN_E_ARG.to_string(), self.cx);
-                return;
-            }
-            // (in front: this program is not the one in front when the key comes, issue 367)
-            if let Some(rf_win::switcher::activate::Outcome::Flashed) = crate::open_main_window_in_front(None, self.cx) {
-                log::info!("win+e: Windows would not let the new window come to the front; its taskbar button flashes");
-            }
-            return;
-        }
-        crate::dock::actions::run_rustyfiles(vec![crate::workspace::WIN_E_ARG.to_string()]);
+        open_files_window_for_role(self.cx);
     }
 
     fn show_desktop(&mut self) {
@@ -660,6 +702,9 @@ fn apply(cx: &mut App, role: Role) {
     let host = cx.global_mut::<KeysHost>();
     host.service.set_combos(combos);
     host.service.set_win_e(win_e);
+    // (the registered hotkey answers the chord where the hook cannot see it, over a program running as administrator: issue 4033.
+    // Nothing in log-only mode: the layer decides and logs, nothing is opened)
+    let win_e_hotkey = win_e && !host.log_only;
     host.service.set_task_manager(task_manager);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
@@ -698,6 +743,9 @@ fn apply(cx: &mut App, role: Role) {
             }
         }
     }
+    // (the registered hotkey is armed with the layer: it is what catches Win+E where the hook is not given the keys, over a program
+    // running as administrator, and the only catcher left when the hook could not be had)
+    set_backup_hotkey(win_e_hotkey, cx);
 }
 
 /// Tells the Dock page whether the hook of the parts that want it could be had (one hook serves both).
@@ -728,6 +776,8 @@ fn stop_because(cx: &mut App, why: &str) {
     let mut host = cx.remove_global::<KeysHost>();
     host.service.stop_because(why);
     crate::snip::set_backup_hotkey(false, cx);
+    // (Win+E's registered hotkey went with the layer)
+    set_backup_hotkey(false, cx);
     // (the panel's keys went with the layer: the panel goes too, and the history stops listening, since nothing can open it now)
     crate::clip_panel::close(cx);
     crate::clip_panel::sync(cx);
