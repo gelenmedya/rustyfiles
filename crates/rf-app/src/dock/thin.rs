@@ -121,12 +121,13 @@ struct MonThin {
 }
 
 impl MonThin {
-    fn new(mon: MonId, enabled: bool, keep_thin_on_hover: bool) -> MonThin {
+    fn new(mon: MonId, enabled: bool, keep_thin_on_hover: bool, idle_thin: bool) -> MonThin {
         let mut grow = Presence::new(plan::hover_duration(crate::settings::animations()));
         grow.enter(0);
         let mut model = Model::new();
         model.inputs.enabled = enabled;
         model.inputs.keep_thin_on_hover = keep_thin_on_hover;
+        model.inputs.idle_thin = idle_thin;
         MonThin { mon, model, zone: None, grow, last_maximized: false, waker: None, wake_gen: 0 }
     }
 }
@@ -137,6 +138,8 @@ struct ThinHost {
     enabled: bool,
     /// The dock stays thin under the pointer while a maximised window stands on its band.
     keep_thin_on_hover: bool,
+    /// The idle switch (issue 3834): with no window open the dock keeps its thin size.
+    idle_thin: bool,
     /// Either the thin dock OR the maximised backdrop needs maximised-window tracking (`ZoomWatch`).
     watch_maximized: bool,
     /// True after `watch_maximized` turns on until the first `read_maximized` walk completes (`apply_maximized`), so
@@ -295,12 +298,13 @@ pub fn start(cx: &mut App) {
     }
     let (tx, mut rx) = unbounded::<()>();
     *KICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
-    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false, false)).collect();
+    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false, false, false)).collect();
     log::info!("dock: the thin dock starts with docks {:?}", mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     cx.set_global(ThinHost {
         mons,
         enabled: false,
         keep_thin_on_hover: false,
+        idle_thin: false,
         watch_maximized: false,
         first_read_pending: false,
         one_bar: false,
@@ -340,11 +344,12 @@ pub fn docks_changed(cx: &mut App) {
     let Some(h) = me(cx) else { return };
     let enabled = h.enabled;
     let keep_thin_on_hover = h.keep_thin_on_hover;
+    let idle_thin = h.idle_thin;
     let watch_maximized = h.watch_maximized;
     h.mons.retain(|m| ids.contains(&m.mon));
     let have: Vec<MonId> = h.mons.iter().map(|m| m.mon).collect();
     for id in rf_win::dock::monitors::new_ids(&have, &ids) {
-        h.mons.push(MonThin::new(id, enabled, keep_thin_on_hover));
+        h.mons.push(MonThin::new(id, enabled, keep_thin_on_hover, idle_thin));
     }
     log::info!("dock: the thin dock follows docks {:?}", h.mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     layout_applied(cx);
@@ -356,29 +361,32 @@ pub fn docks_changed(cx: &mut App) {
 
 /// The settings were read: follow the thin-dock and maximised-backdrop switches.
 pub fn on_settings(cx: &mut App) {
-    let (want_thin, keep_thin_on_hover, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false, false), |s| {
+    let (want_thin, keep_thin_on_hover, idle_thin, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false, false, false), |s| {
         // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
         (
             s.dock_thin_when_maximized || titles_wanted(s),
             s.dock_thin_when_maximized && s.dock_keep_thin_on_hover,
+            s.dock_thin_when_idle,
             s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always, s.dock_backdrop_hide_maximized),
             (s.dock_backdrop_always || s.dock_backdrop_hide_maximized) && s.dock_maximized_backdrop.is_on(),
         )
     });
-    let want_watch = want_thin || want_backdrop;
+    let want_watch = want_thin || want_backdrop || idle_thin;
     let Some(h) = me(cx) else { return };
-    if h.enabled == want_thin && h.keep_thin_on_hover == keep_thin_on_hover && h.watch_maximized == want_watch && h.one_bar == one_bar {
+    if h.enabled == want_thin && h.keep_thin_on_hover == keep_thin_on_hover && h.idle_thin == idle_thin && h.watch_maximized == want_watch && h.one_bar == one_bar {
         return;
     }
     h.one_bar = one_bar;
     let was_thin = h.enabled;
     h.keep_thin_on_hover = keep_thin_on_hover;
+    h.idle_thin = idle_thin;
     let was_watch = h.watch_maximized;
     h.enabled = want_thin;
     h.watch_maximized = want_watch;
     for m in &mut h.mons {
         m.model.inputs.enabled = want_thin;
         m.model.inputs.keep_thin_on_hover = keep_thin_on_hover;
+        m.model.inputs.idle_thin = idle_thin;
     }
     ENABLED.store(want_watch, Ordering::Relaxed);
     if want_watch && !was_watch {
@@ -390,6 +398,7 @@ pub fn on_settings(cx: &mut App) {
         h.watch = None;
         for m in &mut h.mons {
             m.model.inputs.maximized = false;
+            m.model.inputs.idle = false;
             m.model.inputs.near = false;
         }
     }
@@ -460,7 +469,7 @@ pub fn pointer_on_island(mon: MonId, cx: &mut App) {
     }
     let Some(h) = me(cx) else { return };
     let Some(m) = h.mon_mut(mon) else { return };
-    if m.model.inputs.enabled && m.model.inputs.maximized && !m.model.inputs.near {
+    if m.model.inputs.enabled && m.model.inputs.may_thin() && !m.model.inputs.near {
         let _ = poll(cx);
     }
 }
@@ -469,8 +478,9 @@ pub fn pointer_on_island(mon: MonId, cx: &mut App) {
 
 /// What a walk asks: each dock, its monitor, and the full glass a docked window is measured against (`host::full_glass_span_on`: the
 /// middle island's, and the side islands' too when they are as tall as it).
-fn what_to_ask(cx: &mut App) -> Vec<(MonId, isize, Option<rf_win::dock::layout::Rect>, rf_win::dock::layout::DockEdge)> {
-    host::dock_monitors(cx).into_iter().map(|(id, m)| (id, m.handle, host::full_glass_span_on(id, cx), host::dock_edge(cx))).collect()
+fn what_to_ask(cx: &mut App, want_open: bool) -> Vec<(MonId, isize, Option<rf_win::dock::layout::Rect>, rf_win::dock::layout::DockEdge, bool)> {
+    let edge = host::dock_edge(cx);
+    host::dock_monitors(cx).into_iter().map(|(id, m)| (id, m.handle, host::full_glass_span_on(id, cx), edge, want_open)).collect()
 }
 
 /// A walk over the windows, off the UI thread; at most one at a time. One question for each dock's monitor.
@@ -484,20 +494,22 @@ fn read_maximized(cx: &mut App) {
         return;
     }
     h.reading = true;
+    // (the idle switch asks the walk after the open windows as well: a desktop with none counts as one with a window on the band)
+    let want_open = h.idle_thin;
     cx.spawn(async move |cx| {
         loop {
             // (asked anew for every walk: a dock may have come, gone or changed its size since the last one)
-            let asked = cx.update(what_to_ask);
-            let seen: Vec<(MonId, bool, bool)> = cx
+            let asked = cx.update(|cx| what_to_ask(cx, want_open));
+            let seen: Vec<(MonId, bool, bool, bool)> = cx
                 .background_executor()
                 .spawn(async move {
                     asked
                         .into_iter()
-                        .map(|(id, handle, glass, edge)| {
+                        .map(|(id, handle, glass, edge, want_open)| {
                             // (the home dock follows the primary monitor, whichever handle it has now)
                             let handle = if id.is_home() { rf_win::dock::primary_monitor().map_or(handle, |p| p.handle) } else { handle };
-                            let (on_band, zoomed) = zoomwatch::band_on_edge(handle, glass, edge);
-                            (id, on_band, zoomed)
+                            let (on_band, zoomed, open) = zoomwatch::band_on_edge(handle, glass, edge, want_open);
+                            (id, on_band, zoomed, open)
                         })
                         .collect()
                 })
@@ -512,7 +524,7 @@ fn read_maximized(cx: &mut App) {
 }
 
 /// The answer of a walk. True: events came meanwhile, walk again.
-fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
+fn apply_maximized(seen: Vec<(MonId, bool, bool, bool)>, cx: &mut App) -> bool {
     let Some(h) = me(cx) else { return false };
     let again = std::mem::take(&mut h.read_again);
     if !again || !h.watch_maximized {
@@ -525,15 +537,23 @@ fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
     let thin_on = h.enabled;
     let one_bar = h.one_bar;
     let mut changed = Vec::new();
-    for (id, now, zoomed) in seen {
+    for (id, now, zoomed, open) in seen {
         // (the one-bar style: as if a window stood on every band, see `ThinHost::one_bar`)
         let now = now || one_bar;
+        let idle = h.idle_thin && !open;
         // (at info, and a dock the walk asked about but that has no thin state of its own at warn: on a second monitor the thin dock and
         // the one bar did not follow a maximised window that the walk itself does find, 2026-12-12, and this is where the two part)
         let Some(m) = h.mon_mut(id) else {
             log::warn!("dock: the walk asked about dock {} but the thin dock keeps no state for it", id.0);
             continue;
         };
+        if m.model.inputs.idle != idle {
+            m.model.inputs.idle = idle;
+            log::info!("dock: the desktop of dock {} is {} (issue 3834)", id.0, if idle { "idle" } else { "in use" });
+            if !changed.contains(&id) {
+                changed.push(id);
+            }
+        }
         if m.model.inputs.maximized != now {
             m.model.inputs.maximized = now;
             if !now {
@@ -973,6 +993,16 @@ mod tests {
         assert!(!back.dock_thin_when_maximized);
         assert!(Settings::parse_lenient_pub("dock_thin_when_maximized = 3
 ").unwrap().dock_thin_when_maximized, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn the_idle_switch_is_off_by_default_and_round_trips() {
+        use crate::settings::Settings;
+        assert!(!Settings::default().dock_thin_when_idle);
+        let on = Settings { dock_thin_when_idle: true, ..Default::default() };
+        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_thin_when_idle);
+        assert!(!Settings::parse_lenient_pub("dock_thin_when_idle = 3\n").unwrap().dock_thin_when_idle, "a wrong value falls back to the default");
     }
 
     #[test]

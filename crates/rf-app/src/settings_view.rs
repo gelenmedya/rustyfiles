@@ -386,6 +386,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Düz arka plan", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü"),
     ("Simge büyütme", "zoom magnify hover grow bigger animation icons taskbar yakınlaştır büyüt büyüme hover animasyon simge görev çubuğu"),
     ("Pencere büyütüldüğünde dock'u incelt", "zoom grow hover bigger smaller shrink taskbar animation maximized büyüme küçülme görev çubuğu animasyon"),
+    ("Pencere yokken dock ince kalsın", "idle no window open thin stays smaller taskbar bos bosta pencere yok ince kucuk kalsin görev çubuğu"),
     ("Windows görev çubuğu tamamen gizli kalsın", "taskbar slides pops up auto-hide autohide windows taskbar shows görev çubuğu otomatik gizle çıkıyor beliriyor"),
     ("Dock'u otomatik gizle", "taskbar auto-hide autohide hide görev çubuğu otomatik gizle sakla"),
     ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),

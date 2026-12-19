@@ -258,9 +258,15 @@ pub struct Inputs {
     pub enabled: bool,
     /// Keep a maximised window's dock thin even when the pointer is over it.
     pub keep_thin_on_hover: bool,
+    /// The setting "Pencere yokken dock ince kalsın" (issue 3834): the dock also keeps its thin size when no window is open. It
+    /// refines the thin dock, so it does something only while `enabled` is on.
+    pub idle_thin: bool,
     /// A window the user can see stands on the band on the dock's monitor: a maximised one, or one docked to the band's edge under
     /// the dock ([`counts_as_maximized`]).
     pub maximized: bool,
+    /// No window the user can see is open on the dock's monitor (issue 3834): the desktop is idle. With `idle_thin` on, the idle
+    /// desktop counts as one with a window standing on the band.
+    pub idle: bool,
     /// A window the user can see is MAXIMISED on the dock's monitor (a window only docked to the band does not count): what the
     /// backdrop's "hide when maximized" switch follows, so a snapped window does not hide the bar.
     pub zoomed: bool,
@@ -268,6 +274,14 @@ pub struct Inputs {
     pub near: bool,
     /// A panel, a menu or a hover preview of the dock is open, or a press is on the dock.
     pub open: bool,
+}
+
+impl Inputs {
+    /// Whether the facts leave the rule anything to thin: a window stands on the band, or the idle switch counts the empty
+    /// desktop as one.
+    pub fn may_thin(&self) -> bool {
+        self.maximized || (self.idle_thin && self.idle)
+    }
 }
 
 /// The answer of [`Follower::step`].
@@ -299,8 +313,9 @@ impl Follower {
 
     /// One look at the facts at `now` (ms, any clock that only goes forward).
     pub fn step(&mut self, now: u64, i: Inputs) -> Verdict {
-        // no setting or no maximised window: the dock of today, at once (a window restored gives the room back as it goes)
-        if !i.enabled || !i.maximized {
+        // no setting, or nothing that makes the dock thin (a window on the band, or the idle desktop with the switch on): the
+        // dock of today, at once (a window restored gives the room back as it goes)
+        if !i.enabled || !i.may_thin() {
             self.thin = false;
             self.away_since = None;
             self.seen_since = None;
@@ -429,7 +444,7 @@ impl Model {
     /// Whether the cursor and the open panels must be looked at on a timer: while a window stands on the band, and only then (with
     /// none the dock is full and nothing follows the pointer). The band is no reason to look: it does not change with what is seen.
     pub fn needs_polling(&self) -> bool {
-        self.inputs.enabled && self.inputs.maximized
+        self.inputs.enabled && self.inputs.may_thin()
     }
 
     /// One look of the poller at the cursor and at what is open. `inside`: the cursor is in the [`Zone`] (`None`: the zone is not
@@ -438,7 +453,7 @@ impl Model {
     pub fn observe(&mut self, inside: Option<bool>, button: bool, open: bool) -> bool {
         let near = match inside {
             _ if self.inputs.keep_thin_on_hover => false,
-            _ if !self.inputs.maximized => false,
+            _ if !self.inputs.may_thin() => false,
             // (a press that began on the dock and slipped out of the zone: still near)
             Some(inside) => inside || (button && self.inputs.near),
             None => self.inputs.near,
@@ -460,7 +475,7 @@ impl Model {
         }
         let mut waiting = false;
         let inside = match (inside, at) {
-            (Some(true), Some((x, y))) if self.inputs.maximized && !self.inputs.near => {
+            (Some(true), Some((x, y))) if self.inputs.may_thin() && !self.inputs.near => {
                 if button || self.intent.inside(now, x, y, slack) {
                     Some(true)
                 } else {
@@ -513,7 +528,19 @@ pub struct WinFacts {
 /// under the dock: the windows a taskbar button belongs to, by the same style rules as the task list (`tasklist::style_is_task`),
 /// visible, not minimised, not cloaked, not ours, not the shell's.
 pub fn counts_as_maximized(f: &WinFacts) -> bool {
-    (f.zoomed || f.docked) && f.visible && !f.minimized && !f.cloaked && !f.own && !f.shell && f.on_dock_monitor && crate::tasklist::style_is_task(f.has_owner, f.ex_style)
+    (f.zoomed || f.docked) && is_user_window(f)
+}
+
+/// Whether this window is a window the user can see that is OPEN on the dock's monitor, by the same style rules as
+/// [`counts_as_maximized`] without the standing-on-the-band part: a window a taskbar button belongs to, visible, not minimised,
+/// not cloaked, not ours, not the shell's. Issue 3834: the idle switch counts a desktop with none of these as one with a window
+/// standing on the band, so the thin dock keeps its thin size there.
+pub fn counts_as_open(f: &WinFacts) -> bool {
+    is_user_window(f)
+}
+
+fn is_user_window(f: &WinFacts) -> bool {
+    f.visible && !f.minimized && !f.cloaked && !f.own && !f.shell && f.on_dock_monitor && crate::tasklist::style_is_task(f.has_owner, f.ex_style)
 }
 
 /// Whether a window that is not maximised is DOCKED TO THE BAND'S EDGE UNDER THE DOCK: its rectangle ends at the work area's bottom
@@ -664,6 +691,46 @@ mod tests {
         f.step(1_000, on(true, false, false));
         assert!(f.thin());
         assert!(!f.step(1_001, Inputs { enabled: false, ..on(true, false, false) }).thin);
+    }
+
+    #[test]
+    fn the_idle_desktop_counts_as_a_window_on_the_band_only_with_the_switch_on() {
+        let mut f = Follower::new();
+        // the switch off: an idle desktop is the dock of today
+        let off = Inputs { enabled: true, idle: true, ..on(false, false, false) };
+        assert_eq!(f.step(0, off), Verdict { thin: false, wake_at: None });
+        // the switch on: the idle desktop keeps the dock thin, like a window on the band does
+        let idle = Inputs { enabled: true, idle_thin: true, idle: true, ..on(false, false, false) };
+        assert_eq!(f.step(1_000, idle), Verdict { thin: true, wake_at: None });
+        assert_eq!(f.step(60_000, idle), Verdict { thin: true, wake_at: None });
+        // a window opens: full at once (a window restored gives the room back as it goes)
+        let busy = Inputs { enabled: true, idle_thin: true, idle: false, ..on(false, false, false) };
+        assert_eq!(f.step(60_001, busy), Verdict { thin: false, wake_at: None });
+        // and the pointer coming to rest on the idle-thin dock grows it, as on a maximised window
+        let mut m = Model::new();
+        m.inputs.enabled = true;
+        m.inputs.idle_thin = true;
+        m.inputs.idle = true;
+        assert_eq!(m.observe_pointer(0, Some((100, 500)), Some(true), false, false, 5), (false, true));
+        assert_eq!(m.observe_pointer(1_000, Some((100, 500)), Some(true), false, false, 5), (true, false), "at rest for 50 ms: near");
+        assert!(m.inputs.near);
+        // the switch alone does nothing: the thin dock must be on as well
+        let mut f = Follower::new();
+        assert_eq!(f.step(0, Inputs { idle_thin: true, idle: true, ..Inputs::default() }), Verdict { thin: false, wake_at: None });
+    }
+
+    #[test]
+    fn an_open_window_is_the_same_window_without_the_standing_on_the_band() {
+        let open = WinFacts { visible: true, on_dock_monitor: true, ..Default::default() };
+        assert!(counts_as_open(&open));
+        assert!(!counts_as_maximized(&open));
+        assert!(!counts_as_open(&WinFacts { visible: true, ..Default::default() }), "on another monitor");
+        assert!(!counts_as_open(&WinFacts { visible: true, on_dock_monitor: true, cloaked: true, ..Default::default() }));
+        assert!(!counts_as_open(&WinFacts { visible: true, on_dock_monitor: true, minimized: true, ..Default::default() }));
+        assert!(!counts_as_open(&WinFacts { visible: true, on_dock_monitor: true, own: true, ..Default::default() }));
+        assert!(!counts_as_open(&WinFacts { visible: true, on_dock_monitor: true, shell: true, ..Default::default() }));
+        // a maximised window is both
+        assert!(counts_as_open(&WinFacts { visible: true, on_dock_monitor: true, zoomed: true, ..Default::default() }));
     }
 
     // ---- all of it together

@@ -32,7 +32,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use super::layout::Rect;
-use super::thin::{WinFacts, counts_as_maximized};
+use super::thin::{WinFacts, counts_as_maximized, counts_as_open};
 
 const WS_MAXIMIZE: u32 = 0x0100_0000;
 const WS_CHILD: u32 = 0x4000_0000;
@@ -312,25 +312,32 @@ pub fn stands_on_band(monitor: isize, glass: Option<Rect>) -> bool {
 }
 
 pub fn stands_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout::DockEdge) -> bool {
-    band_on_edge(monitor, glass, position).0
+    band_on_edge(monitor, glass, position, false).0
 }
 
 /// [`stands_on_edge`], and also whether the window that stands there is MAXIMISED: `.1` ignores a window that is only docked to the
 /// band's edge (snapped to a half or a quarter, or pushed against it), which the backdrop's "hide when maximized" switch must not
-/// count (an invisible Explorer frame docked to the work area hid the bar for good).
-pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout::DockEdge) -> (bool, bool) {
+/// count (an invisible Explorer frame docked to the work area hid the bar for good). With `want_open` the third answer says
+/// whether ANY window the user can see is open on the monitor (`thin::counts_as_open`); the walk then reads every window's facts
+/// instead of stopping at the first one on the band, which the thin dock's idle switch asks for (issue 3834): without it the walk
+/// costs what it always did.
+pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout::DockEdge, want_open: bool) -> (bool, bool, bool) {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
     use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
     use windows::core::BOOL;
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         let walk = unsafe { &mut *(l.0 as *mut Walk) };
-        if let Some(facts) = facts_of(h, walk)
-            && counts_as_maximized(&facts)
-        {
-            walk.found = true;
-            walk.zoomed |= facts.zoomed;
-            // (a docked window may come before the maximised one: stop only when both answers are in)
-            if walk.zoomed {
+        if let Some(facts) = facts_of(h, walk) {
+            if counts_as_maximized(&facts) {
+                walk.found = true;
+                walk.zoomed |= facts.zoomed;
+            }
+            if walk.want_open && counts_as_open(&facts) {
+                walk.open = true;
+            }
+            // (a docked window may come before the maximised one: stop only when both answers are in; when the open windows are
+            // asked after as well, only when all three are)
+            if walk.zoomed && (!walk.want_open || walk.open) {
                 return BOOL(0);
             }
         }
@@ -341,11 +348,11 @@ pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some(Edge { work_bottom: if position == super::layout::DockEdge::Right { mi.rcWork.right } else { mi.rcWork.bottom }, glass: super::layout::edge_axes(glass, position), position })
     });
-    let mut walk = Walk { monitor, pid: std::process::id(), edge, found: false, zoomed: false };
+    let mut walk = Walk { monitor, pid: std::process::id(), edge, found: false, zoomed: false, open: false, want_open };
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut walk as *mut Walk as isize));
     }
-    (walk.found, walk.zoomed)
+    (walk.found, walk.zoomed, walk.open)
 }
 
 /// The bottom of the monitor's work area and the middle island's full glass: what a docked window is measured against.
@@ -363,6 +370,10 @@ struct Walk {
     found: bool,
     /// A found window was maximised, not merely docked.
     zoomed: bool,
+    /// A window the user can see is open on the monitor (only looked for when `want_open`).
+    open: bool,
+    /// The walk was asked for the open windows as well (issue 3834).
+    want_open: bool,
 }
 
 /// Whether a window that is not maximised is docked to the edge under the dock (`thin::docked_under`). The cheap rejections first: no
@@ -417,7 +428,8 @@ fn facts_of(h: HWND, walk: &Walk) -> Option<WinFacts> {
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
         let zoomed = style & WS_MAXIMIZE != 0;
         let docked = !zoomed && is_docked(h, style, walk.edge);
-        if !zoomed && !docked {
+        // (the walk that asks after the open windows needs every window's facts; the others stop at the cheap rejection, as always)
+        if !zoomed && !docked && !walk.want_open {
             return None;
         }
         let mut cloaked: u32 = 0;

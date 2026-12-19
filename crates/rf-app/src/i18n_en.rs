@@ -2822,6 +2822,8 @@ pub const EN: &[(&str, &str)] = &[
         "Apps that never make the dock hide as for a full-screen game (for example FL64.exe, Lightshot.exe)",
     ),
     ("Pencere büyütüldüğünde dock'u incelt", "Make the dock thin when a window is maximized"),
+    ("Pencere yokken dock ince kalsın", "Keep the dock thin when no window is open"),
+    ("Hiç pencere açık değilken orta ada yan adalar kadar ince kalsın; bir pencere açılınca eski boyutuna döner. \"Pencere büyütüldüğünde dock'u incelt\" açıkken işe yarar.", "While no window is open the middle island stays as thin as the side islands; it returns to its full size when a window opens. Works together with \"Make the dock thin when a window is maximized\"."),
     ("Ekranda büyütülmüş bir pencere varken orta ada yan adalar kadar inceleşir ve pencere o kadar yer kazanır; fareyi yaklaştırınca eski boyutuna döner.", "While a window is maximized on the screen the middle island shrinks to the height of the side islands and the window gains that room; it grows back when the pointer comes near."),
     ("İşaretçi üzerindeyken ince kalsın", "Keep the dock thin under the pointer"),
     ("Açıkken, büyütülmüş bir pencere varken fare orta adaya gelse bile dock tam yüksekliğe dönmez. Simge büyütme ayarı etkilenmez.", "When on, the dock does not return to full height when the pointer reaches the middle island while a window is maximized. Icon magnification remains controlled by its own setting."),

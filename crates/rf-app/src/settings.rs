@@ -2039,6 +2039,10 @@ pub struct Settings {
     pub dock_keep_thin_on_hover: bool,
     /// Opt-in: contract the middle island horizontally while thin.
     pub dock_compact_when_thin: bool,
+    /// With the thin dock on, the middle island also keeps its thin size when no window the user can see is open on the dock's
+    /// monitor (off; issue 3834: it grew back to its full size on an idle desktop). The pointer coming near still grows it, and
+    /// the band does not follow the windows either way.
+    pub dock_thin_when_idle: bool,
     /// In the One bar style at the bottom the middle island is a row of task buttons, a running app's with its window's title, that
     /// stays as thin as the bar. Off: the icons, as always.
     pub dock_window_titles: bool,
@@ -2616,6 +2620,7 @@ impl Default for Settings {
             dock_thin_when_maximized: true,
             dock_keep_thin_on_hover: false,
             dock_compact_when_thin: false,
+            dock_thin_when_idle: false,
             dock_window_titles: false,
             dock_window_title_size: DOCK_WINDOW_TITLE_SIZE,
             dock_start_recommended: true,
