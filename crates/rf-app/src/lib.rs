@@ -163,6 +163,7 @@ mod settings_risky;
 mod settings_search;
 mod settings_spec;
 mod spring_load;
+mod arke_import;
 mod suggest;
 mod notices;
 mod settings_view;
