@@ -29,6 +29,17 @@ extension AppSettings {
             NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchHotKey"])
         }
     }
+
+    /// HyperSearch keeps what was opened in it, for Recent and Best match (HyperSearchMemory).
+    /// Off until it is switched on, and switching it off deletes what was kept.
+    static var hyperSearchRemember: Bool {
+        get { UserDefaults.standard.bool(forKey: "hyperSearchRemember") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hyperSearchRemember")
+            if !newValue { HyperSearchMemory.wipe() }
+            NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchRemember"])
+        }
+    }
 }
 
 // MARK: - a question to Spotlight's index
@@ -138,7 +149,7 @@ enum HyperSearchMatch {
         return "*" + plain + "*"
     }
 
-    private static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+    static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
 
     /// How a name has a word, whatever its case and accents: 3 the name starts with it, 2 a
     /// word of the name starts with it, 1 it is inside, 0 it is not there.
@@ -218,11 +229,15 @@ enum HyperSearchMatch {
         let whole: Int
         /// The command palette's measure for each word, added up.
         let score: Int
+        /// What use lifts it by: how often and how lately it was opened, and whether it was
+        /// chosen for these letters (HyperSearchMemory.Lift).
+        var lift = 0
     }
 
-    /// Best first: the apps, then how the name has the words, then the item nearer the top of
-    /// the disk, then a word that is the whole name, then the palette's measure, then by path so
-    /// that the order holds still from one batch to the next. The apps are a section of their
+    /// Best first: the apps, then how the name has the words and what use lifts it by, then the
+    /// item nearer the top of the disk, then a word that is the whole name, then the palette's
+    /// measure, then by path so that the order holds still from one batch to the next. The apps
+    /// are a section of their
     /// own above the files, as on Windows (quick_search.rs `Section`): with "settings" typed,
     /// System Settings was behind every settings.gradle.kts, because the file's name starts
     /// with the word and the app's second word does. Nearness comes before the finer measures:
@@ -230,7 +245,11 @@ enum HyperSearchMatch {
     /// and "docs" deep inside the projects, and out of the list.
     static func before(_ a: Ranked, _ b: Ranked) -> Bool {
         if a.isApp != b.isApp { return a.isApp }
-        if a.match != b.match { return a.match > b.match }
+        // a step of `match` is worth 200 of the lift, as a step of the Windows app's measure is
+        // (quick_search.rs `score_folded`: 800 for the name's start, 600 for a word's): one
+        // choice for these letters (277) puts the item above one with a better name
+        let am = a.match * 200 + a.lift, bm = b.match * 200 + b.lift
+        if am != bm { return am > bm }
         if a.depth != b.depth { return a.depth < b.depth }
         if a.whole != b.whole { return a.whole > b.whole }
         if a.score != b.score { return a.score > b.score }
@@ -240,14 +259,15 @@ enum HyperSearchMatch {
     /// The list after a batch: the batch's paths and apps that are kept join the best so far,
     /// in order, and the list is cut to `kept`. `appName` is the name macOS shows for an app.
     static func merge(_ best: [Ranked], with paths: [String], apps: [String] = [], words: [String], home: String,
-                      appName: (String) -> String = { ($0 as NSString).lastPathComponent }, isPackage: (String) -> Bool) -> [Ranked] {
+                      appName: (String) -> String = { ($0 as NSString).lastPathComponent }, lift: (String) -> Int = { _ in 0 },
+                      isPackage: (String) -> Bool) -> [Ranked] {
         var all = best
         // `name` is measured against the words, `shown` is listed
         func add(_ path: String, _ name: String, isApp: Bool, shown: String? = nil) {
             all.append(Ranked(
                 path: path, name: shown ?? name, isApp: isApp, match: words.reduce(0) { $0 + match(name, $1) }, depth: path.split(separator: "/").count,
                 whole: words.filter { isName(name, $0) }.count,
-                score: words.reduce(0) { $0 + (CommandPalette.score($1, name) ?? 0) }))
+                score: words.reduce(0) { $0 + (CommandPalette.score($1, name) ?? 0) }, lift: lift(path)))
         }
         for path in paths where keeps(path, home: home, isPackage: isPackage) {
             let name = (path as NSString).lastPathComponent
@@ -334,6 +354,309 @@ enum HyperSearchApps {
     }
 }
 
+// MARK: - what was opened, and for what
+
+/// What HyperSearch remembers, as the Windows app does (quick_search.rs `Use` and `Pick`): how
+/// often and how lately each item was opened, and which item was opened after which letters.
+/// The use lifts an item in its section, and the items used most fill Recent while nothing is
+/// typed. The choices answer what the user means by a few letters: "no" matches Notes and
+/// Numbers alike, and the one opened after "no" the last times becomes the first row, under
+/// "Best match". A choice counts in full for the letters it was made with, less for a shorter
+/// or a longer text that starts the same way, and fades over months. Only kept while
+/// `hyperSearchRemember` is on, in Application Support/rustyfiles/hypersearch.json; a row's key
+/// is its path. The file is read and written in the background.
+@MainActor
+enum HyperSearchMemory {
+    struct Use: Codable, Equatable, Sendable {
+        var count: Int
+        /// Seconds since 1970.
+        var last: Double
+        /// What the row showed: an app's name as macOS shows it.
+        var name: String
+        var isApp: Bool
+    }
+
+    struct Pick: Codable, Equatable, Sendable {
+        var count: Int
+        var last: Double
+    }
+
+    struct Store: Codable, Equatable {
+        var uses: [String: Use] = [:]
+        /// The folded typed text -> the key of what was opened -> the choice.
+        var picks: [String: [String: Pick]] = [:]
+    }
+
+    /// The Windows app's numbers (quick_search.rs): how many typed texts are kept and how many
+    /// choices under each, how long a typed text is kept (a longer one is a sentence, not a
+    /// habit), what a choice is worth for a text that is longer or shorter than the one it was
+    /// made with, how many days halve it, and the weight from which an item is the best match:
+    /// one choice for these very letters within about two months, or more than one for letters
+    /// that start the same way.
+    nonisolated static let maxPickTexts = 400, maxPicksPerText = 6, maxPickChars = 48
+    nonisolated static let typedMore = 0.6, typedLess = 0.4, halfDays = 60.0, bestMin = 0.5
+    /// A long tail of items opened once is not worth keeping.
+    nonisolated static let maxUses = 600, keptUses = 500
+    nonisolated static let recentCount = 8
+
+    /// The self-test points it into its scratch folder.
+    static var file: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("rustyfiles", isDirectory: true)
+        return dir.appendingPathComponent("hypersearch.json")
+    }() { didSet { drop() } }
+
+    /// Reads and writes the file, one after the other: the last change is the one on the disk.
+    private static let disk = DispatchQueue(label: "rustyfiles.hypersearch.memory")
+
+    /// What may be kept: items on the disk. A web address can hold private parameters, so none
+    /// is written, and one in an older file is not taken over.
+    nonisolated static func keeps(_ key: String) -> Bool { key.hasPrefix("/") }
+
+    /// The file, entry by entry: one this version cannot read does not cost the others
+    /// (quick_search.rs `with_store`). `refused`: the file has keys that may not be kept.
+    nonisolated static func decode(_ data: Data) -> (store: Store, refused: Bool) {
+        guard let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (Store(), false) }
+        var refused = false
+        func entries<T: Decodable>(_ any: Any?, _ valid: (T) -> Bool) -> [String: T] {
+            var out: [String: T] = [:]
+            for (key, value) in (any as? [String: Any]) ?? [:] {
+                guard keeps(key) else {
+                    refused = true
+                    continue
+                }
+                // `data(withJSONObject:)` ends the app on a null or a lone number instead of throwing
+                guard JSONSerialization.isValidJSONObject(value), let data = try? JSONSerialization.data(withJSONObject: value),
+                      let entry = try? JSONDecoder().decode(T.self, from: data), valid(entry) else { continue }
+                out[key] = entry
+            }
+            return out
+        }
+        // (a count outside these has no logarithm, or no room for one more)
+        let counts = 1...1_000_000_000
+        var s = Store()
+        s.uses = entries(all["uses"]) { (u: Use) in counts.contains(u.count) && u.last.isFinite }
+        s.picks = ((all["picks"] as? [String: Any]) ?? [:]).compactMapValues { value in
+            let chosen = entries(value) { (p: Pick) in counts.contains(p.count) && p.last.isFinite }
+            return chosen.isEmpty ? nil : chosen
+        }
+        return (s, refused)
+    }
+
+    /// nil until the file has been read.
+    private static var loaded: Store?
+    /// Counts the files and wipes: a reading that began before the last one is dropped.
+    private static var age = 0
+    private static var loading = false
+    /// Changes made before the file was read; they are applied to what it has.
+    private static var edits: [(inout Store) -> Void] = []
+
+    /// Empty until the file has been read, and while nothing is remembered.
+    static var store: Store { AppSettings.hyperSearchRemember ? loaded ?? Store() : Store() }
+
+    /// What is kept is known: the file was read, or nothing is remembered.
+    static var ready: Bool { !AppSettings.hyperSearchRemember || loaded != nil }
+
+    /// Reads the file in the background, once; the open panel is told when it is there.
+    static func load() {
+        guard AppSettings.hyperSearchRemember, loaded == nil, !loading else { return }
+        loading = true
+        let id = age, source = file
+        disk.async {
+            let read = (try? Data(contentsOf: source)).map(decode)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard id == age else { return }
+                    var s = read?.store ?? Store()
+                    edits.forEach { $0(&s) }
+                    let write = !edits.isEmpty || read?.refused == true
+                    drop()
+                    loaded = s
+                    if write { save(s) }
+                    HyperSearch.memoryRead()
+                }
+            }
+        }
+    }
+
+    private static func change(_ edit: @escaping (inout Store) -> Void) {
+        guard AppSettings.hyperSearchRemember else { return }
+        guard var s = loaded else {
+            edits.append(edit)
+            return load()
+        }
+        edit(&s)
+        loaded = s
+        save(s)
+    }
+
+    private static func save(_ s: Store) {
+        let target = file
+        disk.async {
+            try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(s).write(to: target, options: .atomic)
+        }
+    }
+
+    private static func drop() {
+        age += 1
+        loading = false
+        loaded = nil
+        edits = []
+    }
+
+    /// Nothing is remembered any more: the file goes too.
+    static func wipe() {
+        drop()
+        let target = file
+        disk.async { try? FileManager.default.removeItem(at: target) }
+    }
+
+    /// What lifts each item for one typed text, handed to the search's queue.
+    struct Lift: Sendable {
+        var uses: [String: Use] = [:]
+        var weights: [String: Double] = [:]
+        var now = Date().timeIntervalSince1970
+
+        func callAsFunction(_ key: String) -> Int {
+            (uses[key].map { boost($0, now: now) } ?? 0) + (weights[key].map { points($0) } ?? 0)
+        }
+    }
+
+    static func lift(_ typed: String) -> Lift {
+        let s = store, now = Date().timeIntervalSince1970
+        return Lift(uses: s.uses, weights: weights(s.picks, pickText(typed), now: now), now: now)
+    }
+
+    /// The item was opened after `typed`: its use is counted and the choice is kept.
+    static func remember(_ row: HyperSearchRow, typed: String) {
+        guard keeps(row.key) else { return }
+        let now = Date().timeIntervalSince1970
+        change {
+            noteUse(&$0.uses, key: row.key, name: row.name, isApp: row.isApp, now: now)
+            noteChoice(&$0.picks, typed: typed, key: row.key, now: now)
+        }
+    }
+
+    /// Takes one item (its key) or all of them out of the memory, its use and every choice of
+    /// it (the Windows app's issue 1230); no file is touched.
+    static func forget(_ key: String?) { change { forget(&$0, key: key) } }
+
+    /// The items used most, for Recent: the strongest first. Whether they are still there is
+    /// looked at when their rows are made.
+    static func recent() -> [(key: String, use: Use)] {
+        let now = Date().timeIntervalSince1970
+        return store.uses.map { (key: $0.key, use: $0.value) }.sorted {
+            let a = boost($0.use, now: now), b = boost($1.use, now: now)
+            return a != b ? a > b : $0.use.last > $1.use.last
+        }
+    }
+
+    /// How much use lifts an item: it grows with the count and fades over weeks without use.
+    nonisolated static func boost(_ u: Use, now: Double) -> Int {
+        let days = max(now - u.last, 0) / 86_400
+        return Int(min(log1p(Double(u.count)) * 60 / (1 + days / 14), 240))
+    }
+
+    /// What a choice's weight lifts an item by in its section: 277 for one fresh choice, more
+    /// than a step of `match` (200), up to 800.
+    nonisolated static func points(_ weight: Double) -> Int {
+        Int(min(log1p(max(weight, 0)) * 400, 800))
+    }
+
+    /// The typed text as the choices know it: folded as the matching folds it, without the
+    /// spaces around it, and not longer than a habit is.
+    nonisolated static func pickText(_ typed: String) -> String {
+        String(HyperSearchMatch.fold(typed.trimmingCharacters(in: .whitespacesAndNewlines)).prefix(maxPickChars))
+    }
+
+    nonisolated static func noteUse(_ uses: inout [String: Use], key: String, name: String, isApp: Bool, now: Double) {
+        var u = uses[key] ?? Use(count: 0, last: 0, name: name, isApp: isApp)
+        u.count += 1
+        u.last = now
+        u.name = name
+        u.isApp = isApp
+        uses[key] = u
+        if uses.count > maxUses {
+            let weakest = uses.sorted { (boost($0.value, now: now), $0.value.last) < (boost($1.value, now: now), $1.value.last) }
+            for (k, _) in weakest.prefix(uses.count - keptUses) { uses.removeValue(forKey: k) }
+        }
+    }
+
+    /// Notes that `key` was opened after `typed`; false when nothing was typed. The weakest
+    /// choice of a text goes when it has more than `maxPicksPerText`, and the texts not chosen
+    /// from for the longest go when there are more than `maxPickTexts`.
+    @discardableResult
+    nonisolated static func noteChoice(_ picks: inout [String: [String: Pick]], typed: String, key: String, now: Double) -> Bool {
+        let q = pickText(typed)
+        guard !q.isEmpty else { return false }
+        var chosen = picks[q] ?? [:]
+        var p = chosen[key] ?? Pick(count: 0, last: 0)
+        p.count += 1
+        p.last = now
+        chosen[key] = p
+        while chosen.count > maxPicksPerText,
+              let weakest = chosen.filter({ $0.key != key }).min(by: { ($0.value.count, $0.value.last) < ($1.value.count, $1.value.last) }) {
+            chosen.removeValue(forKey: weakest.key)
+        }
+        picks[q] = chosen
+        if picks.count > maxPickTexts {
+            let byAge = picks.map { (last: $0.value.values.map(\.last).max() ?? 0, text: $0.key) }.sorted { $0.last < $1.last }
+            for old in byAge.prefix(picks.count - maxPickTexts * 9 / 10) { picks.removeValue(forKey: old.text) }
+        }
+        return true
+    }
+
+    /// What the choices say for the folded text `q`: each item chosen for these letters, or for
+    /// letters that start the same way, and how much speaks for it.
+    nonisolated static func weights(_ picks: [String: [String: Pick]], _ q: String, now: Double) -> [String: Double] {
+        var out: [String: Double] = [:]
+        guard !q.isEmpty else { return out }
+        for (typed, chosen) in picks {
+            let closeness = typed == q ? 1 : typed.hasPrefix(q) ? typedMore : q.hasPrefix(typed) ? typedLess : 0
+            guard closeness > 0 else { continue }
+            for (key, p) in chosen {
+                out[key, default: 0] += closeness * Double(p.count) * pow(0.5, max(now - p.last, 0) / 86_400 / halfDays)
+            }
+        }
+        return out
+    }
+
+    /// Which of the listed items is the best match: the one the choices speak for most, from
+    /// `bestMin` on; of two alike, the one higher in the list.
+    nonisolated static func best(_ keys: [String], weights: [String: Double]) -> Int? {
+        var found: (index: Int, weight: Double)?
+        for (i, key) in keys.enumerated() {
+            if let w = weights[key], w >= bestMin, w > (found?.weight ?? 0) { found = (i, w) }
+        }
+        return found?.index
+    }
+
+    nonisolated static func forget(_ s: inout Store, key: String?) {
+        guard let key else { return s = Store() }
+        s.uses.removeValue(forKey: key)
+        for text in Array(s.picks.keys) {
+            s.picks[text]?.removeValue(forKey: key)
+            if s.picks[text]?.isEmpty == true { s.picks.removeValue(forKey: text) }
+        }
+    }
+}
+
+/// The parts of HyperSearch's list, in their order (quick_search.rs `Section`).
+enum HyperSearchSection: Int, Comparable {
+    case recent, best, apps, files
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: String(localized: "Recent")
+        case .best: String(localized: "Best match")
+        case .apps: String(localized: "Apps")
+        case .files: String(localized: "Files and folders")
+        }
+    }
+}
+
 /// One row of HyperSearch's list.
 struct HyperSearchRow {
     let url: URL
@@ -344,47 +667,103 @@ struct HyperSearchRow {
     /// A folder that opens as one (a package is one item, so an app starts with Return).
     let isFolder: Bool
     let icon: NSImage
+    var section: HyperSearchSection
+
+    /// What HyperSearchMemory keeps it under.
+    var key: String { url.path }
 
     /// nil when the item is gone.
-    init?(_ path: String, name: String? = nil, isApp: Bool = false) {
+    init?(_ path: String, name: String? = nil, isApp: Bool = false, section: HyperSearchSection? = nil) {
         let url = URL(fileURLWithPath: path)
         guard let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return nil }
         self.url = url
         self.name = name ?? url.lastPathComponent
         self.isApp = isApp
+        self.section = section ?? (isApp ? .apps : .files)
         isFolder = v.isDirectory == true && v.isPackage != true
         icon = NSWorkspace.shared.icon(forFile: path)
     }
 }
 
+/// Looks for remembered items on the disk, away from every other work: one on a server that does
+/// not answer keeps only itself waiting. A path still being looked for is not asked for again,
+/// so opening the panel many times does not pile up threads.
+enum HyperSearchLook {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var waiting: [String: [(HyperSearchRow?) -> Void]] = [:]
+    private static let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 16
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+    /// The self-test: paths that answer only after so many seconds.
+    nonisolated(unsafe) static var demoSlow: [String: TimeInterval] = [:]
+
+    static func demoBusy(_ path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiting[path] != nil
+    }
+
+    /// `found` gets the item's row, or nil when it is gone, on a queue of this.
+    static func row(_ path: String, name: String? = nil, isApp: Bool = false, found: @escaping (HyperSearchRow?) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        if waiting[path] != nil {
+            waiting[path]?.append(found)
+            return
+        }
+        waiting[path] = [found]
+        let slow = demoSlow[path]
+        queue.addOperation {
+            if let slow { Thread.sleep(forTimeInterval: slow) }
+            let row = HyperSearchRow(path, name: name, isApp: isApp)
+            lock.lock()
+            let all = waiting.removeValue(forKey: path) ?? []
+            lock.unlock()
+            all.forEach { $0(row) }
+        }
+    }
+}
+
 /// The search for one typed text: the apps kept in memory first, then Spotlight's batches of
 /// files and folders, on one queue. They are filtered, put in order and made into rows (is it a
-/// folder, its icon) there, and `show` gets each finished list there, with whether it is the
-/// last one.
+/// folder, its icon) there, and `show` gets each finished list there. What was opened before is
+/// looked for beside them and joins the list when it is found.
 private final class HyperSearchRun: @unchecked Sendable {
     private var query: SpotlightQuery?
     private let queue = OperationQueue()
     private let extra: Set<String>
     private let words: [String]
     private let home = NSHomeDirectory()
-    private let show: ([HyperSearchRow], Bool) -> Void
+    /// A list, whether Spotlight is done, and whether everything that can come first is in it:
+    /// Spotlight's first files and the remembered ones.
+    private let show: ([HyperSearchRow], Bool, Bool) -> Void
     // the rest on the queue only
     private var best: [HyperSearchMatch.Ranked] = []
     private var rows: [String: HyperSearchRow?] = [:]
     private var packages: [String: Bool] = [:]
-    private var shown: [String]?
+    private var shown: (paths: [String], done: Bool, settled: Bool)?
     private var seen: Set<String> = []
     private var appNames: [String: String] = [:]
-    private var listedHome = false
+    /// nil until the memory has been read.
+    private var lift: HyperSearchMemory.Lift?
+    /// Remembered files that are still looked for.
+    private var looking = 0
+    /// Spotlight's first files are in; Spotlight is done.
+    private var files = false, done = false
 
     /// nil when nothing is typed. `packageExtensions` is Settings' list of package extensions.
-    init?(_ typed: String, packageExtensions: Set<String>, show: @escaping ([HyperSearchRow], Bool) -> Void) {
+    /// `lift` is nil while the memory is still being read (`remember` brings it then).
+    init?(_ typed: String, packageExtensions: Set<String>, lift: HyperSearchMemory.Lift?, show: @escaping ([HyperSearchRow], Bool, Bool) -> Void) {
         guard let predicate = HyperSearchMatch.predicate(typed) else { return nil }
         extra = packageExtensions
         words = HyperSearchMatch.words(typed)
+        self.lift = lift
         self.show = show
         query = SpotlightQuery(predicate, limit: HyperSearchMatch.limit, queue: queue) { [weak self] paths, done in
-            self?.take(paths, apps: false, done: done)
+            self?.take(paths, done: done)
         }
     }
 
@@ -393,33 +772,84 @@ private final class HyperSearchRun: @unchecked Sendable {
         queue.addOperation { [weak self] in
             guard let self else { return }
             appNames = HyperSearchApps.current()
-            take(Array(appNames.keys), apps: true, done: false)
+            look()
+            merge(apps: Array(appNames.keys))
+            list()
         }
         query?.start()
     }
 
     func stop() { query?.stop() }
 
-    /// The apps, or a batch from Spotlight; the list is done when Spotlight is.
-    private func take(_ found: [String], apps: Bool, done: Bool) {
+    /// The memory has been read.
+    func remember(_ new: HyperSearchMemory.Lift) {
+        queue.addOperation { [weak self] in
+            guard let self else { return }
+            lift = new
+            for i in best.indices { best[i].lift = new(best[i].path) }
+            best.sort(by: HyperSearchMatch.before)
+            shown = nil
+            look()
+            list()
+        }
+    }
+
+    /// Looks for the files opened before that have the words, so one Spotlight does not have, or
+    /// has beyond `limit`, is still found (quick_search.rs `matching_history`). One that is gone
+    /// takes no place.
+    private func look() {
+        for (key, use) in lift?.uses ?? [:] where key.hasPrefix("/") && !use.isApp && HyperSearchMatch.named((key as NSString).lastPathComponent, words) {
+            looking += 1
+            HyperSearchLook.row(key) { [weak self] row in
+                self?.queue.addOperation {
+                    guard let self else { return }
+                    self.looking -= 1
+                    if let row, !self.best.contains(where: { $0.path == key }) {
+                        self.seen.insert(key)
+                        self.rows[key] = row
+                        self.merge([key])
+                    }
+                    self.list()
+                }
+            }
+        }
+    }
+
+    /// A batch from Spotlight.
+    private func take(_ found: [String], done: Bool) {
         var paths = found
         // The home folder's own items come from the disk as well, with the first batch.
         // Spotlight leaves Desktop, Documents and Downloads out for an app that macOS
         // has not let into them, and after the user allows it, an app that is already
         // running still does not get those three folders themselves until it starts again
         // (measured on macOS 27.2.1: what is inside them arrives a few seconds later).
-        if !apps, !listedHome {
-            listedHome = true
+        if !files {
+            files = true
             paths += ((try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []).map { home + "/" + $0 }
         }
-        if !apps { paths = paths.filter { seen.insert($0).inserted } }
-        best = HyperSearchMatch.merge(best, with: apps ? [] : paths, apps: apps ? paths : [], words: words, home: home,
-                                      appName: { self.appNames[$0] ?? ($0 as NSString).lastPathComponent }) { self.isPackage($0) }
-        // a batch that changed nothing in the list is not drawn again
-        let now = best.map(\.path)
-        guard done || now != shown else { return }
+        self.done = done
+        merge(paths.filter { seen.insert($0).inserted })
+        list()
+    }
+
+    private func merge(_ paths: [String] = [], apps: [String] = []) {
+        best = HyperSearchMatch.merge(best, with: paths, apps: apps, words: words, home: home,
+                                      appName: { self.appNames[$0] ?? ($0 as NSString).lastPathComponent }, lift: { self.lift?($0) ?? 0 }) { self.isPackage($0) }
+    }
+
+    /// Hands the list over, unless nothing in it changed.
+    private func list() {
+        let now = (paths: best.map(\.path), done: done, settled: files && lift != nil && looking == 0)
+        if let shown, shown == now { return }
         shown = now
-        show(best.compactMap { row($0) }, done)
+        var list = best.compactMap { row($0) }
+        // the item the choices speak for most leaves its section and goes first, whatever it is
+        if let i = HyperSearchMemory.best(list.map(\.key), weights: lift?.weights ?? [:]) {
+            var top = list.remove(at: i)
+            top.section = .best
+            list.insert(top, at: 0)
+        }
+        show(list, now.done, now.settled)
     }
 
     private func row(_ ranked: HyperSearchMatch.Ranked) -> HyperSearchRow? {
@@ -499,9 +929,20 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     static func show() {
         current?.close()
         HyperSearchApps.refresh()
+        HyperSearchMemory.load()
         let s = HyperSearch()
         current = s
         s.present()
+    }
+
+    /// The memory has been read: the open panel lists Recent, or lifts what it has found.
+    static func memoryRead() {
+        guard let s = current else { return }
+        if let run = s.run {
+            run.remember(HyperSearchMemory.lift(s.field.stringValue))
+        } else if s.typedNothing {
+            s.showRecent(s.asked)
+        }
     }
 
     /// Development (RF_DEMO_HYPERSEARCH): types `text` into the open panel.
@@ -519,19 +960,33 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     }
 
     static func demoRows(_ rows: [HyperSearchRow]) {
-        current?.show(rows, done: true)
+        guard let s = current else { return }
+        // a list still coming for the text before (Recent, when the panel opened) is dropped
+        s.asked += 1
+        s.show(rows, done: true)
     }
+
+    /// The self-test: the rows' names, in order.
+    static var demoNames: [String] { current?.rows.map(\.name) ?? [] }
 
     /// The self-test: the section titles over the list, in order.
     static var demoTitles: [String] {
-        current?.lines.compactMap { if case .title(let t) = $0 { t } else { nil } } ?? []
+        current?.lines.compactMap { if case .title(let t) = $0 { t.title } else { nil } } ?? []
+    }
+
+    /// The self-test: whether the list answers the text in the field.
+    static var demoCurrent: Bool { current?.isCurrent == true }
+
+    /// The self-test: a click on the selected row.
+    static func demoClick() {
+        if let s = current { s.click(s.table.selectedRow, reveal: false) }
     }
 
     @discardableResult
     static func demoKey(_ command: Selector, reveal: Bool = false) -> Bool {
         guard let s = current else { return false }
         if reveal {
-            s.runSelected(reveal: true)
+            s.returnKey(reveal: true)
             return true
         }
         return s.key(command)
@@ -571,6 +1026,16 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     private var run: HyperSearchRun?
     /// Counts the searches: a list that arrives for an older text is dropped.
     private var asked = 0
+    /// The search that `rows` are the answer to. Until a list for the new text is there, the one
+    /// of the text before is still on the screen, and nothing in it can be opened.
+    private var answered = 0
+    private var isCurrent: Bool { answered == asked }
+    /// Something that can come first in the list may still arrive (HyperSearchRun's `show`).
+    private var unsettled = false
+    /// A Return has waited long enough for that.
+    private var waited = false
+    /// Return was pressed and waits for the list (true: ⌘Return).
+    private var pendingReturn: Bool?
     /// The last search ended and found nothing.
     private var empty = false
     /// The selection was moved by hand since the text changed: it stays on its item.
@@ -606,7 +1071,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         // rustyfiles is not the app in front while the panel is open
         panel.hidesOnDeactivate = false
         panel.onResign = { [weak self] in self?.close() }
-        panel.onReveal = { [weak self] in self?.runSelected(reveal: true) }
+        panel.onReveal = { [weak self] in self?.returnKey(reveal: true) }
 
         logo.image = NSApp.applicationIconImage
         logo.imageScaling = .scaleProportionallyUpOrDown
@@ -722,6 +1187,8 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         panel.orderFrontRegardless()
         panel.makeKey()
         panel.makeFirstResponder(field)
+        // nothing typed yet: Recent
+        search()
     }
 
     private func height(_ line: HyperSearchLine) -> CGFloat {
@@ -817,6 +1284,9 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         Self.current = nil
         run?.stop()
         run = nil
+        // what still arrives is for nobody, a waiting Return included
+        asked += 1
+        pendingReturn = nil
         panel.onResign = nil
         panel.orderOut(nil)
     }
@@ -830,22 +1300,122 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         run = nil
         asked += 1
         moved = false
+        unsettled = false
+        waited = false
+        pendingReturn = nil
         clear.isHidden = field.stringValue.isEmpty
         // typed into while it still opens: the bar is there at once, so that the letters are seen
         opening = nil
         if bar { layoutBar() }
-        let id = asked
-        run = HyperSearchRun(field.stringValue, packageExtensions: AppSettings.packageExtensionSet) { [weak self] rows, done in
+        find(field.stringValue, asked)
+    }
+
+    private var typedNothing: Bool { HyperSearchMatch.words(field.stringValue).isEmpty }
+
+    /// The search for the typed text, or Recent when nothing is typed.
+    private func find(_ typed: String, _ id: Int) {
+        run = HyperSearchRun(typed, packageExtensions: AppSettings.packageExtensionSet,
+                             lift: HyperSearchMemory.ready ? HyperSearchMemory.lift(typed) : nil) { [weak self] rows, done, settled in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, self.asked == id else { return }
                     self.show(rows, done: done)
+                    if settled { self.unsettled = false }
+                    self.runPending()
                 }
             }
         }
-        // nothing typed: nothing listed
-        guard let run else { return show([], done: false) }
+        // nothing typed: the items used most
+        guard let run else { return showRecent(id) }
+        unsettled = true
         run.start()
+    }
+
+    /// Return or ⌘Return. It opens what the typed text finds, so it waits for a list of that
+    /// text, and up to a second for what may still come first in it. A row chosen with the
+    /// arrows opens at once.
+    private func returnKey(reveal: Bool) {
+        if isCurrent, !unsettled || moved || waited { return runSelected(reveal: reveal) }
+        // Recent is not there yet: nobody has seen what would be opened
+        if typedNothing { return }
+        let first = pendingReturn == nil
+        pendingReturn = reveal
+        guard first else { return }
+        let id = asked
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.asked == id else { return }
+                self.waited = true
+                self.runPending()
+            }
+        }
+    }
+
+    /// Does the Return that waited, once there is a list of this text to open from.
+    private func runPending() {
+        guard let reveal = pendingReturn, isCurrent, !unsettled || waited else { return }
+        pendingReturn = nil
+        runSelected(reveal: reveal)
+    }
+
+    /// Recent (quick_search.rs `recent`): the items used most, as rows; one that is gone is
+    /// left out, and the next one is looked for instead. One that does not answer soon does not
+    /// hold the others: it joins at the end, so that no row moves under the pointer.
+    private func showRecent(_ id: Int) {
+        let used = HyperSearchMemory.recent()
+        var next = 0, looking = 0, late = false
+        var found: [(place: Int, row: HyperSearchRow)] = []
+        func draw() {
+            show(found.map(\.row), done: false)
+        }
+        func look() {
+            while found.count + looking < HyperSearchMemory.recentCount, next < used.count {
+                let place = next, item = used[place]
+                next += 1
+                looking += 1
+                HyperSearchLook.row(item.key, name: item.use.isApp ? item.use.name : nil, isApp: item.use.isApp) { row in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard self.asked == id else { return }
+                            looking -= 1
+                            if var row {
+                                row.section = .recent
+                                found.append((place, row))
+                                if !late { found.sort { $0.place < $1.place } }
+                            }
+                            look()
+                            if late ? row != nil : looking == 0 { draw() }
+                        }
+                    }
+                }
+            }
+        }
+        look()
+        guard looking > 0 else { return draw() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            MainActor.assumeIsolated {
+                guard self.asked == id, looking > 0 else { return }
+                late = true
+                draw()
+            }
+        }
+    }
+
+    /// Takes a Recent row (or all of them, `nil`) out of the list and out of the memory.
+    private func forgetRecent(_ item: Int?) {
+        if let item {
+            guard isCurrent, rows.indices.contains(item), rows[item].section == .recent else { return }
+            HyperSearchMemory.forget(rows[item].key)
+            // a row of Recent that is still looked for would bring the old list back
+            asked += 1
+            var left = rows
+            left.remove(at: item)
+            show(left, done: false)
+            if !rows.isEmpty { select(min(item, rows.count - 1)) }
+        } else {
+            HyperSearchMemory.forget(nil)
+            search()
+        }
     }
 
     @objc private func clearText() {
@@ -856,16 +1426,20 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 
     private func show(_ list: [HyperSearchRow], done: Bool) {
         let selected = moved ? selectedItem.map { rows[$0].url } : nil
+        answered = asked
         rows = list
         empty = done && list.isEmpty
         lines = HyperSearchLine.lines(list)
+        hints.recent = list.first?.section == .recent
         table.reloadData()
         // the list has its new height before the selection is scrolled to, or the first title
         // stays above the top after the list was empty
         resize()
         if !rows.isEmpty {
             // the best match, or the item the selection was moved to while it is still listed
-            select(selected.flatMap { url in rows.firstIndex { $0.url == url } } ?? 0)
+            let same = selected.flatMap { url in rows.firstIndex { $0.url == url } }
+            moved = same != nil
+            select(same ?? 0)
         }
     }
 
@@ -891,6 +1465,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     private func runSelected(reveal: Bool) {
         guard let i = selectedItem else { return }
         let item = rows[i]
+        HyperSearchMemory.remember(item, typed: field.stringValue)
         close()
         if reveal {
             NSApp.activate()
@@ -904,8 +1479,12 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     }
 
     @objc private func clicked() {
-        guard lines.indices.contains(table.clickedRow), case .row = lines[table.clickedRow] else { return }
-        runSelected(reveal: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+        click(table.clickedRow, reveal: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+    }
+
+    private func click(_ line: Int, reveal: Bool) {
+        guard isCurrent, lines.indices.contains(line), case .row = lines[line] else { return }
+        runSelected(reveal: reveal)
     }
 
     func controlTextDidChange(_ obj: Notification) { search() }
@@ -919,8 +1498,14 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)): move(maxRows)
         case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)): move(-maxRows)
-        case #selector(NSResponder.insertNewline(_:)): runSelected(reveal: false)
+        case #selector(NSResponder.insertNewline(_:)): returnKey(reveal: false)
         case #selector(NSResponder.cancelOperation(_:)): close()
+        // ⌘⌫ takes a Recent row off the list (the Windows app's Shift+Delete), in an empty
+        // field and not when the key is held: the ⌘⌫ that empties the field brings Recent up,
+        // and its repeat would take the first row off
+        case #selector(NSResponder.deleteToBeginningOfLine(_:)) where field.stringValue.isEmpty && NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) != true
+            && isCurrent && selectedItem.map({ rows[$0].section == .recent }) == true:
+            forgetRecent(selectedItem)
         default: return false
         }
         return true
@@ -928,7 +1513,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 
     /// Over the rows: the section titles are passed by.
     private func move(_ by: Int) {
-        guard !rows.isEmpty else { return }
+        guard isCurrent, !rows.isEmpty else { return }
         select(min(max((selectedItem ?? 0) + by, 0), rows.count - 1))
         moved = true
     }
@@ -951,7 +1536,9 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         switch lines[row] {
         case .title(let title):
             let cell = (tableView.makeView(withIdentifier: HyperSearchTitleView.id, owner: nil) as? HyperSearchTitleView) ?? HyperSearchTitleView()
-            cell.title = title
+            cell.title = title.title
+            // Recent can be emptied (the Windows app's "Temizle", issue 1230)
+            cell.onClear = title == .recent ? { [weak self] in self?.forgetRecent(nil) } : nil
             return cell
         case .row(let i):
             let cell = (tableView.makeView(withIdentifier: HyperSearchRowView.id, owner: nil) as? HyperSearchRowView) ?? HyperSearchRowView()
@@ -966,17 +1553,17 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 
 /// A line of HyperSearch's list: a section's title, or a row (its index in the rows).
 enum HyperSearchLine {
-    case title(String)
+    case title(HyperSearchSection)
     case row(Int)
 
-    /// The rows under their sections: Apps, then Files and folders (the rows come in that order).
+    /// The rows under their sections' titles (the rows come in the sections' order).
     static func lines(_ rows: [HyperSearchRow]) -> [HyperSearchLine] {
         var lines: [HyperSearchLine] = []
-        var last: Bool?
+        var last: HyperSearchSection?
         for (i, row) in rows.enumerated() {
-            if row.isApp != last {
-                lines.append(.title(row.isApp ? String(localized: "Apps") : String(localized: "Files and folders")))
-                last = row.isApp
+            if row.section != last {
+                lines.append(.title(row.section))
+                last = row.section
             }
             lines.append(.row(i))
         }
@@ -1012,11 +1599,32 @@ private final class HyperSearchTitleView: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("hyperSearchTitle")
 
     var title = "" { didSet { needsDisplay = true } }
+    /// Set: a "Clear" button at the right that does this.
+    var onClear: (() -> Void)? { didSet { clear.isHidden = onClear == nil } }
+    private let clear = NSButton(title: String(localized: "Clear"), target: nil, action: nil)
 
     init() {
         super.init(frame: .zero)
         identifier = Self.id
+        clear.isBordered = false
+        clear.font = .systemFont(ofSize: 11.5)
+        clear.contentTintColor = .secondaryLabelColor
+        clear.refusesFirstResponder = true
+        clear.target = self
+        clear.action = #selector(cleared)
+        clear.isHidden = true
+        clear.autoresizingMask = [.minXMargin]
+        addSubview(clear)
     }
+
+    override func layout() {
+        super.layout()
+        clear.sizeToFit()
+        clear.frame = NSRect(x: bounds.width - clear.frame.width - 12, y: (bounds.height - clear.frame.height) / 2,
+                             width: clear.frame.width, height: clear.frame.height)
+    }
+
+    @objc private func cleared() { onClear?() }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1091,10 +1699,14 @@ private final class HyperSearchRowView: NSTableCellView {
 /// The keys under the list, in a bar with a line over it (quick_search.rs: "Enter: open",
 /// "Ctrl+Enter: show in folder", "Esc: close").
 private final class HyperSearchHints: NSView {
-    private let keys = [
-        "↩ " + String(localized: "Open"), "⌘↩ " + String(localized: "Show in folder"),
-        "↑↓ " + String(localized: "Select"), "esc " + String(localized: "Close"),
-    ]
+    /// Recent is listed: ⌘⌫ takes a row off it.
+    var recent = false { didSet { needsDisplay = true } }
+
+    private var keys: [String] {
+        ["↩ " + String(localized: "Open"), "⌘↩ " + String(localized: "Show in folder")]
+            + (recent ? ["⌘⌫ " + String(localized: "Remove from Recent")] : [])
+            + ["↑↓ " + String(localized: "Select"), "esc " + String(localized: "Close")]
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)

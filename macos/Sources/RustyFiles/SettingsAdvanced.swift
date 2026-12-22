@@ -378,6 +378,10 @@ extension SettingsContent {
             title: String(localized: "Bar position"),
             detail: String(localized: "Drag the bar by its icon. A double click on the icon puts it back in its own place."), icon: "layout-panel-top",
             control: .buttons([(String(localized: "Reset"), { AppSettings.hyperSearchBarMoved = .zero })]))
+        let remember = SettingsRow.card(
+            title: String(localized: "Remember what you open in HyperSearch"),
+            detail: String(localized: "Shows what you open most under Recent, and puts what you chose for the same letters first. The list stays on this Mac. Turning this off deletes it."), icon: "clock",
+            control: .toggle(get: { AppSettings.hyperSearchRemember }, set: { AppSettings.hyperSearchRemember = $0 }))
         return [
             .section(String(localized: "Starting and closing")),
             .card(
@@ -428,6 +432,7 @@ extension SettingsContent {
                 control: .choice(
                     options: GlobalHotKey.searchChoices.filter { $0.id != AppSettings.globalHotKey }.map { ($0.id, $0.title) },
                     get: { AppSettings.hyperSearchHotKey }, set: { AppSettings.hyperSearchHotKey = $0 })),
+            remember,
              barLook,
              barPosition,
             .card(

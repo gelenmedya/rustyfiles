@@ -2275,9 +2275,58 @@ enum SelfTest {
                                      words: ["settings"], home: home) { $0.hasSuffix(".app") }.first?.path == "/System/Applications/System Settings.app",
               "an app with a word of its name starting with the typed word comes before the files")
 
+        // what was opened, and for what (quick_search.rs `note_pick`, `pick_weights`, `merge_with`)
+        typealias M = HyperSearchMemory
+        let now = Date().timeIntervalSince1970
+        var picks: [String: [String: M.Pick]] = [:]
+        let noted = M.noteChoice(&picks, typed: " Ph ", key: "/A", now: now)
+        check(noted && !M.noteChoice(&picks, typed: "  ", key: "/A", now: now) && picks.keys.sorted() == ["ph"],
+              "HyperSearch keeps a choice under the folded typed text, and none without one")
+        let at = { (q: String) in M.weights(picks, q, now: now)["/A"] ?? 0 }
+        check(at("ph") == 1 && at("p") == 0.6 && at("pho") == 0.4 && at("x") == 0 && M.weights(picks, "", now: now).isEmpty,
+              "a HyperSearch choice counts in full for its letters, less for a longer or a shorter text that starts the same way")
+        check(abs((M.weights(picks, "ph", now: now + 60 * 86_400)["/A"] ?? 0) - 0.5) < 0.001, "a HyperSearch choice loses half its weight in 60 days")
+        for i in 0..<7 { M.noteChoice(&picks, typed: "a", key: "/k\(i)", now: now + Double(i)) }
+        check(picks["a"]?.count == M.maxPicksPerText && picks["a"]?["/k6"] != nil && picks["a"]?["/k0"] == nil,
+              "HyperSearch keeps a few choices for each typed text, the weakest goes")
+        check(M.points(0) == 0 && M.points(1) > 200 && M.points(1_000) == 800, "one HyperSearch choice is worth more than a better name, and never more than 800")
+        check(M.best(["/x", "/y"], weights: ["/y": 1]) == 1 && M.best(["/x", "/y"], weights: ["/y": 0.4]) == nil
+              && M.best(["/x", "/y"], weights: ["/x": 1, "/y": 1]) == 0,
+              "HyperSearch's best match is the item chosen most, from half a fresh choice on, the higher one of two alike")
+        let chosen = HyperSearchMatch.merge([], with: [home + "/b/report.md", home + "/a/my report.md"], words: ["report"], home: home,
+                                            lift: { $0.hasSuffix("my report.md") ? M.points(1) : 0 }) { _ in false }
+        check(chosen.first?.path == home + "/a/my report.md", "HyperSearch lists the item chosen for these letters above a better name")
+        var uses: [String: M.Use] = [:]
+        M.noteUse(&uses, key: "/u", name: "U", isApp: false, now: now - 30 * 86_400)
+        let old = M.boost(uses["/u"]!, now: now)
+        M.noteUse(&uses, key: "/u", name: "U", isApp: false, now: now)
+        check(uses["/u"]?.count == 2 && M.boost(uses["/u"]!, now: now) > old && old > 0, "HyperSearch lifts an item opened more often and more lately")
+        for i in 0..<M.maxUses { M.noteUse(&uses, key: "/many\(i)", name: "", isApp: false, now: now + Double(i)) }
+        check(uses.count == M.keptUses && uses["/many\(M.maxUses - 1)"] != nil && uses["/u"] != nil, "HyperSearch forgets the items used least when it keeps too many")
+
+        var kept = M.Store(uses: ["/a": uses["/u"]!, "/b": uses["/u"]!], picks: ["x": ["/a": M.Pick(count: 1, last: now)], "y": ["/a": M.Pick(count: 1, last: now), "/b": M.Pick(count: 1, last: now)]])
+        M.forget(&kept, key: "/a")
+        let oneGone = kept.uses.keys.sorted() == ["/b"] && kept.picks.keys.sorted() == ["y"] && kept.picks["y"]?.keys.sorted() == ["/b"]
+        M.forget(&kept, key: nil)
+        check(oneGone && kept == M.Store(), "HyperSearch forgets one item, its use and its choices, or all of them")
+
+        // the file of an older or a broken version
+        let broken = #"{"uses":{"/ok":{"count":2,"last":5,"name":"ok","isApp":false},"/null":null,"/number":3,"#
+            + #""/negative":{"count":-5,"last":5,"name":"","isApp":false},"https://example.com/?token=1":{"count":9,"last":5,"name":"Page","isApp":false}},"#
+            + #""picks":{"a":{"/ok":{"count":1,"last":5},"/null":null,"https://example.com/?token=1":{"count":1,"last":5}},"b":null,"c":{"/null":null}}}"#
+        let read = M.decode(Data(broken.utf8))
+        check(read.store.uses.keys.sorted() == ["/ok"] && read.store.picks.keys.sorted() == ["a"] && read.store.picks["a"]?.keys.sorted() == ["/ok"],
+              "HyperSearch skips the broken entries of its memory and keeps the others")
+        check(read.refused && !M.decode(Data(#"{"uses":{"/null":null}}"#.utf8)).refused && M.decode(Data("null".utf8)).store == M.Store(),
+              "HyperSearch takes no web address over from an older memory")
+
         let dir = root.appendingPathComponent("hyper")
         let folder = dir.appendingPathComponent("Found Folder"), file = dir.appendingPathComponent("found.txt")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // the memory of this run, not the user's
+        M.file = dir.appendingPathComponent("hypersearch.json")
+        let remembered = UserDefaults.standard.object(forKey: "hyperSearchRemember")
+        check(remembered != nil || !AppSettings.hyperSearchRemember, "HyperSearch remembers nothing until that is switched on")
         FileManager.default.createFile(atPath: file.path, contents: Data("1".utf8))
         let tool = dir.appendingPathComponent("Tool.app")
         try? FileManager.default.createDirectory(at: tool, withIntermediateDirectories: true)
@@ -2301,6 +2350,10 @@ enum SelfTest {
         let titled = HyperSearch.demoTitles == [String(localized: "Apps"), String(localized: "Files and folders")]
         HyperSearch.demoRows([folder, file])
         check(titled && HyperSearch.demoTitles == [String(localized: "Files and folders")], "HyperSearch shows the apps and the files under titles of their own")
+        var top = HyperSearchRow(file.path)
+        top?.section = .best
+        HyperSearch.demoRows([top, HyperSearchRow(folder.path)].compactMap { $0 })
+        check(HyperSearch.demoTitles == [String(localized: "Best match"), String(localized: "Files and folders")], "HyperSearch shows the best match first, under its own title")
         let open = HyperSearch.isOpen
         HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
         check(open && !HyperSearch.isOpen, "Esc closes HyperSearch")
@@ -2325,6 +2378,14 @@ enum SelfTest {
         check(barOpen && !HyperSearch.isOpen, "Esc closes HyperSearch in the bar look")
         check(barTitled, "HyperSearch's bar shows the apps and the files under titles of their own too")
 
+        if let row = HyperSearchRow(file.path) {
+            AppSettings.hyperSearchRemember = false
+            M.remember(row, typed: "found")
+            AppSettings.hyperSearchRemember = true
+            check(M.store == M.Store(), "HyperSearch keeps nothing while remembering is off")
+        }
+        try? Data(broken.utf8).write(to: M.file)
+
         // Return on the folder: ↓ from the app crosses the "Files and folders" title to it
         HyperSearch.show()
         HyperSearch.demoRows([toolRow, HyperSearchRow(folder.path), HyperSearchRow(file.path)].compactMap { $0 })
@@ -2340,6 +2401,51 @@ enum SelfTest {
             waitUntil({ shows(dir) }) { ok in
                 check(ok && !HyperSearch.isOpen, "⌘Return in HyperSearch shows the item's folder in rustyfiles")
                 for wc in AppDelegate.shared.controllers where !before.contains(where: { $0 === wc }) { wc.close() }
+                // opened before the memory was read: both are added to what the file had
+                waitUntil({ M.ready && Set(M.store.uses.keys) == [folder.path, file.path, "/ok"] }) { ok in
+                    check(ok && M.store.picks.keys.sorted() == ["a"], "HyperSearch counts what was opened, and keeps no choice when nothing was typed")
+                    waitUntil({ (try? String(contentsOf: M.file, encoding: .utf8)).map { $0.contains("found.txt") && !$0.contains("example.com") } == true }) { ok in
+                        check(ok, "HyperSearch takes the web addresses out of an older memory's file")
+                        M.forget("/ok")
+                        recent()
+                    }
+                }
+            }
+        }
+
+        // the two opened items are Recent when the panel opens, and ⌘⌫ takes one off
+        func recent() {
+            HyperSearchLook.demoSlow[folder.path] = 2
+            HyperSearch.show()
+            waitUntil({ HyperSearch.demoTitles == [String(localized: "Recent")] }) { ok in
+                check(ok && HyperSearch.demoNames == ["found.txt"], "a remembered item that does not answer does not hold the others of Recent")
+                HyperSearch.demoType("found")
+                let stale = !HyperSearch.demoCurrent
+                HyperSearch.demoClick()
+                check(stale && HyperSearch.isOpen, "a click in HyperSearch does not open a row of the text before")
+                waitUntil({ HyperSearch.demoCurrent }) { ok in
+                    check(ok && HyperSearchLook.demoBusy(folder.path), "a remembered item that does not answer does not hold HyperSearch's other results")
+                    HyperSearch.demoType("")
+                    HyperSearch.demoKey(#selector(NSResponder.insertNewline(_:)))
+                    HyperSearch.demoKey(#selector(NSResponder.insertNewline(_:)), reveal: true)
+                    check(HyperSearch.isOpen, "Return right after the text was cleared opens nothing")
+                    HyperSearchLook.demoSlow = [:]
+                    waitUntil({ HyperSearch.demoTitles == [String(localized: "Recent")] && HyperSearch.demoNames.count == 2 }) { ok in
+                        check(ok, "HyperSearch lists Recent while nothing is typed")
+                        HyperSearch.demoKey(#selector(NSResponder.deleteToBeginningOfLine(_:)))
+                        check(M.store.uses.count == 1 && HyperSearch.demoTitles == [String(localized: "Recent")], "⌘⌫ takes a row off HyperSearch's Recent")
+                        HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
+                        forgotten()
+                    }
+                }
+            }
+        }
+
+        func forgotten() {
+            AppSettings.hyperSearchRemember = false
+            waitUntil({ !FileManager.default.fileExists(atPath: M.file.path) }) { ok in
+                check(ok && M.store == M.Store(), "switching HyperSearch's memory off deletes it")
+                UserDefaults.standard.set(remembered, forKey: "hyperSearchRemember")
                 done()
             }
         }
