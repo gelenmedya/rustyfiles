@@ -186,6 +186,7 @@ impl Item {
     }
 }
 
+#[derive(Clone)]
 pub struct Quick {
     pub icon: L,
     pub tip: SharedString,
@@ -233,7 +234,7 @@ fn quick_with_current_keys(mut menu: Menu, current: impl Fn(&str, &'static str) 
 
 /// The quick buttons as ordinary rows at the top of the menu, a separator under them (`MenuPrefs::quick_as_rows`): the row of icons
 /// is gone and nothing it offered is lost. Each row keeps its button's access key, which the menu's own rows never take.
-fn quick_into_rows(menu: Menu) -> Menu {
+pub(crate) fn quick_into_rows(menu: Menu) -> Menu {
     if menu.quick.is_empty() {
         return menu;
     }
@@ -401,6 +402,7 @@ fn should_close_submenu_on_leave(setting_on: bool, any_level_hovered: bool, has_
 pub struct MenuView {
     /// HyperSearch opens its result actions with Right, so Left takes the user back to the list.
     pub(crate) back_on_left: bool,
+    pub(crate) layout: Option<crate::menu_layout::ShellLayout>,
     quick: Vec<Quick>,
     root: Rc<Vec<Item>>,
     /// Bumped by `set_root` (the root popup must be rebuilt).
@@ -620,6 +622,7 @@ fn show_ex(
     let menu = if cx.global::<crate::settings::Settings>().menu.effective_quick_as_rows() { quick_into_rows(menu) } else { menu };
     let view = cx.new(|cx| MenuView {
         back_on_left: false,
+        layout: None,
         quick: menu.quick,
         // (rows the settings turn off leave their separators behind: two in a row, or one at an end, issue 4351)
         root: Rc::new(without_stray_separators(menu.items)),
@@ -738,6 +741,7 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
         view.update(cx, |m, _| {
             let waited = m.first_shell.take().is_some();
             let late_shell = waited || m.classic.is_some();
+            let in_submenu = in_submenu && !m.layout.as_ref().is_some_and(|l| l.may_inline());
             let full_width = rows_may_join(late_shell, m.held.contains_key("more"), in_submenu);
             let late = m.kind.as_ref().filter(|_| waited).map_or(0., |kind| ROOM.lock().expected(kind));
             let h = popup_height(&m.root, !m.quick.is_empty(), &liquid::metrics(m.surface.glass()), m.bordered());
@@ -1686,6 +1690,11 @@ impl MenuView {
         {
             self.filled = Some((ix, Instant::now()));
         }
+        let p = if key == "more" && self.classic.is_some() && let Some(layout) = self.layout.take() {
+            layout.submenu_items(p)
+        } else {
+            p
+        };
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
         if key == "more" && matches!(p, Pending::Ready(_)) && let Some(kind) = &self.kind {
             ROOM.lock().empty.insert(kind.clone(), empty);
@@ -1730,6 +1739,23 @@ impl MenuView {
                 self.hl = None;
                 self.glides.borrow_mut().clear();
             }
+        }
+        // Use the normal pending path first so the popup sees the first shell reply (#285, #1998).
+        if key == "more" && let Some(layout) = self.layout.take() {
+            let shell = self.pending.remove(key).unwrap();
+            self.held.remove(key);
+            // Past the shell's 120 ms wait, keep the rows already under the pointer in place (#1998).
+            let waiting = host(cx).is_some_and(|h| h.waiting && h.view.entity_id() == cx.entity_id());
+            let late = !waiting || self.hl.is_some() || !self.open.is_empty();
+            let rows = layout.merge(shell, late, &self.pending);
+            if !late {
+                self.set_root(rows, cx);
+                self.remember_room();
+                return;
+            }
+            self.root = Rc::new(without_stray_separators(rows));
+            self.root_gen += 1;
+            self.glides.borrow_mut().clear();
         }
         if key == "more" {
             self.remember_room();
@@ -2271,7 +2297,7 @@ fn placeholder(text: &str) -> Item {
 
 /// Every side button as a row of its own, right under its row (Settings › General › "Variants as buttons beside their command" off), in
 /// submenus too.
-fn expand_sides(items: Vec<Item>) -> Vec<Item> {
+pub(crate) fn expand_sides(items: Vec<Item>) -> Vec<Item> {
     let mut out = Vec::with_capacity(items.len() + 2);
     for item in items {
         match item {
