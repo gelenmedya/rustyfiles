@@ -1216,7 +1216,7 @@ fn open_level(
         if made_with(surface, background) != background {
             w.set_background_appearance(background);
         }
-        let hwnd = theme::style_popup(w, cx, dark, liquid);
+        let hwnd = theme::style_menu_popup(w, cx, dark, liquid);
         // DWM faded the new window in over the list although its menu was already on the screen: the menu flickered when the
         // shell's rows came after it had opened (issue 5499).
         if replaces {
@@ -1320,10 +1320,8 @@ impl Render for LevelView {
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
-        let fill = p.popup_fill(self.surface, self.glass.as_ref());
-        let card = self.surface.panel(div(), p.border)
+        let card = p.menu_surface(div(), self.surface, self.glass.as_ref(), true)
             .size_full()
-            .bg(fill)
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
@@ -1335,7 +1333,7 @@ impl Render for LevelView {
             .children(panel);
         // The opaque window clears to white, and Windows' rounded window corners and the card's own rounded edge do not quite
         // meet: without the square fill the white clear showed through along the corners (issue 4333).
-        div().size_full().when(self.square_fill, |d| d.bg(fill)).child(card)
+        div().size_full().when(self.square_fill, |d| d.bg(p.popup_fill(self.surface, self.glass.as_ref()))).child(card)
     }
 }
 
@@ -2574,12 +2572,14 @@ impl Render for MenuView {
         let levels = self.levels();
         self.measure_levels(cx);
         let rects = self.layout(area, self.pos);
+        let shadow = theme::win10_popup() && cx.global::<crate::settings::Settings>().menu_shadow;
         let mut panels: Vec<AnyElement> = Vec::new();
         for (lv, (items, r)) in levels.iter().zip(&rects).enumerate() {
             let (x, y) = (f32::from(r.origin.x - area.origin.x), f32::from(r.origin.y - area.origin.y));
             let content = self.render_level(lv, items, &p, Some(f32::from(r.size.height)), cx);
             panels.push(
-                Popup::Card.panel(div(), p.border)
+                p.menu_surface(div(), Popup::Card, None, true)
+                    .when(shadow, |d| d.shadow_lg())
                     .id(("menu", lv))
                     // the rows behind get no hover (or tooltip) from a pointer on the menu
                     .occlude()
@@ -2587,7 +2587,6 @@ impl Render for MenuView {
                     .left(px(x))
                     .top(px(y))
                     .w(px(f32::from(r.size.width)))
-                    .bg(p.popup_fill(Popup::Card, None))
                     .text_color(p.text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
