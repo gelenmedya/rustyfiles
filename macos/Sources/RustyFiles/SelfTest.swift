@@ -2310,6 +2310,30 @@ enum SelfTest {
         M.forget(&kept, key: nil)
         check(oneGone && kept == M.Store(), "HyperSearch forgets one item, its use and its choices, or all of them")
 
+        // System Settings (settings_rows.rs): macOS' own catalogue, and how it is ranked
+        typealias S = HyperSearchSettings
+        let catalogue = S.read()
+        let soundLink = "x-apple.systempreferences:com.apple.Sound-Settings.extension"
+        let soundPage = catalogue.first { $0.link == soundLink && $0.page.isEmpty }
+        check(soundPage != nil && catalogue.contains { $0.link == soundLink + "?input" && $0.page == soundPage?.name && !$0.words.isEmpty }
+              && catalogue.contains { $0.link == "x-apple.systempreferences:com.apple.BluetoothSettings" && $0.page.isEmpty }
+              && !catalogue.contains { ["PowerPreferences", "HeadphoneSettingsExtension"].contains($0.name) } && catalogue.count > 100,
+              "HyperSearch reads System Settings' pages and the settings on them from macOS, under the names macOS shows")
+        let fake = [
+            S.Entry(name: "Sound volume", page: "Sound", words: ["louder", "volume"], link: "x-apple.systempreferences:s?volume"),
+            S.Entry(name: "Sound", page: "", words: [], link: "x-apple.systempreferences:s"),
+            S.Entry(name: "Bluetooth devices", page: "Bluetooth", words: ["headphones", "pair"], link: "x-apple.systempreferences:b"),
+        ]
+        check(S.find(fake, ["sound"]).map(\.name) == ["Sound", "Sound volume"], "HyperSearch lists a System Settings page before a setting on it")
+        check(S.find(fake, ["head"]).map(\.name) == ["Bluetooth devices"] && S.find(fake, ["he"]).isEmpty && S.find(fake, ["blue", "pair"]).count == 1,
+              "HyperSearch finds a setting by its words from three letters on")
+        check(S.find(Array(repeating: fake[1], count: 1) + (0..<9).map { S.Entry(name: "Sound \($0)", page: "Sound", words: [], link: "x-apple.systempreferences:s?\($0)") }, ["sound"]).count == S.most,
+              "HyperSearch lists a few System Settings rows at most")
+        let settingRow = HyperSearchRow(setting: fake[0])
+        check(settingRow.key == fake[0].link && !settingRow.url.isFileURL && !settingRow.isFolder && settingRow.section == .settings
+              && settingRow.detail == String(localized: "System Settings") + " › Sound",
+              "a System Settings row opens its page and shows the page it is on")
+
         // the file of an older or a broken version
         let broken = #"{"uses":{"/ok":{"count":2,"last":5,"name":"ok","isApp":false},"/null":null,"/number":3,"#
             + #""/negative":{"count":-5,"last":5,"name":"","isApp":false},"https://example.com/?token=1":{"count":9,"last":5,"name":"Page","isApp":false}},"#
@@ -2348,6 +2372,10 @@ enum SelfTest {
         HyperSearch.show()
         HyperSearch.demoRows([toolRow, HyperSearchRow(folder.path), HyperSearchRow(file.path)].compactMap { $0 })
         let titled = HyperSearch.demoTitles == [String(localized: "Apps"), String(localized: "Files and folders")]
+        HyperSearch.demoRows([toolRow, HyperSearchRow(setting: fake[1]), HyperSearchRow(file.path)].compactMap { $0 })
+        check(HyperSearch.demoTitles == [String(localized: "Apps"), String(localized: "System Settings"), String(localized: "Files and folders")],
+              "HyperSearch shows System Settings between the apps and the files")
+
         HyperSearch.demoRows([folder, file])
         check(titled && HyperSearch.demoTitles == [String(localized: "Files and folders")], "HyperSearch shows the apps and the files under titles of their own")
         var top = HyperSearchRow(file.path)

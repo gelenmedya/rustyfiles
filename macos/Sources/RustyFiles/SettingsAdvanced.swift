@@ -423,7 +423,7 @@ extension SettingsContent {
                     : [(String(localized: "Install"), { TerminalCommand.installInteractive() })])),
              .card(
                  title: "HyperSearch",
-                detail: String(localized: "A search field over whatever app is in front: it finds apps, files and folders by name. Return opens the item or starts the app, ⌘Return shows it in its folder."),
+                detail: String(localized: "A search field over whatever app is in front: it finds apps, System Settings pages, files and folders by name. Return opens the item or starts the app, ⌘Return shows it in its folder."),
                 icon: "search",
                 control: .toggle(get: { AppSettings.hyperSearch }, set: { AppSettings.hyperSearch = $0 })),
             .card(

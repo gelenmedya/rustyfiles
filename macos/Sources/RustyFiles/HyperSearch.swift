@@ -374,6 +374,8 @@ enum HyperSearchMemory {
         /// What the row showed: an app's name as macOS shows it.
         var name: String
         var isApp: Bool
+        /// The line under a System Settings row's name.
+        var detail: String? = nil
     }
 
     struct Pick: Codable, Equatable, Sendable {
@@ -408,9 +410,9 @@ enum HyperSearchMemory {
     /// Reads and writes the file, one after the other: the last change is the one on the disk.
     private static let disk = DispatchQueue(label: "rustyfiles.hypersearch.memory")
 
-    /// What may be kept: items on the disk. A web address can hold private parameters, so none
+    /// What may be kept: items on the disk and pages of System Settings. A web address can hold private parameters, so none
     /// is written, and one in an older file is not taken over.
-    nonisolated static func keeps(_ key: String) -> Bool { key.hasPrefix("/") }
+    nonisolated static func keeps(_ key: String) -> Bool { key.hasPrefix("/") || key.hasPrefix(HyperSearchSettings.scheme) }
 
     /// The file, entry by entry: one this version cannot read does not cost the others
     /// (quick_search.rs `with_store`). `refused`: the file has keys that may not be kept.
@@ -532,7 +534,7 @@ enum HyperSearchMemory {
         guard keeps(row.key) else { return }
         let now = Date().timeIntervalSince1970
         change {
-            noteUse(&$0.uses, key: row.key, name: row.name, isApp: row.isApp, now: now)
+            noteUse(&$0.uses, key: row.key, name: row.name, isApp: row.isApp, detail: row.detail, now: now)
             noteChoice(&$0.picks, typed: typed, key: row.key, now: now)
         }
     }
@@ -569,12 +571,13 @@ enum HyperSearchMemory {
         String(HyperSearchMatch.fold(typed.trimmingCharacters(in: .whitespacesAndNewlines)).prefix(maxPickChars))
     }
 
-    nonisolated static func noteUse(_ uses: inout [String: Use], key: String, name: String, isApp: Bool, now: Double) {
+    nonisolated static func noteUse(_ uses: inout [String: Use], key: String, name: String, isApp: Bool, detail: String? = nil, now: Double) {
         var u = uses[key] ?? Use(count: 0, last: 0, name: name, isApp: isApp)
         u.count += 1
         u.last = now
         u.name = name
         u.isApp = isApp
+        u.detail = detail
         uses[key] = u
         if uses.count > maxUses {
             let weakest = uses.sorted { (boost($0.value, now: now), $0.value.last) < (boost($1.value, now: now), $1.value.last) }
@@ -643,7 +646,7 @@ enum HyperSearchMemory {
 
 /// The parts of HyperSearch's list, in their order (quick_search.rs `Section`).
 enum HyperSearchSection: Int, Comparable {
-    case recent, best, apps, files
+    case recent, best, apps, settings, files
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
@@ -652,8 +655,147 @@ enum HyperSearchSection: Int, Comparable {
         case .recent: String(localized: "Recent")
         case .best: String(localized: "Best match")
         case .apps: String(localized: "Apps")
+        case .settings: String(localized: "System Settings")
         case .files: String(localized: "Files and folders")
         }
+    }
+}
+
+// MARK: - System Settings
+
+/// The pages of System Settings and the settings on them, as rows of HyperSearch, as the
+/// Windows app lists Windows' Settings (quick_search.rs `Section::Settings`, settings_rows.rs).
+/// The catalogue is the one macOS ships: each page is an extension in
+/// /System/Library/ExtensionKit/Extensions with its name in the system's language, and most
+/// have a .searchTerms file with the settings on the page and the words that find them. It is
+/// read once, in the background, when the panel first opens.
+enum HyperSearchSettings {
+    struct Entry: Equatable, Sendable {
+        /// A page's name, or a setting's.
+        let name: String
+        /// The page a setting is on; empty for a page itself.
+        let page: String
+        /// The words that find it besides its name, folded.
+        let words: [String]
+        /// What opens it: x-apple.systempreferences:<page's id>, with ?<anchor> for a setting.
+        let link: String
+    }
+
+    /// The most rows of System Settings in one list (settings_rows.rs `MAX_SETTINGS`).
+    static let most = 4
+    /// What a page itself is worth more than a setting with the same match (`PAGE_FIRST`).
+    static let pageFirst = 45
+    /// A shorter typed word is matched against names only: one letter starts a hundred of the
+    /// words (`KEYWORD_QUERY`).
+    static let wordsFrom = 3
+
+    static let scheme = "x-apple.systempreferences:"
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var known: [Entry]?
+
+    static let icon: NSImage = NSWorkspace.shared.icon(forFile: "/System/Applications/System Settings.app")
+
+    /// The pages in `folder`. A page whose name macOS gives only as a program's name
+    /// ("PowerPreferences") is listed under the names its sidebar shows (Battery, Energy), or
+    /// not at all.
+    static func read(_ folder: String = "/System/Library/ExtensionKit/Extensions") -> [Entry] {
+        var out: [Entry] = []
+        let languages = Locale.preferredLanguages
+        for item in ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted() where item.hasSuffix(".appex") {
+            guard let b = Bundle(path: folder + "/" + item), let info = b.infoDictionary, let id = info["CFBundleIdentifier"] as? String,
+                  let ex = info["EXAppExtensionAttributes"] as? [String: Any],
+                  ex["EXExtensionPointIdentifier"] as? String == "com.apple.Settings.extension.ui",
+                  let s = ex["SettingsExtensionAttributes"] as? [String: Any],
+                  s["allowsXAppleSystemPreferencesURLScheme"] as? Bool == true else { continue }
+            let link = scheme + id
+            let own = (b.localizedInfoDictionary?["CFBundleDisplayName"] ?? info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String ?? ""
+            var names = [own]
+            if !own.contains(" "), own.dropFirst().contains(where: \.isUppercase) {
+                names = ((s["representations"] as? [[String: Any]]) ?? []).compactMap {
+                    guard let key = $0["sidebar-name"] as? String else { return nil }
+                    let name = b.localizedString(forKey: key, value: "", table: nil)
+                    return name.isEmpty || name == key ? nil : name
+                }
+            }
+            names = names.filter { !$0.isEmpty }
+            guard let page = names.first else { continue }
+            for name in names { out.append(Entry(name: name, page: "", words: [], link: link)) }
+            let localization = Bundle.preferredLocalizations(from: b.localizations, forPreferences: languages).first
+            guard let terms = s["searchTermsFileName"] as? String,
+                  let url = b.url(forResource: terms, withExtension: "searchTerms", subdirectory: nil, localization: localization),
+                  let data = try? Data(contentsOf: url),
+                  let anchors = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { continue }
+            for (anchor, value) in anchors.sorted(by: { $0.key < $1.key }) {
+                for t in ((value as? [String: Any])?["localizableStrings"] as? [[String: Any]]) ?? [] {
+                    guard let title = t["title"] as? String, !title.isEmpty else { continue }
+                    let words = ((t["index"] as? String) ?? "").split { !$0.isLetter && !$0.isNumber }.map { HyperSearchMatch.fold(String($0)) }
+                    out.append(Entry(name: title, page: page, words: Array(Set(words)).sorted(), link: anchor == "Main" ? link : link + "?" + anchor))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Empty until the catalogue has been read (`warm`), as on Windows: the first search does
+    /// not wait for it, and the apps are not held behind it.
+    static func current() -> [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return known ?? []
+    }
+
+    static func warm() {
+        DispatchQueue.global(qos: .utility).async {
+            lock.lock()
+            let read = known != nil
+            lock.unlock()
+            guard !read else { return }
+            let all = Self.read()
+            lock.lock()
+            known = all
+            lock.unlock()
+        }
+    }
+
+    /// How well an entry has the typed words, in the Windows app's measure (quick_search.rs
+    /// `score_folded`: 800 the name starts with the word, 600 a word of it does, 400 it is
+    /// inside): nil when a word is missing. A word not in the name may be one of the entry's
+    /// own words, from three letters on, below a name (350 that word, 300 the start of it), as
+    /// in settings_rows.rs `rank`. A page itself goes before a setting with the same match.
+    static func rank(_ e: Entry, _ typed: [String]) -> Int? {
+        var total = 0
+        for w in typed {
+            let m = HyperSearchMatch.match(e.name, w)
+            if m > 0 {
+                total += 200 * m + 200
+                continue
+            }
+            let f = HyperSearchMatch.fold(w)
+            guard f.count >= wordsFrom else { return nil }
+            if e.words.contains(f) {
+                total += 350
+            } else if e.words.contains(where: { $0.hasPrefix(f) }) {
+                total += 300
+            } else {
+                return nil
+            }
+        }
+        return total + (e.page.isEmpty ? pageFirst : 0)
+    }
+
+    /// The best `most` entries for the typed words, with what use lifts each by.
+    static func find(_ all: [Entry], _ typed: [String], lift: (String) -> Int = { _ in 0 }) -> [Entry] {
+        guard !typed.isEmpty else { return [] }
+        var ranked: [(entry: Entry, value: Int)] = []
+        for e in all {
+            if let r = rank(e, typed) { ranked.append((e, r + lift(e.link))) }
+        }
+        ranked.sort { a, b in a.value != b.value ? a.value > b.value : a.entry.name.count < b.entry.name.count }
+        var seen: Set<String> = [], out: [Entry] = []
+        // a page and a setting of the same name once (settings_rows.rs keeps the first)
+        for r in ranked where out.count < most && seen.insert(HyperSearchMatch.fold(r.entry.name)).inserted { out.append(r.entry) }
+        return out
     }
 }
 
@@ -668,9 +810,28 @@ struct HyperSearchRow {
     let isFolder: Bool
     let icon: NSImage
     var section: HyperSearchSection
+    /// The line under the name, for a row that is no file: a page of System Settings.
+    let detail: String?
 
     /// What HyperSearchMemory keeps it under.
-    var key: String { url.path }
+    var key: String { url.isFileURL ? url.path : url.absoluteString }
+
+    /// A page of System Settings or a setting on one.
+    init?(link: String, name: String, detail: String?, section: HyperSearchSection = .settings) {
+        guard let url = URL(string: link), url.scheme == "x-apple.systempreferences" else { return nil }
+        self.url = url
+        self.name = name
+        self.detail = detail
+        self.section = section
+        isApp = false
+        isFolder = false
+        icon = HyperSearchSettings.icon
+    }
+
+    init(setting e: HyperSearchSettings.Entry) {
+        let systemSettings = String(localized: "System Settings")
+        self.init(link: e.link, name: e.name, detail: e.page.isEmpty ? systemSettings : systemSettings + " › " + e.page)!
+    }
 
     /// nil when the item is gone.
     init?(_ path: String, name: String? = nil, isApp: Bool = false, section: HyperSearchSection? = nil) {
@@ -680,6 +841,7 @@ struct HyperSearchRow {
         self.name = name ?? url.lastPathComponent
         self.isApp = isApp
         self.section = section ?? (isApp ? .apps : .files)
+        detail = nil
         isFolder = v.isDirectory == true && v.isPackage != true
         icon = NSWorkspace.shared.icon(forFile: path)
     }
@@ -747,6 +909,7 @@ private final class HyperSearchRun: @unchecked Sendable {
     private var shown: (paths: [String], done: Bool, settled: Bool)?
     private var seen: Set<String> = []
     private var appNames: [String: String] = [:]
+    private var settings: [HyperSearchRow] = []
     /// nil until the memory has been read.
     private var lift: HyperSearchMemory.Lift?
     /// Remembered files that are still looked for.
@@ -772,6 +935,7 @@ private final class HyperSearchRun: @unchecked Sendable {
         queue.addOperation { [weak self] in
             guard let self else { return }
             appNames = HyperSearchApps.current()
+            findSettings()
             look()
             merge(apps: Array(appNames.keys))
             list()
@@ -789,9 +953,14 @@ private final class HyperSearchRun: @unchecked Sendable {
             for i in best.indices { best[i].lift = new(best[i].path) }
             best.sort(by: HyperSearchMatch.before)
             shown = nil
+            findSettings()
             look()
             list()
         }
+    }
+
+    private func findSettings() {
+        settings = HyperSearchSettings.find(HyperSearchSettings.current(), words) { self.lift?($0) ?? 0 }.map { HyperSearchRow(setting: $0) }
     }
 
     /// Looks for the files opened before that have the words, so one Spotlight does not have, or
@@ -843,6 +1012,8 @@ private final class HyperSearchRun: @unchecked Sendable {
         if let shown, shown == now { return }
         shown = now
         var list = best.compactMap { row($0) }
+        // System Settings between the apps and the files, as on Windows
+        list.insert(contentsOf: settings, at: list.firstIndex { !$0.isApp } ?? list.count)
         // the item the choices speak for most leaves its section and goes first, whatever it is
         if let i = HyperSearchMemory.best(list.map(\.key), weights: lift?.weights ?? [:]) {
             var top = list.remove(at: i)
@@ -929,6 +1100,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     static func show() {
         current?.close()
         HyperSearchApps.refresh()
+        HyperSearchSettings.warm()
         HyperSearchMemory.load()
         let s = HyperSearch()
         current = s
@@ -1372,6 +1544,11 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             while found.count + looking < HyperSearchMemory.recentCount, next < used.count {
                 let place = next, item = used[place]
                 next += 1
+                // a page of System Settings is no file to look for
+                guard item.key.hasPrefix("/") else {
+                    if let row = HyperSearchRow(link: item.key, name: item.use.name, detail: item.use.detail, section: .recent) { found.append((place, row)) }
+                    continue
+                }
                 looking += 1
                 HyperSearchLook.row(item.key, name: item.use.isApp ? item.use.name : nil, isApp: item.use.isApp) { row in
                     DispatchQueue.main.async {
@@ -1391,6 +1568,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             }
         }
         look()
+        found.sort { $0.place < $1.place }
         guard looking > 0 else { return draw() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             MainActor.assumeIsolated {
@@ -1467,8 +1645,10 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         let item = rows[i]
         HyperSearchMemory.remember(item, typed: field.stringValue)
         close()
-        if reveal {
+        // a page of System Settings has no folder: ⌘Return opens it as Return does
+        if reveal, item.url.isFileURL {
             NSApp.activate()
+
             AppDelegate.shared.openWindow(at: item.url.deletingLastPathComponent(), selecting: item.url.lastPathComponent)
         } else if item.isFolder {
             NSApp.activate()
@@ -1670,7 +1850,7 @@ private final class HyperSearchRowView: NSTableCellView {
         row.icon.draw(in: NSRect(x: bar ? 10 : 12, y: (h - iconSize) / 2, width: iconSize, height: iconSize))
         // what Return does, on the selected row (quick_search.rs: "Enter", and for a file or a
         // folder the key that shows it in its folder)
-        let hint = !selected || bar ? "" : row.isApp ? "↩" : "⌘↩ " + String(localized: "Show in folder")
+        let hint = !selected || bar ? "" : row.isApp || !row.url.isFileURL ? "↩" : "⌘↩ " + String(localized: "Show in folder")
         let hintFont = NSFont.systemFont(ofSize: 11.5)
         let hintW = hint.isEmpty ? 0 : Draw.textWidth(hint, font: hintFont) + 16
         if !hint.isEmpty {
@@ -1689,7 +1869,8 @@ private final class HyperSearchRowView: NSTableCellView {
         // "App", or the folder with ~ for the home folder
         let folder = row.url.deletingLastPathComponent().path
         let home = NSHomeDirectory()
-        let place = row.isApp ? String(localized: "App") : folder == home ? "~" : folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
+        let place = row.detail ?? (row.isApp ? String(localized: "App") : folder == home ? "~" : folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder)
+
         (place as NSString).draw(
             in: NSRect(x: textX, y: h / 2 - 16, width: textW, height: 15),
             withAttributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: p.textSecondary, .paragraphStyle: para])
