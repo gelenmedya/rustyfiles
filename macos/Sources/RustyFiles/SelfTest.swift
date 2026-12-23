@@ -2438,6 +2438,50 @@ enum SelfTest {
         let answered = noSums.filter { HyperSearchCalc.answer($0) != nil }
         check(answered.isEmpty, "HyperSearch has no answer for what is no calculation (\(answered))")
 
+        // bookmarks (quick_search.rs `parse_bookmarks`): Chrome's and Edge's profiles, Safari's file
+        typealias B = HyperSearchBookmarks
+        let marksHome = root.appendingPathComponent("marks").path
+        let support = marksHome + "/Library/Application Support"
+        func put(_ path: String, _ data: Data) {
+            try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path, contents: data)
+        }
+        func chromium(_ marks: [(String, String)]) -> Data {
+            let children = marks.map { ["type": "url", "name": $0.0, "url": $0.1] }
+            let json: [String: Any] = ["roots": ["bookmark_bar": ["type": "folder", "children": [["type": "folder", "children": children]]],
+                                                 "other": ["type": "folder", "children": [["type": "url", "name": "Script", "url": "javascript:alert(1)"]]]]]
+            return try! JSONSerialization.data(withJSONObject: json)
+        }
+        put(support + "/Google/Chrome/Local State", try! JSONSerialization.data(withJSONObject: ["profile": ["info_cache": ["Profile 9": [:]]]]))
+        put(support + "/Google/Chrome/Default/Bookmarks", chromium([("GitHub", "https://github.com/"), ("  ", "https://docs.rs/")]))
+        put(support + "/Google/Chrome/Default/AccountBookmarks", chromium([("Account", "https://account.example/")]))
+        put(support + "/Google/Chrome/Profile 1/Bookmarks", chromium([("GitHub again", "https://github.com/"), ("Rust", "https://www.rust-lang.org/learn")]))
+        put(support + "/Microsoft Edge/Default/AccountBookmarks", chromium([("Qzforecast", "https://weather.example/")]))
+        let safariPlist: [String: Any] = ["WebBookmarkType": "WebBookmarkTypeList", "Children": [
+            ["WebBookmarkType": "WebBookmarkTypeList", "Children": [["WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://apple.com/", "URIDictionary": ["title": "Apple"]]]],
+            ["WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "file:///etc/hosts", "URIDictionary": ["title": "Hosts"]]]]
+        put(B.safariFile(marksHome), try! PropertyListSerialization.data(fromPropertyList: safariPlist, format: .binary, options: 0))
+        let chromeOnly = B.read(chromium: true, safari: false, home: marksHome)
+        let both = B.read(chromium: true, safari: true, home: marksHome)
+        check(chromeOnly == [B.Bookmark(name: "GitHub", url: "https://github.com/"), B.Bookmark(name: "https://docs.rs/", url: "https://docs.rs/"),
+                             B.Bookmark(name: "Account", url: "https://account.example/"),
+                             B.Bookmark(name: "Rust", url: "https://www.rust-lang.org/learn"), B.Bookmark(name: "Qzforecast", url: "https://weather.example/")],
+              "HyperSearch reads the web bookmarks of every profile folder of Chrome and Edge, whatever Local State says, the Google account's too, a page saved twice once (\(chromeOnly.map(\.name)))")
+        check(both.last == B.Bookmark(name: "Apple", url: "https://apple.com/") && both.count == chromeOnly.count + 1 && B.read(chromium: false, safari: false, home: marksHome).isEmpty,
+              "HyperSearch reads Safari's web bookmarks when that is switched on, and none when nothing is")
+        check(B.find(both, ["rust"]).map(\.name) == ["Rust"] && B.find(both, ["lang"]).map(\.name) == ["Rust"]
+              && B.find(both, ["git"]).first?.name == "GitHub" && B.find(both, ["zzz"]).isEmpty && B.host("https://www.rust-lang.org/learn") == "rust-lang.org",
+              "HyperSearch finds a bookmark by its name, or by its address")
+        let markRow = B.row(both[0])
+        check(markRow?.section == .bookmarks && markRow?.detail == "github.com" && markRow?.key == "https://github.com/" && markRow?.isFolder == false,
+              "a bookmark row opens its page and shows its address")
+        var files = 0
+        let stopped = B.read(chromium: true, safari: true, home: marksHome) {
+            files += 1
+            return files < 3
+        }
+        check(stopped.map(\.name) == ["GitHub", "https://docs.rs/"], "HyperSearch reads no further bookmarks once they are switched off")
+
         // the file of an older or a broken version
         let broken = #"{"uses":{"/ok":{"count":2,"last":5,"name":"ok","isApp":false},"/null":null,"/number":3,"#
             + #""/negative":{"count":-5,"last":5,"name":"","isApp":false},"https://example.com/?token=1":{"count":9,"last":5,"name":"Page","isApp":false}},"#
@@ -2816,7 +2860,38 @@ enum SelfTest {
                       "Return copies the answer to what is typed at once, without waiting for the list")
                 HyperSearchCalc.pasteboard.releaseGlobally()
                 HyperSearchCalc.pasteboard = .general
-                forgotten()
+                bookmarks()
+            }
+        }
+
+        func bookmarks() {
+            let keys = ["hyperSearchBookmarks", "hyperSearchSafari"], saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+            keys.forEach { UserDefaults.standard.set(false, forKey: $0) }
+            B.home = marksHome
+            HyperSearch.show()
+            HyperSearch.demoType("qzforecast")
+            let none = B.current()?.isEmpty == true
+            AppSettings.hyperSearchBookmarks = true
+            waitUntil({ HyperSearch.demoNames.contains("Qzforecast") }) { ok in
+                check(none && ok && HyperSearch.demoTitles.contains(String(localized: "Bookmarks")), "the bookmarks join HyperSearch's open list when they have been read")
+                AppSettings.hyperSearchBookmarks = false
+                waitUntil({ !HyperSearch.demoNames.contains("Qzforecast") }) { ok in
+                    check(ok, "switching the bookmarks off takes them out of HyperSearch")
+                    // on and off again: the reading that began in between brings nothing back
+                    AppSettings.hyperSearchBookmarks = true
+                    AppSettings.hyperSearchBookmarks = false
+                    let off = Date()
+                    waitUntil({ Date().timeIntervalSince(off) > 0.5 }) { _ in
+                        check(B.current()?.isEmpty == true && !HyperSearch.demoNames.contains("Qzforecast"), "bookmarks switched off while they are read are not listed")
+                        HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
+                        let before = M.store
+                        if let row = markRow { M.remember(row, typed: "git") }
+                        check(M.ready && M.store == before, "HyperSearch does not remember a bookmark that was opened")
+                        B.home = NSHomeDirectory()
+                        for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
+                        forgotten()
+                    }
+                }
             }
         }
 

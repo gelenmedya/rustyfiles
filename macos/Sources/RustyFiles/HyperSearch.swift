@@ -41,6 +41,34 @@ extension AppSettings {
         }
     }
 
+    /// HyperSearch lists Chrome's and Edge's bookmarks (the Windows app's `quick_search_bookmarks`).
+    /// Off until it is switched on: macOS keeps a browser's folder from other apps (measured
+    /// on macOS 27.2.1: it does not ask, the folder cannot be opened), and rustyfiles reads it
+    /// only with Full Disk Access. Where it does not have that yet, System Settings opens at
+    /// that list when the switch goes on.
+    static var hyperSearchBookmarks: Bool {
+        get { UserDefaults.standard.bool(forKey: "hyperSearchBookmarks") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hyperSearchBookmarks")
+            HyperSearchBookmarks.changed()
+            if newValue { HyperSearchBookmarks.ask() }
+            NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchBookmarks"])
+        }
+    }
+
+    /// HyperSearch lists Safari's bookmarks too. Off until it is switched on: Safari's file is
+    /// read only with Full Disk Access, and where rustyfiles does not have it yet, System
+    /// Settings opens at that list when the switch goes on.
+    static var hyperSearchSafari: Bool {
+        get { UserDefaults.standard.bool(forKey: "hyperSearchSafari") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hyperSearchSafari")
+            HyperSearchBookmarks.changed()
+            if newValue { HyperSearchBookmarks.ask() }
+            NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchSafari"])
+        }
+    }
+
     /// The search engine of HyperSearch's last row (HyperSearchWeb.engines), Google to start
     /// with, as in the Windows app (`web_search`).
     static var hyperSearchWeb: String {
@@ -423,8 +451,9 @@ enum HyperSearchMemory {
     /// Reads and writes the file, one after the other: the last change is the one on the disk.
     private static let disk = DispatchQueue(label: "rustyfiles.hypersearch.memory")
 
-    /// What may be kept: items on the disk and pages of System Settings. A web address can hold private parameters, so none
-    /// is written, and one in an older file is not taken over.
+    /// What may be kept: items on the disk and pages of System Settings. A web address, a
+    /// bookmark's too, can hold private parameters, so none is written, and one in an older
+    /// file is not taken over.
     nonisolated static func keeps(_ key: String) -> Bool { key.hasPrefix("/") || key.hasPrefix(HyperSearchSettings.scheme) }
 
     /// The file, entry by entry: one this version cannot read does not cost the others
@@ -661,7 +690,7 @@ enum HyperSearchMemory {
 /// The parts of HyperSearch's list, in their order (quick_search.rs `Section`).
 enum HyperSearchSection: Int, Comparable {
     /// (the answer to a calculation has no title: it is above everything else)
-    case recent, calc, best, apps, settings, files, web
+    case recent, calc, best, apps, settings, files, bookmarks, web
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
@@ -673,6 +702,7 @@ enum HyperSearchSection: Int, Comparable {
         case .apps: String(localized: "Apps")
         case .settings: String(localized: "System Settings")
         case .files: String(localized: "Files and folders")
+        case .bookmarks: String(localized: "Bookmarks")
         case .web: String(localized: "Web")
         }
     }
@@ -1047,6 +1077,212 @@ enum HyperSearchWeb {
     }
 }
 
+// MARK: - bookmarks
+
+/// The browsers' bookmarks as rows of HyperSearch, as in the Windows app (quick_search.rs
+/// `bookmarks`, `parse_bookmarks`): Chrome's and Edge's, of every profile, and Safari's when
+/// that is switched on. They are read again each time the panel opens, in the background, and no
+/// search waits for them: they join the open list. Opening one is not remembered.
+enum HyperSearchBookmarks {
+    struct Bookmark: Equatable, Sendable {
+        let name: String
+        let url: String
+    }
+
+    /// The most bookmark rows in one list (`MAX_BOOKMARKS`).
+    static let most = 3
+
+    private static let reading = DispatchQueue(label: "rustyfiles.hypersearch.bookmarks", qos: .userInitiated)
+    private static let lock = NSLock()
+    /// nil until the files were read with the switches as they are.
+    nonisolated(unsafe) private static var known: [Bookmark]?
+    /// Counts the readings: one that is not the last is given up, and what it read is dropped.
+    nonisolated(unsafe) private static var age = 0
+    /// The self-test points it into its scratch folder.
+    nonisolated(unsafe) static var home = NSHomeDirectory()
+
+    private static func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    /// Chrome's and Edge's bookmark files under `support` (Application Support): the ones on
+    /// this Mac and the ones of the Google account, of every profile. The profiles are found by
+    /// their folders and not in `Local State`, which has the key of the saved passwords as well:
+    /// nothing here opens it (quick_search.rs `bookmark_files_in`).
+    static func chromiumFiles(_ support: String) -> [String] {
+        var out: [String] = []
+        for browser in ["Google/Chrome", "Microsoft Edge"] {
+            let root = support + "/" + browser
+            guard FileManager.default.fileExists(atPath: root) else { continue }
+            // macOS keeps an app's data from other apps until the user lets them in: say so,
+            // or nothing would tell why the bookmarks are missing
+            let names: [String]
+            do {
+                names = try FileManager.default.contentsOfDirectory(atPath: root)
+            } catch {
+                Log.write("HyperSearch: macOS does not let rustyfiles read the bookmarks of \(browser) (\(error.localizedDescription))")
+                continue
+            }
+            for profile in names.sorted() {
+                // the bookmarks kept in the Google account have a file of their own (seen in
+                // Chrome 156: a profile signed in to the account had only AccountBookmarks)
+                for name in ["Bookmarks", "AccountBookmarks"] {
+                    let file = root + "/" + profile + "/" + name
+                    var folder: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: file, isDirectory: &folder), !folder.boolValue { out.append(file) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// The bookmarks of a Chrome or Edge profile (its Bookmarks file, JSON): the http and https
+    /// ones, a bookmark without a name under its address.
+    static func parseChromium(_ data: Data) -> [Bookmark] {
+        var out: [Bookmark] = []
+        func walk(_ node: Any) {
+            guard let node = node as? [String: Any] else { return }
+            if node["type"] as? String == "url" {
+                let url = node["url"] as? String ?? ""
+                let name = (node["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if url.hasPrefix("https://") || url.hasPrefix("http://") { out.append(Bookmark(name: name.isEmpty ? url : name, url: url)) }
+            } else {
+                (node["children"] as? [Any])?.forEach(walk)
+            }
+        }
+        let roots = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["roots"] as? [String: Any] ?? [:]
+        for key in roots.keys.sorted() { walk(roots[key] as Any) }
+        return out
+    }
+
+    /// Safari's bookmarks (Bookmarks.plist): its leaves, the Reading List's included.
+    static func parseSafari(_ data: Data) -> [Bookmark] {
+        var out: [Bookmark] = []
+        func walk(_ node: Any) {
+            guard let node = node as? [String: Any] else { return }
+            if node["WebBookmarkType"] as? String == "WebBookmarkTypeLeaf" {
+                let url = node["URLString"] as? String ?? ""
+                let name = ((node["URIDictionary"] as? [String: Any])?["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if url.hasPrefix("https://") || url.hasPrefix("http://") { out.append(Bookmark(name: name.isEmpty ? url : name, url: url)) }
+            } else {
+                (node["Children"] as? [Any])?.forEach(walk)
+            }
+        }
+        walk((try? PropertyListSerialization.propertyList(from: data, format: nil)) as Any)
+        return out
+    }
+
+    static func safariFile(_ home: String) -> String { home + "/Library/Safari/Bookmarks.plist" }
+
+    /// Every bookmark the settings ask for; the same page in two browsers or profiles once.
+    /// Stops before the next file when they are not `wanted` any more.
+    static func read(chromium: Bool, safari: Bool, home: String, wanted: () -> Bool = { true }) -> [Bookmark] {
+        var all: [Bookmark] = []
+        if chromium, wanted() {
+            for file in chromiumFiles(home + "/Library/Application Support") where wanted() {
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: file)) { all += parseChromium(data) }
+            }
+        }
+        if safari, wanted(), let data = try? Data(contentsOf: URL(fileURLWithPath: safariFile(home))) { all += parseSafari(data) }
+        var seen: Set<String> = []
+        return all.filter { seen.insert($0.url).inserted }
+    }
+
+    /// The bookmarks as last read; nil while they are read for the first time.
+    static func current() -> [Bookmark]? { locked { known } }
+
+    /// A switch was changed: what was read before is not listed any more, and a reading under
+    /// way does not bring it back.
+    @MainActor
+    static func changed() {
+        locked { known = nil }
+        refresh()
+    }
+
+    /// Reads the files again in the background; the open panel is told when that is done.
+    @MainActor
+    static func refresh() {
+        let chromium = AppSettings.hyperSearchBookmarks, safari = AppSettings.hyperSearchSafari, home = Self.home
+        let id = locked {
+            age += 1
+            if !chromium, !safari { known = [] }
+            return age
+        }
+        guard chromium || safari else { return HyperSearch.bookmarksRead() }
+        reading.async {
+            let all = read(chromium: chromium, safari: safari, home: home) { locked { id == age } }
+            let last = locked {
+                if id == age { known = all }
+                return id == age
+            }
+            if last { DispatchQueue.main.async { MainActor.assumeIsolated { HyperSearch.bookmarksRead() } } }
+        }
+    }
+
+    /// A switch went on: where a browser's bookmarks that are asked for are on this Mac but
+    /// cannot be read, System Settings opens at Full Disk Access, where rustyfiles is let in.
+    @MainActor
+    static func ask() {
+        guard ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil else { return }
+        let home = NSHomeDirectory(), support = home + "/Library/Application Support"
+        let wanted = (AppSettings.hyperSearchBookmarks ? [support + "/Google/Chrome", support + "/Microsoft Edge"] : [])
+            + (AppSettings.hyperSearchSafari ? [safariFile(home)] : [])
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            let readable = wanted.filter { fm.fileExists(atPath: $0) }.allSatisfy { path in
+                var dir: ObjCBool = false
+                fm.fileExists(atPath: path, isDirectory: &dir)
+                return dir.boolValue ? (try? fm.contentsOfDirectory(atPath: path)) != nil : FileHandle(forReadingAtPath: path) != nil
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // (switched off again meanwhile: nothing to let rustyfiles into)
+                    let still = AppSettings.hyperSearchBookmarks || AppSettings.hyperSearchSafari
+                    if !readable, still, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
+                }
+            }
+        }
+    }
+
+    /// The address's host, without www.
+    static func host(_ url: String) -> String {
+        let host = URL(string: url)?.host ?? ""
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    /// How well a bookmark has the typed words, in the Windows app's measure: by its name, else
+    /// a little lower by its host.
+    static func rank(_ b: Bookmark, _ typed: [String]) -> Int? {
+        func measure(_ name: String) -> Int? {
+            var total = 0
+            for w in typed {
+                let m = HyperSearchMatch.match(name, w)
+                guard m > 0 else { return nil }
+                total += 200 * m + 200
+            }
+            return total
+        }
+        return measure(b.name) ?? measure(host(b.url)).map { $0 - 100 }
+    }
+
+    /// The best `most` bookmarks for the typed words.
+    static func find(_ all: [Bookmark], _ typed: [String]) -> [Bookmark] {
+        guard !typed.isEmpty else { return [] }
+        var ranked: [(mark: Bookmark, value: Int)] = []
+        for b in all {
+            if let r = rank(b, typed) { ranked.append((b, r)) }
+        }
+        ranked.sort { a, b in a.value != b.value ? a.value > b.value : a.mark.name.count < b.mark.name.count }
+        return ranked.prefix(most).map(\.mark)
+    }
+
+    static func row(_ b: Bookmark) -> HyperSearchRow? {
+        URL(string: b.url).map { HyperSearchRow(url: $0, name: b.name, detail: host(b.url), icon: nil, section: .bookmarks) }
+    }
+}
+
 // MARK: - a calculation
 
 /// Simple arithmetic typed into HyperSearch, as in the Windows app (calc.rs): + - * /,
@@ -1357,7 +1593,7 @@ private final class HyperSearchRun: @unchecked Sendable {
     private let calc: HyperSearchRow?
     private let home = NSHomeDirectory()
     /// A list, whether Spotlight is done, and whether everything that can come first is in it:
-    /// Spotlight's first files and the remembered ones.
+    /// Spotlight's first files, the remembered ones and the bookmarks.
     private let show: ([HyperSearchRow], Bool, Bool) -> Void
     // the rest on the queue only
     private var best: [HyperSearchMatch.Ranked] = []
@@ -1367,6 +1603,8 @@ private final class HyperSearchRun: @unchecked Sendable {
     private var seen: Set<String> = []
     private var appNames: [String: String] = [:]
     private var settings: [HyperSearchRow] = []
+    /// nil until the bookmarks have been read.
+    private var marks: [HyperSearchRow]?
     /// nil until the memory has been read.
     private var lift: HyperSearchMemory.Lift?
     /// Remembered files that are still looked for.
@@ -1396,6 +1634,7 @@ private final class HyperSearchRun: @unchecked Sendable {
             guard let self else { return }
             appNames = HyperSearchApps.current()
             findSettings()
+            findMarks()
             look()
             merge(apps: Array(appNames.keys))
             list()
@@ -1428,6 +1667,21 @@ private final class HyperSearchRun: @unchecked Sendable {
             look()
             list()
         }
+    }
+
+    /// The bookmarks have been read again.
+    func bookmarksRead() {
+        queue.addOperation { [weak self] in
+            guard let self else { return }
+            let before = marks?.map(\.key)
+            findMarks()
+            if marks?.map(\.key) != before { shown = nil }
+            list()
+        }
+    }
+
+    private func findMarks() {
+        marks = HyperSearchBookmarks.current().map { HyperSearchBookmarks.find($0, words).compactMap { HyperSearchBookmarks.row($0) } }
     }
 
     private func findSettings() {
@@ -1481,12 +1735,14 @@ private final class HyperSearchRun: @unchecked Sendable {
 
     /// Hands the list over, unless nothing in it changed.
     private func list() {
-        let now = (paths: best.map(\.path), done: done, settled: files && lift != nil && looking == 0)
+        let now = (paths: best.map(\.path), done: done, settled: files && lift != nil && looking == 0 && marks != nil)
         if let shown, shown == now { return }
         shown = now
         var list = best.compactMap { row($0) }
         // System Settings between the apps and the files, as on Windows
         list.insert(contentsOf: settings, at: list.firstIndex { !$0.isApp } ?? list.count)
+        // the bookmarks after the files
+        list += marks ?? []
         // the item the choices speak for most leaves its section and goes first, whatever it is
         if let i = HyperSearchMemory.best(list.map(\.key), weights: lift?.weights ?? [:]) {
             var top = list.remove(at: i)
@@ -1578,11 +1834,15 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         HyperSearchApps.refresh()
         HyperSearchSettings.warm()
         HyperSearchWeb.warm()
+        HyperSearchBookmarks.refresh()
         HyperSearchMemory.load()
         let s = HyperSearch()
         current = s
         s.present()
     }
+
+    /// The bookmarks have been read.
+    static func bookmarksRead() { current?.run?.bookmarksRead() }
 
     /// The browser's icon was looked up.
     static func redraw() {
