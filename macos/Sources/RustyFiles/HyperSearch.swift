@@ -40,6 +40,19 @@ extension AppSettings {
             NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchRemember"])
         }
     }
+
+    /// The search engine of HyperSearch's last row (HyperSearchWeb.engines), Google to start
+    /// with, as in the Windows app (`web_search`).
+    static var hyperSearchWeb: String {
+        get {
+            let saved = UserDefaults.standard.string(forKey: "hyperSearchWeb") ?? ""
+            return HyperSearchWeb.engines.contains { $0.id == saved } ? saved : "google"
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hyperSearchWeb")
+            NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "hyperSearchWeb"])
+        }
+    }
 }
 
 // MARK: - a question to Spotlight's index
@@ -585,13 +598,14 @@ enum HyperSearchMemory {
         }
     }
 
-    /// Notes that `key` was opened after `typed`; false when nothing was typed. The weakest
-    /// choice of a text goes when it has more than `maxPicksPerText`, and the texts not chosen
-    /// from for the longest go when there are more than `maxPickTexts`.
+    /// Notes that `key` was opened after `typed`; false when nothing was typed, or an address
+    /// with a name or a password in it. The weakest choice of a text goes when it has more than
+    /// `maxPicksPerText`, and the texts not chosen from for the longest go when there are more
+    /// than `maxPickTexts`.
     @discardableResult
     nonisolated static func noteChoice(_ picks: inout [String: [String: Pick]], typed: String, key: String, now: Double) -> Bool {
         let q = pickText(typed)
-        guard !q.isEmpty else { return false }
+        guard !q.isEmpty, !HyperSearchWeb.hasLogin(typed) else { return false }
         var chosen = picks[q] ?? [:]
         var p = chosen[key] ?? Pick(count: 0, last: 0)
         p.count += 1
@@ -646,7 +660,7 @@ enum HyperSearchMemory {
 
 /// The parts of HyperSearch's list, in their order (quick_search.rs `Section`).
 enum HyperSearchSection: Int, Comparable {
-    case recent, best, apps, settings, files
+    case recent, best, apps, settings, files, web
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
@@ -657,6 +671,7 @@ enum HyperSearchSection: Int, Comparable {
         case .apps: String(localized: "Apps")
         case .settings: String(localized: "System Settings")
         case .files: String(localized: "Files and folders")
+        case .web: String(localized: "Web")
         }
     }
 }
@@ -799,6 +814,237 @@ enum HyperSearchSettings {
     }
 }
 
+// MARK: - the web, a pasted address and a pasted path
+
+/// What HyperSearch does with the web, as the Windows app does (quick_search.rs `web_url`,
+/// `direct_web_url`, `direct_file_path`): the last row looks the typed text up with the search
+/// engine of Settings, a whole web address is the only row and opens in the browser, and so
+/// is a whole path to a file or a folder that is there, which Spotlight may not have.
+enum HyperSearchWeb {
+    struct Engine {
+        let id: String
+        let name: String
+        /// The address before the encoded text.
+        let before: String
+    }
+
+    static let engines = [
+        Engine(id: "google", name: "Google", before: "https://www.google.com/search?q="),
+        Engine(id: "bing", name: "Bing", before: "https://www.bing.com/search?q="),
+        Engine(id: "duckduckgo", name: "DuckDuckGo", before: "https://duckduckgo.com/?q="),
+        Engine(id: "brave", name: "Brave Search", before: "https://search.brave.com/search?q="),
+        Engine(id: "yandex", name: "Yandex", before: "https://yandex.com/search/?text="),
+    ]
+
+    static func engine(_ id: String) -> Engine { engines.first { $0.id == id } ?? engines[0] }
+
+    /// The search's address: letters, digits and - _ . ~ as they are, a space as +, the rest
+    /// as %XX of its UTF-8 bytes.
+    static func url(_ engine: Engine, _ typed: String) -> String {
+        var enc = ""
+        for b in typed.utf8 {
+            switch b {
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: "."), UInt8(ascii: "~"):
+                enc.append(Character(UnicodeScalar(b)))
+            case UInt8(ascii: " "): enc.append("+")
+            default: enc += String(format: "%%%02X", b)
+            }
+        }
+        return engine.before + enc
+    }
+
+    /// A whole http or https address (www. without one is https), and nothing else: not a file
+    /// name with a dot, not a sentence with an address in it, not another kind of link, and not
+    /// one with a name and password before the host.
+    static func directURL(_ typed: String) -> String? {
+        let q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !q.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) || $0 == "\\" })
+        else { return nil }
+        let inferred = q.lowercased().hasPrefix("www.")
+        let url: String
+        if inferred {
+            url = "https://" + q
+        } else {
+            guard let r = q.range(of: "://"), ["http", "https"].contains(q[..<r.lowerBound].lowercased()) else { return nil }
+            url = q
+        }
+        guard let c = URLComponents(string: url), let host = c.host, host.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) && $0.isASCII }),
+              c.user == nil, c.password == nil, !(inferred && host.lowercased() == "www.") else { return nil }
+        return url
+    }
+
+    /// The path a typed text is, written the way Finder's "Copy as Pathname" and Terminal give
+    /// it: from /, or from ~ for the home folder, perhaps in quotes. Whether it is there is
+    /// looked at off the main thread (`HyperSearchRow`), so a network volume that does not
+    /// answer does not hold the panel.
+    static func path(_ typed: String) -> String? {
+        var q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        for mark in ["\"", "'"] where q.count >= 2 && q.hasPrefix(mark) && q.hasSuffix(mark) {
+            q = String(q.dropFirst().dropLast())
+        }
+        if q == "~" || q.hasPrefix("~/") { q = NSHomeDirectory() + q.dropFirst() }
+        return q.hasPrefix("/") && q.count > 1 ? q : nil
+    }
+
+    /// Whether the text is meant as a path, one that is not there included, or as the address of
+    /// a server: smb://server/share and every other kind but http and https, \\server\share,
+    /// server:/share, [2001:db8::1]:/share. Return does not send it to the web: the names of folders, files and servers
+    /// are private.
+    static func isPath(_ typed: String) -> Bool {
+        let q = typed.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'"))).lowercased()
+        return ["/", "~", "file:", "\\\\"].contains { q.hasPrefix($0) }
+            || q.range(of: #"^(?!https?:)[^\s:/\\]+:([/\\]{2}|[/\\]\S)"#, options: .regularExpression) != nil
+            // the colons of an IPv6 address are in brackets
+            || q.range(of: #"^([^\s:/\\@]+@)?\[[0-9a-f.]*:[0-9a-f:.]*(%[^\s\]/\\]+)?\]:[/\\]"#, options: .regularExpression) != nil
+    }
+
+    /// Whether the text has an address (https://, smb://, www., //server) with a name or a password
+    /// before the host, in a sentence, in quotes and badly written included (`https:name:pa/ss@host`).
+    /// Such a text has no web search at all, and no choice is kept for it. An address that opens as
+    /// it is has none. A text that can be read both ways counts as one with a name.
+    ///
+    /// Each place where an address can start is looked at once, with what comes next after every
+    /// character worked out before: a long pasted text must not hold the panel.
+    static func hasLogin(_ typed: String) -> Bool {
+        guard typed.utf8.contains(where: { $0 == UInt8(ascii: "@") || $0 == UInt8(ascii: "%") }), directURL(typed) == nil else { return false }
+        func isSpace(_ c: Unicode.Scalar) -> Bool { c == " " || (!c.isASCII && c.properties.isWhitespace) }
+        func isSlash(_ c: Unicode.Scalar) -> Bool { c == "/" || c == "\\" }
+        func isDigit(_ c: Unicode.Scalar) -> Bool { ("0"..."9").contains(c) }
+        func isWord(_ c: Unicode.Scalar) -> Bool { c.properties.isAlphabetic || isDigit(c) }
+
+        // a browser passes over line breaks and tabs inside an address; %40 is an @ and %3A a colon
+        let dropped = CharacterSet.controlCharacters.union(.newlines)
+        var t: [Unicode.Scalar] = []
+        for c in typed.unicodeScalars where c.isASCII ? c.value >= 32 && c.value != 127 : !dropped.contains(c) {
+            t.append(c)
+            guard t.count >= 3, t[t.count - 3] == "%" else { continue }
+            let code = (t[t.count - 2], c)
+            let mark: Unicode.Scalar? = code == ("4", "0") ? "@" : code == ("3", "A") || code == ("3", "a") ? ":" : nil
+            if let mark { t.replaceSubrange((t.count - 3)..., with: [mark]) }
+        }
+        let n = t.count
+        guard let lastAt = t.lastIndex(of: "@") else { return false }
+
+        /// For every place, where the next such character is; `n` when there is none.
+        func nexts(_ hit: (Unicode.Scalar) -> Bool) -> [Int] {
+            var out = [Int](repeating: n, count: n + 1)
+            for i in stride(from: n - 1, through: 0, by: -1) { out[i] = hit(t[i]) ? i : out[i + 1] }
+            return out
+        }
+        // a \ does not end the host: smb://DOMAIN\name:password@server
+        let end = nexts { $0 == "/" || $0 == "?" || $0 == "#" || isSpace($0) }
+        let at = nexts { $0 == "@" }, colon = nexts { $0 == ":" }, dot = nexts { $0 == "." }, close = nexts { $0 == "]" }
+        let space = nexts(isSpace), noDigit = nexts { !isDigit($0) }
+        // the last colon before an @ that can have a password after it, a space first included: not the one of https://
+        let lastPair = t[..<lastAt].indices.last { t[$0] == ":" && !isSlash(t[$0 + 1]) } ?? -1
+
+        func ends(_ i: Int, _ word: String) -> Bool {
+            let w = Array(word.unicodeScalars)
+            return i >= w.count && zip(t[(i - w.count)..<i], w).allSatisfy { $0 == $1 || ($0.isASCII && $0.value | 32 == $1.value) }
+        }
+        /// Whether a name or a password comes before the host of the address whose host or name
+        /// starts at `start`. `web`: after http, https or www., where a port and a path with an @ are
+        /// ordinary. `loose`: after "https:" without slashes, which may be ordinary text.
+        func login(_ start: Int, web: Bool, www: Bool = false, loose: Bool = false) -> Bool {
+            guard start < lastAt else { return start == lastAt }
+            let e = end[start]
+            if at[start] < e { return true }
+            // what is surely a host: [::1], localhost, or a name with a dot in it
+            var from = start, host = false
+            if t[start] == "[", close[start] < e, colon[start] < close[start] {
+                from = close[start] + 1
+                host = !isWord(t[from])
+            } else if isWord(t[start]) {
+                let d = dot[start]
+                host = (d + 1 < e && isWord(t[d + 1])) || (e - start >= 9 && ends(start + 9, "localhost") && !isWord(t[start + 9]))
+            }
+            let c = colon[from]
+            if c < e {
+                let after = noDigit[c + 1]
+                // a port and a path, or a password such as 12/34 or 12/3 4
+                if after == e, !isSpace(t[e]) { return !(web && host) || space[e] < lastAt }
+                // "www.example.com: write to name@example.com"
+                return !(www && host && after == c + 1 && after == e) || lastPair > c
+            }
+            // a space ends a host, but a name can have spaces as well
+            guard isSpace(t[e]) else { return false }
+            return lastPair > e || !(host || loose)
+        }
+
+        for i in 0..<lastAt {
+            if t[i] == ".", ends(i, "www"), login(i + 1, web: true, www: true) { return true }
+            let isColon = t[i] == ":"
+            // "https:", "smb://", "https//" and "//server"; the slashes after a colon go with it
+            guard isColon || (isSlash(t[i]) && (i == 0 || (!isSlash(t[i - 1]) && t[i - 1] != ":"))) else { continue }
+            let first = isColon ? i + 1 : i
+            var start = first
+            while isSlash(t[start]) { start += 1 }
+            let slashes = start - first, web = ends(i, "http") || ends(i, "https")
+            if isColon, ends(i, "file") {
+                // file:///path has no host
+                if slashes == 2, login(start, web: false) { return true }
+                continue
+            }
+            guard slashes >= 2 || (isColon && (web || (slashes == 1 && !isSpace(t[start])))) else { continue }
+            if web || isColon { while isSpace(t[start]) || (web && isSlash(t[start])) { start += 1 } }
+            if web || !isSpace(t[start]), login(start, web: web, loose: !t[first..<start].contains(where: isSlash)) { return true }
+        }
+        return false
+    }
+
+    /// Whether the text is meant as one web address that `directURL` does not take: a wrong port,
+    /// a \ in it, quotes around it. Return does not send it to the web, as with a path. A
+    /// sentence that starts with an address is ordinary text.
+    static func isBrokenLink(_ typed: String) -> Bool {
+        guard directURL(typed) == nil else { return false }
+        let around = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        let marks = CharacterSet(charactersIn: "\"'`“”„‘’«»<>()[]")
+        let whole = typed.trimmingCharacters(in: around), q = whole.trimmingCharacters(in: around.union(marks))
+        guard q.range(of: #"^(?i)(https?(:|[/\\]{2})|www\.)"#, options: .regularExpression) != nil else { return false }
+        let quoted = [whole.unicodeScalars.first, whole.unicodeScalars.last].allSatisfy { $0.map(marks.contains) == true }
+        return quoted || !q.contains(" ")
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var known: NSImage?
+    private static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor])) ?? NSImage()
+
+    /// The browser's own icon for the web rows, a globe until it has been looked up.
+    static var icon: NSImage {
+        lock.lock()
+        defer { lock.unlock() }
+        return known ?? globe
+    }
+
+    /// Looks the icon up in the background each time the panel opens: the default browser can be
+    /// changed while rustyfiles runs.
+    static func warm() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let browser = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+            let found = browser.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSWorkspace.shared.icon(for: .html)
+            lock.lock()
+            known = found
+            lock.unlock()
+            DispatchQueue.main.async { MainActor.assumeIsolated { HyperSearch.redraw() } }
+        }
+    }
+
+    /// The last row: the typed text looked up on the web. nil for a text with a name or a password
+    /// in an address: no key and no click sends that to the search engine.
+    static func searchRow(_ typed: String, engine: Engine) -> HyperSearchRow? {
+        guard !hasLogin(typed) else { return nil }
+        let q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HyperSearchRow(url: URL(string: url(engine, q))!, name: String(localized: "Search the web for “\(q)”"), detail: engine.name, icon: nil, section: .web)
+    }
+
+    /// The only row for a pasted address.
+    static func openRow(_ link: String) -> HyperSearchRow? {
+        URL(string: link).map { HyperSearchRow(url: $0, name: link, detail: String(localized: "Open in browser"), icon: nil, section: .web) }
+    }
+}
+
 /// One row of HyperSearch's list.
 struct HyperSearchRow {
     let url: URL
@@ -808,7 +1054,9 @@ struct HyperSearchRow {
     let isApp: Bool
     /// A folder that opens as one (a package is one item, so an app starts with Return).
     let isFolder: Bool
-    let icon: NSImage
+    /// nil: the browser's, which may be looked up only after the row was made.
+    private let ownIcon: NSImage?
+    var icon: NSImage { ownIcon ?? HyperSearchWeb.icon }
     var section: HyperSearchSection
     /// The line under the name, for a row that is no file: a page of System Settings.
     let detail: String?
@@ -819,13 +1067,18 @@ struct HyperSearchRow {
     /// A page of System Settings or a setting on one.
     init?(link: String, name: String, detail: String?, section: HyperSearchSection = .settings) {
         guard let url = URL(string: link), url.scheme == "x-apple.systempreferences" else { return nil }
+        self.init(url: url, name: name, detail: detail, icon: HyperSearchSettings.icon, section: section)
+    }
+
+    /// A row that is no file: what it opens, and what it shows.
+    init(url: URL, name: String, detail: String?, icon: NSImage?, section: HyperSearchSection) {
         self.url = url
         self.name = name
         self.detail = detail
         self.section = section
+        ownIcon = icon
         isApp = false
         isFolder = false
-        icon = HyperSearchSettings.icon
     }
 
     init(setting e: HyperSearchSettings.Entry) {
@@ -843,22 +1096,42 @@ struct HyperSearchRow {
         self.section = section ?? (isApp ? .apps : .files)
         detail = nil
         isFolder = v.isDirectory == true && v.isPackage != true
-        icon = NSWorkspace.shared.icon(forFile: path)
+        ownIcon = NSWorkspace.shared.icon(forFile: path)
     }
 }
 
-/// Looks for remembered items on the disk, away from every other work: one on a server that does
-/// not answer keeps only itself waiting. A path still being looked for is not asked for again,
+/// Looks for remembered items and a typed path on the disk, away from every other work: one on
+/// a server that does not answer keeps only itself waiting. A path still being looked for is not asked for again,
 /// so opening the panel many times does not pile up threads.
 enum HyperSearchLook {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var waiting: [String: [(HyperSearchRow?) -> Void]] = [:]
-    private static let queue: OperationQueue = {
+    static let remembered = queue()
+    /// For a path that is typed: each letter makes another one, and they do not hold Recent.
+    static let typed = queue()
+
+    /// What is on a disk under /Volumes waits in a line of that disk's own: the lookups on a
+    /// server that does not answer would fill the shared line, and no other item was found then.
+    nonisolated(unsafe) private static var disks: [String: OperationQueue] = [:]
+
+    /// (with the lock held)
+    private static func line(_ path: String, _ shared: OperationQueue) -> OperationQueue {
+        let parts = path.split(separator: "/", maxSplits: 2)
+        guard parts.count == 3, parts[0] == "Volumes" else { return shared }
+        let key = (shared === typed ? "typed/" : "remembered/") + parts[1]
+        if let own = disks[key] { return own }
+        let own = queue(4)
+        disks[key] = own
+        return own
+    }
+
+    private static func queue(_ most: Int = 16) -> OperationQueue {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = 16
+        q.maxConcurrentOperationCount = most
         q.qualityOfService = .userInitiated
         return q
-    }()
+    }
+
     /// The self-test: paths that answer only after so many seconds.
     nonisolated(unsafe) static var demoSlow: [String: TimeInterval] = [:]
 
@@ -869,7 +1142,7 @@ enum HyperSearchLook {
     }
 
     /// `found` gets the item's row, or nil when it is gone, on a queue of this.
-    static func row(_ path: String, name: String? = nil, isApp: Bool = false, found: @escaping (HyperSearchRow?) -> Void) {
+    static func row(_ path: String, name: String? = nil, isApp: Bool = false, on queue: OperationQueue = remembered, found: @escaping (HyperSearchRow?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         if waiting[path] != nil {
@@ -878,7 +1151,7 @@ enum HyperSearchLook {
         }
         waiting[path] = [found]
         let slow = demoSlow[path]
-        queue.addOperation {
+        line(path, queue).addOperation {
             if let slow { Thread.sleep(forTimeInterval: slow) }
             let row = HyperSearchRow(path, name: name, isApp: isApp)
             lock.lock()
@@ -898,6 +1171,8 @@ private final class HyperSearchRun: @unchecked Sendable {
     private let queue = OperationQueue()
     private let extra: Set<String>
     private let words: [String]
+    /// nil when the text may not go to the web.
+    private let web: HyperSearchRow?
     private let home = NSHomeDirectory()
     /// A list, whether Spotlight is done, and whether everything that can come first is in it:
     /// Spotlight's first files and the remembered ones.
@@ -919,11 +1194,13 @@ private final class HyperSearchRun: @unchecked Sendable {
 
     /// nil when nothing is typed. `packageExtensions` is Settings' list of package extensions.
     /// `lift` is nil while the memory is still being read (`remember` brings it then).
-    init?(_ typed: String, packageExtensions: Set<String>, lift: HyperSearchMemory.Lift?, show: @escaping ([HyperSearchRow], Bool, Bool) -> Void) {
+    init?(_ typed: String, packageExtensions: Set<String>, lift: HyperSearchMemory.Lift?, engine: HyperSearchWeb.Engine,
+          show: @escaping ([HyperSearchRow], Bool, Bool) -> Void) {
         guard let predicate = HyperSearchMatch.predicate(typed) else { return nil }
         extra = packageExtensions
         words = HyperSearchMatch.words(typed)
         self.lift = lift
+        web = HyperSearchWeb.searchRow(typed, engine: engine)
         self.show = show
         query = SpotlightQuery(predicate, limit: HyperSearchMatch.limit, queue: queue) { [weak self] paths, done in
             self?.take(paths, done: done)
@@ -940,10 +1217,21 @@ private final class HyperSearchRun: @unchecked Sendable {
             merge(apps: Array(appNames.keys))
             list()
         }
-        query?.start()
+        if !HyperSearch.demoNoSpotlight { query?.start() }
     }
 
     func stop() { query?.stop() }
+
+    /// The self-test: a batch as Spotlight hands it over, and items that are in the list with it.
+    func demoTake(_ paths: [String], found: [String], done: Bool) {
+        queue.addOperation { [weak self] in
+            guard let self else { return }
+            best += found.map {
+                HyperSearchMatch.Ranked(path: $0, name: ($0 as NSString).lastPathComponent, isApp: false, match: 1, depth: 1, whole: 0, score: 0)
+            }
+            take(paths, done: done)
+        }
+    }
 
     /// The memory has been read.
     func remember(_ new: HyperSearchMemory.Lift) {
@@ -1020,6 +1308,8 @@ private final class HyperSearchRun: @unchecked Sendable {
             top.section = .best
             list.insert(top, at: 0)
         }
+        // the web, always last
+        if let web { list.append(web) }
         show(list, now.done, now.settled)
     }
 
@@ -1101,10 +1391,16 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         current?.close()
         HyperSearchApps.refresh()
         HyperSearchSettings.warm()
+        HyperSearchWeb.warm()
         HyperSearchMemory.load()
         let s = HyperSearch()
         current = s
         s.present()
+    }
+
+    /// The browser's icon was looked up.
+    static func redraw() {
+        current?.table.enumerateAvailableRowViews { view, _ in view.subviews.forEach { $0.needsDisplay = true } }
     }
 
     /// The memory has been read: the open panel lists Recent, or lifts what it has found.
@@ -1148,6 +1444,16 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 
     /// The self-test: whether the list answers the text in the field.
     static var demoCurrent: Bool { current?.isCurrent == true }
+
+    /// The self-test: no question goes to Spotlight, its batches come from `demoTake`.
+    nonisolated(unsafe) static var demoNoSpotlight = false
+
+    static func demoTake(_ paths: [String], found: [String] = [], done: Bool) {
+        current?.run?.demoTake(paths, found: found, done: done)
+    }
+
+    /// Opens a row that is no folder; the self-test only notes what would be opened.
+    static var opener: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     /// The self-test: a click on the selected row.
     static func demoClick() {
@@ -1204,7 +1510,9 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     private var isCurrent: Bool { answered == asked }
     /// Something that can come first in the list may still arrive (HyperSearchRun's `show`).
     private var unsettled = false
-    /// A Return has waited long enough for that.
+    /// Something on this Mac may still be found for the text: the search is not over.
+    private var searching = false
+    /// A Return has waited long enough for what can come first.
     private var waited = false
     /// Return was pressed and waits for the list (true: ⌘Return).
     private var pendingReturn: Bool?
@@ -1473,13 +1781,33 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         asked += 1
         moved = false
         unsettled = false
+        searching = false
         waited = false
         pendingReturn = nil
         clear.isHidden = field.stringValue.isEmpty
         // typed into while it still opens: the bar is there at once, so that the letters are seen
         opening = nil
         if bar { layoutBar() }
-        find(field.stringValue, asked)
+        let id = asked, typed = field.stringValue
+        // a pasted web address: the only row, it opens in the browser
+        if let link = HyperSearchWeb.directURL(typed), let row = HyperSearchWeb.openRow(link) { return show([row], done: true) }
+        // a pasted path: the only row when it is there, else the text is searched for
+        guard let path = HyperSearchWeb.path(typed) else { return find(typed, id) }
+        searching = true
+        HyperSearchLook.row(path, on: HyperSearchLook.typed) { row in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.asked == id else { return }
+                    if let row {
+                        self.searching = false
+                        self.show([row], done: true)
+                    } else {
+                        self.find(typed, id)
+                    }
+                    self.runPending()
+                }
+            }
+        }
     }
 
     private var typedNothing: Bool { HyperSearchMatch.words(field.stringValue).isEmpty }
@@ -1487,12 +1815,14 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     /// The search for the typed text, or Recent when nothing is typed.
     private func find(_ typed: String, _ id: Int) {
         run = HyperSearchRun(typed, packageExtensions: AppSettings.packageExtensionSet,
-                             lift: HyperSearchMemory.ready ? HyperSearchMemory.lift(typed) : nil) { [weak self] rows, done, settled in
+                             lift: HyperSearchMemory.ready ? HyperSearchMemory.lift(typed) : nil,
+                             engine: HyperSearchWeb.engine(AppSettings.hyperSearchWeb)) { [weak self] rows, done, settled in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, self.asked == id else { return }
                     self.show(rows, done: done)
                     if settled { self.unsettled = false }
+                    self.searching = !done || !settled
                     self.runPending()
                 }
             }
@@ -1500,14 +1830,26 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         // nothing typed: the items used most
         guard let run else { return showRecent(id) }
         unsettled = true
+        searching = true
         run.start()
     }
 
+    /// The web search is selected only because nothing else is listed. Return leaves it alone
+    /// while the search goes on, and for a path or a broken web address always: what was typed
+    /// for this Mac would go to the search engine unasked. Moving to the row or clicking it still
+    /// opens it.
+    private var holdsWeb: Bool {
+        guard !moved, let i = selectedItem, rows[i].section == .web else { return false }
+        return searching || HyperSearchWeb.isPath(field.stringValue) || HyperSearchWeb.isBrokenLink(field.stringValue)
+    }
+
     /// Return or ⌘Return. It opens what the typed text finds, so it waits for a list of that
-    /// text, and up to a second for what may still come first in it. A row chosen with the
-    /// arrows opens at once.
+    /// text, and up to a second for what may still come first in it. While only the web search
+    /// is listed it waits until the search is over. A row chosen with the arrows opens at once.
     private func returnKey(reveal: Bool) {
-        if isCurrent, !unsettled || moved || waited { return runSelected(reveal: reveal) }
+        if isCurrent, !unsettled || moved || waited, !holdsWeb { return runSelected(reveal: reveal) }
+        // a path that is not there: nothing more will come
+        if isCurrent, !searching { return }
         // Recent is not there yet: nobody has seen what would be opened
         if typedNothing { return }
         let first = pendingReturn == nil
@@ -1526,7 +1868,9 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     /// Does the Return that waited, once there is a list of this text to open from.
     private func runPending() {
         guard let reveal = pendingReturn, isCurrent, !unsettled || waited else { return }
+        if holdsWeb, searching { return }
         pendingReturn = nil
+        if holdsWeb { return }
         runSelected(reveal: reveal)
     }
 
@@ -1643,7 +1987,10 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     private func runSelected(reveal: Bool) {
         guard let i = selectedItem else { return }
         let item = rows[i]
-        HyperSearchMemory.remember(item, typed: field.stringValue)
+        // a web search or a pasted address is not offered again, and stays off the disk: an
+        // address can hold private parameters (quick_search.rs `remember_for`)
+        if item.section != .web { HyperSearchMemory.remember(item, typed: field.stringValue) }
+
         close()
         // a page of System Settings has no folder: ⌘Return opens it as Return does
         if reveal, item.url.isFileURL {
@@ -1654,7 +2001,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             NSApp.activate()
             AppDelegate.shared.application(NSApp, open: [item.url])
         } else {
-            NSWorkspace.shared.open(item.url)
+            Self.opener(item.url)
         }
     }
 
@@ -1694,6 +2041,8 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     /// Over the rows: the section titles are passed by.
     private func move(_ by: Int) {
         guard isCurrent, !rows.isEmpty else { return }
+        // the user picks a row now: a Return from before does not open it
+        pendingReturn = nil
         select(min(max((selectedItem ?? 0) + by, 0), rows.count - 1))
         moved = true
     }

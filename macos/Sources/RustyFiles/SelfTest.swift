@@ -2334,6 +2334,84 @@ enum SelfTest {
               && settingRow.detail == String(localized: "System Settings") + " › Sound",
               "a System Settings row opens its page and shows the page it is on")
 
+        // the web (quick_search.rs `web_url`, `direct_web_url`, `direct_file_path`)
+        typealias W = HyperSearchWeb
+        check(W.url(W.engine("google"), "why? *") == "https://www.google.com/search?q=why%3F+%2A"
+              && W.url(W.engine("duckduckgo"), "ç&=") == "https://duckduckgo.com/?q=%C3%A7%26%3D" && W.engine("nothing").id == "google",
+              "HyperSearch's web search sends the typed text encoded, to the engine of Settings")
+        let direct = [(" https://example.com/path?q=a%20b&key=2#part \r\n", "https://example.com/path?q=a%20b&key=2#part"),
+                      ("HTTP://localhost:8080", "HTTP://localhost:8080"), ("http://[::1]:8080/test", "http://[::1]:8080/test"),
+                      ("www.example.com/path", "https://www.example.com/path")]
+        check(direct.allSatisfy { W.directURL($0.0) == $0.1 }, "HyperSearch opens a pasted web address as it is")
+        let notDirect = ["release.notes", "search https://example.com", "https://example.com another word", "https://example.com\nhttps://example.org",
+                         "file:///Users/notes.txt", "javascript:alert(1)", "x-apple.systempreferences://x", "https://", "https:///path", "https://:443",
+                         "https://example.com:notaport", "https://name@example.com", "https://example.com\\path", "www."]
+        let wrong = notDirect.filter { W.directURL($0) != nil }
+        check(wrong.isEmpty, "HyperSearch opens only a whole http or https address directly (\(wrong))")
+        check(W.path(" \"/tmp/a b\" ") == "/tmp/a b" && W.path("'/tmp'") == "/tmp" && W.path("~/Documents") == NSHomeDirectory() + "/Documents"
+              && W.path("~") == NSHomeDirectory() && W.path("Documents/a") == nil && W.path("/") == nil && W.path("~x") == nil,
+              "HyperSearch takes a path written from / or ~, quoted or not")
+        check(["/a", " \"/Users/a b", "'~/a'", "~a", "file:///Users/a"].allSatisfy(W.isPath) && !["notes", "a/b", "1/2", "profile: a"].contains(where: W.isPath),
+              "HyperSearch knows a text that is meant as a path")
+        let servers = ["smb://server/share", " \"SMB://server/My Share\" ", "smb://name@[::1]/share", "afp://nas.local", "nfs://nas/export", "cifs://server/share",
+                       "ftp://server/a", "sftp://server/a", "davs://server/a", "smb:\\\\server\\share", "\\\\server\\share", "'\\\\server\\My Share'", "//server/share",
+                       "nas.local:/export", "name@server:/home", "C:\\Users\\a",
+                       "[2001:db8::1]:/private", "\"[2001:DB8::1]:/My Share\"", "name@[::1]:/home", "[fe80::1%en0]:/", "[::ffff:192.0.2.1]:/a"]
+        let missed = servers.filter { !W.isPath($0) }
+        check(missed.isEmpty, "HyperSearch knows the address of a server (\(missed))")
+        let plain = ["smb", "smb: how to connect", "smb share", "search smb://server", "hello :/", "hello:/", "16:9", "\\alpha", "https://example.com", "HTTP://localhost:8080",
+                     "https://example.com another word", "www.example.com", "[2001:db8::1]", "[a:b] :/", "[note]: a/b"]
+        let taken = plain.filter(W.isPath)
+        check(taken.isEmpty, "HyperSearch takes neither ordinary text nor a web address for the address of a server (\(taken))")
+        let logins = ["https://name:secret@example.com", "HTTP://name:secret@example.com/a", "https://name@example.com", "www.name:secret@example.com", "https://:secret@example.com",
+                      "\"https://name:secret@example.com\"", "'www.name:secret@example.com", "<https://name:secret@example.com>", "see https://name:secret@example.com please",
+                      "https://name:secret@example.com:notaport", "https://name:sec/ret@example.com", "https://name:sec?r#et@example.com", "https://name:my secret@example.com",
+                      "https:\\\\name:secret@example.com", "https:/name:secret@example.com", "https:name:secret@example.com", "https//name:secret@example.com",
+                      "https:// name:secret@example.com", "https://name:sec\nret@example.com", "https://na\tme:secret@example.com", "https://name:secret%40example.com",
+                      // spaces in the name or in a password of digits
+                      "https://my name:secret@example.com", "https://my name@example.com", "https://first.last name:secret@example.com", "see https://my own name:12 34@example.com please",
+                      "https://name:12 34@example.com", "https://name:1234 @example.com", "https://name:12/3 4@example.com", "see https://name:12/34@example.com please",
+                      "https://name: 1234@example.com", "https://first.last: 1234@example.com", "www.name:12 34@example.com", "www.my name:12 34@example.com", "https://name:12 34%40example.com",
+                      "https://my name%3Asecret%40example.com", "\"https://my name:12 34@example.com\"", "“https://my name:12 34@example.com”", "https://\"my name\":\"12 34\"@example.com",
+                      "https://'first.last name'@example.com", "https://[name:12 34@example.com", "https:my name:12 34@example.com",
+                      // servers
+                      "smb://name:secret@server/share", "smb://name@server/share", "connect to smb://name:secret@server/share please", "SMB://my name:12 34@server/share",
+                      "'smb://name:12 34@server'", "smb://WORK\\name:secret@server", "smb://WORK;name:secret@server", "smb:\\\\name:secret@server", "smb:/name:secret@server",
+                      "smb:// name:secret@server", "afp://name:secret@[::1]/a", "ftp://name:12 34@server", "sftp://name@server/a", "use //name:secret@server/share", "ssh://name:secret@server:22",
+                      "https://example.com/a and smb://name:secret@server",
+                      // a name with a dot in it looks like a host
+                      "https://first.last name: 1234@example.com", "see https://first.last name:  12 34@example.com please", "www.first.last name: 1234@example.com",
+                      "https://first.last name%3A 1234%40example.com", "smb://first.last name: 1234@server/share",
+                      "see smb://first.last:12/34@server/share", "smb://first.last:12/34@server/share", "//first.last:12/34@server/share", "ftp://localhost:12/34@server"]
+        let offered = logins.filter { W.directURL($0) != nil || W.searchRow($0, engine: W.engine("google")) != nil }
+        check(offered.isEmpty, "HyperSearch has no web search for a web address with a name or a password (\(offered))")
+        var loginPicks: [String: [String: M.Pick]] = [:]
+        let keptLogins = logins.filter { M.noteChoice(&loginPicks, typed: $0, key: "/a", now: 0) }
+        check(keptLogins.isEmpty && loginPicks.isEmpty && M.noteChoice(&loginPicks, typed: "notes", key: "/a", now: 0),
+              "HyperSearch keeps no choice for a web address with a name or a password (\(keptLogins))")
+        let searched = ["name@example.com", "mail name@example.com", "https://example.com/@name photos", "https://example.com:8080/@name photos", "https://example.com mail name@example.com",
+                        "what is https: and name@example.com", "www.example.com: write to name@example.com", "https://example.com another word", "why? *",
+                        "https://example.com and https://example.org/a mail name@example.com", "(https://example.com) name@example.com", "http://[::1]:8080/@name photos", "http://[::1] mail name@example.com",
+                        "http://localhost:8080/@name photos", "http://localhost mail name@example.com", "search smb://server/share", "// note name@example.com", "50% @ home", "16:9 name@example.com"]
+        let unsearched = searched.filter { W.searchRow($0, engine: W.engine("google")) == nil || W.isBrokenLink($0) }
+        check(unsearched.isEmpty, "HyperSearch still searches the web for ordinary text with an @ or an address in it (\(unsearched))")
+        // long pasted texts: a search for the @ that starts over at every address took seconds
+        let item = "{\"url\":\"https://example.com:8080/a\",\"b\":\"c:d\"},", address = "https://name:secret@example.com", many = 5_000
+        let long = [(String(repeating: item, count: many), false), (address + " " + String(repeating: item, count: many), true), (String(repeating: item, count: many) + address, true),
+                    (String(repeating: item, count: many) + address.replacingOccurrences(of: "@", with: "%40"), true),
+                    ("name@example.com " + String(repeating: item, count: many), false), (String(repeating: "www.", count: many) + "/@", false),
+                    (String(repeating: "https://a.b/", count: many) + "@", false), (String(repeating: "/ ", count: many) + "@", false)]
+        let longStart = DispatchTime.now().uptimeNanoseconds
+        let wrongLong = long.indices.filter { W.hasLogin(long[$0].0) != long[$0].1 }
+        let longTook = Double(DispatchTime.now().uptimeNanoseconds - longStart) / 1e9
+        check(wrongLong.isEmpty && longTook < 5, "HyperSearch looks through long pasted texts for a name or a password without a wait (\(wrongLong), \(longTook) s)")
+        let withAt = ["https://example.com/@name", "https://example.com?mail=name@example.com", "https://example.com:8080/a:b@c", "http://[::1]:8080/@name", "www.example.com/#a@b"]
+        check(withAt.allSatisfy { W.directURL($0) != nil && !W.hasLogin($0) && !W.isBrokenLink($0) }, "HyperSearch opens a web address with an @ after the host as it is")
+        let brokenLinks = ["https://example.com:notaport", "https://example.com\\path", "https://", "https:/example.com/a", "https:///path", "\"https://example.com/a\"", "'www.example.com'",
+                           "“https://example.com/a b”", "<https://example.com>", "\"https://example.com", "https://example.com\nhttps://example.org"]
+        let unheld = brokenLinks.filter { !W.isBrokenLink($0) }
+        check(unheld.isEmpty, "HyperSearch knows a web address that is broken or in quotes (\(unheld))")
+
         // the file of an older or a broken version
         let broken = #"{"uses":{"/ok":{"count":2,"last":5,"name":"ok","isApp":false},"/null":null,"/number":3,"#
             + #""/negative":{"count":-5,"last":5,"name":"","isApp":false},"https://example.com/?token=1":{"count":9,"last":5,"name":"Page","isApp":false}},"#
@@ -2462,6 +2540,236 @@ enum SelfTest {
                         check(ok, "HyperSearch lists Recent while nothing is typed")
                         HyperSearch.demoKey(#selector(NSResponder.deleteToBeginningOfLine(_:)))
                         check(M.store.uses.count == 1 && HyperSearch.demoTitles == [String(localized: "Recent")], "⌘⌫ takes a row off HyperSearch's Recent")
+                        HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
+                        held()
+                    }
+                }
+            }
+        }
+
+        // Return and the web search: the batches are given here, and nothing is really opened
+        func held() {
+            let enter = #selector(NSResponder.insertNewline(_:)), down = #selector(NSResponder.moveDown(_:))
+            let web = { (typed: String) in URL(string: W.url(W.engine(AppSettings.hyperSearchWeb), typed))! }
+            let opener = HyperSearch.opener
+            var opened: [URL] = []
+            HyperSearch.opener = { opened.append($0) }
+            HyperSearch.demoNoSpotlight = true
+            func after(_ seconds: TimeInterval, _ next: @escaping () -> Void) {
+                let start = Date()
+                waitUntil({ Date().timeIntervalSince(start) > seconds }) { _ in next() }
+            }
+            func type(_ text: String) {
+                if !HyperSearch.isOpen { HyperSearch.show() }
+                HyperSearch.demoType(text)
+            }
+
+            func slowSearch() {
+                type("qzxva")
+                HyperSearch.demoKey(enter)
+                after(1.3) {
+                    check(HyperSearch.isOpen && opened.isEmpty && HyperSearch.demoCurrent && HyperSearch.demoTitles == [String(localized: "Web")],
+                          "Return does not search the web while HyperSearch still looks on this Mac, not after a second either")
+                    HyperSearch.demoKey(enter, reveal: true)
+                    HyperSearch.demoKey(enter)
+                    // everything in the first batch is left out of the list, and there is more to come
+                    HyperSearch.demoTake(["/System/qzxva"], done: false)
+                    after(0.3) {
+                        HyperSearch.demoKey(enter, reveal: true)
+                        HyperSearch.demoKey(enter)
+                        check(HyperSearch.isOpen && opened.isEmpty, "Return and ⌘Return do not search the web after a batch without a result")
+                        HyperSearch.demoTake([], found: [file.path], done: false)
+                        waitUntil({ !HyperSearch.isOpen }) { ok in
+                            check(ok && opened == [file], "a Return that waited opens the file that is found later")
+                            opened = []
+                            filteredBatch()
+                        }
+                    }
+                }
+            }
+
+            func filteredBatch() {
+                type("qzxvb")
+                HyperSearch.demoTake(["/System/qzxvb"], done: false)
+                after(0.3) {
+                    HyperSearch.demoKey(enter, reveal: true)
+                    check(HyperSearch.isOpen && opened.isEmpty, "⌘Return within the first second does not search the web after a batch without a result")
+                    HyperSearch.demoTake([], done: true)
+                    waitUntil({ !HyperSearch.isOpen }) { ok in
+                        check(ok && opened == [web("qzxvb")], "Return searches the web once the search is over and found nothing")
+                        opened = []
+                        missingPath()
+                    }
+                }
+            }
+
+            func missingPath() {
+                let missing = dir.appendingPathComponent("qzxv missing").path
+                HyperSearchLook.demoSlow[missing] = 1.3
+                type(missing)
+                HyperSearch.demoKey(enter)
+                waitUntil({ HyperSearch.demoCurrent }) { ok in
+                    after(0.2) {
+                        check(ok && HyperSearch.isOpen && opened.isEmpty, "Return on a path that is slow to answer and not there does not search the web")
+                        HyperSearch.demoTake([], done: true)
+                        after(0.3) {
+                            HyperSearch.demoKey(enter)
+                            HyperSearch.demoKey(enter, reveal: true)
+                            check(HyperSearch.isOpen && opened.isEmpty && HyperSearch.demoTitles == [String(localized: "Web")],
+                                  "Return never sends a path to the web, not when the search is over either")
+                            HyperSearch.demoKey(down)
+                            HyperSearch.demoKey(enter)
+                            check(!HyperSearch.isOpen && opened == [web(missing)], "the web search chosen with the arrows opens, for a path too")
+                            opened = []
+                            HyperSearchLook.demoSlow = [:]
+                            server(["smb://qzxv.invalid/share", "\\\\qzxv\\share", "https://qzxv.invalid:notaport", "\"https://qzxv.invalid/a\"", "[2001:db8::1]:/qzxv"])
+                        }
+                    }
+                }
+            }
+
+            func server(_ left: [String]) {
+                guard let address = left.first else { return login(["https://name:secret@qzxv.invalid/a", "\"www.name:secret@qzxv.invalid\"", "https://name:sec/ret@qzxv.invalid", "https://my name:12 34@qzxv.invalid", "see smb://name:secret@qzxv.invalid/a"]) }
+                type(address)
+                HyperSearch.demoKey(enter)
+                HyperSearch.demoTake([], done: true)
+                after(1.3) {
+                    HyperSearch.demoKey(enter)
+                    HyperSearch.demoKey(enter, reveal: true)
+                    check(HyperSearch.isOpen && opened.isEmpty && HyperSearch.demoTitles == [String(localized: "Web")],
+                          "Return and ⌘Return never send the address of a server or a broken web address to the web (\(address))")
+                    HyperSearch.demoKey(down)
+                    HyperSearch.demoKey(enter)
+                    check(!HyperSearch.isOpen && opened == [web(address)], "the web search chosen with the arrows opens for such an address (\(address))")
+                    opened = []
+                    type(address)
+                    HyperSearch.demoTake([], done: true)
+                    after(0.3) {
+                        HyperSearch.demoClick()
+                        check(!HyperSearch.isOpen && opened == [web(address)], "a click on the web search opens it for such an address (\(address))")
+                        opened = []
+                        server(Array(left.dropFirst()))
+                    }
+                }
+            }
+
+            // a web address with a password: no key and no click has a web search to open
+            func login(_ left: [String]) {
+                guard let address = left.first else { return onPurpose() }
+                type(address)
+                HyperSearch.demoKey(enter)
+                HyperSearch.demoTake([], done: true)
+                after(1.3) {
+                    HyperSearch.demoKey(enter)
+                    HyperSearch.demoKey(enter, reveal: true)
+                    HyperSearch.demoKey(down)
+                    HyperSearch.demoKey(enter)
+                    HyperSearch.demoClick()
+                    check(HyperSearch.isOpen && HyperSearch.demoCurrent && opened.isEmpty && HyperSearch.demoNames.isEmpty,
+                          "nothing sends a web address with a password to the web (\(address))")
+                    // a file opened while it is typed is counted, without the typed text
+                    HyperSearch.demoRows([file])
+                    HyperSearch.demoKey(enter)
+                    check(!HyperSearch.isOpen && opened == [file] && !M.store.picks.keys.contains { $0.contains("secret") || $0.contains("sec/ret") },
+                          "HyperSearch does not keep a typed web address with a password (\(address))")
+                    opened = []
+                    login(Array(left.dropFirst()))
+                }
+            }
+
+            func onPurpose() {
+                type("qzxvc")
+                waitUntil({ HyperSearch.demoCurrent }) { _ in
+                    HyperSearch.demoClick()
+                    check(!HyperSearch.isOpen && opened == [web("qzxvc")], "a click on the web search opens it at once")
+                    opened = []
+                    type("qzxvd")
+                    waitUntil({ HyperSearch.demoCurrent }) { _ in
+                        HyperSearch.demoKey(down)
+                        HyperSearch.demoKey(enter)
+                        check(!HyperSearch.isOpen && opened == [web("qzxvd")], "the web search chosen with the arrows opens at once")
+                        opened = []
+                        type("https://example.com/a")
+                        HyperSearch.demoKey(enter)
+                        check(!HyperSearch.isOpen && opened == [URL(string: "https://example.com/a")!], "Return opens a pasted web address at once")
+                        opened = []
+                        canceled()
+                    }
+                }
+            }
+
+            func canceled() {
+                type("qzxve")
+                HyperSearch.demoKey(enter)
+                type("qzxvf")
+                HyperSearch.demoTake([], done: true)
+                after(1.3) {
+                    check(HyperSearch.isOpen && opened.isEmpty, "a Return from before the text changed opens nothing")
+                    type("qzxvg")
+                    waitUntil({ HyperSearch.demoCurrent }) { _ in
+                        HyperSearch.demoKey(enter)
+                        HyperSearch.demoKey(down)
+                        HyperSearch.demoTake([], done: true)
+                        after(0.3) {
+                            check(HyperSearch.isOpen && opened.isEmpty, "a Return from before the arrows were used does not open the row they moved to")
+                            HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
+                            HyperSearch.opener = opener
+                            HyperSearch.demoNoSpotlight = false
+                            busyDisk()
+                        }
+                    }
+                }
+            }
+
+            // more lookups than the shared line takes, on a disk that does not answer
+            func busyDisk() {
+                let stuck = (0..<16).map { "/Volumes/rf-selftest-none/\($0)" }
+                for path in stuck {
+                    HyperSearchLook.demoSlow[path] = 1
+                    HyperSearchLook.demoSlow[path + "/r"] = 1
+                }
+                var answers = 0
+                for line in [HyperSearchLook.typed, HyperSearchLook.remembered] {
+                    stuck.forEach { HyperSearchLook.row($0 + (line === HyperSearchLook.typed ? "" : "/r"), on: line) { _ in } }
+                }
+                for (line, path) in [(HyperSearchLook.typed, file.path), (HyperSearchLook.remembered, folder.path)] {
+                    HyperSearchLook.row(path, on: line) { row in DispatchQueue.main.async { if row != nil { answers += 1 } } }
+                }
+                after(0.5) {
+                    check(answers == 2 && HyperSearchLook.demoBusy(stuck[15]), "a disk that does not answer does not hold HyperSearch's lookups on the others")
+                    HyperSearchLook.demoSlow = [:]
+                    pasted()
+                }
+            }
+
+            slowSearch()
+        }
+
+        func pasted() {
+            // a pasted path is the only row, and Return waits for it however long that takes: the
+            // row of the text before is not what was asked for
+            HyperSearch.show()
+            HyperSearch.demoRows([file])
+            HyperSearchLook.demoSlow[folder.path] = 1.6
+            HyperSearch.demoType("\"" + folder.path + "\"")
+            HyperSearch.demoClick()
+            HyperSearch.demoKey(#selector(NSResponder.insertNewline(_:)))
+            let asked = Date()
+            waitUntil({ Date().timeIntervalSince(asked) > 1.3 }) { _ in
+                check(HyperSearch.isOpen && !HyperSearch.demoCurrent && HyperSearch.demoNames == ["found.txt"],
+                      "Return in HyperSearch does not open a row of the text before, not after a second either")
+                waitUntil({ shows(folder) }) { ok in
+                    check(ok && !HyperSearch.isOpen, "Return right after a path was pasted opens that path")
+                    for wc in AppDelegate.shared.controllers where !before.contains(where: { $0 === wc }) { wc.close() }
+                    HyperSearchLook.demoSlow = [:]
+                    HyperSearch.show()
+                    HyperSearch.demoType(folder.path)
+                    waitUntil({ HyperSearch.demoCurrent }) { ok in
+                        check(ok && HyperSearch.demoNames == ["Found Folder"] && HyperSearch.demoTitles == [String(localized: "Files and folders")],
+                              "a pasted path in HyperSearch is the only row")
+                        HyperSearch.demoType("https://example.com/a?b=1")
+                        check(HyperSearch.demoCurrent && HyperSearch.demoNames == ["https://example.com/a?b=1"] && HyperSearch.demoTitles == [String(localized: "Web")],
+                              "a pasted web address in HyperSearch is the only row")
                         HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
                         forgotten()
                     }

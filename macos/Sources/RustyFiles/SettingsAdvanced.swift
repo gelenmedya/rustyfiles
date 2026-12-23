@@ -382,6 +382,10 @@ extension SettingsContent {
             title: String(localized: "Remember what you open in HyperSearch"),
             detail: String(localized: "Shows what you open most under Recent, and puts what you chose for the same letters first. The list stays on this Mac. Turning this off deletes it."), icon: "clock",
             control: .toggle(get: { AppSettings.hyperSearchRemember }, set: { AppSettings.hyperSearchRemember = $0 }))
+        let webSearch = SettingsRow.card(
+            title: String(localized: "Web search"),
+            detail: String(localized: "HyperSearch's last row looks the typed text up with this search engine."), icon: "globe",
+            control: .choice(options: HyperSearchWeb.engines.map { ($0.id, $0.name) }, get: { AppSettings.hyperSearchWeb }, set: { AppSettings.hyperSearchWeb = $0 }))
         return [
             .section(String(localized: "Starting and closing")),
             .card(
@@ -433,6 +437,7 @@ extension SettingsContent {
                     options: GlobalHotKey.searchChoices.filter { $0.id != AppSettings.globalHotKey }.map { ($0.id, $0.title) },
                     get: { AppSettings.hyperSearchHotKey }, set: { AppSettings.hyperSearchHotKey = $0 })),
             remember,
+            webSearch,
              barLook,
              barPosition,
             .card(
