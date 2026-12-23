@@ -2412,6 +2412,32 @@ enum SelfTest {
         let unheld = brokenLinks.filter { !W.isBrokenLink($0) }
         check(unheld.isEmpty, "HyperSearch knows a web address that is broken or in quotes (\(unheld))")
 
+        // a calculation (calc.rs)
+        let sums = [("2+2*3", "8"), ("(2+2)*3", "12"), (" 10 / 4 ", "2.5"), ("10-2-3", "5"), ("100/10/5", "2"), ("-3+5", "2"), ("2*-3", "-6"),
+                    ("2--3", "5"), ("((1+2))*(3+4)", "21"), ("1,5+1", "2,5"), (".5+1", "1.5"), ("0.1+0.2", "0.3"), ("0.1+0.2-0.3", "0"), ("0.3-0.2-0.1", "0"), ("5-5", "0"),
+                    ("1.1*100000-110000", "0"), ("2000000000001-2000000000000", "1"), ("2000000000000-2000000000001", "-1"),
+                    ("999999999999999.125-999999999999999", "0.125"), ("2000000000000,5-2000000000000", "0,5"),
+                    ("1/3", "0.333333333333"), ("100000*100000", "10000000000"), ("1/10000000", "0.0000001"),
+                    ("(1000.0000000005-1000)*10000000000", "5"), ("1000.0000000005-1000", "0.0000000005"), ("1/3+1/3+1/3-1", "0"), ("1/3*3", "1"),
+                    ("1.0000000000000000000000000000000001-1", "0.0000000000000000000000000000000001"), ("5.+1", "6"),
+                    // equal numbers written with more digits, and steps of more than 38 digits
+                    ("10000000000000000000000000000000000000.0-9999999999999999999999999999999999999", "1"),
+                    ("10000000000000000000000000000000000000,0-9999999999999999999999999999999999999", "1"),
+                    ("0000010000000000000000000000000000000000000-9999999999999999999999999999999999999", "1"),
+                    ("1.0000000000000000000000000000000001000000000-1", "0.0000000000000000000000000000000001"),
+                    ("200000000000000000000000000000000000001-200000000000000000000000000000000000000", "1"),
+                    ("123456789012345678901234567890123456789012345-123456789012345678901234567890123456789012344", "1"),
+                    ("33333333333333333333*33333333333333333333-33333333333333333332*33333333333333333334", "1"),
+                    ("(1.0000000000000000000000000000000001-1)+0*1.23456789012345678901234567890123456789012", "0.0000000000000000000000000000000001"),
+                    ("1/33333333333333333333333333333333333333333*0+(1,0000000000000000000000000000000001-1)", "0,0000000000000000000000000000000001"),
+                    ("9999-10000", "-1"), ("10000-10000*10000", "-99990000"), ("-10000*-10000", "100000000")]
+        let wrongSums = sums.filter { HyperSearchCalc.answer($0.0) != $0.1 }.map(\.0)
+        check(wrongSums.isEmpty, "HyperSearch calculates + - * / with parentheses and decimals (\(wrongSums))")
+        let noSums = ["", "42", "-5", "(5)", "3,5", "2+", "*2", "(2+3", "2+3)", "()", "2 3", "2(3)", "2**3", "1.000,5+1", "1/0", "1/(1-1)",
+                      "10000000000*10000000", "notes", "7-zip", "*.psd", String(repeating: "(", count: 10_000)]
+        let answered = noSums.filter { HyperSearchCalc.answer($0) != nil }
+        check(answered.isEmpty, "HyperSearch has no answer for what is no calculation (\(answered))")
+
         // the file of an older or a broken version
         let broken = #"{"uses":{"/ok":{"count":2,"last":5,"name":"ok","isApp":false},"/null":null,"/number":3,"#
             + #""/negative":{"count":-5,"last":5,"name":"","isApp":false},"https://example.com/?token=1":{"count":9,"last":5,"name":"Page","isApp":false}},"#
@@ -2770,10 +2796,27 @@ enum SelfTest {
                         HyperSearch.demoType("https://example.com/a?b=1")
                         check(HyperSearch.demoCurrent && HyperSearch.demoNames == ["https://example.com/a?b=1"] && HyperSearch.demoTitles == [String(localized: "Web")],
                               "a pasted web address in HyperSearch is the only row")
-                        HyperSearch.demoKey(#selector(NSResponder.cancelOperation(_:)))
-                        forgotten()
+                        calculated()
                     }
                 }
+            }
+        }
+
+        func calculated() {
+            // the answer to a calculation is the first row, without a title
+            HyperSearch.demoType("2+2*3")
+            waitUntil({ HyperSearch.demoCurrent }) { ok in
+                check(ok && HyperSearch.demoNames.first == "8" && HyperSearch.demoTitles.first != "" && HyperSearch.demoTitles.last == String(localized: "Web"),
+                      "HyperSearch shows the answer to a calculation first, without a title, with the web search under it")
+                HyperSearchCalc.pasteboard = .withUniqueName()
+                HyperSearch.demoType("2+3")
+                let stale = !HyperSearch.demoCurrent
+                HyperSearch.demoKey(#selector(NSResponder.insertNewline(_:)))
+                check(stale && !HyperSearch.isOpen && HyperSearchCalc.pasteboard.string(forType: .string) == "5",
+                      "Return copies the answer to what is typed at once, without waiting for the list")
+                HyperSearchCalc.pasteboard.releaseGlobally()
+                HyperSearchCalc.pasteboard = .general
+                forgotten()
             }
         }
 

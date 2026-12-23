@@ -660,13 +660,15 @@ enum HyperSearchMemory {
 
 /// The parts of HyperSearch's list, in their order (quick_search.rs `Section`).
 enum HyperSearchSection: Int, Comparable {
-    case recent, best, apps, settings, files, web
+    /// (the answer to a calculation has no title: it is above everything else)
+    case recent, calc, best, apps, settings, files, web
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
     var title: String {
         switch self {
         case .recent: String(localized: "Recent")
+        case .calc: ""
         case .best: String(localized: "Best match")
         case .apps: String(localized: "Apps")
         case .settings: String(localized: "System Settings")
@@ -1045,6 +1047,184 @@ enum HyperSearchWeb {
     }
 }
 
+// MARK: - a calculation
+
+/// Simple arithmetic typed into HyperSearch, as in the Windows app (calc.rs): + - * /,
+/// parentheses, decimals with a dot or a comma. The answer is the first row, without a title,
+/// and Return copies it.
+enum HyperSearchCalc {
+    /// A longer text is not a sum (it also bounds how deep the parentheses can go).
+    static let maxChars = 100
+
+    /// The answer, written with a comma when the text used one. nil for everything else, a
+    /// number on its own included, and for what has no answer worth showing (a division by
+    /// zero, a number too large to be exact).
+    static func answer(_ typed: String) -> String? {
+        let q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = Set(" .,+-*/()0123456789".utf8)
+        guard q.utf8.count <= maxChars, q.utf8.allSatisfy({ allowed.contains($0) }) else { return nil }
+        var p = Parser(rest: Array(q.utf8)[...])
+        guard let v = p.sum(), p.peek() == nil, p.operations > 0 else { return nil }
+        return write(v.top.double / v.bottom.double, comma: q.contains(","))
+    }
+
+    /// A whole number of any length. A Decimal holds 38 digits, and NSDecimalMultiply does not
+    /// say when it rounded (macOS 27.2): what was left of two near numbers could be wrong.
+    private struct Whole {
+        private static let base = 10_000
+        /// Four digits each, the last four first, none below 0 but the last one of a negative
+        /// number (-1). Empty for 0.
+        private var parts: [Int] = []
+
+        /// `digits` has nothing but digits.
+        init(_ digits: String) {
+            var left = Substring(digits)
+            var fours: [Int] = []
+            while !left.isEmpty {
+                fours.append(Int(left.suffix(4))!)
+                left = left.dropLast(4)
+            }
+            self.init(carrying: fours)
+        }
+
+        /// Parts of any size and sign: what is too much for one goes to the next.
+        private init(carrying sums: [Int]) {
+            var carry = 0
+            for sum in sums {
+                let v = sum + carry
+                carry = v >= 0 ? v / Self.base : -((Self.base - 1 - v) / Self.base)
+                parts.append(v - carry * Self.base)
+            }
+            if carry != 0 { parts.append(carry) }
+            while parts.last == 0 { parts.removeLast() }
+        }
+
+        var isZero: Bool { parts.isEmpty }
+
+        static prefix func - (a: Whole) -> Whole { Whole(carrying: a.parts.map { -$0 }) }
+
+        static func + (a: Whole, b: Whole) -> Whole {
+            Whole(carrying: (0..<max(a.parts.count, b.parts.count)).map {
+                ($0 < a.parts.count ? a.parts[$0] : 0) + ($0 < b.parts.count ? b.parts[$0] : 0)
+            })
+        }
+
+        static func * (a: Whole, b: Whole) -> Whole {
+            var sums = [Int](repeating: 0, count: a.parts.count + b.parts.count)
+            for (i, x) in a.parts.enumerated() {
+                for (j, y) in b.parts.enumerated() { sums[i + j] += x * y }
+            }
+            return Whole(carrying: sums)
+        }
+
+        var double: Double {
+            if let last = parts.last, last < 0 { return -(-self).double }
+            return Double(parts.reversed().map { String(format: "%04d", $0) }.joined()) ?? 0
+        }
+    }
+
+    /// A value as a fraction: what is typed and every step stay exact, a division too. Only the
+    /// answer is rounded.
+    private struct Fraction {
+        var top: Whole
+        var bottom = Whole("1")
+    }
+
+    private struct Parser {
+        var rest: ArraySlice<UInt8>
+        /// Operators between two values (a sign is not one): without any there is nothing to
+        /// calculate.
+        var operations = 0
+
+        /// The next character that is not a space.
+        mutating func peek() -> UInt8? {
+            while rest.first == UInt8(ascii: " ") { rest = rest.dropFirst() }
+            return rest.first
+        }
+
+        mutating func sum() -> Fraction? {
+            guard var v = product() else { return nil }
+            while let op = peek(), op == UInt8(ascii: "+") || op == UInt8(ascii: "-") {
+                rest = rest.dropFirst()
+                operations += 1
+                guard var w = product() else { return nil }
+                if op == UInt8(ascii: "-") { w.top = -w.top }
+                v = Fraction(top: v.top * w.bottom + w.top * v.bottom, bottom: v.bottom * w.bottom)
+            }
+            return v
+        }
+
+        mutating func product() -> Fraction? {
+            guard var v = value() else { return nil }
+            while let op = peek(), op == UInt8(ascii: "*") || op == UInt8(ascii: "/") {
+                rest = rest.dropFirst()
+                operations += 1
+                guard var w = value() else { return nil }
+                if op == UInt8(ascii: "/") {
+                    guard !w.top.isZero else { return nil }
+                    w = Fraction(top: w.bottom, bottom: w.top)
+                }
+                v = Fraction(top: v.top * w.top, bottom: v.bottom * w.bottom)
+            }
+            return v
+        }
+
+        /// A number or a sum in parentheses, with any signs before it.
+        mutating func value() -> Fraction? {
+            guard let c = peek() else { return nil }
+            switch c {
+            case UInt8(ascii: "+"):
+                rest = rest.dropFirst()
+                return value()
+            case UInt8(ascii: "-"):
+                rest = rest.dropFirst()
+                return value().map { Fraction(top: -$0.top, bottom: $0.bottom) }
+            case UInt8(ascii: "("):
+                rest = rest.dropFirst()
+                guard let v = sum(), peek() == UInt8(ascii: ")") else { return nil }
+                rest = rest.dropFirst()
+                return v
+            default:
+                let number = rest.prefix { ($0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9")) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: ",") }
+                rest = rest.dropFirst(number.count)
+                let text = String(decoding: number, as: UTF8.self).replacingOccurrences(of: ",", with: ".")
+                // a second separator ("1.000,5") does not parse: what was meant is not guessed
+                guard Double(text) != nil else { return nil }
+                let decimals = text.firstIndex(of: ".").map { text[$0...].count - 1 } ?? 0
+                return Fraction(top: Whole(text.replacingOccurrences(of: ".", with: "")), bottom: Whole("1" + String(repeating: "0", count: decimals)))
+            }
+        }
+    }
+
+    /// Twelve significant digits without trailing zeros (whole numbers in full).
+    static func write(_ v: Double, comma: Bool) -> String? {
+        guard v.isFinite, abs(v) < 1e15 else { return nil }
+        if v == 0 { return "0" }
+        let decimals = max(11 - Int(floor(log10(abs(v)))), 0)
+        var s = String(format: "%.\(decimals)f", v)
+        if s.contains(".") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
+        return comma ? s.replacingOccurrences(of: ".", with: ",") : s
+    }
+
+    static let icon: NSImage = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator")
+        .map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSImage(named: NSImage.applicationIconName)!
+
+    /// The self-test has a pasteboard of its own.
+    nonisolated(unsafe) static var pasteboard = NSPasteboard.general
+
+    static func copy(_ result: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(result, forType: .string)
+    }
+
+    static func row(_ result: String) -> HyperSearchRow {
+        HyperSearchRow(url: URL(string: "about:blank")!, name: result, detail: String(localized: "Copy to clipboard"), icon: icon, section: .calc)
+    }
+}
+
 /// One row of HyperSearch's list.
 struct HyperSearchRow {
     let url: URL
@@ -1173,6 +1353,8 @@ private final class HyperSearchRun: @unchecked Sendable {
     private let words: [String]
     /// nil when the text may not go to the web.
     private let web: HyperSearchRow?
+    /// The answer, when the text is a calculation.
+    private let calc: HyperSearchRow?
     private let home = NSHomeDirectory()
     /// A list, whether Spotlight is done, and whether everything that can come first is in it:
     /// Spotlight's first files and the remembered ones.
@@ -1201,6 +1383,7 @@ private final class HyperSearchRun: @unchecked Sendable {
         words = HyperSearchMatch.words(typed)
         self.lift = lift
         web = HyperSearchWeb.searchRow(typed, engine: engine)
+        calc = HyperSearchCalc.answer(typed).map { HyperSearchCalc.row($0) }
         self.show = show
         query = SpotlightQuery(predicate, limit: HyperSearchMatch.limit, queue: queue) { [weak self] paths, done in
             self?.take(paths, done: done)
@@ -1289,7 +1472,9 @@ private final class HyperSearchRun: @unchecked Sendable {
         list()
     }
 
-    private func merge(_ paths: [String] = [], apps: [String] = []) {
+    private func merge(_ found: [String] = [], apps: [String] = []) {
+        // the * of a multiplication is no wildcard here, but what Spotlight matched with it is noise
+        let paths = calc != nil && words.joined().contains("*") ? [] : found
         best = HyperSearchMatch.merge(best, with: paths, apps: apps, words: words, home: home,
                                       appName: { self.appNames[$0] ?? ($0 as NSString).lastPathComponent }, lift: { self.lift?($0) ?? 0 }) { self.isPackage($0) }
     }
@@ -1308,6 +1493,7 @@ private final class HyperSearchRun: @unchecked Sendable {
             top.section = .best
             list.insert(top, at: 0)
         }
+        if let calc { list.insert(calc, at: 0) }
         // the web, always last
         if let web { list.append(web) }
         show(list, now.done, now.settled)
@@ -1847,6 +2033,11 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     /// text, and up to a second for what may still come first in it. While only the web search
     /// is listed it waits until the search is over. A row chosen with the arrows opens at once.
     private func returnKey(reveal: Bool) {
+        // an answer is the first row whatever else is found: nothing to wait for
+        if !moved, let result = HyperSearchCalc.answer(field.stringValue) {
+            close()
+            return HyperSearchCalc.copy(result)
+        }
         if isCurrent, !unsettled || moved || waited, !holdsWeb { return runSelected(reveal: reveal) }
         // a path that is not there: nothing more will come
         if isCurrent, !searching { return }
@@ -1989,9 +2180,9 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         let item = rows[i]
         // a web search or a pasted address is not offered again, and stays off the disk: an
         // address can hold private parameters (quick_search.rs `remember_for`)
-        if item.section != .web { HyperSearchMemory.remember(item, typed: field.stringValue) }
-
+        if item.section != .web, item.section != .calc { HyperSearchMemory.remember(item, typed: field.stringValue) }
         close()
+        if item.section == .calc { return HyperSearchCalc.copy(item.name) }
         // a page of System Settings has no folder: ⌘Return opens it as Return does
         if reveal, item.url.isFileURL {
             NSApp.activate()
@@ -2091,7 +2282,7 @@ enum HyperSearchLine {
         var last: HyperSearchSection?
         for (i, row) in rows.enumerated() {
             if row.section != last {
-                lines.append(.title(row.section))
+                if row.section != .calc { lines.append(.title(row.section)) }
                 last = row.section
             }
             lines.append(.row(i))
