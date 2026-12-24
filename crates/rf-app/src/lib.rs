@@ -60,6 +60,8 @@ mod hyperdownload;
 mod hyperdrive;
 mod hd_history;
 mod downloads_view;
+#[cfg(windows)]
+mod rustrack;
 mod archive_dialog;
 mod archive_edits;
 mod archive_collision;
