@@ -121,6 +121,8 @@ enum PreviewText {
 
 pub struct Preview {
     target: Option<(PathBuf, Entry)>,
+    /// The open folder's name, for the title of the Windows 98 skin's web view when nothing is selected.
+    folder_title: SharedString,
     text: Option<(PathBuf, PreviewText)>,
     /// The code colours of the text above, made off the UI thread by the same highlighter the Space preview uses
     /// (issue 3679). None while they are on their way and for a file that is not code.
@@ -953,6 +955,7 @@ impl Preview {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         Self {
             target: None,
+            folder_title: SharedString::default(),
             text: None,
             pdf: None,
             spans: None,
@@ -2125,6 +2128,14 @@ impl Preview {
         if next.is_some() { self.adjacent = next; }
     }
 
+    /// The folder's name, for the header of the Windows 98 web view when nothing is selected.
+    pub fn set_folder_title(&mut self, title: SharedString, cx: &mut Context<Self>) {
+        if self.folder_title != title {
+            self.folder_title = title;
+            cx.notify();
+        }
+    }
+
     /// Called by the workspace whenever the focused item may have changed.
     pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
         let decision = target_decision(&self.target, &target);
@@ -2963,8 +2974,25 @@ impl Preview {
         // (restricted to its axis: a sideways wheel over a table turned into this column's own vertical scroll, so the whole pane
         // moved while the table scrolled)
         let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll);
+        // Windows 98 / Me: the pane is the folder "web view" of its Explorer, a header over the details
+        let web_view = crate::skins::style() == Some(crate::skins::Style::Win98);
         let Some((path, e)) = self.target.clone() else {
             self.hide_host();
+            if web_view {
+                let title = if self.folder_title.is_empty() { t!("Önizleme").into() } else { self.folder_title.clone() };
+                return col
+                    .font_family("Tahoma")
+                    .child(crate::skins::web_view_header(&p, crate::skins::web_view_folder(), title))
+                    .child(div().relative().text_size(px(11.)).text_color(p.text).child(t!("Açıklamasını görmek için bir öğe seçin.")))
+                    .child(div().flex_1())
+                    .child(v_flex().relative().gap_1()
+                        .child(div().text_size(px(11.)).text_color(p.text).child(t!("Ayrıca bakın:")))
+                        .child(crate::skins::web_view_link(&p, "wv-home", t!("Ana Sayfa").into())
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::GoHome), cx)))
+                        .child(crate::skins::web_view_link(&p, "wv-recycle", t!("Geri Dönüşüm Kutusu").into())
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::GoRecycleBin), cx))))
+                    .into_any_element();
+            }
             return col
                 .items_center()
                 .justify_center()
@@ -2987,6 +3015,15 @@ impl Preview {
         let real = self.real_of(&path);
         let pdf = self.own_pdf(real.as_ref(), &e, p.hover, cx);
         let handler = pdf.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
+        if web_view {
+            col = col.font_family("Tahoma");
+            let icon = match self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 32, cx)) {
+                Some(im) => img(im).size(px(32.)).into_any_element(),
+                None if e.is_dir() => crate::skins::web_view_folder(),
+                None => Icon::new(icons::icon_for(cat)).size(px(32.)).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+            };
+            col = col.child(crate::skins::web_view_header(&p, icon, crate::rtl::display_text(&e.name).into()));
+        }
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
@@ -3188,12 +3225,13 @@ impl Preview {
                 c.children(self.histogram.as_ref().and_then(|h| h.chart(&p)))
             })
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
-            .child(
+            // (the web view has the name in its header)
+            .when(!web_view, |c| c.child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(crate::rtl::display_text(&e.name)),
-            );
+            ));
 
         if let Some((_, text)) = &self.text {
             if has_text {
