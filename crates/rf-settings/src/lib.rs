@@ -1249,6 +1249,14 @@ pub enum DialogPlacement {
     Last,
 }
 
+/// Keep the extensions the user saw at opt-in. An update must not silently
+/// widen the set of files whose paths are sent to an add-on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewChoice {
+    pub id: String,
+    pub extensions: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -2183,6 +2191,8 @@ pub struct Settings {
     /// The add-ons with a window of their own get a shortcut in the Start menu, kept on the installed version (hypertask issue 42 asks
     /// for a way to turn it off). Off: the ones rustyfiles made there are taken out; the user's own stay.
     pub addons_in_start: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_provider: Option<PreviewChoice>,
     /// Each drive in the sidebar says how much of it is used, in numbers ("238 GB / 500 GB"), under its bar. Issue 167.
     pub sidebar_drive_space: bool,
     /// Each drive in the sidebar has its capacity bar under its name (on; discussion 830 asked for a switch to hide them).
@@ -3317,6 +3327,7 @@ impl Default for Settings {
             recycle_pin_position: None,
             addons_auto_update: false,
             addons_in_start: true,
+            preview_provider: None,
             sidebar_drive_space: false,
             sidebar_drive_bars: true,
             sidebar_drive_free: false,
