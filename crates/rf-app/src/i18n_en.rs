@@ -4155,6 +4155,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
     // the RustRack add-on: English in both places, the Turkish is for the maintainer
+    ("Upload to server", "Upload to server"),
     ("Open the add-ons", "Open the add-ons"),
     ("RustRack is not installed.", "RustRack is not installed."),
     ("RustRack was closed.", "RustRack was closed."),
