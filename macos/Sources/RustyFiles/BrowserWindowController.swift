@@ -1189,6 +1189,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         refreshTabs()
     }
 
+    /// Navigate the active tab so Back still returns to the previous folder (#5452).
+    func replaceCurrentTab(_ url: URL, selecting name: String? = nil) {
+        let target = url.standardizedFileURL
+        if target != tab.url {
+            navigate(to: target, selecting: name)
+        } else if let name {
+            // Show in Finder still selects the file when the tab is already at its folder (#5452).
+            reload(selecting: [name])
+        }
+    }
+
     /// Lists the tab's folder off the main thread: a slow or hung disk never stalls the window.
     private func load(_ t: BrowserTab, keepScroll: Bool = false) {
         t.loadID += 1

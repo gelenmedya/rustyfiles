@@ -2582,8 +2582,8 @@ enum SelfTest {
             try? fm.createDirectory(at: d, withIntermediateDirectories: true)
             for n in ["a", "b", "c"] { fm.createFile(atPath: d.appendingPathComponent("\(n).txt").path, contents: Data("1".utf8)) }
         }
-        let d = UserDefaults.standard, keys = ["externalInNewWindow", "reuseExistingTab"], was = keys.map { d.object(forKey: $0) }
-        AppSettings.externalInNewWindow = true
+        let d = UserDefaults.standard, keys = ["externalOpenMode", "reuseExistingTab"], was = keys.map { d.object(forKey: $0) }
+        AppSettings.externalOpenMode = .window
         d.removeObject(forKey: "reuseExistingTab")
         let app = AppDelegate.shared, before = app.controllers.count
         func show(_ dir: Int, _ names: String...) { app.application(NSApp, open: names.map { dirs[dir].appendingPathComponent($0) }) }

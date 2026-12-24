@@ -3032,6 +3032,8 @@ fn names_a_folder(msg: &str, loc: &Location) -> bool {
 
 /// Finishes IPC launch routing using an already-resolved startup folder (zero UI-thread filesystem I/O).
 fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<PathBuf>, cx: &mut App) -> bool {
+    use crate::settings::LaunchOpenMode;
+
     let (loc, select) = if msg.trim().is_empty() {
         (untargeted_launch_tab(cx.global::<crate::settings::Settings>()), None)
     } else {
@@ -3043,7 +3045,12 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
     }
     // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77; the window that shows the
     // folder already comes to the front instead of a second one for it: issue 7718)
-    let own_window = cx.global::<crate::settings::Settings>().launch_in_new_window && !ours;
+    let prefs = cx.global::<crate::settings::Settings>();
+    let mode = prefs.launch_in_new_window;
+    let own_window = mode == LaunchOpenMode::Window && !ours;
+    // A plain launch or an explicit request for a tab must not replace a folder the user is browsing (#5452).
+    let replace = mode == LaunchOpenMode::Replace && !ours && !msg.trim().is_empty();
+    let reuse = replace && should_reuse_tab(&loc, prefs.reuse_existing_tab);
     let list = if own_window && !names_a_folder(&msg, &loc) {
         Vec::new()
     } else {
@@ -3051,7 +3058,7 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
     };
     for (handle, ws) in list.into_iter().rev() {
         let Some(ws) = ws.upgrade() else { continue };
-        let shown = if own_window { ws.read(cx).tab_showing(&loc, cx) } else { None };
+        let shown = if own_window || reuse { ws.read(cx).tab_showing(&loc, cx) } else { None };
         if own_window && shown.is_none() {
             continue;
         }
@@ -3075,6 +3082,7 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
             .update(cx, |_, window, cx| {
                 ws.update(cx, |w, cx| match shown {
                     Some(ix) => w.show_open_folder(ix, &target, sel, window, cx),
+                    None if replace => w.replace_tab_selecting(target, sel, cx),
                     None => w.open_tab_beside(target, sel, true, window, cx),
                 });
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
@@ -3088,7 +3096,7 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
             })
             .is_ok();
         if ok {
-            crate::shell::desktop::open::mark("main: the place is open in a new tab and the window asked to come forward");
+            crate::shell::desktop::open::mark("main: the place is open in an existing window and the window asked to come forward");
             return true;
         }
     }
@@ -4872,6 +4880,18 @@ impl Workspace {
                 self.active_tab().update(cx, |v, cx| v.select_now(name, cx));
             }
         }
+    }
+
+    /// Navigate the active pane so Back still returns to the previous folder (#5452).
+    fn replace_tab_selecting(&mut self, loc: Location, select: Option<String>, cx: &mut Context<Self>) {
+        self.active_tab().update(cx, |v, cx| {
+            if v.location() != &loc {
+                v.open_place(loc, cx);
+            }
+            if let Some(name) = select {
+                v.select_now(name, cx);
+            }
+        });
     }
 
     /// A tab for `loc` at the end of the strip, left in the background (no animation, the active tab stays).
