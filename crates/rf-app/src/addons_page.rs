@@ -569,7 +569,7 @@ fn decode_shot(bytes: &[u8]) -> Option<(Arc<RenderImage>, f32)> {
 /// Installs or updates `info` with the add-on stopped for it. HyperDownload, when it runs, is asked to end (it saves its list of
 /// downloads and takes them up again when it starts), the new version goes in beside the old one, and it is started again when it was
 /// running. Before this an update left the old version running until the next start of the PC or of the add-on. Blocking.
-pub(crate) fn install_blocking(info: &AddonInfo, update_only: bool, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+pub(crate) fn install_blocking(info: &AddonInfo, update_only: bool, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Option<addons::PreviewProvider>, String> {
     #[cfg(not(windows))]
     let _ = update_only;
     #[cfg(windows)]
@@ -580,7 +580,7 @@ pub(crate) fn install_blocking(info: &AddonInfo, update_only: bool, progress: &d
                 return Ok(());
             }
             addons::install(info, progress, cancelled).map(|_| ())
-        }, false);
+        }, false).map(|_| None);
     }
     let hd = info.id == crate::hyperdownload::ID;
     let was_running = hd
@@ -595,7 +595,7 @@ pub(crate) fn install_blocking(info: &AddonInfo, update_only: bool, progress: &d
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
     }
-    let r = addons::install(info, progress, cancelled).map(|_| ());
+    let r = addons::install(info, progress, cancelled).map(|installed| installed.preview_provider);
     // HyperDownload: the browsers learn where its host is
     if r.is_ok() && hd {
         crate::hyperdownload::register_host();
@@ -697,6 +697,19 @@ pub fn update_waiting_now(cx: &mut App) {
     }
 }
 
+// Use the declaration from this install, even if another update has already
+// put the original set of extensions back on disk.
+fn revoke_preview(choice: Option<&crate::settings::PreviewChoice>, id: &str, provider: Option<&addons::PreviewProvider>) -> bool {
+    choice.is_some_and(|c| c.id == id && !provider.is_some_and(|p| p.matches(c)))
+}
+
+fn preview_changed(id: &str, provider: Option<&addons::PreviewProvider>, cx: &mut App) {
+    let choice = cx.global::<crate::settings::Settings>().preview_provider.as_ref();
+    if revoke_preview(choice, id, provider) {
+        crate::settings::update(cx, |s| s.preview_provider = None);
+    }
+}
+
 /// Updates one add-on with a card in the Status Center that shows the download.
 fn update_now(info: AddonInfo, cx: &mut App) {
     if state(cx).busy.contains_key(&info.id) {
@@ -704,8 +717,15 @@ fn update_now(info: AddonInfo, cx: &mut App) {
     }
     let title = format!("{} {} {}", t!("Eklenti güncelleniyor:"), info.name, info.version);
     let id = info.id.clone();
+    // The status center reports just a success flag. Pass the verified
+    // declaration back with it so the window never has to reread the file.
+    let result = Arc::new(std::sync::OnceLock::<Option<addons::PreviewProvider>>::new());
+    let installed = result.clone();
     let on_done: crate::status_center::OnDone = Box::new(move |ok, cx: &mut App| {
         if ok {
+            if let Some(provider) = installed.get() {
+                preview_changed(&id, provider.as_ref(), cx);
+            }
             if let Ok(mut w) = WAITING.lock() {
                 w.retain(|i| i.id != id);
             }
@@ -717,7 +737,9 @@ fn update_now(info: AddonInfo, cx: &mut App) {
         title,
         move |t| {
             let progress = |done: u64, total: u64| (t.on_progress)((total / 1024) as u32, (done / 1024) as u32, None);
-            install_blocking(&info, true, &progress, &|| t.cancel.load(Ordering::Relaxed)).map(|_| true).map_err(|e| anyhow::anyhow!(e))
+            let provider = install_blocking(&info, true, &progress, &|| t.cancel.load(Ordering::Relaxed)).map_err(|e| anyhow::anyhow!(e))?;
+            let _ = result.set(provider);
+            Ok(true)
         },
         Some(on_done),
     );
@@ -755,7 +777,8 @@ fn install(info: AddonInfo, update_only: bool, cx: &mut App) {
             .background_spawn(async move { install_blocking(&info, update_only, &|n, _| d.store(n, Ordering::Relaxed), &|| c.load(Ordering::Relaxed)) })
             .await;
         cx.update(|cx| {
-            if got.is_ok() {
+            if let Ok(provider) = &got {
+                preview_changed(&installed_id, provider.as_ref(), cx);
                 if let Ok(mut w) = WAITING.lock() {
                     w.retain(|i| i.id != installed_id);
                 }
@@ -816,6 +839,8 @@ fn remove(id: String, cx: &mut App) {
                     let _ = rpc.call("aria2.shutdown", vec![]);
                 }
             }
+            #[cfg(windows)]
+            drop(crate::addons::preview_provider::changing(&id));
             if let Some(dir) = addons::dir_of(&id) {
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
                 while std::time::Instant::now() < until && !rf_win::folder_procs::running_in(&dir).is_empty() {
@@ -837,8 +862,9 @@ fn remove(id: String, cx: &mut App) {
                 }
                 crate::settings::update(cx, |s| s.hyperdrive_enabled = false);
             }
-            let st = state(cx);
             let gone = got.is_ok() && id == crate::ctx_menu::INALTERM;
+            if got.is_ok() { preview_changed(&id, None, cx); }
+            let st = state(cx);
             match got {
                 Ok(()) => {
                     st.errors.remove(&id);
@@ -1541,6 +1567,7 @@ pub(crate) fn progress_bar(p: &Palette, fraction: Option<f32>) -> AnyElement {
 fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     let id = info.id.clone();
     let have = installed_on_page(&id, cx);
+    let provider = have.as_ref().and_then(|addon| addon.preview_provider.as_ref()).filter(|v| cfg!(windows) && v.supported());
     if id == "hyperdrive" && state(cx).hyperdrive_checking {
         return div().into_any_element();
     }
@@ -1632,12 +1659,17 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     }
     // (closed only: the opened row has every button at its foot)
     if busy.is_none() && !open {
-        if have.is_some() && has_settings(&id) {
+        if have.is_some() && (has_settings(&id) || provider.is_some()) {
             let sid = id.clone();
-            // (its page in Settings since M23, design 1.10: the settings were inside the opened row, under all its cards; hypersnip's
-            // page has the button for hypersnip's own window, what this button started before)
+            let inline = provider.is_some();
+            // A provider from the catalogue has a switch in its row, without a built-in settings page.
             stand = stand.child(action(SharedString::from(format!("addon-quick-settings-{id}")), p, t!("Ayarlar"), false, move |_, cx| {
-                open_addon_page(&sid, cx);
+                if inline {
+                    state(cx).open = Some(sid.clone());
+                    cx.refresh_windows();
+                } else {
+                    open_addon_page(&sid, cx);
+                }
             }));
         }
         if update {
@@ -1731,7 +1763,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
             let mut row = h_flex().gap_2().flex_wrap().items_center();
             // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
             // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
-            let program = (id != crate::hyperdownload::ID && id != "hyperdrive").then(|| addons::program(&id)).flatten();
+            let program = (id != crate::hyperdownload::ID && id != "hyperdrive" && provider.is_none()).then(|| addons::program(&id)).flatten();
             let can_open = program.is_some();
             if let Some(exe) = program {
                 // hypersnip's own start is its settings window, so its card says so with a Settings button, and Open takes a snip
@@ -1851,6 +1883,15 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         );
     }
     body = body.child(meta).child(div().pt_1().child(footer));
+    if let Some(provider) = provider {
+        let choice = crate::settings::PreviewChoice { id: id.clone(), extensions: provider.extensions.clone() };
+        let on = cx.global::<crate::settings::Settings>().preview_provider.as_ref() == Some(&choice);
+        let description = format!("{} {}", t!("Yalnızca bir eklenti etkin olabilir. Bu dosya türlerinin yerel yollarını alır."), choice.extensions.join(", "));
+        body = body.child(card(p, L::Image, t!("Dosya önizlemeleri için kullan"), Some(&description),
+            crate::settings_view::switch(SharedString::from(format!("addon-preview-{id}")), p, on, move |_, cx| {
+                crate::settings::update(cx, |s| s.preview_provider = (!on).then(|| choice.clone()));
+            })));
+    }
     frame.child(body).into_any_element()
 }
 
@@ -2169,11 +2210,23 @@ fn auto_update_card(p: &Palette, cx: &mut App) -> AnyElement {
     )
 }
 
+// The catalogue may be offline or no longer list the chosen provider.
+// Revoking permission must work without loading it or reading the disk.
+fn active_provider_card(p: &Palette, cx: &App) -> Option<AnyElement> {
+    let choice = cx.global::<crate::settings::Settings>().preview_provider.as_ref()?;
+    let description = format!("{} · {}", choice.id, choice.extensions.join(", "));
+    Some(card(p, L::Image, t!("Etkin önizleme eklentisi"), Some(&description),
+        button("preview-provider-off", p, t!("Önizleme eklentisini kapat"), |_, cx| {
+            crate::settings::update(cx, |s| s.preview_provider = None);
+        })))
+}
+
 /// The store and, after it, each installed add-on's settings, each marked as its own page (design 1.10, M23).
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let collecting = crate::settings_view::collecting();
     // Settings' search reads every page: the installed add-ons' settings are found by name, the list from the web or not
     let mut out = if collecting { vec![auto_update_card(p, cx)] } else { store(p, cx) };
+    if let Some(card) = active_provider_card(p, cx) { out.insert(0, card); }
     let manifest = state(cx).manifest.clone().and_then(Result::ok);
     for (id, sub) in PAGES {
         // (hypersnip's drawing tools are read from its own file: not for every search)
@@ -2308,6 +2361,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_update_cannot_restore_revoked_preview_permission() {
+        let original = serde_json::from_value(json!({"protocolMajor":1,"extensions":["abc"]})).unwrap();
+        let changed = serde_json::from_value(json!({"protocolMajor":1,"extensions":["abc","def"]})).unwrap();
+        let mut choice = Some(crate::settings::PreviewChoice { id: "demo".into(), extensions: vec!["abc".into()] });
+        assert!(!super::revoke_preview(choice.as_ref(), "other", None));
+        assert!(!super::revoke_preview(choice.as_ref(), "demo", Some(&original)));
+        assert!(super::revoke_preview(choice.as_ref(), "demo", None));
+        for provider in [&changed, &original] {
+            if super::revoke_preview(choice.as_ref(), "demo", Some(provider)) { choice = None; }
+            assert!(choice.is_none());
+        }
+    }
+
+    #[test]
     fn add_ons_sort_by_downloads_stars_and_name_and_keep_the_lists_order_otherwise() {
         use super::AddonSort::*;
         use crate::addons::Stats;
@@ -2369,7 +2436,7 @@ mod tests {
             assert!(file.sha256.len() == 64 && file.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
         }
         assert_ne!(info.files["x64"].sha256, info.files["arm64"].sha256);
-        let mut have = crate::addons::Installed { version: "0.0.1".into(), exe: "rclone.exe".into() };
+        let mut have = crate::addons::Installed { version: "0.0.1".into(), exe: "rclone.exe".into(), preview_provider: None };
         assert!(super::newer_than_installed(info, Some(&have)));
         have.version = info.version.clone();
         assert!(!super::newer_than_installed(info, Some(&have)));

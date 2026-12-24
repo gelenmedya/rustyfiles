@@ -1753,6 +1753,11 @@ fn extend_range(anchor: usize, to: usize) -> std::ops::RangeInclusive<usize> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn selected_for_addon(selected: &HashSet<u32>, cursor: Option<u32>) -> bool {
+    selected.len() == 1 && cursor.is_some_and(|i| selected.contains(&i))
+}
+
 // A marquee or Select All can leave the cursor outside the selection.
 // Keep the preview in display order without moving the keyboard cursor.
 fn selected_picture_row(visible: &[u32], selected: &HashSet<u32>, entries: &[Entry]) -> Option<usize> {
@@ -9338,6 +9343,15 @@ impl FolderView {
         #[cfg(windows)]
         if self.location().cloud_address().is_some() { return self.cloud_file().is_some(); }
         self.preview_target().is_some()
+    }
+
+    /// Ctrl+Space can leave the cursor on a file that is no longer selected.
+    /// That is still a built-in preview target, but it must not go to an add-on.
+    #[cfg(windows)]
+    pub(crate) fn has_selected_preview(&self) -> bool {
+        if self.renaming.is_some() { return false; }
+        if matches!(self.location(), Location::Home) { return self.home_selected.is_some(); }
+        selected_for_addon(&self.selected, self.cursor_entry())
     }
 
     /// Item shown in the preview pane.
@@ -17033,6 +17047,19 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 mod selected_picture_tests {
     use super::selected_picture_row;
     use rf_core::{Entry, EntryKind};
+
+    #[test]
+    fn preview_addons_follow_the_only_selected_item_not_focus_walk() {
+        use super::selected_for_addon;
+        let mut selected = [3].into_iter().collect();
+        assert!(selected_for_addon(&selected, Some(3)));
+        assert!(!selected_for_addon(&selected, Some(2)));
+        assert!(!selected_for_addon(&selected, None));
+        selected.insert(2);
+        assert!(!selected_for_addon(&selected, Some(3)));
+        selected.clear();
+        assert!(!selected_for_addon(&selected, Some(3)));
+    }
 
     #[test]
     fn directlook_steps_from_the_displayed_row_even_in_reverse_order() {

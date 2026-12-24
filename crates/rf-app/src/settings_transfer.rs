@@ -54,6 +54,8 @@ pub const PRIVATE_KEYS: &[&str] = &[
     "ferry_inbox",
     // (where the HyperDownload add-on saves what browsers hand it: a file must not send later downloads somewhere else)
     "hd_downloads",
+    // Permission to send local paths to an installed add-on belongs to this PC.
+    "preview_provider",
     "recent_cleared_ms",
     "recent_hidden",
     "recent_removed",
@@ -174,6 +176,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.ferry_name = old.ferry_name.clone();
                 s.ferry_inbox = old.ferry_inbox.clone();
                 s.hd_downloads = old.hd_downloads.clone();
+                s.preview_provider = old.preview_provider.clone();
                 s.recent_cleared_ms = old.recent_cleared_ms;
                 s.recent_removed = old.recent_removed.clone();
                 s.settings_recent = old.settings_recent.clone();
@@ -225,6 +228,19 @@ mod tests {
         assert!(!back.contains("theirs") && !back.contains("theirs-path"));
         assert_eq!(from_portable("%USERPROFILE%x", r"C:\Users\Me"), "%USERPROFILE%x", "only as a whole path part");
         assert_eq!(from_portable(r"%USERPROFILE%\Docs", r"C:\Users\Me"), r"C:\Users\Me\Docs");
+    }
+
+    #[test]
+    fn importing_preferences_cannot_grant_a_preview_addon_access() {
+        let text = "show_hidden = true\n[preview_provider]\nid = 'viewer'\nextensions = ['abc']";
+        let settings: toml::Table = toml::from_str(text).unwrap();
+        let exported = export_text(&settings, false, r"C:\Users\Me").unwrap();
+        let (imported, _) = import_text(text, r"C:\Users\Me").unwrap();
+        for result in [exported, imported] {
+            let table: toml::Table = toml::from_str(&result).unwrap();
+            assert!(table.contains_key("show_hidden"));
+            assert!(!table.contains_key("preview_provider"));
+        }
     }
 
     #[test]

@@ -118,6 +118,7 @@ pub mod jumplist;
 pub mod jumplists;
 pub mod wsearch;
 pub mod preview_host;
+pub mod preview_files;
 pub mod props;
 pub mod protected;
 pub mod propcols;

@@ -257,6 +257,17 @@ mod tests {
         assert_eq!(changed, ["dock_hyperisland", "vertical_tabs"]);
     }
 
+    #[test]
+    fn a_preview_provider_is_opt_in_and_reset_with_add_ons() {
+        let mut s = Settings::default();
+        assert!(s.preview_provider.is_none());
+        s.preview_provider = Some(crate::settings::PreviewChoice { id: "demo".into(), extensions: vec!["abc".into()] });
+        let mut loaded: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(loaded.preview_provider, s.preview_provider);
+        reset_fields(&mut loaded, Sub::Addons);
+        assert!(loaded.preview_provider.is_none());
+    }
+
     /// A reset puts a page's fields back and leaves the rest: a field of another page, and the language, stay.
     #[test]
     fn a_pages_reset_puts_its_fields_back_and_keeps_the_rest() {

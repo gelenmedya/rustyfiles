@@ -2198,6 +2198,8 @@ pub fn main() {
         cx.activate(true);
     });
     rf_win::handover::trace("main: event loop ended");
+    #[cfg(windows)]
+    crate::addons::preview_provider::after_run();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {

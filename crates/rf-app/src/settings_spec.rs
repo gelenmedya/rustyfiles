@@ -718,6 +718,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("cursor_shake", Some(HyperMouse), Top),
     // 1.10 Add-on store
     p("addons_auto_update", Some(AddonStore), Top),
+    p("preview_provider", Some(AddonStore), Top),
     // 1.10 HyperDownload
     p("hd_downloads", Some(AddonHyperDownload), Top),
     p("hd_own_window", Some(AddonHyperDownload), Top),
@@ -1355,6 +1356,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("directlook_enabled", "DirectLook: Boşlukla önizleme", Shown::Switch),
     ("look_pictures_open", "Çift tıklama resimleri DirectLook'ta açsın", Shown::Switch),
     ("addons_auto_update", "Eklentileri kendiliğinden güncelle", Shown::Switch),
+    ("preview_provider", "Dosya önizlemeleri için kullan", Shown::Name),
     ("hd_downloads", "İndirme klasörü", Shown::Name),
     ("hd_own_window", "İndirilenler ayrı pencerede açılsın", Shown::Switch),
     ("hd_downloads_in_tab", "İndirilenler rustyfiles sekmesinde açılsın", Shown::Switch),
