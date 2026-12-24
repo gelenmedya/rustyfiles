@@ -6479,7 +6479,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let (waves, hover_play) = (s.sound_waves, s.sound_hover_play);
     let (placeholder, preview_placeholder) = (s.windows_placeholder_icons, s.windows_preview_icons);
     #[cfg(windows)]
-    let hide_folders = s.hide_folder_thumbnails;
+    let (hide_folders, row_previews) = (s.hide_folder_thumbnails, s.row_folder_previews);
     let tile_flip = s.tile_flip;
     // The thumbnails' rows under their switch (design 1.4.1): the List layout's and the two marks were left out or stood elsewhere
     // while it was off. Windows' icons while pictures load work with thumbnails off too (they stand in for rustyfiles' own icons),
@@ -6493,6 +6493,21 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         s.show_thumbnails,
         |s, v| s.show_thumbnails = v,
         move || {
+            #[cfg(windows)]
+            let in_rows = {
+                let row = sub(
+                    &pp,
+                    t!("Ayrıntılar ve Sütunlar düzenlerinde klasörün içindekileri göster"),
+                    Some(t!("Klasör simgesinin yerinde, içindeki dosyaların küçük bir önizlemesi görünür")),
+                    switch("thumbs-rows", &pp, row_previews, move |_, cx| settings::update(cx, |s| s.row_folder_previews = !row_previews)),
+                );
+                // (with folders' thumbnails hidden there is nothing to show in a row either)
+                if hide_folders {
+                    Kid::free(inert_with_line(&pp, 56., t!("Yalnızca “{x}” kapalıyken işe yarar.").replace("{x}", t!("Klasörlerin küçük resimlerini gizle")), row))
+                } else {
+                    Kid::of(row)
+                }
+            };
             vec![
                 Kid::of(sub(&pp, t!("Liste düzeninde de"), None, switch("thumbs-list", &pp, list_thumbs, move |_, cx| settings::update(cx, |s| s.list_thumbnails = !list_thumbs)))),
                 // (on Linux a folder is always the icon set's own)
@@ -6503,6 +6518,8 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     Some(t!("Klasörler, içlerindeki resimlerle değil düz simgeleriyle gösterilir; dosyaların küçük resimleri kalır")),
                     switch("thumbs-folders", &pp, hide_folders, move |_, cx| settings::update(cx, |s| s.hide_folder_thumbnails = !hide_folders)),
                 )),
+                #[cfg(windows)]
+                in_rows,
                 Kid::of(sub(
                     &pp,
                     t!("Videolarda oynat işareti"),
