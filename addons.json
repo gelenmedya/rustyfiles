@@ -333,7 +333,7 @@
     {
       "id": "usagi-island",
       "name": "Usagi Island",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "license": "MIT",
       "by": "community",
       "author": "usagi-dead",
@@ -341,9 +341,9 @@
       "source": "https://github.com/usagi-dead/usagi-island",
       "files": {
         "x64": {
-          "url": "https://github.com/usagi-dead/usagi-island/releases/download/v1.5.1/usagi-island-1.5.1-x64.zip",
-          "sha256": "cde67024d14ef8cdb77ccfb68a3604776f262d0c3677d0cb424d943a2b03d375",
-          "size": 3332345
+          "url": "https://github.com/usagi-dead/usagi-island/releases/download/v1.5.2/usagi-island-1.5.2-x64.zip",
+          "sha256": "b86d2f93b3ff837bea7a468b92d6e2f09ff773ffa56426270018dd7d68c7bf67",
+          "size": 3334306
         }
       },
       "uninstall": "--uninstall",
