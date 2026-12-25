@@ -95,15 +95,18 @@ pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize) -> Result<(H
                 _ => Gap::Lost,
             });
         }
+        let got = (got as usize).min(buf.len());
         if got < 8 {
             break;
         }
         let next = i64::from_le_bytes(buf[..8].try_into().unwrap());
         let mut off = 8usize;
-        while off + std::mem::size_of::<USN_RECORD_V2>() <= got as usize {
+        let hdr_size = std::mem::size_of::<USN_RECORD_V2>();
+        while off.checked_add(hdr_size).is_some_and(|end| end <= got) {
             // records are 8-byte aligned in the buffer; read the header without assuming more
             let rec: USN_RECORD_V2 = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const USN_RECORD_V2) };
-            if rec.RecordLength == 0 {
+            let len = rec.RecordLength as usize;
+            if len < hdr_size || len > got - off {
                 break;
             }
             if rec.MajorVersion == 2 {
@@ -112,7 +115,8 @@ pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize) -> Result<(H
                     return Err(Gap::Lost);
                 }
             }
-            off += rec.RecordLength as usize;
+            let Some(next_off) = off.checked_add(len) else { break };
+            off = next_off;
         }
         if next <= at {
             break;

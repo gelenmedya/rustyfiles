@@ -191,15 +191,26 @@ fn listed_ids(dir: &Path) -> Option<(u32, Option<HashMap<OsString, u128>>)> {
         }
         class = FileIdExtdDirectoryInfo;
         let base = buf.as_ptr().cast::<u8>();
-        let mut off = 0;
-        loop {
+        let byte_len = buf.len() * 8;
+        let name_off = std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
+        let mut off = 0usize;
+        while off.checked_add(name_off).is_some_and(|end| end <= byte_len) {
             let e = unsafe { &*base.add(off).cast::<FILE_ID_EXTD_DIR_INFO>() };
-            let name = unsafe { std::slice::from_raw_parts(e.FileName.as_ptr(), e.FileNameLength as usize / 2) };
+            let nbytes = e.FileNameLength as usize;
+            if off.checked_add(name_off).and_then(|s| s.checked_add(nbytes)).is_none_or(|end| end > byte_len) || nbytes % 2 != 0 {
+                break;
+            }
+            let name = unsafe { std::slice::from_raw_parts(e.FileName.as_ptr(), nbytes / 2) };
             ids.insert(OsString::from_wide(name), u128::from_le_bytes(e.FileId.Identifier));
             if e.NextEntryOffset == 0 {
                 break;
             }
-            off += e.NextEntryOffset as usize;
+            let step = e.NextEntryOffset as usize;
+            if step < name_off || step % 8 != 0 {
+                break;
+            }
+            let Some(next) = off.checked_add(step) else { break };
+            off = next;
         }
     }
 }
@@ -306,8 +317,13 @@ impl Plan {
             // folder onto folder: merge, item by item
             Some(d) if meta.is_dir() && d.is_dir() && !is_reparse(&d) => {
                 self.src_dirs.push(src.into());
-                let items: Vec<(OsString, std::io::Result<std::fs::Metadata>)> =
-                    std::fs::read_dir(src).map_err(|_| HasLink)?.flatten().map(|e| (e.file_name(), e.metadata())).collect();
+                let items: Vec<(OsString, std::io::Result<std::fs::Metadata>)> = std::fs::read_dir(src)
+                    .map_err(|_| HasLink)?
+                    .map(|e| {
+                        let e = e.map_err(|_| HasLink)?;
+                        Ok((e.file_name(), e.metadata()))
+                    })
+                    .collect::<Result<Vec<_>, HasLink>>()?;
                 // each folder listed once instead of up to four opens per item, unless the destination
                 // holds far more than comes in; an item the listings can't answer for is looked at on its own
                 let most = items.len().saturating_mul(64);
@@ -641,7 +657,11 @@ fn move_into_place(from: &Path, to: &Path, replace: bool) -> windows::core::Resu
             let a = GetFileAttributesW(PCWSTR(t.as_ptr()));
             if a != u32::MAX && a & FILE_ATTRIBUTE_READONLY.0 != 0 {
                 let _ = SetFileAttributesW(PCWSTR(t.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(a & !FILE_ATTRIBUTE_READONLY.0));
-                return MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), flags);
+                let r2 = MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), flags);
+                if r2.is_err() {
+                    let _ = SetFileAttributesW(PCWSTR(t.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(a));
+                }
+                return r2;
             }
         }
     }
@@ -725,7 +745,9 @@ fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
     match j.op {
         Op::Rename => {
             let r = move_into_place(&j.src, &j.dst, j.replace);
-            run.add(j.size, Some(&j.src));
+            if r.is_ok() {
+                run.add(j.size, Some(&j.src));
+            }
             r
         }
         Op::Copy if j.replace => {
@@ -756,7 +778,7 @@ struct DirFallback {
 #[derive(Default)]
 pub struct Outcome {
     pub undo: Vec<(PathBuf, PathBuf)>,
-    /// Single files that failed here: (source, destination folder).
+    /// Single files that failed here: (source, full destination path).
     pub failed: Vec<(PathBuf, PathBuf)>,
     /// Outermost folders whose destination `mkdir` failed (issue 3637).
     failed_dirs: Vec<DirFallback>,
@@ -967,7 +989,7 @@ fn run_jobs_with_mkdir(
         .into_inner()
         .unwrap()
         .into_iter()
-        .filter_map(|i| jobs[i].dst.parent().map(|d| (jobs[i].src.clone(), d.to_path_buf())))
+        .map(|i| (jobs[i].src.clone(), jobs[i].dst.clone()))
         .collect();
     let done_indices = done.into_inner().unwrap();
     let done_pairs: HashSet<(&Path, &Path)> = done_indices.iter().map(|&i| (jobs[i].src.as_path(), jobs[i].dst.as_path())).collect();
@@ -1138,15 +1160,28 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         }
     }
     // failed single files: one shell call per destination folder
-    let mut by_dir: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
-    for (f, d) in &out.failed {
+    // failed single files: one shell call per destination folder, keeping KeepBoth/As filenames
+    let mut by_dir: Vec<(PathBuf, Vec<(PathBuf, PathBuf)>)> = Vec::new();
+    for (f, dst) in &out.failed {
+        let Some(d) = dst.parent() else { continue };
         match by_dir.iter_mut().find(|(x, _)| x == d) {
-            Some((_, v)) => v.push(f.clone()),
-            None => by_dir.push((d.clone(), vec![f.clone()])),
+            Some((_, v)) => v.push((f.clone(), dst.clone())),
+            None => by_dir.push((d.to_path_buf(), vec![(f.clone(), dst.clone())])),
         }
     }
-    for (d, fs) in by_dir {
+    for (d, pairs) in by_dir {
         let t = leftover_tracker(tracker);
+        {
+            let mut names = t.names.lock().unwrap();
+            for (src, dst) in &pairs {
+                if let Some(new_name) = dst.file_name()
+                    && src.file_name() != Some(new_name)
+                {
+                    names.insert(src.clone(), new_name.to_os_string());
+                }
+            }
+        }
+        let fs: Vec<PathBuf> = pairs.into_iter().map(|(s, _)| s).collect();
         ok &= absorb_no_shell(crate::fileops::transfer_tracked(kind, &fs, &d, t), fs.len(), &mut left)?;
     }
     // checks: asked for, or a move about to delete its sources
@@ -1435,12 +1470,13 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
                 }
             }
         }
+        p.undo.push((j.src.clone(), j.dst.clone()));
         index.push(i);
         p.jobs.push(j);
     }
     if !l.rename && l.info.kind == Transfer::Move {
         for s in &l.info.sources {
-            if s.is_dir() && !p.whole.contains(s) {
+            if std::fs::symlink_metadata(s).is_ok_and(|m| m.is_dir() && !is_reparse(&m)) && !p.whole.contains(s) {
                 walk_dirs(s, &mut p.src_dirs);
             }
         }
@@ -1560,17 +1596,21 @@ fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
     struct Aligned(*mut u8, std::alloc::Layout);
     impl Drop for Aligned {
         fn drop(&mut self) {
-            unsafe { std::alloc::dealloc(self.0, self.1) }
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is non-null and was allocated with `self.1`.
+                unsafe { std::alloc::dealloc(self.0, self.1) };
+            }
         }
     }
     let mut fa = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_SEQUENTIAL_SCAN).open(a)?;
     let mut fb = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(b)?;
-    // unbuffered reads need a sector-aligned buffer
+    // unbuffered reads need a sector-aligned buffer (zero-initialized so `&mut [u8]` is always sound)
     let layout = std::alloc::Layout::from_size_align(CHUNK, 4096).expect("layout");
-    let buf = Aligned(unsafe { std::alloc::alloc(layout) }, layout);
-    if buf.0.is_null() {
+    let raw = unsafe { std::alloc::alloc_zeroed(layout) };
+    if raw.is_null() {
         return Ok(false);
     }
+    let buf = Aligned(raw, layout);
     let bb = unsafe { std::slice::from_raw_parts_mut(buf.0, CHUNK) };
     let mut ba = vec![0u8; CHUNK];
     same_readers(&mut fa, &mut fb, &mut ba, bb)
@@ -1663,7 +1703,9 @@ fn volume_key(p: &Path) -> String {
 /// shell namespace, library, phone, …).
 fn local_fs(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    (s.len() >= 3 && s.as_bytes()[1] == b':') || s.starts_with(r"\\") && !s.starts_with(r"\\?\")
+    let b = s.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+        || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
 }
 
 #[cfg(test)]
@@ -2402,7 +2444,7 @@ mod tests {
         let pair = (src.join("done.txt"), dst.join("done.txt"));
         let out = Outcome {
             undo: vec![pair.clone()],
-            failed: vec![(src.join("locked.txt"), dst.clone())],
+            failed: vec![(src.join("locked.txt"), dst.join("locked.txt"))],
             failed_dirs: Vec::new(),
             whole: vec![src.join("tree")],
             copied: vec![pair],

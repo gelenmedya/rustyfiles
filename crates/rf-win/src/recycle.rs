@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder, IShellFolder2,
     KF_FLAG_DEFAULT, SHBindToObject, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS,
     SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
-    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_SHOWELEVATIONPROMPT, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_SHOWELEVATIONPROMPT, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
 use windows::core::{GUID, Interface, PCSTR, PCWSTR, s};
@@ -91,9 +91,11 @@ fn display_name(folder: &IShellFolder2, pidl: *mut ITEMIDLIST, flags: windows::W
         if folder.GetDisplayNameOf(pidl as *const _, flags, &mut sr).is_err() {
             return String::new();
         }
-        let mut buf = [0u16; 1024];
-        if StrRetToBufW(&mut sr, Some(pidl as *const _), &mut buf).is_ok() {
-            crate::wide::from_wide(&buf)
+        let mut p = windows::core::PWSTR::null();
+        if windows::Win32::UI::Shell::StrRetToStrW(&mut sr, Some(pidl as *const _), &mut p).is_ok() && !p.is_null() {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
         } else {
             String::new()
         }
@@ -229,7 +231,7 @@ pub fn restore_moved(pairs: &[(std::path::PathBuf, std::path::PathBuf)], cancel:
         if let Some(dir) = orig.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        match std::fs::rename(bin, orig) {
+        match crate::fileops::rename_no_replace(bin, orig) {
             Ok(()) => {
                 out.done.push((orig.clone(), bin.clone()));
                 if let Some(info) = info_record_of(bin) {
@@ -253,7 +255,7 @@ pub fn restore_moved(pairs: &[(std::path::PathBuf, std::path::PathBuf)], cancel:
 /// The `$I` record of a bin entry `$R…` (same folder, same rest of the name).
 fn info_record_of(bin: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = bin.file_name()?.to_string_lossy().into_owned();
-    let rest = name.strip_prefix("$R")?;
+    let rest = (name.len() >= 2 && name.as_bytes()[0] == b'$' && name.as_bytes()[1].eq_ignore_ascii_case(&b'R')).then(|| &name[2..])?;
     Some(bin.with_file_name(format!("$I{rest}")))
 }
 
@@ -619,7 +621,8 @@ fn directory_attribute(attributes: u32) -> bool {
 /// `None` when the item's own `$R...` file is not there any more (the bin no longer has it, and the shell does not show it).
 fn item_of_record(dir: &Path, record: &str, rec: &InfoRecord) -> std::io::Result<Option<RecycleItem>> {
     use std::os::windows::fs::MetadataExt;
-    let Some(rest) = record.strip_prefix("$I") else { return Ok(None) };
+    let rest = (record.len() >= 2 && record.as_bytes()[0] == b'$' && record.as_bytes()[1].eq_ignore_ascii_case(&b'I')).then(|| &record[2..]);
+    let Some(rest) = rest else { return Ok(None) };
     let parsing = dir.join(format!("$R{rest}"));
     let meta = match std::fs::symlink_metadata(&parsing) {
         Ok(meta) => meta,
@@ -667,7 +670,7 @@ fn visit_records(dirs: &[PathBuf], cancel: &dyn Fn() -> bool, mut visit: impl Fn
             };
             let record = e.file_name();
             let record = record.to_string_lossy();
-            if !record.starts_with("$I") {
+            if !(record.len() >= 2 && record.as_bytes()[0] == b'$' && record.as_bytes()[1].eq_ignore_ascii_case(&b'I')) {
                 continue;
             }
             match std::fs::File::open(e.path()).and_then(read_record).and_then(|rec| match rec {
@@ -743,11 +746,15 @@ fn latest_in(dirs: &[PathBuf]) -> anyhow::Result<Option<RecycleItem>> {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !name.starts_with("$I") {
+            if !(name.len() >= 2 && name.as_bytes()[0] == b'$' && name.as_bytes()[1].eq_ignore_ascii_case(&b'I')) {
                 continue;
             }
             let path = entry.path();
-            let mut file = std::fs::File::open(&path)?;
+            let mut file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             let mut header = [0u8; 24];
             if let Err(e) = file.read_exact(&mut header) {
                 if e.kind() == ErrorKind::UnexpectedEof {

@@ -123,18 +123,18 @@ pub(crate) fn size_of_parallel(p: &Path) -> (u64, bool) {
     }
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(dirs.len());
     if threads <= 1 {
-        let (bytes, inner_cloud) = dirs.iter().map(|d| size_of(d)).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc));
-        return (total + bytes, cloud || inner_cloud);
+        let (bytes, inner_cloud) = dirs.iter().map(|d| size_of(d)).fold((0u64, false), |(b, c), (db, dc)| (b.saturating_add(db), c || dc));
+        return (total.saturating_add(bytes), cloud || inner_cloud);
     }
     let groups: Vec<&[PathBuf]> = dirs.chunks(dirs.len().div_ceil(threads)).collect();
     let (bytes, inner_cloud) = std::thread::scope(|s| {
         let handles: Vec<_> = groups
             .into_iter()
-            .map(|g| s.spawn(move || g.iter().map(|d| size_of(d)).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc))))
+            .map(|g| s.spawn(move || g.iter().map(|d| size_of(d)).fold((0u64, false), |(b, c), (db, dc)| (b.saturating_add(db), c || dc))))
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or((0, false))).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc))
+        handles.into_iter().map(|h| h.join().unwrap_or((0, false))).fold((0u64, false), |(b, c), (db, dc)| (b.saturating_add(db), c || dc))
     });
-    (total + bytes, cloud || inner_cloud)
+    (total.saturating_add(bytes), cloud || inner_cloud)
 }
 
 /// `X:\` of a plain drive-letter path, `None` for anything else (a share, a device path).
@@ -163,7 +163,7 @@ fn held_in(bin: &Path) -> Option<u64> {
         }
         let mut head = [0u8; 16];
         if std::fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut head)).is_ok() {
-            total += u64::from_le_bytes(head[8..16].try_into().unwrap());
+            total = total.saturating_add(u64::from_le_bytes(head[8..16].try_into().unwrap()));
         }
     }
     Some(total)
@@ -229,7 +229,8 @@ pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
     let sizes: Vec<(u64, bool)> = paths.iter().map(|p| size_of_parallel(p)).collect();
     let settings = crate::organize::bin_settings(Path::new(&root));
     let Some(already) = held_in(&bin).or_else(|| bin_size(&root)) else { return all() };
-    if !crate::organize::bin_accepts(settings, already + sizes.iter().filter(|(_, cloud)| !cloud).map(|(size, _)| size).sum::<u64>()) {
+    let incoming = sizes.iter().filter(|(_, cloud)| !cloud).map(|(size, _)| *size).fold(0u64, u64::saturating_add);
+    if !crate::organize::bin_accepts(settings, already.saturating_add(incoming)) {
         return all();
     }
 
@@ -303,7 +304,7 @@ fn recycle_one(p: &Path, original: &str, size: u64, deleted: u64, bin: &Path, se
         }
         // (create_new: never over another item's record)
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&i).ok()?;
-        if std::io::Write::write_all(&mut f, &info_bytes(size, deleted, original)).is_err() {
+        if std::io::Write::write_all(&mut f, &info_bytes(size, deleted, original)).is_err() || f.sync_data().is_err() {
             drop(f);
             let _ = std::fs::remove_file(&i);
             return None;

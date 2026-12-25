@@ -497,7 +497,14 @@ fn unpack_extension(dir: &Path, file: &FileRef, cancelled: &dyn Fn() -> bool) ->
 }
 
 /// Puts the browser extension of `info` ready in its folder ([`extension_dir`]): downloaded, checked, unpacked. Blocking.
+static ADDON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn install_extension(info: &AddonInfo, cancelled: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+    let _guard = ADDON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    install_extension_locked(info, cancelled)
+}
+
+fn install_extension_locked(info: &AddonInfo, cancelled: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let file = info.extension.as_ref().ok_or_else(|| format!("{} has no browser extension in the list", info.name))?;
     let ext = extension_dir(&info.id).ok_or("no folder for add-ons")?;
     let dir = ext.parent().ok_or("no folder for add-ons")?;
@@ -843,6 +850,11 @@ fn package_layout(staging: &Path, id: &str, version: &str, arch: &str) -> (PathB
 /// Installs (or updates to) `info`'s version for this machine: download, SHA-256 check, unpack beside any older version, switch
 /// `installed.json`, remove the older versions. Blocking.
 pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Installed, String> {
+    let _guard = ADDON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    install_locked(info, progress, cancelled)
+}
+
+fn install_locked(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Installed, String> {
     let file = info.file().ok_or_else(|| format!("no {} build of {}", arch(), info.name))?;
     if !valid_version(&info.version) {
         return Err(format!("the list names a version that is no plain version: {:?}", info.version));
@@ -883,8 +895,22 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
         return Err(format!("{exe} is not in the zip"));
     }
     let target = dir.join(&info.version);
-    let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&package, &target).map_err(|e| e.to_string())?;
+    let backup = dir.join(format!(".{}.{}.old", info.version, std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup);
+    let had_old = target.exists();
+    if had_old {
+        std::fs::rename(&target, &backup).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = std::fs::rename(&package, &target) {
+        if had_old {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.to_string());
+    }
+    if had_old {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
     if package != staging {
         let _ = std::fs::remove_dir_all(&staging);
     }
@@ -903,7 +929,7 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     // an extension put ready before goes with the program's version (in the same folder, so the browser keeps it)
     if extension_version(&info.id).is_some()
         && info.extension.is_some()
-        && let Err(e) = install_extension(info, cancelled)
+        && let Err(e) = install_extension_locked(info, cancelled)
     {
         log::warn!("add-on {}: its browser extension was not brought up to {}: {e}", info.id, info.version);
     }
@@ -915,6 +941,7 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
 
 /// Removes `id` (its folder; its own data elsewhere stays).
 pub fn remove(id: &str) -> Result<(), String> {
+    let _guard = ADDON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = dir_of(id).ok_or("no folder for add-ons")?;
     // (with its browser extension, which may still be in rustyfiles' own folder: see [`extension_dir`])
     if let Some(old) = old_root().map(|r| r.join(id)).filter(|o| *o != dir && o.is_dir()) {
@@ -962,12 +989,16 @@ pub fn hypersnip_tools() -> bool {
 /// Writes hypersnip's setting (blocking). hypersnip reads its file again when a snip starts and when its settings window opens.
 pub fn set_hypersnip_tools(on: bool) -> Result<(), String> {
     let file = hypersnip_settings_file().ok_or("no settings folder for hypersnip")?;
-    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let old = match std::fs::read_to_string(&file) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
     let text = with_hypersnip_tools(&old, on)?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = file.with_extension("toml.tmp");
+    let tmp = file.with_extension(format!("toml.{}.tmp", std::process::id()));
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
 }

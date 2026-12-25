@@ -317,9 +317,10 @@ pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     for n in 1..100 {
         let name = if n == 1 { "broken".to_string() } else { format!("broken{n}") };
         let to = path.with_extension(format!("json.{name}"));
-        if !to.exists() {
-            std::fs::rename(path, &to)?;
-            return Ok(to);
+        match crate::fileops::rename_no_replace(path, &to) {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || matches!(e.raw_os_error(), Some(80 | 183)) => continue,
+            Err(e) => return Err(e),
         }
     }
     Err(std::io::Error::other("too many set-aside tray order files"))

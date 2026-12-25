@@ -327,7 +327,19 @@ fn quietly(
             }
             return r;
         }
-        let left: Vec<PathBuf> = items.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
+        let left: Vec<PathBuf> = items
+            .iter()
+            .filter(|p| {
+                let lp = crate::wide::long_path(p);
+                let attr = unsafe { windows::Win32::Storage::FileSystem::GetFileAttributesW(PCWSTR(lp.as_ptr())) };
+                if attr != u32::MAX {
+                    true
+                } else {
+                    !matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                }
+            })
+            .cloned()
+            .collect();
         log::info!("{held:?}: {} failure(s) {:?}, {} item(s) left", failures.len(), failures.iter().map(|(h, _)| h.0).collect::<Vec<_>>(), left.len());
         if left.is_empty() {
             return r;
@@ -463,7 +475,7 @@ fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[Path
         &mut spared,
     );
     tracker.spare_unrecyclable.store(false, Ordering::Relaxed);
-    if spared.is_empty() || tracker.cancel.load(Ordering::Relaxed) || !matches!(result, Ok(true)) {
+    if spared.is_empty() || tracker.cancel.load(Ordering::Relaxed) || !matches!(result, Ok(true)) || !tracker.failures.lock().unwrap().is_empty() {
         return result;
     }
     run(&spared, true)
@@ -601,6 +613,7 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
         Ok(true) if failures.is_empty() => Ok(true),
         Err(e) if failures.iter().any(|(h, _)| in_use(*h)) || e.downcast_ref::<windows::core::Error>().is_some_and(|w| in_use(w.code())) => Err(InUse.into()),
         _ if failures.iter().any(|(h, _)| in_use(*h)) => Err(InUse.into()),
+        _ if failures.iter().any(|(h, _)| declined(*h)) => Ok(false),
         Ok(false) if failures.is_empty() => Ok(false),
         _ => {
             let (path, new_name) = (path.to_path_buf(), new_name.to_string());

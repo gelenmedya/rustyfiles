@@ -367,6 +367,7 @@ fn pour(data: &IDataObject, contents: u16, p: &Planned, file: &mut std::fs::File
             if got == 0 {
                 return Ok(true);
             }
+            anyhow::ensure!((got as usize) <= buf.len(), "source stream reported more bytes read than buffer size");
             file.write_all(&buf[..got as usize])?;
             wrote(u64::from(got));
         }
@@ -612,6 +613,7 @@ fn stream_item(
             if stop.load(Ordering::Acquire) || got == 0 {
                 return Ok(());
             }
+            anyhow::ensure!((got as usize) <= buf.len(), "source stream reported more bytes read than buffer size");
             buf.truncate(got as usize);
             if tx.send(StreamEvent::Chunk(buf)).is_err() {
                 return Ok(());
@@ -706,7 +708,9 @@ fn recv_cancellable(rx: &std::sync::mpsc::Receiver<StreamEvent>, cancel: &Atomic
         match rx.recv_timeout(CANCEL_POLL) {
             Ok(ev) => return Some(ev),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Some(StreamEvent::Done),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Some(StreamEvent::Fatal("virtual file reader stopped unexpectedly".into()));
+            }
         }
     }
 }

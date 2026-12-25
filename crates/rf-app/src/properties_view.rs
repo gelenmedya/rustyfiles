@@ -1056,10 +1056,26 @@ impl PropsView {
             if let Some(n) = new_name {
                 let from = paths[0].clone();
                 let to = from.with_file_name(&n);
-                if to.exists() && !n.eq_ignore_ascii_case(&file_name(&from)) {
-                    return Err(t!("Bu adla bir öğe zaten var").to_string());
+                let case_only = n.eq_ignore_ascii_case(&file_name(&from));
+                #[cfg(windows)]
+                if !case_only {
+                    rf_win::fileops::rename_no_replace(&from, &to).map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists || matches!(e.raw_os_error(), Some(80 | 183)) {
+                            t!("Bu adla bir öğe zaten var").to_string()
+                        } else {
+                            e.to_string()
+                        }
+                    })?;
+                } else {
+                    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
                 }
-                std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+                #[cfg(not(windows))]
+                {
+                    if to.exists() && !case_only {
+                        return Err(t!("Bu adla bir öğe zaten var").to_string());
+                    }
+                    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+                }
                 renamed = Some((from, to.clone()));
                 paths[0] = to;
             }

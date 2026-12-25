@@ -311,32 +311,46 @@ struct Listing {
 /// Lists `dir`: every entry but `.` and `..`, with its file id (what the change journal knows a
 /// folder by). Read with `GetFileInformationByHandleEx` in 64 KB batches; where that isn't
 /// available (some network or FAT volumes), `FindFirstFileEx` without ids.
-fn list(dir: &Path) -> Listing {
+fn push_entry(out: &mut Listing, name: &[u16], attrs: u32, tag: u32, id: u64) {
+    if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
+        return;
+    }
+    let start = out.names.len();
+    for c in char::decode_utf16(name.iter().copied()) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        let mut buf = [0u8; 4];
+        out.names.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    out.lens.push((out.names.len() - start).min(u16::MAX as usize) as u16);
+    out.flags.push(flags_of(attrs, tag));
+    out.ids.push(id);
+}
+
+fn list(dir: &Path) -> Option<Listing> {
     let mut out = Listing { names: Vec::new(), lens: Vec::new(), flags: Vec::new(), ids: Vec::new() };
-    let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| {
-        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
-            return;
+    let mut use_plain = PLAIN_LISTING.load(Ordering::Relaxed);
+    if !use_plain {
+        let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| push_entry(&mut out, name, attrs, tag, id);
+        if list_with_ids(dir, &mut push).is_none() {
+            use_plain = true;
         }
-        // (UTF-8 straight from UTF-16, with the same replacement for unpaired surrogates as
-        // String::from_utf16_lossy, without a String allocation per entry)
-        let start = out.names.len();
-        for c in char::decode_utf16(name.iter().copied()) {
-            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            let mut buf = [0u8; 4];
-            out.names.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-        out.lens.push((out.names.len() - start).min(u16::MAX as usize) as u16);
-        out.flags.push(flags_of(attrs, tag));
-        out.ids.push(id);
-    };
-    if PLAIN_LISTING.load(Ordering::Relaxed) || list_with_ids(dir, &mut push).is_none() {
-        let _ = for_each_raw(dir, |d| {
+    }
+    if use_plain {
+        out.names.clear();
+        out.lens.clear();
+        out.flags.clear();
+        out.ids.clear();
+        let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| push_entry(&mut out, name, attrs, tag, id);
+        let ok = for_each_raw(dir, |d| {
             let n = &d.cFileName;
             let end = n.iter().position(|&c| c == 0).unwrap_or(n.len());
             push(&n[..end], d.dwFileAttributes, d.dwReserved0, 0);
         });
+        if ok.is_err() {
+            return None;
+        }
     }
-    out
+    Some(out)
 }
 
 /// A refresh worked out from a read of the index ([`Index::plan_refresh`]).
@@ -388,7 +402,9 @@ pub fn read_refresh(plan: RefreshPlan, cancel: &AtomicBool) -> Refresh {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Listing { names, lens, flags, ids } = list(&d.path);
+        let Some(Listing { names, lens, flags, ids }) = list(&d.path) else {
+            continue;
+        };
         let mut now: HashMap<String, (u8, u64)> = HashMap::new();
         let mut off = 0usize;
         for ((&len, &f), &frn) in lens.iter().zip(&flags).zip(&ids) {
@@ -492,17 +508,22 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Op
         let ok;
         loop {
             let class = if first { FileIdExtdDirectoryRestartInfo } else { FileIdExtdDirectoryInfo };
-            if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr() as *mut _, bytes as u32) }.is_err() {
-                // ERROR_NO_MORE_FILES ends a listing; anything on the first call means "not here"
-                ok = !first;
+            if let Err(e) = unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr() as *mut _, bytes as u32) } {
+                // Only ERROR_NO_MORE_FILES ends a listing cleanly; anything else returns None so callers keep live entries.
+                ok = !first && e.code() == windows::Win32::Foundation::ERROR_NO_MORE_FILES.to_hresult();
                 break;
             }
             first = false;
             let base = buf.as_ptr() as *const u8;
+            let name_off = std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
             let mut off = 0usize;
-            loop {
+            while off.checked_add(name_off).is_some_and(|end| end <= bytes) {
                 let info = unsafe { &*(base.add(off) as *const FILE_ID_EXTD_DIR_INFO) };
-                let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
+                let nbytes = info.FileNameLength as usize;
+                if off.checked_add(name_off).and_then(|s| s.checked_add(nbytes)).is_none_or(|end| end > bytes) || nbytes % 2 != 0 {
+                    break;
+                }
+                let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), nbytes / 2) };
                 // on NTFS the file id is the file record number in the first 8 bytes, what the
                 // change journal names; the last 8 are the sequence, which the journal leaves out
                 let id = u64::from_le_bytes(info.FileId.Identifier[0..8].try_into().unwrap());
@@ -510,7 +531,12 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Op
                 if info.NextEntryOffset == 0 {
                     break;
                 }
-                off += info.NextEntryOffset as usize;
+                let step = info.NextEntryOffset as usize;
+                if step < name_off || step % 8 != 0 {
+                    break;
+                }
+                let Some(next) = off.checked_add(step) else { break };
+                off = next;
             }
         }
         unsafe {
@@ -602,7 +628,9 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     if b.cancel.load(Ordering::Relaxed) {
         return;
     }
-    let Listing { names, lens, flags, ids: file_ids } = list(&dir);
+    let Some(Listing { names, lens, flags, ids: file_ids }) = list(&dir) else {
+        return;
+    };
     if lens.is_empty() {
         return;
     }
@@ -847,9 +875,21 @@ impl Index {
     /// The node of `path` (a folder at or under the root), if indexed.
     fn node_of(&self, path: &Path) -> Option<u32> {
         let rel = path.strip_prefix(&self.root).ok().or_else(|| {
-            // case differences ("c:\Users" against "C:\Users"): the same bytes, folded
+            // case differences ("c:\Users" against "C:\Users"): require a component separator boundary
             let (r, p) = (self.root.to_str()?, path.to_str()?);
-            (p.len() >= r.len() && p.is_char_boundary(r.len()) && p[..r.len()].to_lowercase() == r.to_lowercase()).then(|| Path::new(&p[r.len()..]))
+            let r_trim = r.trim_end_matches(['\\', '/']);
+            if p.len() < r_trim.len() || !p.is_char_boundary(r_trim.len()) {
+                return None;
+            }
+            if p[..r_trim.len()].to_lowercase() != r_trim.to_lowercase() {
+                return None;
+            }
+            let rest = &p[r_trim.len()..];
+            if rest.is_empty() || rest.starts_with(['\\', '/']) {
+                Some(Path::new(rest.trim_start_matches(['\\', '/'])))
+            } else {
+                None
+            }
         })?;
         let mut id = 0u32;
         for c in rel.components() {
@@ -1195,6 +1235,15 @@ impl Index {
                 self.flags[k as usize] = f;
             }
             for a in d.added {
+                // Deduplicate against live children of d.node in case concurrent refreshes overlap.
+                if let Some(existing) = self.child_dir(d.node, fold_key(&a.name))
+                    && a.flags & DIR != 0
+                {
+                    if a.frn != 0 {
+                        self.frn.insert(a.frn, existing);
+                    }
+                    continue;
+                }
                 let id = self.push(d.node, &a.name, a.flags);
                 if a.flags & DIR != 0 && a.frn != 0 {
                     self.frn.insert(a.frn, id);
@@ -1469,7 +1518,7 @@ impl Index {
         let n = read_u64(&mut f)? as usize;
         if v1 {
             let nl = read_u64(&mut f)? as usize;
-            if n.checked_mul(11).and_then(|x| x.checked_add(nl)).is_none_or(|x| x > size) {
+            if n == 0 || n.checked_mul(11).and_then(|x| x.checked_add(nl)).is_none_or(|x| x > size) {
                 return Err(bad());
             }
             return Self::load_v1(&mut f, root, n, nl).map_err(|_| bad());
@@ -1495,7 +1544,10 @@ impl Index {
         if off.iter().any(|&o| !text.is_char_boundary(o as usize)) {
             return Err(bad());
         }
-        if (0..n).any(|i| name_id[i] as usize >= k || (parent[i] != NONE && parent[i] as usize >= n)) {
+        if (0..n).any(|i| {
+            name_id[i] as usize >= k
+                || (parent[i] != NONE && (parent[i] as usize >= n || (i >= 1 && parent[i] as usize >= i)))
+        }) {
             return Err(bad());
         }
         let jid = read_u64(&mut f)?;
@@ -1541,7 +1593,7 @@ impl Index {
         for i in 0..n {
             let (o, l) = (name_off[i] as usize, name_len[i] as usize);
             let name = text.get(o..o + l).ok_or_else(bad)?;
-            if ix.parent[i] != NONE && ix.parent[i] as usize >= n {
+            if ix.parent[i] != NONE && (ix.parent[i] as usize >= n || (i >= 1 && ix.parent[i] as usize >= i)) {
                 return Err(bad());
             }
             let id = ix.names.intern(name.as_bytes());

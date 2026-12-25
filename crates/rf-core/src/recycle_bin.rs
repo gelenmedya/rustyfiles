@@ -65,7 +65,12 @@ pub fn band_selection(shown: &[usize], base: &HashSet<usize>, top: f32, bottom: 
     }
     let first = (top.max(0.0) / row_h).floor() as usize;
     let last = ((bottom.min(end - 0.001)) / row_h).floor() as usize;
-    out.extend(shown[first.min(shown.len() - 1)..=last.min(shown.len() - 1)].iter().copied());
+    let max_idx = shown.len() - 1;
+    let first = first.min(max_idx);
+    let last = last.min(max_idx);
+    if first <= last {
+        out.extend(shown[first..=last].iter().copied());
+    }
     out
 }
 
@@ -123,6 +128,8 @@ mod selection_tests {
         // with Ctrl the rows selected before stay
         assert_eq!(band_selection(&shown, &set(&[7]), 100.0, 127.0, 32.0), set(&[7, 4]));
         assert_eq!(band_selection(&[], &none, 0.0, 50.0, 32.0), set(&[]));
+        // Tiny row_h where end - 0.001 < 0 must not panic.
+        let _ = band_selection(&[0], &none, 0.0, 0.0001, 0.0005);
     }
 
     fn set(rows: &[usize]) -> HashSet<usize> {
