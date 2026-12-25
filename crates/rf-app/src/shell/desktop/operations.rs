@@ -264,7 +264,9 @@ impl DesktopView {
         // GetClipboardData can block on a slow source app
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run_clipboard(move |owner| {
-            let _ = tx.send(rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("desktop paste: {e:#}")).ok().flatten());
+            let clip = rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("desktop paste: {e:#}")).ok().flatten();
+            // (items cut on a phone are moved from there: issue 5073)
+            let _ = tx.send(clip.or_else(|| Some((rf_win::clipboard::take_device_cut(owner)?, rf_win::fileops::Transfer::Move))));
         });
         cx.spawn(async move |this, cx| {
             let clip = rx.await.ok().flatten();

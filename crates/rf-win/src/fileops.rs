@@ -782,6 +782,8 @@ pub struct Tracker {
     /// (source, result) for every item the shell finished: the new copy/moved location, or the
     /// item's path inside the Recycle Bin for deletes. Used to build undo records.
     pub results: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
+    /// Where items arrived that had no path before (a phone's: issue 5073). Not in `results`, which undo reads.
+    pub made: std::sync::Mutex<Vec<PathBuf>>,
     /// The work waits while this is set: our engine in its own loops, the shell's engine in its progress sink (`Sink::check`).
     pub paused: Arc<AtomicBool>,
     /// Copy speed limit in bytes per second; 0 = none (our engine only).
@@ -873,6 +875,7 @@ impl Tracker {
             on_progress,
             cancel,
             results: Default::default(),
+            made: Default::default(),
             paused: Default::default(),
             limit: Default::default(),
             verify: Default::default(),
@@ -927,8 +930,10 @@ impl Sink {
             return;
         }
         {
-            if let (Some(a), Some(b)) = (fs_path(src), fs_path(created)) {
-                self.tracker.results.lock().unwrap().push((a, b));
+            match (fs_path(src), fs_path(created)) {
+                (Some(a), Some(b)) => self.tracker.results.lock().unwrap().push((a, b)),
+                (None, Some(b)) => self.tracker.made.lock().unwrap().push(b),
+                _ => {}
             }
         }
     }

@@ -8,7 +8,8 @@ use windows::Win32::System::DataExchange::{
     OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
+use windows::Win32::System::Ole::{CF_HDROP, OleGetClipboard, OleSetClipboard};
 use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
 use windows::core::w;
 
@@ -182,6 +183,92 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
         }
         Some(out)
     }
+}
+
+fn preferred_effect() -> u16 {
+    unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16 }
+}
+
+/// Marks what `data` holds as cut: whoever pastes it moves it.
+fn mark_cut(data: &IDataObject) -> anyhow::Result<()> {
+    let format = FORMATETC { cfFormat: preferred_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    unsafe {
+        let block = alloc(&DROPEFFECT_MOVE.to_le_bytes())?;
+        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: block }, pUnkForRelease: Default::default() };
+        // (`true`: the object frees the block, unless it refuses it)
+        if let Err(e) = data.SetData(&format, &medium, true) {
+            let _ = GlobalFree(Some(block));
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+fn is_cut(data: &IDataObject) -> bool {
+    let Ok(medium) = crate::vfiles::ask(data, preferred_effect(), -1, TYMED_HGLOBAL.0 as u32) else { return false };
+    if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
+        return false;
+    }
+    unsafe {
+        let block = medium.0.u.hGlobal;
+        if GlobalSize(block) < 4 {
+            return false;
+        }
+        let p = GlobalLock(block) as *const u32;
+        let cut = !p.is_null() && p.read_unaligned() & DROPEFFECT_MOVE != 0;
+        let _ = GlobalUnlock(block);
+        cut
+    }
+}
+
+/// Cuts items of a phone (or a camera), given by their parsing names: the shell's own data object of them goes on the clipboard, as
+/// File Explorer puts it there. Nothing is read from the device (issue 5073: they were copied into the temp folder first, to have
+/// paths to give, and a paste then moved those copies: every byte written twice). On the clipboard thread (`sta::run_clipboard`),
+/// which lives as long as the program: the object is asked for its data there.
+pub fn cut_device_items(parsings: &[String]) -> anyhow::Result<()> {
+    let data = crate::shellfolder::data_object(parsings)?;
+    mark_cut(&data)?;
+    let mut tries = 0;
+    loop {
+        match unsafe { OleSetClipboard(&data) } {
+            Ok(()) => return Ok(()),
+            // (another program has the clipboard open for a moment, as in `open`)
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Whether the clipboard holds shell items and no files with paths: only then is [`device_cut`] worth asking. Does not wait.
+pub fn holds_shell_items() -> bool {
+    !has_files() && unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
+}
+
+/// The items of a phone (or a camera) that were cut, here or in File Explorer, as their parsing names. `None` for anything else on
+/// the clipboard. On the clipboard thread: the program that cut them is asked.
+pub fn device_cut() -> Option<Vec<PathBuf>> {
+    if !holds_shell_items() {
+        return None;
+    }
+    let data = unsafe { OleGetClipboard() }.ok()?;
+    if !is_cut(&data) {
+        return None;
+    }
+    let names = crate::shellfolder::names_in(&data).map_err(|e| log::warn!("clipboard: the cut items: {e:#}")).ok()?;
+    (!names.is_empty() && names.iter().all(|n| crate::shellfolder::is_device_item(n))).then(|| names.into_iter().map(PathBuf::from).collect())
+}
+
+/// [`device_cut`] for a paste, which takes the cut off the clipboard: a second paste while a long move runs must not move the same
+/// items again.
+pub fn take_device_cut(owner: HWND) -> Option<Vec<PathBuf>> {
+    let items = device_cut()?;
+    if let Err(e) = clear(owner) {
+        log::warn!("clipboard: {e:#}");
+    }
+    Some(items)
 }
 
 pub fn has_files() -> bool {
@@ -377,6 +464,75 @@ pub fn set_image(owner: HWND, w: u32, h: u32, rgba: &[u8], png: &[u8]) -> anyhow
         SetClipboardData(fmt, Some(HANDLE(alloc(png)?.0)))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod device_cut_tests {
+    use super::*;
+
+    /// Issue 5073, with a `.zip`, whose items have no path on the disk either, standing in for a phone: the data object of a cut
+    /// says that it is one and gives its items back, and the engine moves them from where they are straight into the folder, once.
+    /// (The user's clipboard is not touched.)
+    #[test]
+    fn cut_items_without_a_path_are_moved_from_where_they_are() {
+        if crate::engine_guard::not_run_without_shell("cut_items_without_a_path_are_moved_from_where_they_are") {
+            return;
+        }
+        crate::sta::call(std::time::Duration::from_secs(60), || {
+            let dir = std::env::temp_dir().join(format!("rf-devicecut-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let into = dir.join("into");
+            std::fs::create_dir_all(&into).unwrap();
+            for name in ["one.txt", "two.txt", "stays.txt"] {
+                std::fs::write(dir.join(name), name).unwrap();
+            }
+            let zip = dir.join("t.zip");
+            let files = ["one.txt", "two.txt", "stays.txt"].map(|n| format!("'{}'", dir.join(n).display())).join(",");
+            let made = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &format!("Compress-Archive -Path {files} -DestinationPath '{}'", zip.display())])
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let listed = || {
+                let mut kids = Vec::new();
+                crate::shellfolder::list(&zip.to_string_lossy(), &|| false, &mut |b| kids.extend(b)).unwrap();
+                kids
+            };
+            let cut: Vec<String> = listed().into_iter().filter(|c| !c.name.starts_with("stays")).map(|c| c.parsing).collect();
+            assert_eq!(cut.len(), 2);
+
+            let data = crate::shellfolder::data_object(&cut).unwrap();
+            assert!(!is_cut(&data), "a copy is not a cut");
+            mark_cut(&data).unwrap();
+            assert!(is_cut(&data));
+            assert_eq!(crate::shellfolder::names_in(&data).unwrap(), cut);
+
+            let tracker = std::sync::Arc::new(crate::fileops::Tracker::new(Box::new(|_, _, _| {}), Default::default()));
+            let sources: Vec<PathBuf> = cut.iter().map(PathBuf::from).collect();
+            assert!(crate::fileops::transfer_tracked(Transfer::Move, &sources, &into, tracker.clone()).unwrap());
+            for name in ["one.txt", "two.txt"] {
+                assert_eq!(std::fs::read_to_string(into.join(name)).unwrap(), name);
+            }
+            assert_eq!(std::fs::read_dir(&into).unwrap().count(), 2);
+            // (what arrived is known, so that the list can select it, though the items had no path to pair it with)
+            let mut arrived: Vec<_> = tracker.results.lock().unwrap().iter().map(|(_, to)| to.clone()).chain(tracker.made.lock().unwrap().iter().cloned()).filter_map(|p| Some(p.file_name()?.to_owned())).collect();
+            arrived.sort();
+            arrived.dedup();
+            assert_eq!(arrived, ["one.txt", "two.txt"]);
+            let left: Vec<String> = listed().into_iter().map(|c| c.name).collect();
+            assert!(left.len() == 1 && left[0].starts_with("stays"), "{left:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .expect("the shell thread answered");
+    }
+
+    #[test]
+    fn only_a_device_has_device_items() {
+        use crate::shellfolder::is_device_item;
+        assert!(is_device_item(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_18d1&pid_4ee1#1#{6ac27878-a6fa-4155-ba85-f98f491d4f33}\SID-{1}\{2}"));
+        assert!(!is_device_item(r"::{645FF040-5081-101B-9F08-00AA002F954E}\C:\$Recycle.Bin\x"), "the Recycle Bin's cut has its own paste");
+        assert!(!is_device_item(r"C:\a.txt"));
+    }
 }
 
 #[cfg(test)]

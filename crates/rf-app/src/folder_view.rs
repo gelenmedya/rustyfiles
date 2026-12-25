@@ -3386,7 +3386,7 @@ impl FolderView {
             let overlay = self.overlay_of(ei, row_icons.side, cx);
             let e = &self.entries[ei as usize];
             let is_dir = e.is_dir();
-            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.is_cut(ei));
             // the rename box, as in the Details rows (issue 319: the columns drew none, so F2 seemed to do nothing while the keys
             // went to a box that was not on the screen)
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
@@ -4202,6 +4202,13 @@ impl FolderView {
         self.column_cache.retain(|dir, _| touched.changed(dir).is_none());
         if self.column_cache.len() != columns {
             cx.notify();
+        }
+        // A phone's folder has no watcher either: what was moved off it stayed in its list (issue 5073). Read in the background and merged.
+        if let Location::Shell { parsing, .. } = self.location() {
+            if self.shell_merge_applies() && touched.changed(Path::new(parsing)).is_some() {
+                self.refresh(cx);
+            }
+            return;
         }
         let Some(path) = self.location().path() else { return };
         let Some(remote) = touched.changed(path) else { return };
@@ -7544,7 +7551,7 @@ impl FolderView {
         let parent = self.parent_of(ei);
         let cat = parent.map_or_else(|| icons::category(e), |d| self.images.update(cx, |c, cx| c.entry_category(d, e, cx)));
         // (hidden, a cloud file not on this PC, or cut: issue 201)
-        let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+        let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.is_cut(ei));
         // Settings → "Show thumbnails" off (or, for the List layout alone, its "in the List layout too"): the file type's icon
         // instead of a preview
         let thumbs_on = {
@@ -7596,7 +7603,7 @@ impl FolderView {
         // folder kept in the cloud looked washed out beside the downloaded ones. Hidden and cut files still fade, and so does an
         // online-only file of a type that has no picture (`has_cloud_thumbnail`).
         let dim = dim
-            && !(!placeholder && (icons::has_cloud_thumbnail(e) || icons::has_cached_thumbnail(e)) && !e.is_hidden() && !(crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p))));
+            && !(!placeholder && (icons::has_cloud_thumbnail(e) || icons::has_cached_thumbnail(e)) && !e.is_hidden() && !(crate::cut_marks::any() && self.is_cut(ei)));
         // The Photos layout draws a picture at its row's own size, not in a square box (`photo_cell`).
         if style == GridStyle::Photos && !e.is_dir() && matches!(cat, Category::Image | Category::Video) {
             return Some(self.photo_cell(vi, ei, part, thumb, placeholder, cat, dim, g, cx));
@@ -9663,6 +9670,14 @@ impl FolderView {
         }
     }
 
+    /// Whether the item is cut and drawn faded for it (call after `cut_marks::any`). A phone's items are known by their parsing names.
+    fn is_cut(&self, ei: u32) -> bool {
+        match self.shell_items.get(ei as usize) {
+            Some(c) if c.fs_path.is_none() && matches!(self.location(), Location::Shell { .. }) => crate::cut_marks::is_cut(Path::new(&c.parsing)),
+            _ => self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)),
+        }
+    }
+
     pub(crate) fn path_of(&self, ei: u32) -> Option<PathBuf> {
         if matches!(self.location(), Location::Shell { .. }) {
             // only items that are real files have a path; a phone's items have none
@@ -11494,7 +11509,7 @@ impl FolderView {
             let sel_below = selected && display_row_selected(&self.rows, &self.visible, &self.selected, grouped, r + 1);
             let is_cursor = self.cursor == Some(vi);
             // (hidden, a cloud file not on this PC, or cut: issue 201)
-            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.is_cut(ei));
             let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
             let picture = self.row_picture(&row_icons, ei, Some(ei as usize), cx);
             let overlay = self.overlay_of(ei, row_icons.side, cx);
