@@ -17,7 +17,24 @@ enum SelfTest {
         exit(failures == 0 ? 0 : 1)
     }
 
+    private static func newTabButtonTest() {
+        let compact = Metrics.compact
+        defer { Metrics.compact = compact }
+        for dense in [false, true] {
+            Metrics.compact = dense
+            let bar = TitleBarView(frame: NSRect(x: 0, y: 0, width: 640, height: Metrics.titleBarHeight))
+            let window = NSWindow(contentRect: bar.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = bar
+            bar.strip.tabs = [TabInfo(title: "Documents", icon: "folder")]
+            bar.layoutSubtreeIfNeeded()
+            let tab = bar.convert(bar.strip.activeTabRect, from: bar.strip)
+            check(bar.plus.frame.midY == tab.midY && bar.plus.frame.minX - tab.maxX == 8,
+                  "new tab button lines up with the tab (compact: \(dense))")
+        }
+    }
+
     static func run() {
+        newTabButtonTest()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
