@@ -3766,6 +3766,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Projeyi kaldır", "Remove project"),
     ("Yeni proje", "New project"),
     ("Projeler", "Projects"),
+    ("F3D bu modeli açamadı", "F3D could not open this model"),
+    ("3B modelleri F3D ile göster", "Show 3D models with F3D"),
+    ("rustyfiles'ın kendisinin çizmediği türler için (STEP, USD gibi). Ücretsiz F3D programı (f3d.app) kurulu olmalıdır; açık olduğu sürece bir işlemci çekirdeğini meşgul eder.", "For the types rustyfiles does not draw itself (such as STEP and USD). Needs the free program F3D (f3d.app), which keeps one processor core busy while it is open."),
     ("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler", "New tab  (Ctrl+T) · right-click: all tabs"),
     // Disk usage's Duplicates tab (issue 1378)
     ("Kullanım", "Usage"),
