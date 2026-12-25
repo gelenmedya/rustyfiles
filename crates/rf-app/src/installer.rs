@@ -897,9 +897,9 @@ fn first_start_question(dialogs: bool, window: &mut gpui::Window, cx: &mut gpui:
     use crate::prompt::{Button, Check, Kind};
     let tick = std::rc::Rc::new(std::cell::Cell::new(dialogs));
     let picked = tick.clone();
-    let yes = Button::new(crate::t!("Evet"), Kind::Primary, move |_, _, cx| {
+    let yes = Button::new(crate::t!("Evet"), Kind::Primary, move |_, window, cx| {
         log::warn!("first start: the user chose rustyfiles as the file manager (Open / Save dialogs: {})", picked.get());
-        crate::suggest::open_folders_in_rustyfiles(picked.get(), cx);
+        crate::suggest::open_folders_in_rustyfiles(picked.get(), window, cx);
         Ok(())
     });
     let later = Button::new(crate::t!("Şimdi değil"), Kind::Normal, |_, _, _| Ok(()));
@@ -1183,7 +1183,7 @@ mod start_apply_tests {
     /// A waiting update is applied when the user opens rustyfiles, and never by a process started behind the user's back.
     #[test]
     fn only_a_start_the_user_means_applies_a_waiting_update() {
-        for open in [None, Some(r"C:\Users\x\Documents"), Some("D:\\"), Some("report.pdf"), Some("--settings=dock"), Some("--settings=speed")] {
+        for open in [None, Some(r"C:\Users\x\Documents"), Some("D:\\"), Some("report.pdf"), Some("--settings=dock/dock"), Some("--settings=system/diagnostics#action:speed_test")] {
             assert!(applies_update_at_start(open, false, Some("1.2.2"), None), "{open:?}");
             assert!(!applies_update_at_start(open, true, Some("1.2.2"), None), "{open:?} inside a package: the new version would land in its private folder");
             // Later on the card put this version off (issue 2076): it waits for the Restart button

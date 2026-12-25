@@ -30,6 +30,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "theme_folder",
     "background_image",
     "dock_start_icon",
+    "dock_task_manager_program",
     "ferry_enabled",
     "ferry_visibility",
     "ferry_auto_accept_trusted",
@@ -58,6 +59,9 @@ pub const PRIVATE_KEYS: &[&str] = &[
     "recent_hidden",
     "recent_removed",
     "window",
+    // (Settings' own memory: what was changed on this PC and where Settings stood, design 6.8)
+    "settings_recent",
+    "settings_page",
 ];
 
 /// The keys of [`PROGRAM_KEYS`] whose value in `imported` is another than in `current` (missing counts as empty).
@@ -173,6 +177,8 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.hd_downloads = old.hd_downloads.clone();
                 s.recent_cleared_ms = old.recent_cleared_ms;
                 s.recent_removed = old.recent_removed.clone();
+                s.settings_recent = old.settings_recent.clone();
+                s.settings_page = old.settings_page.clone();
 s.recent_hidden = old.recent_hidden.clone();
                 if !take_programs {
                     s.git_path = old.git_path.clone();
@@ -191,6 +197,7 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.before_bundle = old.before_bundle.clone();
                     s.background_image = old.background_image.clone();
                     s.dock_start_icon = old.dock_start_icon.clone();
+                    s.dock_task_manager_program = old.dock_task_manager_program.clone();
                     s.ferry_enabled = old.ferry_enabled;
                     s.ferry_visibility = old.ferry_visibility;
                     s.ferry_auto_accept_trusted = old.ferry_auto_accept_trusted;
@@ -241,7 +248,7 @@ mod tests {
             let kept = [format!("s.{k} = old.{k}.clone();"), format!("s.{k} = old.{k};")];
             assert!(kept.iter().any(|l| src.contains(l.as_str())), "{k} is not kept from this PC when the programs are not taken");
         }
-        for k in ["background_image", "dock_start_icon", "ferry_enabled", "ferry_visibility", "ferry_auto_accept_trusted"] {
+        for k in ["background_image", "dock_start_icon", "dock_task_manager_program", "ferry_enabled", "ferry_visibility", "ferry_auto_accept_trusted"] {
             assert!(PROGRAM_KEYS.contains(&k), "{k}");
         }
         assert!(PRIVATE_KEYS.contains(&"hd_downloads"));

@@ -112,6 +112,9 @@ pub struct WindowFacts {
     pub pid: u32,
     /// One of our own shell windows.
     pub shell_window: bool,
+    /// The activation record knows this window (`mru::order` sets it): its place in the facts is its last-use place, so an
+    /// always-on-top window among them is not demoted for its style alone (a full-screen game is topmost and was used last).
+    pub last_used: bool,
 }
 
 /// Where a cloaked window is.
@@ -312,9 +315,10 @@ pub fn select(facts: &[WindowFacts], desktops: &HashMap<isize, Desktop>, opts: O
             Verdict::Skip(_) => {}
         }
     }
-    // (the z-order puts always-on-top windows first whether or not they were used last: they go after the ordinary ones; the sort is
-    // stable, so each group keeps its z-order)
-    out.sort_by_key(|c| facts[c.index].ex_style & WS_EX_TOPMOST != 0);
+    // (the z-order puts always-on-top windows first whether or not they were used last: one the activation record does not know
+    // goes after the ordinary ones, while a recorded one keeps its last-use place, a full-screen game included; the sort is
+    // stable, so each group keeps its order)
+    out.sort_by_key(|c| facts[c.index].ex_style & WS_EX_TOPMOST != 0 && !facts[c.index].last_used);
     counts.listed = out.len();
     counts.minimized = out.iter().filter(|c| facts[c.index].minimized).count();
     (out, counts)
@@ -665,6 +669,17 @@ mod tests {
         let facts = [topmost(win(1, "t1")), win(2, "a"), topmost(win(3, "t2")), win(4, "b")];
         let (chosen, _) = select(&facts, &HashMap::new(), Options::default());
         assert_eq!(chosen.iter().map(|c| facts[c.index].hwnd).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn a_recorded_always_on_top_window_keeps_its_last_use_place() {
+        // a full-screen game is topmost and was used just before the browser: it stays second, not last
+        let mut game = topmost(win(1, "game"));
+        game.last_used = true;
+        let mut browser = win(2, "browser");
+        browser.last_used = true;
+        let facts = [browser, game, win(3, "chat")];
+        assert_eq!(order_of(&facts, 2), vec![2, 1, 3]);
     }
 
     #[test]

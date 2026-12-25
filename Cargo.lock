@@ -6712,6 +6712,7 @@ dependencies = [
  "memchr",
  "parking_lot 0.12.5",
  "proptest",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

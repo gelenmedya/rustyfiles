@@ -857,6 +857,7 @@ fn start_tracked(
                                     op.total = t;
                                     op.done = d;
                                     op.stats.update(op.started.elapsed().as_secs_f64(), (d, t), op.bytes.get());
+                                    op.stats.report_speed(op.bytes.reported_speed().map(|v| v as f64));
                                 }
                                 if cur.is_some() {
                                     op.current = cur.map(progress_current);
@@ -1379,10 +1380,11 @@ fn transfer_now(
         }) {
             return Ok(false);
         }
+        let _arriving = Arriving::bringing(&dest, &rf_win::wide::long_names(&sources));
         // (a drop names items past 260 characters by their short names: the pane they leave is found by the real ones, issue 4924)
-        let sources = rf_win::wide::long_names(&sources);
-        let _arriving = Arriving::bringing(&dest, &sources);
-        noted.note(kind, &sources, &dest);
+        let mut touched = rf_win::wide::long_names(&sources);
+        touched.extend(sources.iter().filter(|s| s.to_string_lossy().contains('~')).cloned());
+        noted.note(kind, &touched, &dest);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
         *t.names.lock().unwrap() = replay.unwrap_or_default();
@@ -2743,7 +2745,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
 }
 
 fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyElement {
-    let frac = if op.total > 0 { op.done as f32 / op.total as f32 } else { 0.0 };
+    let frac = fraction_of(op.done, op.total, op.bytes.get());
     let is_paused = op.paused.load(Ordering::Relaxed);
     let running = op.phase == OpPhase::Running;
     let (ops_e, op_id) = (ops.clone(), op.id);
@@ -2753,16 +2755,17 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
             let elapsed = op.started.elapsed().as_secs_f32();
             // speed and time left from the moving average of the last few seconds
             let pace = op.stats.pace(op.secs(), (op.done, op.total), op.bytes.get());
-            let text = if op.total == 0 {
-                format!("{} {}", elapsed as u64, t!("sn"))
-            } else {
-                let mut text = crate::i18n::pct(frac * 100.0);
-                if let Some(v) = pace.speed.filter(|v| *v >= 1.0) {
-                    text = format!("{text} · {}", crate::transfer_view::speed_text(v));
-                }
-                match pace.eta_secs {
-                    Some(r) => format!("{text} · {}", time_left(r as f32)),
-                    None => format!("{text} · {} {}", elapsed as u64, t!("sn")),
+            let text = match frac {
+                None => format!("{} {}", elapsed as u64, t!("sn")),
+                Some(frac) => {
+                    let mut text = crate::i18n::pct(frac * 100.0);
+                    if let Some(v) = pace.speed.filter(|v| *v >= 1.0) {
+                        text = format!("{text} · {}", crate::transfer_view::speed_text(v));
+                    }
+                    match pace.eta_secs {
+                        Some(r) => format!("{text} · {}", time_left(r as f32)),
+                        None => format!("{text} · {} {}", elapsed as u64, t!("sn")),
+                    }
                 }
             };
             (text, p.text_secondary, L::LoaderCircle)
@@ -2829,7 +2832,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                             .rounded_full()
                             .bg(p.pressed)
                             // unknown total (git, network): a short accent segment
-                            .child(div().h_full().rounded_full().bg(p.accent).w(relative(if op.total == 0 { 0.15 } else { frac.max(0.02) }))),
+                            .child(div().h_full().rounded_full().bg(p.accent).w(relative(frac.map_or(0.15, |f| f.max(0.02))))),
                     )
                 })
                 .child(

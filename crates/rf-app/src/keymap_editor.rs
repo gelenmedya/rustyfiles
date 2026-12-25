@@ -85,24 +85,12 @@ pub fn init(cx: &mut App) {
         let usb_stop = action == crate::usb_hotkey::CAPTURE_ACTION;
         if started.elapsed() > std::time::Duration::from_secs(15) {
             // left Settings without pressing anything: give the keyboard back
-            cx.global_mut::<KeyCapture>().0 = None;
-            if quick_search {
-                crate::quick_search::resync(cx);
-            }
-            if usb_stop {
-                crate::usb_hotkey::resync(cx);
-            }
+            cancel(cx);
             return;
         }
         cx.stop_propagation();
         if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-            cx.global_mut::<KeyCapture>().0 = None;
-            if quick_search {
-                crate::quick_search::resync(cx);
-            }
-            if usb_stop {
-                crate::usb_hotkey::resync(cx);
-            }
+            cancel(cx);
             window.refresh();
             return;
         }
@@ -125,9 +113,8 @@ pub fn init(cx: &mut App) {
             return;
         }
         crate::settings::update(cx, |s| {
-            // one custom shortcut per command: replace an earlier one
-            s.keybindings.retain(|_, a| *a != action);
-            s.keybindings.insert(keys.clone(), action.clone());
+            // one custom shortcut per command; keys another command has too are kept by both (issue 5006)
+            s.keybindings.record(&keys, &action);
         });
         crate::actions::rebind(cx);
         window.refresh();
@@ -176,6 +163,18 @@ pub fn start(action: String, cx: &mut App) {
     cx.global_mut::<KeyCapture>().0 = Some((action, started));
 }
 
+/// Ends a recording without a new shortcut. A global shortcut that was let go for it (`start`) comes back.
+pub fn cancel(cx: &mut App) {
+    let Some(action) = capturing(cx) else { return };
+    cx.global_mut::<KeyCapture>().0 = None;
+    if action == crate::quick_search::CAPTURE_ACTION {
+        crate::quick_search::resync(cx);
+    }
+    if action == crate::usb_hotkey::CAPTURE_ACTION {
+        crate::usb_hotkey::resync(cx);
+    }
+}
+
 pub fn capturing(cx: &App) -> Option<String> {
     cx.try_global::<KeyCapture>().and_then(|c| c.0.as_ref().map(|(a, _)| a.clone()))
 }
@@ -184,9 +183,8 @@ pub fn capturing(cx: &App) -> Option<String> {
 pub fn custom_keys(action: &str, cx: &App) -> Option<String> {
     cx.global::<crate::settings::Settings>()
         .keybindings
-        .iter()
-        .find(|(_, a)| a.as_str() == action || a.strip_prefix("rustyfiles::") == Some(action))
-        .map(|(k, _)| k.clone())
+        .keys_of(action)
+        .map(str::to_string)
 }
 
 /// The commands menus list with their built-in keys written out: those keys, and the command's action name.
@@ -313,6 +311,26 @@ fn typed_form(canon: &str, shifted: &dyn Fn(u8) -> Option<String>) -> String {
     }
 }
 
+/// The keys of a command as people may type them to find it, beside the way the list shows them: [`canon`], and for a recorded
+/// "Ctrl+@" the "ctrl+shift+2" that was pressed (see [`typed_form`]).
+pub fn typed_names(shown: &str) -> String {
+    typed_names_on(shown, &|digit| rf_win::keys::shifted_char(0x30 + digit as u16))
+}
+
+fn typed_names_on(shown: &str, shifted: &dyn Fn(u8) -> Option<String>) -> String {
+    let keys = canon(shown);
+    let (mods, last) = keys.rsplit_once('+').map_or(("", keys.as_str()), |(mods, last)| (mods, last));
+    // (only a sign can come from a digit; the layout is not asked about the other keys)
+    if last.chars().count() != 1 || last.chars().any(char::is_alphanumeric) {
+        return keys;
+    }
+    let mods = if mods.is_empty() { String::new() } else { format!("{mods}+") };
+    match (0..=9).map(|d| format!("{mods}shift+{d}")).find(|pressed| typed_form(pressed, shifted) == keys) {
+        Some(pressed) => format!("{keys} {pressed}"),
+        None => keys,
+    }
+}
+
 fn conflicts_on(entries: &[(&'static str, &'static str, String)], custom: &dyn Fn(&str) -> Option<String>, shifted: &dyn Fn(u8) -> Option<String>) -> std::collections::HashMap<String, &'static str> {
     let keys: Vec<Option<String>> = entries
         .iter()
@@ -336,9 +354,7 @@ fn conflicts_on(entries: &[(&'static str, &'static str, String)], custom: &dyn F
 
 pub fn reset(action: &str, cx: &mut App) {
     let action = action.to_string();
-    crate::settings::update(cx, |s| {
-        s.keybindings.retain(|_, a| *a != action && a.strip_prefix("rustyfiles::") != Some(action.as_str()))
-    });
+    crate::settings::update(cx, |s| s.keybindings.remove(&action));
     crate::actions::rebind(cx);
 }
 
@@ -404,6 +420,29 @@ mod tests {
         let c = super::conflicts_on(&entries, &recorded, &us);
         assert_eq!(c.get("SaveSession"), Some(&"Kart görünümü"));
         assert_eq!(c.get("ViewGrid"), Some(&"Oturumu kaydet"));
+    }
+
+    /// Issue 5006: F8 recorded for a second command must leave both rows red, not take it from the first.
+    #[test]
+    fn two_commands_recorded_on_the_same_keys_are_both_reported() {
+        let entries = crate::command_palette::shortcut_entries();
+        let mut bindings = crate::settings::keybindings::Keybindings::default();
+        bindings.record("f8", "CloseOtherTabs");
+        bindings.record("f8", "CloseAllTabs");
+        let custom = |a: &str| bindings.keys_of(a).map(str::to_string);
+        let c = super::conflicts(&entries, &custom);
+        assert!(c.contains_key("CloseOtherTabs") && c.contains_key("CloseAllTabs"), "{c:?}");
+    }
+
+    /// Issue 5004: the filter over the shortcut list finds a recorded Ctrl+Shift+2 by those keys too, not only by the "Ctrl+@" shown.
+    #[test]
+    fn a_recorded_shift_digit_is_found_by_the_keys_pressed() {
+        let us = |d: u8| [")", "!", "@", "#", "$", "%", "^", "&", "*", "("].get(d as usize).map(|s| s.to_string());
+        assert_eq!(super::typed_names_on("Ctrl+@", &us), "ctrl+@ ctrl+shift+2");
+        assert_eq!(super::typed_names_on("Ctrl+Alt+@", &us), "ctrl+alt+@ ctrl+alt+shift+2");
+        for keys in ["Ctrl+2", "Ctrl+Shift+K", "Ctrl+,", "Ctrl+-", "Alt+←", "—", ""] {
+            assert_eq!(super::typed_names_on(keys, &us), super::canon(keys));
+        }
     }
 
     /// Issue 5006: F1 recorded for New tab takes it from the command palette, which Settings' list does not have.

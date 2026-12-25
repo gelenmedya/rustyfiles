@@ -115,6 +115,7 @@ gpui::actions!(
         InvertSelection,
         ToggleSelection,
         ToggleShelf,
+        ToggleBookmarksBar,
         ToggleFullscreen,
         ToggleAlwaysOnTop,
         ToggleCompactOverlay,
@@ -209,14 +210,15 @@ pub fn rebind(cx: &mut App) {
 fn bind_user(cx: &mut App) {
     let map = cx.global::<crate::settings::Settings>().keybindings.clone();
     let mut bindings = Vec::new();
-    for (keys, action) in map {
+    // (in the order recorded: of two commands on the same keys the one bound last runs, the most recently recorded, issue 5006)
+    for (keys, action) in map.pairs() {
         // a command whose shortcut was taken away: no key (its built-in keys are left out by `bind_defaults`)
-        if crate::keymap_editor::is_cleared(&keys) {
+        if crate::keymap_editor::is_cleared(keys) {
             continue;
         }
-        let name = if action.contains("::") { action.clone() } else { format!("rustyfiles::{action}") };
+        let name = if action.contains("::") { action.to_string() } else { format!("rustyfiles::{action}") };
         match cx.build_action(&name, None) {
-            Ok(a) => match user_binding(&keys, a, cx) {
+            Ok(a) => match user_binding(keys, a, cx) {
                 Ok(b) => bindings.push(b),
                 Err(e) => log::warn!("keybinding {keys:?}: {e}"),
             },
@@ -260,7 +262,7 @@ pub(crate) fn types_text(keys: &str) -> bool {
 /// A shortcut set or reset in Settings binds everything anew ([`rebind`]), so this holds at once.
 fn bind_defaults(cx: &mut App, bindings: impl IntoIterator<Item = KeyBinding>) {
     let custom: std::collections::HashSet<String> =
-        cx.global::<crate::settings::Settings>().keybindings.values().map(|a| short_name(a).to_string()).collect();
+        cx.global::<crate::settings::Settings>().keybindings.pairs().map(|(_, a)| short_name(a).to_string()).collect();
     cx.bind_keys(without_customized(bindings, &custom));
 }
 

@@ -62,6 +62,8 @@ pub struct IconInfo {
     pub icon_small: Option<Arc<RenderImage>>,
     /// The icon's centre, device px, screen coordinates.
     pub anchor_x: f32,
+    /// How far the icon reaches above the glass's top edge at its peak, dock units (`preview::icon_reach`).
+    pub reach: f32,
     /// The middle island's glass (its tone is the preview's).
     pub glass: Rc<RefCell<IslandGlass>>,
 }
@@ -371,9 +373,30 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     let unknown = sources.iter().take(cards.len()).filter(|s| s.is_none()).count();
     let probe_took = probe_started.elapsed();
     // Never taller than the room above the dock: a layout that would not fit has its boxes capped (the rows are not cut off).
-    let layout = preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, host::size_on(host::active(cx), cx), work) });
+    let dock = host::size_on(host::active(cx), cx);
+    let near = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_preview_near);
+    // The near setting places the preview close to the glass (or clear of the grown icon under it) instead of the pop-up gap,
+    // on a bottom or a vertical dock alike.
+    let near_gap = preview::preview_gap(info.reach, dock);
+    let layout = if near && host::vertical(cx) {
+        preview::layout_in(&sources, preview::room_beside_with_gap(glass.left, scale, near_gap, work), work.height() as f32 / scale)
+    } else if near {
+        preview::layout_in(&sources, work.width() as f32 / scale, preview::room_above_with_gap(glass.top, scale, near_gap, work))
+    } else {
+        preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, dock, work) })
+    };
     let size = layout.size();
-    let rect = if host::vertical(cx) { preview::beside_icon(info.anchor_x.round() as i32, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { preview::above_icon(info.anchor_x.round() as i32, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
+    let rect = if host::vertical(cx) {
+        if near {
+            preview::beside_icon_with_gap(info.anchor_x.round() as i32, glass.left, size, scale, near_gap, work)
+        } else {
+            preview::beside_icon(info.anchor_x.round() as i32, glass.left, size, scale, dock, work)
+        }
+    } else if near {
+        preview::above_icon_with_gap(info.anchor_x.round() as i32, glass.top, size, scale, near_gap, work)
+    } else {
+        preview::above_icon(info.anchor_x.round() as i32, glass.top, size, scale, dock, work)
+    };
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
     let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));

@@ -354,6 +354,7 @@ pub mod default_fm {
     }
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }
+    pub fn set_app_icon(_icon: Option<&str>, _classes: &str) -> bool { false }
     pub fn forwarded_recently(_arg: &str) -> bool { false }
     pub fn note_forward(_arg: &str) {}
     pub fn other_folder_handler(_classes: &str) -> Option<OtherHandler> { None }
@@ -427,10 +428,13 @@ pub mod dnd {
     pub fn our_drag_running() -> bool { false }
     pub fn drag_out(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
     pub fn drag_out_copy_only(_owner: isize, _ui_thread: u32, _paths: &[PathBuf]) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
+    pub fn mark_copy_only(_items: &[PathBuf], _for_how_long: std::time::Duration) {}
     pub fn drag_out_deferred(
         _owner: isize,
         _ui_thread: u32,
+        _members: Vec<PathBuf>,
         _ready: std::thread::JoinHandle<anyhow::Result<Vec<PathBuf>>>,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> anyhow::Result<DropEffect> {
         Ok(DropEffect(0))
     }
@@ -726,33 +730,6 @@ pub mod hotkey {
     pub fn set_second(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
 }
 
-pub mod indexer {
-    use std::path::{Path, PathBuf};
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum State { Building, Ready, Failed }
-    pub fn start(_roots: Vec<PathBuf>, _dir: PathBuf) {}
-    pub fn stop() {}
-    pub fn status() -> Vec<(PathBuf, State, usize, usize)> { Vec::new() }
-    pub fn local_roots(_hard_drives: bool) -> Vec<PathBuf> { Vec::new() }
-    pub fn network_roots() -> Vec<PathBuf> { Vec::new() }
-    pub fn roots_for_letters(_letters: &[String]) -> Vec<PathBuf> { Vec::new() }
-    pub fn running() -> bool { false }
-    pub fn search(_query: &str, _under: &Path, _include_hidden: bool, _max: usize) -> Option<Vec<PathBuf>> { None }
-    pub fn search_ranked(_query: &str, _under: &Path, _include_hidden: bool, _max: usize, _rank: &(dyn Fn(&str) -> Option<i32> + Sync)) -> Option<Vec<(i32, PathBuf)>> { None }
-    pub fn search_ranked_entries(
-        _pattern: &str,
-        _under: &Path,
-        _include_hidden: bool,
-        _dirs_only: bool,
-        _max: usize,
-        _rank: &(dyn Fn(&str) -> Option<i32> + Sync),
-    ) -> Option<Vec<(i32, PathBuf, bool)>> {
-        None
-    }
-    pub fn entries_so_far() -> Vec<(PathBuf, usize)> { Vec::new() }
-    pub fn release_drive(_letter: char) -> usize { 0 }
-}
-
 pub mod inputlang {
     pub const SETTINGS_ARG: &str = "--ime-settings";
     pub fn settings_helper_main(_args: &[String]) -> i32 { 0 }
@@ -835,7 +812,7 @@ pub mod nameindex {
     pub fn default_excluded_names() -> &'static [&'static str] {
         &[".git", "node_modules", "target", ".cache", "__pycache__"]
     }
-    pub fn set_excluded(_dirs: &[PathBuf]) {}
+    pub fn set_excluded(dirs: &[PathBuf]) { crate::indexer::set_excluded(dirs); }
 }
 
 pub mod neighbours {
@@ -1088,6 +1065,7 @@ pub mod recycle_settings {
 
 pub mod removal {
     pub fn start(_on_eject: impl Fn(char, std::sync::mpsc::Sender<()>) + Send + 'static) {}
+    pub fn on_stayed(_f: impl Fn(char) + Send + Sync + 'static) {}
 }
 
 pub mod scrollbars {
@@ -1910,14 +1888,6 @@ pub mod thumb_disk {
     pub fn key_for(_path: &Path, _px: u32, _fit: u32, _kind: u8) -> Option<(Arc<Store>, Key)> { None }
     pub fn get_safe(_store: &Store, _key: &Key) -> Option<Bgra> { None }
     pub fn put_safe(_store: &Store, _key: &Key, _b: &Bgra) {}
-}
-
-pub mod embedded_thumb {
-    use std::path::Path;
-    use crate::thumbs::Bgra;
-    pub fn set_enabled(_on: bool) {}
-    pub fn handles(_path: &Path) -> bool { false }
-    pub fn thumbnail(_path: &Path, _size: u32) -> Option<Bgra> { None }
 }
 
 pub mod wt_profiles {

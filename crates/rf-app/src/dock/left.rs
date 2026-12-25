@@ -185,6 +185,8 @@ impl LeftIsland {
                 icon: picture.clone(),
                 icon_small: picture.clone(),
                 anchor_x: along * window.scale_factor(),
+                // The left island's launchers do not magnify: the preview stands a small step over the glass.
+                reach: 0.0,
                 glass: self.glass.clone(),
             }),
             cx,

@@ -15,6 +15,8 @@ use crate::theme::{self, Palette};
 
 struct Cmd {
     label: &'static str,
+    /// The label as written here, in Turkish: what its English is looked up by ([`english_name`]).
+    source: &'static str,
     keys: &'static str,
     icon: L,
     action: fn() -> Box<dyn Action>,
@@ -22,7 +24,7 @@ struct Cmd {
 
 macro_rules! cmd {
     ($label:expr, $keys:expr, $icon:expr, $act:expr) => {
-        Cmd { label: crate::i18n::t($label), keys: $keys, icon: $icon, action: || Box::new($act) }
+        Cmd { label: crate::i18n::t($label), source: $label, keys: $keys, icon: $icon, action: || Box::new($act) }
     };
 }
 
@@ -82,6 +84,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Simgeleri büyüt", "Ctrl+=", L::ZoomIn, ZoomIn),
         cmd!("Rafa ekle", "Ctrl+Shift+S", L::Inbox, AddToShelf),
         cmd!("Rafı göster/gizle", "", L::Inbox, ToggleShelf),
+        cmd!("Yer imleri çubuğunu göster/gizle", "", L::Bookmark, ToggleBookmarksBar),
         cmd!("Tam ekran", "F11", L::Maximize, ToggleFullscreen),
         cmd!("Her zaman üstte", "", L::Pin, ToggleAlwaysOnTop),
         cmd!("Kompakt görünüm", "", L::PictureInPicture2, ToggleCompactOverlay),
@@ -159,6 +162,19 @@ pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
             (c.label, c.keys, name)
         })
         .collect()
+}
+
+/// A command's English name, by its action's short name. (not `i18n::english_of` its label: in German "Aktualisieren" is both Refresh
+/// and Update, and that one gives either)
+pub fn english_name(action: &str) -> &'static str {
+    static NAMES: std::sync::LazyLock<std::collections::HashMap<String, &'static str>> = std::sync::LazyLock::new(|| {
+        let english: std::collections::HashMap<_, _> = rf_i18n::i18n_en::EN.iter().copied().collect();
+        commands()
+            .into_iter()
+            .map(|c| ((c.action)().name().rsplit("::").next().unwrap_or_default().to_string(), english.get(c.source).copied().unwrap_or("")))
+            .collect()
+    });
+    NAMES.get(action).copied().unwrap_or("")
 }
 
 pub enum PaletteEvent {

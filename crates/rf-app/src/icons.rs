@@ -63,7 +63,9 @@ impl RowIcons {
 
     pub fn render(&self, images: &Entity<ImageCache>, dir: Option<&Path>, e: &Entry, animated_row: Option<usize>, cx: &mut App) -> AnyElement {
         let Some(dir) = dir else {
-            return loading_icon(self.side, self.dark, self.fallback(e.is_dir(), || category(e)));
+            // (no folder to ask Windows about, a phone's items: nothing is on its way, so ours is drawn whatever "Windows' icons
+            // while pictures load" says; issue 5740: every row of a phone's folder was blank)
+            return loading_icon(self.side, self.dark, Some(category(e)));
         };
         images.update(cx, |cache, cx| {
             // Classifying a .ts file can start a video probe. Only a visible fallback needs it.

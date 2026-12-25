@@ -736,6 +736,10 @@ use windows_core::{HRESULT, Ref, implement};
 pub struct ByteProgress {
     done: std::sync::atomic::AtomicU64,
     total: std::sync::atomic::AtomicU64,
+    /// The speed the engine itself reports in bytes a second. Only a download reports one
+    /// today (issue 5687). It counts only while the flag under it is on.
+    speed: std::sync::atomic::AtomicU64,
+    speed_reported: std::sync::atomic::AtomicBool,
 }
 
 impl ByteProgress {
@@ -750,6 +754,17 @@ impl ByteProgress {
         let done = self.done.load(std::sync::atomic::Ordering::Relaxed);
         let total = self.total.load(std::sync::atomic::Ordering::Relaxed);
         (done.min(total), total)
+    }
+
+    /// The speed the engine itself reports in bytes a second (a download: issue 5687).
+    pub fn report_speed(&self, speed: u64) {
+        self.speed.store(speed, std::sync::atomic::Ordering::Relaxed);
+        self.speed_reported.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The reported speed in bytes a second. None when the engine reports none.
+    pub fn reported_speed(&self) -> Option<u64> {
+        self.speed_reported.load(std::sync::atomic::Ordering::Relaxed).then(|| self.speed.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 

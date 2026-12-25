@@ -542,8 +542,10 @@ impl TrayWindow for Win32Window {
             // No Explorer (rustyfiles as the Windows shell): there is no taskbar to copy the facts from, and the one programs need
             // most was never set at all: `TaskbandHWND`, the window their taskbar calls go to. So no badge ever reached the dock
             // in shell mode (reported on the rustyfiles Discord for Discord and Teams; measured on Windows 11 26300 as the shell
-            // with the setting on: our `Shell_TrayWnd` had no such property). Our own taskband window is named while the dock
-            // wants the badges, and nothing is named otherwise, as before.
+            // with the setting on: our `Shell_TrayWnd` had no such property). Our own taskband window is named whether or not the
+            // dock wants the badges: with nothing named, a program's `ITaskbarList` could not start at all, and HiBit Uninstaller
+            // showed "Could not initialize taskbar" (E_NOTIMPL) on every scan (issue 5741). The window reads a badge only while
+            // the setting is on.
             EXPLORER_BAND.with(|e| e.set(0));
             // Our window stands where the Dock's reserved band is, hidden: a program that reads the taskbar's place from the window
             // (`GetWindowRect` of `Shell_TrayWnd`) finds the band, as the answers to `SHAppBarMessage` give it (issue 4468). Called
@@ -555,7 +557,7 @@ impl TrayWindow for Win32Window {
             }
             let mut name = TASKBAND_W.to_vec();
             name.push(0);
-            let value = crate::dock::badges::taskband(crate::dock::badges::enabled(), self.band.map_or(0, |b| b.0 as isize), 0);
+            let value = self.band.map_or(0, |b| b.0 as isize);
             unsafe {
                 let now = GetPropW(me, PCWSTR(name.as_ptr())).0 as isize;
                 if value == 0 {
@@ -866,6 +868,7 @@ fn note_local(msg: u32) {
 fn tick() {
     let Some(core) = core_rc() else { return };
     core.shared.beat();
+    core.end_unshown_balloons();
     // Only probe Explorer's tray window on ticks that will actually mirror it (`MIRROR_EVERY`), outside the lifecycle's cell.
     let need_explorer = LIFE.with(|l| l.try_borrow().ok().and_then(|g| g.as_ref().map(|life| life.next_tick_mirrors())).unwrap_or(false));
     let explorer = if need_explorer { core.explorer_tray() } else { None };
