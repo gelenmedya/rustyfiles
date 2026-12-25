@@ -3333,11 +3333,6 @@ pub const EN: &[(&str, &str)] = &[
         "Çalışan bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek yalnızca o uygulamanın sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Henüz ses çalmamış bir uygulamada değişen bir şey olmaz.",
         "Turning the mouse wheel over a running app's Dock icon turns only that app's volume up or down; the level is shown on the icon for a moment. Nothing changes for an app that has not played any sound yet.",
     ),
-    ("Simge üzerinde kaydırarak sistemin sesini ayarla", "Scroll over an icon to change the overall volume"),
-    (
-        "Açıkken bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek o uygulamanın sesi yerine sistemin sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Kapalıyken uygulamanın kendi sesi değişir.",
-        "When on, turning the mouse wheel over an app's Dock icon turns the overall volume up or down instead of that app's own volume; the level is shown on the icon for a moment. When off, the app's own volume changes.",
-    ),
     ("Tekerleğin ses adımı", "Volume step of the wheel"),
     (
         "Ses simgesi ya da bir uygulamanın Dock simgesi üzerinde fare tekerleğinin bir çentiği sesi bu kadar açar ya da kısar. Varsayılan, her birinin kendi adımıdır: sistemin sesi için %2, bir uygulamanınki için %5.",
@@ -4249,7 +4244,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat ve arama ortada (Windows 11 gibi)", "Start and search in the middle (like Windows 11)"),
     ("Her şey solda (Windows 10 gibi)", "Everything at the left (like Windows 10)"),
     ("Simge üzerinde kaydırmak şunu değiştirsin", "Scrolling over an icon changes"),
-    ("Dock'taki bir uygulamanın simgesi üzerinde fare tekerleğini çevirmek; düzey simgenin üzerinde kısa süre gösterilir. Henüz ses çalmamış bir uygulamanın kendi sesi yoktur.", "Turning the mouse wheel over an app's icon on the Dock; the level shows over the icon for a moment. An app that has played nothing has no volume of its own."),
+    ("Dock'ta fare tekerleğini çevirmek neyi değiştirsin: uygulamanın sesi seçiliyken bir uygulamanın simgesi üzerinde o uygulamanın kendi sesi (düzey simgenin üzerinde kısa süre gösterilir), sistemin sesi seçiliyken Dock'un herhangi bir yerinde — simgelerde ya da adaların camında — sistemin sesi değişir; tekerlek çevrilirken ses simgesinin çevresinde bir dikdörtgen kaydırıcı açılır, düzeyi gösterir ve sonra kaybolur. Henüz ses çalmamış bir uygulamanın kendi sesi yoktur.", "What turning the mouse wheel on the dock changes: with the app's volume chosen, over an app's icon it turns that app's own volume (the level shows over the icon for a moment); with the system volume chosen, the system volume changes anywhere over the dock — over icons or the islands' glass — and while the wheel turns a rectangular slider opens around the volume symbol, shows the level and then disappears. An app that has played nothing has no volume of its own."),
     ("Hiçbir şey", "Nothing"),
     ("Uygulamanın sesi", "The app's volume"),
     ("Sistemin sesi", "The overall volume"),

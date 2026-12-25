@@ -2493,8 +2493,9 @@ pub struct Settings {
     pub dock_tray_all_icons: bool,
     /// Turning the mouse wheel over a running app's icon in the dock turns that app's own sound level up or down (on; issue 21).
     pub dock_scroll_volume: bool,
-    /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
-    /// as the wheel over the volume symbol does (off; issue 3604).
+    /// The wheel anywhere over the dock — over an app's icon or its glass — turns the system's overall volume; the volume symbol shows
+    /// the new level in a rectangular slider around it for a moment, and the wheel over an icon wins beside `dock_scroll_volume` (off;
+    /// issues 3604, 3770).
     pub dock_scroll_volume_overall: bool,
     /// How far a notch of the wheel turns a volume on the dock, in hundredths: over the volume symbol and, with `dock_scroll_volume`
     /// or `dock_scroll_volume_overall`, over an app's icon. 0 (the default) keeps each one's own step: 2 for the system's volume, as

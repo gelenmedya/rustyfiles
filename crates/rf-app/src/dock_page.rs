@@ -1004,7 +1004,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Volume1,
             t!("Simge üzerinde kaydırmak şunu değiştirsin"),
-            Some(t!("Dock'taki bir uygulamanın simgesi üzerinde fare tekerleğini çevirmek; düzey simgenin üzerinde kısa süre gösterilir. Henüz ses çalmamış bir uygulamanın kendi sesi yoktur.")),
+            Some(t!("Dock'ta fare tekerleğini çevirmek neyi değiştirsin: uygulamanın sesi seçiliyken bir uygulamanın simgesi üzerinde o uygulamanın kendi sesi (düzey simgenin üzerinde kısa süre gösterilir), sistemin sesi seçiliyken Dock'un herhangi bir yerinde — simgelerde ya da adaların camında — sistemin sesi değişir; tekerlek çevrilirken ses simgesinin çevresinde bir dikdörtgen kaydırıcı açılır, düzeyi gösterir ve sonra kaybolur. Henüz ses çalmamış bir uygulamanın kendi sesi yoktur.")),
             Control::Pick(scroll_volume_of, set_scroll_volume, scroll_volume_choices),
         ),
         e(
