@@ -4357,6 +4357,8 @@ pub const EN: &[(&str, &str)] = &[
     // Auto-jump to active rustyfiles folder when Open / Save dialog opens (issue 5544)
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
     ("Açıkken, çağıran program kendi klasörünü belirtmediyse pencere son etkin rustyfiles sekmesinin klasöründe açılır. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless the calling app explicitly chose a folder. Pre-filled file names in Save dialogs are preserved."),
+    ("Komorebi workspaces in the Dock", "Komorebi workspaces in the Dock"),
+    ("Shows Komorebi tiling window manager workspaces in the left island and switches on click.", "Shows Komorebi tiling window manager workspaces in the left island and switches on click."),
 ];
 
 

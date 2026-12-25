@@ -71,6 +71,8 @@ mod icon_levels;
 mod icon_shadow;
 mod icons;
 mod jump_source;
+// Komorebi tiling window manager workspaces in the left island (off by default)
+mod komorebi;
 // the input language shown at the caret when it was switched (a setting, off by default)
 mod lang_hint;
 mod left;

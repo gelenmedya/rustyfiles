@@ -784,6 +784,11 @@ pub fn left_island_on(mon: MonId, cx: &App) -> Option<Entity<LeftIsland>> {
     cx.try_global::<Host>()?.dock(mon)?.left.clone()
 }
 
+/// The Windows device name of this dock's monitor (`None` for the primary monitor's home dock).
+pub(super) fn monitor_name_on(mon: MonId, cx: &App) -> Option<String> {
+    cx.try_global::<Host>()?.dock(mon)?.name.clone()
+}
+
 /// Whether this window is one of the islands' windows, on any monitor.
 pub fn is_island_window(hwnd: isize, cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|h| h.docks.iter().any(|d| d.placed.iter().any(|p| p.hwnd == hwnd)))
@@ -2892,6 +2897,9 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         && let Some(left) = left
     {
         left.update(cx, |v, cx| v.set_weather_source(&new.city, new.location, cx));
+    }
+    for island in left_islands(cx) {
+        island.update(cx, |v, cx| v.sync_komorebi(cx));
     }
     if ch.search {
         // every monitor's left island is drawn again and tells its new width
