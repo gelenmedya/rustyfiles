@@ -589,6 +589,10 @@ pub mod clipboard {
     }
     pub fn has_files() -> bool { files().is_some() }
     pub fn can_paste() -> bool { has_files() }
+    // (a cut on a phone: Windows' portable devices only)
+    pub fn holds_shell_items() -> bool { false }
+    pub fn device_cut() -> Option<Vec<PathBuf>> { None }
+    pub fn take_device_cut(_owner: isize) -> Option<Vec<PathBuf>> { None }
     pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(files().clone()) }
     pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
     pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
@@ -1725,6 +1729,7 @@ pub mod fileops {
         pub on_progress: Box<dyn Fn(u32, u32, Option<String>) + Send + Sync>,
         pub cancel: Arc<AtomicBool>,
         pub results: Mutex<Vec<(PathBuf, PathBuf)>>,
+        pub made: Mutex<Vec<PathBuf>>,
         pub paused: Arc<AtomicBool>,
         pub limit: AtomicU64,
         pub verify: AtomicU8,
@@ -1765,6 +1770,7 @@ pub mod fileops {
                 on_progress,
                 cancel,
                 results: Mutex::new(Vec::new()),
+                made: Mutex::new(Vec::new()),
                 paused: Arc::new(AtomicBool::new(false)),
                 limit: AtomicU64::new(0),
                 verify: AtomicU8::new(0),

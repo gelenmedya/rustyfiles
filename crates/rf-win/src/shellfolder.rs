@@ -463,6 +463,58 @@ pub(crate) fn device_of(name: &str) -> Option<&str> {
     (end > own).then(|| &name[..head.len() + 1 + end])
 }
 
+/// Whether `name` is an item of a portable device (a phone, a camera), or the device itself.
+pub fn is_device_item(name: &str) -> bool {
+    device_of(name).is_some()
+}
+
+/// The shell's own data object of the items `parsings` (what File Explorer puts on the clipboard for a phone's files). An item that
+/// was listed is taken by the ID list kept for it, so nothing is asked of the device for each one.
+pub(crate) fn data_object(parsings: &[String]) -> anyhow::Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItemArray, SHCreateShellItemArrayFromIDLists};
+    struct Asked(*mut ITEMIDLIST);
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            unsafe { CoTaskMemFree(Some(self.0 as *const _)) }
+        }
+    }
+    ensure_com();
+    let (mut kept, mut asked) = (Vec::<Vec<u8>>::new(), Vec::<Asked>::new());
+    let mut lists: Vec<*const ITEMIDLIST> = Vec::with_capacity(parsings.len());
+    for name in parsings {
+        let known = ID_LISTS.lock().as_ref().and_then(|l| l.get(name.trim()).map(<[u8]>::to_vec));
+        // (the bytes stay where they are when their Vec moves into `kept`)
+        match known {
+            Some(id) => {
+                lists.push(id.as_ptr() as *const _);
+                kept.push(id);
+            }
+            None => {
+                let id = Asked(id_list(name)?);
+                lists.push(id.0 as *const _);
+                asked.push(id);
+            }
+        }
+    }
+    let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&lists)? };
+    Ok(unsafe { array.BindToHandler(None, &BHID_DataObject)? })
+}
+
+/// The parsing names of the shell items a data object holds. Each item's ID list is kept, so that the engine finds it by that name
+/// (see [`ID_LISTS`]) also when it was listed in another program.
+pub(crate) fn names_in(data: &windows::Win32::System::Com::IDataObject) -> anyhow::Result<Vec<String>> {
+    use windows::Win32::UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject};
+    let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromDataObject(data)? };
+    (0..unsafe { array.GetCount()? })
+        .map(|i| {
+            let item = unsafe { array.GetItemAt(i)? };
+            let name = display(&item, SIGDN_DESKTOPABSOLUTEPARSING).ok_or_else(|| anyhow::anyhow!("an item without a name"))?;
+            remember(&item, &name);
+            Ok(name)
+        })
+        .collect()
+}
+
 /// Whether `s` is a name in the shell's namespace (`::{CLSID}\...`: a phone, This PC's devices) rather than a path on a disk.
 pub(crate) fn is_namespace_name(s: &str) -> bool {
     s.trim_start().starts_with("::")

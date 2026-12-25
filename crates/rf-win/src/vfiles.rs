@@ -318,7 +318,7 @@ fn listed_result(data: &IDataObject) -> anyhow::Result<Vec<Item>> {
 }
 
 /// A medium that is given back when it goes out of scope.
-struct Medium(STGMEDIUM);
+pub(crate) struct Medium(pub(crate) STGMEDIUM);
 
 impl Drop for Medium {
     fn drop(&mut self) {
@@ -326,7 +326,7 @@ impl Drop for Medium {
     }
 }
 
-fn ask(data: &IDataObject, format: u16, index: i32, tymed: u32) -> windows::core::Result<Medium> {
+pub(crate) fn ask(data: &IDataObject, format: u16, index: i32, tymed: u32) -> windows::core::Result<Medium> {
     let f = FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: index, tymed };
     unsafe { data.GetData(&f) }.map(Medium)
 }

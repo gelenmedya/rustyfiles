@@ -16,7 +16,60 @@ pub fn read_only_notice(cx: &mut gpui::App) {
     });
 }
 
-/// Ctrl+C on items of a shell folder: they are copied into a fresh temp folder with the shell's
+/// Ctrl+C or Ctrl+X on items of a shell folder. Items cut on a phone go on the clipboard as they are, nothing is read from the phone,
+/// and the paste moves them from there (issue 5073: they were copied into the temp folder, moved from there, and the originals deleted
+/// afterwards with a question of Windows' own). A copy still fetches the files first: programs that paste files want paths.
+pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
+    if items.is_empty() {
+        return;
+    }
+    if !cut || !items.iter().all(|c| c.fs_path.is_none() && rf_win::shellfolder::is_device_item(&c.parsing)) {
+        pull_items(cx, items, cut);
+        return;
+    }
+    let names: Vec<String> = items.iter().map(|c| c.parsing.clone()).collect();
+    let marks: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    crate::cut_marks::cutting(Some(&marks));
+    // (a paste made at once waits until the clipboard has the cut)
+    let pending = Pending::begin();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    rf_win::sta::run_clipboard(move |_| {
+        let done = rf_win::clipboard::cut_device_items(&names);
+        if done.is_ok() {
+            crate::cut_marks::written(&marks);
+        }
+        let _ = tx.send(done);
+    });
+    cx.spawn(async move |cx| {
+        let done = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("clipboard")));
+        cx.update(|cx| {
+            if let Err(e) = done {
+                log::warn!("cut on a device, fetching the files first instead: {e:#}");
+                crate::cut_marks::cutting(None);
+                pull_items(cx, items, true);
+            }
+            cx.refresh_windows();
+        });
+        drop(pending);
+    })
+    .detach();
+}
+
+/// A phone's cut items (`rf_win::clipboard::take_device_cut`) pasted where only real files can go, a server or an archive: they are
+/// fetched and put on the clipboard as files first ([`device_copy_pending`] until then), the way a copy is.
+pub fn pull_cut(cx: &mut gpui::App, items: Vec<PathBuf>) {
+    let items = items
+        .into_iter()
+        .map(|p| {
+            let parsing = p.to_string_lossy().into_owned();
+            let name = rf_win::shellfolder::last_segment(&parsing).to_string();
+            ShellChild { name, parsing, is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None }
+        })
+        .collect();
+    pull_items(cx, items, true);
+}
+
+/// Items of a shell folder as files: they are copied into a fresh temp folder with the shell's
 /// copy engine (Status Center shows it), then those copies go on the clipboard. The clipboard is
 /// emptied at once so a quick paste cannot paste what was there before, and what the user
 /// copies meanwhile is left alone. Items that are real files go on the clipboard as they are.
@@ -47,10 +100,7 @@ pub fn device_copy_pending() -> bool {
     PENDING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
-    if items.is_empty() {
-        return;
-    }
+fn pull_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
     let (tx, rx) = std::sync::mpsc::channel();
     rf_win::sta::run(move |owner| {
         if let Err(e) = rf_win::clipboard::clear(owner) {
