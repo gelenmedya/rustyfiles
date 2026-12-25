@@ -40,6 +40,14 @@ pub fn shutdown() {
     std::thread::spawn(move || stop_through(old));
 }
 
+fn session_root() -> Option<PathBuf> {
+    Some(crate::settings::local_data_dir()?.join("preview-sessions"))
+}
+
+pub fn clean_sessions() {
+    if let Some(root) = session_root() { rf_win::preview_files::clean_sessions(&root); }
+}
+
 pub fn after_run() {
     // A detached cleanup can be cut off as soon as main returns.
     stop_through(EPOCH.fetch_add(1, Ordering::AcqRel));
@@ -228,7 +236,7 @@ pub fn load(choice: &crate::settings::PreviewChoice, path: &Path, pane: u64, seq
         if !exe.is_absolute() || std::fs::symlink_metadata(&exe).ok()?.file_attributes() & rf_core::attrs::REPARSE_POINT != 0 { return None; }
         if !slot.as_ref().is_some_and(|s| s.epoch == generation && s.id == *id && s.exe == exe && s.running()) {
             if let Some(old) = slot.take() { old.stop(); }
-            let root = crate::settings::local_data_dir()?.join("preview-sessions");
+            let root = session_root()?;
             *slot = Some(Arc::new(Session::start(id, exe, &root, generation)?));
         }
         slot.clone()?

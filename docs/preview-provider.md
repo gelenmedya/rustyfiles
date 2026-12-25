@@ -46,6 +46,8 @@ Bind only to `127.0.0.1` on an OS-assigned port. Write one JSON line to stdout, 
 
 The host allows 3 seconds for startup and negotiation. Stop work and exit on stdin EOF. Never log the token or selected paths.
 The host can reuse this session across panes and drops it when the provider is disabled, updated or removed, or the app exits.
+Leave `cacheDir/.client` to the host. It holds this file open for the life of the session so another instance
+can clear abandoned pictures at startup without touching an active session.
 
 ## Answer requests
 
