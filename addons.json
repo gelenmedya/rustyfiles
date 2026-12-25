@@ -347,7 +347,7 @@
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.1/assets/usagi-island-256.png",
+      "icon": "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.2/assets/usagi-island-256.png",
       "summary": "macOS-style Dynamic Island media player, live WASAPI visualizer, and WireGuard/WireSock VPN toggle.",
       "description": "Native Direct2D/DirectComposition floating media island with Expanded and Fullscreen players, live WASAPI audio spectrum visualizers, album art accent tinting, and one-click WireGuard / AmneziaWG / WireSock VPN toggle. Follows RustyFiles look.json (theme, palette, accent, font, text size, language, and HyperGlass/Mica/Acrylic materials). Network traffic: optional localhost WebSocket/CDP bridge for browser/desktop players and optional GitHub Releases check in standalone mode (disabled when installed via RustyFiles).",
       "usage": "Starts on the taskbar. Left-click the media pill for the expanded player, right-click or click the tray icon for Usagi Studio settings, and click the VPN pill to toggle your WireGuard/WireSock tunnel."
