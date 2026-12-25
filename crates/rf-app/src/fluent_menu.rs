@@ -466,7 +466,7 @@ fn show_ex(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
-    show_ex_impl(menu, pos, auto_liquid, explorer_context, original_icons, hold, min_w, false, window, cx)
+    show_ex_impl(menu, pos, auto_liquid, explorer_context, original_icons, hold, min_w, passive, false, window, cx)
 }
 
 /// [`show_ex`] with Windows 11's own panel (issue 4413): the Acrylic material no matter what
@@ -482,7 +482,7 @@ fn show_ex_win11(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
-    show_ex_impl(menu, pos, Some(crate::settings::materials_available()), explorer_context, false, hold, 0., true, window, cx)
+    show_ex_impl(menu, pos, Some(crate::settings::materials_available()), explorer_context, false, hold, 0., false, true, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,6 +494,7 @@ fn show_ex_impl(
     original_icons: bool,
     hold: Option<&'static str>,
     min_w: f32,
+    passive: bool,
     win11_panel: bool,
     window: &mut Window,
     cx: &mut App,

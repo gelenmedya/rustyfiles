@@ -338,9 +338,27 @@ fn display_area(display: Option<DisplayId>, cx: &App) -> Bounds<Pixels> {
 fn placement_bounds(placement: DialogPlacement, area: Bounds<Pixels>, want: Size<Pixels>) -> Bounds<Pixels> {
     let sz = size(want.width.min(area.size.width), want.height.min(area.size.height));
     match placement {
-        DialogPlacement::Center => Bounds::centered_at(area.center(), sz),
+        // (`Last` comes here only while there is no place to go back to, see `left_at`)
+        DialogPlacement::Center | DialogPlacement::Last => Bounds::centered_at(area.center(), sz),
         DialogPlacement::TopLeft => Bounds::new(area.origin, sz),
     }
+}
+
+/// The display the user left the dialog on and its place there, when it is to open where it was left (issue 5924). None when that
+/// display is not connected now: the dialog then opens with the app that asked, not at a place nobody sees.
+fn left_at(cx: &App) -> Option<(DisplayId, Point<Pixels>)> {
+    let s = cx.try_global::<crate::settings::Settings>().filter(|s| s.dialog_placement == DialogPlacement::Last)?;
+    let (key, [x, y]) = s.picker_place.as_ref().filter(|(_, at)| at.iter().all(|v| v.is_finite()))?;
+    let d = cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|id| id.to_string() == *key))?;
+    Some((d.id(), d.bounds().origin + point(px(*x), px(*y))))
+}
+
+/// The dialog back at `at`, moved in from the edges of the monitor's work area where it would lie beyond them (the monitor got
+/// smaller, or the dialog was left half outside): its buttons are at its bottom right. Pure, in logical pixels.
+fn left_bounds(at: Point<Pixels>, area: Bounds<Pixels>, want: Size<Pixels>) -> Bounds<Pixels> {
+    let sz = size(want.width.min(area.size.width), want.height.min(area.size.height));
+    let last = area.bottom_right() - point(sz.width, sz.height);
+    Bounds::new(point(at.x.min(last.x).max(area.origin.x), at.y.min(last.y).max(area.origin.y)), sz)
 }
 
 /// An empty layer over a part of the picker that tells the UI Automation provider where the part was drawn, in the window's client
@@ -412,7 +430,7 @@ mod size_tests {
     }
 
     // (not `super::*`: GPUI's own `test` attribute would come with it)
-    use super::{picker_size_for, placement_bounds};
+    use super::{left_bounds, picker_size_for, placement_bounds};
     use gpui::{Bounds, point, px, size};
 
     #[test]
@@ -450,6 +468,20 @@ mod size_tests {
         let clamped = placement_bounds(super::DialogPlacement::Center, secondary, size(px(3000.), px(1200.)));
         assert_eq!(clamped.center(), secondary.center());
         assert_eq!(clamped.size, secondary.size);
+        // to open where it was left, but not moved yet: centered
+        assert_eq!(placement_bounds(super::DialogPlacement::Last, secondary, want), centered);
+    }
+
+    /// Issue 5924: the dialog opens where it was left, and moves in where that lies past the monitor's edges by now.
+    #[test]
+    fn the_dialog_opens_where_it_was_left() {
+        let secondary = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1040.)));
+        let want = size(px(1100.), px(700.));
+        let there = point(px(-1500.), px(120.));
+        assert_eq!(left_bounds(there, secondary, want), Bounds::new(there, want));
+        assert_eq!(left_bounds(point(px(-300.), px(900.)), secondary, want).origin, point(px(-1100.), px(340.)));
+        assert_eq!(left_bounds(point(px(-2500.), px(-80.)), secondary, want).origin, secondary.origin);
+        assert_eq!(left_bounds(there, secondary, size(px(3000.), px(1200.))), secondary);
     }
 }
 
@@ -557,10 +589,16 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
     let owner = req.owner;
     // On the monitor of the window that asked, as Windows' own dialog is (issue 1022: an app on the second monitor got its Open
     // dialog in the middle of the primary one). Without an owner, or with one whose monitor the toolkit does not list: the primary.
-    let display = owner_display(owner, cx);
+    // Left on another monitor and to open where it was left (issue 5924): there.
+    let left = left_at(cx);
+    let display = left.map(|(d, _)| d).or_else(|| owner_display(owner, cx));
     // The user's placement preference decides where on that monitor's work area the dialog sits (issue 1022).
     let placement = cx.try_global::<crate::settings::Settings>().map(|s| s.dialog_placement).unwrap_or_default();
-    let bounds = placement_bounds(placement, display_area(display, cx), picker_size(display, cx));
+    let (area, want) = (display_area(display, cx), picker_size(display, cx));
+    let bounds = match left {
+        Some((_, at)) => left_bounds(at, area, want),
+        None => placement_bounds(placement, area, want),
+    };
     let options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,

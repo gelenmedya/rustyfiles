@@ -237,6 +237,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dialog_last_folders", Some(WindowsDialogs), State),
     p("picker_preview_open", Some(WindowsDialogs), State),
     p("picker_size", Some(WindowsDialogs), State),
+    p("picker_place", Some(WindowsDialogs), State),
     p("picker_search_everywhere", Some(WindowsDialogs), State),
     // 1.2 appearance/theme
     p("theme", Some(AppearanceTheme), Top),
@@ -562,6 +563,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("filter_arrow_navigation", Some(FilesBehaviour), Top),
     p("select_on_hover", Some(FilesBehaviour), Top),
     p("row_selection_box", Some(FilesBehaviour), Top),
+    p("details_box_in_columns", Some(FilesBehaviour), Top),
     p("details_name_only", Some(FilesBehaviour), Top),
     p("select_previous_on_up", Some(FilesBehaviour), Top),
     // 1.4 files/delete
@@ -1318,6 +1320,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("address_real_names", "Adres çubuğunda klasörlerin gerçek adları", Shown::Switch),
     ("backspace_to_parent", "Backspace ile üst klasöre git", Shown::Switch),
     ("ctrl_double_new_tab", "Ctrl+çift tıklamayla klasörü yeni sekmede aç", Shown::Switch),
+    ("details_box_in_columns", "Ayrıntılar'da seçim kutusu yalnızca sütunların içinden başlasın", Shown::Switch),
     ("double_click_up", "Boş alana çift tıklayınca üst klasöre çık", Shown::Switch),
     ("filter_arrow_navigation", "Klasörde yazınca", Shown::Name),
     ("item_hover_details", "Üzerine gelince ayrıntıları göster", Shown::Switch),

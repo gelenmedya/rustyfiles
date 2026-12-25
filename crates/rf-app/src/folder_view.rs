@@ -2242,6 +2242,9 @@ pub struct FolderView {
     icon_hit: bool,
     /// The press was on the text of one of the row's other cells (its date, type, size…; set by `held_text`).
     text_hit: bool,
+    /// The last press was on a Details row beside its name and icon, which `details_name_only` leaves to the list's empty space: it
+    /// was still inside the columns (issue 5929).
+    row_space_hit: bool,
     /// A middle-click landed on an item and was left to bubble (e.g. a plain file for auto-scroll);
     /// read and cleared by `rows-bg` so it does not treat the press as empty space (#4349).
     middle_item_hit: bool,
@@ -2794,6 +2797,7 @@ impl FolderView {
             name_hit: false,
             icon_hit: false,
             text_hit: false,
+            row_space_hit: false,
             middle_item_hit: false,
             slow_click: None,
             slow_click_serial: 0,
@@ -8664,8 +8668,12 @@ impl FolderView {
         point(pos.x - b.origin.x - off.x, pos.y - b.origin.y - off.y)
     }
 
-    fn begin_marquee(&mut self, ev: &MouseDownEvent) {
+    /// A press on the list's empty space starts a selection box. `in_row`: it was on a row, beside its name (`row_space_hit`).
+    fn begin_marquee(&mut self, ev: &MouseDownEvent, in_row: bool, cx: &App) {
         if !can_marquee(self.error.is_some(), self.visible.len()) {
+            return;
+        }
+        if !empty_space_starts_box(self.view_mode, in_row, cx.global::<crate::settings::Settings>().details_box_in_columns) {
             return;
         }
         let p = self.content_point(ev.position);
@@ -11540,6 +11548,7 @@ impl FolderView {
                             this.icon_hit = false;
                             this.slow_click = None;
                             this.hover_pick = None;
+                            this.row_space_hit = true;
                             return;
                         }
                         this.on_row_mouse_down(vi, ev, window, cx);
@@ -11939,6 +11948,7 @@ impl FolderView {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus, cx);
+                            let in_row = std::mem::take(&mut this.row_space_hit);
                             // Settings → "Double-click an empty area to go up": when both clicks were made on the empty area of
                             // this listing (a double click that opened this folder does not also leave it)
                             let second = is_second_click(ev.click_count);
@@ -11959,7 +11969,7 @@ impl FolderView {
                                 this.focus_walk = false;
                                 cx.notify();
                             }
-                            this.begin_marquee(ev);
+                            this.begin_marquee(ev, in_row, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -14428,6 +14438,13 @@ fn can_marquee(error: bool, visible: usize) -> bool {
     !error && visible > 0
 }
 
+/// Whether a press on the list's empty space starts a selection box. In Details that space is what is right of the columns and below
+/// the last row, and with `only_in_columns` no box starts there (issue 5929), except from the part of a row (`in_row`) that
+/// `details_name_only` turned into empty space. The other views have no columns, and a box starts anywhere in them.
+fn empty_space_starts_box(mode: ViewMode, in_row: bool, only_in_columns: bool) -> bool {
+    !only_in_columns || in_row || mode != ViewMode::Details
+}
+
 /// Where a selection box reaches for a pointer at `pos`: the point itself inside the list's `area` (left, top, right, bottom), the
 /// nearest point of the area beyond it; and how far the pointer is past the top (negative) or the bottom (positive) edge.
 fn marquee_reach(pos: (f32, f32), area: (f32, f32, f32, f32)) -> ((f32, f32), f32) {
@@ -15985,6 +16002,21 @@ mod row_press_tests {
     }
 
     use super::{ViewMode, row_press_band};
+
+    /// Issue 5929: a box that starts only inside the columns of the Details view.
+    #[test]
+    fn a_box_starts_outside_the_columns_unless_the_setting_keeps_it_in() {
+        use super::empty_space_starts_box;
+        assert!(!crate::settings::Settings::default().details_box_in_columns, "off by default");
+        for in_row in [false, true] {
+            assert!(empty_space_starts_box(ViewMode::Details, in_row, false), "off: from anywhere, as before");
+        }
+        assert!(!empty_space_starts_box(ViewMode::Details, false, true), "right of the columns, or below the last row");
+        assert!(empty_space_starts_box(ViewMode::Details, true, true), "beside a name, where only names select");
+        for mode in [ViewMode::Grid, ViewMode::Columns] {
+            assert!(empty_space_starts_box(mode, false, true), "the other views keep their boxes");
+        }
+    }
 
     #[test]
     fn a_row_is_dragged_by_its_item_and_starts_a_box_from_its_empty_space() {

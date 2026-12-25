@@ -6495,6 +6495,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(card(
         p,
         L::ListChecks,
+        t!("Ayrıntılar'da seçim kutusu yalnızca sütunların içinden başlasın"),
+        Some(t!("Son sütunun sağındaki ve son satırın altındaki boş yerden sürüklemek seçim kutusu çizmez.")),
+        sw("box-in-columns", p, s.details_box_in_columns, |s, v| s.details_box_in_columns = v),
+    ));
+    v.push(card(
+        p,
+        L::ListChecks,
         t!("Ayrıntılar'da yalnızca ad ve simge seçsin"),
         Some(t!("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.")),
         sw("details-name-only", p, s.details_name_only, |s, v| s.details_name_only = v),
@@ -8792,7 +8799,12 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 Kid::of(sub(
                     &pp,
                     t!("Aç / Kaydet penceresi nerede açılsın"),
-                    Some(t!("Diğer programların Aç / Kaydet penceresi programın olduğu ekranda açılır; konumu buradan seçilir.")),
+                    // (issue 5924: left where it was, it can be on another monitor than the program)
+                    Some(if placement == DialogPlacement::Last {
+                        t!("Pencere en son bırakıldığı ekranda ve yerde açılır; o ekran yoksa programın olduğu ekranın ortasında.")
+                    } else {
+                        t!("Diğer programların Aç / Kaydet penceresi programın olduğu ekranda açılır; konumu buradan seçilir.")
+                    }),
                     dropdown(
                         "dialog-placement",
                         &pp,
@@ -8800,6 +8812,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                         vec![
                             (DialogPlacement::Center, t!("Ekranın ortası").into()),
                             (DialogPlacement::TopLeft, t!("Sol üst köşe").into()),
+                            (DialogPlacement::Last, t!("En son bırakıldığı yer").into()),
                         ],
                         |s, v| s.dialog_placement = v,
                     ),

@@ -1249,6 +1249,8 @@ pub enum DialogPlacement {
     Center,
     /// Top-left of the app's monitor's work area.
     TopLeft,
+    /// Where the user left it, on the monitor it stood on (issue 5924); centered as above until it was moved once.
+    Last,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1278,6 +1280,10 @@ pub struct Settings {
     /// the file selection window ... is too large for a standard 1920x1080 px laptop screen".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picker_size: Option<[u16; 2]>,
+    /// Where the user left the Open/Save dialog, for `DialogPlacement::Last` (issue 5924): the display's UUID and the place on it, as
+    /// `window_display` keeps the main window's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picker_place: Option<(String, [f32; 2])>,
     /// Where the Open/Save window of other apps opens (issue 1022): centered on the monitor of the app that asked, or at the
     /// top-left of that monitor's work area.
     pub dialog_placement: DialogPlacement,
@@ -1996,6 +2002,9 @@ pub struct Settings {
     /// In the Details and Columns views a press on the empty space of a row starts a selection box, as in Explorer (issue 239). Off:
     /// the item is dragged from anywhere on its row, as before 0.9.9 (asked for on Discord, 2026-11-24: "It feels off").
     pub row_selection_box: bool,
+    /// In the Details view a selection box starts only inside the columns: a press right of the last one or below the last row starts
+    /// none (issue 5929). Off.
+    pub details_box_in_columns: bool,
     pub details_name_only: bool,
     pub select_previous_on_up: bool,
     pub decimal_sizes: bool,
@@ -2810,6 +2819,7 @@ impl Default for Settings {
             picker_sidebar_rail: true,
             picker_see_through: false,
             picker_size: None,
+            picker_place: None,
             dialog_placement: DialogPlacement::default(),
             dialog_auto_jump: false,
             sidebar_open: true,
@@ -3096,6 +3106,7 @@ impl Default for Settings {
             middle_click_up: false,
             parent_row: false,
             row_selection_box: true,
+            details_box_in_columns: false,
             details_name_only: false,
             select_previous_on_up: true,
             decimal_sizes: false,
