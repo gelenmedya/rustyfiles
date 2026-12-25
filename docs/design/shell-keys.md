@@ -66,7 +66,14 @@ layer is back is not a fresh press (Win+arrow held through a stand-down must not
 When our panel cannot open after the mask was sent (a full-screen program that came up less than a beat ago, the dock being rebuilt,
 no glass to sit above) `dock::toggle_start` answers false, the host logs `start: our panel could not be opened; Windows' Start was
 asked for` and sends the dock's own "start menu" tap (`rf_win::dock::triggers::start_menu`, an injected Windows key, which the layer
-ignores), so the tap is not lost. This is the one send besides the mask key, and it is the dock's existing helper, not new code.
+ignores), so the tap is not lost.
+
+In an elevated full-screen game Windows can get the tap without the hook ever seeing it (issues 4972 and 3090).
+To avoid showing Windows' Start first, an optional, manually elevated helper (`rustyfiles-winkey.exe <dock_pid>`)
+can run alongside the non-elevated Dock. It does not start automatically, launches no programs, and only hooks
+when the Dock owns `Local\rustyfiles-WinTap-<pid>-<hwnd>` for the elevated full-screen game in front. On a clean
+physical Windows-key tap it sends the mask key and signals that one-way event so the Dock toggles its Start panel.
+The helper exits when the Dock exits.
 
 Not seen: a MOUSE action between the press and the release (Win+click, Win+wheel). The keyboard hook does not get mouse events, so a
 Win+wheel that ends in a lone release counts as a tap. Rare; a live check item.
