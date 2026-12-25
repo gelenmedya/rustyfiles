@@ -1214,8 +1214,8 @@ fn row_words(it: &Item) -> Option<String> {
 /// Windows 11's first menu from the rows rustyfiles built (issue 4413): (top level, demoted).
 ///
 /// Only an unmistakable first "Open" row stays at the top, followed by the packaged apps'
-/// commands (Windows 11's new menu's own) and Copy as path. Properties stands at the end, below
-/// Show more options; everything else of ours, including the background's View, Sort and Group
+/// commands (Windows 11's new menu's own) and Copy as path. Properties stands above Show more
+/// options, which is the last row; everything else of ours, including the background's View, Sort and Group
 /// rows when there is no Open, is demoted under Show more options, ahead of the classic commands.
 /// The "more" row itself is kept in the top level when it is there (the caller holds it back);
 /// without one no Show more options row is invented. Separators are tidied by the caller.
@@ -1252,13 +1252,14 @@ fn windows11_top(root: Vec<Item>, packaged: Vec<Item>) -> (Vec<Item>, Vec<Item>)
     if let Some(cp) = copy_path {
         top.push(cp);
     }
-    if let Some(m) = more {
-        top.push(Item::Separator);
-        top.push(m);
-    }
+    // (Show more options is the last row of Explorer's Windows 11 menu, Properties the row above it)
     if let Some(pr) = properties {
         top.push(Item::Separator);
         top.push(pr);
+    }
+    if let Some(m) = more {
+        top.push(Item::Separator);
+        top.push(m);
     }
     (top, demoted)
 }
@@ -2587,8 +2588,9 @@ mod tests {
 
 
     /// Issue 4413: the Windows 11 layout keeps plain Open, the packaged commands and Copy as
-    /// path at the top, Properties last, and demotes everything else of ours under Show more
-    /// options (View, Sort and Group included when there is no Open).
+    /// path at the top, Properties above Show more options (which is last), and demotes
+    /// everything else of ours under Show more options (View, Sort and Group included when
+    /// there is no Open).
     #[test]
     fn the_windows11_layout_puts_open_packaged_and_properties_first() {
         use super::{windows11_top, row_words};
@@ -2611,7 +2613,7 @@ mod tests {
         let words = |v: &[Item]| v.iter().map(row_words).collect::<Vec<_>>();
         assert_eq!(
             words(&top),
-            [Some("öffnen".into()), Some("open in terminal".into()), Some("edit with notepad++".into()), Some("als pfad kopieren".into()), None, Some("diğer seçenekleri göster".into()), None, Some("eigenschaften".into())]
+            [Some("öffnen".into()), Some("open in terminal".into()), Some("edit with notepad++".into()), Some("als pfad kopieren".into()), None, Some("eigenschaften".into()), None, Some("diğer seçenekleri göster".into())]
         );
         assert_eq!(
             words(&demoted),
