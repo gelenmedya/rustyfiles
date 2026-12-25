@@ -595,7 +595,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { finish(root) } } } } } } } } } } } } } } } }
+                                folderPreview(root) { unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { finish(root) } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -1490,6 +1490,83 @@ enum SelfTest {
         }
         grouped()
         done()
+    }
+
+    /// 25. a selected folder lists its contents in the preview pane (issue 4163).
+    private static func folderPreview(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("folder-preview")
+        let filled = base.appendingPathComponent("filled")
+        let empty = base.appendingPathComponent("empty")
+        let missing = base.appendingPathComponent("does-not-exist")
+        let file = filled.appendingPathComponent("alpha.txt")
+        try? fm.createDirectory(at: filled.appendingPathComponent("zeta"), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: filled.appendingPathComponent("Beta"), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        fm.createFile(atPath: file.path, contents: Data("hello".utf8))
+        fm.createFile(atPath: filled.appendingPathComponent("gamma.txt").path, contents: Data("world".utf8))
+        fm.createFile(atPath: filled.appendingPathComponent(".secret").path, contents: Data("x".utf8))
+
+        if let shown = PreviewPane.folderEntries(at: filled, showHidden: false) {
+            let names = shown.entries.map(\.name)
+            check(shown.totalCount == 4 && names == ["Beta", "zeta", "alpha.txt", "gamma.txt"],
+                  "folder preview sorts folders before files and hides dotfiles (issue 4163)")
+            check(shown.entries[0].isDir && shown.entries[0].size == nil && !shown.entries[2].isDir && shown.entries[2].size == 5,
+                  "folder preview records directory flags and file sizes (issue 4163)")
+        } else {
+            check(false, "folder preview lists a readable folder (issue 4163)")
+        }
+
+        if let withHidden = PreviewPane.folderEntries(at: filled, showHidden: true) {
+            check(withHidden.totalCount == 5 && withHidden.entries.contains { $0.name == ".secret" },
+                  "folder preview includes dotfiles when showHidden is on (issue 4163)")
+        } else {
+            check(false, "folder preview lists hidden items when requested (issue 4163)")
+        }
+
+        if let limited = PreviewPane.folderEntries(at: filled, showHidden: false, limit: 2) {
+            check(limited.entries.map(\.name) == ["Beta", "zeta"] && limited.totalCount == 4,
+                  "folder preview caps rows at limit while keeping totalCount (issue 4163)")
+        } else {
+            check(false, "folder preview respects limit (issue 4163)")
+        }
+
+        if let emptyResult = PreviewPane.folderEntries(at: empty, showHidden: false) {
+            check(emptyResult.entries.isEmpty && emptyResult.totalCount == 0,
+                  "folder preview returns empty result for an empty folder (issue 4163)")
+        } else {
+            check(false, "folder preview distinguishes an empty folder from a missing one (issue 4163)")
+        }
+        check(PreviewPane.folderEntries(at: missing, showHidden: false) == nil,
+              "folder preview returns nil for a missing path (issue 4163)")
+
+        let pane = PreviewPane(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 300, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderBack(nil)
+        pane.show(filled)
+        let deadline = Date().addingTimeInterval(4)
+        func waitForFolderPreview() {
+            if pane.folderPreviewIsVisible || Date() >= deadline {
+                check(pane.folderPreviewIsVisible, "preview pane reveals folder preview for a non-empty folder (issue 4163)")
+                pane.show(empty)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    MainActor.assumeIsolated {
+                        check(!pane.folderPreviewIsVisible, "preview pane keeps folder preview hidden for an empty folder (issue 4163)")
+                        pane.show(file)
+                        check(!pane.folderPreviewIsVisible, "preview pane hides folder preview for a file (issue 4163)")
+                        window.orderOut(nil)
+                        done()
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                MainActor.assumeIsolated { waitForFolderPreview() }
+            }
+        }
+        waitForFolderPreview()
     }
 
     /// A list of its own in a window kept off the screen, so no drag test takes the focus.
