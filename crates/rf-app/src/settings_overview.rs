@@ -397,6 +397,8 @@ fn drawn<T>(s: &Settings, read: impl FnOnce(&Drawn) -> T) -> T {
 /// sets, nor bookkeeping or this PC's history, which no Undo should bring back).
 fn recordable(field: &str) -> bool {
     use crate::settings_spec::Role;
+    // A revoked grant can only be renewed on the installed add-on's card.
+    if field == "preview_provider" { return false; }
     crate::settings_spec::place_of(field).is_some_and(|p| matches!(p.role, Role::Hero | Role::Top | Role::Child))
         && !crate::settings_reset::KEEP_PRIVATE.contains(&field)
         && crate::settings_view::row_of_id(field).is_some_and(|r| r.1.is_some())
@@ -557,6 +559,7 @@ mod tests {
             assert!(super::recordable(f), "{f}");
         }
         assert!(!super::recordable("starts") && !super::recordable("settings_recent") && !super::recordable("window"));
+        assert!(!super::recordable("preview_provider"));
         // a merged choice (design 4.7) is one change of its row, whichever of its switches changed, and its Undo puts all of them
         // back: the taskbar layout's 0 to 1 changes only dock_left_centre, which has no row of its own.
         // Linux uses a dock_page stub without the taskbar layout or scroll volume helpers (#5071).

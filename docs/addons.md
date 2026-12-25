@@ -6,6 +6,9 @@ is what an add-on has to do to be listed, and how it gets into the list.
 
 Questions are welcome in the rustyfiles [Discord](https://discord.gg/rustyfiles) (`#development`) or in an issue.
 
+On Windows a headless add-on can [provide a still picture in the preview pane](preview-provider.md). The user turns it on
+separately after installing the package. The rules for the list and the package below also apply to preview providers.
+
 ## The rules for the list
 
 An add-on is listed, and every update of it is taken, only when all of these hold. The ones marked **look** are checked from

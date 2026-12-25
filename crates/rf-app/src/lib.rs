@@ -1736,6 +1736,8 @@ pub fn main() {
             crate::archive_view::clean_temp();
             #[cfg(windows)]
             hyperdrive::transfer::temp::clean();
+            #[cfg(windows)]
+            crate::addons::preview_provider::clean_sessions();
             crate::workspace::sweep_old_drops(&std::env::temp_dir());
         }
         // default file manager whose registered exe vanished (moved / rebuilt elsewhere):
@@ -2215,6 +2217,8 @@ pub fn main() {
         cx.activate(true);
     });
     rf_win::handover::trace("main: event loop ended");
+    #[cfg(windows)]
+    crate::addons::preview_provider::after_run();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {

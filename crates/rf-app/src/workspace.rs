@@ -13642,6 +13642,17 @@ impl Render for Workspace {
             None
         };
         let bottom_pane = self.preview_bottom_pane(preview_dock::BottomFrame { bottom: preview_bottom, shown: pane_shown, stacked: preview_stacked, side_w: content_side_used, viewport_h }, &p, cx);
+        #[cfg(windows)]
+        if cx.global::<crate::settings::Settings>().preview_provider.is_some() || self.preview.read(cx).has_addon_request() {
+            // Both pane positions have set their target now. A picker, cloud or
+            // device view must never pass its working copy to an add-on.
+            let tab = self.active_tab();
+            let source = (!covered && window.is_visible() && self.picker.is_none()
+                && self.cloud_preview.is_none() && self.device_preview.is_none()
+                && (!preview_bottom || bottom_pane.is_some()) && tab.read(cx).has_selected_preview())
+                .then_some(tab.entity_id());
+            self.preview.update(cx, |pv, cx| pv.request_addon(source, cx));
+        }
         // the file list's slot, and the row that holds it with the shelf and the preview pane (at the right, or under them)
         let list_slot = div()
             .flex_1()

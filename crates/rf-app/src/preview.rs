@@ -18,6 +18,8 @@ use crate::theme::{self, Palette};
 // the same pane laid out for a wide and low box (setting preview_position = bottom)
 #[path = "preview_wide.rs"]
 mod wide;
+#[path = "preview_addon.rs"]
+mod addon;
 
 const TEXT_LIMIT: usize = 48 * 1024;
 /// A longer line is shown in pieces (see `break_long_lines`).
@@ -56,7 +58,15 @@ enum PreviewText {
     Markdown(rf_ui::text::Markdown),
 }
 
+struct PaneMedia {
+    pdf: Option<AnyElement>,
+    handler: Option<PathBuf>,
+    playable: bool,
+    video_on: bool,
+}
+
 pub struct Preview {
+    addon: addon::Slot,
     target: Option<(PathBuf, Entry)>,
     text: Option<(PathBuf, PreviewText)>,
     /// The code colours of the text above, made off the UI thread by the same highlighter the Space preview uses
@@ -378,7 +388,9 @@ enum TargetDecision {
 /// Whether the pane keeps, refreshes or reloads for `next` beside the entry it already shows.
 fn target_decision(shown: &Option<(PathBuf, Entry)>, next: &Option<(PathBuf, Entry)>) -> TargetDecision {
     match (shown, next) {
-        (Some((a, ea)), Some((b, eb))) if a == b && ea.modified_ms == eb.modified_ms && ea.size == eb.size => {
+        (Some((a, ea)), Some((b, eb))) if a == b && ea.modified_ms == eb.modified_ms && ea.size == eb.size
+            && ea.created_ms == eb.created_ms && ea.kind == eb.kind && ea.is_symlink() == eb.is_symlink()
+            && ea.is_cloud_placeholder() == eb.is_cloud_placeholder() => {
             if ea.shown() == eb.shown() { TargetDecision::Same } else { TargetDecision::Renamed }
         }
         (None, None) => TargetDecision::Same,
@@ -400,6 +412,7 @@ impl Preview {
     pub fn new(images: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         Self {
+            addon: Default::default(),
             target: None,
             text: None,
             pdf: None,
@@ -650,6 +663,7 @@ impl Preview {
         }
         self.window_hidden = hidden;
         if hidden {
+            self.addon.clear(cx);
             let had_host = self.host.take().is_some();
             self._autoplay_task = None;
             if self.player.as_ref().is_some_and(|pl| pl.rect.is_some()) {
@@ -826,6 +840,23 @@ impl Preview {
     }
 
     /// Audio / video with no Windows preview handler: our own player.
+    // A provider supplies a poster. Both layouts keep the native player
+    // available and let an explicit Play take precedence over a late picture.
+    fn pane_media(&mut self, path: &Path, e: &Entry, cat: Category, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> PaneMedia {
+        let real = self.real_of(path);
+        let external = self.addon.active();
+        let started = self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
+        let pdf = if external { None } else { self.own_pdf(real.as_ref(), e, p.hover, cx) };
+        let handler = real.as_ref().filter(|_| !external && !started && pdf.is_none() && !self.is_hidden()
+            && self.wants_handler(path, e, cx));
+        let playable = handler.is_none() && self.playable(path, e);
+        if !external && self.wide.is_none() {
+            self.maybe_autoplay(path, cat, playable, real.as_ref(), window, cx);
+        }
+        let video_on = playable && cat == Category::Video && !self.is_hidden() && started;
+        PaneMedia { pdf, handler: handler.cloned(), playable, video_on }
+    }
+
     fn playable(&self, path: &Path, e: &Entry) -> bool {
         is_playable_entry(path, e, self.ts_video.as_ref())
     }
@@ -1020,6 +1051,11 @@ impl Preview {
                         cx.notify();
                         return false;
                     }
+                    if state.ended && pv.addon.active() {
+                        pv.stop_player();
+                        cx.notify();
+                        return false;
+                    }
                     for event in player.take_events() {
                         if matches!(event, crate::look::viewers::rd_video::WindowEvent::Click) {
                             player.toggle();
@@ -1088,6 +1124,15 @@ impl Preview {
                     .child(Icon::new(if self.play_wait.is_some() { L::LoaderCircle } else if playing { L::Pause } else { L::Play }).size(icon::MD).text_color(Hsla::white()))
                     .on_click(cx.listener(move |this, _, window, cx| this.player_toggle(video, window, cx))),
             )
+            .when(self.addon.active() && self.player.as_ref().is_some_and(|pl| pl.started), |bar| {
+                bar.child(div().id("pl-stop").size(px(24.)).flex_shrink_0().flex().items_center().justify_center()
+                    .cursor_pointer().child(Icon::new(L::Square).size(icon::MD))
+                    .tooltip(|_, cx| rf_ui::tooltip::text(t!("Durdur"), cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.stop_player_for(Self::owner(window));
+                        cx.notify();
+                    })))
+            })
             .child(
                 div()
                     .id("pl-seek")
@@ -1309,6 +1354,7 @@ impl Preview {
             }
             TargetDecision::New => {}
         }
+        self.addon.clear(cx);
         // A video poster must not stand in for a document while its handler is being looked up.
         if !hold_between_same_kind(&self.target, &target) {
             self.last_thumb = None;
@@ -1801,13 +1847,8 @@ impl Preview {
         }
         let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let real = self.real_of(&path);
-        let pdf = self.own_pdf(real.as_ref(), &e, p.hover, cx);
-        let handler = pdf.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
-        let playable = !handler && self.playable(&path, &e);
+        let PaneMedia { pdf, handler, playable, video_on } = self.pane_media(&path, &e, cat, &p, window, cx);
         let video = matches!(cat, Category::Video);
-        self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
-        let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         // Without the file details under it the picture takes the pane's whole height, as Explorer's preview pane does (asked on the
         // rustyfiles Discord: "full half of the screen view would make it work like Windows"); a text or an archive's list below
         // keeps the fixed sizes.
@@ -1815,7 +1856,7 @@ impl Preview {
             && !self.text.as_ref().is_some_and(|(tp, _)| *tp == path)
             && !self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
-        let picture_default = if handler || pdf.is_some() { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
+        let picture_default = if handler.is_some() || pdf.is_some() { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
         let picture_h = rf_core::previewpane::stored_picture_height(cx.global::<crate::settings::Settings>().preview_picture_height, picture_default);
         let visual_box: AnyElement = if video_on {
             // our player draws the video here (its own window, kept over this box)
@@ -1839,10 +1880,9 @@ impl Preview {
                 .into_any_element()
         } else if let Some(pages) = pdf {
             div().w_full().map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(picture_h)).flex_shrink_0() }).child(pages).into_any_element()
-        } else if handler {
+        } else if let Some(hp) = handler {
             // a Windows preview handler draws here (in its own window, kept over this box)
             let me = cx.entity().downgrade();
-            let hp = real.unwrap_or_else(|| path.clone());
             div()
                 .w_full()
                 .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(picture_h)) })
@@ -1870,7 +1910,7 @@ impl Preview {
                 };
                 pane_picture_px(logical * window.scale_factor())
             };
-            let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            let thumb = self.addon.image().or_else(|| self.thumb_or_hold(&dir, &e, want, cx));
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
@@ -1901,7 +1941,7 @@ impl Preview {
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
-        let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let text_only = !self.addon.active() && !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
         // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
         // fills the pane (no file details) there is no line: it already takes the pane's whole height.
         let resizable_picture = !fill && !text_only;
@@ -2454,6 +2494,12 @@ mod tests {
         let shown = Some((path.clone(), Entry::new("name0.mp4", EntryKind::File, 4096, 100, 0, 0)));
         let renamed = Some((path.clone(), Entry::new("name1.mp4", EntryKind::File, 4096, 100, 0, 0)));
         assert_eq!(target_decision(&shown, &renamed), TargetDecision::Renamed);
+        // A provider must lose its old selection if a placeholder or a
+        // replacement now occupies the same path, even at the same size.
+        for (created, attrs) in [(1, 0), (0, rf_core::attrs::OFFLINE), (0, rf_core::attrs::REPARSE_POINT)] {
+            let next = Some((path.clone(), Entry::new("name1.mp4", EntryKind::File, 4096, 100, created, attrs)));
+            assert_eq!(target_decision(&shown, &next), TargetDecision::New);
+        }
         // and the refresh `set_target` runs on that decision stores the new name
         let mut stored = shown.clone();
         if let (Some((_, eb)), Some((_, slot))) = (&renamed, &mut stored) {

@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+pub(crate) mod preview_provider;
+
 pub const MANIFEST_URL: &str = "https://raw.githubusercontent.com/gelenmedya/rustyfiles/main/addons.json";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -105,6 +108,36 @@ pub struct Installed {
     pub version: String,
     /// The program to start, relative to the version's folder.
     pub exe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_provider: Option<PreviewProvider>,
+}
+
+/// Read only from the verified package. The catalogue cannot supply a
+/// command, arguments or an address for a preview.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewProvider {
+    protocol_major: u32,
+    pub extensions: Vec<String>,
+}
+
+impl PreviewProvider {
+    pub fn matches(&self, choice: &crate::settings::PreviewChoice) -> bool {
+        self.supported() && self.extensions == choice.extensions
+    }
+
+    pub fn supported(&self) -> bool {
+        self.protocol_major == 1 && (1..=64).contains(&self.extensions.len())
+            && self.extensions.iter().all(|ext| (1..=32).contains(&ext.len())
+                && ext.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+    }
+
+    fn read(package: &Path) -> Option<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(package.join("preview-provider.json")).ok()?.take(4097).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > 4096 { return None; }
+        serde_json::from_slice::<Self>(&bytes).ok().filter(Self::supported)
+    }
 }
 
 /// This machine's processor as the list names it.
@@ -882,14 +915,19 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
         }
         return Err(format!("{exe} is not in the zip"));
     }
+    let preview_provider = PreviewProvider::read(&package);
+    #[cfg(windows)]
+    let _guard = preview_provider::changing(&info.id);
     let target = dir.join(&info.version);
     let _ = std::fs::remove_dir_all(&target);
     std::fs::rename(&package, &target).map_err(|e| e.to_string())?;
     if package != staging {
         let _ = std::fs::remove_dir_all(&staging);
     }
-    let now = Installed { version: info.version.clone(), exe };
+    let now = Installed { version: info.version.clone(), exe, preview_provider };
     std::fs::write(dir.join(INSTALLED), serde_json::to_vec_pretty(&now).unwrap_or_default()).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    drop(_guard);
     // the older versions (one still running keeps its files until it ends: what cannot be removed now is left)
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -915,12 +953,16 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
 
 /// Removes `id` (its folder; its own data elsewhere stays).
 pub fn remove(id: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let _guard = preview_provider::changing(id);
     let dir = dir_of(id).ok_or("no folder for add-ons")?;
     // (with its browser extension, which may still be in rustyfiles' own folder: see [`extension_dir`])
     if let Some(old) = old_root().map(|r| r.join(id)).filter(|o| *o != dir && o.is_dir()) {
         let _ = std::fs::remove_dir_all(old);
     }
     let r = std::fs::remove_dir_all(&dir).map_err(|e| e.to_string());
+    #[cfg(windows)]
+    drop(_guard);
     sync_start_entries();
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     r
@@ -1417,6 +1459,21 @@ mod tests {
         assert_eq!(a.uninstall, None);
         let undo: Manifest = serde_json::from_str(r#"{"addons":[{"id":"x","name":"X","version":"1","license":"MIT","source":"s","uninstall":"--uninstall"}]}"#).unwrap();
         assert_eq!(undo.addons[0].uninstall.as_deref(), Some("--uninstall"));
+    }
+
+    #[test]
+    fn old_packages_do_not_opt_in_and_a_preview_declaration_lists_only_extensions() {
+        let old: Installed = serde_json::from_str(r#"{"version":"1.0","exe":"demo.exe"}"#).unwrap();
+        assert!(old.preview_provider.is_none());
+        let mut provider: PreviewProvider = serde_json::from_str(r#"{"protocolMajor":1,"extensions":["abc","foo2"]}"#).unwrap();
+        assert!(provider.supported());
+        provider.protocol_major = 2;
+        assert!(!provider.supported());
+        provider.protocol_major = 1;
+        for ext in ["", "*", ".abc", "file/name", "a:b", "abc,xyz"] {
+            provider.extensions = vec![ext.into()];
+            assert!(!provider.supported());
+        }
     }
 
     #[test]
