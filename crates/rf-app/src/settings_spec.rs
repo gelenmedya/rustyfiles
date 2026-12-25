@@ -386,6 +386,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_start_main_only", Some(Dock), Child),
     p("dock_autohide", Some(Dock), Top),
     p("dock_autohide_windows", Some(Dock), Child),
+    p("dock_autohide_desktop", Some(Dock), Child),
     p("dock_autohide_delay", Some(Dock), Child),
     p("dock_autohide_slide", Some(Dock), Child),
     p("dock_reveal_delay", Some(Dock), Child),

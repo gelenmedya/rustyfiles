@@ -317,6 +317,16 @@ fn dock_rows() -> Vec<Entry> {
             Control::Switch(|s| s.dock_autohide_windows, |s, v| s.dock_autohide_windows = v),
         ),
         e(
+            "dock-autohide-desktop",
+            "dock_autohide_desktop",
+            Dock,
+            Needs::AutoHide,
+            L::Monitor,
+            t!("Masaüstündeyken Dock'u gizle"),
+            Some(t!("Otomatik gizleme açıkken Dock, hiçbir pencere ekranın en az %80'ini kaplamıyorken (masaüstü, ortada duran küçük pencereler dahil) saklanır; böyle bir pencere olunca ya da imleç alt kenara gelince geri gelir. Dock'un yalnızca bir pencere örtünce saklanması da açıksa, yerine bir pencere uzanınca da saklanır. OLED ekranlarda ekran yanmasını önler.")),
+            Control::Switch(|s| s.dock_autohide_desktop, |s, v| s.dock_autohide_desktop = v),
+        ),
+        e(
             "dock-autohide-delay",
             "dock_autohide_delay",
             Dock,
@@ -2559,7 +2569,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
+        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_desktop", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_labels", "dock_text_color", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
@@ -2662,7 +2672,7 @@ mod tests {
         assert!(Needs::Nothing.reason().is_empty());
         // how the dock hides and comes back: only while it hides automatically
         let shown = Settings { dock_enabled: true, dock_autohide: false, ..Default::default() };
-        for f in ["dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search"] {
+        for f in ["dock_autohide_windows", "dock_autohide_desktop", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search"] {
             let e = entries().into_iter().find(|e| e.field == f).unwrap();
             assert_eq!(e.needs, Needs::AutoHide, "{f}");
             assert_eq!(e.state(&shown), RowState::Inert, "{f} does nothing while the dock never hides");
