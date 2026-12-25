@@ -1149,7 +1149,7 @@ pub mod drives {
             return None;
         }
         let unit = if st.f_frsize > 0 { st.f_frsize as u64 } else { st.f_bsize as u64 };
-        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+        Some(((st.f_bavail as u64).saturating_mul(unit), (st.f_blocks as u64).saturating_mul(unit)))
     }
     pub fn label_and_fs_of(_root: &Path) -> Option<(String, String)> {
         None
@@ -1271,10 +1271,28 @@ pub mod fastcopy {
     pub fn kind_for(_p: &Path) -> DiskKind { DiskKind::Unknown }
     pub fn threads_for_kind(_kind: DiskKind, _cores: usize) -> usize { 1 }
     pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, _threads: usize) -> Outcome {
-        let before = tracker.results.lock().unwrap().len();
-        let ok = crate::ops::transfer(Transfer::Copy, sources, dest_dir, tracker).is_ok();
-        let undo = tracker.results.lock().unwrap()[before..].to_vec();
-        let failed = if ok { Vec::new() } else { tracker.failures.lock().unwrap().iter().filter_map(|(_, p)| p.clone().map(|p| (p, dest_dir.to_path_buf()))).collect() };
+        let before = tracker.results.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let res = crate::ops::transfer(Transfer::Copy, sources, dest_dir, tracker);
+        let undo = tracker.results.lock().unwrap_or_else(|e| e.into_inner()).get(before..).unwrap_or_default().to_vec();
+        let failed = match res {
+            Ok(_) => Vec::new(),
+            Err(e) => {
+                let mut f: Vec<(PathBuf, PathBuf)> = tracker
+                    .failures
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .iter()
+                    .filter_map(|(_, p)| p.clone().map(|p| (p, dest_dir.to_path_buf())))
+                    .collect();
+                if f.is_empty() {
+                    log::warn!("fastcopy::copy failed without per-file entry: {e:#}");
+                    for s in sources {
+                        f.push((s.clone(), dest_dir.to_path_buf()));
+                    }
+                }
+                f
+            }
+        };
         Outcome { undo, failed, whole: Vec::new() }
     }
     pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
@@ -1808,12 +1826,23 @@ pub mod fileops {
         let to = path.with_file_name(new_name);
         match rename_no_replace(path, &to) {
             Ok(()) => {}
-            // a file system without RENAME_NOREPLACE (some FUSE ones): the plain rename, when nothing has that name yet
+            // a file system without RENAME_NOREPLACE (some FUSE ones): hard_link + unlink is atomic and fails with EEXIST
             Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {
                 if std::fs::symlink_metadata(&to).is_ok() {
                     return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
                 }
-                std::fs::rename(path, &to)?;
+                let src_meta = std::fs::symlink_metadata(path)?;
+                if src_meta.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "atomic non-replacing directory rename is not supported on this filesystem",
+                    ).into());
+                }
+                std::fs::hard_link(path, &to)?;
+                if let Err(e) = std::fs::remove_file(path) {
+                    let _ = std::fs::remove_file(&to);
+                    return Err(e.into());
+                }
             }
             // FAT and exFAT (USB sticks) take a.txt and A.txt for the same name: a change of case only finds "itself" there, and
             // goes through a passing name
@@ -5842,7 +5871,23 @@ pub mod thumbs {
         }
         pub fn request(&self, req: Request) {
             let mut q = self.queue.0.lock();
-            let dropped: Vec<(Request, std::time::Instant)> = if q.len() >= BACKLOG { q.drain(0..BACKLOG / 2).collect() } else { Vec::new() };
+            let mut dropped: Vec<(Request, std::time::Instant)> = Vec::new();
+            if q.len() >= BACKLOG {
+                let mut need = BACKLOG / 2;
+                let mut kept = Vec::with_capacity(q.len());
+                for item in q.drain(..) {
+                    if need > 0 && !item.0.urgent {
+                        dropped.push(item);
+                        need -= 1;
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                if need > 0 && kept.len() > need {
+                    dropped.extend(kept.drain(0..need));
+                }
+                *q = kept;
+            }
             q.push((req, std::time::Instant::now()));
             drop(q);
             self.queue.1.notify_one();

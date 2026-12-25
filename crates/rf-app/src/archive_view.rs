@@ -264,7 +264,15 @@ fn nested_refusal(cx: &mut gpui::App, archive: &Path, place: &Path) -> bool {
 
 /// Paste / drop into an archive's folder view: adds `sources` under `inner`.
 pub fn add_into(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: Vec<PathBuf>) {
+    add_into_and_clean(cx, archive, inner, sources, None);
+}
+
+/// Like [`add_into`], optionally removing a temporary staging directory when the operation completes.
+pub fn add_into_and_clean(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: Vec<PathBuf>, cleanup_dir: Option<PathBuf>) {
     if nested_refusal(cx, &archive, &inner) {
+        if let Some(dir) = cleanup_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         return;
     }
     let title = format!("{} {} → {}", t!("Arşive ekleniyor:"), crate::i18n::items(sources.len()), rf_core::history::display_name(&archive));
@@ -288,7 +296,12 @@ pub fn add_into(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: V
                 Err(e) => Err(e),
             }
         },
-        Some(Box::new(move |_, cx| finish_write(&done, cx))),
+        Some(Box::new(move |_, cx| {
+            if let Some(dir) = &cleanup_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            finish_write(&done, cx);
+        })),
     );
 }
 
@@ -573,6 +586,26 @@ fn nested_place(archive: &Path, place: &Path) -> bool {
     nested_at(archive, place).is_some()
 }
 
+static ACTIVE_EXTRACTS: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+
+struct ActiveExtractGuard(PathBuf);
+
+impl ActiveExtractGuard {
+    fn enter(dir: &Path) -> Self {
+        let p = dir.to_path_buf();
+        ACTIVE_EXTRACTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::collections::HashSet::new).insert(p.clone());
+        Self(p)
+    }
+}
+
+impl Drop for ActiveExtractGuard {
+    fn drop(&mut self) {
+        if let Some(set) = ACTIVE_EXTRACTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
 /// The real file a nested archive member was taken out to. It is kept while the outer
 /// archive is unchanged. None when it cannot be taken out for example without its password.
 fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
@@ -586,6 +619,7 @@ fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Op
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = temp_root().join(format!("{stem}-nested-{stamp:x}{n}"));
+    let _active = ActiveExtractGuard::enter(&dir);
     let mut opts = options(archive);
     opts.only = vec![inner.to_string_lossy().replace('\\', "/")];
     // WHY (issue 3173): this copy was made with no way to stop it, so a Cancel pressed while a big archive inside an archive was
@@ -830,6 +864,7 @@ pub fn extract_items_max(paths: &[PathBuf], max_bytes: Option<u64>, cancelled: &
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = temp_root().join(format!("{stem}-{stamp:x}{n}"));
+        let _active = ActiveExtractGuard::enter(&dir);
         let mut opts = options(&archive);
         opts.only = inners.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
         opts.max_bytes = max_bytes;
@@ -889,9 +924,10 @@ fn clean_temp_in(root: &Path, max_bytes: u64) {
     let Ok(rd) = std::fs::read_dir(root) else { return };
     let old = std::time::Duration::from_secs(2 * 24 * 3600);
     let mut folders: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+    let active: std::collections::HashSet<PathBuf> = ACTIVE_EXTRACTS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     for e in rd.flatten() {
         let Ok(m) = e.metadata() else { continue };
-        if !m.is_dir() {
+        if !m.is_dir() || active.contains(&e.path()) {
             continue;
         }
         let made = m.created().or_else(|_| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -1000,16 +1036,21 @@ pub fn copy_items(cx: &mut gpui::App, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    rf_win::sta::run(move |owner| {
-        if let Err(e) = rf_win::clipboard::clear(owner) {
+    let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<u32>>();
+    rf_win::sta::run_clipboard(move |owner| {
+        let res = rf_win::clipboard::clear(owner).map(|()| rf_win::clipboard::sequence());
+        if let Err(ref e) = res {
             log::warn!("clipboard: {e:#}");
         }
-        let _ = tx.send(rf_win::clipboard::sequence());
+        let _ = tx.send(res);
     });
     let title = format!("{} {}", t!("Arşivden kopyalanıyor:"), names(&paths));
     crate::status_center::start(cx, title, move |t| {
-        let seq = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(0);
+        let seq = match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(seq)) => seq,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => anyhow::bail!("clipboard clear timed out"),
+        };
         let cancel = t.cancel.clone();
         let mut prog = crate::status_center::archive_progress_pub(&t);
         let real = match extract_items(&paths, &|| cancel.load(std::sync::atomic::Ordering::Relaxed), &mut prog) {

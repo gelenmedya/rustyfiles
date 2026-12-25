@@ -97,7 +97,7 @@ pub(crate) fn convert(
         let source = sc.spawn(move || src.send(archive, tx, packed));
         let written = match format {
             Format::Zip => zipwrite::write_stream(&mut s, &mut part, level, &mut ctx),
-            Format::SevenZ => write_7z(&list, &mut s, &mut part, level),
+            Format::SevenZ => write_7z(&list, &mut s, &mut part, level, cancelled),
             Format::TarZst | Format::Tar | Format::TarGz => write_tar(format, &mut s, &mut part, level),
         };
         // a writer that stopped early lets the source stop too
@@ -112,7 +112,7 @@ pub(crate) fn convert(
     });
     drop(part);
     let res = res.and_then(|()| {
-        fs::rename(&part_path, &dest).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &dest.display().to_string()))
+        crate::rename_new(&part_path, &dest).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &dest.display().to_string()))
     });
     match res {
         Ok(()) => {
@@ -142,21 +142,28 @@ fn through_folder(
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    let dir = archive.parent().unwrap_or(Path::new("."));
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let work = Gone(dir.join(format!(".rf-convert-{}-{stamp}", std::process::id())));
+    let dir = archive.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let work = loop {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let w = dir.join(format!(".rf-convert-{}-{stamp}", std::process::id()));
+        match fs::create_dir(&w) {
+            Ok(()) => break Gone(w),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &w.display().to_string())),
+        }
+    };
     let mut half = |p: Progress, second: bool| {
         let total = p.total_bytes.max(1);
         progress(Progress { done_bytes: if second { total + p.done_bytes } else { p.done_bytes }, total_bytes: total * 2, current: p.current });
     };
     extract(archive, &work.0, &mut |p| half(p, false), cancelled)?;
-    let sources: Vec<PathBuf> = fs::read_dir(&work.0)?.flatten().map(|e| e.path()).collect();
+    let sources: Vec<PathBuf> = fs::read_dir(&work.0)?.collect::<io::Result<Vec<_>>>()?.into_iter().map(|e| e.path()).collect();
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, _) = split_name(&name);
     let stem = if stem.is_empty() { "Arşiv" } else { stem };
     let dest = unique_path(&dir.join(format!("{stem}.{}", format.extension())), true);
-    compress_with(&sources, &dest, format, level, &CompressOptions::default(), &mut |p| half(p, true), cancelled)?;
-    Ok(dest)
+    let stats = compress_with(&sources, &dest, format, level, &CompressOptions::default(), &mut |p| half(p, true), cancelled)?;
+    Ok(stats.path)
 }
 
 /// What the members are read from.
@@ -483,7 +490,7 @@ fn tar_members<W: Write>(w: W, s: &mut Stream) -> Result<W> {
 }
 
 /// 7z as `compress` writes it: folders and empty files first, the rest solid in blocks, LZMA2 on several threads.
-fn write_7z(list: &[Member], s: &mut Stream, part: &mut Part, level: u32) -> Result<()> {
+fn write_7z(list: &[Member], s: &mut Stream, part: &mut Part, level: u32, cancelled: &dyn Fn() -> bool) -> Result<()> {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime, SourceReader};
     let entry = |m: &Member| {
         let mut e = if m.is_dir { ArchiveEntry::new_directory(&m.name) } else { ArchiveEntry::new_file(&m.name) };
@@ -493,7 +500,8 @@ fn write_7z(list: &[Member], s: &mut Stream, part: &mut Part, level: u32) -> Res
         }
         e
     };
-    let mut sw = ArchiveWriter::new(part).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
+    let out = crate::CancelOnWrite { inner: part, cancelled };
+    let mut sw = ArchiveWriter::new(out).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods_mt(level, None, true, None));
     for m in list.iter().filter(|m| m.is_dir || m.size == 0) {
         sw.push_archive_entry::<&[u8]>(entry(m), None).map_err(|e| anyhow::Error::new(e).context("7z'ye eklenemedi"))?;

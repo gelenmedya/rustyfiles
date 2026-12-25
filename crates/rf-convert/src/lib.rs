@@ -290,14 +290,18 @@ pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options:
             use image::codecs::png::{CompressionType, FilterType, PngEncoder};
             let mut enc = PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive);
             if let Some(x) = exif {
-                let _ = enc.set_exif_metadata(x.to_vec());
+                if let Err(e) = enc.set_exif_metadata(x.to_vec()) {
+                    eprintln!("rustyfiles: EXIF metadata could not be written: {e}");
+                }
             }
             enc.write_image(&pixels, w, h, color)?
         }
         PictureFormat::Jpeg => {
             let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, options.quality.clamp(1, 100));
             if let Some(x) = exif {
-                let _ = enc.set_exif_metadata(x.to_vec());
+                if let Err(e) = enc.set_exif_metadata(x.to_vec()) {
+                    eprintln!("rustyfiles: EXIF metadata could not be written: {e}");
+                }
             }
             enc.write_image(&pixels, w, h, color)?
         }
@@ -305,7 +309,9 @@ pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options:
         PictureFormat::Webp if options.quality >= 100 => {
             let mut enc = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
             if let Some(x) = exif {
-                let _ = enc.set_exif_metadata(x.to_vec());
+                if let Err(e) = enc.set_exif_metadata(x.to_vec()) {
+                    eprintln!("rustyfiles: EXIF metadata could not be written: {e}");
+                }
             }
             enc.write_image(&pixels, w, h, color)?
         }

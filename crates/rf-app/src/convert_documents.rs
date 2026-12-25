@@ -13,6 +13,129 @@ use rf_convert::{DocFormat, PictureFormat, PictureOptions};
 
 use crate::t;
 
+/// Subprocess flag for isolated document conversion (`rustyfiles.exe --doc-helper <file> <format> [template]`).
+/// Release builds use `panic = "abort"`, so in-process `catch_unwind` cannot catch parser panics.
+pub const ARG: &str = "--doc-helper";
+
+pub fn is_arg(first: Option<&str>) -> bool {
+    first == Some(ARG)
+}
+
+fn parse_doc_format(ext: &str) -> Option<DocFormat> {
+    match ext {
+        "txt" => Some(DocFormat::Txt),
+        "md" => Some(DocFormat::Md),
+        "html" => Some(DocFormat::Html),
+        "docx" => Some(DocFormat::Docx),
+        "epub" => Some(DocFormat::Epub),
+        "odt" => Some(DocFormat::Odt),
+        "pdf" => Some(DocFormat::Pdf),
+        _ => None,
+    }
+}
+
+/// Runs document conversion in the helper subprocess, printing `OK <notes-json>` or `ERR <msg>`.
+pub fn run(args: &[String]) -> i32 {
+    use std::io::Write;
+    let say = |line: &str| {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", line.replace(['\r', '\n'], " "));
+        let _ = out.flush();
+    };
+    let (source, ext, template) = match args {
+        [s, e] => (s, e, None),
+        [s, e, t] => (s, e, Some(PathBuf::from(t))),
+        _ => {
+            say("ERR invalid doc-helper arguments");
+            return 2;
+        }
+    };
+    let source = PathBuf::from(source);
+    let Some(format) = parse_doc_format(ext) else {
+        say("ERR unsupported document format");
+        return 2;
+    };
+    let text = source.to_string_lossy();
+    let ok = source.is_absolute()
+        && !text.starts_with(r"\\.\")
+        && !text.starts_with(r"\\?\GLOBALROOT")
+        && std::fs::metadata(&source).is_ok_and(|m| m.is_file());
+    if !ok {
+        say("ERR doc-helper refused non-file path");
+        return 2;
+    }
+    match rf_convert::convert_document_file_with_template(&source, format, template.as_deref()) {
+        Ok(done) => {
+            let notes = serde_json::to_string(&done.notes).unwrap_or_else(|_| "[]".into());
+            say(&format!("OK {notes}"));
+            0
+        }
+        Err(e) => {
+            say(&format!("ERR {e:#}"));
+            1
+        }
+    }
+}
+
+fn run_doc_helper(
+    source: &std::path::Path,
+    format: DocFormat,
+    template: Option<&std::path::Path>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<Vec<String>> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.args([ARG]).arg(source).arg(format.ext());
+    if let Some(tpl) = template {
+        cmd.arg(tpl);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("doc-helper stdout missing"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send((!line.is_empty()).then_some(line));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let reply = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("cancelled");
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(line) => break line,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("document conversion timed out");
+            }
+            Err(_) => break None,
+        }
+    };
+    let status = child.wait()?;
+    let line = reply.unwrap_or_default();
+    let line = line.trim_end_matches(['\r', '\n']);
+    if let Some(json) = line.strip_prefix("OK ") {
+        let notes: Vec<String> = serde_json::from_str(json).unwrap_or_default();
+        return Ok(notes);
+    }
+    if let Some(msg) = line.strip_prefix("ERR ") {
+        anyhow::bail!("{msg}");
+    }
+    anyhow::bail!("the file could not be read (helper exited with {status})")
+}
+
 /// The document targets a selection of files gets (`rf_convert::document_targets`): told by the names alone, like the picture ones.
 pub fn doc_targets(items: &[PathBuf]) -> Vec<DocFormat> {
     let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
@@ -121,11 +244,12 @@ pub fn convert_documents(cx: &mut App, sources: Vec<PathBuf>, format: DocFormat)
             }
             let name = rf_core::history::display_name(source);
             (t.on_progress)(n, i as u32, Some(name.clone()));
-            // (the readers are our own safe Rust; a panic in one still ends only this file where panics unwind)
-            let result = std::panic::catch_unwind(|| rf_convert::convert_document_file_with_template(source, format, docx_template.as_deref()))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
-            match result {
-                Ok(done) => report.note(&name, sources.len() > 1, &done.notes),
+            match run_doc_helper(source, format, docx_template.as_deref(), &t.cancel) {
+                Ok(notes) => report.note(&name, sources.len() > 1, &notes),
+                Err(_) if t.cancel.load(Ordering::Relaxed) => {
+                    report.complete = false;
+                    break;
+                }
                 Err(e) => {
                     log::warn!("convert to {}: {}: {e:#}", format.label(), source.display());
                     report.failed.push((name, format!("{e:#}")));

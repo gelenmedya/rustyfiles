@@ -233,7 +233,7 @@ fn ut_extra(unix: Option<u32>) -> Vec<u8> {
 }
 
 /// Local header. `zip64`: sizes go in a ZIP64 extra field (0xFFFFFFFF in the header).
-fn local_header(w: &Written, zip64: bool) -> Vec<u8> {
+fn local_header(w: &Written, zip64: bool) -> Result<Vec<u8>> {
     let mut extra = ut_extra(w.unix);
     let (s32, p32) = if zip64 {
         let mut z = Le::default();
@@ -243,6 +243,8 @@ fn local_header(w: &Written, zip64: bool) -> Vec<u8> {
     } else {
         (w.size as u32, w.packed as u32)
     };
+    let name_len = u16::try_from(w.name.len()).context("ZIP girdi adı çok uzun (65535 bayt üstü)")?;
+    let extra_len = u16::try_from(extra.len()).context("ZIP ek alan verisi çok uzun (65535 bayt üstü)")?;
     let mut h = Le::default();
     h.u32(0x0403_4b50)
         .u16(if zip64 { 45 } else { 20 })
@@ -253,14 +255,14 @@ fn local_header(w: &Written, zip64: bool) -> Vec<u8> {
         .u32(w.crc)
         .u32(p32)
         .u32(s32)
-        .u16(w.name.len() as u16)
-        .u16(extra.len() as u16)
+        .u16(name_len)
+        .u16(extra_len)
         .bytes(&w.name)
         .bytes(&extra);
-    h.0
+    Ok(h.0)
 }
 
-fn central_entry(w: &Written, force64: bool) -> Vec<u8> {
+fn central_entry(w: &Written, force64: bool) -> Result<Vec<u8>> {
     let mut z = Le::default();
     let big_size = force64 || w.size >= U32_MAX;
     let big_packed = force64 || w.packed >= U32_MAX;
@@ -281,6 +283,8 @@ fn central_entry(w: &Written, force64: bool) -> Vec<u8> {
         x.u16(1).u16(z.0.len() as u16).bytes(&z.0);
         extra.extend_from_slice(&x.0);
     }
+    let name_len = u16::try_from(w.name.len()).context("ZIP girdi adı çok uzun (65535 bayt üstü)")?;
+    let extra_len = u16::try_from(extra.len()).context("ZIP ek alan verisi çok uzun (65535 bayt üstü)")?;
     let pick = |big: bool, v: u64| if big { U32_MAX as u32 } else { v as u32 };
     let mut h = Le::default();
     h.u32(0x0201_4b50)
@@ -293,8 +297,8 @@ fn central_entry(w: &Written, force64: bool) -> Vec<u8> {
         .u32(w.crc)
         .u32(pick(big_packed, w.packed))
         .u32(pick(big_size, w.size))
-        .u16(w.name.len() as u16)
-        .u16(extra.len() as u16)
+        .u16(name_len)
+        .u16(extra_len)
         .u16(0)
         .u16(0)
         .u16(0)
@@ -302,7 +306,7 @@ fn central_entry(w: &Written, force64: bool) -> Vec<u8> {
         .u32(pick(big_off, w.offset))
         .bytes(&w.name)
         .bytes(&extra);
-    h.0
+    Ok(h.0)
 }
 
 /// Writes `items` as a ZIP to `part`. `force64` (tests) writes every ZIP64 record.
@@ -337,7 +341,7 @@ pub(crate) fn write(items: &[Item], part: &mut crate::Part, level: u32, ctx: &mu
                 };
                 ctx.current = item.name.clone();
                 if item.is_dir {
-                    out.put(&local_header(&w, force64))?;
+                    out.put(&local_header(&w, force64)?)?;
                 } else if pool.in_memory(i) {
                     let Some(p) = pool.take(i, ctx.cancelled) else {
                         ctx.was_cancelled = true;
@@ -346,7 +350,7 @@ pub(crate) fn write(items: &[Item], part: &mut crate::Part, level: u32, ctx: &mu
                     let p = p?;
                     (w.method, w.crc, w.size, w.packed) = (p.method, p.crc, p.size, p.data.len() as u64);
                     let zip64 = force64 || w.size >= U32_MAX || w.packed >= U32_MAX;
-                    out.put(&local_header(&w, zip64))?;
+                    out.put(&local_header(&w, zip64)?)?;
                     out.put(&p.data).with_context(|| crate::tr::tr("Yazılamadı: {path}").replace("{path}", &shown))?;
                     drop(p);
                     pool.release(i);
@@ -467,10 +471,10 @@ impl Queue {
         let (mut w, _) = self.waiting.pop_front().unwrap();
         w.offset = out.pos;
         match packed {
-            None => out.put(&local_header(&w, false))?,
+            None => out.put(&local_header(&w, false)?)?,
             Some(p) => {
                 (w.method, w.crc, w.size, w.packed) = (p.method, p.crc, p.size, p.data.len() as u64);
-                out.put(&local_header(&w, w.size >= U32_MAX || w.packed >= U32_MAX))?;
+                out.put(&local_header(&w, w.size >= U32_MAX || w.packed >= U32_MAX)?)?;
                 out.put(&p.data).with_context(|| crate::tr::tr("Yazılamadı: {path}").replace("{path}", shown))?;
             }
         }
@@ -483,7 +487,7 @@ impl Queue {
 fn central<W: Write + Seek>(out: &mut Out<W>, written: &[Written], force64: bool) -> Result<()> {
     let cd_start = out.pos;
     for w in written {
-        out.put(&central_entry(w, force64))?;
+        out.put(&central_entry(w, force64)?)?;
     }
     let cd_size = out.pos - cd_start;
     let n = written.len() as u64;
@@ -507,7 +511,7 @@ fn central<W: Write + Seek>(out: &mut Out<W>, written: &[Written], force64: bool
 fn stream_big<W: Write + Seek>(out: &mut Out<W>, w: &mut Written, src: &mut dyn Read, shown: &str, level: u32, ctx: &mut CompressCtx) -> Result<()> {
     // ZIP64 header layout from the start, so the patch has room for any size
     w.method = if level == 0 { STORED } else { DEFLATE };
-    let header = local_header(w, true);
+    let header = local_header(w, true)?;
     out.put(&header)?;
     let data_start = out.pos;
     let mut crc = crc32fast::Hasher::new();
@@ -542,7 +546,7 @@ fn stream_big<W: Write + Seek>(out: &mut Out<W>, w: &mut Written, src: &mut dyn 
     let end = out.w.seek(SeekFrom::Current(0))?;
     out.pos = end;
     (w.crc, w.size, w.packed) = (crc.finalize(), size, end - data_start);
-    let patched = local_header(w, true);
+    let patched = local_header(w, true)?;
     debug_assert_eq!(patched.len(), header.len());
     out.w.seek(SeekFrom::Start(w.offset))?;
     out.w.write_all(&patched)?;

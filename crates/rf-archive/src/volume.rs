@@ -149,10 +149,7 @@ impl Seek for VolumeReader {
             SeekFrom::End(d) => self.total as i128 + d as i128,
             SeekFrom::Current(d) => self.pos as i128 + d as i128,
         };
-        if new < 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negatif konum"));
-        }
-        self.pos = new as u64;
+        self.pos = u64::try_from(new).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "konum taşması"))?;
         Ok(self.pos)
     }
 }
@@ -290,7 +287,7 @@ impl VolumeWriter {
                 }
             }
             for (from, to) in &names {
-                fs::rename(from, to).map_err(|e| at_path(e, to))?;
+                crate::rename_new(from, to).map_err(|e| at_path(e, to))?;
                 renamed += 1;
             }
             Ok(())
@@ -347,10 +344,7 @@ impl Seek for VolumeWriter {
             SeekFrom::End(d) => self.len as i128 + d as i128,
             SeekFrom::Current(d) => self.pos as i128 + d as i128,
         };
-        if new < 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negatif konum"));
-        }
-        self.pos = new as u64;
+        self.pos = u64::try_from(new).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "konum taşması"))?;
         Ok(self.pos)
     }
 }

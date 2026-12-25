@@ -693,7 +693,10 @@ pub fn checkout(root: &Path, branch: &str, mode: CheckoutMode) -> Result<()> {
             }
             if let Err(e) = switch_to(root, &target, false) {
                 if dirty {
-                    let _ = run_git(root, &["stash", "pop"]);
+                    match run_git(root, &["stash", "pop"]) {
+                        Ok(out) if out.status.success() => {}
+                        _ => return Err(e.context("rollback git stash pop failed; changes remain in git stash list")),
+                    }
                 }
                 return Err(e);
             }

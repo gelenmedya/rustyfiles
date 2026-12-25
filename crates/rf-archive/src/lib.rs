@@ -815,17 +815,26 @@ fn list_stored(path: &Path, opts: &Options) -> Result<Vec<ArchiveEntry>> {
         Kind::SevenZ if opened.is_some() => Ok(own_entries(&opened.unwrap())),
         Kind::SevenZ => {
             let ar = open_7z_archive(path, opts)?;
+            let is_enc = |idx: usize| -> bool {
+                ar.stream_map
+                    .file_block_index
+                    .get(idx)
+                    .and_then(|b| *b)
+                    .and_then(|b| ar.blocks.get(b))
+                    .is_some_and(|blk| blk.coders.iter().any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256))
+            };
             Ok(ar
                 .files
                 .iter()
-                .filter(|e| !e.is_anti_item)
-                .map(|e| ArchiveEntry {
+                .enumerate()
+                .filter(|(_, e)| !e.is_anti_item)
+                .map(|(idx, e)| ArchiveEntry {
                     path: e.name.clone(),
                     size: if e.is_directory { 0 } else { e.size },
                     packed: e.compressed_size,
                     is_dir: e.is_directory,
                     modified_ms: nt_mtime(e).map_or(0, mtime_ms),
-                    encrypted: false,
+                    encrypted: is_enc(idx),
                 })
                 .collect())
         }
@@ -922,9 +931,18 @@ pub fn needs_password(path: &Path) -> Result<bool> {
 /// check byte — the rare false positive surfaces later as a CRC error mapped to `Wrong`).
 pub fn check_password(path: &Path, opts: &Options) -> Result<()> {
     let kind = kind_of(path).with_context(|| crate::tr::tr("Desteklenmeyen arşiv türü: {path}").replace("{path}", &path.display().to_string()))?;
+    let opened = match kind {
+        Kind::Zip => own_zip(path, opts),
+        Kind::SevenZ => own_archive(path, opts)?,
+        _ => None,
+    };
     match kind {
-        Kind::Zip if own_zip(path, opts).is_some() => {
-            own_zip(path, opts).unwrap().verify_password().map_err(own::map_err)
+        Kind::Zip if opened.is_some() => {
+            if let Some(a) = opened {
+                a.verify_password().map_err(own::map_err)
+            } else {
+                Ok(())
+            }
         }
         Kind::Zip => {
             let Some(pw) = opts.password.as_deref() else { return Err(PasswordError::Required.into()) };
@@ -947,7 +965,13 @@ pub fn check_password(path: &Path, opts: &Options) -> Result<()> {
             Ok(())
         }
         Kind::Rar => rar::check_password(path, opts),
-        Kind::SevenZ if own_archive(path, opts)?.is_some() => own_archive(path, opts)?.unwrap().verify_password().map_err(own::map_err),
+        Kind::SevenZ if opened.is_some() => {
+            if let Some(a) = opened {
+                a.verify_password().map_err(own::map_err)
+            } else {
+                Ok(())
+            }
+        }
         _ => list_with(path, opts).map(|_| ()),
     }
 }
@@ -1378,7 +1402,13 @@ fn extract_aside(
     });
     // stopped: where the result belongs is known only at the end, so what was written goes to the archive's own folder
     if res.is_err() && fs::remove_dir(&work).is_err() && work.exists() {
-        let _ = place_dir(&work, &named_dir(archive, into), &mut 0);
+        let fallback = named_dir(archive, into);
+        if let Err(pe) = place_dir(&work, &fallback, &mut 0) {
+            eprintln!("rustyfiles: failed to salvage partial extraction {}: {pe:#}", work.display());
+            if let Err(re) = fs::remove_dir_all(&work) {
+                eprintln!("rustyfiles: failed to clean up temporary extraction {}: {re}", work.display());
+            }
+        }
     }
     res
 }
@@ -1704,7 +1734,7 @@ fn extract_tar(
     let mut ex = Extractor::new(dest, total, Some(counter.clone()), progress, cancelled).only(Only::new(opts));
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter)?);
     // small files are written by a pool while the stream keeps decoding (see parwrite)
-    let pw = parwrite::ParWriter::new(parwrite::threads());
+    let pw = parwrite::ParWriter::new(parwrite::threads())?;
     // bytes of the small members already handed to the pool (those writers never see `Options`)
     let mut pooled = 0u64;
     let res = (|| -> Result<()> {
@@ -1810,7 +1840,10 @@ fn collect(sources: &[PathBuf], skip: &[PathBuf]) -> Result<Vec<Item>> {
     let skip_names: Vec<_> = skip.iter().filter_map(|p| p.file_name().map(|n| n.to_os_string())).collect();
     let skip_canon: Vec<PathBuf> = skip
         .iter()
-        .filter_map(|p| Some(fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
+        .filter_map(|p| {
+            let parent = p.parent().filter(|par| !par.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Some(fs::canonicalize(parent).ok()?.join(p.file_name()?))
+        })
         .collect();
     let is_skipped = |p: &Path| -> bool {
         let Some(n) = p.file_name() else { return false };
@@ -2004,7 +2037,7 @@ pub fn compress_with(
                 Part::One(file, _) => {
                     drop(file);
                     let archive_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-                    fs::rename(&part_path, &final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
+                    rename_new(&part_path, &final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
                     (final_path.clone(), archive_bytes)
                 }
                 Part::Split(parts) => {

@@ -748,7 +748,12 @@ pub fn copy_tags(source: &Path, dest: &Path, format: AudioFormat) -> anyhow::Res
     if tag.is_empty() {
         return Ok(());
     }
-    tag.save_to_path(dest, lofty::config::WriteOptions::default()).map_err(|e| anyhow::anyhow!("tags: {e}"))
+    if let Err(e) = tag.save_to_path(dest, lofty::config::WriteOptions::default()) {
+        // Avoid leaving a half-mutated destination file if tag writing fails.
+        let _ = std::fs::remove_file(dest);
+        return Err(anyhow::anyhow!("tags: {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

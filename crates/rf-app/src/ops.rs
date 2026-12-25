@@ -569,8 +569,10 @@ async fn move_on_server(urls: Vec<String>, copies: Vec<PathBuf>, url: String, th
     let _ = cx.update(|cx| {
         crate::status_center::start(cx, t!("Moving on the SFTP server").to_string(), move |_| {
             let r = rf_win::sftp::move_into(&urls, &url);
-            for p in &copies {
-                let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            if r.is_ok() {
+                for p in &copies {
+                    let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+                }
             }
             let _ = tx.send(());
             r.map(|()| true).map_err(Into::into)
@@ -1209,20 +1211,40 @@ impl FolderView {
         // An archive file itself splits as its own root (an empty inner path): that is a plain
         // file to delete (#11: deleting a .zip asked to delete "" from inside it and failed)
         let inside = |p: &PathBuf| crate::archive_view::split_inside(p);
-        if let Some((archive, _)) = inside(&paths[0]) {
-            let inners: Vec<String> = paths
-                .iter()
-                .filter_map(|p| inside(p).filter(|(a, _)| *a == archive))
-                .map(|(_, i)| i.to_string_lossy().replace('\\', "/"))
-                .collect();
-            let what = if inners.len() == 1 { format!("\"{}\"", inners[0].rsplit('/').next().unwrap_or_default()) } else { crate::i18n::items(inners.len()) };
+        let mut archive_groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let mut plain_paths: Vec<PathBuf> = Vec::new();
+        for p in &paths {
+            if let Some((archive, inner)) = inside(p) {
+                let entry = inner.to_string_lossy().replace('\\', "/");
+                if let Some((_, list)) = archive_groups.iter_mut().find(|(a, _)| *a == archive) {
+                    list.push(entry);
+                } else {
+                    archive_groups.push((archive, vec![entry]));
+                }
+            } else {
+                plain_paths.push(p.clone());
+            }
+        }
+        if !archive_groups.is_empty() {
+            let total: usize = archive_groups.iter().map(|(_, list)| list.len()).sum();
+            let what = if total == 1 {
+                format!("\"{}\"", archive_groups[0].1[0].rsplit('/').next().unwrap_or_default())
+            } else {
+                crate::i18n::items(total)
+            };
+            let mut message = format!("{what} {}", t!("arşivden kalıcı olarak silinecek."));
+            if !plain_paths.is_empty() {
+                message.push_str(&format!(" ({} non-archive item(s) skipped)", plain_paths.len()));
+            }
             crate::prompt::show(
                 t!("Arşivden silinsin mi?"),
-                Some(format!("{what} {}", t!("arşivden kalıcı olarak silinecek."))),
+                Some(message),
                 None,
                 vec![
                     crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
-                        crate::archive_view::delete_inside(cx, archive.clone(), inners.clone());
+                        for (archive, inners) in &archive_groups {
+                            crate::archive_view::delete_inside(cx, archive.clone(), inners.clone());
+                        }
                         Ok(())
                     }),
                     crate::prompt::Button::cancel(),
@@ -1369,11 +1391,20 @@ impl FolderView {
                 self.expect_new_item_listed(name, open_rename);
             } else {
                 let name = crate::archive_view::unique_name(t!("Yeni metin belgesi"), ".txt", &taken);
-                let tmp = std::env::temp_dir().join(format!("rustyfiles-new-{}", std::process::id()));
+                static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let tmp = std::env::temp_dir().join(format!("rustyfiles-new-{}-{seq}", std::process::id()));
                 let file = tmp.join(&name);
-                if std::fs::create_dir_all(&tmp).and_then(|_| std::fs::write(&file, b"")).is_ok() {
-                    crate::archive_view::add_into(cx, archive, std::path::PathBuf::from(inner), vec![file]);
-                    self.expect_new_item_listed(name, open_rename);
+                match std::fs::create_dir(&tmp).and_then(|_| std::fs::write(&file, b"")) {
+                    Ok(()) => {
+                        crate::archive_view::add_into_and_clean(cx, archive, std::path::PathBuf::from(inner), vec![file], Some(tmp));
+                        self.expect_new_item_listed(name, open_rename);
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&tmp);
+                        log::warn!("failed to create temp file for archive entry {name}: {e}");
+                        self.show_error(format!("{}: {e}", t!("Oluşturulamadı")), cx);
+                    }
                 }
             }
             return;

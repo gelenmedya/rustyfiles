@@ -67,7 +67,7 @@ pub fn set_created(file: &std::fs::File, t: SystemTime) {
 pub fn filetime_to_systemtime(ft: FILETIME) -> Option<SystemTime> {
     let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
     let since = ticks.checked_sub(EPOCH_DIFF_TICKS)?;
-    Some(UNIX_EPOCH + Duration::from_nanos(since.checked_mul(100)?))
+    UNIX_EPOCH.checked_add(Duration::new(since / 10_000_000, ((since % 10_000_000) * 100) as u32))
 }
 
 /// DOS local time fields -> `SystemTime` (UTC based).

@@ -1445,6 +1445,11 @@ pub fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(convert_audio::run(&rest));
     }
+    // `--doc-helper <file> <format> [template]`: one document converted in a process of its own (see convert_documents)
+    if convert_documents::is_arg(std::env::args().nth(1).as_deref()) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(convert_documents::run(&rest));
+    }
     // `--convert-video-helper <source> <new file> ...`: the process that converts one video with Windows' Media Foundation, nothing
     // else (see convert_video): no window, no settings, no logging; it answers on stdout and ends with the file
     if convert_video_helper::is_arg(std::env::args().nth(1).as_deref()) {

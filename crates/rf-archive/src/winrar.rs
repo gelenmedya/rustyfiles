@@ -262,14 +262,17 @@ fn run_rar(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 let _ = std::fs::remove_file(dest);
                 return Err(anyhow::Error::new(e).context("Rar.exe izlenemedi"));
             }
         }
     };
     let code = status.code().unwrap_or(-1);
-    // 0 = success, 1 = warning (e.g. a locked file was skipped; the archive is still valid)
-    if code != 0 && code != 1 {
+    // 0 = success; 1 = warning (e.g. a locked file was skipped; log rather than silently claiming full success).
+    if code == 1 {
+        eprintln!("rustyfiles: Rar.exe completed with warning (code 1): some files may have been skipped for {}", dest.display());
+    } else if code != 0 {
         let _ = std::fs::remove_file(dest);
         bail!("{} (kod {code})", exit_message(code));
     }

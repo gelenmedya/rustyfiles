@@ -489,7 +489,11 @@ pub(crate) fn extract(
         sh.reporting.store(0, Ordering::Relaxed);
     };
     // a solid archive decodes on one thread, which would also create every file, one by one
-    let pool = (a.is_solid() && small > 1).then(|| parwrite::ParWriter::new(parwrite::threads().min(small)));
+    let pool = if a.is_solid() && small > 1 {
+        Some(parwrite::ParWriter::new(parwrite::threads().min(small))?)
+    } else {
+        None
+    };
     let result = std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (a, sh) = (&a, &sh);

@@ -739,14 +739,18 @@ fn start_tracked(
 
     let ptx = tx.clone();
     let asking_cancel = cancel.clone();
-    let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
+    let last = std::sync::Mutex::new((Instant::now() - Duration::from_secs(1), None::<String>));
     let mut tracker = Tracker::new(
         Box::new(move |t, d, cur| {
-            // ~20 updates/s max; item names always go through.
-            let mut l = last.lock().unwrap();
-            if cur.is_some() || l.elapsed() >= Duration::from_millis(50) || d >= t {
-                *l = Instant::now();
-                let _ = ptx.unbounded_send(Ev::Progress(t, d, cur));
+            // ~20 updates/s max; preserve the latest item name without flooding the channel.
+            let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+            if cur.is_some() {
+                l.1 = cur;
+            }
+            if l.0.elapsed() >= Duration::from_millis(50) || d >= t {
+                l.0 = Instant::now();
+                let name = l.1.take();
+                let _ = ptx.unbounded_send(Ev::Progress(t, d, name));
             }
         }),
         cancel,
@@ -772,6 +776,7 @@ fn start_tracked(
     }));
     let htx = tx.clone();
     let held_cancel = tracker.cancel.clone();
+    let room_asking = asking.clone();
     tracker.in_use = Some(Box::new(move |items, held| {
         let (rtx, rrx) = std::sync::mpsc::channel();
         if htx.unbounded_send(Ev::InUse(items.to_vec(), held, rtx)).is_err() {
@@ -797,13 +802,16 @@ fn start_tracked(
         if rtx.unbounded_send(Ev::NoRoom(folder.to_path_buf(), need, free, atx)).is_err() {
             return NoRoom::Cancel;
         }
-        loop {
+        room_asking.store(true, Ordering::Relaxed);
+        let answer = loop {
             match arx.recv_timeout(Duration::from_millis(200)) {
-                Ok(answer) => return answer,
+                Ok(answer) => break answer,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !room_cancel.load(Ordering::Relaxed) => {}
-                Err(_) => return NoRoom::Cancel,
+                Err(_) => break NoRoom::Cancel,
             }
-        }
+        };
+        room_asking.store(false, Ordering::Relaxed);
+        answer
     }));
     let ttx = tx.clone();
     tracker.retitle = Some(Box::new(move |title| {
@@ -1317,11 +1325,18 @@ fn transfer_now(
                     None => &no_ask,
                 };
                 let Some(plan) = plan_upload(&sources, &dest, &there, &same, ask) else { return Ok(false) };
-                for (s, name) in &plan {
-                    rf_win::remote::upload_tree_as(s, &url, name)?;
+                let mut sent = Vec::with_capacity(plan.len());
+                for (s, name) in plan {
+                    if t.cancel.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    rf_win::remote::upload_tree_as(&s, &url, &name)?;
+                    sent.push(s);
+                }
+                if t.cancel.load(Ordering::Relaxed) {
+                    return Ok(false);
                 }
                 // (a move takes away here only what went up: what was skipped stays)
-                let sent: Vec<std::path::PathBuf> = plan.into_iter().map(|(s, _)| s).collect();
                 if kind == Transfer::Move && !sent.is_empty() {
                     fileops::delete(&sent, false)?;
                 }
@@ -1798,7 +1813,7 @@ fn archive_progress(t: &Tracker) -> impl FnMut(rf_archive::Progress) + '_ {
     move |p: rf_archive::Progress| {
         wait_while_paused(&t.paused, &t.cancel);
         let total = p.total_bytes.max(1);
-        let done = (p.done_bytes.min(total) * 1000 / total) as u32;
+        let done = (u128::from(p.done_bytes.min(total)) * 1000 / u128::from(total)) as u32;
         // the bytes too, for a speed in MB/s
         t.bytes.set(p.done_bytes, p.total_bytes);
         (t.on_progress)(1000, done, Some(p.current))
@@ -2248,7 +2263,7 @@ pub fn convert_archives(cx: &mut App, sources: Vec<std::path::PathBuf>, format: 
             // (each archive is its share of the bar)
             let mut prog = |p: rf_archive::Progress| {
                 let total = p.total_bytes.max(1);
-                let done = ((i * 1000 + p.done_bytes.min(total) * 1000 / total) / n.max(1)) as u32;
+                let done = ((u128::from(i) * 1000 + u128::from(p.done_bytes.min(total)) * 1000 / u128::from(total)) / u128::from(n.max(1))) as u32;
                 (t.on_progress)(1000, done, Some(p.current));
             };
             match rf_archive::convert(source, format, 5, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
@@ -2465,10 +2480,6 @@ pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent:
 
 fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
     let record = matches!(history, DeleteHistory::Record);
-    // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
-    for p in &paths {
-        crate::places::pins_follow(cx, p, None);
-    }
     let title = if permanent {
         format!("{} {}", t!("Kalıcı olarak siliniyor:"), named(&paths))
     } else {
@@ -2485,6 +2496,11 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
+        for p in &deleted {
+            if std::fs::symlink_metadata(p).is_err() {
+                crate::places::pins_follow(cx, p, None);
+            }
+        }
         crate::disk_usage::forget_deleted(cx, deleted.clone());
         // what was deleted leaves the tags (only what is really gone: a part that failed keeps its tags)
         crate::tags::forget_deleted(cx, deleted);
