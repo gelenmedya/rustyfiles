@@ -1685,6 +1685,7 @@ fn session_text(loc: &Location) -> String {
         Location::Search { root, .. } => root.to_string_lossy().into_owned(),
         Location::RecycleBin => "shell:RecycleBinFolder".into(),
         Location::Downloads => "rustyfiles:downloads".into(),
+        Location::Box => "rustyfiles:box".into(),
         // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
         Location::Settings => "rustyfiles:settings".into(),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
@@ -2885,7 +2886,7 @@ mod search_history_tests {
 
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
-    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::WhatsNew)
+    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::Box | Location::WhatsNew)
 }
 
 /// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
@@ -6009,6 +6010,14 @@ impl Workspace {
         }
         // HyperDownload's page asked for in a tab while another tab shows it: that tab comes to the front (issue 1412)
         if matches!(loc, Location::Downloads)
+            && let Some(ix) = self.tab_showing(&loc, cx)
+            && ix != self.active
+        {
+            self.activate(ix, window, cx);
+            return;
+        }
+        // the collection box page is one per window too: asked for again, its tab comes to the front
+        if matches!(loc, Location::Box)
             && let Some(ix) = self.tab_showing(&loc, cx)
             && ix != self.active
         {
@@ -11227,6 +11236,23 @@ impl Workspace {
         // HyperDownload and the Recycle Bin: at the bottom above Settings, in the list under the tags, or the Recycle Bin pinned
         // among folders (Settings › Appearance › Sidebar sections, PR 847)
         let mut bottom: Vec<AnyElement> = Vec::new();
+        // The desktop collection box page, always there: a page of rustyfiles itself, above the Recycle Bin
+        {
+            let row = self.sidebar_item(
+                "sb-box".into(),
+                L::Inbox,
+                p.accent,
+                t!("Koleksiyon kutusu").into(),
+                Location::Box,
+                cur == Location::Box,
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            );
+            bottom.push(row.into_any_element());
+        }
         // HyperDownload's page, when the add-on is installed (above the Recycle Bin)
         if bin_layout.hd_in_list || bin_layout.hd_at_bottom {
             let row = self.sidebar_item(
@@ -16393,6 +16419,7 @@ mod picker_single_pane_tests {
         assert!(!can_sort_or_filter(&Location::RecycleBin));
         assert!(!can_sort_or_filter(&Location::Settings));
         assert!(!can_sort_or_filter(&Location::Downloads));
+        assert!(!can_sort_or_filter(&Location::Box), "the box has its own search and sort");
 
         assert!(!filter_button_enabled(false, &Location::Home));
         assert!(filter_button_enabled(true, &Location::Home));
@@ -16534,7 +16561,7 @@ mod picker_single_pane_tests {
         assert!(!super::click_opens_tab(true, true, &here, &there, false), "an Open / Save dialog goes there");
         assert!(!super::click_opens_tab(true, false, &here, &here, false), "the place in front");
         assert!(super::click_opens_tab(true, false, &here, &Location::Home, false));
-        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::WhatsNew] {
+        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::Box, Location::WhatsNew] {
             assert!(!super::click_opens_tab(true, false, &here, &page, false));
         }
     }
@@ -16546,7 +16573,7 @@ mod picker_single_pane_tests {
         assert!(super::should_reuse_tab(&folder, true));
         assert!(!super::should_reuse_tab(&Location::Home, false));
         assert!(!super::should_reuse_tab(&Location::Home, true));
-        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::WhatsNew] {
+        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::Box, Location::WhatsNew] {
             assert!(super::should_reuse_tab(&page, false));
             assert!(super::should_reuse_tab(&page, true));
         }

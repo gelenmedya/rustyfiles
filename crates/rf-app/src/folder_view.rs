@@ -2377,6 +2377,8 @@ pub struct FolderView {
     disk_usage: Option<Entity<crate::disk_usage::DiskUsageView>>,
     /// HyperDownload's page, while this view shows it.
     pub(crate) downloads: Option<Entity<crate::downloads_view::DownloadsView>>,
+    /// The desktop collection box page, while this view shows it.
+    box_page: Option<Entity<crate::box_view::BoxView>>,
     /// Git status of the repository containing this folder (if any).
     pub git: Option<Arc<rf_win::git::GitStatus>>,
     /// Last commit per child of the current folder (commit columns), keyed by name.
@@ -2911,6 +2913,7 @@ impl FolderView {
             _bin_sub: None,
             disk_usage: None,
             downloads: None,
+            box_page: None,
             git: None,
             git_commits: None,
             column_cache: Default::default(),
@@ -3011,6 +3014,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::Box => L::Inbox,
             Location::WhatsNew => L::Sparkles,
             Location::Path(p) if rf_core::hyperdrive::is_cloud(p) => L::Cloud,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
@@ -9257,7 +9261,7 @@ impl FolderView {
         // Settings → "tc_keys", Total Commander's keys: Space marks or unmarks the item under the cursor (it stays), * marks all or
         // none, F3 is the preview (Space's, upstream). The list has the keyboard here, so a text box never gets these; a name being
         // typed ahead keeps its Space.
-        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew);
+        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::Box | Location::WhatsNew);
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             let star = ev.keystroke.key_char.as_deref() == Some("*");
@@ -10095,7 +10099,7 @@ impl FolderView {
         let handle = match self.location() {
             // (the What's new page scrolls with the same handle: only the shown page's tab draws it)
             Location::Settings | Location::WhatsNew => self.settings_scroll.clone(),
-            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::Box | Location::RecycleBin => return,
             _ if self.view_mode == ViewMode::Columns => return,
             _ => self.scroll.0.borrow().base_handle.clone(),
         };
@@ -15538,6 +15542,27 @@ impl Render for FolderView {
                     }
                 };
                 self.wrap_nav_anim(div().size_full().child(dv).into_any_element(), true)
+            }
+            Location::Box => {
+                let bv = match &self.box_page {
+                    Some(bv) => bv.clone(),
+                    None => {
+                        let images = self.images.clone();
+                        let bv = cx.new(|cx| crate::box_view::BoxView::new(images, cx));
+                        cx.subscribe_in(&bv, window, |this, _, ev: &crate::box_view::BoxEvent, _window, cx| match ev {
+                            crate::box_view::BoxEvent::Reveal(path) => {
+                                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                                    this.set_reselect(name.to_string_lossy().into_owned());
+                                    this.navigate(Location::Path(parent.to_path_buf()), cx);
+                                }
+                            }
+                        })
+                        .detach();
+                        self.box_page = Some(bv.clone());
+                        bv
+                    }
+                };
+                self.wrap_nav_anim(div().size_full().child(bv).into_any_element(), true)
             }
             Location::WhatsNew => {
                 // (no slide of the tab's content on top: the page enters by itself, a stagger of its parts)

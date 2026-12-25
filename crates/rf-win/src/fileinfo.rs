@@ -229,6 +229,15 @@ pub fn set_flags(path: &Path, readonly: Option<bool>, hidden: Option<bool>) -> s
     unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(a)) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
 }
 
+/// Copies one file and keeps its last-write time and attributes, the way Explorer's own move does across volumes
+/// (`std::fs::copy` resets the modified time). Fails when `dst` already exists.
+pub fn copy_file_keep_meta(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use windows::Win32::Storage::FileSystem::CopyFileW;
+    let (a, b) = (crate::wide::long_path(src), crate::wide::long_path(dst));
+    unsafe { CopyFileW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), true) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
 pub const ARCHIVE: u32 = 0x20;
 pub const NOT_INDEXED: u32 = 0x2000;
 pub const COMPRESSED: u32 = 0x800;

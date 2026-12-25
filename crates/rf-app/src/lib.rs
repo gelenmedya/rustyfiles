@@ -197,6 +197,7 @@ mod recycle_groups;
 mod recycle_settings_view;
 mod recycle_text;
 mod recycle_view;
+mod box_view;
 mod rtl;
 mod whats_new;
 pub(crate) mod toolbar_layout;
