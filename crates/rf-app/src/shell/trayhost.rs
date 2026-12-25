@@ -146,6 +146,8 @@ pub fn on_settings(cx: &mut App) {
         Action::Stop => stop(cx),
         Action::Nothing => {}
     }
+    // (other programs' taskbar widgets stand in this host's window: they are looked for only while it runs)
+    crate::dock::guest_lane::sync(cx);
 }
 
 /// Destroys the window (first), asks programs to add their icons again, and ends the reporting thread. Safe to call at any time.
@@ -154,6 +156,8 @@ pub fn stop(cx: &mut App) {
         return;
     }
     crate::dock::parts_status::note(crate::dock::parts::Part::TrayHost, None);
+    // the taskbar widgets go back into the host's window while there is one
+    crate::dock::guest_lane::stop(cx);
     let TrayGlobal { feed, mut host, view, log_only, quit } = cx.remove_global::<TrayGlobal>();
     drop(quit);
     // the strip stops reading the model, and is told it is gone, before the host's window goes

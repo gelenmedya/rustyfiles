@@ -501,6 +501,14 @@ fn glass_and_unit(cx: &App) -> Option<(Rect, f32)> {
     Some((host::current_glass_rect_on(host::MonId::HOME, Kind::Right, cx)?, host::side_unit_on(host::MonId::HOME, cx)?))
 }
 
+/// [`glass_and_unit`] from where the strip begins: the lane of other programs' taskbar widgets stands before it (`guest_lane`; none with
+/// its setting off, and none on a dock at the side).
+fn strip_glass_and_unit(cx: &App) -> Option<(Rect, f32)> {
+    let (glass, unit) = glass_and_unit(cx)?;
+    let lane = super::guest_lane::extra(super::guest_lane::block_on(host::MonId::HOME, cx));
+    Some((Rect { left: glass.left + device_px(lane, unit), ..glass }, unit))
+}
+
 /// What the strip shows now, for the right island's empty-glass test (`empty.rs`): `None` without a strip.
 pub fn shape(cx: &App) -> Option<super::empty::TrayShape> {
     let st = cx.try_global::<TrayState>()?;
@@ -522,7 +530,7 @@ fn panel_limits(st: &TrayState, cx: &App) -> ts::OvfLimits {
 /// Where a source is on the screen now, device px.
 fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
-    let (glass, unit) = glass_and_unit(cx)?;
+    let (glass, unit) = strip_glass_and_unit(cx)?;
     let edge = host::dock_edge(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
@@ -581,7 +589,7 @@ thread_local! {
 pub fn report_rects(cx: &App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let Some(snap) = &st.snap else { return };
-    let Some((glass, unit)) = glass_and_unit(cx) else { return };
+    let Some((glass, unit)) = strip_glass_and_unit(cx) else { return };
     let edge = host::dock_edge(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
@@ -1026,7 +1034,7 @@ fn sync_tip_block(cx: &mut App) {
 
 fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     let st = cx.try_global::<TrayState>()?;
-    let (glass, unit) = glass_and_unit(cx)?;
+    let (glass, unit) = strip_glass_and_unit(cx)?;
     let edge = host::dock_edge(cx);
     if edge == rf_win::dock::layout::DockEdge::Right {
         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {

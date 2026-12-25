@@ -53,6 +53,7 @@
 //! | `grow_panels` | which panel a press on a button of the right island's row leads to (close, hand over, wait), the grown rectangle of a panel or why it must open the ordinary way, where the panel's content stands in the glass | all of it |
 //! | `thin` | the thin dock: while a maximised window is on the dock's monitor the middle island has the side islands' height, grows back near the pointer; thin or full from (setting, window, pointer, something open), the band's thickness and when it may change, "near", which windows count, the numbers between thin and full | all of it |
 //! | `zoomwatch` | the placement events that say a window was maximised or restored (only while the thin dock's setting is on) and the walk over the windows that answers "is one maximised on this monitor" | the rules are in `thin` |
+//! | `guests` | other programs' taskbar widgets, found in the tray host's window and shown over the place the right island keeps for them | the places, how many fit |
 //! | `startapps` | start an app of "All apps", as administrator (the user's click), find its program (shell thread) | - |
 //!
 //! HOW THE APP USES IT (the order that works):
@@ -93,6 +94,7 @@ pub mod ghost;
 pub mod grow;
 pub mod hyperisland;
 pub mod grow_panels;
+pub mod guests;
 pub mod hit;
 pub mod hover;
 pub mod icon_shadow;

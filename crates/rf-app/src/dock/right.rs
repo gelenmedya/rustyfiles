@@ -326,7 +326,7 @@ impl RightIsland {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let u = |v: f32| rf_win::dock::layout::px(v, unit);
-        Some((glass.left + u(plan::SIDE_PAD + self.tray_extra), u(plan::BUTTON + plan::RIGHT_GAP), u(plan::BUTTON), glass))
+        Some((glass.left + u(plan::SIDE_PAD + self.lane(cx) + self.tray_extra), u(plan::BUTTON + plan::RIGHT_GAP), u(plan::BUTTON), glass))
     }
 
     /// Where the pointer at `cursor` would put a dragged button: `None` when it is away from the island (more than the island's
@@ -445,10 +445,15 @@ impl RightIsland {
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
-            plan::right_width_with(&self.lines, &self.status_widths(cx)) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::right_width_with(&self.lines, &self.status_widths(cx)) + self.lane(cx) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
         }
+    }
+
+    /// What the lane of other programs' taskbar widgets adds at the island's left end (dock units; `guest_lane`): 0 without one.
+    fn lane(&self, cx: &App) -> f32 {
+        super::guest_lane::extra(super::guest_lane::block_on(self.mon, cx))
     }
 
     /// The vertical clock block's length along the edge (dock units): its packed lines' height, never less than the horizontal
@@ -608,11 +613,18 @@ impl RightIsland {
         classify_home_hit(hit, visible, has_chevron, &buttons, for_menu)
     }
 
+    /// The primary monitor's controls up to the bell: the row after the taskbar widgets' lane, when there is one. (The widgets are
+    /// windows of their own and get their clicks themselves.)
+    fn home_controls(&self, clock_width: f32, cx: &App) -> Vec<[f32; 4]> {
+        let lane = self.lane(cx);
+        super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx)).into_iter().map(|[x, y, w, h]| [x + lane, y, w, h]).collect()
+    }
+
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
+            let mut c = self.home_controls(clock_width, cx);
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
@@ -654,7 +666,7 @@ impl RightIsland {
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
-            (super::empty::right_controls_with(clock_w, shape, self.tray_extra, &self.status_widths(cx)), cells)
+            (self.home_controls(clock_w, cx), cells)
         } else {
             (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
         };
@@ -1409,6 +1421,12 @@ impl Render for RightIsland {
         // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); the primary monitor's
         let tray = if home { super::tray_strip::strip_element(pal, cx) } else { None };
 
+        // the free place for other programs' taskbar widgets, before everything else, with the same separator after it
+        let lane = super::guest_lane::block_on(mon, cx);
+        if home {
+            super::guest_lane::seat(lane, cx);
+        }
+
         // (keys are listened to, and focus tracked, only while a strip is drawn)
         let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
@@ -1434,6 +1452,10 @@ impl Render for RightIsland {
                 .size_full()
                 .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
                 .items_center()
+                .when(lane > 0.0, |d| {
+                    d.child(div().flex_shrink_0().w(px((lane + plan::RIGHT_SEP_GAP) * k)))
+                        .child(div().flex_shrink_0().mr(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k)).bg(pal.separator().hsla()))
+                })
                 .children(tray)
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)

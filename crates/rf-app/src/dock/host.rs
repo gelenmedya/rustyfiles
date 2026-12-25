@@ -667,6 +667,13 @@ pub fn current_glass_rect_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
     Some(if kind == Kind::Middle { glass } else { layout::edge_axes(lowered_rect(layout::edge_axes(glass, dock_edge(cx)), dock.side_drop), dock_edge(cx)) })
 }
 
+/// [`current_glass_rect_on`] from the corner of the island's window (its client area) instead of the screen's.
+pub fn current_glass_in_window_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
+    let window = cx.try_global::<Host>()?.dock(mon)?.geo?.placement(kind).window;
+    let g = current_glass_rect_on(mon, kind, cx)?;
+    Some(Rect::new(g.left - window.left, g.top - window.top, g.right - window.left, g.bottom - window.top))
+}
+
 /// [`current_glass_rect_on`] for the dock in use.
 pub fn current_glass_rect(kind: Kind, cx: &App) -> Option<Rect> {
     current_glass_rect_on(active(cx), kind, cx)
@@ -1244,6 +1251,10 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
             for h in hwnds {
                 island::set_visible(h, true);
             }
+        }
+        // (a slide left to run lets the taskbar widgets go itself)
+        if mon.is_home() && !leaving {
+            rf_win::dock::guests::hold(false);
         }
     });
     // a panel above an island hidden for a full-screen program would float on its own. Not for an auto-hidden dock: a panel opens
@@ -2283,6 +2294,10 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     dock.slide_gen = dock.slide_gen.wrapping_add(1);
     dock.sliding = true;
     let this_slide = dock.slide_gen;
+    // (other programs' taskbar widgets do not slide along: they are back when the island stands)
+    if mon.is_home() {
+        rf_win::dock::guests::hold(true);
+    }
     if !down {
         // (up: the windows wait past the edge, or where the slide down left them, and are shown there, then come in)
         let at: Vec<(isize, Rect)> = wins
@@ -2369,6 +2384,9 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                         } else {
                             island::place(h, moved);
                         }
+                    }
+                    if done && mon.is_home() {
+                        rf_win::dock::guests::hold(false);
                     }
                 });
                 if done {

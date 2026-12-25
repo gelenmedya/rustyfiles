@@ -2491,6 +2491,9 @@ pub struct Settings {
     /// panel. The strip grows to the left as far as its icons need, and the island's width follows. A dock that is off by default
     /// (a new setting) and has its own switch on the Dock page and in the island's menu.
     pub dock_tray_all_icons: bool,
+    /// Widgets other programs put on Windows' taskbar (a window they place inside it) are shown at the left end of the right island
+    /// (off; issue 3863, `rf_win::dock::guests`). They are found in the tray host's window, so only while it runs.
+    pub dock_taskbar_widgets: bool,
     /// Turning the mouse wheel over a running app's icon in the dock turns that app's own sound level up or down (on; issue 21).
     pub dock_scroll_volume: bool,
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
@@ -3271,6 +3274,7 @@ impl Default for Settings {
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_all_icons: false,
+            dock_taskbar_widgets: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
             dock_scroll_volume_step: 0,

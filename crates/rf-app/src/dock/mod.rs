@@ -61,6 +61,7 @@ mod gaps;
 mod grow_host;
 mod grow_head;
 mod grow_view;
+pub(crate) mod guest_lane;
 mod host;
 // HyperIsland: the middle island grows upwards for short alerts (a setting, off by default)
 pub(crate) mod hyperisland;

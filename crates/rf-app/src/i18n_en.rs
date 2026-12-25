@@ -733,6 +733,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Enter: Go / Open  ·  Ctrl+Enter: Show in folder  ·  Esc: Close", "Enter: Go / Open  ·  Ctrl+Enter: Show in folder  ·  Esc: Close"),
     ("No matching folders or files", "No matching folders or files"),
     ("Tepsi iki satırda", "Tray in two rows"),
+    ("Programların görev çubuğu araçları Dock'ta", "Other programs' taskbar widgets on the Dock"),
+    ("Bir programın Windows'un görev çubuğuna yerleştirdiği küçük pencere (örneğin namaz vakitleri) sağ adanın sol ucunda görünür. Yalnızca ana monitörde ve Dock alttayken. Araç görünmezse programını yeniden başlatın.", "The small window a program puts on Windows' taskbar (prayer times, for example) is shown at the left end of the right island. Only on the main monitor and while the Dock is at the bottom. If a widget does not appear, restart its program."),
     ("Tüm tepsi simgeleri adada (^ paneli olmadan)", "Every tray icon on the island (no ^ panel)"),
     ("Her programın simgesi adada durur; ^ paneline hiçbiri gitmez. Windows'un kendi “Diğer sistem tepsisi simgeleri” anahtarlarına uyulmaz.", "Every program's icon sits on the island; nothing goes into the ^ panel. Windows' own “Other system tray icons” switches are not followed."),
     ("İkonların altında adlar", "Names under the icons"),

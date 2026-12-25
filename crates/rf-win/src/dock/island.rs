@@ -264,7 +264,10 @@ pub fn make_click_through(hwnd: isize) -> anyhow::Result<()> {
 pub fn place(hwnd: isize, r: Rect) -> bool {
     remember(hwnd, r);
     let o = super::panel::outer_for_client(r, super::panel::frame_insets(hwnd));
-    unsafe { SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), o.left, o.top, o.width().max(1), o.height().max(1), SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING).is_ok() }
+    let placed = unsafe { SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), o.left, o.top, o.width().max(1), o.height().max(1), SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING).is_ok() };
+    // (the taskbar widgets over it go along, and above it again)
+    super::guests::nudge(hwnd);
+    placed
 }
 
 /// Puts the island back above the other topmost windows (a full-screen application or another always-on-top window may have taken
@@ -273,6 +276,7 @@ pub fn raise(hwnd: isize) {
     unsafe {
         let _ = SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    super::guests::nudge(hwnd);
 }
 
 /// Whether `above` is higher in the z order than `below` (among the top-level windows). A read-only look, no message is sent: what a
@@ -314,6 +318,8 @@ pub fn set_visible(hwnd: isize, visible: bool) {
     }
     if visible {
         raise(hwnd);
+    } else {
+        super::guests::nudge(hwnd);
     }
 }
 
