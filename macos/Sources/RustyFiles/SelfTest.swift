@@ -212,6 +212,46 @@ enum SelfTest {
                   "extraStripeRects matches Columns row box geometry and rowH (issue 3600)")
         }
 
+        // Address bar at bottom (issue 3579): off by default, clean non-overlapping chrome layout.
+        do {
+            let defaults = UserDefaults.standard
+            let savedBottom = defaults.object(forKey: "addressBarAtBottom")
+            defaults.removeObject(forKey: "addressBarAtBottom")
+            check(AppSettings.addressBarAtBottom == false,
+                  "addressBarAtBottom defaults to false (issue 3579)")
+            if let savedBottom { defaults.set(savedBottom, forKey: "addressBarAtBottom") } else { defaults.removeObject(forKey: "addressBarAtBottom") }
+
+            let bounds = NSRect(x: 0, y: 0, width: 1200, height: 800)
+            let titleH: CGFloat = 40, navH: CGFloat = 48, sidebarW: CGFloat = 220
+            let rightMargin: CGFloat = 8, bottomSpacer: CGFloat = 8
+
+            let topLayout = BrowserWindowController.chromeLayout(
+                bounds: bounds, titleH: titleH, navH: navH, bookmarksH: 30,
+                sidebarW: sidebarW, cardLeft: sidebarW, cardRightMargin: rightMargin,
+                bottomSpacer: bottomSpacer, stripH: 36, addressAtBottom: false
+            )
+            check(topLayout.navBar.minY == titleH, "top layout places navBar under titleBar (issue 3579)")
+            check(topLayout.bookmarksBar.minY == titleH + navH, "top layout places bookmarksBar under navBar (issue 3579)")
+            check(topLayout.area.minY == titleH + navH + 30, "top layout starts area under bookmarksBar (issue 3579)")
+            check(topLayout.area.maxY <= bounds.height - bottomSpacer - 36, "top layout leaves bottomSpacer and stripH below area (issue 3579)")
+
+            for (bookmarksH, stripH) in [(CGFloat(0), CGFloat(0)), (CGFloat(30), CGFloat(0)), (CGFloat(0), CGFloat(36)), (CGFloat(30), CGFloat(36))] {
+                let bottomLayout = BrowserWindowController.chromeLayout(
+                    bounds: bounds, titleH: titleH, navH: navH, bookmarksH: bookmarksH,
+                    sidebarW: sidebarW, cardLeft: sidebarW, cardRightMargin: rightMargin,
+                    bottomSpacer: bottomSpacer, stripH: stripH, addressAtBottom: true
+                )
+                let label = "bookmarks=\(Int(bookmarksH)) strip=\(Int(stripH))"
+                check(bottomLayout.navBar.maxY == bounds.height, "bottom layout pins navBar to bottom edge [\(label)] (issue 3579)")
+                check(bottomLayout.bookmarksBar.minY == titleH, "bottom layout keeps bookmarksBar under titleBar [\(label)] (issue 3579)")
+                check(bottomLayout.sidebar.maxY == bottomLayout.navBar.minY, "bottom layout ends sidebar at navBar.minY [\(label)] (issue 3579)")
+                check(bottomLayout.area.maxY == bottomLayout.navBar.minY - stripH, "bottom layout ends area above supportStrip and navBar [\(label)] (issue 3579)")
+                let ordered = [bottomLayout.titleBar, bottomLayout.bookmarksBar, bottomLayout.area, bottomLayout.supportStrip, bottomLayout.navBar]
+                let nonOverlapping = zip(ordered, ordered.dropFirst()).allSatisfy { $0.maxY <= $1.minY }
+                check(nonOverlapping, "bottom layout has zero vertical overlap between chrome bands [\(label)] (issue 3579)")
+            }
+        }
+
         // Folder previews in Tiles (issue 3249): the collage the tile gate asks for, and the
         // signals the gate itself reads (a package, a custom icon) where they live.
         do {

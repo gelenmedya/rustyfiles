@@ -266,7 +266,7 @@ enum SettingsContent {
             return pick(appearancePool(), ["Animations", "Show scroll bars", "Compact window", "Compact items", "Alternating row colors", "Extend stripes to empty space", "Show the status bar"])
         case .bars:
             let a = appearancePool()
-            return pick(a, ["Show the command bar", "Bookmarks bar"]) + [.section(String(localized: "Command bar buttons"))]
+            return pick(a, ["Show the command bar", "Bookmarks bar", "Address bar at bottom"]) + [.section(String(localized: "Command bar buttons"))]
                 + pick(after(a, String(localized: "Command bar buttons")), titles: AppSettings.ToolbarButton.allCases.map(\.title)) + pick(a, ["Your commands"])
         case .sidebar:
             let a = appearancePool()

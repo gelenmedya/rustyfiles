@@ -308,28 +308,85 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     // MARK: layout
 
+    struct ChromeLayout: Equatable {
+        let titleBar: NSRect
+        let navBar: NSRect
+        let bookmarksBar: NSRect
+        let sidebar: NSRect
+        let handle: NSRect
+        let supportStrip: NSRect
+        let area: NSRect
+    }
+
+    /// Computes frames for the window chrome and content area. When `addressAtBottom` is on,
+    /// the navigation bar sits along the bottom edge while the bookmarks bar stays under the
+    /// tabs (issue 3579).
+    static func chromeLayout(
+        bounds: NSRect,
+        titleH: CGFloat,
+        navH: CGFloat,
+        bookmarksH: CGFloat,
+        sidebarW: CGFloat,
+        cardLeft: CGFloat,
+        cardRightMargin: CGFloat,
+        bottomSpacer: CGFloat,
+        stripH: CGFloat,
+        addressAtBottom: Bool
+    ) -> ChromeLayout {
+        let titleBar = NSRect(x: 0, y: 0, width: bounds.width, height: titleH)
+        if addressAtBottom {
+            let bookmarksBar = NSRect(x: 0, y: titleH, width: bounds.width, height: bookmarksH)
+            let top = titleH + bookmarksH
+            let navBar = NSRect(x: 0, y: bounds.height - navH, width: bounds.width, height: navH)
+            let sidebar = NSRect(x: 0, y: top, width: sidebarW, height: bounds.height - top - navH)
+            let handle = NSRect(x: sidebarW - 3, y: top, width: 6, height: bounds.height - top - navH)
+            let supportStrip = NSRect(x: sidebarW, y: bounds.height - navH - stripH, width: bounds.width - sidebarW, height: stripH)
+            let area = NSRect(x: cardLeft, y: top, width: bounds.width - cardLeft - cardRightMargin, height: bounds.height - top - stripH - navH)
+            return ChromeLayout(titleBar: titleBar, navBar: navBar, bookmarksBar: bookmarksBar, sidebar: sidebar, handle: handle, supportStrip: supportStrip, area: area)
+        }
+        let navBar = NSRect(x: 0, y: titleH, width: bounds.width, height: navH)
+        let bookmarksBar = NSRect(x: 0, y: titleH + navH, width: bounds.width, height: bookmarksH)
+        let top = titleH + navH + bookmarksH
+        let sidebar = NSRect(x: 0, y: top, width: sidebarW, height: bounds.height - top)
+        let handle = NSRect(x: sidebarW - 3, y: top, width: 6, height: bounds.height - top)
+        let supportStrip = NSRect(x: sidebarW, y: bounds.height - stripH, width: bounds.width - sidebarW, height: stripH)
+        let area = NSRect(x: cardLeft, y: top, width: bounds.width - cardLeft - cardRightMargin, height: bounds.height - top - bottomSpacer - stripH)
+        return ChromeLayout(titleBar: titleBar, navBar: navBar, bookmarksBar: bookmarksBar, sidebar: sidebar, handle: handle, supportStrip: supportStrip, area: area)
+    }
+
     private func layoutRoot() {
         let b = root.bounds
-        titleBar.frame = NSRect(x: 0, y: 0, width: b.width, height: Metrics.titleBarHeight)
-        navBar.frame = NSRect(x: 0, y: Metrics.titleBarHeight, width: b.width, height: Metrics.navRowHeight)
         // Settings › Appearance › Bookmarks bar: under the address bar, across the window
         let bar = AppSettings.bookmarksBar ? BookmarksBar.height : 0
         bookmarksBar.isHidden = bar == 0
-        bookmarksBar.frame = NSRect(x: 0, y: Metrics.titleBarHeight + Metrics.navRowHeight, width: b.width, height: bar)
-        let top = Metrics.titleBarHeight + Metrics.navRowHeight + bar
         let sw = sidebarShown ? sidebarWidth : 0
         sidebar.isHidden = !sidebarShown
         handle.isHidden = !sidebarShown
-        sidebar.frame = NSRect(x: 0, y: top, width: sw, height: b.height - top)
-        handle.frame = NSRect(x: sw - 3, y: top, width: 6, height: b.height - top)
         // no sidebar: the card keeps the 8 px margin on the left too
         let left = sidebarShown ? sw : 8
         // the star / coffee strip, when one is due, across the bottom under the cards
         supportStrip.kind = Support.strip
         let strip: CGFloat = supportStrip.kind == nil ? 0 : SupportStrip.height
         supportStrip.isHidden = strip == 0
-        supportStrip.frame = NSRect(x: sw, y: b.height - strip, width: b.width - sw, height: strip)
-        let area = NSRect(x: left, y: top, width: b.width - left - Metrics.cardRightMargin, height: b.height - top - Metrics.bottomSpacer - strip)
+        let layout = Self.chromeLayout(
+            bounds: b,
+            titleH: Metrics.titleBarHeight,
+            navH: Metrics.navRowHeight,
+            bookmarksH: bar,
+            sidebarW: sw,
+            cardLeft: left,
+            cardRightMargin: Metrics.cardRightMargin,
+            bottomSpacer: Metrics.bottomSpacer,
+            stripH: strip,
+            addressAtBottom: AppSettings.addressBarAtBottom
+        )
+        titleBar.frame = layout.titleBar
+        navBar.frame = layout.navBar
+        bookmarksBar.frame = layout.bookmarksBar
+        sidebar.frame = layout.sidebar
+        handle.frame = layout.handle
+        supportStrip.frame = layout.supportStrip
+        let area = layout.area
         rightList.card.isHidden = !dual
         paneDivider.isHidden = !dual
         let paths = dual && AppSettings.dualPanePaths
@@ -405,7 +462,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if key == "material" || key == "theme" { applyMaterial() }
         if key == "interfacePercent" { applyScale() }
         if key == "tabPath" || key == "tabCloseButtons" || key == "tabsFitNames" || key == "tabTerminal" || key == "dualPaneTabTitles" { refreshTabs() }
-        if key == "dualPanePaths" || key == "dualStacked" || key == "bookmarksBar" || key == "support" { root.needsLayout = true }
+        if key == "dualPanePaths" || key == "dualStacked" || key == "bookmarksBar" || key == "addressBarAtBottom" || key == "support" { root.needsLayout = true }
         if key == "compactWindow" {
             [leftList, rightList].forEach { $0.card.applyCompact(); $0.card.needsLayout = true }
             root.needsLayout = true
@@ -1714,7 +1771,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if statusPopover.isShown { return statusPopover.performClose(nil) }
         StatusCenter.shared.unseenFailure = false
         statusChanged()
-        statusPopover.show(relativeTo: navBar.statusCenter.bounds, of: navBar.statusCenter, preferredEdge: .maxY)
+        // When the address bar sits at the bottom, open the popover upward (issue 3579).
+        statusPopover.show(relativeTo: navBar.statusCenter.bounds, of: navBar.statusCenter, preferredEdge: AppSettings.addressBarAtBottom ? .minY : .maxY)
     }
 
     /// The ☑ button: accent while something runs, ⚠ after a failure nobody has seen.
