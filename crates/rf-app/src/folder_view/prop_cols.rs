@@ -20,10 +20,14 @@ use rf_core::propcols::{self as pc, ChosenColumn, ChosenColumns, PropCache, Prop
 use rf_win::propcols as wp;
 
 use super::*;
+use rf_ui::tokens::icon;
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 
 /// The longest one file may take to answer.
 const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Windows' media duration property: the built-in Duration column (discussion 3039) reads it through
+/// the same queue and cache as a chosen property column, so the two never ask the system twice.
+const DURATION_PROP: &str = "System.Media.Duration";
 /// Rows read ahead of and behind the visible ones.
 const MARGIN: usize = 30;
 /// Most rows planned at once.
@@ -131,11 +135,6 @@ fn label_of(name: &str) -> String {
 #[derive(Clone)]
 pub(super) struct PropResize;
 
-/// A property column's header in the hand, to be put in another property column's place (issue 1261: "additional columns added by
-/// the user in the details view can't be moved around", as the other columns can, `ColumnMove`). The index into the chosen columns.
-#[derive(Clone, Copy)]
-pub(super) struct PropMove(usize);
-
 enum Ev {
     /// A value arrived (repaint).
     Changed,
@@ -232,6 +231,14 @@ impl PropState {
     pub(super) fn sort_active(&self) -> bool {
         self.sort.is_some()
     }
+
+    pub(super) fn stored_sort(&self) -> Option<(String, SortDir)> {
+        self.sort.as_ref().map(|s| (s.name.to_string(), s.dir))
+    }
+
+    pub(super) fn stored_group(&self) -> Option<String> {
+        self.group.as_ref().map(|g| g.name.to_string())
+    }
 }
 
 // ------------------------------------------------------------------ the columns
@@ -247,6 +254,7 @@ impl FolderView {
     /// Whether the properties of this folder's files are read at all (a local folder): what a sort by a property needs, in any layout.
     pub(super) fn props_local(&self) -> bool {
         let Location::Path(p) = self.location() else { return false };
+        if rf_core::hyperdrive::is_cloud(p) { return false }
         // (network shares are left out: a handler opening files over the network is slow, and the
         // reader's attribute check has no time limit of its own. Asked once per folder, not per frame.)
         let mut memo = self.props.local.borrow_mut();
@@ -277,7 +285,7 @@ impl FolderView {
     }
 
     /// The chosen columns that fit the pane (the name keeps 180 px), with their place in the list.
-    fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
+    pub(super) fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
         let chosen = self.props_chosen(cx);
         if chosen.is_empty() {
             return Vec::new();
@@ -298,9 +306,10 @@ impl FolderView {
     /// sizes the column and moves the ones after it (as the other columns' do, issue 135), a click to sort.
     pub(super) fn props_header_cells(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vis = self.props_visible(cx);
+        let drawn = self.drawn_widths(cx).props;
         let accent = p.accent;
         let mut out = Vec::with_capacity(vis.len());
-        for (ix, col) in vis {
+        for (n, (ix, col)) in vis.into_iter().enumerate() {
             let name: Arc<str> = Arc::from(col.name.as_str());
             let right = kind_of(&col.name) == PropKind::Number;
             let sorted = self.props.sort.as_ref().filter(|s| *s.name == *name).map(|s| s.dir);
@@ -314,35 +323,24 @@ impl FolderView {
                     .px_2()
                     .gap_1()
                     .items_center()
-                    .w(px(f32::from(col.width)))
+                    .w(px(drawn.get(n).copied().unwrap_or(f32::from(col.width))))
                     .flex_shrink_0()
-                    .rounded(theme::RADIUS_SM)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .text_color(if sorted.is_some() { p.text } else { p.text_secondary })
                     .when(right, |d| d.justify_end())
                     .overflow_hidden()
                     .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label_of(&col.name)))
-                    .when(sorted.is_some(), |d| d.child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary)))
+                    .when(sorted.is_some(), |d| d.child(Icon::new(arrow).size(icon::XS).text_color(p.text_secondary)))
                     .on_click(cx.listener(move |this, _, _, cx| this.props_header_click(&n2, cx)))
-                    // picked up and dropped on another property column's header: it takes that one's place
-                    .on_drag(PropMove(ix), |_, _, _, cx| cx.new(|_| ColumnGhost))
-                    .drag_over::<PropMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
-                    .on_drop(cx.listener(move |this, m: &PropMove, _, cx| {
-                        let from = m.0;
-                        if from != ix {
-                            this.update_cols(cx, move |cols| {
-                                let mut c = ChosenColumns::from_setting(&cols.properties);
-                                c.move_to(from, ix);
-                                cols.properties = c.to_setting();
-                            });
-                        }
-                    }))
+                    // picked up and dropped on another column's header, added (issue 1261) or built in (issue 3781): it takes that one's place
+                    .on_drag(ColumnMove(ColPlace::Prop(ix)), |_, _, _, cx| cx.new(|_| ColumnGhost))
+                    .drag_over::<ColumnMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
+                    .on_drop(cx.listener(move |this, m: &ColumnMove, _, cx| this.move_column(m.0, ColPlace::Prop(ix), cx)))
                     .child(
-                        div()
-                            .id(("prop-resize", ix))
+                        crate::rtl::at_trailing_edge(div().id(("prop-resize", ix)), gpui::layout_rtl())
+                            .when(drawn.get(n).is_some_and(|&d| d < f32::from(col.width)), |d| d.invisible())
                             .absolute()
-                            .right_0()
                             .top_0()
                             .h_full()
                             .w(px(8.))
@@ -393,7 +391,7 @@ impl FolderView {
         let (name0, spare0) = self.drag_room;
         let sw = f32::from(sw);
         let most = (sw + spare0 + (name0 - 180.).max(0.)).clamp(sw.min(600.), 600.);
-        let w = (sw + (f32::from(e.event.position.x) - sx)).clamp(70., most.max(70.)).round();
+        let w = (sw + crate::rtl::widened(sx, f32::from(e.event.position.x), gpui::layout_rtl())).clamp(70., most.max(70.)).round();
         widths[ix] = w as u16;
         let past = (w - sw - spare0).max(0.);
         self.name_live = Some((name0 - past).max(180.).min(name0).round());
@@ -433,13 +431,46 @@ impl FolderView {
         if vis.is_empty() {
             return None;
         }
-        Some(PropRowCtx { cols: vis.into_iter().map(|(_, c)| (Arc::from(c.name.as_str()), c.width)).collect() })
+        let drawn = self.drawn_widths(cx).props;
+        Some(PropRowCtx {
+            cols: vis.into_iter().enumerate().map(|(n, (_, c))| (Arc::from(c.name.as_str()), drawn.get(n).copied().unwrap_or(f32::from(c.width)))).collect(),
+        })
+    }
+
+    /// The Duration column's cell for entry `ei`, from the shared property cache. The rows on screen
+    /// are planned by `props_after_rows` under `System.Media.Duration`, keyed by path, size and
+    /// modified time, so scrolling never waits on a file and a changed file is read again.
+    pub(super) fn duration_cell(&self, ei: u32, width: f32, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let e = &self.entries[ei as usize];
+        let text: Option<Arc<str>> = if e.is_dir() || e.is_cloud_placeholder() {
+            None
+        } else {
+            self.path_of(ei).and_then(|path| {
+                let guard = cache().lock();
+                duration_clock(guard.get(&path, e.size, e.modified_ms, DURATION_PROP)?).map(Arc::from)
+            })
+        };
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .px_2()
+            .flex()
+            .text_color(p.text_secondary)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .children(text.map(|t| Self::held_text(t.to_string(), cx)))
+            .into_any_element()
     }
 
     /// The cells of one row: the text of each value that has arrived, nothing for the others.
     pub(super) fn props_cells(&self, ctx: &PropRowCtx, ei: u32, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let e = &self.entries[ei as usize];
-        let path = (!e.is_dir() && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
+        // a folder has a value only in the Comment column from its note (issue 2038) and a
+        // folder link in the Link target column (issue 4784)
+        let folder_note = ctx.cols.iter().any(|(name, _)| &**name == wp::COMMENT);
+        let folder_link = e.link && ctx.cols.iter().any(|(name, _)| &**name == wp::LINK_TARGET);
+        let path = ((!e.is_dir() || folder_note || folder_link) && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
         let guard = path.as_ref().map(|_| cache().lock());
         ctx.cols
             .iter()
@@ -450,7 +481,7 @@ impl FolderView {
                 };
                 let right = kind_of(name) == PropKind::Number;
                 div()
-                    .w(px(f32::from(*width)))
+                    .w(px(*width))
                     .flex_shrink_0()
                     .px_2()
                     .flex()
@@ -479,7 +510,11 @@ impl FolderView {
             return;
         }
         let Some((first, last)) = shown else { return };
-        let names = self.props_chosen(cx).names();
+        let mut names = self.props_chosen(cx).names();
+        // (the built-in Duration column asks for the same property as "Diğer sütunlar…" would)
+        if self.visible_cols(cx).duration && !names.iter().any(|n| &**n == DURATION_PROP) {
+            names.push(Arc::from(DURATION_PROP));
+        }
         // (the order of the rows is part of the key: a sort, filter or fold puts other files on the same rows)
         let key = (first, last, self.entries_gen, CACHE_VERSION.load(Ordering::Relaxed), visible_hash(&self.visible, first, last));
         if self.props.plan_key == Some(key) && self.props.plan_names == names {
@@ -496,10 +531,16 @@ impl FolderView {
             let now = Instant::now();
             // true: nothing to read for this row (a folder, an online-only file, its values are in, or it
             // ran out of time a moment ago)
+            let comment_wanted = names.iter().any(|n| &**n == wp::COMMENT);
+            let link_wanted = names.iter().any(|n| &**n == wp::LINK_TARGET);
             let done = |vi: usize| -> bool {
                 let Some(&ei) = self.visible.get(vi) else { return true };
                 let e = &self.entries[ei as usize];
-                if e.is_dir() || e.is_cloud_placeholder() {
+                // a folder is read only for its note and only when Explorer would honour it
+                // (issue 2038), and a folder link for its target (issue 4784)
+                let folder_read = (comment_wanted && e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) != 0)
+                    || (link_wanted && e.link);
+                if e.is_cloud_placeholder() || (e.is_dir() && !folder_read) {
                     return true;
                 }
                 match self.path_of(ei) {
@@ -611,7 +652,14 @@ impl FolderView {
             _ => SortDir::Asc,
         };
         self.props.sort = Some(PropSort { name: name.clone(), dir, by_column: true });
+        // (only the folders' end: the direction itself comes with the finished sort)
+        let SortSpec { dirs_first, files_first, .. } = super::folders_follow(SortSpec { dir, ..self.sort }, cx.global());
+        self.sort = SortSpec { dirs_first, files_first, ..self.sort };
         self.props_start_job(Purpose::Sort, cx);
+        // the choice is the folder's layout from the click: reading every file's value can take
+        // a while, and leaving the folder or closing the app before the job ends used to lose
+        // the sort altogether, so the layout file kept the old key (issue 2650)
+        self.remember_layout(cx);
         cx.notify();
     }
 
@@ -622,6 +670,7 @@ impl FolderView {
         }
         self.props.sort = Some(PropSort { name, dir: self.sort.dir, by_column: false });
         self.props_start_job(Purpose::Sort, cx);
+        self.remember_layout(cx);
         cx.notify();
     }
 
@@ -676,6 +725,7 @@ impl FolderView {
         }
         self.props.group = Some(PropGroup { name, keys: None, carry: None });
         self.props_start_job(Purpose::Group, cx);
+        self.remember_layout(cx);
         cx.notify();
     }
 
@@ -758,6 +808,7 @@ impl FolderView {
                     // the order goes where the view keeps its sort, so every later filter or grouping uses it
                     self.sorted_cache = Some((self.sort, self.entries_gen, order));
                     self.rebuild_visible();
+                    self.remember_layout(cx);
                 }
             }
             JobOutcome::Grouped(keys) => {
@@ -773,6 +824,7 @@ impl FolderView {
                         self.collapsed.clear();
                     }
                     self.rebuild_visible();
+                    self.remember_layout(cx);
                 }
             }
         }
@@ -905,6 +957,16 @@ impl FolderView {
         self.sort = spec;
         self.sorted_cache = None;
         self.props_start_job(Purpose::Sort, cx);
+        self.remember_layout(cx);
+        true
+    }
+
+    /// Sorts by the property column again when the list is sorted by one. `false`: it is not.
+    pub(super) fn props_sort_again(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.props.sort.is_none() {
+            return false;
+        }
+        self.props_start_job(Purpose::Sort, cx);
         true
     }
 
@@ -976,6 +1038,7 @@ impl FolderView {
             fixed(t!("Oluşturma tarihi"), c.created, |c| c.created = !c.created),
             fixed(t!("Tür"), c.kind, |c| c.kind = !c.kind),
             fixed(t!("Boyut"), c.size, |c| c.size = !c.size),
+            fixed(t!("Süre"), c.duration, |c| c.duration = !c.duration),
         ];
         let chosen = self.props_chosen(cx);
         if !chosen.is_empty() {
@@ -1039,7 +1102,7 @@ impl FolderView {
 
 /// What the rows need to draw the property cells: the shown columns (name, width).
 pub(super) struct PropRowCtx {
-    cols: Vec<(Arc<str>, u16)>,
+    cols: Vec<(Arc<str>, f32)>,
 }
 
 // ------------------------------------------------------------------ the background job
@@ -1048,7 +1111,7 @@ struct JobInput {
     id: u64,
     purpose: Purpose,
     base: PathBuf,
-    entries: Vec<Entry>,
+    entries: Arc<Vec<Entry>>,
     name: Arc<str>,
     kind: PropKind,
     spec: SortSpec,
@@ -1084,7 +1147,9 @@ fn gather(
     for (ci, chunk) in entries.chunks(2048).enumerate() {
         let guard = cache.lock();
         for (k, e) in chunk.iter().enumerate() {
-            if e.is_dir() || e.is_cloud_placeholder() {
+            let folder_read = (&**name == wp::COMMENT && e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) != 0)
+                || (&**name == wp::LINK_TARGET && e.link);
+            if e.is_cloud_placeholder() || (e.is_dir() && !folder_read) {
                 cells.push(PropCell::empty());
                 continue;
             }
@@ -1164,6 +1229,19 @@ fn visible_hash(visible: &[u32], first: usize, last: usize) -> u64 {
     h.finish()
 }
 
+/// Clock text for the built-in Duration column from a cached `System.Media.Duration` cell:
+/// `3:05` under an hour, `1:02:03` from an hour on. Zero, negative or non-numeric values (unknown
+/// durations, or a property that is not a tick count) stay blank instead of showing a wrong length.
+fn duration_clock(cell: &PropCell) -> Option<String> {
+    match &cell.value {
+        PropValue::Int(ticks) if *ticks > 0 => {
+            let secs = rf_core::format::duration_secs_from_100ns(*ticks as u64)?;
+            Some(rf_core::format::duration(secs))
+        }
+        _ => None,
+    }
+}
+
 /// The folder's sort once a sort by a property is in force: the same sort, in the property's direction.
 fn spec_of_property_sort(sort: SortSpec, dir: SortDir) -> SortSpec {
     SortSpec { dir, ..sort }
@@ -1177,7 +1255,7 @@ fn follows_property_sort(spec: SortSpec, current: SortSpec) -> bool {
 
 /// The open folder is one whose files the property system can read without a network round trip.
 pub(super) fn plain_local_path(p: &Path) -> bool {
-    !crate::archive_view::is_browsable_path(p) && !rf_win::ftp::is_ftp(p) && !rf_win::localized::is_network(p)
+    !crate::archive_view::is_browsable_path(p) && !rf_win::ftp::is_remote(p) && !rf_win::localized::is_network(p)
 }
 
 #[cfg(test)]
@@ -1185,32 +1263,48 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    use parking_lot::Mutex;
-    use rf_core::propcols::{PropCache, PropCell, PropValue};
-    use rf_core::{Entry, EntryKind, SortDir, SortKey, SortSpec};
-    use rf_win::propcols::{FakeSource, ReadFail};
+    use rf_core::propcols::{PropCell, PropValue};
+    use rf_core::{SortDir, SortKey, SortSpec};
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
     use super::{
-        BACKOFF_CAP, Backoff, JobHandle, PropState, Progress, RETRY_AFTER, backoff, follows_property_sort, gather, plain_local_path, pc, prune_needed,
-        spec_of_property_sort, visible_hash, wp,
+        BACKOFF_CAP, Backoff, JobHandle, PropState, duration_clock, follows_property_sort, plain_local_path,
+        prune_needed, spec_of_property_sort, visible_hash,
+    };
+    // Only the Windows batch reader uses FakeSource and its test fixtures (#5071).
+    #[cfg(windows)]
+    use {
+        std::time::Duration,
+        parking_lot::Mutex,
+        rf_core::propcols::PropCache,
+        rf_core::{Entry, EntryKind},
+        rf_win::propcols::{FakeSource, ReadFail},
+        super::{Progress, RETRY_AFTER, backoff, gather, pc, wp},
     };
     use crate::folder_view::GroupBy;
 
+    // Only the Windows property reader tests need this helper (#5071).
+    #[cfg(windows)]
     fn files(n: usize) -> Vec<Entry> {
         (0..n).map(|i| Entry::new(&format!("f{i}"), EntryKind::File, 10, 5, 5, 0)).collect()
     }
 
+    // Only the Windows property reader tests need this helper (#5071).
+    #[cfg(windows)]
     fn progress() -> Progress {
         Progress { cancel: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicUsize::new(0)), total: Arc::new(AtomicUsize::new(usize::MAX)) }
     }
 
+    // Only the Windows property reader tests need this helper (#5071).
+    #[cfg(windows)]
     fn index_of(p: &Path) -> i64 {
         p.file_name().unwrap().to_string_lossy()[1..].parse().unwrap()
     }
 
+    // The Linux batch reader never calls FakeSource (#5071).
+    #[cfg(windows)]
     #[test]
     fn a_job_keeps_every_value_it_read_although_the_shared_cache_drops_entries() {
         // a cache that holds 8 files, a folder of 40: most of what is read is evicted again while the job runs
@@ -1229,6 +1323,8 @@ mod tests {
         assert_eq!(order.last(), Some(&0));
     }
 
+    // The Linux batch reader never calls FakeSource (#5071).
+    #[cfg(windows)]
     #[test]
     fn a_value_already_in_the_cache_is_used_and_not_read_again() {
         let cache = Mutex::new(PropCache::with_cap(100));
@@ -1245,6 +1341,8 @@ mod tests {
         assert_eq!(cells[3].value, PropValue::Int(3));
     }
 
+    // The Linux batch reader never calls FakeSource (#5071).
+    #[cfg(windows)]
     #[test]
     fn a_file_that_ran_out_of_time_has_no_value_but_is_not_stored_as_having_none() {
         let cache = Mutex::new(PropCache::with_cap(100));
@@ -1264,6 +1362,8 @@ mod tests {
         assert!(!backoff().lock().is_waiting(&base.join("f3"), 10, 5, now));
     }
 
+    // The Linux batch reader never calls FakeSource (#5071).
+    #[cfg(windows)]
     #[test]
     fn a_job_stops_when_it_is_cancelled() {
         let cache = Mutex::new(PropCache::with_cap(100));
@@ -1383,8 +1483,24 @@ mod tests {
     }
 
     #[test]
-    fn a_grouping_by_a_property_is_not_stored_with_a_folders_layout() {
-        assert_eq!(GroupBy::Property.index(), 0, "it is remembered as no grouping");
+    fn duration_column_formats_a_player_clock_and_blanks_unknown_values() {
+        let cell = |value: PropValue| PropCell { text: Arc::from(""), value };
+        // seconds, minutes, hours (100-ns ticks: 1 s = 10_000_000)
+        assert_eq!(duration_clock(&cell(PropValue::Int(3 * 10_000_000))).as_deref(), Some("0:03"));
+        assert_eq!(duration_clock(&cell(PropValue::Int(65 * 10_000_000))).as_deref(), Some("1:05"));
+        assert_eq!(duration_clock(&cell(PropValue::Int(3_723 * 10_000_000))).as_deref(), Some("1:02:03"));
+        // a positive sub-second clip clamps to one second, never "0:00"
+        assert_eq!(duration_clock(&cell(PropValue::Int(1))).as_deref(), Some("0:01"));
+        // zero, negative, text or empty: no duration yet or no duration at all
+        assert_eq!(duration_clock(&cell(PropValue::Int(0))), None);
+        assert_eq!(duration_clock(&cell(PropValue::Int(-5))), None);
+        assert_eq!(duration_clock(&cell(PropValue::Text("not a duration".into()))), None);
+        assert_eq!(duration_clock(&cell(PropValue::Empty)), None);
+    }
+
+    #[test]
+    fn a_property_group_keeps_the_legacy_group_index() {
+        assert_eq!(GroupBy::Property.index(), 0, "older readers see no grouping");
         assert!(GroupBy::ALL.iter().all(|(g, _)| *g != GroupBy::Property));
         assert!(GroupBy::Property.needs_extra());
     }

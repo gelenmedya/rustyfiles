@@ -126,6 +126,13 @@ extension AppSettings {
         set { store(newValue, "alternatingRows") }
     }
 
+    /// Settings › Appearance › Extend stripes to empty space: keeps alternating row stripes going
+    /// below the last item in Details, Columns and List views (issue 3600).
+    static var extendAlternatingRows: Bool {
+        get { flag("extendAlternatingRows", false) }
+        set { store(newValue, "extendAlternatingRows") }
+    }
+
     static var showCommandBar: Bool {
         get { flag("showCommandBar", true) }
         set { store(newValue, "showCommandBar") }
@@ -248,7 +255,11 @@ extension AppSettings {
     /// The command bar's buttons (settings_view.rs "Toolbar buttons"); the optional ones are
     /// off unless asked for.
     enum ToolbarButton: String, CaseIterable {
-        case new, newFolder, cut, copy, paste, rename, share, delete, properties, terminal, hidden, refresh
+        case new, newFolder, cut, copy, paste, rename, share
+        /// Sending the selection in one click, as Finder's AirDrop button does: Ferry's devices
+        /// nearby, or the system's AirDrop window for Apple devices.
+        case ferry, airdrop
+        case delete, properties, terminal, hidden, refresh
         case undo, redo, selectAll, selectNone, invertSelection, extensions, dualPane, shelf
         case filter, sort, view, preview
 
@@ -278,11 +289,13 @@ extension AppSettings {
             case .sort: String(localized: "Sort")
             case .view: String(localized: "View")
             case .preview: String(localized: "Preview pane")
+            case .ferry: String(localized: "Send with Ferry")
+            case .airdrop: "AirDrop"
             }
         }
 
         var optional: Bool {
-            [.newFolder, .terminal, .hidden, .refresh, .undo, .redo, .selectAll, .selectNone, .invertSelection, .extensions, .dualPane, .shelf]
+            [.newFolder, .terminal, .hidden, .refresh, .undo, .redo, .selectAll, .selectNone, .invertSelection, .extensions, .dualPane, .shelf, .ferry, .airdrop]
                 .contains(self)
         }
     }
@@ -338,6 +351,11 @@ extension SettingsContent {
                 detail: String(localized: "In Details, List and Columns, every other row is lightly shaded, so that rows next to each other are easier to tell apart."),
                 icon: "rows-2",
                 control: .toggle(get: { AppSettings.alternatingRows }, set: { AppSettings.alternatingRows = $0 })),
+            .card(
+                title: String(localized: "Extend stripes to empty space"),
+                detail: String(localized: "Fills the empty area below the last item in Details, Columns and List views when alternating row colors are on."),
+                icon: "rows-2",
+                control: .toggle(get: { AppSettings.extendAlternatingRows }, set: { AppSettings.extendAlternatingRows = $0 })),
             .card(
                 title: String(localized: "Interface scale"),
                 detail: String(localized: "Everything in the window bigger or smaller: for a display set to a higher resolution than usual."),

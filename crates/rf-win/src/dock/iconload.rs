@@ -80,6 +80,14 @@ pub fn rank(srcs: &[IconSource]) -> Vec<usize> {
 /// rendered the logo and another did not.
 const COMPARE_PX: u32 = 32;
 
+fn visible(raw: &Bgra) -> bool {
+    raw.data.chunks_exact(4).any(|pixel| pixel[3] != 0)
+}
+
+fn is_office_host(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("soffice.bin"))
+}
+
 /// Loads the icon of the first source of `srcs` (in [`rank`] order, but with a window's own icon first when it is not the program's
 /// picture) that gives a picture, for the biggest of `sizes` (ascending), and returns one picture per size.
 pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> anyhow::Result<Loaded> {
@@ -93,6 +101,9 @@ fn load_levels_with(srcs: &[IconSource], sizes: &[u32], get: impl Fn(&IconSource
     let mut first_error = None;
     for i in order(srcs) {
         match get(&srcs[i], need) {
+            Ok((raw, _)) if !visible(&raw) => {
+                first_error.get_or_insert_with(|| anyhow::anyhow!("transparent dock icon"));
+            }
             Ok((raw, used)) => {
                 let native_px = raw.width.max(raw.height);
                 return Ok(Loaded { levels: super::resample::levels(&raw, sizes), used, native_px, source: i });
@@ -111,6 +122,10 @@ fn load_levels_with(srcs: &[IconSource], sizes: &[u32], get: impl Fn(&IconSource
 /// dock loads in.
 pub fn order(srcs: &[IconSource]) -> Vec<usize> {
     let mut order = rank(srcs);
+    if srcs.iter().any(|s| matches!(s, IconSource::File(p) | IconSource::Resource { file: p, .. } if is_office_host(p))) {
+        order.sort_by_key(|&i| !matches!(srcs[i], IconSource::Window(_)));
+        return order;
+    }
     if let Some(own) = own_window_icon(srcs) {
         if let Some(at) = order.iter().position(|&i| i == own) {
             order.remove(at);
@@ -142,10 +157,19 @@ fn own_window_icon(srcs: &[IconSource]) -> Option<usize> {
 /// Whether the icon a window sets for itself is a different picture from its program's. A window with no icon of its own, or a
 /// program whose icon cannot be read, answers no (the program's frames are used as before).
 fn window_icon_differs(program: &Path, window: isize) -> bool {
-    let (Some(own), Some(app)) = (super::icons::window_icon(window, COMPARE_PX), program_frame(program, 0, COMPARE_PX)) else {
+    let Some(own) = super::icons::window_icon(window, COMPARE_PX) else { return false };
+    differs_from_program(&own, |px| program_frame(program, 0, px))
+}
+
+// At 125 % a window can have a 40 px icon drawn like the program's 48 px frame, while its 32 px
+// frame is a different drawing (#2245). Only ask again when the first comparison would put the window first.
+fn differs_from_program(own: &Bgra, frame: impl Fn(u32) -> Option<Bgra>) -> bool {
+    let Some(app) = frame(COMPARE_PX) else { return false };
+    if !replaced_logo(own, &app) {
         return false;
-    };
-    replaced_logo(&own, &app)
+    }
+    let need = own.width.max(own.height);
+    need <= app.width.max(app.height) || frame(need).is_none_or(|larger| replaced_logo(own, &larger))
 }
 
 /// Whether a window's icon is ANOTHER app's logo, not a variant of its program's: most of its pixels differ at [`COMPARE_PX`]. A
@@ -195,6 +219,13 @@ fn shell_ask(need: u32) -> u32 {
 
 /// The best picture one source has for an icon that needs `need` px, as it is stored (not resampled).
 pub fn fetch(src: &IconSource, need: u32) -> anyhow::Result<(Bgra, Used)> {
+    // The shared LibreOffice process is not the module launcher. Asking the shell
+    // for a .bin usually succeeds with a generic document instead of a logo.
+    if let IconSource::File(path) | IconSource::Resource { file: path, .. } = src
+        && is_office_host(path) {
+        anyhow::ensure!(!crate::folder_custom::icon_on_another_computer(path, None), "remote icon");
+        return fetch(&IconSource::File(path.with_file_name("soffice.exe")), need);
+    }
     let shell = |used: Used| super::icons::raw_icon(src, shell_ask(need)).map(|b| (b, used));
     match src {
         IconSource::Packaged(id) => match package_logo(id, need) {
@@ -654,6 +685,23 @@ mod tests {
     }
 
     #[test]
+    fn a_window_can_match_the_larger_drawing_of_the_program_icon() {
+        let solid = |side: u32, value: u8| Bgra { width: side, height: side, data: [value, 0, 0, 255].repeat((side * side) as usize) };
+        let window = solid(40, 200);
+        let program = |need| match need {
+            32 => Some(solid(32, 10)),
+            40 => Some(solid(48, 200)),
+            _ => panic!("unexpected frame request: {need}"),
+        };
+        assert!(!differs_from_program(&window, program));
+        assert!(differs_from_program(&solid(40, 100), program), "a different logo still leads");
+        assert!(!differs_from_program(&window, |need| {
+            assert_eq!(need, 32, "a match needs only one read");
+            Some(solid(32, 200))
+        }));
+    }
+
+    #[test]
     fn only_another_apps_logo_on_a_window_leads_not_a_badged_variant() {
         let n = (COMPARE_PX * COMPARE_PX) as usize;
         let plain = Bgra { width: COMPARE_PX, height: COMPARE_PX, data: [40u8, 80, 160, 255].repeat(n) };
@@ -776,6 +824,17 @@ mod tests {
         let got = load_levels(&[src], &[44]).unwrap();
         assert_eq!(got.used, Used::Shell);
         assert_eq!((got.levels[0].width, got.levels[0].height), (44, 44));
+    }
+
+    #[test]
+    fn office_uses_the_module_window_unless_its_picture_is_blank() {
+        let chain = [IconSource::File("SOFFICE.BIN".into()), IconSource::Window(42)];
+        assert_eq!(order(&chain), vec![1, 0]);
+        let loaded = load_levels_with(&chain, &[32], |src, _| match src {
+            IconSource::Window(_) => Ok((Bgra { width: 1, height: 1, data: vec![0; 4] }, Used::WindowIcon)),
+            _ => Ok((bitmap(32), Used::ProgramFrame)),
+        }).unwrap();
+        assert_eq!(loaded.source, 0);
     }
 
     /// A bitmap of `side` px, to stand for what a source gives.

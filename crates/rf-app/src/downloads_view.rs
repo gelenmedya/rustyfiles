@@ -10,16 +10,16 @@
 //! changes, with which files are still there and the free space of the Downloads folder's drive looked at off the UI thread.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use gpui::*;
 use rf_core::format;
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use serde_json::{Value, json};
 
+use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::hd_history::{self, Entry};
 use crate::hyperdownload::Rpc;
 use crate::t;
@@ -69,6 +69,9 @@ pub struct Live {
     pub eta: Option<u64>,
     /// A magnet whose file list is still asked of the peers (nothing to show in numbers yet).
     pub searching: bool,
+    /// A torrent whose main file is a video or a sound rustyfiles can play: its number in the torrent (from 1) and its name, for
+    /// Watch while it downloads.
+    pub watch: Option<(usize, String)>,
 }
 
 /// Whether a download is a magnet still getting its file list from the peers: a torrent waiting, with no size yet, no choice to make
@@ -118,7 +121,24 @@ pub fn live_of(v: &Value) -> Live {
         uploaded: num(v, "uploadLength"),
         eta,
         searching: is_searching(v),
+        watch: watchable(v),
     }
+}
+
+/// A torrent's main file when rustyfiles can play it while it downloads (its number from 1, its name). The Status Center's card
+/// offered Watch only for a torrent rustyfiles itself had started; one a browser handed over (a magnet link) never got it (the
+/// user, 2026-12-24: "it downloads the torrent but doesn't offer to play the video, as torwatch did"). Pure.
+pub fn watchable(v: &Value) -> Option<(usize, String)> {
+    if v.get("hdKind").and_then(Value::as_str) != Some("torrent") || v.get("hdSeeding").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let main = v.get("hdMainFile").and_then(Value::as_str).and_then(|m| m.parse::<usize>().ok()).filter(|m| *m > 0)?;
+    let path = v.get("files")?.as_array()?.get(main - 1)?.get("path")?.as_str()?;
+    let path = Path::new(path);
+    if !rf_player::can_open(path) {
+        return None;
+    }
+    Some((main, path.file_name()?.to_string_lossy().into_owned()))
 }
 
 /// The bar of a magnet still looking for its peers: a stripe that goes along it (still, with animations off), in place of an empty
@@ -177,15 +197,18 @@ pub struct DownloadsView {
     speeds: VecDeque<u64>,
     history: Vec<Entry>,
     there: Vec<bool>,
+    selected: Option<PathBuf>,
     free: Option<u64>,
     history_gen: u64,
     /// In a window of its own (no "open in window" button then).
     windowed: bool,
+    focus: FocusHandle,
     _watch: Task<()>,
 }
 
 impl DownloadsView {
     pub fn new(windowed: bool, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
         let watch = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(rpc) = this.update(cx, |v, _| v.rpc.clone()) else { break };
@@ -224,6 +247,9 @@ impl DownloadsView {
                         let _ = this.update(cx, |v, cx| {
                             v.history = list;
                             v.there = there;
+                            if v.selected.as_ref().is_some_and(|s| !v.history.iter().any(|e| &e.path == s)) {
+                                v.selected = None;
+                            }
                             v.free = free;
                             v.history_gen = generation;
                             cx.notify();
@@ -235,10 +261,134 @@ impl DownloadsView {
                 cx.background_executor().timer(EVERY).await;
             }
         });
-        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), free: None, history_gen: 0, windowed, _watch: watch }
+        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), selected: None, free: None, history_gen: 0, windowed, focus, _watch: watch }
+    }
+
+    /// Selects a finished download row and moves keyboard focus to this view so Delete works right away.
+    fn select_row(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(path);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Removes one finished download from the list (leaving the file on disk).
+    fn forget_entry(&mut self, path: &Path, cx: &mut Context<Self>) {
+        hd_history::forget(path);
+        remove_entry(&mut self.history, &mut self.there, &mut self.selected, path);
+        cx.notify();
+    }
+
+    /// Removes a finished download's row and sends its file to the Recycle Bin, asking first per Settings → "Confirm before deleting".
+    fn delete_entry(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // (what the last look at the disk found: no file check on the interface thread)
+        let there = self.history.iter().position(|e| e.path == path).and_then(|i| self.there.get(i).copied()).unwrap_or(true);
+        if !there {
+            self.forget_entry(&path, cx);
+            return;
+        }
+        let pref = cx.global::<crate::settings::Settings>().confirm_delete;
+        if !should_ask_recycle(pref, rf_win::recycle_settings::windows_asks_before_recycling()) {
+            // reuse rustyfiles' Recycle Bin path so progress, undo and bin refresh behave like every other view
+            crate::status_center::delete(cx, vec![path.clone()], false);
+            self.forget_when_gone(path, cx);
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let what = format!("\"{}\"", rf_core::history::display_name(&path));
+        crate::prompt::show(
+            t!("Geri dönüşüm kutusuna taşınsın mı?"),
+            Some(format!("{what} {}", t!("geri dönüşüm kutusuna taşınacak."))),
+            None,
+            vec![
+                crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Primary, move |_, _, cx| {
+                    crate::status_center::delete(cx, vec![path.clone()], false);
+                    let _ = me.update(cx, |v, cx| v.forget_when_gone(path.clone(), cx));
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Takes the row away once its file has really left the disk. The recycle runs in the Status Center and can fail or be
+    /// cancelled; forgetting the row first lost a file that was still there. Looked at off the interface thread for a while; a
+    /// file still there after that keeps its row.
+    fn forget_when_gone(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..240 {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let p = path.clone();
+                if !cx.background_executor().spawn(async move { p.exists() }).await {
+                    let _ = this.update(cx, |v, cx| v.forget_entry(&path, cx));
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes the currently selected finished download to the Recycle Bin (returns false if nothing is selected).
+    pub(crate) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.selected.clone() else { return false };
+        self.delete_entry(path, window, cx);
+        true
+    }
+
+    /// Opens the right-click menu for a finished download row.
+    fn done_context_menu(&mut self, path: PathBuf, there: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_row(path.clone(), window, cx);
+        let me = cx.entity().downgrade();
+        let mut items = Vec::new();
+        if there {
+            let open = path.clone();
+            items.push(Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, cx| {
+                crate::folder_view::open_in_background(open.clone(), cx);
+            }));
+            let show = path.clone();
+            items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), move |window, cx| {
+                let (from, file) = (window.window_handle(), show.clone());
+                cx.defer(move |cx| crate::workspace::show_in_folder_from(from, &file, cx));
+            }));
+            items.push(Item::Separator);
+        }
+        let forget = path.clone();
+        let me_forget = me.clone();
+        items.push(Item::action(t!("Listeden kaldır"), MenuIcon::Lucide(L::X), move |_, cx| {
+            if me_forget.update(cx, |v, cx| v.forget_entry(&forget, cx)).is_err() {
+                hd_history::forget(&forget);
+            }
+        }));
+        if there {
+            let del = path;
+            let delete = Item::action(t!("Dosyayı sil"), MenuIcon::Lucide(L::Trash), move |window, cx| {
+                let _ = me.update(cx, |v, cx| v.delete_entry(del.clone(), window, cx));
+            });
+            items.push(delete.hint("Del"));
+        }
+        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
     /// Pauses, resumes or cancels one download (off the UI thread).
+    /// Opens a torrent's file in DirectLook from the add-on's local stream, as the Status Center's Watch does.
+    fn watch(&mut self, gid: String, file: usize, name: String, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let gid2 = gid.clone();
+        cx.spawn(async move |_, cx| {
+            let url = cx
+                .background_spawn(async move { rpc.call("hd.streamUrl", vec![json!(gid), json!(file.to_string())]).ok().and_then(|u| u.as_str().map(str::to_string)) })
+                .await;
+            let Some(url) = url else {
+                log::warn!("downloads: the torrent's stream address did not come");
+                return;
+            };
+            // (on the interface thread: sending grants DirectLook the foreground while we still hold it)
+            let _ = cx.update(|cx| crate::hyperdownload::watch(&gid2, file, crate::look::stream::path(&url, &name), cx));
+        })
+        .detach();
+    }
+
     fn command(&mut self, method: &'static str, gid: String, cx: &mut Context<Self>) {
         let Some(rpc) = self.rpc.clone() else { return };
         cx.background_executor()
@@ -284,7 +434,7 @@ fn icon_button(id: impl Into<ElementId>, icon: L, tip: &'static str, p: &Palette
         .rounded(theme::RADIUS_SM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+        .tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx))
         .child(Icon::new(icon).size(px(15.)).text_color(p.text_secondary))
 }
 
@@ -385,10 +535,11 @@ impl Render for DownloadsView {
         let mut list = v_flex().id("dl-list").flex_1().min_h_0().overflow_y_scroll().px_3().pb_4();
 
         // --- what is downloading
-        let live = self.live.clone().unwrap_or_default();
+        // a finished torrent that goes on sharing is a finished download: it lists under "Bitenler", not here
+        let (seeding, live): (Vec<Live>, Vec<Live>) = self.live.clone().unwrap_or_default().into_iter().partition(|d| d.seeding);
         list = list.child(section_title(t!("İndiriliyor"), Some(live.len().to_string()), None, &p));
         if live.is_empty() {
-            let line = if self.live.is_none() { t!("HyperDownload şu an çalışmıyor: bir indirme başlayınca kendiliğinden açılır.") } else { t!("Şu an inen bir şey yok. Bir bağlantıyı herhangi bir klasöre yapıştırın ya da buradan ekleyin.") };
+            let line = if self.live.is_none() { t!("hyperdownload şu an çalışmıyor: bir indirme başlayınca kendiliğinden açılır.") } else { t!("Şu an inen bir şey yok. Bir bağlantıyı herhangi bir klasöre yapıştırın ya da buradan ekleyin.") };
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(line));
         }
         for d in &live {
@@ -398,6 +549,7 @@ impl Render for DownloadsView {
         // --- what was downloaded
         let total_size: u64 = self.history.iter().map(|e| e.size).sum();
         let summary = (!self.history.is_empty()).then(|| format!("{} {}, {}", self.history.len(), t!("dosya"), format::size(total_size)));
+        let nothing_finished = self.history.is_empty() && seeding.is_empty();
         let free = self.free.map(|f| format!("{} {}", format::size(f), t!("boş (İndirilenler)")));
         let clear = (!self.history.is_empty()).then(|| {
             div()
@@ -415,15 +567,32 @@ impl Render for DownloadsView {
         });
         list = list.child(div().h(px(1.)).mx_2().mt_3().bg(p.divider));
         list = list.child(section_title(t!("Bitenler"), summary, Some((free, clear)), &p));
-        if self.history.is_empty() {
+        for d in &seeding {
+            list = list.child(seeding_row(d, &p, me.clone()));
+        }
+        if nothing_finished {
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(t!("Biten indirmeler burada, kapladıkları yerle birlikte listelenir.")));
         }
         for (i, e) in self.history.iter().enumerate() {
             let there = self.there.get(i).copied().unwrap_or(true);
-            list = list.child(done_row(i, e, there, &p));
+            let selected = self.selected.as_ref() == Some(&e.path);
+            list = list.child(done_row(i, e, there, selected, &p, me.clone()));
         }
 
-        v_flex().size_full().text_color(p.text).child(self.render_header_el(&p, cx)).child(div().h(px(1.)).bg(p.divider)).child(list)
+        v_flex()
+            .id("dl-view")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                // plain Delete removes the selected finished download to the Recycle Bin, matching file views
+                if ev.keystroke.key == "delete" && !ev.keystroke.modifiers.modified() && this.delete_selected(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .size_full()
+            .text_color(p.text)
+            .child(self.render_header_el(&p, cx))
+            .child(div().h(px(1.)).bg(p.divider))
+            .child(list)
     }
 }
 
@@ -446,8 +615,8 @@ impl DownloadsView {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().size(px(28.)).flex().items_center().justify_center().rounded(px(7.)).bg(ember().opacity(0.14)).child(Icon::new(L::ArrowDownToLine).size(px(16.)).text_color(ember())))
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("HyperDownload"))
+                    .child(div().size(px(28.)).flex().items_center().justify_center().rounded(px(7.)).bg(ember().opacity(0.14)).child(Icon::new(L::ArrowDownToLine).size(icon::MD).text_color(ember())))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("hyperdownload"))
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
                     .child(add)
@@ -505,9 +674,7 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
     } else if d.choosing {
         t!("Dosyaların seçilmesi bekleniyor").to_string()
     } else if d.seeding {
-        // what it gave back, and the share of the download that is
-        let ratio = if d.total > 0 { d.uploaded as f64 / d.total as f64 } else { 0.0 };
-        format!("{} {} · {} {:.2} · {} {}", d.links, t!("eş"), t!("oran"), ratio, format::size(d.uploaded), t!("gönderildi"))
+        seeding_caption(d)
     } else if failed {
         d.error.clone()
     } else if d.torrent {
@@ -522,6 +689,12 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
     } else {
         segment_bar(&d.segments, d.total, d.done, p)
     };
+    let watch = d.watch.clone().filter(|_| !failed && !d.searching).map(|(file, name)| {
+        let (gid, me) = (d.gid.clone(), me.clone());
+        icon_button(("dl-watch", hash_of(&d.gid)), L::Video, t!("İzle"), p).on_click(move |_, _, cx| {
+            let _ = me.update(cx, |v, cx| v.watch(gid.clone(), file, name.clone(), cx));
+        })
+    });
     let (g1, g2, m1, m2) = (d.gid.clone(), d.gid.clone(), me.clone(), me);
     let toggle = icon_button(("dl-toggle", hash_of(&d.gid)), if paused || failed { L::Play } else { L::Pause }, if paused || failed { t!("Sürdür") } else { t!("Duraklat") }, p).on_click(move |_, _, cx| {
         let method = if paused || failed { "aria2.unpause" } else { "aria2.pause" };
@@ -537,7 +710,7 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
-        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if d.torrent { L::Magnet } else { L::FileDown }).size(px(16.)).text_color(p.text_secondary)))
+        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if d.torrent { L::Magnet } else { L::FileDown }).size(icon::MD).text_color(p.text_secondary)))
         .child(
             v_flex()
                 .flex_1()
@@ -552,15 +725,52 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
                         .child(col(90., speed, if paused { p.text_tertiary } else { p.text }))
                         .child(col(70., eta, p.text_secondary)),
                 )
+                .child(div().w_full().child(bar))
+                // (own line: at the bar's side the longer texts ran over it)
+                .child(div().w_full().truncate().text_xs().text_color(if failed { p.danger } else { p.text_tertiary }).child(caption)),
+        )
+        .child(h_flex().flex_shrink_0().gap_1().children(watch).child(toggle).child(cancel))
+        .into_any_element()
+}
+
+/// The line under a seeding torrent: its peers, its share ratio and what it has sent. Pure.
+fn seeding_caption(d: &Live) -> String {
+    let ratio = if d.total > 0 { d.uploaded as f64 / d.total as f64 } else { 0.0 };
+    format!("{} {} · {} {:.2} · {} {}", d.links, t!("eş"), t!("oran"), ratio, format::size(d.uploaded), t!("gönderildi"))
+}
+
+/// A finished torrent that goes on sharing, in the Finished list: a full bar, what it gives back, and a button to stop sharing.
+fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
+    let gid = d.gid.clone();
+    let stop = icon_button(("dl-seed-stop", hash_of(&d.gid)), L::X, t!("Paylaşımı durdur"), p).on_click(move |_, _, cx| {
+        let _ = me.update(cx, |v, cx| v.command("aria2.remove", gid.clone(), cx));
+    });
+    h_flex()
+        .px_2()
+        .py_2()
+        .gap_3()
+        .items_center()
+        .rounded(theme::RADIUS_SM)
+        .hover(|s| s.bg(p.hover))
+        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(L::FolderDown).size(icon::MD).text_color(ember())))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
                 .child(
                     h_flex()
                         .gap_3()
                         .items_center()
-                        .child(div().flex_1().min_w_0().child(bar))
-                        .child(col(90., caption, if failed { p.danger } else { p.text_tertiary })),
-                ),
+                        .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(d.name.clone()))
+                        .child(col(90., format::size(d.total), p.text_secondary))
+                        .child(col(90., t!("Seed ediliyor"), ember())),
+                )
+                // (the whole file is there: a full bar, whatever the piece map says)
+                .child(div().w_full().child(map_bar("", d.total.max(1), d.total.max(1), p)))
+                .child(div().w_full().truncate().text_xs().text_color(p.text_tertiary).child(seeding_caption(d))),
         )
-        .child(h_flex().flex_shrink_0().gap_1().child(toggle).child(cancel))
+        .child(h_flex().flex_shrink_0().child(stop))
         .into_any_element()
 }
 
@@ -590,23 +800,58 @@ fn is_gid(source: &str) -> bool {
     source.len() == 16 && source.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
-    let (open, show, forget) = (e.path.clone(), e.path.clone(), e.path.clone());
+/// Whether recycling a finished download should ask first, matching `ops.rs`'s Recycle Bin rule. Pure.
+fn should_ask_recycle(pref: crate::settings::DeletePref, windows_asks: bool) -> bool {
+    match pref {
+        crate::settings::DeletePref::Always => true,
+        crate::settings::DeletePref::PermanentOnly => windows_asks,
+        crate::settings::DeletePref::Never => false,
+    }
+}
+
+/// Removes `path` from the in-memory finished list while keeping `there` aligned and clearing `selected` when it matched. Pure.
+fn remove_entry(history: &mut Vec<Entry>, there: &mut Vec<bool>, selected: &mut Option<PathBuf>, path: &Path) {
+    let mut i = 0;
+    while i < history.len() {
+        if history[i].path == path {
+            history.remove(i);
+            if i < there.len() {
+                there.remove(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if selected.as_deref() == Some(path) {
+        *selected = None;
+    }
+}
+
+fn done_row(i: usize, e: &Entry, there: bool, selected: bool, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
+    let (select, open, show, forget, menu_path) = (e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone());
+    let (me_click, me_menu, me_forget) = (me.clone(), me.clone(), me);
     let when = format::datetime(e.finished_ms);
     h_flex()
         .id(("dl-done", i))
+        .relative()
         .px_2()
         .py_1p5()
         .gap_3()
         .items_center()
         .rounded(theme::RADIUS_SM)
-        .hover(|s| s.bg(p.hover))
-        .when(there, |d| d.cursor_pointer().on_click(move |ev, _, cx| {
-            if ev.click_count() >= 2 {
+        .cursor_pointer()
+        .when(selected, |d| d.bg(p.selection).child(theme::selection_pill(p)))
+        .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+        .on_click(move |ev, window, cx| {
+            let _ = me_click.update(cx, |v, cx| v.select_row(select.clone(), window, cx));
+            if there && ev.click_count() >= 2 {
                 crate::folder_view::open_in_background(open.clone(), cx);
             }
-        }))
-        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if e.torrent { L::FolderDown } else { L::FileCheck }).size(px(16.)).text_color(if there { ember() } else { p.text_tertiary })))
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let _ = me_menu.update(cx, |v, cx| v.done_context_menu(menu_path.clone(), there, window, cx));
+        })
+        .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if e.torrent { L::FolderDown } else { L::FileCheck }).size(icon::MD).text_color(if there { ember() } else { p.text_tertiary })))
         // where it came from is the name's tooltip, not the row's: the row stays hovered over its buttons, and its tooltip came up
         // there before theirs (hyperdownload issue 8)
         .child(
@@ -619,7 +864,7 @@ fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
                 .when(!there, |d| d.text_color(p.text_tertiary).line_through())
                 .when(!e.source.is_empty() && !is_gid(&e.source), |d| {
                     let src: SharedString = source_tip(&e.source).into();
-                    d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(src.clone()).build(w, cx))
+                    d.tooltip(move |_, cx| rf_ui::tooltip::text(&src, cx))
                 })
                 .child(e.name.clone()),
         )
@@ -637,7 +882,11 @@ fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
                         cx.defer(move |cx| crate::workspace::show_in_folder_from(from, &file, cx));
                     }))
                 })
-                .child(icon_button(("dl-forget", i), L::X, t!("Listeden kaldır"), p).on_click(move |_, _, _| hd_history::forget(&forget))),
+                .child(icon_button(("dl-forget", i), L::X, t!("Listeden kaldır"), p).on_click(move |_, _, cx| {
+                    if me_forget.update(cx, |v, cx| v.forget_entry(&forget, cx)).is_err() {
+                        hd_history::forget(&forget);
+                    }
+                })),
         )
         .into_any_element()
 }
@@ -655,47 +904,78 @@ fn hash_of(s: &str) -> usize {
 
 struct DownloadsWindow {
     view: Entity<DownloadsView>,
+    /// The window's HyperGlass when the backdrop setting is Glass (it opens on Mica and turns see-through once the engine runs).
+    glass: crate::glass_watch::WindowGlass,
 }
 
 impl Render for DownloadsWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        // (follows the setting both ways: glass when it is Glass, its Mica back when it is not or the engine gives up)
+        self.glass.sync(
+            crate::theme::window_glass(),
+            p.dark,
+            crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
+            window,
+            cx,
+            |w: &mut DownloadsWindow| &mut w.glass,
+        );
         v_flex()
+            .relative()
             .size_full()
             .bg(p.content_bg)
             .child(
-                gpui_kit::component::TitleBar::new()
-                    .h(theme::TITLEBAR_H)
-                    .bg(p.titlebar_bg)
-                    .border_color(gpui_kit::transparent_black())
-                    .child(h_flex().gap_2().items_center().text_xs().text_color(p.text_secondary).child("HyperDownload")),
+                p.title_bar(theme::TITLEBAR_H, rf_ui::tokens::typography::CAPTION.apply(
+                    div().text_color(p.text_secondary).child("hyperdownload"),
+                )),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
+            // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
+            .children(crate::prompt::current(window, cx))
     }
 }
 
 /// HyperDownload's own window (the page's button); one at a time: a second ask brings the first forward.
 pub fn open_window(cx: &mut App) {
     if let Some(h) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
-        && h.update(cx, |_, window, _| window.activate_window()).is_ok()
+        && h.update(cx, |w, window, _| {
+            window.activate_window();
+            w.glass.notify_shown();
+        })
+        .is_ok()
     {
         return;
     }
-    let bounds = WindowBounds::centered(size(px(820.), px(600.)), cx);
-    let options = WindowOptions {
+    let bounds = WindowBounds::centered(None, size(px(820.), px(600.)), cx);
+    let options = gpui::WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(560.), px(360.))),
         window_background: crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
-        ..gpui_kit::component::TitleBar::window_options()
+        ..rf_ui::title_bar::window_options()
     };
-    match cx.open_window(options, |window, cx| {
-        window.set_window_title("HyperDownload");
-        let view = cx.new(|cx| DownloadsView::new(true, cx));
-        cx.new(|_| DownloadsWindow { view })
-    }) {
-        Ok(h) => cx.set_global(OpenWindow(Some(h))),
-        Err(e) => log::warn!("downloads window: {e:#}"),
+    // (the window opens through a task, a tick later: a second ask in between must not make a second window)
+    static OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if OPENING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
     }
+    let opened = cx.open_window(options, |window, cx| {
+        window.set_window_title("hyperdownload");
+        // it often lies over a main window: with glass behind it, the glass must not bend its picture
+        crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
+        let view = cx.new(|cx| DownloadsView::new(true, cx));
+        cx.new(|_| DownloadsWindow { view, glass: Default::default() })
+    });
+    cx.spawn(async move |cx| {
+        let result = opened.await;
+        OPENING.store(false, std::sync::atomic::Ordering::Release);
+        match result {
+            Ok(h) => {
+                let _ = cx.update(|cx| cx.set_global(OpenWindow(Some(h))));
+            }
+            Err(e) => log::warn!("downloads window: {e:#}"),
+        }
+    })
+    .detach();
 }
 
 struct OpenWindow(Option<WindowHandle<DownloadsWindow>>);
@@ -706,6 +986,20 @@ mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own)
     use super::live_of;
     use serde_json::json;
+
+    /// A torrent from a browser's magnet gets Watch too when its main file is a video; a document, a seeding torrent or an HTTP
+    /// download does not.
+    #[test]
+    fn a_torrent_video_can_be_watched_whoever_started_it() {
+        let v = serde_json::json!({"hdKind": "torrent", "hdMainFile": "2", "files": [{"path": "C:/d/a.nfo"}, {"path": "C:/d/Film.mkv"}]});
+        assert_eq!(super::watchable(&v), Some((2, "Film.mkv".to_string())));
+        let doc = serde_json::json!({"hdKind": "torrent", "hdMainFile": "1", "files": [{"path": "C:/d/book.pdf"}]});
+        assert_eq!(super::watchable(&doc), None);
+        let seeding = serde_json::json!({"hdKind": "torrent", "hdSeeding": true, "hdMainFile": "1", "files": [{"path": "C:/d/Film.mkv"}]});
+        assert_eq!(super::watchable(&seeding), None);
+        let http = serde_json::json!({"hdMainFile": "1", "files": [{"path": "C:/d/Film.mkv"}]});
+        assert_eq!(super::watchable(&http), None);
+    }
 
     #[test]
     fn a_status_becomes_a_row() {
@@ -725,6 +1019,16 @@ mod tests {
     }
 
     /// A magnet still asking its peers for the file list is shown as searching; one waiting for the user's choice, or failed, is not.
+    /// A finished torrent that seeds is told apart by its flag, so the list can move it to Finished.
+    #[test]
+    fn a_seeding_torrent_is_marked_and_counts_its_upload() {
+        let v = json!({ "gid": "x", "status": "active", "totalLength": "140", "completedLength": "140", "uploadLength": "70", "hdKind": "torrent", "hdSeeding": true, "connections": "0" });
+        let l = live_of(&v);
+        assert!(l.seeding && l.torrent);
+        assert_eq!((l.total, l.done, l.uploaded), (140, 140, 70));
+        assert!(!live_of(&json!({ "gid": "y", "status": "active", "hdKind": "torrent" })).seeding);
+    }
+
     #[test]
     fn a_magnet_without_its_file_list_is_searching() {
         let adding = json!({ "gid": "x", "status": "waiting", "totalLength": "0", "completedLength": "0", "hdKind": "torrent", "hdChoice": false, "errorMessage": "" });
@@ -759,5 +1063,40 @@ mod source_tip_tests {
         assert!(!super::is_gid("https://example.com/a.jpg"));
         assert!(!super::is_gid(r"C:\Users\a\file.torrent"));
         assert!(!super::is_gid("000000000000006"));
+    }
+
+    #[test]
+    fn removing_a_finished_entry_keeps_there_and_selection_in_sync() {
+        use std::path::{Path, PathBuf};
+        let entry = |p: &str| crate::hd_history::Entry { name: p.into(), path: PathBuf::from(p), size: 10, source: String::new(), torrent: false, finished_ms: 0 };
+        let mut history = vec![entry("a.zip"), entry("b.zip"), entry("c.zip")];
+        let mut there = vec![true, false, true];
+        let mut selected = Some(PathBuf::from("b.zip"));
+
+        super::remove_entry(&mut history, &mut there, &mut selected, Path::new("b.zip"));
+        assert_eq!(history.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.zip", "c.zip"]);
+        assert_eq!(there, vec![true, true]);
+        assert_eq!(selected, None);
+
+        selected = Some(PathBuf::from("c.zip"));
+        super::remove_entry(&mut history, &mut there, &mut selected, Path::new("a.zip"));
+        assert_eq!(history.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["c.zip"]);
+        assert_eq!(there, vec![true]);
+        assert_eq!(selected, Some(PathBuf::from("c.zip")));
+
+        super::remove_entry(&mut history, &mut there, &mut selected, Path::new("missing.zip"));
+        assert_eq!(history.len(), 1);
+        assert_eq!(there, vec![true]);
+    }
+
+    #[test]
+    fn should_ask_recycle_matches_confirm_delete_setting() {
+        use crate::settings::DeletePref;
+        assert!(super::should_ask_recycle(DeletePref::Always, false));
+        assert!(super::should_ask_recycle(DeletePref::Always, true));
+        assert!(!super::should_ask_recycle(DeletePref::PermanentOnly, false));
+        assert!(super::should_ask_recycle(DeletePref::PermanentOnly, true));
+        assert!(!super::should_ask_recycle(DeletePref::Never, false));
+        assert!(!super::should_ask_recycle(DeletePref::Never, true));
     }
 }

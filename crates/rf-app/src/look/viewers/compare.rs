@@ -11,11 +11,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use gpui::*;
 use rf_core::filediff::{self, LineDiff, RowKind};
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::look::config::LookSettings;
 use crate::look::viewer::{Prepared, Probe, Viewer, looks_like_text};
@@ -170,10 +169,13 @@ pub struct CompareView {
     hunk: Option<usize>,
     hoff: f32,
     view_w: Rc<Cell<f32>>,
+    /// DirectLook's settings when the view is made outside DirectLook, which has them as a global (issue 1915).
+    settings: Option<LookSettings>,
 }
 
 impl CompareView {
-    fn new(left: PathBuf, right: PathBuf, cx: &mut Context<Self>) -> Self {
+    /// (also made by rustyfiles' preview pane for two selected files, issue 1915)
+    pub(crate) fn new(left: PathBuf, right: PathBuf, cx: &mut Context<Self>) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         cx.on_release(|v: &mut Self, _| v.cancelled.store(true, Ordering::Relaxed)).detach();
         let (l, r, c) = (left.clone(), right.clone(), cancelled.clone());
@@ -193,6 +195,7 @@ impl CompareView {
             hunk: None,
             hoff: 0.0,
             view_w: Rc::new(Cell::new(0.0)),
+            settings: cx.try_global::<LookSettings>().is_none().then(LookSettings::load),
         }
     }
 
@@ -470,7 +473,7 @@ fn tool_button(id: &'static str, icon: L, tip: SharedString, enabled: bool, p: &
         .when(enabled, |d| d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
         .when(!enabled, |d| d.opacity(0.4))
         .child(Icon::new(icon).size(px(15.)))
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .tooltip(move |_, cx| rf_ui::tooltip::text(&tip, cx))
 }
 
 fn bar(p: &Palette) -> Div {
@@ -480,9 +483,12 @@ fn bar(p: &Palette) -> Div {
 impl CompareView {
     fn render_text(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let State::Text(t) = &self.state else { return div().into_any_element() };
-        let s = cx.global::<LookSettings>();
+        // DirectLook's settings are a global of its own process; rustyfiles' preview pane read them when it made the view (issue 1915)
+        let Some(s) = self.settings.as_ref().or_else(|| cx.try_global::<LookSettings>()) else { return div().into_any_element() };
         let font_size = s.look_text_font_size.clamp(6.0, 72.0);
         let font: SharedString = if s.look_text_font.trim().is_empty() { "Cascadia Mono".into() } else { s.look_text_font.clone().into() };
+        // (the built-in Inal Sans is in the font list of Settings: it is loaded where it is asked for)
+        crate::ui_font::prepare(&font, cx);
         let row_h = px((font_size * 1.45).round());
         let lines = t.left.lines.len().max(t.right.lines.len()).max(1);
         let digits = (lines as f64).log10().floor() as usize + 1;
@@ -655,7 +661,7 @@ impl CompareView {
         let has = b.at.is_some();
         let top = bar(p)
             .child(div().flex_1().min_w_0().truncate().text_color(p.text_secondary).child(status))
-            .when(b.busy, |d| d.child(Icon::new(L::LoaderCircle).size(px(14.)).text_color(p.text_tertiary)))
+            .when(b.busy, |d| d.child(Icon::new(L::LoaderCircle).size(icon::SM).text_color(p.text_tertiary)))
             .when(b.last, |d| d.child(div().flex_shrink_0().text_xs().text_color(p.text_tertiary).child(t!("Başka fark yok"))))
             .child(tool_button("cmp-first", L::ChevronsUp, t!("İlk fark (↑)").into(), has, p).on_click(cx.listener(|v, _, _, cx| v.first_difference(cx))))
             .child(
@@ -722,7 +728,7 @@ impl Render for CompareView {
                 .justify_center()
                 .gap_2()
                 .bg(p.content_bg)
-                .child(Icon::new(L::LoaderCircle).size(px(20.)).text_color(p.text_secondary))
+                .child(Icon::new(L::LoaderCircle).size(icon::XL).text_color(p.text_secondary))
                 .child(div().text_sm().text_color(p.text_secondary).child(t!("Karşılaştırılıyor…")))
                 .into_any_element(),
             State::Failed(e) => div().size_full().p_4().bg(p.content_bg).text_color(p.danger).child(e.clone()).into_any_element(),

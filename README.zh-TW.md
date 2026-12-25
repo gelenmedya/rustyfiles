@@ -1,14 +1,25 @@
 <p align="center">
+  <b>繁體中文</b> ·
   <a href="README.md">English</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
-  <b>繁體中文</b> ·
   <a href="README.ja.md">日本語</a> ·
   <a href="README.de.md">Deutsch</a> ·
+  <a href="README.hi.md">हिंदी</a> ·
+  <a href="README.ml.md">മലയാളം</a> ·
+  <a href="README.gu.md">ગુજરાતી</a> ·
   <a href="README.es.md">Español</a> ·
   <a href="README.fr.md">Français</a> ·
+  <a href="README.ar.md">العربية</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
-  <a href="README.tr.md">Türkçe</a>
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="README.ko.md">한국어</a> ·
+  <a href="README.it.md">Italiano</a> ·
+  <a href="README.pl.md">Polski</a> ·
+  <a href="README.uk.md">Українська</a> ·
+  <a href="README.id.md">Bahasa Indonesia</a> ·
+  <a href="README.vi.md">Tiếng Việt</a> ·
+  <a href="README.nl.md">Nederlands</a>
 </p>
 
 <p align="center"><sub>本文為譯文，以英文版 <a href="README.md">README</a> 為準。</sub></p>
@@ -35,6 +46,7 @@
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="下載次數" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
   <img alt="Windows 11，x64 與 ARM64" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-3d3d44?labelColor=232326">
   <img alt="搭載 Apple 晶片或 Intel 的 macOS 26，測試版" src="https://img.shields.io/badge/macOS_26-Apple_silicon_and_Intel_(beta)-3d3d44?labelColor=232326">
+  <img alt="Linux，x86-64 與 ARM，測試版" src="https://img.shields.io/badge/Linux-x86--64_%7C_ARM_(beta)-3d3d44?labelColor=232326">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="每個版本都會在 VirusTotal 掃描：報告連結列在其發行說明結尾" src="https://img.shields.io/badge/VirusTotal-every_release_scanned-3d3d44?labelColor=232326"></a>
   <a href="LICENSE"><img alt="MIT 授權" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
 </p>
@@ -42,10 +54,11 @@
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe"><img alt="下載 Windows 版" src="https://img.shields.io/badge/Download_for_Windows-FF6A1A?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-mac.dmg"><img alt="下載 macOS 版（測試版）" src="https://img.shields.io/badge/Download_for_macOS_(beta)-232326?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="#linux測試版"><img alt="Linux（測試版）" src="https://img.shields.io/badge/Linux_(beta)-232326?style=for-the-badge&logo=linux&logoColor=white"></a>
   <a href="https://sourceforge.net/projects/rustyfiles/"><img alt="Download from SourceForge" src="https://img.shields.io/badge/SourceForge-232326?style=for-the-badge&logo=sourceforge&logoColor=white"></a>
   <br>
   <a href="https://rustyfiles.com"><img alt="網站" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
-  <a href="https://discord.gg/K2banZ36zJ"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://discord.gg/rustyfiles"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
   <a href="https://github.com/sponsors/gelenmedya"><img alt="在 GitHub 上贊助" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="請我喝杯咖啡" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
   <br>
@@ -54,8 +67,7 @@
 
 > [!WARNING]
 > **Microsoft Defender 和部分其他防毒軟體可能會將下載的檔案判定為木馬（例如 "Trojan:Win32/Wacatac.B!ml"）。這是誤判。**
-> 這是以機器學習做出的判斷，針對的是安裝程式（Velopack）放在應用程式旁的小型啟動器。我們正在處理：下一個版本會以從本儲存庫建置的自有啟動器取代它，
-> 同時我們正在等待 SignPath Foundation 的程式碼簽章憑證，以便為每個版本簽章。相關檔案已回報給 Microsoft。詳情與進度請見 [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)。
+> 這是以機器學習做出的判斷，針對的是安裝程式（Velopack）放在應用程式旁的小型啟動器。自 1.1.6 起，這個啟動器就是我們自己的，由本儲存庫建置（`crates/rf-launcher`），放在安裝程式、可攜版 zip 與每個已更新的副本中。我們仍在等待 SignPath Foundation 的程式碼簽章憑證，以便為每個版本簽章。相關檔案已回報給 Microsoft。詳情與進度請見 [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)。如果 Defender 或瀏覽器刪除了下載的檔案，可以試試 [SourceForge 鏡像](https://sourceforge.net/projects/rustyfiles/)：有多位使用者回報，同一版本從那裡下載不會出現警告。
 
 > [!IMPORTANT]
 > **請只從本儲存庫的 [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（其中連結到此處）、其 [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) 或 [SourceForge 鏡像](https://sourceforge.net/projects/rustyfiles/) 取得 rustyfiles。**
@@ -91,7 +103,7 @@
   <img alt="rustyfiles 以詳細資料檢視顯示 Projects 資料夾，有分頁、麵包屑列，側欄有釘選的資料夾；視窗是覆蓋在桌面桌布上的玻璃" src="docs/readme/projects-light.png" width="100%">
 </picture>
 
-<sub>Windows，使用實驗性的 HyperGlass 背景（設定 › 外觀）。預設為 Mica，與 Explorer 相同。</sub>
+<sub>Windows，使用 HyperGlass 背景（僅限 GPU，設定 › 外觀）。預設為 Mica，與 Explorer 相同。</sub>
 
 ## 速度有多快
 
@@ -224,24 +236,28 @@ rustyfiles 會保存本機磁碟的名稱索引，並從索引回答搜尋。在
 
 ## 功能概覽
 
-- **瀏覽。** 分頁可拖曳到新視窗、可儲存工作階段、雙窗格、詳細資料、格狀、清單與欄位檢視、分組、預覽窗格、色彩標籤、Shelf、網路共用與 FTP。
+- **瀏覽。** 分頁可拖曳到新視窗、可儲存工作階段、雙窗格、詳細資料、格狀、清單、欄位與相片檢視、分組、預覽窗格、色彩標籤、Shelf、網路共用、FTP 與 SFTP。
 - **檔案。** 復原與重做、批次重新命名、按需計算資料夾大小、以樹狀圖顯示磁碟用量、完整的 Explorer 右鍵選單，以及與其他所有應用程式之間的拖放。
 - **壓縮檔。** ZIP、7z、RAR、tar 與 ISO 都能像資料夾一樣開啟；ZIP、7z 與 tar 可直接在其中編輯。
+- **雲端。** 裝上 hyperdrive 附加元件後，Google Drive、OneDrive、Dropbox 以及 rclone 支援的其他服務會作為位置出現在側邊欄與分頁中，它們的複製工作顯示在狀態中心。
+- **轉換。** 右鍵 › 轉換可把圖片、音訊、影片、文件、表格與壓縮檔轉成其他格式。
 - **搜尋。** 你的磁碟名稱索引，以及快速搜尋（<kbd>Alt</kbd>+<kbd>Space</kbd>），可搜尋應用程式、檔案、書籤與 Windows 設定。
-- **Windows。** 可選擇設為預設檔案管理員，包括 <kbd>Win</kbd>+<kbd>E</kbd>，以及其他應用程式的開啟與儲存對話框。
+- **Windows。** 可選擇設為預設檔案管理員，包括 <kbd>Win</kbd>+<kbd>E</kbd>，以及其他應用程式的開啟與儲存對話框。Dock、開始與桌面，甚至可取代 Explorer（最後這種方式，也就是殼層模式，仍屬實驗功能）。
 - **49 種語言**，跟隨系統語言。
 
 <details>
 <summary><b>每項功能的詳細說明</b></summary>
 
-**瀏覽。** 分頁可拖曳重新排序，或拉出成為新視窗。可將視窗的分頁（包括分割的窗格）儲存為具名工作階段，之後再開啟。新分頁會開啟首頁或你目前所在的資料夾（設定 › 一般）。雙窗格。詳細資料、格狀、清單與欄位檢視（清單可像 Explorer 一樣逐欄填滿）、如 Explorer 精簡檢視般的精簡項目、分組、預覽窗格、搜尋、色彩標籤、Shelf、程式庫、網路共用與 FTP。Git 狀態欄。按需計算資料夾大小：點選「計算大小」；結果會在重新啟動後保留，並可顯示磁碟上的大小。在資料夾或磁碟上按「顯示磁碟用量」，會依佔用空間由大到小列出，旁邊是可點擊逐層查看的樹狀圖。
+**瀏覽。** 分頁可拖曳重新排序，或拉出成為新視窗；分頁可以釘選，也可以命名。可將視窗的分頁（包括分割的窗格）儲存為具名工作階段，之後再開啟。新分頁會開啟首頁或你目前所在的資料夾（設定 › 一般）。雙窗格。詳細資料、格狀、清單與欄位檢視（清單可像 Explorer 一樣逐欄填滿）、依圖片本身比例排列的相片檢視（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>）、如 Explorer 精簡檢視般的精簡項目、分組、預覽窗格、搜尋、色彩標籤、Shelf、程式庫、網路共用、FTP 與 SFTP（伺服器的資料夾可在分頁中開啟）。詳細資料檢視可依多個欄位排序：以 <kbd>Shift</kbd>+點選第二個欄位標題。縮圖會存在磁碟上，因此資料夾第二次開啟更快（設定 › 檔案）。Git 狀態欄。按需計算資料夾大小：點選「計算大小」；結果會在重新啟動後保留，並可顯示磁碟上的大小。在資料夾或磁碟上按「顯示磁碟用量」，會依佔用空間由大到小列出，旁邊是可點擊逐層查看的樹狀圖，還能找出內容相同的檔案，把多餘的複本送進資源回收筒，每個檔案保留一份。
 像「程式庫」與「相簿」這類虛擬資料夾會在 rustyfiles 中開啟；Windows 在「本機」下列出的裝置（透過 USB 連接的手機或 Phone Link）會出現在首頁的「裝置」下。Windows 認得的雲端資料夾（OneDrive、Proton Drive、Dropbox、MEGA 等）則位於側欄。
 
 **檔案。** 重新命名、複製、移動、移到資源回收筒的刪除，以及資料夾扁平化，都可以復原與重做。批次重新命名。複製、移動到另一個窗格，或將複製的文字或圖片貼成新檔案。完整的 Explorer 右鍵選單（包括「傳送到」）；可與 Explorer、桌面、瀏覽器與 Outlook 進行拖放；分頁、釘選的資料夾、資料夾與程式都能作為放置目標。使用 [Ferry](#ferry) 將檔案傳送到你的其他電腦，並可用 [HyperDownload](#hyperdownload) 下載。
 
 **壓縮檔。** ZIP、7z、RAR、tar 系列與 ISO 都能像資料夾一樣開啟，包括有密碼保護的 ZIP、7z 與 RAR。可在 ZIP、7z 與 tar 內新增、刪除與重新命名。在每個核心上都能建立 ZIP、7z 與 tar.zst。讀取由 [rarchive](https://github.com/gelenmedya/rarchive) 負責，這是我們自己的純 Rust 引擎（也[登載於 crates.io](https://crates.io/crates/rarchive)）：解碼一個 1.3 GB 的 WinRAR 壓縮檔，速度比 UnRAR 快十倍。
 
-**Windows。** 可選擇設為預設檔案管理員：資料夾、<kbd>Win</kbd>+<kbd>E</kbd>、本機與資源回收筒都會在 rustyfiles 中開啟。也可選擇讓其他應用程式的「開啟」、「儲存」與「選取資料夾」對話框同樣在 rustyfiles 中開啟（設定 › 進階），並且那裡的釘選按鈕可為每個應用程式保留一個起始資料夾。在「相片」或其他 Store 應用程式中開啟的圖片與影片會帶著所在的資料夾，因此其「上一張」與「下一張」可以運作。Explorer 的 `/select,` 與 `shell:` 路徑可以使用。Mica、深色模式與系統強調色。當遊戲或轉譯佔滿 GPU 時，繪圖會切換到 CPU 再切回，不會閃爍。
+**轉換。** 右鍵 › 轉換可把圖片（JPEG、PNG、WebP、AVIF、GIF、ICO、JPEG XL、SVG，輸入也可以是相機 RAW）、音訊（MP3、AAC、FLAC、WAV、AIFF、OGG，輸入也可以是 Opus）、影片（MP4、僅音訊、動態 GIF、單一畫格存成圖片）、文件（Markdown、HTML 與文字轉 PDF 和 DOCX、多張圖片合成一個 PDF、PDF 頁面轉圖片）、表格（CSV、TSV、XLSX、ODS、JSON、HTML、Markdown）與壓縮檔（轉成 ZIP、7z 或 tar.zst）寫成其他格式，放在原檔旁邊。程式碼是我們自己的；AAC 與影片使用 Windows 內建的編碼器。在檔案上按滑鼠中鍵會開啟一圈它可以變成的格式；<kbd>Shift</kbd>+點選會詢問該格式的選項（品質、位元率等），並可存成預設值。`rustyfiles convert <檔案> --to <格式>` 可在終端機中做同樣的事。
+
+**Windows。** 可選擇設為預設檔案管理員：資料夾、<kbd>Win</kbd>+<kbd>E</kbd>、本機與資源回收筒都會在 rustyfiles 中開啟。也可選擇讓其他應用程式的「開啟」、「儲存」與「選取資料夾」對話框同樣在 rustyfiles 中開啟（設定 › 進階），並且那裡的釘選按鈕可為每個應用程式保留一個起始資料夾。在「相片」或其他 Store 應用程式中開啟的圖片與影片會帶著所在的資料夾，因此其「上一張」與「下一張」可以運作。Explorer 的 `/select,` 與 `shell:` 路徑可以使用。Mica、深色模式與系統強調色。當遊戲或轉譯佔滿 GPU 時，繪圖會切換到 CPU 再切回，不會閃爍。設定分為十二個類別，首頁的快速設定把最能發揮 rustyfiles 功用的項目列出來，一鍵即可。螢幕閱讀器可讀出檔案清單、分頁、側欄、工具列，以及「開啟」與「儲存」視窗。
 
 **位址列中的指令。** 與 Explorer 相同：按 <kbd>Ctrl</kbd>+<kbd>L</kbd>，輸入 `cmd`、`powershell`、`wt` 或 `code .`，然後按 <kbd>Enter</kbd>。文字會先被當作一個位置（路徑、磁碟機、`%VAR%`、`shell:`）；若目前資料夾中有同名的資料夾或檔案，則一律優先。只有在沒有這樣的位置時，才會像「執行」方塊一樣把第一個字當作程式查找，並在目前資料夾中啟動。不會從自動完成的項目啟動任何東西，也不會要求系統管理員權限。設定 › 檔案與資料夾 › 行為 中的開關可將其關閉。
 
@@ -257,7 +273,7 @@ rustyfiles 會保存本機磁碟的名稱索引，並從索引回答搜尋。在
 
 ## DirectLook
 
-選取一個檔案並按下 <kbd>Space</kbd>：影片與音訊有各自的播放器、圖片、文字與程式碼、壓縮檔的內容，以及其他一切的詳細資料卡。方向鍵可在資料夾保持開啟時逐一瀏覽。
+選取一個檔案並按下 <kbd>Space</kbd>：影片與音訊有各自的播放器、圖片、文字與程式碼、壓縮檔的內容，以及其他一切的詳細資料卡。方向鍵可在資料夾保持開啟時逐一瀏覽；選取兩個檔案並按 <kbd>Space</kbd> 可以比較它們。文字可以選取並複製。
 它以自己的程式執行，因此沉重的影片不會拖慢檔案管理員；若你開啟它，它也能在 Explorer 與桌面上運作（設定 › DirectLook）。
 
 ## Ferry
@@ -286,9 +302,21 @@ rustyfiles 自己的下載管理員，是一個附加元件：設定 › 附加�
 有「下載」頁面，並且影片在下載完成前就能在 DirectLook 中播放。它是一個獨立的程式（[原始碼](https://github.com/gelenmedya/hyperdownload)，MIT），只有在你按下安裝時才會下載，
 下載前會先比對 SHA-256 檢查碼，並且可隨時移除。
 
-## Windows 實驗功能：HyperGlass、Dock 與桌面
+## 附加元件
 
-預設關閉，且仍處於早期階段：僅在一台配有雙螢幕的電腦上建置與測試。預期會有粗糙的地方，歡迎回報你的發現。Explorer 仍在背後執行；Windows 的任何東西都不會在磁碟上被移除或取代。
+設定 › 附加元件裡還有更多，安裝方式相同。我們自己做的（MIT）：
+
+- **hyperdrive**：透過 rclone 存取雲端資料夾，Google Drive、OneDrive、Dropbox 等等（[原始碼](https://github.com/gelenmedya/hyperdrive)）。
+- **hypersnip**：複製之前可以先加上標註的螢幕擷取（箭頭、圖形、文字、編號、模糊、聚光燈、裁切），以及短 GIF（[原始碼](https://github.com/gelenmedya/hypersnip)）。
+- **HyperTask**：視窗永不卡死的工作管理員，Dock 可以用它取代 Windows 的工作管理員（[原始碼](https://github.com/gelenmedya/hypertask)）。
+- **RustyEQ**：作用於整個 Windows 的音調控制，含低音、高音、寬度與參數等化曲線（[原始碼](https://github.com/gelenmedya/rustyeq)）。
+- **inalterm**：Windows 上的 GPU 終端機，實驗功能（[原始碼](https://github.com/gelenmedya/inalterm)）。
+
+社群製作的附加元件與它們列在一起，每個都標明「社群」，並附有原始碼。這一頁是一個商店：一個清單，點開每一列可以看到詳細資料，並有一個「主題」部分，可安裝色彩主題並套用。
+
+## Windows：HyperGlass（僅限 GPU）、Dock 與桌面
+
+預設關閉，各有自己的開關。Dock 與桌面不再是實驗功能；下文的殼層模式仍是實驗功能。歡迎回報你的發現。在執行 rustyfiles 的四種方式中（設定 › 一般 › rustyfiles 如何執行），前三種裡 Explorer 仍在背後執行，Windows 的任何東西都不會在磁碟上被移除或取代。第四種，把 rustyfiles 當作 Windows 殼層（實驗功能），登入時不會啟動 Explorer；出問題時，一個小小的守護程式會把 Explorer 還給你，解除安裝後一切恢復原狀。
 
 <img alt="一個桌面，底部有 rustyfiles Dock（三個島狀區塊：開始與搜尋、釘選與執行中的應用程式、系統匣與時鐘），左側開啟了 Dock 的開始面板，顯示釘選的應用程式與最近的檔案；中間是 HyperSearch，顯示搜尋 adobe 找到的應用程式；右側是控制中心，有 Wi-Fi、藍牙、乙太網路、正在播放的歌曲、音量與亮度" src="docs/readme/shell.png" width="100%">
 
@@ -300,6 +328,11 @@ rustyfiles 自己的下載管理員，是一個附加元件：設定 › 附加�
 - **HyperGlass**（設定 › 外觀）是第五種背景：視窗的背景是玻璃，會折射並使後方的內容起霧。
 - **Dock**（設定 › Dock，一個開關）會在每個螢幕底部放置三個玻璃島狀區塊，取代 Windows 的工作列：各自的開始面板與搜尋、執行中與釘選的應用程式（附視窗預覽）、系統匣圖示、控制中心與通知面板。開啟時，輕按 Windows 鍵會開啟 Dock 的開始面板，<kbd>Alt</kbd>+<kbd>Tab</kbd> 則會開啟它的切換器。關閉 Dock 後，Windows 原本的就會回來。
 - **桌面**由 rustyfiles 繪製，隨 Dock 一同提供：你的桌布與圖示，並可選擇圓角。
+- **Dock 樣式**（設定 › Dock）：分開的島或一整條列，應用程式也可以緊鄰開始與搜尋擺放。
+- **HyperIsland**（設定 › Dock › HyperIsland，預設關閉）：中間的島會向上長出，顯示剛剛發生的變化：音量、亮度、剛開始播放的歌曲（附進度拖曳列）、耳機、充電器、鍵盤語言、可安全移除的 USB 隨身碟，以及耗時較久的複製、移動與下載及其進度。
+- **表情符號面板與剪貼簿記錄。** <kbd>Win</kbd>+<kbd>.</kbd> 開啟我們自己的表情符號、顏文字與符號面板，可用你的語言搜尋，並沿用你的主題與視窗材質。在殼層模式下，<kbd>Win</kbd>+<kbd>V</kbd> 顯示剪貼簿記錄，每張複製的圖片都附一個小縮圖。可在 設定 › 鍵盤與滑鼠 › 快捷鍵 中開啟它們。
+- **作為殼層。** 沒有 Explorer 時，<kbd>Win</kbd>+<kbd>R</kbd>、<kbd>Win</kbd>+<kbd>I</kbd> 與 <kbd>Win</kbd>+<kbd>Space</kbd> 仍可使用，Windows 設定可以開啟，螢幕擷取可用 <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>、控制中心的按鈕或 `rustyfiles --snip` 進行；它的通知可以複製圖片中的文字，由 Windows 內建的 OCR 辨識。
+- **HyperMouse**（預設關閉）：指標移動時會產生模糊殘影，搖動滑鼠時指標會變大。
 - **每個螢幕各自的亮度。** Windows 只有筆電自身螢幕的滑桿；Dock 的控制中心則為每個螢幕都提供一個。外接螢幕透過 DDC/CI 設定，過去十五年來幾乎所有桌上型螢幕都能透過 DisplayPort、HDMI 與 DVI 支援它。若某螢幕沒有滑桿，請在螢幕自己的選單中確認 DDC/CI 已開啟；有些擴充座、KVM 切換器與轉接器不會傳遞它。
 
 </details>
@@ -309,6 +342,10 @@ rustyfiles 自己的下載管理員，是一個附加元件：設定 › 附加�
 同一個檔案管理員，以 AppKit 與 Liquid Glass 原生繪製，架構於同一個 Rust 核心之上：分頁、雙窗格、所有檢視、以 <kbd>Space</kbd> 使用 Quick Look、壓縮檔如資料夾、批次重新命名、磁碟用量、
 Shelf、色彩標籤、Git 狀態、連線到伺服器、Ferry，以及相同的 49 種語言。Dock、桌面、HyperSearch 與 DirectLook 目前仍留在 Windows 上，而 HyperDownload 的 Mac 版本將在其自己的版本中推出。
 支援 Apple 晶片與 Intel 晶片的 Mac，需要 macOS 26（Tahoe）。它會像 Windows 版一樣自行更新。
+
+## Linux（測試版）
+
+Linux 上的檔案管理員，來自同一套程式碼：分頁、雙窗格、各種檢視、壓縮檔如資料夾、以 <kbd>Space</kbd> 使用 DirectLook、搜尋與 Freedesktop 圖示主題，支援 Wayland 與 X11。每個版本都附上 x86-64 與 ARM 的套件：.deb（Debian、Ubuntu）、.rpm（Fedora、openSUSE），以及供其他發行版使用的 AppImage，都在 [Releases](https://github.com/gelenmedya/rustyfiles/releases) 頁面。Dock、桌面與其他殼層部分僅限 Windows。目前已知問題：在部分 Intel 顯示晶片上，文字會顯示成白色方塊（[#4156](https://github.com/gelenmedya/rustyfiles/issues/4156)）。歡迎到 [Discord](https://discord.gg/rustyfiles) 的 #linux-beta 頻道回報，或開一個 issue。
 
 ## 安裝
 
@@ -321,6 +358,11 @@ rustyfiles 會自動開啟，並出現在你的開始功能表中。不需要系
 
 **macOS（測試版）。** [下載 rustyfiles-mac.dmg](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-mac.dmg)，
 開啟後將 rustyfiles 拖到「應用程式」。它已由 Apple 簽署並完成公證，因此與其他 Mac 應用程式一樣可以直接開啟。
+也可以使用 [Homebrew](https://brew.sh)，從其自己的 [tap](https://github.com/gelenmedya/homebrew-rustyfiles) 安裝：
+
+```
+brew install --cask gelenmedya/rustyfiles/rustyfiles
+```
 
 <details>
 <summary><b>Scoop、可攜式、ARM64、預設檔案管理員、解除安裝</b></summary>
@@ -333,7 +375,7 @@ scoop install rustyfiles/rustyfiles
 ```
 
 **可攜式或 ARM64：** 可攜式 zip 與 ARM64 安裝程式（`rustyfiles-win-arm64-Setup.exe`）都位於 [Releases](https://github.com/gelenmedya/rustyfiles/releases) 頁面。
-需要 Windows 11（Windows 10 未經測試）。Linux 已列入規劃。
+建議使用 Windows 11；rustyfiles 也能在 Windows 10 上執行，但在那裡測試較少，部分 Windows 11 效果（如 Mica）會顯示為純色。Linux 套件（.deb、.rpm 與 AppImage，支援 x86-64 與 ARM）也在同一頁面：請見 [Linux（測試版）](#linux測試版)。
 
 **在 rustyfiles 中開啟資料夾與 <kbd>Win</kbd>+<kbd>E</kbd>：** 開啟 設定 › 進階 › 設為預設檔案管理員。你隨時都可以關閉它。
 
@@ -365,7 +407,7 @@ cd rustyfiles
 
 </details>
 
-**有問題或點子？** 歡迎來 [Discord](https://discord.gg/K2banZ36zJ) 打聲招呼，或造訪 [rustyfiles.com](https://rustyfiles.com)。
+**有問題或點子？** 歡迎來 [Discord](https://discord.gg/rustyfiles) 打聲招呼，或造訪 [rustyfiles.com](https://rustyfiles.com)。
 
 ## 內部結構
 
@@ -379,7 +421,7 @@ cd rustyfiles
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | 搜尋（<kbd>Enter</kbd> 也會搜尋子資料夾） |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 或 <kbd>F1</kbd> | 命令選擇區 |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | 尋找你造訪過的資料夾，尋找分頁 |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | 詳細資料、格狀、欄位、卡片、清單 |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>6</kbd> | 詳細資料、格狀、欄位、卡片、清單、相片 |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>、<kbd>F6</kbd> | 雙窗格，切換窗格 |
 | <kbd>Shift</kbd>+<kbd>F5</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | 複製、移到另一個窗格 |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | 複製一份 |
@@ -403,6 +445,9 @@ cd rustyfiles
 | `crates/rf-core` | 兩個平台共用的模型：位置、歷史、項目、格式 |
 | `crates/rf-archive` | 壓縮檔操作：瀏覽、解壓縮、建立、編輯 |
 | `crates/rf-nearby` | Ferry，與 macOS 應用程式共用 |
+| `crates/rf-convert` | 轉換器的核心：什麼能變成什麼，以及寫出 |
+| `crates/rf-launcher` | 安裝程式放在應用程式旁的小型 `rustyfiles.exe` |
+| `crates/rf-linux` | Linux 版，進行中 |
 | `crates/rf-player` | DirectLook 的影片與音訊播放器 |
 | `crates/rustdecoder` | 我們自己的影片引擎，仍在開發中：MP4/MOV 與 MKV/WebM；H.264、HEVC、VP9 與 AV1 透過 D3D11 Video 在顯示卡上解碼，在其測試中與 ffmpeg / dav1d 逐位元一致；ProRes 與 DNxHR 在 CPU 上處理；音訊與 A/V 同步（[設計](docs/design/rustdecoder.md)） |
 | `macos/`、`crates/rf-mac` | macOS 應用程式（AppKit）及其與 Rust 核心的橋接 |
@@ -448,7 +493,14 @@ rustyfiles 是從頭撰寫的全新應用程式，而不是 Explorer 的重寫�
 
 ## 狀態
 
-rustyfiles 還很年輕，它的作者每天都用它取代 Explorer。macOS 應用程式是同一核心上的第一個測試版，之後將推出 Linux。歡迎回報錯誤與提交拉取請求。
+rustyfiles 還很年輕，它的作者每天都用它取代 Explorer。macOS 應用程式是同一核心上的第一個測試版，Linux 版正在 main 上成長。歡迎回報錯誤與提交拉取請求。
+
+## 媒體報導
+
+- [Windows File Explorer can't keep up with this snappy, open-source file manager, and it even replaces the taskbar](https://www.xda-developers.com/this-snappy-open-source-file-manager-even-fixes-the-windows-taskbar/), XDA Developers, 2026年12月
+- [Windows File Explorer feels boring after switching to this free, open-source file manager](https://www.howtogeek.com/windows-file-explorer-boring-switching-to-free-open-source-file-manager/), How-To Geek, 2026年12月
+- [RustyFiles for Windows 11: File Explorer Alternative Adds Dual Panes, Fast Previews and Malware Warnings](https://windowsforum.com/news/rustyfiles-for-windows-11-file-explorer-alternative-adds-dual-panes-fast-previews-and-malware-warnings.456774/), WindowsForum, 2026年12月
+- [Explorateur de Windows : 3 alternatives open source à découvrir](https://www.it-connect.fr/3-alternatives-explorateur-fichiers-windows/), IT-Connect, 2026年12月
 
 ## 收錄於
 
@@ -456,6 +508,15 @@ rustyfiles 還很年輕，它的作者每天都用它取代 Explorer。macOS 應
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity)，列於 Productivity 類別
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager)，列於 File manager 類別
 - [Scoop](https://scoop.sh)，來自其自己的 bucket（見 [安裝](#安裝)）
+- [Homebrew](https://brew.sh)，來自其自己的 tap（見 [安裝](#安裝)）
+
+## 貢獻者
+
+已有一百多人為 rustyfiles 提交過程式碼。目前貢獻最多的是：[oakawol](https://github.com/oakawol), [denfry](https://github.com/denfry), [ElectroUndead](https://github.com/ElectroUndead), [pham-noah](https://github.com/pham-noah), [MSedgeMC](https://github.com/MSedgeMC), [NKrN2](https://github.com/NKrN2), [jokwa135](https://github.com/jokwa135), [ericplane](https://github.com/ericplane), [EgeKayseri](https://github.com/EgeKayseri), [RightFS](https://github.com/RightFS), [Ruchir317](https://github.com/Ruchir317), [JosueMeserom](https://github.com/JosueMeserom)。
+
+發現安全問題並私下回報、讓問題在別人知道之前就獲得修復的人：[Ruchir317](https://github.com/Ruchir317), [ericplane](https://github.com/ericplane), [nqt-mnm](https://github.com/nqt-mnm), [Liam-G](https://github.com/Liam-G), [AlvistCruise](https://github.com/AlvistCruise), [pmrochen](https://github.com/pmrochen)。
+
+每一位提出 issue、測試測試版或在 Discord 上幫助他人的人，也都是其中的一員。完整名單見 [GitHub](https://github.com/gelenmedya/rustyfiles/graphs/contributors)。
 
 ## 支持者
 
@@ -470,7 +531,7 @@ rustyfiles 建立在其他人的成果之上，一路上借鑑了許多想法。
 
 [Files](https://github.com/files-community/Files) 展示了現代 Windows 檔案管理員可以是什麼樣子。它的功能清單是我們的核對表，它的設定與版面塑造了我們的，而它以 Files 取代 Explorer 作為預設檔案管理員的做法，也引導了我們。感謝 Files 社群。
 
-[GPUI](https://gpui.rs)，即 [Zed](https://github.com/zed-industries/zed) 編輯器的 UI 框架，在 Windows 上以 GPU 繪製 rustyfiles 的每一個像素，並讓如此快速的視窗成為可能。感謝 Zed 團隊的建置與分享，也感謝 [Longbridge](https://github.com/longbridge/gpui-kit) 提供 gpui-kit 這套我們所依賴的元件。
+[GPUI](https://gpui.rs)，即 [Zed](https://github.com/zed-industries/zed) 編輯器的 UI 框架，在 Windows 上以 GPU 繪製 rustyfiles 的每一個像素，並讓如此快速的視窗成為可能。感謝 Zed 團隊的建置與分享，也感謝 [Longbridge](https://github.com/longbridge) 提供我們在早期版本中使用的元件。
 
 DirectLook 承襲 macOS Quick Look 的理念，而 [QuickLook](https://github.com/QL-Win/QuickLook)（由 Paddy Xu 製作）率先將它帶到 Windows。rarchive 的 RAR 格式是從 Alexander Roshal 的 UnRAR 原始碼中學來的。
 
@@ -478,7 +539,18 @@ DirectLook 承襲 macOS Quick Look 的理念，而 [QuickLook](https://github.co
 [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust)、[tar](https://github.com/alexcrichton/tar-rs)、
 [notify](https://github.com/notify-rs/notify) 等眾多套件建構而成。圖片使用了 Atelier Triay 的
 [Bricolage Grotesque](https://github.com/ateliertriay/bricolage)、
-[Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans) 與 [Doto](https://fonts.google.com/specimen/Doto)。
+[Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans) 與 [Doto](https://fonts.google.com/specimen/Doto)。內建的介面字型 Inal Sans 即 Mark Davis 的 [Cal Sans UI](https://github.com/calcom/sans-ui)，經過改名與 hinting 處理（SIL OFL 1.1，位於 `crates/rf-app/assets/fonts`）。
+
+## 程式碼簽章政策
+
+免費的程式碼簽章由 [SignPath.io](https://about.signpath.io) 提供，憑證由 [SignPath Foundation](https://signpath.org) 核發。
+
+只有由本儲存庫的 GitHub Actions 發行工作流程從本儲存庫建置的檔案才會簽章，而且每個版本在簽章前都要經人工核准。來自其他專案、隨 rustyfiles 一起散布的程式不由我們簽章。
+
+- 提交者與審查者：[gelenmedya](https://github.com/gelenmedya)。其他貢獻者的 Pull Request 在合併前由他們審查。
+- 核准者：[gelenmedya](https://github.com/gelenmedya)。
+
+隱私權：rustyfiles 沒有任何遙測。除非使用者或安裝、執行本程式的人明確要求，本程式不會將任何資訊傳送到其他連網系統。它可能建立的連線以及如何逐一關閉，列於[隱私權政策](PRIVACY.md)。
 
 ## 授權
 

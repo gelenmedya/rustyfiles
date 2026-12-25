@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use futures::channel::oneshot;
-use gpui_kit::*;
+use gpui::*;
 use rf_core::Location;
 use rf_core::desktop::items::{ItemId, Origin};
 use rf_core::desktop::virtuals::VirtualKind;
@@ -24,17 +24,17 @@ use crate::t;
 
 /// What the Recycle Bin's commands need of the system.
 pub(super) trait BinOps: Send + Sync {
-    /// Empties the bin on every drive. Windows asks the user first; a "No" is an `Err` here and not a fault.
+    /// Empties the bin on every drive. The user was asked before (our own dialog, issue 870); an `Err` is a fault.
     fn empty(&self) -> Result<(), String>;
 }
 
-/// The real bin: the call the Recycle Bin page's "Kutuyu boşalt" makes, with Windows' own confirmation.
+/// The real bin: the call the Recycle Bin page's "Kutuyu boşalt" makes, without Windows' own confirmation and progress window.
 pub(super) struct SystemBin;
 
 impl BinOps for SystemBin {
     fn empty(&self) -> Result<(), String> {
         rf_win::shell::ensure_com();
-        rf_win::recycle::empty(true).map_err(|e| format!("{e:#}"))
+        rf_win::recycle::empty(false).map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -148,7 +148,7 @@ impl DesktopView {
             cx.spawn(async move |_, cx| {
                 if let Ok(Some(dir)) = rx.await {
                     // (always locked: the user's profile folder is not a thing to rename or re-attribute from the desktop)
-                    cx.update(|cx| crate::properties_view::open_with(vec![dir], images, true, cx));
+                    cx.update(|cx| crate::properties_view::open_with(vec![dir], images, crate::properties_view::Lock::ReadOnly, cx));
                 }
             })
             .detach();
@@ -162,25 +162,41 @@ impl DesktopView {
         });
     }
 
-    /// "Geri Dönüşüm Kutusu'nu boşalt": Windows asks, then the bin is emptied and its icon follows.
-    pub(super) fn empty_bin(&mut self, cx: &mut Context<Self>) {
+    /// "Geri Dönüşüm Kutusu'nu boşalt": our dialog asks, then the bin is emptied and its icon follows.
+    pub(super) fn empty_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (the protected preview changes nothing, and a scratch desktop's bin icon is the user's real bin)
         if let Err(why) = policy::empty_bin(self.read_only(), self.is_scratch()) {
             return self.refuse(why, cx);
         }
         let Some(b) = self.backend.clone() else { return };
-        let spawned = std::thread::Builder::new().name("rf-op-empty-bin".into()).spawn(move || {
-            if let Err(e) = empty_bin_job(&SystemBin, &|| b.items.refresh_virtuals()) {
-                // (a "No" to Windows' question comes back here too)
-                log::info!("desktop: the Recycle Bin was not emptied: {e}");
+        crate::recycle_view::confirm_empty(window, cx, move |_| {
+            let b = b.clone();
+            let spawned = std::thread::Builder::new().name("rf-op-empty-bin".into()).spawn(move || {
+                if let Err(e) = empty_bin_job(&SystemBin, &|| b.items.refresh_virtuals()) {
+                    log::info!("desktop: the Recycle Bin was not emptied: {e}");
+                }
+            });
+            if let Err(e) = spawned {
+                log::warn!("desktop: could not start emptying the Recycle Bin: {e}");
             }
         });
-        if let Err(e) = spawned {
-            log::warn!("desktop: could not start emptying the Recycle Bin: {e}");
-        }
     }
 
     // ---------- shortcuts, Open with ----------
+
+    /// "Dock'a sabitle": pins the selected virtual icon, folder, shortcut, or app to the dock.
+    pub(super) fn pin_selection_to_dock(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selection_ids().into_iter().next() else { return };
+        let Some(it) = self.item(&id).cloned() else { return };
+        let name = self.shown_name(&it, false);
+        match it.origin {
+            Origin::Virtual(kind) => crate::dock::own_pins::pin_desktop_virtual(kind, name, cx),
+            _ => {
+                let Some(path) = self.path_of(&id) else { return };
+                crate::dock::own_pins::pin_desktop_path(path, it.is_dir, name, cx);
+            }
+        }
+    }
 
     /// "Kısayol oluştur": a shortcut to each selected file or folder, on the user's own Desktop.
     pub(super) fn create_shortcuts(&mut self, cx: &mut Context<Self>) {
@@ -203,7 +219,7 @@ impl DesktopView {
         let at = self.take_menu_point(Via::Menu);
         // GetClipboardData can block on a slow source app
         let (tx, rx) = oneshot::channel();
-        rf_win::sta::run(move |owner| {
+        rf_win::sta::run_clipboard(move |owner| {
             let _ = tx.send(rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("desktop paste shortcut: {e:#}")).ok().flatten());
         });
         cx.spawn(async move |this, cx| {
@@ -214,7 +230,7 @@ impl DesktopView {
         .detach();
     }
 
-    fn make_links(&mut self, targets: Vec<PathBuf>, dir: PathBuf, style: Style, at: Option<(i32, i32)>, cx: &mut Context<Self>) {
+    pub(super) fn make_links(&mut self, targets: Vec<PathBuf>, dir: PathBuf, style: Style, at: Option<(i32, i32)>, cx: &mut Context<Self>) {
         let (tx, rx) = oneshot::channel::<Vec<PathBuf>>();
         let word = t!("Kısayol").to_string();
         let spawned = std::thread::Builder::new().name("rf-op-shortcuts".into()).spawn(move || {
@@ -222,7 +238,8 @@ impl DesktopView {
             let mut made = Vec::new();
             for target in targets {
                 let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                let file = links::unique(&links::base_name(&name, style, &word), |n| dir.join(n).exists());
+                let base = crate::ops::short_shortcut_name(&target).unwrap_or_else(|| links::base_name(&name, style, &word));
+                let file = links::unique(&base, |n| dir.join(n).exists());
                 let link = dir.join(file);
                 match rf_win::shortcut::create(&link, &target) {
                     Ok(()) => made.push(link),
@@ -299,14 +316,15 @@ impl DesktopView {
 
     pub(super) fn open_terminal_here(&mut self) {
         if let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) {
-            let spawned = std::thread::Builder::new().name("rf-op-terminal".into()).spawn(move || {
-                if let Err(e) = rf_win::shell::open_terminal(&dir) {
-                    log::warn!("desktop: terminal: {e:#}");
-                }
-            });
-            if let Err(e) = spawned {
-                log::warn!("desktop: could not start a terminal: {e}");
-            }
+            // (the folder view's path: inalterm when it is the terminal chosen, off the UI thread; a Discord report, 2026-12-19)
+            crate::ctx_menu::open_terminal(dir);
+        }
+    }
+
+    /// "Open in terminal as administrator" on the desktop's empty space.
+    pub(super) fn open_terminal_admin_here(&mut self) {
+        if let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) {
+            crate::ctx_menu::open_terminal_admin(dir);
         }
     }
 

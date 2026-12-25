@@ -8,10 +8,9 @@
 //! One notice at a time, before any tip (`suggest`), and never hidden by "Önerileri gösterme": a notice tells what changed, it does
 //! not suggest anything. Each one is answered once (either button) and does not come back.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use gpui::*;
+use rf_ui::{FluentBuilder as _, h_flex};
 
 use crate::settings::{self, Settings};
 use crate::settings_nav::{Place, Sub};
@@ -32,6 +31,10 @@ pub enum Notice {
     HelperUpdate,
 }
 
+/// Whether the strip offers the season's decorations. Off since 2026-12-14: the decorations are off for everyone and only whoever
+/// looks for them in Settings turns them on.
+const OFFER_SEASONAL: bool = false;
+
 /// The stamp of the season whose notice was answered (`Settings::seasonal_strip_seen`).
 fn season_stamp() -> Option<String> {
     crate::seasonal::season_now().map(|s| format!("{}-{:02}-{:02}", s.first.0, s.first.1, s.first.2))
@@ -49,7 +52,7 @@ pub fn due(s: &Settings, helper_outdated: bool) -> Option<Notice> {
         return Some(Notice::Background);
     }
     // (the decorations are off by default: the strip offers them once a season)
-    if !s.seasonal_decor && season_stamp().is_some_and(|stamp| s.seasonal_strip_seen != stamp) {
+    if OFFER_SEASONAL && !s.seasonal_decor && season_stamp().is_some_and(|stamp| s.seasonal_strip_seen != stamp) {
         return Some(Notice::Seasonal);
     }
     None
@@ -72,7 +75,7 @@ impl Notice {
             ),
             Notice::LiveWallpaper => (
                 L::Layers,
-                t!("Canlı duvar kâğıdı programı çalıştığı için canlı duvar kâğıdı desteği açıldı: duvar kâğıdı simgelerin arkasında görünür."),
+                t!("Hareketli bir duvar kâğıdı programı çalıştığı için “Hareketli duvar kâğıtlarıyla çalış” açıldı: duvar kâğıdı simgelerin arkasında görünür."),
                 t!("Desteği kapat"),
             ),
         }
@@ -82,7 +85,7 @@ impl Notice {
     fn place(self) -> Place {
         Place::sub(match self {
             Notice::Seasonal => Sub::GeneralSeasonal,
-            Notice::Background => Sub::GeneralStartup,
+            Notice::Background => Sub::WindowsStartup,
             Notice::LiveWallpaper => Sub::Desktop,
             Notice::HelperUpdate => Sub::Admin,
         })
@@ -148,7 +151,7 @@ pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
                 .border_color(p.divider)
                 .text_xs()
                 .text_color(p.text_secondary)
-                .child(Icon::new(icon).size(px(12.)).text_color(p.accent))
+                .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(notice_button("helper-update", t!("Güncelle"), true, p).on_click(|_, _, cx| act_on_helper(true, cx)))
                 .child(notice_button("helper-off", off_label, false, p).on_click(|_, _, cx| act_on_helper(false, cx)))
@@ -167,7 +170,7 @@ pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
             .border_color(p.divider)
             .text_xs()
             .text_color(p.text_secondary)
-            .child(Icon::new(icon).size(px(12.)).text_color(p.accent))
+            .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
             .child(div().flex_1().min_w_0().child(text))
             // (the seasonal strip offers something: its own button comes first and stands out)
             .when(notice == Notice::Seasonal, |d| d.child(button("notice-offer", off_label, true).on_click(move |_, _, cx| settings::update(cx, |s| notice.answer(true, s)))))
@@ -226,13 +229,13 @@ mod tests {
         assert!(s.tips_done.iter().any(|t| t == "background"));
     }
 
-    /// The decorations are off by default; in a season the strip offers them once, and its own button turns them on.
+    /// The decorations are off by default; while the strip offers them, it does so once a season, and its own button turns them on.
     #[test]
     fn the_seasonal_strip_offers_the_decorations_once() {
         let mut s = Settings::default();
         assert!(!s.seasonal_decor);
-        if super::season_stamp().is_none() {
-            assert_eq!(due(&s, false), None, "no offer outside a season");
+        if !super::OFFER_SEASONAL || super::season_stamp().is_none() {
+            assert_eq!(due(&s, false), None, "no offer");
             return;
         }
         assert_eq!(due(&s, false), Some(Notice::Seasonal));

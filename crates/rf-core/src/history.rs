@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
+use crate::hyperdrive::{CloudPath, is_cloud};
 
 /// Where a tab is pointing.
+/// The Home page is named "This PC" (the app sets it from its settings).
+pub static HOME_AS_THIS_PC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     Home,
@@ -21,26 +25,54 @@ pub enum Location {
     DiskUsage(PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
+    /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
+    WhatsNew,
 }
 
 impl Location {
-    /// Shell namespaces we show ourselves, as Explorer hands them over (desktop icons, Run box,
-    /// links): This PC / Home / Quick access → `Home`, Recycle Bin → `RecycleBin`.
+    pub fn this_pc() -> Self {
+        Self::Shell { parsing: THIS_PC_PARSING.into(), name: String::new() }
+    }
+
+    /// Is this the shell's This PC folder itself (not a phone or another folder under it)?
+    pub fn is_this_pc(&self) -> bool {
+        matches!(self, Self::Shell { parsing, .. } if parsing.trim_end_matches('\\').eq_ignore_ascii_case(THIS_PC_PARSING))
+    }
+
     pub fn from_shell_name(s: &str) -> Option<Location> {
         if let Some(search) = Location::from_search_ms(s) {
             return Some(search);
         }
+        // A saved Windows search is a shell folder, even though its parsing name is the path of a file.
+        #[cfg(windows)]
+        if !s.trim().trim_matches('"').ends_with(['\\', '/'])
+            && let Some(place) = Self::from_saved_search_file(Path::new(s.trim().trim_matches('"')))
+        {
+            return Some(place);
+        }
         let s = s.trim().trim_matches('"').trim_end_matches('\\').to_ascii_lowercase();
         match s.as_str() {
-            "::{20d04fe0-3aea-1069-a2d8-08002b30309d}" | "shell:mycomputerfolder" | "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
-            | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" | "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}" => Some(Location::Home),
+            THIS_PC_PARSING | "shell:mycomputerfolder" | "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}" => Some(Self::this_pc()),
+            HOME_SHELL_PARSING | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => Some(Self::Home),
             "::{645ff040-5081-101b-9f08-00aa002f954e}" | "shell:recyclebinfolder" | "shell:::{645ff040-5081-101b-9f08-00aa002f954e}" => {
                 Some(Location::RecycleBin)
             }
             // (HyperDownload's page, as a saved session names it)
             "rustyfiles:downloads" => Some(Location::Downloads),
+            // (the Settings page, as a saved session names it)
+            "rustyfiles:settings" => Some(Location::Settings),
             _ => None,
         }
+    }
+
+    /// A saved search is opened through its file's parsing name: the shell keeps its query and scope.
+    /// No disk look here; the shell folder's worker opens it and reports a missing or invalid file.
+    pub fn from_saved_search_file(path: &Path) -> Option<Location> {
+        if !cfg!(windows) || !path.is_absolute() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("search-ms")) {
+            return None;
+        }
+        let name = path.file_stem()?.to_string_lossy().into_owned();
+        Some(Self::Shell { parsing: path.to_string_lossy().into_owned(), name })
     }
 
     /// A Windows search link, as Explorer, the Start menu and other apps hand one to the file
@@ -58,7 +90,7 @@ impl Location {
                 "query" => query = Some(v),
                 "crumb" if root.is_none() => {
                     if let Some(loc) = v.get(..9).filter(|p| p.eq_ignore_ascii_case("location:")).map(|_| &v[9..]) {
-                        root = Some(PathBuf::from(percent_decode(loc)));
+                        root = Some(PathBuf::from(loc));
                     }
                 }
                 _ => {}
@@ -78,8 +110,18 @@ impl Location {
         }
     }
 
+    pub fn cloud_address(&self) -> Option<&Path> {
+        match self {
+            Location::Path(p) if cfg!(windows) && is_cloud(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Cloud entries have no filesystem or FTP path. Only navigation and the
+    /// add-on may consume their address, even when it is invalid or disabled.
     pub fn path(&self) -> Option<&Path> {
         match self {
+            Location::Path(p) | Location::Search { root: p, .. } if cfg!(windows) && is_cloud(p) => None,
             Location::Path(p) => Some(p),
             // (a search with no folder, started on Home, has no folder for commands: issue 377)
             Location::Search { root, .. } if !root.as_os_str().is_empty() => Some(root),
@@ -87,21 +129,28 @@ impl Location {
         }
     }
 
-    /// Parent for the "Up" button. Drive roots go to Home.
+    /// Parent for the "Up" button.
     pub fn parent(&self) -> Option<Location> {
+        if let Some(p) = self.cloud_address() {
+            return Some(CloudPath::parse(p).and_then(|c| c.parent()).map_or(Self::Home, |c| Self::Path(c.address())));
+        }
         match self {
             // `\\server\share` → `\\server` (lists the server's shares)
             Location::Path(p) if unc_share_root(p).is_some() => unc_share_root(p).map(Location::Path),
-            // ftp://host is the top of an FTP site
-            Location::Path(p) if is_ftp_root(p) => Some(Location::Home),
+            // the host of an FTP site is its top, however the site is opened (ftp, ftps, sftp)
+            Location::Path(p) if is_site_root(p) => Some(Location::Home),
             Location::Path(p) => match p.parent() {
                 Some(par) if !par.as_os_str().is_empty() => Some(Location::Path(par.to_path_buf())),
+                _ if p.has_root() && matches!(p.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) => Some(Self::this_pc()),
                 _ => Some(Location::Home),
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
             Location::DiskUsage(p) => Some(Location::Path(p.clone())),
-            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads => {
+            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::WhatsNew => {
                 Some(Location::Home)
+            }
+            Location::Shell { parsing, .. } if Self::from_saved_search_file(Path::new(parsing)).is_some() => {
+                Path::new(parsing).parent().map(|p| Location::Path(p.to_path_buf()))
             }
             Location::Shell { parsing, .. } => Some(shell_parent(parsing)),
             Location::Home => None,
@@ -110,16 +159,20 @@ impl Location {
 
     pub fn title(&self) -> String {
         match self {
+            // (Settings > Appearance > Home: the page can be named "This PC"; the interface translates either)
+            Location::Home if HOME_AS_THIS_PC.load(std::sync::atomic::Ordering::Relaxed) => "Bu bilgisayar".into(),
             Location::Home => "Ana Sayfa".into(),
             Location::RecycleBin => "Geri Dönüşüm Kutusu".into(),
             Location::Settings => "Ayarlar".into(),
             Location::Tag(_) => "Etiket".into(),
             Location::Search { query, .. } => crate::tr::tr("Arama: {query}").replace("{query}", query),
             Location::Library { name, .. } => name.clone(),
+            Location::Shell { parsing, name } if name.is_empty() && parsing.eq_ignore_ascii_case(THIS_PC_PARSING) => "Bu bilgisayar".into(),
             Location::Shell { parsing, name } if name.is_empty() => shell_last_segment(parsing).to_string(),
             Location::Shell { name, .. } => name.clone(),
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
+            Location::WhatsNew => "Yenilikler".into(),
             Location::Path(p) => display_name(p),
         }
     }
@@ -131,6 +184,7 @@ pub fn shell_last_segment(parsing: &str) -> &str {
     t.rsplit('\\').next().unwrap_or(t)
 }
 
+pub const HOME_SHELL_PARSING: &str = "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
 const THIS_PC_PARSING: &str = "::{20d04fe0-3aea-1069-a2d8-08002b30309d}";
 
 /// The folder above a shell parsing name, by its text: `…\Internal storage\DCIM` →
@@ -150,19 +204,26 @@ pub fn shell_parent(parsing: &str) -> Location {
             }
         }
     };
-    if up.is_empty() || up.eq_ignore_ascii_case(THIS_PC_PARSING) {
+    if up.is_empty() {
         return Location::Home;
+    }
+    if up.eq_ignore_ascii_case(THIS_PC_PARSING) {
+        return Location::this_pc();
     }
     Location::Shell { parsing: up.to_string(), name: String::new() }
 }
 
-fn is_ftp_root(p: &Path) -> bool {
+/// Whether `p` is the host at the top of a file-transfer site: `ftp://host`, `ftps://host/`,
+/// `sftp://user@host:22`. All three schemes open a site, and none of them has anything above the
+/// host: `ftp:` is not a folder.
+fn is_site_root(p: &Path) -> bool {
     let Some(s) = p.to_str() else { return false };
     let s = s.replace('\\', "/");
-    // byte-safe: never slice inside a multi-byte character (C:\Öğrenci)
-    s.as_bytes().get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"ftp://"))
-        && s.len() > 6
-        && !s[6..].trim_end_matches('/').contains('/')
+    let Some((scheme, rest)) = s.split_once("://") else { return false };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "ftp" | "ftps" | "sftp") {
+        return false;
+    }
+    !rest.is_empty() && !rest.trim_end_matches('/').contains('/')
 }
 
 /// For exactly `\\server\share` (optionally with a trailing separator) returns `\\server`.
@@ -196,6 +257,9 @@ pub fn pin_name(p: &Path) -> String {
 
 /// "C:\" → "C:", "C:\Users\x" → "x"; on Unix "/" stays "/".
 pub fn display_name(p: &Path) -> String {
+    if cfg!(windows) && let Some(folder) = CloudPath::parse(p) {
+        return folder.name().to_string();
+    }
     match p.file_name() {
         Some(n) => redact_credentials(&n.to_string_lossy()),
         None => {
@@ -237,6 +301,9 @@ pub fn redact_credentials(s: &str) -> String {
 /// up, and going BACK to the folder one came down from (issue 40: "Back navigation does not restore selection of the previously
 /// opened subfolder"). `None` when `to` is another place, or `from` has no name in it (a drive's root, a place that is no path).
 pub fn came_from(from: &Location, to: &Location) -> Option<String> {
+    if from.cloud_address().is_some() && from.parent().as_ref() == Some(to) {
+        return child_toward(from, to);
+    }
     let (child, parent) = (from.path()?, to.path()?);
     let spelled = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
     if spelled(child.parent()?) != spelled(parent) {
@@ -249,6 +316,15 @@ pub fn came_from(from: &Location, to: &Location) -> Option<String> {
 /// one to select after going up to `to` in one step, as a click on a folder of the address bar does (issue 1003). `None` when `to`
 /// is not above `from`.
 pub fn child_toward(from: &Location, to: &Location) -> Option<String> {
+    if let Some(address) = from.cloud_address() {
+        let from = CloudPath::parse(address)?;
+        let to = CloudPath::parse(to.cloud_address()?)?;
+        if from.remote() != to.remote() {
+            return None;
+        }
+        let rest = if to.path().is_empty() { from.path() } else { from.path().strip_prefix(to.path())?.strip_prefix('/')? };
+        return rest.split('/').next().filter(|s| !s.is_empty()).map(str::to_owned);
+    }
     let (from, to) = (from.path()?, to.path()?);
     let spelled = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
     let target = spelled(to);
@@ -281,6 +357,15 @@ impl History {
             self.back.remove(0);
         }
         self.forward.clear();
+    }
+    /// Puts `to` in the place of the current entry (nothing is cut off): a place the program never stays on, as This PC with
+    /// "This PC opens Home", is not left in the history for Back or Forward to land on. When the entry before is `to` already the
+    /// two are one (else Back would "go" nowhere).
+    pub fn replace_current(&mut self, to: Location) {
+        self.current = to.cleaned();
+        if self.back.last() == Some(&self.current) {
+            self.back.pop();
+        }
     }
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
@@ -330,11 +415,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn this_pc_is_only_the_folder_itself() {
+        assert!(Location::this_pc().is_this_pc());
+        assert!(Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\".into(), name: "Bu bilgisayar".into() }.is_this_pc());
+        assert!(!Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#phone".into(), name: String::new() }.is_this_pc());
+        assert!(!Location::Home.is_this_pc());
+        assert!(!Location::Path(PathBuf::from(r"C:\")).is_this_pc());
+    }
+
+    #[test]
+    fn a_replaced_entry_leaves_no_trace_for_back() {
+        let c = Location::Path(PathBuf::from(r"C:\"));
+        let mut h = History::new(Location::Home);
+        h.navigate(c.clone());
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert_eq!(h.current(), &Location::Home);
+        assert!(h.back().is_some());
+        assert_eq!(h.current(), &c, "Back from Home goes to the drive, not into This PC again");
+        // Home, This PC: the replaced entry is the Home before it
+        let mut h = History::new(Location::Home);
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert!(!h.can_back(), "no Home -> Home step");
+    }
+
+    #[test]
     fn desktop_icons_open_here() {
-        assert_eq!(Location::from_shell_name("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Some(Location::Home));
+        assert_eq!(Location::from_shell_name("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Some(Location::this_pc()));
         assert_eq!(Location::from_shell_name("\"::{645FF040-5081-101B-9F08-00AA002F954E}\""), Some(Location::RecycleBin));
         assert_eq!(Location::from_shell_name("shell:RecycleBinFolder"), Some(Location::RecycleBin));
-        assert_eq!(Location::from_shell_name("shell:MyComputerFolder"), Some(Location::Home));
+        assert_eq!(Location::from_shell_name("shell:MyComputerFolder"), Some(Location::this_pc()));
+        assert_eq!(Location::from_shell_name("::{679F85CB-0220-4080-B29B-5540CC05AAB6}"), Some(Location::Home));
         // Control Panel etc. stay with Explorer
         assert_eq!(Location::from_shell_name("::{26EE0668-A00A-44D7-9371-BEB064C98683}"), None);
         assert_eq!(Location::from_shell_name(r"C:\Windows"), None);
@@ -346,9 +458,8 @@ mod tests {
         let pc = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
         // a root of the namespace → Home
         assert_eq!(sh("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}").parent(), Some(Location::Home));
-        // a device under This PC → Home (our This PC)
         let dev = format!(r"{pc}\\?\usb#vid_04e8&pid_6860#abc#{{6ac27878-a6fa-4155-ba85-f98f491d4f33}}");
-        assert_eq!(sh(&dev).parent(), Some(Location::Home));
+        assert_eq!(sh(&dev).parent(), Some(Location::this_pc()));
         // storage and folders on it go up one level at a time
         let storage = format!(r"{dev}\SID-{{10001,,128}}");
         let dcim = format!(r"{storage}\{{0001}}");
@@ -356,6 +467,20 @@ mod tests {
         assert_eq!(sh(&storage).parent(), Some(sh(&dev)));
         assert_eq!(sh(&format!(r"{storage}\")).parent(), Some(sh(&dev)));
         assert_eq!(sh(r"::{A}\Docs").parent(), Some(sh("::{A}")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_search_files_are_shell_locations() {
+        let path = r"C:\Users\x\Saved Searches\Pictures.SEARCH-MS";
+        let loc = Location::Shell { parsing: path.into(), name: "Pictures".into() };
+        assert_eq!(Location::from_shell_name(path), Some(loc.clone()));
+        assert_eq!(loc.parent(), Some(Location::Path(PathBuf::from(r"C:\Users\x\Saved Searches"))));
+        assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.search-ms.txt"), None);
+        assert_eq!(Location::from_shell_name("Pictures.search-ms"), None);
+        assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.search-ms\"), None);
+        assert_eq!(Location::from_shell_name(r#""C:\Users\x\Saved Searches\Pictures.SEARCH-MS""#), Some(loc.clone()));
+        assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.library-ms"), None);
     }
 
     #[test]
@@ -376,6 +501,38 @@ mod tests {
         assert_eq!(up(r"C:\aaç"), Some(Location::Path(PathBuf::from(r"C:\"))));
         assert_eq!(up(r"\\wsl.localhost\Ubuntu"), Some(Location::Home));
         assert_eq!(up("ftp://host"), Some(Location::Home));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cloud_history_keeps_the_root_out_of_file_operations() {
+        let root = Location::Path("rclone:Work:".into());
+        let photos = Location::Path("rclone:Work:Photos".into());
+        let mut history = History::new(root.clone());
+        history.navigate(Location::Path(r"RCLONE:Work:\Photos\İzmir".into()));
+        assert_eq!(history.current().parent(), Some(photos.clone()));
+        assert_eq!(photos.parent(), Some(root.clone()));
+        assert_eq!(root.parent(), Some(Location::Home));
+        assert_eq!(child_toward(history.current(), &root).as_deref(), Some("Photos"));
+        assert_eq!(came_from(history.current(), &photos).as_deref(), Some("İzmir"));
+        assert_eq!(photos.title(), "Photos");
+        history.back();
+        assert_eq!(history.current(), &root);
+        history.forward();
+        assert_eq!(history.current(), &Location::Path("rclone:Work:Photos/İzmir".into()));
+        assert!(history.current().path().is_none());
+        assert!(Location::Path("rclone:C:foo".into()).path().is_none());
+    }
+
+    #[test]
+    fn url_site_roots_go_home() {
+        let up = |s: &str| Location::Path(PathBuf::from(s)).parent();
+        // FTP sites are opened by more than one scheme: FTP, its TLS form, and SFTP.
+        for root in ["ftp://host", "ftps://host/", "sftp://user@host:22", "SFTP://HOST"] {
+            assert_eq!(up(root), Some(Location::Home), "{root} is the top of a site");
+        }
+        assert_eq!(up("ftps://host/dir"), Some(Location::Path(PathBuf::from("ftps://host"))));
+        assert_eq!(up("sftp://host/a/b"), Some(Location::Path(PathBuf::from("sftp://host/a"))));
     }
 
     #[test]
@@ -414,8 +571,8 @@ mod tests {
     #[test]
 
     #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
-    fn parent_of_root_is_home() {
-        assert_eq!(Location::Path("C:\\".into()).parent(), Some(Location::Home));
+    fn parent_of_drive_root_is_this_pc() {
+        assert_eq!(Location::Path("C:\\".into()).parent(), Some(Location::this_pc()));
         assert_eq!(
             Location::Path("C:\\Users".into()).parent(),
             Some(Location::Path("C:\\".into()))
@@ -443,10 +600,21 @@ mod tests {
 pub fn clean_path(p: &Path) -> PathBuf {
     const B: char = '\\';
     let Some(s) = p.to_str() else { return p.to_path_buf() };
+    if cfg!(windows) && is_cloud(p) {
+        return CloudPath::parse(p).map_or_else(|| p.to_path_buf(), |c| c.address());
+    }
     let lower = s.to_ascii_lowercase();
     let verbatim = s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\");
     if s.contains("://") || lower.starts_with("shell:") || s.starts_with("::") || verbatim {
         return p.to_path_buf();
+    }
+    // On Linux and macOS `/` is the separator and `\` may be part of a name: turning `/home/me`
+    // into `\home\me` made it a relative path, and every folder opened as "not found" (#2)
+    #[cfg(unix)]
+    if s.starts_with('/') {
+        return clean_unix_path(s);
+    } else if !s.starts_with("\\\\") && !(s.len() >= 2 && s.as_bytes()[1] == b':') {
+        return p.to_path_buf(); // relative: nothing to anchor `..` to
     }
     let s = s.replace('/', "\\");
     // the prefix: `C:` or a UNC `\\server\share`
@@ -490,6 +658,31 @@ pub fn clean_path(p: &Path) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// [`clean_path`] for an absolute Unix path: doubled `/` collapse, `.` and `..` resolve
+/// lexically (`..` stops at `/`), and there's no trailing `/` except on the root.
+#[cfg(unix)]
+fn clean_unix_path(s: &str) -> PathBuf {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in s.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    if parts.is_empty() {
+        return PathBuf::from("/");
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in parts {
+        out.push('/');
+        out.push_str(c);
+    }
+    PathBuf::from(out)
+}
+
 #[cfg(test)]
 mod clean_tests {
     use super::*;
@@ -502,7 +695,6 @@ mod clean_tests {
         assert_eq!(c("d:"), "D:|");
         assert_eq!(c("D:/"), "D:|");
         assert_eq!(c("C:|..|..".replace('|', "\\").as_str()), "C:|");
-        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("||server|share".replace('|', "\\").as_str()), "||server|share");
         assert_eq!(c("||server".replace('|', "\\").as_str()), "||server");
         // a share named like a part of the server: a WSL distro called "wsl", a share "a" on "nas"
@@ -515,7 +707,35 @@ mod clean_tests {
         assert_eq!(c("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
         assert_eq!(c("||?|C:|a/b".replace('|', "\\").as_str()), "||?|C:|a/b");
         assert_eq!(c("C:/Fotoğraflar/Tatil"), "C:|Fotoğraflar|Tatil");
+    }
+
+    // `//server/share` and a relative `a/b` are Windows forms on Windows only: elsewhere `/` is
+    // the separator (#2)
+    #[test]
+    #[cfg(windows)]
+    fn clean_paths_windows_slashes() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().replace('\\', "|");
+        assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("klasör/alt"), "klasör|alt");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn clean_paths_unix() {
+        let c = |s: &str| clean_path(Path::new(s)).to_string_lossy().into_owned();
+        assert_eq!(c("/home/me/projects"), "/home/me/projects");
+        assert_eq!(c("/home//me/./a/../b/"), "/home/me/b");
+        assert_eq!(c("/"), "/");
+        assert_eq!(c("//"), "/");
+        assert_eq!(c("/.."), "/");
+        assert_eq!(c("/home/../../etc"), "/etc");
+        assert_eq!(c("//server/share/a"), "/server/share/a");
+        // a backslash is an ordinary character in a Unix name
+        assert_eq!(c("/tmp/a\\b"), "/tmp/a\\b");
+        assert_eq!(c("/home/me/Fotoğraflar/Tatil"), "/home/me/Fotoğraflar/Tatil");
+        // relative paths stay as they are
+        assert_eq!(c("klasör/alt"), "klasör/alt");
+        assert_eq!(c("a/../b"), "a/../b");
     }
 }
 
@@ -565,6 +785,11 @@ mod search_ms_tests {
         // plain path, other parameters, a spaced query, the first location wins
         let l = Location::from_search_ms(r#""search-ms:displayname=Ara&crumb=location:D:\İş Klasörü&query=yıl+sonu%20raporu&crumb=location:E:\""#);
         assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"D:\İş Klasörü"), query: "yıl sonu raporu".into() }));
+        // the folder is decoded once: a name holding %20 or + keeps them
+        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Cmy%2520folder");
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\my%20folder"), query: "rapor".into() }));
+        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Ca%2Bb");
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\a+b"), query: "rapor".into() }));
         // through the launch parser too
         assert!(matches!(Location::from_shell_name("SEARCH-MS:query=x&crumb=location:C:%5C"), Some(Location::Search { .. })));
         // no query or no location: not a search we can show

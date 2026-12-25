@@ -7,27 +7,31 @@
 //! * zip: untouched entries are raw-copied (no recompression, encrypted entries stay as they
 //!   are, no password needed); new entries are deflated, AES-256 encrypted when the archive
 //!   already holds encrypted entries and a password was given.
-//! * 7z: the whole archive is decoded and re-encoded with LZMA2 (solid layout is not kept);
-//!   an encrypted archive stays encrypted with the same password.
+//! * 7z: untouched blocks are copied as they are encoded (solid ones stay solid); a solid block
+//!   that loses entries to a delete is encoded again with LZMA2, new entries too. An encrypted
+//!   archive stays encrypted with the same password.
 //! * tar, tar.gz, tar.zst, tar.xz: streamed through and re-compressed with the same codec.
 //!
 //! The password in [`Options`] is only used to *read* encrypted content and to keep an already
 //! protected archive protected; an unprotected archive is never encrypted by an edit.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::fs;
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 
 use anyhow::{Context, Result, bail};
 
 use super::{
     Cancelled, CompressCtx, Item, Kind, Options, PasswordError, Progress, collect, kind_of, names,
-    open_7z_archive, open_source, open_stream, sanitize, split_name, sz_content_methods, sz_is_encrypted,
-    sz_password, sz_put, tar_put, volume, zip_put, zstd_level, CHUNK,
+    open_7z_archive, open_source, open_stream, sanitize, split_name, sz_content_methods, sz_content_methods_mt,
+    sz_is_encrypted, sz_password, sz_put, tar_put, volume, zip_put, zstd_level, CHUNK,
 };
+use volume::ReadSeek;
 
 /// What an edit did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,7 +79,55 @@ pub fn add(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<EditStats> {
+    add_with(archive, sources, inner_dir, opts, &|_| crate::Taken::KeepBoth, progress, cancelled)
+}
+
+/// What is already in `inner_dir` of the archive under the top-level names that adding `sources` there would use: per source whose
+/// name is taken (case ignored), its name as added, and the entry that is there (an implied folder, with no entry of its own, is a
+/// folder of size 0 and no date). For asking the user before [`add_with`].
+pub fn add_clashes(archive: &Path, sources: &[PathBuf], inner_dir: &str, opts: &Options) -> Result<Vec<(String, crate::ArchiveEntry)>> {
+    let inner = norm(inner_dir);
+    let entries = super::list_with(archive, opts)?;
+    let mut out = Vec::new();
+    for src in sources {
+        let Some(top) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let at = join(&inner, &top).to_lowercase();
+        let below = format!("{at}/");
+        let mut found: Option<crate::ArchiveEntry> = None;
+        for e in &entries {
+            let n = norm(&e.path).to_lowercase();
+            if n == at {
+                found = Some(crate::ArchiveEntry { path: join(&inner, &top), ..e.clone() });
+                break;
+            }
+            if found.is_none() && n.starts_with(&below) {
+                found = Some(crate::ArchiveEntry { path: join(&inner, &top), size: 0, packed: 0, is_dir: true, modified_ms: 0, encrypted: false });
+            }
+        }
+        if let Some(e) = found {
+            out.push((top, e));
+        }
+    }
+    Ok(out)
+}
+
+/// [`add`], with `taken` saying what becomes of an added item whose top-level name is already in `inner_dir` (given that name as
+/// added): [`crate::Taken::Replace`] takes the old entry out (a folder with everything below it), [`crate::Taken::Skip`] leaves the
+/// item out, [`crate::Taken::As`] adds it under that name, [`crate::Taken::KeepBoth`] numbers it as [`add`] does.
+///
+/// WHY (Discord thread 1584951157380485440): a file pasted into a .zip over one of the same name always came in as "name (2)", with
+/// no way to replace the one inside, as Explorer's ZIP folder and a plain folder ask.
+pub fn add_with(
+    archive: &Path,
+    sources: &[PathBuf],
+    inner_dir: &str,
+    opts: &Options,
+    taken_as: &dyn Fn(&str) -> crate::Taken,
+    progress: &mut dyn FnMut(Progress),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<EditStats> {
     ensure_editable(archive)?;
+    let _editing = Editing::wait(archive, cancelled)?;
     if sources.is_empty() {
         bail!(crate::tr::tr("Eklenecek öğe yok"));
     }
@@ -100,16 +152,35 @@ pub fn add(
     // Resolve top-level collisions, then move everything under `inner`.
     let mut tops: Vec<(String, String)> = Vec::new(); // (old top, new top)
     let mut renamed = 0u64;
+    // the entries a replaced item takes the place of (lower case, under `inner`), and the items left out
+    let mut replaced: Vec<String> = Vec::new();
+    let mut skipped: HashSet<String> = HashSet::new();
     for it in &items {
         let top = it.name.split('/').next().unwrap_or("").to_string();
-        if tops.iter().any(|(o, _)| *o == top) {
+        if tops.iter().any(|(o, _)| *o == top) || skipped.contains(&top) {
             continue;
         }
         let is_dir = it.is_dir && !it.name.contains('/');
         let mut new = top.clone();
+        if taken.contains(&join(&inner, &top).to_lowercase()) {
+            match taken_as(&top) {
+                crate::Taken::Skip => {
+                    skipped.insert(top);
+                    continue;
+                }
+                crate::Taken::Replace => {
+                    replaced.push(join(&inner, &top).to_lowercase());
+                    tops.push((top, new));
+                    continue;
+                }
+                crate::Taken::As(name) if !name.is_empty() && valid_name(&name).is_ok() => new = name,
+                _ => {}
+            }
+        }
+        let base = new.clone();
         let mut n = 2;
         while taken.contains(&join(&inner, &new).to_lowercase()) {
-            let (stem, ext) = if is_dir { (top.as_str(), "") } else { split_name(&top) };
+            let (stem, ext) = if is_dir { (base.as_str(), "") } else { split_name(&base) };
             new = format!("{stem} ({n}){ext}");
             n += 1;
         }
@@ -118,6 +189,10 @@ pub fn add(
         }
         taken.insert(join(&inner, &new).to_lowercase());
         tops.push((top, new));
+    }
+    items.retain(|it| !skipped.contains(it.name.split('/').next().unwrap_or("")));
+    if items.is_empty() {
+        return Ok(EditStats::default());
     }
     for it in &mut items {
         let (top, rest) = match it.name.split_once('/') {
@@ -134,7 +209,12 @@ pub fn add(
 
     let added_files = items.iter().filter(|i| !i.is_dir).count() as u64;
     let added_dirs = items.iter().filter(|i| i.is_dir).count() as u64;
-    let info = rewrite(archive, opts, &|_| false, &|_| None, items, progress, cancelled)?;
+    let below: Vec<String> = replaced.iter().map(|r| format!("{r}/")).collect();
+    let removed = |name: &str| {
+        let n = norm(name).to_lowercase();
+        replaced.iter().zip(&below).any(|(r, b)| n == *r || n.starts_with(b.as_str()))
+    };
+    let info = rewrite(archive, opts, &removed, &|_| None, items, progress, cancelled)?;
     Ok(EditStats { added_files, added_dirs, renamed, removed: info.removed, archive_bytes: info.archive_bytes })
 }
 
@@ -149,6 +229,7 @@ pub fn delete(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<EditStats> {
     ensure_editable(archive)?;
+    let _editing = Editing::wait(archive, cancelled)?;
     let paths: Vec<String> = inner_paths.iter().map(|p| norm(p)).filter(|p| !p.is_empty()).collect();
     if paths.is_empty() {
         bail!(crate::tr::tr("Silinecek öğe yok"));
@@ -204,6 +285,7 @@ pub fn rename(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<EditStats> {
     ensure_editable(archive)?;
+    let _editing = Editing::wait(archive, cancelled)?;
     valid_name(to_name)?;
     let from = norm(from);
     if from.is_empty() {
@@ -247,6 +329,7 @@ pub fn create_dir(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<EditStats> {
     ensure_editable(archive)?;
+    let _editing = Editing::wait(archive, cancelled)?;
     valid_name(name)?;
     let inner = norm(inner_dir);
     if !inner.is_empty() {
@@ -278,6 +361,50 @@ fn ensure_editable(archive: &Path) -> Result<()> {
         bail!(crate::tr::tr("Bu arşiv biçimi düzenlenemez"));
     }
     Ok(())
+}
+
+/// One edit of an archive at a time (issue 5264). A second edit of the same archive waits until the first
+/// one is done. Both edits would otherwise share the same `.part` file. The second edit would
+/// remove the first edit part file as a stale leftover. The first edit would then rename the
+/// half written second part file over the archive and report success. Each edit also has to
+/// read the entries the edit before it left behind. Waiting edits keep the order they came in.
+/// Each edit takes a ticket and only the first ticket for its archive may run. A rename from
+/// one name to the next name then sees the name the edit before it made. A waiting edit can
+/// still be cancelled and its ticket leaves the queue.
+struct Editing(u64);
+
+static EDITING: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+static NEXT_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Editing {
+    fn wait(archive: &Path, cancelled: &dyn Fn() -> bool) -> Result<Editing> {
+        let key = fs::canonicalize(archive).unwrap_or_else(|_| archive.to_path_buf());
+        // Windows paths name the same file in any letter case.
+        #[cfg(windows)]
+        let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+        let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        EDITING.lock().unwrap_or_else(|e| e.into_inner()).push((key.clone(), ticket));
+        loop {
+            {
+                let queue = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+                let first = queue.iter().find(|(path, _)| *path == key).map(|(_, t)| *t);
+                if first == Some(ticket) {
+                    return Ok(Editing(ticket));
+                }
+            }
+            if cancelled() {
+                EDITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, t)| *t != ticket);
+                return Err(Cancelled.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        EDITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, t)| *t != self.0);
+    }
 }
 
 fn part_path(archive: &Path) -> PathBuf {
@@ -405,25 +532,223 @@ fn rewrite_zip(
     Ok(n_removed)
 }
 
-/// Reader that forwards to the 7z entry stream while reporting progress / honouring cancel.
-struct Pump<'a, 'b> {
-    r: &'a mut dyn Read,
+/// The old archive for raw block copies: a seek to where it already is keeps the read buffer.
+struct Packed {
+    r: BufReader<Box<dyn ReadSeek>>,
+    at: Option<u64>,
+}
+
+/// [`Packed`] reporting the bytes copied and honouring cancel.
+struct Copying<'a, 'b> {
+    src: &'a mut Packed,
     ctx: &'a mut CompressCtx<'b>,
 }
 
-impl Read for Pump<'_, '_> {
+impl Read for Copying<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if (self.ctx.cancelled)() {
             self.ctx.was_cancelled = true;
             return Err(io::Error::other("iptal"));
         }
-        let n = self.r.read(buf)?;
+        let n = self.src.r.read(buf)?;
+        self.src.at = self.src.at.map(|p| p + n as u64);
         self.ctx.done += n as u64;
         self.ctx.emit(false);
         Ok(n)
     }
 }
 
+impl Seek for Copying<'_, '_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if let SeekFrom::Start(p) = to {
+            if self.src.at == Some(p) {
+                return Ok(p);
+            }
+        }
+        let p = self.src.r.seek(to)?;
+        self.src.at = Some(p);
+        Ok(p)
+    }
+}
+
+/// What the thread decoding a block sends: one kept entry's data in pieces, then `End`.
+enum Piece {
+    Data(Vec<u8>),
+    End,
+    Failed(sevenz_rust2::Error),
+}
+
+/// One kept entry's data from the decoding thread, as the encoder reads it.
+struct Piped<'a, 'b> {
+    rx: &'a mpsc::Receiver<Piece>,
+    ctx: &'a RefCell<&'a mut CompressCtx<'b>>,
+    buf: Vec<u8>,
+    at: usize,
+    end: bool,
+}
+
+impl Read for Piped<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.end {
+            return Ok(0);
+        }
+        {
+            let mut c = self.ctx.borrow_mut();
+            if (c.cancelled)() {
+                c.was_cancelled = true;
+                return Err(io::Error::other("iptal"));
+            }
+        }
+        if self.at == self.buf.len() {
+            match self.rx.recv() {
+                Ok(Piece::Data(v)) => (self.buf, self.at) = (v, 0),
+                Ok(Piece::End) => {
+                    self.end = true;
+                    return Ok(0);
+                }
+                Ok(Piece::Failed(e)) => return Err(io::Error::other(e)),
+                Err(_) => return Err(io::Error::other("7z block decoder stopped")),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.at);
+        out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+        self.at += n;
+        let mut c = self.ctx.borrow_mut();
+        c.done += n as u64;
+        c.emit(false);
+        Ok(n)
+    }
+}
+
+/// The decoding thread's source: fails once the encoder no longer wants its data.
+struct Stoppable<'a> {
+    r: BufReader<Box<dyn ReadSeek>>,
+    stop: &'a AtomicBool,
+}
+
+impl Read for Stoppable<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::other("iptal"));
+        }
+        self.r.read(buf)
+    }
+}
+
+impl Seek for Stoppable<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.r.seek(to)
+    }
+}
+
+/// 7z has no password check value: the smallest encrypted entry with a CRC is decoded to test it.
+fn sz_check_password(archive: &Path, ar: &sevenz_rust2::Archive, opts: &Options) -> Result<()> {
+    let aes = |b: &sevenz_rust2::Block| b.coders.iter().any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256);
+    let pick = (0..ar.blocks.len())
+        .filter(|&b| aes(&ar.blocks[b]))
+        .map(|b| {
+            let block = &ar.blocks[b];
+            let first = ar.stream_map.block_first_file_index.get(b).copied();
+            let first = first.filter(|&i| ar.stream_map.file_block_index.get(i) == Some(&Some(b))).and_then(|i| ar.files.get(i));
+            match first {
+                Some(e) if e.size > 0 && (e.has_crc || block.has_crc && e.size == block.get_unpack_size()) => (false, e.size, b),
+                _ => (true, block.get_unpack_size(), b),
+            }
+        })
+        .min();
+    let Some((whole, _, b)) = pick else { return Ok(()) };
+    let pw = sz_password(opts);
+    let mut src = BufReader::with_capacity(CHUNK, open_source(archive)?);
+    let (mut want, mut read) = (0, 0);
+    sevenz_rust2::BlockDecoder::new(1, b, ar, &pw, &mut src)
+        .for_each_entries(&mut |e, r| {
+            want += e.size;
+            read += io::copy(r, &mut io::sink())?;
+            Ok(whole)
+        })
+        .map_err(|e| super::map_7z_pw(e, opts))?;
+    if read != want {
+        return Err(PasswordError::Wrong.into());
+    }
+    Ok(())
+}
+
+/// Encodes block `b` again without the removed entries, decoded on a helper thread.
+#[allow(clippy::too_many_arguments)]
+fn sz_reencode<W: Write + Seek>(
+    sw: &mut sevenz_rust2::ArchiveWriter<W>,
+    archive: &Path,
+    ar: &sevenz_rust2::Archive,
+    b: usize,
+    removed: &dyn Fn(&str) -> bool,
+    map: &dyn Fn(&str) -> Option<String>,
+    opts: &Options,
+    ctx: &mut CompressCtx,
+) -> std::result::Result<(), sevenz_rust2::Error> {
+    let first = ar.stream_map.block_first_file_index[b];
+    let span = ar.stream_map.file_block_index[first..].iter().take_while(|x| **x == Some(b)).count();
+    let members = &ar.files[first..first + span];
+    let keep: Vec<bool> = members.iter().map(|e| e.has_stream && !removed(&e.name)).collect();
+    let mut entries = Vec::new();
+    for e in members.iter().zip(&keep).filter(|(_, k)| **k).map(|(e, _)| e) {
+        let mut entry = e.clone();
+        if let Some(new) = map(&e.name) {
+            entry.name = new;
+        }
+        entries.push(entry);
+    }
+    let pw = sz_password(opts);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let (tx, rx) = mpsc::sync_channel::<Piece>(4);
+        let stop = &stop;
+        s.spawn(move || {
+            let mut k = 0;
+            let res = open_source(archive).map_err(sevenz_rust2::Error::from).and_then(|f| {
+                let mut src = Stoppable { r: BufReader::with_capacity(CHUNK, f), stop };
+                // one thread decodes far faster than the encoder takes it in, and spares its memory
+                sevenz_rust2::BlockDecoder::new(1, b, ar, &pw, &mut src).for_each_entries(&mut |e, r| {
+                    // the decoder hands over the block's entries in order, one call each
+                    let i = k;
+                    k += 1;
+                    if members.get(i).is_none_or(|m| !std::ptr::eq(e, m)) {
+                        return Err(sevenz_rust2::Error::Other("7z block entries out of order".into()));
+                    }
+                    if !keep[i] {
+                        return Ok(true);
+                    }
+                    let mut left = e.size;
+                    while left > 0 {
+                        let mut buf = vec![0u8; left.min(CHUNK as u64) as usize];
+                        let n = r.read(&mut buf)?;
+                        if n == 0 {
+                            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+                        }
+                        buf.truncate(n);
+                        left -= n as u64;
+                        if tx.send(Piece::Data(buf)).is_err() {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(tx.send(Piece::End).is_ok())
+                })
+            });
+            if let Err(e) = res {
+                let _ = tx.send(Piece::Failed(e));
+            }
+        });
+        let cell = RefCell::new(&mut *ctx);
+        let readers = (0..entries.len())
+            .map(|_| sevenz_rust2::SourceReader::new(Piped { rx: &rx, ctx: &cell, buf: Vec::new(), at: 0, end: false }))
+            .collect();
+        let res = sw.push_archive_entries(entries, readers).map(|_| ());
+        stop.store(true, Ordering::Relaxed);
+        drop(rx);
+        res
+    })
+}
+
+/// Copies untouched blocks as they are, so a rename writes only a new header.
 fn rewrite_7z(
     archive: &Path,
     part: &Path,
@@ -445,54 +770,76 @@ fn rewrite_7z(
     if encrypted && opts.pw().is_none() {
         return Err(PasswordError::Required.into());
     }
-    let mut keep = 0u64;
-    for e in &ar.files {
-        if !e.is_anti_item && !e.is_directory && !removed(&e.name) {
-            keep += e.size;
+    // The new header is encrypted with this password, and copied blocks are never decoded.
+    if encrypted && !header_encrypted {
+        sz_check_password(archive, &ar, opts)?;
+    }
+    let pw = if encrypted { opts.pw() } else { None };
+
+    let blocks = ar.blocks.len();
+    let (mut files, mut gone, mut crcs, mut kept) = (vec![0usize; blocks], vec![0usize; blocks], vec![true; blocks], vec![0u64; blocks]);
+    for (e, b) in ar.files.iter().zip(&ar.stream_map.file_block_index) {
+        let Some(b) = b.filter(|_| e.has_stream) else { continue };
+        files[b] += 1;
+        crcs[b] &= e.has_crc;
+        if removed(&e.name) {
+            gone[b] += 1;
+        } else {
+            kept[b] += e.size;
         }
     }
-    ctx.total += keep;
-    let mut reader = sevenz_rust2::ArchiveReader::from_archive(ar, open_source(archive)?, sz_password(opts));
-    let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
-    let mut sw = sevenz_rust2::ArchiveWriter::new(file).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
-    sw.set_content_methods(sz_content_methods(5, if encrypted { opts.pw() } else { None }));
+    // A raw copy needs every entry's CRC (a lone entry may keep it on the block).
+    let raw: Vec<bool> = (0..blocks).map(|b| gone[b] == 0 && (crcs[b] || files[b] == 1 && ar.blocks[b].has_crc)).collect();
+    let (firsts, sizes) = (ar.stream_map.block_first_pack_stream_index(), ar.pack_sizes());
+    for b in (0..blocks).filter(|&b| files[b] > 0) {
+        ctx.total += if raw[b] {
+            let end = firsts.get(b + 1).copied().unwrap_or(sizes.len());
+            sizes.get(firsts[b]..end).map_or(0, |s| s.iter().sum())
+        } else {
+            kept[b]
+        };
+    }
 
+    let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
+    let mut sw = sevenz_rust2::ArchiveWriter::new(BufWriter::with_capacity(CHUNK, file))
+        .map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
+    sw.set_content_methods(sz_content_methods_mt(5, pw, true, None));
+    let mut src = Packed { r: BufReader::with_capacity(CHUNK, open_source(archive)?), at: None };
     let mut n_removed = 0u64;
-    let mut failure: Option<anyhow::Error> = None;
-    let res = reader.for_each_entries(|e, r| {
+    let mut written = vec![false; blocks];
+    for (e, b) in ar.files.iter().zip(&ar.stream_map.file_block_index) {
         if e.is_anti_item {
-            return Ok(true);
+            continue;
         }
         if removed(&e.name) {
             n_removed += 1;
-            return Ok(true);
+            continue;
         }
-        if let Err(err) = check(ctx) {
-            failure = Some(err);
-            return Ok(false);
+        check(ctx)?;
+        let failed = |err: sevenz_rust2::Error| {
+            anyhow::Error::new(err).context(crate::tr::tr("7z'ye yazılamadı: {name}").replace("{name}", &e.name))
+        };
+        let Some(b) = b.filter(|_| e.has_stream) else {
+            let mut entry = e.clone();
+            if let Some(new) = map(&e.name) {
+                entry.name = new;
+            }
+            sw.push_archive_entry::<&[u8]>(entry, None).map_err(failed)?;
+            continue;
+        };
+        // a block goes out whole, at its first kept entry
+        if std::mem::replace(&mut written[b], true) {
+            continue;
         }
         ctx.current = e.name.clone();
-        let mut entry = e.clone();
-        if let Some(new) = map(&e.name) {
-            entry.name = new;
-        }
-        let pushed = if e.is_directory {
-            sw.push_archive_entry::<&[u8]>(entry, None).map(|_| ())
+        if raw[b] {
+            let mut from = Copying { src: &mut src, ctx: &mut *ctx };
+            sw.push_raw_block(&ar, b, &mut from, |e| map(&e.name).unwrap_or_else(|| e.name.clone())).map_err(failed)?;
         } else {
-            sw.push_archive_entry(entry, Some(Pump { r, ctx: &mut *ctx })).map(|_| ())
-        };
-        match pushed {
-            Ok(()) => Ok(true),
-            Err(err) => {
-                failure = Some(anyhow::Error::new(err).context(crate::tr::tr("7z'ye yazılamadı: {name}").replace("{name}", &e.name.to_string())));
-                Ok(false)
-            }
+            sz_reencode(&mut sw, archive, &ar, b, removed, map, opts, ctx).map_err(failed)?;
         }
-    });
-    if let Some(e) = failure {
-        return Err(e);
     }
-    res.map_err(|e| super::map_7z_pw(e, opts))?;
+    sw.set_content_methods(sz_content_methods(5, pw));
     for item in items {
         sz_put(&mut sw, item, ctx)?;
     }
@@ -602,6 +949,7 @@ fn tar_copy<W: Write, R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use crate::{CompressOptions, Format, compress_with, extract_with, list_with};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -656,6 +1004,111 @@ mod tests {
 
     fn err(r: Result<EditStats>) -> String {
         format!("{:#}", r.unwrap_err())
+    }
+
+    /// A second edit of the same archive waits for the first. Cancelling it leaves what the
+    /// first one wrote. The archive keeps its old entries and gains the first file.
+    #[test]
+    fn two_edits_of_one_archive_do_not_mix() {
+        let (out, arch) = build(Some(Format::Zip), "two.zip", None);
+        let part = part_path(&arch);
+        // Each edit stops once after its part file exists until the test lets it go on.
+        let edit = |name: &'static str, cancel: bool| {
+            let file = out.join(name);
+            fs::write(&file, vec![b'x'; 200_000]).unwrap();
+            let (arch, part) = (arch.clone(), part.clone());
+            let ((started, has_started), (go, may_go)) = (mpsc::channel(), mpsc::channel::<()>());
+            let t = std::thread::spawn(move || {
+                let stopped = Cell::new(false);
+                add(&arch, &[file], "", &opts(None), &mut |_| {}, &|| {
+                    if !stopped.get() && part.exists() {
+                        stopped.set(true);
+                        let _ = started.send(());
+                        let _ = may_go.recv();
+                    }
+                    cancel && stopped.get()
+                })
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+            });
+            (has_started, go, t)
+        };
+        let (a_started, a_go, a) = edit("a.bin", false);
+        a_started.recv().unwrap();
+        let (b_started, b_go, b) = edit("b.bin", true);
+        let _ = b_started.recv_timeout(std::time::Duration::from_secs(3));
+        a_go.send(()).unwrap();
+        let a = a.join().unwrap();
+        let _ = b_go.send(());
+        let b = b.join().unwrap();
+        assert_eq!(a, Ok(()));
+        assert!(b.is_err(), "{b:?}");
+        let n = names(&arch, &opts(None));
+        assert!(n.contains(&"a.bin".to_string()), "{n:?}");
+        assert!(n.contains(&"proje/a.txt".to_string()), "{n:?}");
+        assert!(!n.contains(&"b.bin".to_string()), "{n:?}");
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    /// Waiting edits of one archive run in the order they came in. The third edit must not
+    /// pass the second edit. A cancelled waiting edit leaves the queue and frees the next edit.
+    #[test]
+    fn waiting_edits_of_one_archive_keep_their_order() {
+        let out = tmp("order");
+        let arch = out.join("order.zip");
+        fs::write(&arch, b"zip").unwrap();
+        let key = fs::canonicalize(&arch).unwrap();
+        #[cfg(windows)]
+        let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+        let queued = |want: usize| {
+            for _ in 0..200 {
+                let queue = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+                let count = queue.iter().filter(|(path, _)| *path == key).count();
+                drop(queue);
+                if count == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("queue did not reach {want}");
+        };
+        let holder = Editing::wait(&arch, &|| false).unwrap();
+        let (order_tx, order_rx) = mpsc::channel::<&'static str>();
+        let waiter = |name: &'static str, cancel: std::sync::Arc<AtomicBool>| {
+            let arch = arch.clone();
+            let order_tx = order_tx.clone();
+            std::thread::spawn(move || {
+                let edit = Editing::wait(&arch, &move || cancel.load(Ordering::Relaxed));
+                if edit.is_ok() {
+                    let _ = order_tx.send(name);
+                }
+                edit.map(|_| ()).map_err(|e| format!("{e:#}"))
+            })
+        };
+        let never = || std::sync::Arc::new(AtomicBool::new(false));
+        let second = waiter("second", never());
+        queued(2);
+        let third = waiter("third", never());
+        queued(3);
+        drop(holder);
+        assert_eq!(order_rx.recv().unwrap(), "second");
+        assert_eq!(order_rx.recv().unwrap(), "third");
+        assert_eq!(second.join().unwrap(), Ok(()));
+        assert_eq!(third.join().unwrap(), Ok(()));
+
+        let holder = Editing::wait(&arch, &|| false).unwrap();
+        let cancel = never();
+        let cancelled = waiter("cancelled", cancel.clone());
+        queued(2);
+        let next = waiter("next", never());
+        queued(3);
+        cancel.store(true, Ordering::Relaxed);
+        queued(2);
+        drop(holder);
+        assert_eq!(order_rx.recv().unwrap(), "next");
+        assert!(cancelled.join().unwrap().is_err());
+        assert_eq!(next.join().unwrap(), Ok(()));
+        let _ = fs::remove_dir_all(&out);
     }
 
     fn check_format(format: Option<Format>, name: &str) {
@@ -749,6 +1202,262 @@ mod tests {
         let (out, arch) = build(Some(Format::Zip), "c.zip", None);
         let before = fs::read(&arch).unwrap();
         let e = rename(&arch, "proje/a.txt", "q.txt", &opts(None), &mut |_| {}, &|| true).unwrap_err();
+        assert!(e.downcast_ref::<Cancelled>().is_some());
+        assert_eq!(fs::read(&arch).unwrap(), before);
+        assert!(!part_path(&arch).exists());
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    use sevenz_rust2::{ArchiveEntry as SzEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, SourceReader};
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Blocks {
+        Solid,
+        NonSolid,
+        /// a.txt + sub/b.txt, then sub/deep/c.txt
+        Two,
+    }
+
+    const SZ_FILES: [(&str, &str); 3] = [("a.txt", "merhaba "), ("sub/b.txt", "ikinci "), ("sub/deep/c.txt", "ucuncu ")];
+
+    /// A `proje` tree in LZMA + BCJ (or AES + LZMA) blocks: coders an edit never writes itself.
+    fn build_7z(blocks: Blocks, pw: Option<&str>, encrypt_header: bool) -> (PathBuf, PathBuf) {
+        let out = tmp("sz");
+        let root = out.join("proje");
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        for (n, text) in SZ_FILES {
+            fs::write(root.join(n), text.repeat(300)).unwrap();
+        }
+        fs::write(root.join("bos.txt"), b"").unwrap();
+        let arch = out.join("t.7z");
+        let mut w = ArchiveWriter::create(&arch).unwrap();
+        w.set_content_methods(match pw {
+            Some(p) => vec![sevenz_rust2::encoder_options::AesEncoderOptions::new(p.into()).into(), EncoderConfiguration::new(EncoderMethod::LZMA)],
+            None => vec![EncoderConfiguration::new(EncoderMethod::LZMA), EncoderConfiguration::new(EncoderMethod::BCJ_X86_FILTER)],
+        });
+        w.set_encrypt_header(encrypt_header);
+        for n in ["", "/sub", "/sub/deep", "/empty", "/bos.txt"] {
+            w.push_archive_entry::<&[u8]>(SzEntry::from_path(out.join(format!("proje{n}")), format!("proje{n}")), None).unwrap();
+        }
+        let entry = |n: &str| SzEntry::from_path(root.join(n), format!("proje/{n}"));
+        let group = |r: std::ops::Range<usize>| -> (Vec<SzEntry>, Vec<SourceReader<File>>) {
+            SZ_FILES[r].iter().map(|(n, _)| (entry(n), SourceReader::new(File::open(root.join(n)).unwrap()))).unzip()
+        };
+        match blocks {
+            Blocks::Solid => {
+                let (e, r) = group(0..3);
+                w.push_archive_entries(e, r).unwrap();
+            }
+            Blocks::Two => {
+                for range in [0..2, 2..3] {
+                    let (e, r) = group(range);
+                    w.push_archive_entries(e, r).unwrap();
+                }
+            }
+            Blocks::NonSolid => {
+                for (n, _) in SZ_FILES {
+                    w.push_archive_entry(entry(n), Some(File::open(root.join(n)).unwrap())).unwrap();
+                }
+            }
+        }
+        w.finish().unwrap();
+        (out, arch)
+    }
+
+    fn sz_read(arch: &Path, pw: Option<&str>) -> sevenz_rust2::Archive {
+        let pass = pw.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
+        sevenz_rust2::Archive::read(&mut BufReader::new(File::open(arch).unwrap()), &pass).unwrap()
+    }
+
+    /// Each block's coders and packed bytes.
+    fn blocks_of(arch: &Path, pw: Option<&str>) -> Vec<(Vec<Vec<u8>>, Vec<u8>)> {
+        let ar = sz_read(arch, pw);
+        let bytes = fs::read(arch).unwrap();
+        let (firsts, sizes) = (ar.stream_map.block_first_pack_stream_index(), ar.pack_sizes());
+        (0..ar.blocks.len())
+            .map(|b| {
+                let mut packed = Vec::new();
+                for s in firsts[b]..firsts.get(b + 1).copied().unwrap_or(sizes.len()) {
+                    let at = (32 + ar.pack_pos() + ar.stream_map.pack_stream_offsets()[s]) as usize;
+                    packed.extend_from_slice(&bytes[at..at + sizes[s] as usize]);
+                }
+                (ar.blocks[b].coders.iter().map(|c| c.encoder_method_id().to_vec()).collect(), packed)
+            })
+            .collect()
+    }
+
+    /// Every entry's metadata but the packed size.
+    fn metas(arch: &Path, pw: Option<&str>) -> BTreeMap<String, String> {
+        let t = |has: bool, v: sevenz_rust2::NtTime| has.then(|| u64::from(v));
+        sz_read(arch, pw)
+            .files
+            .iter()
+            .map(|e| {
+                let crc = e.has_crc.then_some(e.crc);
+                let attrs = e.has_windows_attributes.then_some(e.windows_attributes);
+                let times = (t(e.has_last_modified_date, e.last_modified_date), t(e.has_creation_date, e.creation_date), t(e.has_access_date, e.access_date));
+                (e.name.clone(), format!("data {} dir {} size {} crc {crc:?} attrs {attrs:?} times {times:?}", e.has_stream, e.is_directory, e.size))
+            })
+            .collect()
+    }
+
+    /// The files' contents through sevenz-rust2 and through rarchive; both must agree.
+    fn contents(arch: &Path, pw: Option<&str>) -> BTreeMap<String, Vec<u8>> {
+        let pass = pw.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
+        let mut sz = BTreeMap::new();
+        let mut r = sevenz_rust2::ArchiveReader::new(File::open(arch).unwrap(), pass).unwrap();
+        r.for_each_entries(|e, rd| {
+            if !e.is_directory {
+                let mut v = Vec::new();
+                rd.read_to_end(&mut v)?;
+                sz.insert(e.name.clone(), v);
+            }
+            Ok(true)
+        })
+        .unwrap();
+        let dest = tmp("szx");
+        extract_with(arch, &dest, &opts(pw), &mut |_| {}, &|| false).unwrap();
+        fn walk(d: &Path, base: &Path, m: &mut BTreeMap<String, Vec<u8>>) {
+            for e in fs::read_dir(d).unwrap().flatten() {
+                if e.path().is_dir() {
+                    walk(&e.path(), base, m);
+                } else {
+                    m.insert(e.path().strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), fs::read(e.path()).unwrap());
+                }
+            }
+        }
+        let mut app = BTreeMap::new();
+        walk(&dest, &dest, &mut app);
+        assert!(dest.join("proje/empty").is_dir(), "empty folder extracted");
+        let _ = fs::remove_dir_all(&dest);
+        assert_eq!(sz, app, "sevenz-rust2 and the app's reader agree");
+        sz
+    }
+
+    fn renamed_keys<V: Clone>(m: &BTreeMap<String, V>, from: &str, to: &str) -> BTreeMap<String, V> {
+        m.iter()
+            .map(|(k, v)| match k.strip_prefix(from).filter(|r| r.is_empty() || r.starts_with('/')) {
+                Some(rest) => (format!("{to}{rest}"), v.clone()),
+                None => (k.clone(), v.clone()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sz_rename_copies_every_block_as_it_is() {
+        for blocks in [Blocks::Solid, Blocks::NonSolid, Blocks::Two] {
+            let (out, arch) = build_7z(blocks, None, false);
+            let (before, meta, data) = (blocks_of(&arch, None), metas(&arch, None), contents(&arch, None));
+            let st = run_rename(&arch, "proje/sub", "yeni", &opts(None)).unwrap();
+            assert_eq!(st.renamed, 4, "{blocks:?}");
+            assert_eq!(blocks_of(&arch, None), before, "{blocks:?}: blocks copied byte for byte, coders kept");
+            assert_eq!(metas(&arch, None), renamed_keys(&meta, "proje/sub", "proje/yeni"), "{blocks:?}");
+            assert_eq!(contents(&arch, None), renamed_keys(&data, "proje/sub", "proje/yeni"), "{blocks:?}");
+            assert_eq!(data["proje/bos.txt"], b"");
+            let _ = fs::remove_dir_all(&out);
+        }
+    }
+
+    #[test]
+    fn sz_delete_encodes_again_only_the_blocks_it_cuts() {
+        let lzma2 = vec![EncoderMethod::ID_LZMA2.to_vec()];
+        let del = |arch: &Path, p: &[&str]| delete(arch, &p.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &opts(None), &mut |_| {}, &|| false).unwrap();
+        for (blocks, gone, kept_blocks) in [
+            // one block per file: the file's block goes, the others are copied
+            (Blocks::NonSolid, vec!["proje/sub/b.txt"], vec![0, 2]),
+            // a.txt + b.txt lose b.txt and are encoded again; c.txt's block is copied
+            (Blocks::Two, vec!["proje/sub/b.txt"], vec![1]),
+            // a whole block's entries: the block goes, nothing is encoded again
+            (Blocks::Two, vec!["proje/a.txt", "proje/sub/b.txt"], vec![1]),
+            (Blocks::Solid, vec!["proje/sub/deep/c.txt"], vec![]),
+        ] {
+            let (out, arch) = build_7z(blocks, None, false);
+            let (before, mut meta, mut data) = (blocks_of(&arch, None), metas(&arch, None), contents(&arch, None));
+            let st = del(&arch, &gone);
+            assert_eq!(st.removed, gone.len() as u64);
+            for g in &gone {
+                meta.remove(*g);
+                data.remove(*g);
+            }
+            let after = blocks_of(&arch, None);
+            let copied: Vec<_> = after.iter().filter(|b| b.0 != lzma2).cloned().collect();
+            assert_eq!(copied, kept_blocks.iter().map(|&i| before[i].clone()).collect::<Vec<_>>(), "{blocks:?} {gone:?}");
+            let encoded = after.len() - copied.len();
+            assert_eq!(encoded, matches!((blocks, gone.len()), (Blocks::Two, 1) | (Blocks::Solid, _)) as usize, "{blocks:?} {gone:?}");
+            assert_eq!(metas(&arch, None), meta, "{blocks:?} {gone:?}");
+            assert_eq!(contents(&arch, None), data, "{blocks:?} {gone:?}");
+            let _ = fs::remove_dir_all(&out);
+        }
+        // the app's own solid archive stays one solid block
+        let (out, arch) = build(Some(Format::SevenZ), "s.7z", None);
+        del(&arch, &["proje/a.txt"]);
+        let ar = sz_read(&arch, None);
+        assert!(ar.blocks.len() == 1 && ar.is_solid, "{} blocks", ar.blocks.len());
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn sz_add_appends_blocks_after_the_copied_ones() {
+        for blocks in [Blocks::Solid, Blocks::NonSolid] {
+            let (out, arch) = build_7z(blocks, None, false);
+            let (before, meta, mut data) = (blocks_of(&arch, None), metas(&arch, None), contents(&arch, None));
+            let src = out.join("src");
+            fs::create_dir_all(src.join("klasor")).unwrap();
+            fs::write(src.join("yeni.txt"), b"yeni dosya").unwrap();
+            fs::write(src.join("klasor/bos"), b"").unwrap();
+            let st = add(&arch, &[src.join("yeni.txt"), src.join("klasor")], "proje/sub", &opts(None), &mut |_| {}, &|| false).unwrap();
+            assert_eq!((st.added_files, st.added_dirs), (2, 1));
+            let after = blocks_of(&arch, None);
+            assert_eq!(after[..before.len()], before[..], "{blocks:?}: old blocks copied first");
+            let meta_after = metas(&arch, None);
+            assert!(meta.iter().all(|(k, v)| meta_after.get(k) == Some(v)), "{blocks:?}");
+            data.insert("proje/sub/yeni.txt".into(), b"yeni dosya".to_vec());
+            data.insert("proje/sub/klasor/bos".into(), Vec::new());
+            assert_eq!(contents(&arch, None), data, "{blocks:?}");
+            let _ = fs::remove_dir_all(&out);
+        }
+    }
+
+    #[test]
+    fn sz_edits_keep_the_password() {
+        let aes = EncoderMethod::ID_AES256_SHA256.to_vec();
+        // hidden names (the app's own), then names in the clear (7-Zip's default)
+        for (blocks, header) in [(Blocks::Solid, true), (Blocks::Two, false)] {
+            let (out, arch) = build_7z(blocks, Some("gizli"), header);
+            let o = opts(Some("gizli"));
+            let bytes = fs::read(&arch).unwrap();
+            let e = run_rename(&arch, "proje/a.txt", "z.txt", &opts(Some("yanlis"))).unwrap_err();
+            assert_eq!(e.downcast_ref::<PasswordError>(), Some(&PasswordError::Wrong), "{blocks:?}: {e:#}");
+            assert_eq!(fs::read(&arch).unwrap(), bytes);
+            assert!(!part_path(&arch).exists());
+
+            let (before, mut data) = (blocks_of(&arch, Some("gizli")), contents(&arch, Some("gizli")));
+            run_rename(&arch, "proje/a.txt", "z.txt", &o).unwrap();
+            assert_eq!(blocks_of(&arch, Some("gizli")), before, "{blocks:?}");
+            let e = list_with(&arch, &opts(None)).unwrap_err();
+            assert_eq!(e.downcast_ref::<PasswordError>(), Some(&PasswordError::Required), "{blocks:?}: {e:#}");
+            data = renamed_keys(&data, "proje/a.txt", "proje/z.txt");
+            assert_eq!(contents(&arch, Some("gizli")), data, "{blocks:?}");
+
+            // a cut block is encoded again, encrypted
+            delete(&arch, &["proje/sub/b.txt".to_string()], &o, &mut |_| {}, &|| false).unwrap();
+            data.remove("proje/sub/b.txt");
+            assert!(blocks_of(&arch, Some("gizli")).iter().all(|b| b.0.contains(&aes)), "{blocks:?}");
+            assert_eq!(contents(&arch, Some("gizli")), data, "{blocks:?}");
+            assert!(crate::needs_password(&arch).unwrap());
+            let _ = fs::remove_dir_all(&out);
+        }
+    }
+
+    #[test]
+    fn sz_cancel_keeps_original() {
+        let (out, arch) = build_7z(Blocks::Two, None, false);
+        let before = fs::read(&arch).unwrap();
+        let e = rename(&arch, "proje/a.txt", "q.txt", &opts(None), &mut |_| {}, &|| true).unwrap_err();
+        assert!(e.downcast_ref::<Cancelled>().is_some());
+        let e = delete(&arch, &["proje/a.txt".to_string()], &opts(None), &mut |_| {}, &|| true).unwrap_err();
         assert!(e.downcast_ref::<Cancelled>().is_some());
         assert_eq!(fs::read(&arch).unwrap(), before);
         assert!(!part_path(&arch).exists());

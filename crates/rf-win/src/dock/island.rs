@@ -3,7 +3,7 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{
-    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_NCRENDERING_POLICY,
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -158,7 +158,7 @@ fn answer_mouse_activation(h: HWND) {
 }
 
 /// Makes the window an island: always on top, never activated by a click, no taskbar button, not in Alt+Tab, no system corner
-/// rounding, no border colour, no shadow, and left out of Aero Peek. Does not move or resize it, does not activate it, and can be
+/// rounding, no border colour and no shadow. Does not move or resize it, does not activate it, and can be
 /// called again (it changes nothing the second time). Errors are for the window itself (not a window); the DWM attributes only exist
 /// on newer Windows and are ignored where the system does not know them.
 pub fn make_island(hwnd: isize) -> anyhow::Result<()> {
@@ -194,7 +194,7 @@ pub fn make_island(hwnd: isize) -> anyhow::Result<()> {
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
         set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
-        set(DWMWA_EXCLUDED_FROM_PEEK, 1);
+        crate::desktop_peek::track(h);
         answer_mouse_activation(h);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
@@ -225,6 +225,30 @@ pub fn make_popup(hwnd: isize) -> anyhow::Result<()> {
     // (the frame is worked out again now: the window keeps its place and its outer size, the client area becomes all of it)
     unsafe {
         let _ = SetWindowPos(hwnd_of(hwnd), None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    Ok(())
+}
+
+/// [`make_popup`] for a pop-up that only SHOWS something and is never pointed at (the input language shown at the caret,
+/// `lang_hint.rs`): every click and the pointer's moves go through it to whatever lies under it, in any process, as if it were not
+/// there.
+///
+/// WHY LAYERED AND TRANSPARENT (and not the islands' window region, `hit.rs`): the region keeps the part of the window it covers, and
+/// such a sign covers the text the user is clicking into, all of it. `WS_EX_LAYERED | WS_EX_TRANSPARENT` is the pair Windows lets the
+/// pointer through for the whole window; the window is layered at full opacity (a layered window that was never given its attributes
+/// is not shown at all), which leaves what the app draws as it is.
+pub fn make_click_through(hwnd: isize) -> anyhow::Result<()> {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    make_popup(hwnd)?;
+    let h = hwnd_of(hwnd);
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let new = ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        if new != ex {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, new as isize);
+        }
+        SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA)?;
     }
     Ok(())
 }
@@ -283,7 +307,10 @@ pub fn is_above(above: isize, below: isize) -> bool {
 /// Shows or hides the island without activating anything (a full-screen application is in front: hide; it left: show).
 pub fn set_visible(hwnd: isize, visible: bool) {
     unsafe {
-        let _ = ShowWindow(hwnd_of(hwnd), if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        let was_visible = ShowWindow(hwnd_of(hwnd), if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        if visible && !was_visible.as_bool() {
+            crate::glass::shown(hwnd);
+        }
     }
     if visible {
         raise(hwnd);

@@ -1,14 +1,25 @@
 <p align="center">
+  <b>Türkçe</b> ·
   <a href="README.md">English</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="README.zh-TW.md">繁體中文</a> ·
   <a href="README.ja.md">日本語</a> ·
   <a href="README.de.md">Deutsch</a> ·
+  <a href="README.hi.md">हिंदी</a> ·
+  <a href="README.ml.md">മലയാളം</a> ·
+  <a href="README.gu.md">ગુજરાતી</a> ·
   <a href="README.es.md">Español</a> ·
   <a href="README.fr.md">Français</a> ·
+  <a href="README.ar.md">العربية</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
-  <b>Türkçe</b>
+  <a href="README.ko.md">한국어</a> ·
+  <a href="README.it.md">Italiano</a> ·
+  <a href="README.pl.md">Polski</a> ·
+  <a href="README.uk.md">Українська</a> ·
+  <a href="README.id.md">Bahasa Indonesia</a> ·
+  <a href="README.vi.md">Tiếng Việt</a> ·
+  <a href="README.nl.md">Nederlands</a>
 </p>
 <p align="center"><sub>Bu bir çeviridir; esas alınan metin İngilizce <a href="README.md">README</a>'dir.</sub></p>
 
@@ -34,6 +45,7 @@
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="İndirmeler" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
   <img alt="Windows 11, x64 ve ARM64" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-3d3d44?labelColor=232326">
   <img alt="Apple silicon ve Intel üzerinde macOS 26, beta" src="https://img.shields.io/badge/macOS_26-Apple_silicon_and_Intel_(beta)-3d3d44?labelColor=232326">
+  <img alt="Linux, x86-64 ve ARM, beta" src="https://img.shields.io/badge/Linux-x86--64_%7C_ARM_(beta)-3d3d44?labelColor=232326">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="Her sürüm VirusTotal'da taranır: raporlar sürüm notlarının sonunda bağlantılıdır" src="https://img.shields.io/badge/VirusTotal-every_release_scanned-3d3d44?labelColor=232326"></a>
   <a href="LICENSE"><img alt="MIT lisansı" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
 </p>
@@ -41,10 +53,11 @@
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe"><img alt="Windows için indir" src="https://img.shields.io/badge/Download_for_Windows-FF6A1A?style=for-the-badge&logo=windows11&logoColor=white"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-mac.dmg"><img alt="macOS için indir (beta)" src="https://img.shields.io/badge/Download_for_macOS_(beta)-232326?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="#linux-beta-sürüm"><img alt="Linux (beta)" src="https://img.shields.io/badge/Linux_(beta)-232326?style=for-the-badge&logo=linux&logoColor=white"></a>
   <a href="https://sourceforge.net/projects/rustyfiles/"><img alt="Download from SourceForge" src="https://img.shields.io/badge/SourceForge-232326?style=for-the-badge&logo=sourceforge&logoColor=white"></a>
   <br>
   <a href="https://rustyfiles.com"><img alt="Web sitesi" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
-  <a href="https://discord.gg/K2banZ36zJ"><img alt="Discord'a katıl" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://discord.gg/rustyfiles"><img alt="Discord'a katıl" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
   <a href="https://github.com/sponsors/gelenmedya"><img alt="GitHub'da sponsor olun" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="Bana kahve ısmarla" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
   <br>
@@ -54,9 +67,9 @@
 > [!WARNING]
 > **Microsoft Defender ve bazı başka antivirüs programları indirilen dosyayı truva atı olarak işaretleyebilir (örneğin
 > "Trojan:Win32/Wacatac.B!ml"). Bu bir yanlış pozitif.** Makine öğrenmesine dayanan bu tahmin, kurulum programının (Velopack)
-> uygulamanın yanına koyduğu küçük başlatıcıyla ilgili. Üzerinde çalışıyoruz: sonraki sürüm bu başlatıcının yerine bu depodan
-> derlenen kendi başlatıcımızı koyuyor, her sürümü imzalamak için de SignPath Foundation'dan kod imzalama sertifikası bekliyoruz.
-> Dosyalar Microsoft'a bildirildi. Ayrıntılar ve gelişmeler [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200) numaralı başlıkta.
+> uygulamanın yanına koyduğu küçük başlatıcıyla ilgili. 1.1.6'dan beri bu başlatıcı bizim kendimizinki: bu depodan derleniyor (`crates/rf-launcher`) ve kurulum programında, taşınabilir zip'te
+> ve güncellenen her kopyada var. Her sürümü imzalamak için SignPath Foundation'dan kod imzalama sertifikası beklemeye devam ediyoruz.
+> Dosyalar Microsoft'a bildirildi. Ayrıntılar ve gelişmeler [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200) numaralı başlıkta. Defender ya da tarayıcınız indirilen dosyayı silerse [SourceForge yansısını](https://sourceforge.net/projects/rustyfiles/) deneyin: birkaç kişi aynı sürümün oradan uyarısız indiğini bildirdi.
 
 > [!IMPORTANT]
 > **rustyfiles'ı yalnızca bu deponun [Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden (oradan buraya bağlanır), [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) ya da [SourceForge yansısı](https://sourceforge.net/projects/rustyfiles/) üzerinden edinin.**
@@ -92,7 +105,7 @@
   <img alt="Ayrıntılar görünümünde bir Projects klasörünü gösteren rustyfiles; sekmeler, bir yol çubuğu ve kenar çubuğunda sabitlenmiş klasörler var; pencere masaüstü duvar kâğıdının üzerinde cam gibi" src="docs/readme/projects-light.png" width="100%">
 </picture>
 
-<sub>Windows, deneysel HyperGlass arka planıyla (Ayarlar › Appearance). Varsayılan, Explorer'da olduğu gibi Mica'dır.</sub>
+<sub>Windows, HyperGlass arka planıyla, yalnızca GPU (Ayarlar › Görünüm). Varsayılan, Explorer'da olduğu gibi Mica'dır.</sub>
 
 ## Ne kadar hızlı
 
@@ -232,27 +245,26 @@ Tüm sayılar: tek bir makineden (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11),
 ## Neler yapar
 
 - **Gezinme.** Bir pencereye sürükleyerek ayırabileceğiniz sekmeler, kaydedilmiş oturumlar, çift bölme, Details, ızgara,
-  liste ve sütun görünümleri, gruplama, bir önizleme bölmesi, renk etiketleri, Shelf, ağ paylaşımları ve FTP.
+  liste, sütun ve Fotoğraflar görünümleri, gruplama, bir önizleme bölmesi, renk etiketleri, Shelf, ağ paylaşımları, FTP ve SFTP.
 - **Dosyalar.** Geri al ve yinele, toplu yeniden adlandırma, istek üzerine klasör boyutları, ağaç haritalı (treemap) disk
   kullanımı, tam Explorer bağlam menüsü, diğer tüm uygulamalarla sürükle bırak.
 - **Arşivler.** ZIP, 7z, RAR, tar ve ISO klasör gibi açılır; ZIP, 7z ve tar içinde düzenlenebilir.
+- **Bulut.** hyperdrive eklentisiyle Google Drive, OneDrive, Dropbox ve rclone'un tanıdığı diğer hizmetler kenar
+  çubuğunda ve sekmelerde birer konum olarak açılır; kopyalamaları da Durum Merkezi'nde görünür.
+- **Dönüştürme.** Sağ tık › Dönüştür; resimleri, sesi, videoyu, belgeleri, tabloları ve arşivleri başka biçimlere çevirir.
 - **Arama.** Sürücülerinizin bir ad dizini ve uygulamalar, dosyalar, yer imleri ile Windows ayarları için hızlı arama
   (<kbd>Alt</kbd>+<kbd>Space</kbd>).
 - **Windows.** İsteğe bağlı olarak varsayılan dosya yöneticisi; <kbd>Win</kbd>+<kbd>E</kbd> ve diğer uygulamaların
-  Aç ve Kaydet pencereleri dahil.
+  Aç ve Kaydet pencereleri dahil. Dock, Başlat ve masaüstü, Explorer'ın yerine bile (bu son yol, yani kabuk modu, hâlâ deneysel).
 - **49 dil**, sistem diline göre.
 
 <details>
 <summary><b>Her özelliğin ayrıntısı</b></summary>
 
-**Gezinme.** Sekmeleri yeniden sıralamak için sürükleyin ya da yeni bir pencereye çekip ayırın. Bir pencerenin
+**Gezinme.** Sekmeleri yeniden sıralamak için sürükleyin ya da yeni bir pencereye çekip ayırın; bir sekme sabitlenebilir ve ad verilebilir. Bir pencerenin
 sekmelerini, bölünmüş bölmeler dahil, adlandırılmış bir oturum olarak kaydedip sonra yeniden açın. Yeni bir sekme Ana
-sayfayı ya da içinde bulunduğunuz klasörü açar (Ayarlar › General). Çift bölme. Ayrıntılar, ızgara, liste ve sütun
-görünümleri (liste, Explorer'ınki gibi sütun sütun dolabilir), Explorer'ın kompakt görünümü gibi kompakt öğeler,
-gruplama, bir önizleme bölmesi, arama, renk etiketleri, Shelf, kitaplıklar, ağ paylaşımları ve FTP. Bir Git durumu
-sütunu. İstek üzerine klasör boyutları: "Calculate size" düğmesine tıklayın; yeniden başlatmalar arasında hatırlanır ve
-diskteki boyutu gösterebilir. Bir klasör ya da sürücüde "Show disk usage", en çok yer kaplayanı en başta listeler; yanında
-tıklayarak gezilebilen bir ağaç haritası vardır. Kitaplıklar ve Galeri gibi sanal klasörler rustyfiles'ta açılır; Windows'un
+sayfayı ya da içinde bulunduğunuz klasörü açar (Ayarlar › General). Çift bölme. Ayrıntılar, ızgara, liste ve sütun görünümleri (liste, Explorer'ınki gibi sütun sütun dolabilir), resimleri kendi oranlarında dizen bir Fotoğraflar görünümü (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>), Explorer'ın kompakt görünümü gibi kompakt öğeler, gruplama, bir önizleme bölmesi, arama, renk etiketleri, Shelf, kitaplıklar, ağ paylaşımları, FTP ve SFTP (bir sunucunun klasörleri bir sekmede açılır). Ayrıntılar birden çok sütuna göre sıralanabilir: ikinci bir başlığa <kbd>Shift</kbd>+tık. Küçük resimler diskte saklanır; böylece bir klasör ikinci açılışta daha hızlı açılır (Ayarlar › Files). Bir Git durumu sütunu. İstek üzerine klasör boyutları: "Calculate size" düğmesine tıklayın; yeniden başlatmalar arasında hatırlanır ve
+diskteki boyutu gösterebilir. Bir klasör ya da sürücüde "Show disk usage", en çok yer kaplayanı en başta listeler; yanında tıklayarak gezilebilen bir ağaç haritası vardır; ayrıca aynı içeriğe sahip dosyaları bulur, fazla kopyalar her birinden biri kalacak şekilde Geri Dönüşüm Kutusu'na gönderilebilir. Kitaplıklar ve Galeri gibi sanal klasörler rustyfiles'ta açılır; Windows'un
 Bu Bilgisayar altında listelediği aygıtlar (USB üzerinden telefonlar ya da Phone Link) Başlangıç sayfasında Devices altında
 görünür. Windows'un bildiği bulut klasörleri (OneDrive, Proton Drive, Dropbox, MEGA ve diğerleri) kenar çubuğundadır.
 
@@ -267,12 +279,14 @@ içinde ekleme, silme ve yeniden adlandırma yapılabilir. Her çekirdekte ZIP, 
 Rust motorumuz [rarchive](https://github.com/gelenmedya/rarchive) ile yapılır (ayrıca
 [crates.io üzerinde](https://crates.io/crates/rarchive)): 1.3 GB'lık bir WinRAR arşivini UnRAR'dan on kat hızlı çözer.
 
+**Dönüştürme.** Sağ tık › Dönüştür, resimleri (JPEG, PNG, WebP, AVIF, GIF, ICO, JPEG XL, SVG ve kaynak olarak kamera RAW), sesi (MP3, AAC, FLAC, WAV, AIFF, OGG, kaynak olarak Opus), videoyu (MP4, yalnızca ses, hareketli GIF, bir kare resim olarak), belgeleri (Markdown, HTML ve metinden PDF ve DOCX'e, resimlerden tek bir PDF'ye, PDF sayfalarından resimlere), tabloları (CSV, TSV, XLSX, ODS, JSON, HTML, Markdown) ve arşivleri (ZIP, 7z ya da tar.zst'ye) asıllarının yanına başka biçimlerde yazar. Kod bizim; AAC ve video için Windows'un kendi kodlayıcılarını kullanır. Bir dosyaya orta tık, olabileceği biçimlerin halkasını açar; <kbd>Shift</kbd>+tık biçimin seçeneklerini (kalite, bit hızı vb.) sorar ve bunları varsayılan olarak tutabilir. `rustyfiles convert <dosyalar> --to <biçim>` aynısını terminalden yapar.
+
 **Windows.** İsteğe bağlı olarak varsayılan dosya yöneticisi: klasörler, <kbd>Win</kbd>+<kbd>E</kbd>, Bu Bilgisayar ve
 Geri Dönüşüm Kutusu rustyfiles'ta açılır. İsteğe bağlı olarak diğer uygulamaların Aç, Kaydet ve Klasör seç pencereleri de
 rustyfiles'ta açılır (Ayarlar › Advanced); oradaki bir sabitleme düğmesi her uygulama için bir başlangıç klasörü tutar.
 Photos ya da başka bir Store uygulamasında açılan resimler ve videolar kendi klasörleriyle gelir; böylece Önceki ve Sonraki
 çalışır. Explorer'ın `/select,` ve `shell:` yolları çalışır. Mica, koyu mod ve sistem vurgu rengi. Bir oyun ya da render
-GPU'yu doyurduğunda, çizim titreşim olmadan CPU'ya geçer ve geri döner.
+GPU'yu doyurduğunda, çizim titreşim olmadan CPU'ya geçer ve geri döner. Ayarlar on iki kategoridir; Ana sayfadaki Hızlı kurulum, rustyfiles'tan en çok verim aldıran şeyleri tek tıkla listeler. Ekran okuyucular dosya listesini, sekmeleri, kenar çubuğunu, araç çubuğunu ve Aç ve Kaydet penceresini okur.
 
 **Adres çubuğundaki komutlar.** Explorer'daki gibi: <kbd>Ctrl</kbd>+<kbd>L</kbd>'ye basın, `cmd`, `powershell`, `wt` ya da
 `code .` yazın ve <kbd>Enter</kbd>'a basın. Metin önce bir yer olarak alınır (yol, sürücü, `%VAR%`, `shell:`); açık
@@ -300,7 +314,7 @@ Düzeltmeler memnuniyetle karşılanır: her dil `crates/rf-app/locales/` içind
 ## DirectLook
 
 Bir dosya seçip <kbd>Space</kbd>'e basın: kendi oynatıcısıyla video ve ses, resimler, metin ve kod, arşivlerin içeriği ve
-diğer her şey için bir ayrıntı kartı. Klasör açıkken ok tuşlarıyla klasörde gezinilir. Kendi programı olarak çalışır; böylece
+diğer her şey için bir ayrıntı kartı. Klasör açıkken ok tuşlarıyla klasörde gezinilir; iki dosya seçip <kbd>Space</kbd>'e basarak karşılaştırabilirsiniz. Metin seçilip kopyalanabilir. Kendi programı olarak çalışır; böylece
 ağır bir video dosya yöneticisini asla yavaşlatmaz; açarsanız Explorer'da ve masaüstünde de çalışır (Ayarlar › DirectLook).
 
 ## Ferry
@@ -336,11 +350,27 @@ sayfasını ve bitmeden DirectLook'ta oynayan videoları destekler. Ayrı bir pr
 ([kaynak](https://github.com/gelenmedya/hyperdownload), MIT); yalnızca **Install**'a tıkladığınızda indirilir, önce
 SHA-256 değeriyle denetlenir ve istediğiniz zaman kaldırılabilir.
 
-## Windows'ta deneysel: HyperGlass, Dock ve masaüstü
+## Eklentiler
 
-Varsayılan olarak kapalı ve erken aşamada: tek bir bilgisayarda, iki monitörle yapılıp denendi. Pürüzler bekleyin ve
-bulduklarınızı bildirin. Explorer arka planda çalışmaya devam eder; diskte Windows'tan hiçbir şey kaldırılmaz ya da
-değiştirilmez.
+Ayarlar › Add-ons içinde daha fazlası var; aynı şekilde kurulurlar. Bizim yaptıklarımız (MIT):
+
+- **hyperdrive**: rclone üzerinden bulut klasörleri; Google Drive, OneDrive, Dropbox ve diğerleri
+  ([kaynak](https://github.com/gelenmedya/hyperdrive)).
+- **hypersnip**: kopyalamadan önce üzerine işaret koyabildiğiniz ekran alıntıları (oklar, şekiller, metin, numaralar,
+  bulanıklaştırma, spot ışığı, kırpma) ve kısa GIF'ler ([kaynak](https://github.com/gelenmedya/hypersnip)).
+- **HyperTask**: penceresi hiç donmayan bir görev yöneticisi; Dock bunu Windows'un Görev Yöneticisi yerine açabilir
+  ([kaynak](https://github.com/gelenmedya/hypertask)).
+- **RustyEQ**: tüm Windows için bir ton kontrolü; bas, tiz, genişlik ve parametrik bir eğri
+  ([kaynak](https://github.com/gelenmedya/rustyeq)).
+- **inalterm**: Windows için bir GPU terminali, deneysel ([kaynak](https://github.com/gelenmedya/inalterm)).
+
+Topluluğun eklentileri de bunların yanında listelenir; her biri Topluluk olarak işaretlidir ve kaynağıyla birlikte
+gelir. Sayfa bir mağazadır: satırları ayrıntılar için açılan bir liste; Temalar bölümü bir renk temasını kurar ve
+uygular.
+
+## Windows'ta: HyperGlass (yalnızca GPU), Dock ve masaüstü
+
+Varsayılan olarak kapalı, her birinin kendi anahtarı var. Dock ve masaüstü artık deneysel değil; aşağıda anlatılan kabuk modu hâlâ deneysel. Bulduklarınızı bildirin. rustyfiles'ı çalıştırmanın dört yolundan üçünde (Ayarlar › General › How rustyfiles runs) Explorer arka planda çalışmaya devam eder ve diskte Windows'tan hiçbir şey kaldırılmaz ya da değiştirilmez. Dördüncüsü, rustyfiles'ın Windows kabuğu olması (deneysel), oturum açılırken Explorer'ı başlatmaz; küçük bir bekçi bir şey ters giderse Explorer'ı geri verir ve kaldırınca her şey yerine döner.
 
 <img alt="Altta rustyfiles Dock'u olan bir masaüstü (üç ada: Başlat ve arama, sabitlenmiş ve çalışan uygulamalar, tepsi ve saat); solda Dock'un Başlat panelinin açık olduğu, sabitlenmiş uygulamalar ve son dosyalarla; ortada adobe için bulunan uygulamaların olduğu HyperSearch; sağda Wi-Fi, Bluetooth, Ethernet, çalan şarkı, ses ve parlaklığın olduğu denetim merkezi" src="docs/readme/shell.png" width="100%">
 
@@ -357,6 +387,11 @@ değiştirilmez.
   açar. Dock'u kapatırsanız Windows'unkiler geri gelir.
 - **Masaüstü**, rustyfiles tarafından çizilir ve Dock ile gelir: duvar kâğıdınız ve simgeleriniz; köşeleri yuvarlama
   seçeneğiyle.
+- **Dock stili** (Ayarlar › Dock): ayrı adalar ya da tek bir çubuk; uygulamalar Başlat ve aramanın hemen yanında durabilir.
+- **HyperIsland** (Ayarlar › Dock › HyperIsland, varsayılan olarak kapalı): ortadaki ada yukarı doğru büyüyerek az önce değişeni gösterir: ses düzeyi, parlaklık, başlayan şarkı (bir sarma çubuğuyla), bir kulaklık, şarj cihazı, klavye dili, güvenle çıkarılabilecek bir USB sürücü ve uzun süren kopyalamalar, taşımalar ve indirmeler, ilerlemeleriyle birlikte.
+- **Emoji paneli ve pano geçmişi.** <kbd>Win</kbd>+<kbd>.</kbd> emoji, kaomoji ve sembollerden oluşan kendi panelimizi açar; kendi dilinizde arama yapılır, temanız ve pencere malzemeniz kullanılır. Kabuk modunda <kbd>Win</kbd>+<kbd>V</kbd> pano geçmişini, kopyalanan her görselin küçük bir resmiyle gösterir. İkisini Ayarlar › Keyboard and mouse › Shortcuts içinden açın.
+- **Kabuk olarak.** Explorer olmadan <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> ve <kbd>Win</kbd>+<kbd>Space</kbd> çalışır, Windows Ayarları açılır, ekran alıntısı <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, denetim merkezinin düğmesi ya da `rustyfiles --snip` ile alınır; bildirimi resimdeki metni, Windows'un kendi OCR'ıyla okuyarak kopyalayabilir.
+- **HyperMouse** (varsayılan olarak kapalı): imlecin hareketi bulanıklaşır ve fareyi salladığınızda imleç büyür.
 - **Her monitör için parlaklık.** Windows yalnızca dizüstü bilgisayarın kendi ekranında kaydırıcı sunar; Dock'un denetim
   merkezinde her monitör için bir tane vardır. Harici monitörler, son on beş yılın hemen hemen her masaüstü monitörünün
   DisplayPort, HDMI ve DVI üzerinden konuştuğu DDC/CI ile ayarlanır. Bir monitörde kaydırıcı yoksa, DDC/CI'nin monitörün kendi
@@ -372,9 +407,19 @@ etiketleri, Git durumu, Connect to Server, Ferry ve aynı 49 dil. Dock, masaüst
 Windows'ta kalır; HyperDownload'ın Mac sürümü kendi sürümünde gelir. Apple silicon ve Intel Mac'ler, macOS 26 (Tahoe). Windows uygulaması
 gibi kendini günceller.
 
+## Linux (beta sürüm)
+
+Linux'ta dosya yöneticisi, aynı koddan: sekmeler, çift bölme, görünümler, klasör gibi arşivler, <kbd>Space</kbd> ile
+DirectLook, arama ve Freedesktop simge temaları; Wayland ve X11 üzerinde. Her sürümle birlikte x86-64 ve ARM paketleri
+gelir: bir .deb (Debian, Ubuntu), bir .rpm (Fedora, openSUSE) ve diğerleri için bir AppImage,
+[Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasında. Dock, masaüstü ve diğer kabuk parçaları yalnızca Windows'ta vardır.
+Şimdiye kadar bilinen: bazı Intel ekran kartlarında metin beyaz kareler olarak görünüyor
+([#4156](https://github.com/gelenmedya/rustyfiles/issues/4156)). Bildirimlerinizi [Discord](https://discord.gg/rustyfiles)'daki #linux-beta kanalında
+ya da bir issue olarak bekliyoruz.
+
 ## Kurulum
 
-> **rustyfiles'ı yalnızca bu deponun Releases sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden, winget, Scoop ya da [SourceForge](https://sourceforge.net/projects/rustyfiles/) ile indirin.** rustyfiles.org ve benzeri siteler bizim değil: rustyfiles.org gizli bir kripto para madencisi içeren bir kopya dağıtıyor ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **rustyfiles'ı yalnızca bu deponun Releases sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden, Scoop ya da [SourceForge](https://sourceforge.net/projects/rustyfiles/) ile indirin.** rustyfiles.org ve benzeri siteler bizim değil: rustyfiles.org gizli bir kripto para madencisi içeren bir kopya dağıtıyor ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [rustyfiles-win-Setup.exe dosyasını indirin](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (yaklaşık 50 MB) ve açın. Windows, PC'nizi koruduğunu bildiren bir uyarı verirse **Ek bilgi**'ye, sonra **Yine de çalıştır**'a
@@ -385,6 +430,11 @@ parolası gerekmez; güncellemeler arka planda sessizce kurulur.
 **macOS (beta).** [rustyfiles-mac.dmg dosyasını indirin](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-mac.dmg),
 açın ve rustyfiles'ı Applications'a sürükleyin. Apple tarafından imzalanmış ve notarize edilmiştir; bu yüzden diğer Mac
 uygulamaları gibi açılır.
+Ya da kendi [tap'inden](https://github.com/gelenmedya/homebrew-rustyfiles) [Homebrew](https://brew.sh) ile:
+
+```
+brew install --cask gelenmedya/rustyfiles/rustyfiles
+```
 
 <details>
 <summary><b>Scoop, taşınabilir sürüm, ARM64, varsayılan dosya yöneticisi, kaldırma</b></summary>
@@ -397,8 +447,8 @@ scoop install rustyfiles/rustyfiles
 ```
 
 **Taşınabilir veya ARM64:** taşınabilir bir zip ve bir ARM64 kurulum programı (`rustyfiles-win-arm64-Setup.exe`)
-[Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasındadır. Windows 11 gereklidir (Windows 10 denenmedi).
-Linux planlanıyor.
+[Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasındadır. Windows 11 önerilir; rustyfiles Windows 10'da da çalışır, ama orada daha az denenir ve Mica gibi bazı Windows 11 görünümleri düz görünür.
+Linux paketleri (.deb, .rpm ve AppImage; x86-64 ve ARM için) de aynı sayfada: bkz. [Linux (beta sürüm)](#linux-beta-sürüm).
 
 **rustyfiles'ta klasörler ve <kbd>Win</kbd>+<kbd>E</kbd>:** Settings › Advanced › Set as default file manager seçeneğini
 açın. İstediğiniz zaman kapatabilirsiniz.
@@ -435,7 +485,7 @@ alanının dışındadır.
 
 </details>
 
-**Soru ya da fikirleriniz mi var?** [Discord](https://discord.gg/K2banZ36zJ) üzerinden selam verin ya da
+**Soru ya da fikirleriniz mi var?** [Discord](https://discord.gg/rustyfiles) üzerinden selam verin ya da
 [rustyfiles.com](https://rustyfiles.com) adresini ziyaret edin.
 
 ## Perde arkası
@@ -450,7 +500,7 @@ alanının dışındadır.
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Ara (<kbd>Enter</kbd> alt klasörlerde de arar) |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> veya <kbd>F1</kbd> | Komut paleti |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | Ziyaret ettiğiniz bir klasörü, bir sekmeyi bul |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | Ayrıntılar, ızgara, sütunlar, kartlar, liste |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>6</kbd> | Ayrıntılar, ızgara, sütunlar, kartlar, liste, Fotoğraflar |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>, <kbd>F6</kbd> | Çift bölme, bölme değiştir |
 | <kbd>Shift</kbd>+<kbd>F5</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | Diğer bölmeye kopyala, taşı |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Çoğalt |
@@ -474,6 +524,9 @@ Her kısayol Settings › Actions'da değiştirilebilir: bir komuta tıklayın, 
 | `crates/rf-core` | İki platformun ortak modeli: konumlar, geçmiş, girdiler, biçimler |
 | `crates/rf-archive` | Arşiv işlemleri: göz atma, çıkarma, oluşturma, düzenleme |
 | `crates/rf-nearby` | Ferry; macOS uygulamasıyla ortak |
+| `crates/rf-convert` | Dönüştürücünün çekirdeği: neyin neye döneceği ve yazma |
+| `crates/rf-launcher` | Kurulum programının uygulamanın yanına koyduğu küçük `rustyfiles.exe` |
+| `crates/rf-linux` | Linux portu, sürüyor |
 | `crates/rf-player` | DirectLook'un video ve ses oynatıcısı |
 | `crates/rustdecoder` | Kendi video motorumuz, üzerinde çalışılıyor: MP4/MOV ve MKV/WebM; H.264, HEVC, VP9 ve AV1, D3D11 Video üzerinden ekran kartında çözülür ve testlerinde ffmpeg / dav1d ile bit bit aynıdır; ProRes ve DNxHR CPU'da; ses ve A/V senkronu ([tasarım](docs/design/rustdecoder.md)) |
 | `macos/`, `crates/rf-mac` | macOS uygulaması (AppKit) ve Rust çekirdeğine köprüsü |
@@ -526,7 +579,14 @@ hiçbir şeyi değiştirmez.
 ## Durum
 
 rustyfiles genç bir uygulama ve yazarı onu her gün Explorer yerine kullanıyor. macOS uygulaması aynı çekirdek üzerinde ilk
-beta sürümü; Linux ondan sonra gelir. Hata raporları ve pull request'ler memnuniyetle karşılanır.
+beta sürümü; bir Linux portu main'de büyüyor. Hata raporları ve pull request'ler memnuniyetle karşılanır.
+
+## Basında
+
+- [Windows File Explorer can't keep up with this snappy, open-source file manager, and it even replaces the taskbar](https://www.xda-developers.com/this-snappy-open-source-file-manager-even-fixes-the-windows-taskbar/), XDA Developers, Aralık 2026
+- [Windows File Explorer feels boring after switching to this free, open-source file manager](https://www.howtogeek.com/windows-file-explorer-boring-switching-to-free-open-source-file-manager/), How-To Geek, Aralık 2026
+- [RustyFiles for Windows 11: File Explorer Alternative Adds Dual Panes, Fast Previews and Malware Warnings](https://windowsforum.com/news/rustyfiles-for-windows-11-file-explorer-alternative-adds-dual-panes-fast-previews-and-malware-warnings.456774/), WindowsForum, Aralık 2026
+- [Explorateur de Windows : 3 alternatives open source à découvrir](https://www.it-connect.fr/3-alternatives-explorateur-fichiers-windows/), IT-Connect, Aralık 2026
 
 ## Listelendiği yerler
 
@@ -534,6 +594,15 @@ beta sürümü; Linux ondan sonra gelir. Hata raporları ve pull request'ler mem
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), Productivity bölümünde
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), File manager bölümünde
 - [Scoop](https://scoop.sh), kendi bucket'ından ([Kurulum](#kurulum) bölümüne bakın)
+- [Homebrew](https://brew.sh), kendi tap'inden ([Kurulum](#kurulum) bölümüne bakın)
+
+## Katkıda bulunanlar
+
+rustyfiles'a yüzden fazla kişi kod gönderdi. Şimdiye kadar en çok katkıda bulunanlar: [oakawol](https://github.com/oakawol), [denfry](https://github.com/denfry), [ElectroUndead](https://github.com/ElectroUndead), [pham-noah](https://github.com/pham-noah), [MSedgeMC](https://github.com/MSedgeMC), [NKrN2](https://github.com/NKrN2), [jokwa135](https://github.com/jokwa135), [ericplane](https://github.com/ericplane), [EgeKayseri](https://github.com/EgeKayseri), [RightFS](https://github.com/RightFS), [Ruchir317](https://github.com/Ruchir317), [JosueMeserom](https://github.com/JosueMeserom).
+
+Güvenlik açıklarını bulup gizlice bildirenler, böylece başkası fark etmeden düzeltilebildi: [Ruchir317](https://github.com/Ruchir317), [ericplane](https://github.com/ericplane), [nqt-mnm](https://github.com/nqt-mnm), [Liam-G](https://github.com/Liam-G), [AlvistCruise](https://github.com/AlvistCruise), [pmrochen](https://github.com/pmrochen).
+
+Issue açan, beta deneyen ya da Discord'da birine cevap veren herkes de bunun bir parçası. Tam liste [GitHub'da](https://github.com/gelenmedya/rustyfiles/graphs/contributors).
 
 ## Destekçiler
 
@@ -552,7 +621,7 @@ yöneticisi olma yaklaşımı bizimkine yol gösterdi. Files topluluğuna teşek
 
 [GPUI](https://gpui.rs), [Zed](https://github.com/zed-industries/zed) editörünün arayüz çatısı, rustyfiles'ın Windows'ta her
 pikselini GPU üzerinde çizer ve bu kadar hızlı bir pencereyi mümkün kılar. Bunu inşa edip paylaştığı için Zed ekibine ve
-üzerine kurulduğumuz bileşenler için [Longbridge](https://github.com/longbridge/gpui-kit)'a (gpui-kit) teşekkürler.
+önceki sürümlerde kullandığımız bileşenler için [Longbridge](https://github.com/longbridge)'e teşekkürler.
 
 DirectLook, macOS Quick Look fikrini izler ve Windows'a ilk getiren [QuickLook](https://github.com/QL-Win/QuickLook) (Paddy
 Xu). rarchive, RAR biçimini Alexander Roshal'ın UnRAR kaynağından öğrendi.
@@ -562,7 +631,24 @@ Xu). rarchive, RAR biçimini Alexander Roshal'ın UnRAR kaynağından öğrendi.
 [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust), [tar](https://github.com/alexcrichton/tar-rs),
 [notify](https://github.com/notify-rs/notify) ve daha birçok crate ile yapıldı. Resimlerde Atelier Triay'ın
 [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) yazı tipi, [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans)
-ve [Doto](https://fonts.google.com/specimen/Doto) kullanılır.
+ve [Doto](https://fonts.google.com/specimen/Doto) kullanılır. Yerleşik arayüz yazı tipi Inal Sans, Mark Davis'in
+[Cal Sans UI](https://github.com/calcom/sans-ui) yazı tipinin adı değiştirilmiş ve hinting uygulanmış halidir (SIL OFL 1.1,
+`crates/rf-app/assets/fonts`).
+
+## Kod imzalama politikası
+
+Ücretsiz kod imzalama [SignPath.io](https://about.signpath.io) tarafından sağlanır, sertifika [SignPath Foundation](https://signpath.org) tarafından verilir.
+
+Yalnızca bu depodan, deponun GitHub Actions yayın iş akışıyla derlenen dosyalar imzalanır ve her sürüm imzalanmadan önce elle
+onaylanır. Başka projelerden gelip rustyfiles ile birlikte dağıtılan programları biz imzalamayız.
+
+- Commit yapanlar ve inceleyenler: [gelenmedya](https://github.com/gelenmedya). Diğer katkıcıların pull request'leri birleştirilmeden
+  önce onlar tarafından incelenir.
+- Onaylayanlar: [gelenmedya](https://github.com/gelenmedya).
+
+Gizlilik: rustyfiles'ta telemetri yoktur. Kullanıcı ya da programı kuran veya işleten kişi açıkça istemedikçe, bu program ağa bağlı başka
+sistemlere hiçbir bilgi aktarmaz. Kurabileceği bağlantılar ve her birinin nasıl kapatılacağı
+[gizlilik politikasında](PRIVACY.md) listelenmiştir.
 
 ## Lisans
 

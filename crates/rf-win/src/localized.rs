@@ -91,8 +91,12 @@ pub fn is_network(p: &Path) -> bool {
         _ => return false,
     };
     let root = wide(format!("{}:\\", letter as char));
-    // DRIVE_REMOTE = 4
-    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) == 4 }
+    // DRIVE_REMOTE = 4; DRIVE_NO_ROOT_DIR = 1 is also a network drive when it is a remembered mapping not connected yet (issue 5215)
+    match unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) } {
+        4 => true,
+        1 => crate::drives::waiting_mapping(letter as char),
+        _ => false,
+    }
 }
 
 /// Keep Unicode files intact; older shell tools write localized names in ANSI.
@@ -208,13 +212,21 @@ mod tests {
     }
 
     #[test]
-    fn users_folder_has_a_name() {
-        // C:\Users ships with LocalizedResourceName on every Windows install
-        let users = PathBuf::from(std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + "\\Users");
-        let got = folder_label(&users, None);
+    fn folder_label_resolves_an_indirect_resource() {
+        // The real Users folder need not have the read-only or system attribute.
+        let plain = std::env::temp_dir().join(format!("rf-loc-resource-{}", std::process::id()));
+        std::fs::create_dir(&plain).unwrap();
+        let labeled = plain.join("labeled");
+        std::fs::create_dir(&labeled).unwrap();
+        let ini = "[.ShellClassInfo]\r\nLocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,-21813\r\n";
+        std::fs::write(labeled.join("desktop.ini"), ini).unwrap();
+
+        let got = folder_label(&labeled, Some(DIRECTORY | READONLY));
+        let missing = folder_label(&plain, None);
+        std::fs::remove_dir_all(&plain).unwrap();
+
         assert!(got.as_deref().is_some_and(|s| !s.is_empty() && !s.starts_with('@')), "{got:?}");
-        // a plain folder has none
-        assert_eq!(folder_label(&std::env::temp_dir(), None), None);
+        assert_eq!(missing, None);
     }
 
     #[test]

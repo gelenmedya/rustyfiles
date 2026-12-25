@@ -5,10 +5,9 @@
 //!
 //! It never takes the foreground (see `mod.rs`): a click on a button is a click, and nothing changes hands.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use gpui::*;
+use rf_ui::{FluentBuilder as _, h_flex};
 use rf_win::snip::model::Mode;
 
 use super::State;
@@ -42,9 +41,12 @@ impl ToolbarView {
         if self.popup.is_some() || self.hwnd == 0 {
             return;
         }
-        // (the glass would otherwise show a bent copy of this very window behind it)
-        crate::glass::keep_out_of_capture(self.hwnd);
-        self.popup = Some(PopupGlass::start_panel(self.hwnd, self.dark));
+        // (the Dock panels' way: with the Dock's "Solid background" there is no glass and no capture exclusion either; with glass
+        // the window stays out of capture, or the glass would show a bent copy of this very window behind it; issue 2349)
+        if !crate::dock::look::plain() {
+            crate::glass::keep_out_of_capture(self.hwnd);
+        }
+        self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, self.dark));
         self._watch = Some(glass_watch::watch(cx, |t: &mut ToolbarView| t.popup.as_mut()));
     }
 
@@ -67,10 +69,10 @@ impl ToolbarView {
 impl Render for ToolbarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(Palette { mix: if self.dark { 0.0 } else { 1.0 } });
-        let fill = glass_watch::panel_fill(self.dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
+        let fill = glass_watch::dock_panel_fill(self.dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let current = self.state.read(cx).model.mode();
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
-        let mut bar = h_flex().id("snip-toolbar").size_full().bg(fill).px(px(8.)).gap(px(4.)).items_center().text_color(look.pal.text().hsla()).text_size(px(13.));
+        let mut bar = h_flex().id("snip-toolbar").size_full().font_family(super::ui_font(cx)).bg(fill).px(px(8.)).gap(px(4.)).items_center().text_color(look.pal.text().hsla()).text_size(px(13.));
         for (i, (mode, icon, label)) in modes().into_iter().enumerate() {
             let on = mode == current;
             bar = bar.child(
@@ -84,7 +86,7 @@ impl Render for ToolbarView {
                     .cursor_pointer()
                     .when(on, |d| d.bg(look.accent).text_color(look.on_accent))
                     .when(!on, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-                    .child(Icon::new(icon).size(px(16.)))
+                    .child(Icon::new(icon).size(icon::MD))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx))),
             );
@@ -100,8 +102,8 @@ impl Render for ToolbarView {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kapat")).build(w, cx))
-                .child(Icon::new(L::X).size(px(16.)))
+                .tooltip(move |_, cx| rf_ui::tooltip::label(t!("Kapat"), cx))
+                .child(Icon::new(L::X).size(icon::MD))
                 .on_click(cx.listener(|_, _, _, cx| cx.defer(super::cancel))),
         )
     }

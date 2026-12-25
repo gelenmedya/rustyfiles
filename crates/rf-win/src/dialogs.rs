@@ -19,7 +19,7 @@ pub enum Pick<'a> {
     File { filters: &'a [(&'a str, &'a str)] },
     /// Choose a folder.
     Folder,
-    /// Save as `default_name`.
+    /// Save as `default_name`. With more than one filter, the name takes the extension of the one picked.
     Save { filters: &'a [(&'a str, &'a str)], default_name: &'a str },
 }
 
@@ -50,8 +50,13 @@ pub fn pick(owner: HWND, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
         }
         match &kind {
             Pick::Folder => opts |= FOS_PICKFOLDERS,
-            Pick::Save { default_name, .. } => {
+            Pick::Save { default_name, filters } => {
                 opts |= FOS_OVERWRITEPROMPT;
+                // (with a default extension set, the dialog changes the name's own when another kind is picked)
+                if let (true, Some((_, ext))) = (filters.len() > 1, default_name.rsplit_once('.')) {
+                    let e = wide(ext);
+                    let _ = dialog.SetDefaultExtension(PCWSTR(e.as_ptr()));
+                }
                 let n = wide(default_name);
                 let _ = dialog.SetFileName(PCWSTR(n.as_ptr()));
             }
@@ -90,11 +95,14 @@ pub fn starts_with_windows_as(name: &str) -> bool {
 /// the later start only greets the running app and opens nothing, so the Run value costs one short process and keeps the app
 /// starting if the task cannot be made or is removed.
 pub fn set_start_with_windows(exe: &Path, on: bool) -> windows::core::Result<()> {
-    set_start_with_windows_as(RUN_VALUE, exe, &["--background"], on)?;
+    let run = set_start_with_windows_as(RUN_VALUE, exe, &["--background"], on);
+    // The task is dealt with even when the Run value could not be written or removed: with "off" and an early return here the task
+    // stayed, and nothing in Settings or in Task Manager's Startup apps shows a task, so the app kept starting at sign-in with every
+    // switch off (issue 3279).
     if let Err(e) = set_sign_in_task(exe, on) {
         log::warn!("start with Windows: the sign-in task could not be {}: {e}", if on { "made" } else { "removed" });
     }
-    Ok(())
+    run
 }
 
 /// The sign-in task's name: one per user (the root folder of the Task Scheduler is shared by every account of the PC).
@@ -146,7 +154,14 @@ pub fn set_sign_in_task(exe: &Path, on: bool) -> std::io::Result<()> {
     let name = sign_in_task_name();
     if !on {
         let out = std::process::Command::new(&schtasks).args(["/Delete", "/TN", &name, "/F"]).creation_flags(CREATE_NO_WINDOW).output()?;
-        let _ = out;
+        // (a task that is not there is no error; any other refusal is told, it used to vanish: issue 3279)
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let gone = said.to_lowercase().contains("cannot find") || said.contains("0x80070002");
+            if !gone && !said.is_empty() {
+                return Err(std::io::Error::other(said));
+            }
+        }
         return Ok(());
     }
     let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());

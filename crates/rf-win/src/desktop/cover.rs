@@ -3,7 +3,7 @@
 //! window is `GetShellWindow()`, which one is above it) and moves ONLY OUR OWN windows.
 //!
 //! WHAT A COVER WINDOW IS: a borderless pop-up, one per monitor, with no taskbar button and not in Alt+Tab (`WS_EX_TOOLWINDOW`), not
-//! topmost, left out of Aero Peek (so Peek keeps showing the desktop that is ours), activatable (the desktop takes the keyboard) but
+//! topmost, activatable (the desktop takes the keyboard) but
 //! activated by a press only where the pure rule says so (an icon: yes, empty space: no), and closed by nothing (Alt+F4 on the
 //! desktop does nothing here; Explorer shows its shutdown dialog, and ours comes later).
 //!
@@ -28,15 +28,15 @@ use rf_core::desktop::cover::zorder::{self, Desktop, Foreground, Neighbour, PosC
 use rf_core::desktop::geom::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumWindows, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, GetClassLongPtrW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPropW, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     MINMAXINFO, SetPropW, WM_GETMINMAXINFO, WM_NCCALCSIZE,
-    HWND_NOTOPMOST, HWND_TOP, IsIconic, IsWindowVisible, SC_CLOSE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    WINDOWPOS, WM_CLOSE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    HWND_NOTOPMOST, HWND_TOP, IsIconic, IsWindowVisible, SC_CLOSE, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+    WINDOWPOS, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_MOVE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
 
@@ -45,6 +45,20 @@ const CS_DROPSHADOW: usize = 0x0002_0000;
 
 fn hwnd_of(h: isize) -> HWND {
     HWND(h as *mut _)
+}
+
+/// Packs a signed `(x, y)` pair into a `WM_MOVE` `lParam` (low word = `x`, high word = `y`, both signed 16-bit).
+fn pack_move_lparam(x: i32, y: i32) -> LPARAM {
+    let lo = (x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize;
+    let hi = (y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize;
+    LPARAM(((hi << 16) | lo) as isize)
+}
+
+/// Packs a `(width, height)` pair into a `WM_SIZE` `lParam` (low word = `width`, high word = `height`, both unsigned 16-bit).
+fn pack_size_lparam(w: i32, h: i32) -> LPARAM {
+    let lo = (w.clamp(1, u16::MAX as i32) as u16) as usize;
+    let hi = (h.clamp(1, u16::MAX as i32) as u16) as usize;
+    LPARAM(((hi << 16) | lo) as isize)
 }
 
 /// One cover window the procedure knows.
@@ -249,6 +263,24 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             // (the press is still delivered to the window when the answer is "do not activate")
             return LRESULT(activation::on_mouse_activate((p.x, p.y), &hot, known).reply());
         }
+        WM_DPICHANGED => {
+            // The toolkit updates its scale factor on `WM_DPICHANGED` and calls `SetWindowPos` expecting Windows to reply with
+            // `WM_MOVE` and `WM_SIZE` so it can recompute its logical origin and size. Because `WM_WINDOWPOSCHANGING` above pins
+            // this cover window to its monitor's physical rectangle (`want`), the outer rectangle does not change and Windows skips
+            // both messages, leaving the toolkit's logical origin scaled by the previous monitor's DPI (issue 3209: context menus
+            // opened on a secondary mixed-DPI monitor shifted off the cursor). Replay `WM_MOVE` and `WM_SIZE` with the pinned
+            // rectangle right after the toolkit has stored the new scale factor.
+            let prev_proc = unsafe { std::mem::transmute::<isize, WNDPROC>(prev) };
+            let r = unsafe { CallWindowProcW(prev_proc, hwnd, msg, wp, lp) };
+            let want = covers().iter().find(|c| c.hwnd == key).and_then(|c| c.want);
+            if let Some(want) = want {
+                unsafe {
+                    let _ = CallWindowProcW(prev_proc, hwnd, WM_MOVE, WPARAM(0), pack_move_lparam(want.left, want.top));
+                    let _ = CallWindowProcW(prev_proc, hwnd, WM_SIZE, WPARAM(SIZE_RESTORED as usize), pack_size_lparam(want.width(), want.height()));
+                }
+            }
+            return r;
+        }
         // Alt+F4 on the desktop closes nothing (the toolkit would close the window and with it the desktop)
         WM_CLOSE => return LRESULT(0),
         WM_SYSCOMMAND if (wp.0 & 0xFFF0) == SC_CLOSE as usize => return LRESULT(0),
@@ -299,8 +331,7 @@ pub fn prepare(hwnd: isize) -> anyhow::Result<()> {
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
         set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
-        // Aero Peek hides the other windows to show the desktop: this IS the desktop and must stay
-        set(DWMWA_EXCLUDED_FROM_PEEK, 1);
+        crate::desktop_peek::track(h);
         // (any process can see this: the dock's full-screen test is not fooled by a desktop window of another host)
         if let Err(e) = SetPropW(h, MARK, Some(windows::Win32::Foundation::HANDLE(std::ptr::dangling_mut()))) {
             log::debug!("cover: the window mark was not set on {hwnd:#x}: {e}");
@@ -629,5 +660,21 @@ mod tests {
         let order = visible_order();
         assert!(!order.is_empty());
         let _ = desktop_view();
+    }
+
+    #[test]
+    fn move_and_size_lparams_round_trip_signed_and_unsigned_coordinates() {
+        for (x, y) in [(0, 0), (2560, 0), (-1920, -720), (3840, -1080)] {
+            let lp = pack_move_lparam(x, y);
+            let got_x = (lp.0 & 0xFFFF) as i16 as i32;
+            let got_y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            assert_eq!((got_x, got_y), (x, y));
+        }
+        for (w, h) in [(1920, 1079), (3840, 2159), (0, -5)] {
+            let lp = pack_size_lparam(w, h);
+            let got_w = (lp.0 & 0xFFFF) as u16 as i32;
+            let got_h = ((lp.0 >> 16) & 0xFFFF) as u16 as i32;
+            assert_eq!((got_w, got_h), (w.max(1), h.max(1)));
+        }
     }
 }

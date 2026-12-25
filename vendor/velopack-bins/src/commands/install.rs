@@ -253,9 +253,10 @@ fn install_impl(
     }
 
     if !hook_ok {
-        // The splash is already closing (and the install is already finished):
-        // the warning cannot be hidden behind it, and cannot hold the install
-        // open for the dialog timeout (issue 2383).
+        // The splash closes before the warning: it is topmost while it is up, so the
+        // dialog would show behind it (issue 2383). Closing it here also lets
+        // install_impl return at once, so the install never waits on the dialog.
+        let _ = tx.send(windows::splash::MSG_CLOSE);
         dialogs::show_install_hook_warning(&locator.get_manifest_title());
     }
 

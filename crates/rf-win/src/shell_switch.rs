@@ -14,6 +14,19 @@ const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 /// The guard's file name, next to rustyfiles.exe in an installed copy.
 pub const GUARD_FILE: &str = "rustyfiles-shellguard.exe";
 
+/// Path to Windows' `ShellAppRuntime.exe` (present on Windows 11 22H2+; absent on Windows 10),
+/// matching `rf-shellguard`'s lookup.
+pub fn shell_app_runtime_path_in(system_root: Option<&std::ffi::OsStr>) -> PathBuf {
+    let root = system_root.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("ShellAppRuntime.exe")
+}
+
+/// Whether `ShellAppRuntime.exe` exists on this Windows installation. Without it (such as on Windows 10), packaged UWP apps,
+/// Windows Settings, and some native file dialogs cannot complete activation or RPC when `explorer.exe` is not running.
+pub fn has_shell_app_runtime() -> bool {
+    shell_app_runtime_path_in(std::env::var_os("SystemRoot").as_deref()).is_file()
+}
+
 /// The guard next to `exe` (rustyfiles.exe), when there is one: a build without it (a development build) cannot offer the switch.
 pub fn guard_next_to(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join(GUARD_FILE)).filter(|g| g.is_file())
@@ -123,6 +136,18 @@ pub fn guard_running() -> bool {
     }
 }
 
+/// Lets this process, and every program it starts, take Ctrl+C again. A process started in a process group of its own (the Dock's,
+/// started by the main app; the guard, when [`start_guard`] starts it again) has Ctrl+C turned off, and what it starts inherits
+/// that: `ping -t` in a cmd opened from there could not be stopped (issue 3318; PowerShell and Windows Terminal turn it back on for
+/// themselves, cmd does not).
+pub fn allow_ctrl_c() {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: no handler is added; this only clears the process's "ignore Ctrl+C" mark.
+    unsafe {
+        let _ = SetConsoleCtrlHandler(None, false);
+    }
+}
+
 /// Starts `guard` as this session's shell, the way Winlogon starts it at sign-in: its own process, no console, its working folder
 /// the user's profile (one inside the install folder would keep the next update from replacing it), and without the shell host's
 /// ready event in its environment (the guard makes its own).
@@ -194,5 +219,13 @@ mod tests {
         assert!(names_guard(&value_for(g), g));
         assert!(names_guard(r"c:\users\me\appdata\local\rustyfiles\current\RUSTYFILES-SHELLGUARD.EXE", g));
         assert!(!names_guard("explorer.exe", g));
+    }
+
+    #[test]
+    fn shell_app_runtime_path_falls_back_to_c_windows() {
+        use std::ffi::OsStr;
+        assert_eq!(shell_app_runtime_path_in(None), Path::new(r"C:\Windows\System32\ShellAppRuntime.exe"));
+        assert_eq!(shell_app_runtime_path_in(Some(OsStr::new(""))), Path::new(r"C:\Windows\System32\ShellAppRuntime.exe"));
+        assert_eq!(shell_app_runtime_path_in(Some(OsStr::new(r"D:\Win"))), Path::new(r"D:\Win\System32\ShellAppRuntime.exe"));
     }
 }
