@@ -856,36 +856,18 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
     }
     let files_for_folder = files.clone();
     let (tx, rx) = oneshot::channel::<Outcome>();
+    // The file list's own launch: it refuses a file name that cmd or PowerShell would read as a command. A shortcut is read on the
+    // shell thread, never on a worker.
     let job = move || {
-        use std::os::windows::process::CommandExt;
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let files = files.into_iter().map(|f| crate::program_launch::Arg::Path(f.into_os_string())).collect();
         let is_link = program.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        let (exe, extra, cwd) = if is_link {
-            // reading a shortcut is shell work: on the shell thread, never on a worker
-            let link = program.clone();
-            match rf_win::sta::call(std::time::Duration::from_secs(5), move || rf_win::shortcut::resolve(&link).map_err(|e| format!("{e:#}"))) {
-                Some(Ok(info)) if info.target.is_dir() => return Outcome::IntoFolder(info.target),
-                Some(Ok(info)) if !info.target.as_os_str().is_empty() => (info.target, info.args, info.working_dir),
-                Some(Ok(_)) => return Outcome::Failed("the shortcut does not point at a program".into()),
-                Some(Err(e)) => return Outcome::Failed(e),
-                None => return Outcome::Failed("the shell did not answer".into()),
-            }
-        } else {
-            let cwd = program.parent().map(PathBuf::from).unwrap_or_default();
-            (program, String::new(), cwd)
-        };
-        let mut cmd = std::process::Command::new(&exe);
-        if !extra.trim().is_empty() {
-            cmd.raw_arg(extra);
-        }
-        cmd.args(&files);
-        // (a console program's window stayed empty: issue 5824)
-        rf_win::stdhandles::drop_null_std_handles();
-        if cwd.is_dir() {
-            cmd.current_dir(cwd);
-        }
-        match cmd.spawn() {
-            Ok(_) => Outcome::Started,
-            Err(e) => Outcome::Failed(e.to_string()),
+        let start = move || crate::program_launch::launch(program, files, None).map_err(|e| format!("{e:#}"));
+        match if is_link { rf_win::sta::call_from_start(WAIT, WAIT, start) } else { Some(start()) } {
+            Some(Ok(None)) => Outcome::Started,
+            Some(Ok(Some(folder))) => Outcome::IntoFolder(folder),
+            Some(Err(e)) => Outcome::Failed(e),
+            None => Outcome::Failed("the shell did not answer".into()),
         }
     };
     if std::thread::Builder::new().name("rf-op-hand-to-program".into()).spawn(move || {
