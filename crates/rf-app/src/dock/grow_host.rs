@@ -36,7 +36,7 @@
 //!   (`grow_head.rs` has the numbers, `start_row.rs` draws it). The panel's own footer is not drawn while the glass is grown, so the panel
 //!   is placed [`panel_size`] shorter and the content between the header and the island's row keeps the height it had.
 //! * THE PLAIN FILL FOLLOWS THE ENGINE. Whether the panel paints its dense plain fill (a glass that is not there) or the thin wash over a
-//!   running glass is decided in [`view_frame`] from the engine's own report at that frame, the same signal the clock waited for. The
+//!   running glass is decided in [`view_frame`] from the engine's own report at that frame. The
 //!   view's `PopupGlass` learns it from a watch every 50 ms; until it did, the first frames of the motion were an opaque dark box. A
 //!   frame drawn with the plain fill while the clock runs is counted and the count is in the log line at the end of the motion.
 //!
@@ -44,7 +44,8 @@
 //! width ([`fits`]: 1920 px wide at 125 %, 1366 or 1600 px at 100 %) the glass would lie under that island, so the panel opens the
 //! ordinary way there (one info line says why). The glass engine's shape is one rectangle: no L-shaped glass.
 //!
-//! THE CLOCK. [`rf_win::dock::grow::Run`] (phase, clock, animate; pure and tested) is started when the panel's glass is RUNNING (at once
+//! THE CLOCK. Start can grow over a plain fill while its glass starts (#5954). The other panels start their
+//! [`rf_win::dock::grow::Run`] when the panel's glass is RUNNING (at once
 //! when the engine has none and is not working on one; and, as a net for an engine that neither runs nor fails, after
 //! `grow::ARM_ENGINE_MAX_MS` = 1000 ms: the wait is for the engine's own signal, see `grow::arm_done`): until then the island's own glass is
 //! still the visible one and the panel is only its own rectangle (with no wash), so the hand-over from one glass to the other happens at
@@ -270,6 +271,22 @@ impl Push {
 }
 
 impl Grow {
+    /// Start already has keyboard focus. Waiting for the glass here can leave it invisible for a second (#5954).
+    fn ready_to_open(&self, state: grow::Engine) -> bool {
+        self.id == PanelId::START || state == grow::Engine::Running
+    }
+
+    /// Keep the island underneath Start until the panel has its own backdrop. Fade the temporary fill in
+    /// with the shape so the very first frame cannot paint a dark rectangle over the island (#5954).
+    fn handoff(&self, u: f32, state: grow::Engine) -> (grow::Wash, bool) {
+        let mut wash = self.run.wash(u, state == grow::Engine::Running);
+        let waiting = self.id == PanelId::START && state == grow::Engine::Starting;
+        if waiting {
+            wash.alpha *= u;
+        }
+        (wash, self.run.phase == Phase::Running && !waiting)
+    }
+
     fn frame(&self, now: u64) -> Frame {
         let mut f = self.spec.at(self.run.s_at(now));
         // (the standing glass on its way to a new size: the motion's own frame is the grown glass, which is where it is going)
@@ -576,18 +593,14 @@ pub fn keep_island_above(cx: &App) {
     }
 }
 
-/// The panel is on the screen and its glass has been asked for: the clock starts when the glass runs (`grow::arm_done`: or at once when
-/// the engine has none and is not working on one; or after `grow::ARM_ENGINE_MAX_MS` for an engine that neither runs nor fails; with
-/// animations off too: the wait is for the glass and not for any motion, so that the island's own glass is not put away while the
-/// panel's is still starting; or at once when the glass is running already: a turn round).
+/// Start can show its content while the glass is starting. Other panels still wait for the engine's first frame.
 pub fn shown(cx: &mut App) {
     let Some(g) = grow_mut(cx) else { return };
     g.shown_at = Instant::now();
     if g.run.phase != Phase::Arming {
         return;
     }
-    let hwnd = g.hwnd;
-    if glass_running(hwnd) {
+    if g.ready_to_open(engine(g.hwnd)) {
         start_clock(cx);
         return;
     }
@@ -602,10 +615,6 @@ pub fn shown(cx: &mut App) {
     if let Some(g) = grow_mut(cx) {
         g.arm = Some(task);
     }
-}
-
-fn glass_running(hwnd: isize) -> bool {
-    matches!(rf_win::glass::state(hwnd), rf_win::glass::GlassState::Running)
 }
 
 /// What the engine says about the panel's window now. (`attach_with` has put "starting" in the table by the time the panel's view has
@@ -632,8 +641,7 @@ fn arm_step(cx: &mut App) -> bool {
     false
 }
 
-/// The glass runs: the clock starts, the island's glass is put away (the panel's glass has the island's rectangle and radius at this
-/// first frame, and no wash yet: `Run::wash_alpha`), and both views draw for it.
+/// Start can take over the island's glass later in `view_frame` if its first frame is still pending.
 fn start_clock(cx: &mut App) {
     let now = backdrop::now_ms();
     let Some(g) = grow_mut(cx) else { return };
@@ -642,7 +650,9 @@ fn start_clock(cx: &mut App) {
     g.frames = 0;
     g.plain_frames = 0;
     g.arm = None;
-    g.island.borrow_mut().set_hidden(true);
+    if g.id != PanelId::START {
+        g.island.borrow_mut().set_hidden(true);
+    }
     let (a, b) = (g.spec.island, g.spec.grown);
     log::info!(
         "dock: grow start: opening, {rem} ms (animations {}), engine {:?}, glass {}x{} -> {}x{} px, waited {:?} for the glass",
@@ -854,7 +864,10 @@ pub fn view_frame(id: PanelId, cx: &mut App) -> Option<ViewFrame> {
         g.frames += 1;
     }
     let running = g.run.phase == Phase::Running;
-    let wash = g.run.wash(f.u, glass_running(g.hwnd));
+    let (wash, hide_island) = g.handoff(f.u, engine(g.hwnd));
+    if g.id == PanelId::START && hide_island {
+        g.island.borrow_mut().set_hidden(true);
+    }
     if running && wash.plain {
         g.plain_frames += 1;
     }
@@ -1036,6 +1049,33 @@ mod tests {
             resize: None,
             resize_end: None,
         }
+    }
+
+    #[test]
+    fn start_opens_while_its_glass_is_still_starting() {
+        use rf_win::dock::grow::{Engine, OPEN_MS};
+        let mut g = a_growth();
+        g.run = Run::new(true);
+        assert!(g.ready_to_open(Engine::Starting));
+        g.run.start(0);
+        let (first, hide) = g.handoff(g.frame(0).u, Engine::Starting);
+        assert_eq!((first.alpha, hide), (0.0, false));
+        let open = g.frame(u64::from(OPEN_MS));
+        assert_eq!(open.content, 1.0);
+        let (fill, hide) = g.handoff(open.u, Engine::Starting);
+        assert!(fill.plain && fill.alpha == 1.0 && !hide);
+        let (glass, hide) = g.handoff(open.u, Engine::Running);
+        assert!(!glass.plain && hide);
+        assert!(g.handoff(open.u, Engine::Gone).0.plain);
+    }
+
+    #[test]
+    fn other_panels_keep_their_glass_wait() {
+        use rf_win::dock::grow::Engine;
+        let mut g = a_growth();
+        g.id = PanelId::CONTROL_CENTRE;
+        assert!(!g.ready_to_open(Engine::Starting));
+        assert!(g.ready_to_open(Engine::Running));
     }
 
     /// Every frame sends the glass and the region once, never the same twice, the region first for a bigger glass and last for a smaller
