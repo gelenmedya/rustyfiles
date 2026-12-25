@@ -640,7 +640,8 @@ impl FolderView {
                 })));
             }
         }
-        if has_files {
+        // (for programs alone with Shift only, or with "Always show every command", as `full` below: issue 3017)
+        if has_files && (open_with_fits(items, |p| !rf_win::openrules::programs_for(p).is_empty()) || shift_down() || cx.global::<crate::settings::Settings>().menu_show_all) {
             let icon = icon(L::LayoutGrid);
             v.push(Item::Sub { hint: None,
                 mnemonic: None,
@@ -1777,6 +1778,29 @@ fn archive_convert_targets(items: &[PathBuf]) -> Vec<rf_archive::Format> {
 fn text_convert_targets(items: &[PathBuf]) -> Vec<rf_convert::TextFormat> {
     let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
     rf_convert::text_targets(exts.iter().map(String::as_str))
+}
+
+/// Whether "Open with" is in the first menu of `items`: not when they are all programs (.exe, .com). A program is run, seldom opened
+/// with another one, and a wrong "Always" there is hard to undo (issue 3017). `own` says the user chose programs for a file's type
+/// (Settings > File types: a disassembler for .exe): that list is in this row, so the row stays. On Linux .exe files are opened with
+/// a program of course (Wine).
+fn open_with_fits(items: &[PathBuf], own: impl Fn(&std::path::Path) -> bool) -> bool {
+    cfg!(not(windows)) || items.iter().any(|p| !matches!(rf_convert::ext_of(p).as_str(), "exe" | "com") || own(p))
+}
+
+#[cfg(all(test, windows))]
+mod open_with_tests {
+    use super::open_with_fits;
+    use std::path::PathBuf;
+
+    #[test]
+    fn programs_alone_have_no_open_with() {
+        let fits = |names: &[&str], own: bool| open_with_fits(&names.iter().map(PathBuf::from).collect::<Vec<_>>(), |_| own);
+        assert!(!fits(&["setup.exe"], false) && !fits(&["A.EXE", "old.com"], false));
+        assert!(fits(&["notes.txt"], false) && fits(&["screen.scr"], false) && fits(&["run.bat"], false));
+        assert!(fits(&["setup.exe", "notes.txt"], false), "a mixed selection keeps it");
+        assert!(fits(&["setup.exe"], true), "the user's own programs for .exe are in it");
+    }
 }
 
 /// The audio formats the selection `items` can be converted to (`rf_convert::audio_targets`); empty when one of them is no audio
