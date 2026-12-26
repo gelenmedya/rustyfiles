@@ -11,6 +11,7 @@ final class BrowserTab {
             folder = nil
             archive = nil
             error = nil
+            cachedInfo = nil
         }
     }
 
@@ -106,7 +107,20 @@ final class BrowserTab {
         return (URL(fileURLWithPath: root), q)
     }
 
+    /// The title and icon a folder tab first read for its current url (issue 6104).
+    /// refreshTabs asks every tab on each navigation. Reading volume metadata again
+    /// from a slow network share held up local folders while that tab sat inactive.
+    /// The answer is kept until the tab moves to another url.
+    private var cachedInfo: (url: URL, info: TabInfo)?
+
     var info: TabInfo {
+        if let cachedInfo, cachedInfo.url == url { return cachedInfo.info }
+        let info = makeInfo()
+        if url.isFileURL { cachedInfo = (url, info) }
+        return info
+    }
+
+    private func makeInfo() -> TabInfo {
         if isSettings { return TabInfo(title: String(localized: "Settings"), icon: "settings") }
         if isHome { return TabInfo(title: String(localized: "Home"), icon: "house") }
         if isDownloads { return TabInfo(title: "HyperDownload", icon: "download") }
