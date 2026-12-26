@@ -168,6 +168,25 @@ fn add_exclude_format() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Puts a text on the clipboard that no history is to keep (a login code). The mark goes on first: if it cannot be set, the text is
+/// not written at all. `owner` is a window of the calling thread.
+pub fn copy_private(owner: windows::Win32::Foundation::HWND, text: &str) -> anyhow::Result<()> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let units: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+    let _g = crate::clipboard::open(owner)?;
+    unsafe {
+        EmptyClipboard()?;
+    }
+    add_exclude_format()?;
+    unsafe {
+        SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(crate::clipboard::alloc(&units)?.0)))?;
+    }
+    Ok(())
+}
+
 /// Puts `kept` on the clipboard, marked as not to be recorded.
 fn write_clipboard(owner: windows::Win32::Foundation::HWND, kept: &Kept) -> anyhow::Result<()> {
     use windows::Win32::Foundation::HANDLE;

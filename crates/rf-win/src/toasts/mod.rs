@@ -14,7 +14,9 @@
 //!
 //! PRIVACY. The texts of notifications are the user's. They are never logged and never written to a file ([`Toast`]'s `Debug` prints
 //! only an id and lengths); they live in memory while the panel is open and are dropped when it closes. What stays after closing is
-//! a count (the dot).
+//! a count (the dot). With "Login codes in HyperIsland" on (`dock_login_codes`, off by default) the list is also read after a change
+//! while the panel is closed: [`codes::find`] looks through each new notification on the reader's thread, only a code it finds goes
+//! on, and that one is dropped when HyperIsland puts it away.
 //!
 //! REMOVING. `RemoveNotification(id)` and `ClearNotifications()` are documented calls of the same class; whether they take effect for
 //! a program without package identity was not known when this was written (the probe of the research did not call them: they
@@ -29,6 +31,7 @@
 //! and the timing of the hint reads ([`HintTimer`]). The Windows
 //! calls are [`listener`] and [`hint`]; the clock conversions at the end of this file.
 
+pub mod codes;
 pub mod hint;
 pub mod listener;
 pub mod mute;
