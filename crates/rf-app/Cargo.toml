@@ -21,6 +21,7 @@ path = "src/main.rs"
 # it on, but Velopack is Windows-only, so the Linux build had it off and opening Add-ons ended the program, Discord 2026-12-25)
 ureq = { version = "~3.5", features = ["socks-proxy", "win-system-proxy", "platform-verifier"] }
 sha2.workspace = true
+zeroize = "1.9.2"
 flate2.workspace = true
 rf-core.workspace = true
 rf-i18n.workspace = true
