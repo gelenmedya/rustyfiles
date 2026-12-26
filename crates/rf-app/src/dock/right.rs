@@ -274,6 +274,7 @@ impl RightIsland {
                 self.readouts.push((which, None, task));
             } else {
                 self.readouts.retain(|(r, ..)| *r != which);
+                readout::stopped(which);
             }
         }
         if changed {

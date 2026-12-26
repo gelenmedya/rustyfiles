@@ -61,6 +61,12 @@ pub struct SwitchItem {
     pub other_desktop: bool,
 }
 
+/// The program the window in front belongs to (a Store app's own, not its frame's). `None` when nothing is in front, or its process
+/// may not be asked (the lock screen, a program of another user).
+pub fn program_in_front() -> Option<std::path::PathBuf> {
+    source::program_of(crate::dock::foreground_root())
+}
+
 impl SwitchItem {
     /// Whether the card shows the app's icon in place of a live picture: DWM has nothing to show of a window that is minimized or
     /// suspended.

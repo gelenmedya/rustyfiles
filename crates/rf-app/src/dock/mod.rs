@@ -88,6 +88,7 @@ pub(crate) use panel::panel_theme;
 pub(crate) mod panel_parts;
 mod plan;
 mod readout;
+mod screen_time;
 pub(crate) mod popup_win;
 mod recent_apps;
 mod reorder;
