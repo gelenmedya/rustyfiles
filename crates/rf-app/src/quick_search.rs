@@ -582,7 +582,8 @@ fn boost(u: &Use) -> i32 {
 /// ([`remember_pick`]).
 pub(crate) fn remember_for(query: &str, item: &Item) {
     // A directly entered address can contain private query parameters. Bookmarks still count as before.
-    if item.section == Section::Web && matches!(item.target, Target::Url { .. }) {
+    // What was looked up with a search shortcut stays off the disk too, like a web search.
+    if matches!(item.section, Section::Web | Section::Site) && matches!(item.target, Target::Url { .. }) {
         return;
     }
     remember(item);
@@ -921,6 +922,8 @@ pub enum Section {
     Recent,
     /// The answer to a typed calculation: above everything else, without a header.
     Calc,
+    /// The site a search shortcut names (`search_sites.rs`): the user asked for that site, so it comes before every guess.
+    Site,
     /// The one item the picks speak for most for this query (`merge_with`): first, whatever its kind.
     Best,
     Apps,
@@ -950,15 +953,19 @@ pub struct Found {
     pub index_off: bool,
 }
 
-pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
-    let enc: String = q
-        .bytes()
+/// `q` as a value in an address.
+pub(crate) fn encode_query(q: &str) -> String {
+    q.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
             b' ' => "+".to_string(),
             _ => format!("%{b:02X}"),
         })
-        .collect();
+        .collect()
+}
+
+pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
+    let enc = encode_query(q);
     match engine {
         WebSearch::Google => format!("https://www.google.com/search?q={enc}"),
         WebSearch::Bing => format!("https://www.bing.com/search?q={enc}"),
@@ -1149,12 +1156,20 @@ fn app_score(id: &str, name: &str, q: &str) -> Option<i32> {
     score_with(name, q, true).max(by_file.max(by_known).map(|s| s - FILE_NAME_MATCH))
 }
 
+/// The row of a typed search shortcut.
+fn site_item(found: crate::search_sites::Found) -> Item {
+    Item { title: found.words.to_string(), detail: found.site.to_string(), target: Target::Url { url: found.url }, section: Section::Site, score: 0 }
+}
+
 /// The sources that need no file index and answer at once: installed apps, bookmarks (when asked for) and the web search, in that
 /// order. The dock's search shows these on every keystroke and the files when they arrive. `query` must not be blank.
 pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool) -> Vec<Item> {
     let q = fold(query.trim());
     let (_, lift) = lifts(query);
     let mut items = Vec::new();
+    if SITES.load(std::sync::atomic::Ordering::Relaxed) && let Some(found) = crate::search_sites::find(query) {
+        items.push(site_item(found));
+    }
     // apps: by their display name, and by the file name of their program (`cmd` finds "Komut İstemi"; see `run_names.rs`). A match on
     // the program's name ranks a little below the same kind of match on the display name.
     let listed = apps();
@@ -1229,6 +1244,13 @@ static INCLUDE_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 // Both the HyperSearch popup and the Dock search for files off the UI thread.
 static FILE_RESULT_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_FILE_RESULT_LIMIT);
+
+/// Whether search shortcuts are on (`Settings::quick_search_sites`), set with the settings.
+static SITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_site_search(on: bool) {
+    SITES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub(crate) fn set_file_search_options(include_hidden: bool, result_limit: usize) {
     INCLUDE_HIDDEN.store(include_hidden, std::sync::atomic::Ordering::Relaxed);
@@ -2079,6 +2101,7 @@ pub(crate) fn section_title(s: Section) -> &'static str {
         Section::Files => t!("Dosyalar ve klasörler"),
         Section::Settings => t!("Ayarlar"),
         Section::Bookmarks => t!("Yer imleri"),
+        Section::Site => t!("Sitede ara"),
         Section::Web => t!("Web"),
         // (no header: see `render`)
         Section::Calc => "",
@@ -2678,6 +2701,18 @@ mod tests {
 
     // (not `super::*`: gpui's own `test` attribute would come with it)
     use super::{Bookmark, Section, Target, WebSearch, app_score, direct_web_url, drag_path, fold, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
+
+    #[test]
+    fn a_search_shortcut_comes_before_every_other_result() {
+        let site = super::site_item(crate::search_sites::find("gh desktop").unwrap());
+        assert_eq!((site.title.as_str(), site.detail.as_str()), ("desktop", "GitHub"));
+        let item = |target, section| super::Item { target, title: "x".into(), detail: String::new(), section, score: 900 };
+        let app = item(Target::App { id: "ghd".into(), name: "GitHub Desktop".into() }, super::Section::Apps);
+        let web = item(Target::Web { query: "gh desktop".into() }, super::Section::Web);
+        let rows = super::merge_with(&Default::default(), vec![app, site.clone(), web], Vec::new());
+        assert_eq!(rows[0], site);
+        assert_eq!(rows.len(), 3, "nothing else is taken away");
+    }
 
     #[test]
     fn the_saved_list_of_apps_comes_back_as_it_was_and_a_broken_or_empty_one_is_no_list() {

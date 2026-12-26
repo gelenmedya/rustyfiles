@@ -2270,6 +2270,8 @@ pub struct Settings {
     /// With nothing typed, HyperSearch lists what was opened lately; off: it shows nothing until something is typed (issue 41:
     /// "Add an option to show/hide recent searches").
     pub quick_search_recent: bool,
+    /// Search shortcuts: `yt lo-fi` or `gh rust` offers that site's own search first, in HyperSearch and the Dock's Start (off).
+    pub quick_search_sites: bool,
     /// A tap of the Windows key alone opens HyperSearch instead of Start, Windows' or ours (issue 5062). Off by default. It needs
     /// `quick_search`, and works with and without the Dock.
     pub quick_search_win_key: bool,
@@ -3279,6 +3281,7 @@ impl Default for Settings {
             quick_search_bookmarks: true,
             quick_search_file_limit: crate::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
+            quick_search_sites: false,
             quick_search_win_key: false,
             quick_search_bar: false,
             quick_search_allow_fullscreen: false,

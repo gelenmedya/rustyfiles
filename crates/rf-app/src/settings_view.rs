@@ -2610,6 +2610,13 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
         ),
         card(
             p,
+            L::Globe,
+            t!("Arama kısayolları"),
+            Some(t!("Kısa bir kelimeyle doğrudan bir sitede arayın: yt lo-fi, gh rust, wiki, maps, so, reddit")),
+            sw("qs-sites", p, s.quick_search_sites, |s, v| s.quick_search_sites = v),
+        ),
+        card(
+            p,
             L::Sparkles,
             t!("Çubuk görünümü"),
             Some(t!("HyperSearch, ekranın üst kısmında açılan, yuvarlak köşeli dar bir çubuk olur")),
