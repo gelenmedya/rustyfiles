@@ -86,12 +86,17 @@ enum Outcome {
     Failed(String),
 }
 
+/// Linux: the list that asked for a network place to open elsewhere than in the tab in front, and the event it opens it with.
+#[cfg(target_os = "linux")]
+type OpenConnected = (WeakEntity<crate::folder_view::FolderView>, fn(Location) -> crate::folder_view::FolderEvent);
+
 impl Workspace {
     /// Linux: connects the network address `uri` through GVfs, off the UI thread, signed in with `password` when there is one,
     /// and opens the folder GVfs shows it at; the sidebar's network places are read again to list it. A place that wants a
-    /// login asks for the password, and asks again when the server refused it.
+    /// login asks for the password, and asks again when the server refused it. `open`: how the folder opens once it is there,
+    /// `None` for the tab in front.
     #[cfg(target_os = "linux")]
-    pub(super) fn connect_network_place(&mut self, uri: String, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn connect_network_place(&mut self, uri: String, password: Option<String>, open: Option<OpenConnected>, window: &mut Window, cx: &mut Context<Self>) {
         let u = uri.clone();
         let work = cx.background_spawn(async move {
             let limit = Duration::from_secs(30);
@@ -105,9 +110,15 @@ impl Workspace {
             let _ = this.update_in(cx, |ws, window, cx| match result {
                 Ok(dir) => {
                     ws.places.update(cx, |p, cx| p.refresh(cx));
-                    ws.navigate(Location::Path(dir), window, cx);
+                    match open {
+                        // (a list closed meanwhile opens nothing: what it asked for went with it)
+                        Some((view, event)) => {
+                            let _ = view.update(cx, |_, cx| cx.emit(event(Location::Path(dir))));
+                        }
+                        None => ws.navigate(Location::Path(dir), window, cx),
+                    }
                 }
-                Err(e) if rf_win::gvfs::wants_login(&e) => ws.ask_network_password(uri, rf_win::gvfs::login_refused(&e), window, cx),
+                Err(e) if rf_win::gvfs::wants_login(&e) => ws.ask_network_password(uri, rf_win::gvfs::login_refused(&e), open, window, cx),
                 Err(e) => crate::prompt::notice(crate::t!("Could not connect to the network place"), format!("{e:#}"), window, cx),
             });
         })
@@ -117,7 +128,7 @@ impl Workspace {
     /// Linux: the password of the network place `uri`, for the user GVfs signs in as (the address's, or the login's);
     /// `refused`: the last one was not accepted. Cancel or Escape leaves the place unconnected.
     #[cfg(target_os = "linux")]
-    fn ask_network_password(&mut self, uri: String, refused: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_network_password(&mut self, uri: String, refused: bool, open: Option<OpenConnected>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::prompt::{Button, Kind};
         let msg = if refused {
             crate::t!("The password was not accepted. Try again.")
@@ -135,8 +146,8 @@ impl Workspace {
                     if pw.is_empty() {
                         return Err(crate::t!("Parola boş olamaz").to_string());
                     }
-                    let uri = uri.clone();
-                    let _ = me.update(cx, |ws, cx| ws.connect_network_place(uri, Some(pw), window, cx));
+                    let (uri, open) = (uri.clone(), open.clone());
+                    let _ = me.update(cx, |ws, cx| ws.connect_network_place(uri, Some(pw), open, window, cx));
                     Ok(())
                 }),
                 Button::cancel(),
@@ -178,7 +189,7 @@ impl Workspace {
         #[cfg(target_os = "linux")]
         if rf_win::gvfs::is_uri(&text) {
             self.focus_active(window, cx);
-            self.connect_network_place(text.trim().to_string(), None, window, cx);
+            self.connect_network_place(text.trim().to_string(), None, None, window, cx);
             cx.notify();
             return;
         }

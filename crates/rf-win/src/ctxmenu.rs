@@ -56,9 +56,36 @@ pub struct ExtraItem {
     pub enabled: bool,
 }
 
+/// A row of a submenu of our own ([`ExtraSub`]).
+#[derive(Debug, Clone)]
+pub enum SubRow {
+    Separator,
+    /// `id` is returned in `MenuOutcome::Custom`, as an [`ExtraItem`]'s.
+    Item { id: u32, label: String, enabled: bool, mark: SubMark },
+    Sub(ExtraSub),
+}
+
+/// What stands in front of a submenu's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubMark {
+    None,
+    /// The chosen one of a group.
+    Dot,
+    /// A switch that is on.
+    Check,
+}
+
+/// A submenu of our own, above everything else in a folder's Windows menu: the desktop's "View" and "Sort by", which in Windows are
+/// Explorer's desktop view's and not the folder's, so the menu the shell gives us comes without them.
+#[derive(Debug, Clone)]
+pub struct ExtraSub {
+    pub label: String,
+    pub rows: Vec<SubRow>,
+}
+
 const EXTRA_BASE: u32 = 0x9000;
 
-struct Pidl(*mut ITEMIDLIST);
+pub(crate) struct Pidl(pub(crate) *mut ITEMIDLIST);
 impl Drop for Pidl {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -67,7 +94,7 @@ impl Drop for Pidl {
     }
 }
 
-fn parse(path: &Path) -> anyhow::Result<Pidl> {
+pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
     let w = crate::wide::shell_name(path);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     match unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None) } {
@@ -419,8 +446,10 @@ pub fn show_for_items(
     extended: bool,
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
+    let target = ShellTarget::Items(items.to_vec());
+    let watch = crate::menuskip::watch(&target);
     let cm = menu_for_items(owner, items)?;
-    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra)
+    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), items, screen, extended, true, extra, &[])
 }
 
 /// Menu for one item (used by the sidebar).
@@ -431,9 +460,11 @@ pub fn show_for_one(
     extended: bool,
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
+    let target = ShellTarget::One(item.to_path_buf());
+    let watch = crate::menuskip::watch(&target);
     let cm = menu_for_one(owner, item)?;
     // no inline rename from the sidebar
-    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra)
+    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, &[])
 }
 
 /// Background (empty space) menu of a folder.
@@ -444,8 +475,21 @@ pub fn show_for_background(
     extended: bool,
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
+    show_for_background_with(owner, dir, screen, extended, extra, &[])
+}
+
+/// [`show_for_background`] with submenus of our own at the top.
+pub fn show_for_background_with(
+    owner: HWND,
+    dir: &Path,
+    screen: (i32, i32),
+    extended: bool,
+    extra: &[ExtraItem],
+    subs: &[ExtraSub],
+) -> anyhow::Result<MenuOutcome> {
+    let watch = crate::menuskip::watch(&ShellTarget::Background(dir.to_path_buf()));
     let (cm, _site) = menu_for_background(owner, dir)?;
-    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra)
+    run_menu(owner, &cm, watch, Some(dir), &[], screen, extended, false, extra, subs)
 }
 
 // ---------- the shell menu as data (rendered by the app's own Fluent menu) ----------
@@ -826,6 +870,7 @@ fn query_flags(can_rename: bool, extended: bool, is_win11: bool) -> u32 {
 }
 
 fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
+    let _watch = crate::menuskip::watch(target);
     let (cm, can_rename, site) = context_menu_for(owner, target)?;
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -1360,12 +1405,14 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<She
 fn run_menu(
     owner: HWND,
     cm: &IContextMenu,
+    watch: crate::menuskip::Watch,
     dir: Option<&Path>,
     items: &[PathBuf],
     (x, y): (i32, i32),
     extended: bool,
     can_rename: bool,
     extra: &[ExtraItem],
+    subs: &[ExtraSub],
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -1374,7 +1421,10 @@ fn run_menu(
             let _ = DestroyMenu(hmenu);
             return Err(e.into());
         }
+        // (Windows has answered: from here the menu waits for the user)
+        drop(watch);
         insert_extras(hmenu, extra);
+        insert_subs(hmenu, subs);
         // inalterm chosen as rustyfiles' terminal: Windows Terminal's own "Open in Terminal" goes, our row (named inalterm) stays
         // (user, 2026-12-23: "the old context menu should not show Terminal when inalterm is the default, inalterm instead")
         if crate::shell::is_inalterm_selected() {
@@ -1477,6 +1527,61 @@ fn insert_extras(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, extra: &
         if after {
             let _ = InsertMenuW(hmenu, i, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
         }
+    }
+}
+
+/// Puts our own submenus at the very top of Windows' menu, with a line under them, less those it already has.
+fn insert_subs(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, subs: &[ExtraSub]) {
+    let existing = labels_of(hmenu);
+    let mut at = 0;
+    for s in subs.iter().filter(|s| !existing.contains(&plain_label(&s.label))) {
+        if insert_sub(hmenu, at, s) {
+            at += 1;
+        }
+    }
+    if at > 0 && !existing.is_empty() {
+        // SAFETY: a live menu of this thread
+        let _ = unsafe { InsertMenuW(hmenu, at, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null()) };
+    }
+}
+
+/// One submenu, in front of the row `at`. The menu it is put in owns it: `DestroyMenu` of that one takes it along.
+fn insert_sub(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, at: u32, sub: &ExtraSub) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{CheckMenuRadioItem, MF_CHECKED, MF_POPUP};
+    // SAFETY: both menus are live and this thread's, and every label is a zero-ended string that outlives its call
+    unsafe {
+        let Ok(own) = CreatePopupMenu() else { return false };
+        for (i, row) in sub.rows.iter().enumerate() {
+            let i = i as u32;
+            match row {
+                SubRow::Separator => {
+                    let _ = InsertMenuW(own, i, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                SubRow::Item { id, label, enabled, mark } => {
+                    let label = wide(label);
+                    let mut f = MF_BYPOSITION | MF_STRING;
+                    if !enabled {
+                        f |= MF_GRAYED;
+                    }
+                    if *mark == SubMark::Check {
+                        f |= MF_CHECKED;
+                    }
+                    let _ = InsertMenuW(own, i, f, (EXTRA_BASE + id) as usize, PCWSTR(label.as_ptr()));
+                    if *mark == SubMark::Dot {
+                        let _ = CheckMenuRadioItem(own, i, i, i, MF_BYPOSITION.0);
+                    }
+                }
+                SubRow::Sub(s) => {
+                    insert_sub(own, i, s);
+                }
+            }
+        }
+        let label = wide(&sub.label);
+        let put = InsertMenuW(hmenu, at, MF_BYPOSITION | MF_STRING | MF_POPUP, own.0 as usize, PCWSTR(label.as_ptr())).is_ok();
+        if !put {
+            let _ = DestroyMenu(own);
+        }
+        put
     }
 }
 
@@ -1718,6 +1823,8 @@ mod tests {
 
     #[test]
     fn our_entries_land_below_the_first_block_of_a_real_menu() {
+        use super::{ExtraSub, SubMark, SubRow, insert_subs};
+        use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemID, GetMenuState, GetSubMenu, MF_CHECKED};
         // a menu shaped like an installer package's: Install, Repair, Uninstall | Open with | Properties
         let rows = |hmenu| -> Vec<String> {
             use windows::Win32::UI::WindowsAndMessaging::{GetMenuStringW, MF_BYPOSITION};
@@ -1740,6 +1847,23 @@ mod tests {
             let extra = [ExtraItem { id: 1, label: "Copy path".into(), enabled: true }, ExtraItem { id: 2, label: "Tag...".into(), enabled: true }];
             insert_extras(hmenu, &extra);
             assert_eq!(rows(hmenu), ["Install", "Repair", "Uninstall", "-", "Copy path", "Tag...", "-", "Open with", "-", "Properties"]);
+            // the desktop's own submenus: above all of it, and not a second one of a name that is there already
+            let row = |id, label: &str, mark| SubRow::Item { id, label: label.into(), enabled: true, mark };
+            let spacing = ExtraSub { label: "Spacing".into(), rows: vec![row(12, "Narrow", SubMark::Dot)] };
+            let view = ExtraSub {
+                label: "View".into(),
+                rows: vec![row(10, "Large", SubMark::None), row(11, "Small", SubMark::Dot), SubRow::Separator, SubRow::Sub(spacing), row(13, "Align", SubMark::Check)],
+            };
+            insert_subs(hmenu, &[view, ExtraSub { label: "Open with".into(), rows: Vec::new() }]);
+            let all = rows(hmenu);
+            assert_eq!(all[..3], ["View", "-", "Install"]);
+            assert_eq!(all.len(), 12);
+            let sub = GetSubMenu(hmenu, 0);
+            assert_eq!(rows(sub), ["Large", "Small", "-", "Spacing", "Align"]);
+            let on = |m, i| GetMenuState(m, i, MF_BYPOSITION) & MF_CHECKED.0 != 0;
+            assert_eq!([0, 1, 4].map(|i| on(sub, i)), [false, true, true]);
+            assert_eq!(GetMenuItemID(sub, 1), super::EXTRA_BASE + 11);
+            assert_eq!(rows(GetSubMenu(sub, 3)), ["Narrow"]);
             let _ = DestroyMenu(hmenu);
         }
     }
