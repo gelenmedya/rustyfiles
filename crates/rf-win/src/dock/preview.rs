@@ -450,7 +450,12 @@ pub struct Layout {
     grid: Grid,
     /// Each row's picture box height: the tallest of the windows in the row.
     pic_h: Vec<f32>,
+    /// The height of the strip under the cards (a player's buttons), 0 without one.
+    foot: f32,
 }
+
+/// The strip with a player's buttons under the cards, logical px.
+pub const MEDIA_H: f32 = 36.0;
 
 /// The layout for windows of these shapes (`sources`, in card order: a window's size in device px, `None` when it is not known yet) in
 /// a room `room_w` logical px wide. Windows beyond what fits are not drawn and do not count in a row's height.
@@ -491,7 +496,7 @@ fn layout_unbounded(sources: &[Option<(i32, i32)>], room_w: f32) -> Layout {
             row.iter().map(|s| pic_height(*s)).fold(None::<f32>, |a, h| Some(a.map_or(h, |a| a.max(h)))).unwrap_or_else(|| pic_height(None))
         })
         .collect();
-    Layout { grid: g, pic_h }
+    Layout { grid: g, pic_h, foot: 0.0 }
 }
 
 impl Layout {
@@ -508,7 +513,19 @@ impl Layout {
     pub fn size(&self) -> (f32, f32) {
         let g = &self.grid;
         let w = 2.0 * OUTER_PAD + g.cols as f32 * card_w() + (g.cols.saturating_sub(1)) as f32 * CARD_GAP;
-        (w, window_height((0..g.rows).map(|r| self.row_pic_height(r))))
+        (w, window_height((0..g.rows).map(|r| self.row_pic_height(r))) + self.foot)
+    }
+
+    /// The same cards with a strip `foot` high under them (the caller keeps that room free: `room_h` less the strip).
+    pub fn with_foot(mut self, foot: f32) -> Layout {
+        self.foot = foot;
+        self
+    }
+
+    /// The strip under the cards, when there is one: x, y, width and height.
+    pub fn foot_box(&self) -> Option<[f32; 4]> {
+        let (w, h) = self.size();
+        (self.foot > 0.0).then(|| [OUTER_PAD, h - OUTER_PAD - self.foot, w - 2.0 * OUTER_PAD, self.foot])
     }
 
     /// Card `i`'s rectangles. Cards fill the rows left to right; the last row is centred.
@@ -562,6 +579,18 @@ pub fn to_device(r: [f32; 4], scale: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_players_strip_lies_under_the_cards_and_moves_none_of_them() {
+        let plain = layout(&[Some((1600, 900)), Some((800, 600))], 1000.0);
+        assert_eq!(plain.foot_box(), None);
+        let with = plain.clone().with_foot(MEDIA_H);
+        assert_eq!((with.size().0, with.size().1), (plain.size().0, plain.size().1 + MEDIA_H));
+        assert_eq!(with.card(1).card, plain.card(1).card);
+        let ([_, y, _, h], card) = (with.foot_box().unwrap(), with.card(0).card);
+        assert!(y >= card[1] + card[3], "no picture is drawn over the buttons");
+        assert_eq!(y + h + OUTER_PAD, with.size().1);
+    }
 
     #[test]
     fn the_room_above_the_dock_follows_how_far_its_icons_grow() {

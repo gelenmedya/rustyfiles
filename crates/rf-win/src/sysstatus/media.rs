@@ -430,6 +430,64 @@ pub fn open_player(aumid: &str) {
     }
 }
 
+/// The media session of one app of the dock: which it is, whether it plays, and what the program lets be pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPlayer {
+    pub aumid: String,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_toggle: bool,
+    pub can_next: bool,
+}
+
+/// Which of the sessions (`ids`: their AppUserModelIDs) is the dock app's with this `key` and program. `None` when none or more than
+/// one is: a button must never reach another player. A browser's installed site runs in the browser's program, so only its own id
+/// tells it (issue 150 has the same rule for pins).
+pub fn session_of_app(ids: &[String], key: &str, exe: Option<&std::path::Path>) -> Option<usize> {
+    let one = |fits: &dyn Fn(&String) -> bool| {
+        let mut found = ids.iter().enumerate().filter(|(_, id)| fits(id)).map(|(i, _)| i);
+        found.next().filter(|_| found.next().is_none())
+    };
+    if ids.iter().any(|id| id.eq_ignore_ascii_case(key)) {
+        return one(&|id| id.eq_ignore_ascii_case(key));
+    }
+    let exe = exe.filter(|_| !key.contains("_crx_"))?;
+    one(&|id| is_program_of(id, exe))
+}
+
+/// The player of a dock app, read once. Blocks: a thread of the caller's own.
+pub fn app_player(key: &str, exe: Option<&std::path::Path>) -> Option<AppPlayer> {
+    init_mta();
+    let all = Reader::sessions(&manager()?);
+    let ids: Vec<String> = all.iter().map(id_of).collect();
+    let i = session_of_app(&ids, key, exe)?;
+    let info = all[i].GetPlaybackInfo().ok()?;
+    let c = info.Controls().ok()?;
+    let player = AppPlayer {
+        aumid: ids[i].clone(),
+        playing: info.PlaybackStatus().ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing),
+        can_previous: c.IsPreviousEnabled().unwrap_or(false),
+        can_toggle: c.IsPlayPauseToggleEnabled().unwrap_or(false) || c.IsPlayEnabled().unwrap_or(false) || c.IsPauseEnabled().unwrap_or(false),
+        can_next: c.IsNextEnabled().unwrap_or(false),
+    };
+    (player.can_previous || player.can_toggle || player.can_next).then_some(player)
+}
+
+/// Presses a button of the session called `aumid`, if it is still there and the only one of that name. Blocks until the program
+/// answered: a thread of the caller's own.
+pub fn press_app(aumid: &str, t: Transport) {
+    init_mta();
+    let Some(mgr) = manager() else { return };
+    let mut mine = Reader::sessions(&mgr).into_iter().filter(|s| id_of(s) == aumid);
+    let (Some(s), None) = (mine.next(), mine.next()) else { return };
+    let asked = match t {
+        Transport::Previous => s.TrySkipPreviousAsync(),
+        Transport::PlayPause => s.TryTogglePlayPauseAsync(),
+        Transport::Next => s.TrySkipNextAsync(),
+    };
+    let _ = asked.and_then(|a| a.join());
+}
+
 /// Reads once on the calling thread (a probe). Blocks.
 pub fn read_once() -> MediaSnapshot {
     init_mta();
@@ -669,6 +727,20 @@ mod tests {
         assert!(is_program_of(r"C:\Users\a\AppData\Roaming\Spotify\Spotify.exe", exe));
         assert!(!is_program_of("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", exe), "a packaged app is matched by its id");
         assert!(!is_program_of("", exe));
+    }
+
+    #[test]
+    fn a_dock_apps_player_is_the_only_session_that_is_its_own() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let spotify = std::path::Path::new(r"c:\apps\spotify.exe");
+        let chrome = std::path::Path::new(r"c:\chrome\chrome.exe");
+        let two = ids(&["Chrome", "Spotify.exe"]);
+        assert_eq!(session_of_app(&two, r"c:\apps\spotify.exe", Some(spotify)), Some(1), "by its program");
+        assert_eq!(session_of_app(&two, "chrome", None), Some(0), "by its id");
+        assert_eq!(session_of_app(&two, "notepad", Some(std::path::Path::new(r"c:\notepad.exe"))), None);
+        assert_eq!(session_of_app(&ids(&["Spotify.exe", "spotify"]), r"c:\apps\spotify.exe", Some(spotify)), None, "two of them: neither");
+        assert_eq!(session_of_app(&two, "chrome._crx_abc", Some(chrome)), None, "a site's window is not the browser");
+        assert_eq!(session_of_app(&ids(&["Chrome", "Chrome._crx_abc"]), "chrome._crx_abc", Some(chrome)), Some(1));
     }
 
     #[test]

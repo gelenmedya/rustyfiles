@@ -39,6 +39,7 @@ use rf_win::dock::panel as geo;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
 use rf_win::dock::winops::{self, WinRef};
 use rf_win::dock::{DockApp, DockItem};
+use rf_win::sysstatus::media::{self, AppPlayer, Transport};
 use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet, probe_size};
 
 use super::backdrop::IslandGlass;
@@ -96,6 +97,12 @@ struct PreviewHost {
     basis: Option<(f32, Rect, i32)>,
     /// Each app's windows in the order they were first seen (`preview::keep_order`): the cards keep their places.
     orders: std::collections::HashMap<String, Vec<isize>>,
+    /// The media session of the app the pointer was last on (its key first), when it has one (`dock_preview_media`).
+    player: Option<(String, AppPlayer)>,
+    /// The reading of it that runs now.
+    reading: Option<Task<()>>,
+    /// When it was last read, ms of `t0`.
+    read_at: u64,
 }
 
 impl Global for PreviewHost {}
@@ -115,6 +122,9 @@ fn host_g(cx: &mut App) -> &mut PreviewHost {
             generation: 0,
             basis: None,
             orders: std::collections::HashMap::new(),
+            player: None,
+            reading: None,
+            read_at: 0,
         });
     }
     cx.global_mut::<PreviewHost>()
@@ -133,6 +143,7 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
         Some(i) => {
             let key = i.app.key.clone();
             let mut refs = winops::refs(&i.app.windows);
+            read_player(&key, refs.first().map(|r| r.pid), Duration::ZERO, cx);
             let host = host_g(cx);
             // (the app's list follows which of its windows was in front last; the cards do not)
             let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
@@ -148,6 +159,75 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
         None => Input::Icon(None),
     };
     feed(input, cx);
+}
+
+/// How often the player's state is read again while its buttons are on the screen, ms.
+const PLAYER_EVERY_MS: u64 = 1000;
+
+fn wants_player(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_media)
+}
+
+/// Reads the media session of the app `key` after `wait`, on a thread of its own (the players answer in their own time). It starts
+/// when the pointer comes onto the icon, so it is usually there before the preview; one that comes later adds its strip then.
+fn read_player(key: &str, pid: Option<u32>, wait: Duration, cx: &mut App) {
+    if !wants_player(cx) {
+        host_g(cx).player = None;
+        return;
+    }
+    let key = key.to_string();
+    let host = host_g(cx);
+    if host.player.as_ref().is_some_and(|(k, _)| *k != key) {
+        host.player = None;
+    }
+    host.read_at = host.t0.elapsed().as_millis() as u64;
+    let task = cx.spawn(async move |cx| {
+        if !wait.is_zero() {
+            cx.background_executor().timer(wait).await;
+        }
+        let k = key.clone();
+        let read = cx.background_executor().spawn(async move {
+            let exe = pid.and_then(rf_win::tasklist::process_exe_path);
+            media::app_player(&k, exe.as_deref())
+        });
+        let now = read.await;
+        cx.update(|cx| player_read(key, now, cx));
+    });
+    host_g(cx).reading = Some(task);
+}
+
+fn player_read(key: String, now: Option<AppPlayer>, cx: &mut App) {
+    let host = host_g(cx);
+    // (the pointer went to another app's icon meanwhile)
+    if host.info.as_ref().is_none_or(|i| i.app.key != key) {
+        return;
+    }
+    let had = host.player.is_some();
+    let has = now.is_some();
+    host.player = now.clone().map(|p| (key.clone(), p));
+    if host.machine.shown() != Some(&key) || !host.shown {
+        return;
+    }
+    if had != has {
+        // the strip comes or goes: the window has another size
+        act(Output::Swap(key), cx);
+    } else if let Some(handle) = host.made.as_ref().map(|m| m.handle) {
+        let _ = handle.update(cx, |v, _, cx| {
+            if v.player != now {
+                v.player = now;
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// A button of the strip: sent to that one player, whose new state is read a moment later.
+fn press_player(aumid: String, t: Transport, cx: &mut App) {
+    cx.background_executor().spawn(async move { media::press_app(&aumid, t) }).detach();
+    let host = host_g(cx);
+    let Some(key) = host.info.as_ref().map(|i| i.app.key.clone()) else { return };
+    let pid = host.refs.first().map(|r| r.pid);
+    read_player(&key, pid, Duration::from_millis(250), cx);
 }
 
 /// DeleteTab can leave the window alive and visible while its card is open (#5642). Follow the same
@@ -378,13 +458,16 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     // The near setting places the preview close to the glass (or clear of the grown icon under it) instead of the pop-up gap,
     // on a bottom or a vertical dock alike.
     let near_gap = preview::preview_gap(info.reach, dock);
+    let player = cx.try_global::<PreviewHost>().and_then(|h| h.player.clone()).filter(|(k, _)| *k == key && wants_player(cx)).map(|(_, p)| p);
+    let foot = if player.is_some() { preview::MEDIA_H } else { 0.0 };
     let layout = if near && host::vertical(cx) {
-        preview::layout_in(&sources, preview::room_beside_with_gap(glass.left, scale, near_gap, work), work.height() as f32 / scale)
+        preview::layout_in(&sources, preview::room_beside_with_gap(glass.left, scale, near_gap, work), work.height() as f32 / scale - foot)
     } else if near {
-        preview::layout_in(&sources, work.width() as f32 / scale, preview::room_above_with_gap(glass.top, scale, near_gap, work))
+        preview::layout_in(&sources, work.width() as f32 / scale, preview::room_above_with_gap(glass.top, scale, near_gap, work) - foot)
     } else {
-        preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, dock, work) })
-    };
+        preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, dock, work) } - foot)
+    }
+    .with_foot(foot);
     let size = layout.size();
     let rect = if host::vertical(cx) {
         if near {
@@ -399,7 +482,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     };
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
-    let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
+    let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), player, scale, cx));
     let generation = {
         let host = host_g(cx);
         host.generation += 1;
@@ -497,6 +580,12 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
             return false;
         }
     }
+    // the player may have been paused or closed elsewhere
+    let h = host_g(cx);
+    if h.player.is_some() && (h.t0.elapsed().as_millis() as u64).saturating_sub(h.read_at) >= PLAYER_EVERY_MS {
+        let pid = h.refs.first().map(|r| r.pid);
+        read_player(&key, pid, Duration::ZERO, cx);
+    }
     // the windows that are gone: the list shrinks and the preview is made again from it
     let host = host_g(cx);
     let before = host.refs.len();
@@ -586,6 +675,8 @@ pub struct PreviewView {
     layout: Layout,
     icon: Option<Arc<RenderImage>>,
     icon_small: Option<Arc<RenderImage>>,
+    /// The app's media session, whose buttons stand under the cards.
+    player: Option<AppPlayer>,
     scale: f32,
     thumbs: Option<ThumbSet<Dwm>>,
     pictures: Vec<Picture>,
@@ -604,6 +695,7 @@ impl PreviewView {
             layout: preview::layout(&[], 1000.0),
             icon: None,
             icon_small: None,
+            player: None,
             scale: 1.0,
             thumbs: None,
             pictures: Vec::new(),
@@ -613,13 +705,14 @@ impl PreviewView {
 
     /// New cards: whatever pictures the last ones had are let go first (DWM thumbnails are unregistered before the window moves or
     /// changes size, and registered again once it has).
-    fn set_cards(&mut self, cards: Vec<Card>, layout: Layout, icon: Option<Arc<RenderImage>>, icon_small: Option<Arc<RenderImage>>, scale: f32, cx: &mut Context<Self>) {
+    fn set_cards(&mut self, cards: Vec<Card>, layout: Layout, icon: Option<Arc<RenderImage>>, icon_small: Option<Arc<RenderImage>>, player: Option<AppPlayer>, scale: f32, cx: &mut Context<Self>) {
         self.thumbs = None;
         self.pictures.clear();
         self.cards = cards;
         self.layout = layout;
         self.icon = icon;
         self.icon_small = icon_small;
+        self.player = player;
         self.scale = scale;
         self.hover = None;
         self.shown = true;
@@ -676,6 +769,7 @@ impl PreviewView {
         self.shown = false;
         self.icon = None;
         self.icon_small = None;
+        self.player = None;
         cx.notify();
     }
 
@@ -813,6 +907,26 @@ impl Render for PreviewView {
                     }))
                     .child(picture_box)
                     .child(row),
+            );
+        }
+        if let (Some([x, y, w, h]), Some(player)) = (self.layout.foot_box(), self.player.as_ref()) {
+            let button = |id: &'static str, glyph: L, on: bool, t: Transport| {
+                let aumid = player.aumid.clone();
+                div()
+                    .id(id)
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .child(Icon::new(glyph).size(icon::SM).text_color(if on { text } else { with_alpha(secondary, 0.4) }))
+                    .when(on, |d| d.cursor_pointer().hover(move |s| s.bg(card_hot)).on_click(move |_, _, cx| press_player(aumid.clone(), t, cx)))
+            };
+            root = root.child(
+                div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().items_center().justify_center().gap(px(8.))
+                    .child(button("pv-previous", L::SkipBack, player.can_previous, Transport::Previous))
+                    .child(button("pv-play", if player.playing { L::Pause } else { L::Play }, player.can_toggle, Transport::PlayPause))
+                    .child(button("pv-next", L::SkipForward, player.can_next, Transport::Next)),
             );
         }
         root.into_any_element()
