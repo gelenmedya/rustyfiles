@@ -1540,6 +1540,37 @@ enum SelfTest {
         check(PreviewPane.folderEntries(at: missing, showHidden: false) == nil,
               "folder preview returns nil for a missing path (issue 4163)")
 
+        // Narrow header over a wider table must clip overflow columns inside bounds (issue 4163).
+        let hdrTable = NSTableView(frame: NSRect(x: 0, y: 0, width: 520, height: 100))
+        for col in [ListColumn.name, .modified, .type, .size] {
+            let tc = NSTableColumn(identifier: .init(col.rawValue))
+            tc.width = col == .name ? 220 : 100
+            hdrTable.addTableColumn(tc)
+        }
+        let headerHost = FlippedView(frame: NSRect(x: 0, y: 0, width: 520, height: 30))
+        let hdr = ListHeaderView(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
+        hdr.table = hdrTable
+        headerHost.addSubview(hdr)
+        var headerClipped = hdr.clipsToBounds
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 520, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) {
+            headerHost.cacheDisplay(in: headerHost.bounds, to: rep)
+            for y in 0..<30 where headerClipped {
+                for x in 262..<520 {
+                    if let c = rep.colorAt(x: x, y: y), c.alphaComponent > 0.01 {
+                        headerClipped = false
+                        break
+                    }
+                }
+            }
+        } else {
+            headerClipped = false
+        }
+        check(hdr.clipsToBounds, "list header enables clipsToBounds (issue 4163)")
+        check(headerClipped, "list header clips overflow columns outside its width (issue 4163)")
+
         let pane = PreviewPane(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
         let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 300, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
