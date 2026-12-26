@@ -4576,6 +4576,7 @@ pub mod organize {
 pub mod osver {
     pub const SYSTEM_BACKDROP_BUILD: u32 = 22621;
     pub fn build() -> u32 { 0 }
+    pub fn build_full() -> String { String::new() }
     pub fn is_win11() -> bool { false }
     pub fn system_backdrops() -> bool { false }
     pub fn has_system_backdrops(_build: u32) -> bool { false }
