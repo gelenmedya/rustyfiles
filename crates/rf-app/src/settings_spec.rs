@@ -1080,6 +1080,11 @@ const ROW_GROUP: &str = "set-row";
 /// it, dimmed or not), the … button after it, and a right-click anywhere on the card opening the same menu. The caller adds the
 /// lines that go under the row.
 pub(crate) fn card_for(p: &Palette, row: RowMenu, changed: bool, body: impl IntoElement) -> Div {
+    // The optional elevated helper (#2071) uses the page reset. Keep its modified indicator.
+    if row.id == "dock-game-helper" {
+        return crate::settings_view::shell(p).relative().child(body)
+            .when(changed, |d| d.child(modified_bar(p, &row)));
+    }
     let menu = row.clone();
     crate::settings_view::shell(p)
         .relative()
@@ -1700,6 +1705,15 @@ pub(crate) fn struct_fields() -> Vec<&'static str> {
 pub(crate) mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn start_page_reset_disables_the_elevated_helper() {
+        let page = crate::settings_nav::drawn_on(Page::DockStart);
+        let mut s = Settings { dock_game_helper: true, ..Default::default() };
+        assert!(crate::settings_reset::changed_on(&s, page).contains(&"dock_game_helper"));
+        crate::settings_reset::reset_fields(&mut s, page);
+        assert!(!s.dock_game_helper);
+    }
 
     /// Guard 1 of the design (5.2): every field of `Settings` has exactly one home in the table, and the table names nothing
     /// else. A new field fails here until it is placed.
