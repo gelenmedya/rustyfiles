@@ -582,6 +582,11 @@ fn centred_for_start(kind: Kind, rect: Rect, work: Rect, cx: &App) -> Rect {
 /// ordinary one also stands clear of the other islands. The middle island is taller than a side one. A wide panel placed from the
 /// side island alone overlapped its top (issue 2492).
 fn placed(kind: Kind, glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, grows: bool, cx: &App) -> Rect {
+    // (its island is put away for an add-on: under that one, down to the middle island at most)
+    if let Some(under) = super::sides::under(host::active(cx), cx).filter(|_| kind != Kind::Middle) {
+        let middle = host::visible_glass_rect(Kind::Middle, cx).filter(|_| host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Bottom);
+        return geo::place_under(under, size, scale, work, middle);
+    }
     let edge = host::dock_edge(cx);
     let rect = centred_for_start(kind, geo::place_on_edge(glass, size, scale, side, work, edge), work, cx);
     if grows {
@@ -671,8 +676,10 @@ fn open_panel(id: PanelId, cx: &mut App) {
     // A panel that grows out of its island (with the setting on) has a window as big as the grown glass; see grow_host.rs.
     let size = hooks.size(cx);
     let panel_rect = centred_for_start(kind, geo::place_on_edge(glass, size, scale, side, work, host::dock_edge(cx)), work, cx);
-    // (a panel grows upwards out of its island, so only from a dock at the bottom; not where the grown glass would lie under another island: that screen opens the panel the ordinary way, see `grow_host::fits`)
-    let grow_cfg = grow_host::config(id, kind, cx).filter(|_| host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Bottom).filter(|cfg| grow_host::fits(*cfg, glass, panel_rect, scale, cx));
+    // (a panel grows upwards out of its island, so only from a dock at the bottom whose island is not put away for an add-on; not where the grown glass would lie under another island: that screen opens the panel the ordinary way, see `grow_host::fits`)
+    let grow_cfg = grow_host::config(id, kind, cx)
+        .filter(|_| host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Bottom && !super::sides::is_away(host::active(cx), kind, cx))
+        .filter(|cfg| grow_host::fits(*cfg, glass, panel_rect, scale, cx));
     // (a panel that grows gives up its own bottom row, the island's row is its bottom row: placed with the smaller height)
     let panel_rect = match grow_cfg {
         Some(cfg) => placed(kind, glass, grow_host::panel_size(cfg, size), scale, side, work, true, cx),
@@ -970,7 +977,9 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     let rect = grow_host::visible_rect(cx).unwrap_or(rect);
     // (and the island stays above it: the panel's window covers the island's row, and a panel that was activated again is on top)
     grow_host::keep_island_above(cx);
-    let keep = panel_anchor(open, kind, cx).1.unwrap_or_default();
+    // (an island put away for an add-on is not there to be clicked)
+    let (anchor_kind, anchor) = panel_anchor(open, kind, cx);
+    let keep = anchor.filter(|_| !super::sides::is_away(host::active(cx), anchor_kind, cx)).unwrap_or_default();
     let fg = rf_win::dock::foreground_root();
     let front = fg == hwnd;
     let down = geo::any_button_down();
@@ -1009,6 +1018,7 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         return true;
     }
     if outside {
+        super::sides::closed_by_click(open, cx);
         close(CloseCause::ClickOutside, cx);
         return false;
     }

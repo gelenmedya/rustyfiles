@@ -7,6 +7,11 @@
 //! * `ping`    - "are you there?" (the answer is only that the pipe could be written to)
 //! * `reload`  - the settings file changed: read it again
 //! * `stop`    - undo everything and exit
+//! * `open <what>` - what a click on one of the side islands' symbols does (`door`, for an add-on that shows their row)
+//! * `row tell` - that add-on has put a `dock.json` there to be filled (`door`)
+//! * `sides away <...>`, `sides back` - the side islands go while that add-on runs, and come back (`sides`)
+//! * `start away <process id>`, `start back` - the Windows key's Start is that add-on's while it runs, and ours again (`sides`)
+//! * `tray tell`, `tray click <left|right> <key>` - the tray icons for that add-on, and a click on one of them (`door_tray`)
 //! * `restart` - stop as for `stop`, and start again at once (`rustyfiles --shell-restart`): as the Windows shell the guard starts
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
@@ -39,6 +44,16 @@ pub enum Command {
     ToggleNotifications,
     /// A test run only (as `ToggleNotifications`): open or close the clock's panel, which follows the real pointer too.
     ToggleCalendar,
+    /// An add-on asks for one of the side islands' panels.
+    Open(super::door::Door),
+    /// An add-on shows the side islands' row itself: they go, or come back.
+    Sides(super::sides::Word),
+    /// An add-on has asked for that row (`dock.json`).
+    Row,
+    /// An add-on shows Start itself (its process), or gives it back.
+    StartAway(Option<u32>),
+    /// An add-on shows the tray icons itself.
+    Tray(super::door_tray::Word),
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -51,7 +66,14 @@ pub fn parse_command(line: &str) -> Command {
         crate::snip::ARG => Command::Snip,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
-        other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        other => match other.split_once(' ') {
+            Some(("open", what)) => super::door::Door::parse(what).map_or(Command::Nothing, Command::Open),
+            Some(("start", what)) => super::sides::parse_start(what).map_or(Command::Nothing, Command::StartAway),
+            Some(("row", what)) if super::door::is_tell(what) => Command::Row,
+            Some(("tray", what)) => super::door_tray::Word::parse(what).map_or(Command::Nothing, Command::Tray),
+            Some(("sides", what)) => super::sides::Word::parse(what).map_or(Command::Nothing, Command::Sides),
+            _ => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        },
     }
 }
 
@@ -696,6 +718,13 @@ mod tests {
         assert_eq!(parse_command("hello"), Command::Nothing);
         assert_eq!(parse_command(""), Command::Nothing);
         assert_eq!(parse_command("STOP now"), Command::Nothing);
+        assert_eq!(parse_command("open start"), Command::Open(super::super::door::Door::Start));
+        assert_eq!(parse_command("open sesame"), Command::Nothing);
+        assert_eq!(parse_command("sides back"), Command::Sides(super::super::sides::Word::Back));
+        assert_eq!(parse_command("sides"), Command::Nothing);
+        assert_eq!(parse_command("row tell\r"), Command::Row);
+        assert_eq!(parse_command("row"), Command::Nothing);
+        assert_eq!(parse_command("row C:\\x"), Command::Nothing);
     }
 
     #[test]

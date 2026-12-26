@@ -581,6 +581,53 @@ pub fn exists(hwnd: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(windows::Win32::Foundation::HWND(hwnd as *mut _))).as_bool() }
 }
 
+/// Whether the process `pid` answers the messages of its windows: every window it shows has to within `within`, all of them together;
+/// with none on the screen one of the hidden ones is enough (a program may have a helper window nobody pumps). No window at all is no.
+/// Blocks that long at most: not for the interface thread.
+pub fn process_answers(pid: u32, within: std::time::Duration) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    struct Found {
+        pid: u32,
+        windows: Vec<(isize, bool)>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        // SAFETY: the address of the `Found` on the caller's stack, alive during EnumWindows; the rest are plain queries.
+        unsafe {
+            let found = &mut *(found.0 as *mut Found);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == found.pid {
+                found.windows.push((hwnd.0 as isize, IsWindowVisible(hwnd).as_bool()));
+            }
+        }
+        true.into()
+    }
+    let mut found = Found { pid, windows: Vec::new() };
+    // SAFETY: see `each`.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Found as isize)) };
+    windows_answer(&found.windows, within)
+}
+
+/// [`process_answers`] over its windows: each one's handle and whether it is shown.
+fn windows_answer(windows: &[(isize, bool)], within: std::time::Duration) -> bool {
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, SetLastError, WIN32_ERROR};
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let until = std::time::Instant::now() + within;
+    let answers = |hwnd: isize| {
+        let left = until.saturating_duration_since(std::time::Instant::now()).as_millis().max(1) as u32;
+        // SAFETY: WM_NULL asks nothing of the window but to be taken from its queue; a window that is gone is an error.
+        unsafe {
+            SetLastError(WIN32_ERROR(0));
+            let h = HWND(hwnd as *mut _);
+            SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, left, None).0 != 0
+                // (one that may not be asked is not known to hang, and one that closed meanwhile does not count)
+                || GetLastError() == ERROR_ACCESS_DENIED
+                || !exists(hwnd)
+        }
+    };
+    if windows.iter().any(|w| w.1) { windows.iter().filter(|w| w.1).all(|w| answers(w.0)) } else { windows.iter().any(|w| answers(w.0)) }
+}
+
 /// The window in front (0 when none).
 pub fn foreground() -> isize {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
@@ -885,5 +932,39 @@ mod tests {
         assert_eq!(no_activate_reply(0x0201 /* WM_LBUTTONDOWN */), None);
         assert_eq!(no_activate_reply(0x0204 /* WM_RBUTTONDOWN */), None);
         assert_eq!(no_activate_reply(0), None);
+    }
+
+    /// A window (a hidden "STATIC" one) of a thread that takes its messages, or that only sleeps, until the sender is dropped.
+    fn window_of(pumps: bool) -> (isize, std::sync::mpsc::Sender<()>) {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WINDOW_STYLE};
+        let (tell, told) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || unsafe {
+            let class = windows::core::w!("STATIC");
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, None, WINDOW_STYLE(0), 0, 0, 1, 1, None, None, None, None).unwrap();
+            tell.send(h.0 as isize).unwrap();
+            while ended.recv_timeout(std::time::Duration::from_millis(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let mut m = MSG::default();
+                while pumps && PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+        });
+        (told.recv().unwrap(), end)
+    }
+
+    #[test]
+    fn a_program_answers_when_every_window_it_shows_does() {
+        let ((well, _a), (hung, _b)) = (window_of(true), window_of(false));
+        let within = std::time::Duration::from_millis(300);
+        assert!(windows_answer(&[(well, true)], within));
+        assert!(!windows_answer(&[(well, true), (hung, true)], within));
+        // a helper window nobody pumps is no sign of a hang, and one that answers is no sign of life beside a shown one that does not
+        assert!(windows_answer(&[(hung, false), (well, true)], within));
+        assert!(!windows_answer(&[(well, false), (hung, true)], within));
+        // nothing on the screen: the hidden ones are asked
+        assert!(windows_answer(&[(well, false), (hung, false)], within));
+        assert!(!windows_answer(&[(hung, false)], within));
+        assert!(!windows_answer(&[], within));
     }
 }
