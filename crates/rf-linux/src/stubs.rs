@@ -1282,13 +1282,8 @@ pub mod shellfolder {
         if !parsing.eq_ignore_ascii_case(NETWORK) {
             return Ok(0);
         }
-        let found: Vec<ShellChild> = crate::discovery::computers(cancel)?
-            .into_iter()
-            .map(|c| ShellChild { name: c.name, parsing: c.uri, is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None })
-            .collect();
-        let n = found.len();
-        on_batch(found);
-        Ok(n)
+        let child = |c: crate::discovery::Computer| ShellChild { name: c.name, parsing: c.uri, is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None };
+        crate::discovery::computers(cancel, &mut |found| on_batch(found.into_iter().map(child).collect()))
     }
     pub fn to_lines(_children: &[ShellChild]) -> String { String::new() }
     pub fn from_lines(_s: &str) -> Vec<ShellChild> { Vec::new() }

@@ -99,6 +99,12 @@ pub struct Preview {
     player: Option<PlayerUi>,
     /// The file whose playback was last stopped part way, where (seconds) and its length: Play on it goes on from there (`left_at`).
     resume: Option<(PathBuf, f64, f64)>,
+    #[cfg(windows)]
+    settle_jpeg: Option<Task<()>>,
+    #[cfg(windows)]
+    draft: Option<std::sync::Arc<RenderImage>>,
+    #[cfg(windows)]
+    draft_task: Option<(u32, Task<()>)>,
     /// Keep a picture briefly between files of one kind, until the target is refreshed.
     last_thumb: Option<(std::sync::Arc<RenderImage>, u32)>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
@@ -449,6 +455,12 @@ impl Preview {
             _extra_task: None,
             player: None,
             resume: None,
+            #[cfg(windows)]
+            settle_jpeg: None,
+            #[cfg(windows)]
+            draft: None,
+            #[cfg(windows)]
+            draft_task: None,
             last_thumb: None,
             archive_copy: None,
             _archive_task: None,
@@ -483,6 +495,15 @@ impl Preview {
         cx.notify();
     }
 
+    /// Lets the temporary picture go. Dropping the `Arc` alone would leave it in the window's sprite atlas, one for every photo
+    /// passed on the way (see `ImageCache::release_evicted`, which waits for the end of the update for the same reason).
+    #[cfg(windows)]
+    fn free_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(im) = self.draft.take() {
+            cx.defer(move |cx| cx.drop_image(im, None));
+        }
+    }
+
     /// The thumbnail to draw for `e`, with a short hold between files of one kind.
     fn thumb_or_hold(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
         // an item inside an archive: its extracted copy, once there
@@ -494,6 +515,18 @@ impl Preview {
         let dir = copy_dir.as_deref().unwrap_or(dir);
         let wants = has_picture_to_ask(e);
         let want = pane_ask_px(e, size);
+        #[cfg(windows)]
+        let local_jpeg = wants && !e.is_cloud_placeholder() && !e.is_dir()
+            && (4 << 20..=32 << 20).contains(&e.size)
+            && (e.ext.eq_ignore_ascii_case("jpg") || e.ext.eq_ignore_ascii_case("jpeg"))
+            && !rf_win::ftp::is_remote(dir) && !rf_win::sftp::is_sftp(dir)
+            && !crate::nav_touch::may_hold_archive(dir) && copy_dir.is_none();
+        // On key repeat let the draft run, but keep the urgent workers free
+        // for the photo the user stops on. Never postpone a cached revisit.
+        #[cfg(windows)]
+        let defer = local_jpeg && self.settle_jpeg.is_some() && !self.images.read(cx).pane_photo_cached(dir, e, want);
+        #[cfg(windows)]
+        let wants = wants && !defer;
         if wants {
             self.trace.asked(want, true, self.last_thumb.is_some());
         }
@@ -501,9 +534,45 @@ impl Preview {
         let thumb = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, cx)) } else { None };
         match thumb {
             Some(im) => {
+                #[cfg(windows)]
+                {
+                    self.draft_task = None;
+                    self.free_draft(cx);
+                }
                 self.trace.shown();
                 self.last_thumb = Some((im.clone(), hold_generation(dir, e)));
                 Some(im)
+            }
+            #[cfg(windows)]
+            None if local_jpeg => {
+                let generation = hold_generation(dir, e);
+                if self.draft_task.as_ref().is_none_or(|(g, _)| *g != generation) {
+                    self.free_draft(cx);
+                    let path = dir.join(&*e.name);
+                    let len = e.size;
+                    let work = cx.background_spawn(async move { rf_win::dc_thumb::pane_draft(&path, len) });
+                    self.draft_task = Some((generation, cx.spawn(async move |this, cx| {
+                        let Some(b) = work.await else { return };
+                        let Some(im) = crate::image_cache::to_render_image(&b) else { return };
+                        let _ = this.update(cx, |pv, cx| {
+                            if crate::preview_trace::on() {
+                                crate::preview_trace::mark(&format!("JPEG draft ready after {:.1} ms", pv.changed_at.elapsed().as_secs_f64() * 1000.));
+                            }
+                            pv.free_draft(cx);
+                            pv.draft = Some(im);
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                        let _ = this.update(cx, |pv, cx| {
+                            pv.free_draft(cx);
+                            cx.notify();
+                        });
+                    })));
+                }
+                self.draft.clone().or_else(|| {
+                    let (picture, generation) = self.last_thumb.as_ref()?;
+                    (self.changed_at.elapsed() < HOLD && *generation == hold_generation(dir, e)).then(|| picture.clone())
+                })
             }
             None if wants && self.changed_at.elapsed() < HOLD => {
                 let (picture, generation) = self.last_thumb.as_ref()?;
@@ -1352,6 +1421,23 @@ impl Preview {
         }
         if should_reset_scroll(&self.target, &target) {
             self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        #[cfg(windows)]
+        {
+            self.draft_task = None;
+            self.free_draft(cx);
+            // Dropping the timer on a new selection cancels the previous request.
+            let repeat = self.changed_at.elapsed() < std::time::Duration::from_millis(100)
+                && matches!((&self.target, &target), (Some((old, _)), Some((path, e)))
+                    if old != path && (4 << 20..=32 << 20).contains(&e.size)
+                        && (e.ext.eq_ignore_ascii_case("jpg") || e.ext.eq_ignore_ascii_case("jpeg")));
+            self.settle_jpeg = repeat.then(|| cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(62)).await;
+                let _ = this.update(cx, |pv, cx| {
+                    pv.settle_jpeg = None;
+                    cx.notify();
+                });
+            }));
         }
         self.target = target;
         self.changed_at = std::time::Instant::now();

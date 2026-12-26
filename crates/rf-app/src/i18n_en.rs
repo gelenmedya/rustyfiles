@@ -1614,11 +1614,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Boş alana ya da Ayrıntılar görünümünde bir satırın ad dışındaki yerine orta tuşla tıklayınca üst klasöre çıkılır. Bir öğenin üstüne orta tuşla tıklamak onu yine yeni sekmede açar.", "A middle-click on empty space, or in Details view on a row outside its name, goes up to the parent folder. A middle-click on an item still opens it in a new tab."),
     ("Ctrl+çift tıklamayla klasörü yeni sekmede aç", "Ctrl+double-click a folder to open it in a new tab"),
     ("Bir klasöre Ctrl ile çift tıklamak onu yeni sekmede açar; dosyalar normal şekilde açılır. Kapalıyken Ctrl+çift tıklama Explorer’daki gibi davranır.", "Ctrl+double-clicking a folder opens it in a new tab; files open normally. Off: Ctrl+double-click behaves like in Explorer."),
+    ("Çift bölmede Ctrl+çift tıklamayla klasörü diğer bölmede aç", "In dual pane, Ctrl+double-click a folder to open it in the other pane"),
+    ("Klasör diğer bölmede açılır, bu bölme olduğu yerde kalır. Tek bölmede yukarıdaki ayar geçerlidir.", "The folder opens in the other pane, and this one stays where it is. With a single pane the setting above applies."),
     ("Listenin başında üst klasör (..) satırı", "Parent folder (..) row at the top of the list"),
     ("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.", "In the Details and Grid views. A double-click, or Enter while it has the keyboard, goes up a folder; it is never selected, counted or dragged."),
     ("Satırın boş yerinden sürükleyince seçim kutusu çizilsin", "A drag from a row's empty part draws a selection box"),
     ("Ayrıntılar'da seçim kutusu yalnızca sütunların içinden başlasın", "In Details, a selection box starts only inside the columns"),
-    ("Son sütunun sağındaki ve son satırın altındaki boş yerden sürüklemek seçim kutusu çizmez.", "A drag from the empty space right of the last column or below the last row draws no selection box."),
+    ("Son sütunun sağındaki ve son satırın altındaki boş yerden sürüklemek seçim kutusu çizmez; bir satırın boş yerinden sürüklemek çizer.", "A drag from the empty space right of the last column or below the last row draws no selection box; a drag from a row's empty space does."),
     ("Ayrıntılar'da yalnızca ad ve simge seçsin", "In Details, only the name and icon select"),
     ("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.", "The rest of the row acts as empty space. A selection box must touch the name or icon to select the item."),
     ("Ayrıntılar ve Sütunlar görünümünde. Kapalıyken öğe, satırının neresinden tutulursa tutulsun sürüklenir.", "In the Details and Columns views. Off: an item is dragged from anywhere on its row."),
@@ -4449,6 +4451,9 @@ pub const EN: &[(&str, &str)] = &[
     // Colored weather icons and temperature in the Dock left island (Settings > Dock > Start and search)
     ("Renkli hava durumu", "Colored weather"),
     ("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.", "Colorize the left island's weather icon (sun, moon, rain, snow) and temperature readout by condition and temperature."),
+    // Custom left-island width (Settings > Dock > Start and search)
+    ("Sol ada genişliği", "Left island width"),
+    ("Sol adanın sağ kenarını sürükleyerek ayarlanan genişlik; kenara çift tıklamak ya da buradan sıfırlamak otomatik genişliğe döndürür.", "Width set by dragging the left island's edge; double-clicking the edge or resetting here returns to automatic width."),
 ];
 
 

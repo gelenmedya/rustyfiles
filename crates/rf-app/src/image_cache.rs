@@ -1162,6 +1162,13 @@ impl ImageCache {
         self.thumbnail_as(dir, e, size, false, Some(box_px), cx)
     }
 
+    /// A local photo already in memory should appear even during key repeat.
+    #[cfg(windows)]
+    pub fn pane_photo_cached(&self, dir: &Path, e: &Entry, size: u32) -> bool {
+        let key = file_picture_key(true, dir, &e.name, &(e.modified_ms, e.created_ms, false), e.size, (size, None::<u32>, false));
+        matches!(self.map.get(&key), Some(Slot::Ready(..))) || shared_thumb(key).is_some()
+    }
+
     /// The picture the user is looking at right now (the preview pane's, Quick Look's): made by the pool's urgent lane,
     /// at normal priority and not behind the list's own tiles. The list's tiles use `thumbnail`.
     pub fn pane_picture(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {

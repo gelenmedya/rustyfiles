@@ -1187,6 +1187,14 @@ fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
 /// could scroll. One of ours is never less than one of the device's, so a level that fits its window never scrolls.
 const FIT_SLACK: f32 = 1.0;
 
+/// Where a submenu `width` wide starts, for a parent menu that starts at `parent`: beside it in the reading direction (`rtl`: at its
+/// left), or on the other side when it would pass the edge of the area from `left` to `right`. Pure.
+fn submenu_x(parent: f32, width: f32, left: f32, right: f32, rtl: bool) -> f32 {
+    let (after, before) = (parent + width - 2., parent - width + 2.);
+    let x = if rtl && before >= left + EDGE || after + width > right - EDGE { before } else { after };
+    x.max(left + EDGE)
+}
+
 /// Whether a level `full` high has to scroll inside an area `cap` high (none: the level is laid out at its own height). Pure.
 ///
 /// `fitted`: what the layout found when it gave the level its place: `Some(true)` when the level's whole height fitted the screen's
@@ -1438,7 +1446,13 @@ impl MenuView {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = ev.keystroke.key.as_str();
+        // Right goes into a submenu and Left out of it; the other way round where submenus open to the left. (The quick search's menu
+        // has none: there Right opens the menu and Left closes it.)
+        let key = match ev.keystroke.key.as_str() {
+            "left" if gpui::layout_rtl() && !self.back_on_left => "right",
+            "right" if gpui::layout_rtl() && !self.back_on_left => "left",
+            key => key,
+        };
         match key {
             "escape" => close(window, cx),
             "down" | "up" => {
@@ -2005,11 +2019,7 @@ impl MenuView {
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h(&m) } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let mut x = px0 + self.width() - 2.;
-                    if x + self.width() > right - EDGE {
-                        x = px0 - self.width() + 2.;
-                    }
-                    x = x.max(ax + EDGE);
+                    let x = submenu_x(px0, self.width(), ax, right, gpui::layout_rtl());
                     let mut y = row_y - m.pad_y;
                     if y + h > bottom - EDGE {
                         y = (bottom - EDGE - h).max(ay + EDGE);
@@ -2434,6 +2444,19 @@ mod tests {
         assert_eq!(menu_y(ay, bottom, 1200., 300.), 772., "the pointer below the area: the bottom edge, above it");
         // a menu at a display that does not start at the screen's top (a monitor above the main one)
         assert_eq!(menu_y(-1200., -120., -1190., 600.), -1190., "the pointer's own display is the area");
+    }
+
+    /// A submenu opens beside its parent in the reading direction, and on the other side when there is no room.
+    #[test]
+    fn a_submenu_opens_in_the_reading_direction_where_it_fits() {
+        use super::submenu_x;
+        assert_eq!(submenu_x(500., 300., 0., 1920., false), 798.);
+        assert_eq!(submenu_x(1500., 300., 0., 1920., false), 1202., "no room at the right");
+        assert_eq!(submenu_x(500., 300., 0., 1920., true), 202.);
+        assert_eq!(submenu_x(100., 300., 0., 1920., true), 398., "no room at the left");
+        assert_eq!(submenu_x(2020., 300., 1920., 3840., true), 2318., "the left edge is the display's own");
+        assert_eq!(submenu_x(100., 300., 0., 500., true), 8., "room on neither side: from the left edge");
+        assert_eq!(submenu_x(100., 300., 0., 500., false), 8.);
     }
 
     #[test]

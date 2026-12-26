@@ -2021,6 +2021,9 @@ pub struct Settings {
     /// Ctrl+double-click on a folder opens it in a new tab, as a middle click does (discussion 3256). Off by default: Ctrl+double-
     /// click keeps doing what it did, as in Explorer, until someone turns this on.
     pub ctrl_double_new_tab: bool,
+    /// In dual pane, Ctrl+double-click on a folder opens it in the other pane, and this one stays where it is. With one pane
+    /// `ctrl_double_new_tab` decides, as before. Off by default.
+    pub ctrl_double_other_pane: bool,
     pub double_click_up: bool,
     /// Middle-clicking empty space (or a Details row outside its name when `details_name_only` is on) goes up to the parent folder (#4349). Off by default.
     pub middle_click_up: bool,
@@ -2480,6 +2483,9 @@ pub struct Settings {
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
+    /// Custom width (dock units) set by dragging the left island's edge (`0.0`: automatic width).
+    #[serde(default)]
+    pub dock_left_width: f32,
     /// The bottom dock's apps beside Start and search instead of in the middle of the screen, as on Windows 10 (off). Issue 2004;
     /// the layout is vtinev's, from pull request 2021.
     pub dock_apps_left: bool,
@@ -3209,6 +3215,7 @@ impl Default for Settings {
             filter_arrow_navigation: false,
             type_to_search: false,
             ctrl_double_new_tab: false,
+            ctrl_double_other_pane: false,
             double_click_up: true,
             middle_click_up: false,
             parent_row: false,
@@ -3381,6 +3388,7 @@ impl Default for Settings {
             dock_labels: false,
             dock_text_color: String::new(),
             dock_pins_left: false,
+            dock_left_width: 0.0,
             dock_apps_left: false,
             dock_left_centre: false,
             dock_left_centre_space: rf_win::dock::layout::LEFT_CENTRE_SPACE as u8,

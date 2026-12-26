@@ -5084,6 +5084,9 @@ pub mod recycle {
         list().ok().map(|v| !v.is_empty())
     }
 
+    /// Where the last read of the bin stands: only Windows' reader says.
+    pub fn reading_now() -> String { String::new() }
+
     pub fn load_records(
         batch: usize,
         cancel: &dyn Fn() -> bool,

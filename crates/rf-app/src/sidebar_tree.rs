@@ -767,7 +767,8 @@ impl SidebarTree {
         if m.shift {
             return;
         }
-        let k = match key {
+        // (a closed folder opens towards its text, so with Left in a right-to-left window)
+        let k = match crate::rtl::key_along_reading(key, gpui::layout_rtl()) {
             "up" => TreeKey::Up,
             "down" => TreeKey::Down,
             "left" => TreeKey::Left,

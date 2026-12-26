@@ -37,6 +37,9 @@ mod device_preview;
 // commands typed into the address field (setting `address_commands`): what the Enter handler does with text that is not a place
 #[path = "address_cmd.rs"]
 mod address_cmd;
+// a tab dragged onto the edge of the folder splits the view (discussion 3230)
+#[path = "tab_split.rs"]
+mod tab_split;
 // the sidebar's folder groups under the pins (setting `sidebar_groups_on`): their headings, rows and New group button
 #[path = "sidebar_groups_view.rs"]
 mod sidebar_groups_view;
@@ -1047,6 +1050,8 @@ pub struct Workspace {
     tab_widths: Vec<f32>,
     /// True while a tab dragged from another RustyFiles window is hovering over this window's body.
     ext_tab_drag_over: bool,
+    /// The split a tab dragged over the folder's edge would make (discussion 3230).
+    tab_split: Option<tab_split::TabSplit>,
     tab_strip_w: f32,
     /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
     tab_anim: Option<(Entity<FolderView>, u64)>,
@@ -1852,9 +1857,10 @@ fn others_to_close(pinned: &[bool], keep: usize) -> Vec<usize> {
     (0..pinned.len()).filter(|i| *i != keep && !pinned[*i]).collect()
 }
 
-/// The tabs "Close tabs to the right / left" of `ix` closes; pinned tabs stay.
-fn side_to_close(pinned: &[bool], ix: usize, right: bool) -> Vec<usize> {
-    let range = if right { ix + 1..pinned.len() } else { 0..ix.min(pinned.len()) };
+/// The tabs "Close tabs to the right / left" of `ix` closes; pinned tabs stay. Right to left the first tab is the rightmost one, so
+/// the tabs after `ix` are on its left.
+fn side_to_close(pinned: &[bool], ix: usize, right: bool, rtl: bool) -> Vec<usize> {
+    let range = if right != rtl { ix + 1..pinned.len() } else { 0..ix.min(pinned.len()) };
     range.filter(|i| !pinned[*i]).collect()
 }
 
@@ -3573,6 +3579,7 @@ impl Workspace {
             tabs_vertical: false,
             tab_widths: Vec::new(),
             ext_tab_drag_over: false,
+            tab_split: None,
             tab_strip_w: 0.,
             tab_anim: None,
             tab_anim_serial: 0,
@@ -4178,7 +4185,7 @@ impl Workspace {
         if m.control || m.alt || m.platform || self.tabs.is_empty() {
             return;
         }
-        let key = keystroke.key.as_str();
+        let key = crate::rtl::key_along_reading(&keystroke.key, window.is_layout_rtl());
         match key {
             "tab" => self.cycle_ring(!m.shift, window, cx),
             "enter" | "space" if !m.shift => {
@@ -4246,7 +4253,7 @@ impl Workspace {
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
             FolderEvent::NetworkMenu => this.network_menu(window, cx),
             #[cfg(target_os = "linux")]
-            FolderEvent::ConnectNetwork(uri) => this.connect_network_place(uri.clone(), None, window, cx),
+            FolderEvent::ConnectNetwork(uri, open) => this.connect_network_place(uri.clone(), None, open.map(|open| (emitter.downgrade(), open)), window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
@@ -5106,7 +5113,7 @@ impl Workspace {
 
     fn close_tabs_to_side(&mut self, ix: usize, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(keep_left) = self.tabs.get(ix).map(|t| t.left.clone()) else { return };
-        for i in side_to_close(&self.pinned_flags(), ix, right).into_iter().rev() {
+        for i in side_to_close(&self.pinned_flags(), ix, right, gpui::layout_rtl()).into_iter().rev() {
             let tab = self.tabs.remove(i);
             self.closed.push(tab.view().read(cx).location().clone());
         }
@@ -5263,9 +5270,9 @@ impl Workspace {
             }))
             .enabled(!others_to_close(&flags, ix).is_empty()),
             Item::action(t!("Soldaki sekmeleri kapat"), MenuIcon::None, act(|ws, ix, w, cx| ws.close_tabs_to_side(ix, false, w, cx)))
-                .enabled(!side_to_close(&flags, ix, false).is_empty()),
+                .enabled(!side_to_close(&flags, ix, false, gpui::layout_rtl()).is_empty()),
             Item::action(t!("Sağdaki sekmeleri kapat"), MenuIcon::None, act(|ws, ix, w, cx| ws.close_tabs_to_side(ix, true, w, cx)))
-                .enabled(!side_to_close(&flags, ix, true).is_empty()),
+                .enabled(!side_to_close(&flags, ix, true, gpui::layout_rtl()).is_empty()),
             Item::action(t!("Yinelenen sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_duplicate_tabs(w, cx)))
                 .enabled(!self.duplicates_to_close(cx).is_empty()),
             Item::action(t!("Tüm sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_all_tabs(w, cx))),
@@ -8939,7 +8946,8 @@ impl Workspace {
         let windows_nav_icon = cx
             .global::<crate::settings::Settings>()
             .windows_file_explorer_theme
-            .then(|| crate::icons::windows_theme_icon_glyph(icon))
+            // (`Icon` turns Back and Forward round itself, right to left; a font's glyph does not)
+            .then(|| crate::icons::windows_theme_icon_glyph(icon.along_reading(gpui::layout_rtl())))
             .flatten()
             .map(|glyph| crate::icons::windows_theme_glyph(glyph, icon::MD));
         #[cfg(not(target_os = "windows"))]
@@ -14503,7 +14511,7 @@ impl Render for Workspace {
                                 h_flex()
                                     .flex_none()
                                     .items_center()
-                                    .when(i > 0, |d| d.child(div().px_0p5().text_color(p.text_tertiary).child("›")))
+                                    .when(i > 0, |d| d.child(div().px_0p5().text_color(p.text_tertiary).child(if gpui::layout_rtl() { "‹" } else { "›" })))
                                     .child(
                                         div()
                                             .id(("pane-step", usize::from(is_right) * 4096 + i))
@@ -14767,14 +14775,20 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .relative()
-            // Drop a tab here: it moves into a new window (or merges into this window when dragged from another one).
+            // Drop a tab here: it moves into a new window (or merges into this window when dragged from another one). On an edge it
+            // splits the view instead (discussion 3230).
             .when(self.ext_tab_drag_over, |d| d.bg(p.selection))
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(p.selection))
+            .on_drag_move::<TabDrag>(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, _, cx| this.tab_split_over(ev, cx)))
             .on_drop(cx.listener(|this, d: &TabDrag, window, cx| {
                 hide_tab_drag_popup(cx);
-                this.detach_tab(d.ix, window, cx)
+                match this.tab_split.take() {
+                    Some(to) => this.split_with_tab(d.ix, to, window, cx),
+                    None => this.detach_tab(d.ix, window, cx),
+                }
             }))
-            .child(content);
+            .child(content)
+            .children(self.render_tab_split(&p, cx));
         let main_row: AnyElement = if preview_bottom {
             self.preview_bottom_row(list_slot, shelf, bottom_pane, cx)
         } else {
@@ -16645,9 +16659,11 @@ mod pinned_tab_tests {
         let f = [true, false, false, true, false];
         assert_eq!(others_to_close(&f, 2), vec![1, 4]);
         assert_eq!(others_to_close(&f, 0), vec![1, 2, 4]);
-        assert_eq!(side_to_close(&f, 1, true), vec![2, 4]);
-        assert_eq!(side_to_close(&f, 4, false), vec![1, 2]);
-        assert!(side_to_close(&[true, true, false], 2, false).is_empty(), "nothing to close when only pinned tabs are on that side");
+        assert_eq!(side_to_close(&f, 1, true, false), vec![2, 4]);
+        assert_eq!(side_to_close(&f, 1, false, true), vec![2, 4], "right to left the later tabs are on the left");
+        assert_eq!(side_to_close(&f, 4, true, true), vec![1, 2], "and the earlier ones on the right");
+        assert_eq!(side_to_close(&f, 4, false, false), vec![1, 2]);
+        assert!(side_to_close(&[true, true, false], 2, false, false).is_empty(), "nothing to close when only pinned tabs are on that side");
         assert!(others_to_close(&[true, false], 1).is_empty());
     }
 

@@ -3449,6 +3449,27 @@ impl FolderView {
         let mut menu = Menu::default();
         if !background {
             menu.quick.push(Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
+            // a computer of the Linux Network view: the rows a folder has for opening elsewhere (no shell adds them there)
+            #[cfg(target_os = "linux")]
+            if let Some(uri) = crate::folder_view::network_place(&self.selection_shell()) {
+                let mp = cx.global::<crate::settings::Settings>().menu.clone();
+                let open = |event: fn(Location) -> FolderEvent| {
+                    let uri = uri.clone();
+                    act(&me, move |_, _, cx| cx.emit(FolderEvent::ConnectNetwork(uri.clone(), Some(event))))
+                };
+                if mp.open_in_new_tab {
+                    menu.items.push(Item::action(t!("Yeni sekmede aç"), icon(L::SquarePlus), open(FolderEvent::OpenInNewTab)).hint(crate::keymap_editor::menu_keys("Shift+Enter", cx)));
+                }
+                if mp.open_in_background_tab {
+                    menu.items.push(Item::action(t!("Yeni sekmede arka planda aç"), icon(L::SquarePlus), open(FolderEvent::OpenInBackgroundTab)));
+                }
+                if mp.open_in_new_window {
+                    menu.items.push(Item::action(t!("Yeni pencerede aç"), icon(L::AppWindow), open(FolderEvent::OpenInNewWindow)));
+                }
+                if self.dual {
+                    menu.items.push(Item::action(t!("Diğer panelde aç"), icon(L::Columns2), open(FolderEvent::OpenInOtherPane)));
+                }
+            }
             // (Windows' own "Pin to quick access" pins into File Explorer, not into our sidebar: issue 4348)
             if cx.global::<crate::settings::Settings>().menu.pin && let Some(computer) = computer_to_pin(&self.selection_shell()) {
                 menu.items.push(Item::action(t!("Kenar çubuğuna sabitle"), icon(L::Pin), act(&me, move |v, _, cx| v.pin(computer.clone(), cx))));
