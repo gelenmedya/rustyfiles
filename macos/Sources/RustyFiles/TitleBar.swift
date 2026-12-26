@@ -84,8 +84,10 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
     var menuFor: ((Int) -> NSMenu?)?
     /// A tab dragged to another place in the strip.
     var onMove: ((Int, Int) -> Void)?
-    /// A tab dragged out of the strip: a window of its own where it was let go (screen point).
+    /// A tab dragged out of the strip, now at this screen point: it goes on in a window of its own.
     var onTearOff: ((Int, NSPoint) -> Void)?
+    /// The only tab pressed: until the button is let go, a drag moves the whole window.
+    var onDragWindow: (() -> Void)?
     /// Files dropped on a tab go into its folder; nil: that tab takes none.
     var dropFolder: ((Int) -> URL?)?
     var onDropFiles: ((Int, NSDraggingInfo) -> Bool)?
@@ -94,8 +96,8 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
     private var pressedTerminal: Int?
     /// The terminal button of a folder's tab (Settings › General › Terminal button on tabs).
     var onTerminal: ((Int) -> Void)?
-    /// A tab being dragged: which one, where the press was, and whether it has left the strip.
-    private var dragging: (index: Int, start: NSPoint, out: Bool)?
+    /// A tab being dragged: which one, and where the press was.
+    private var dragging: (index: Int, start: NSPoint)?
     /// The tab files are held over.
     private var dropTab: Int? { didSet { if dropTab != oldValue { needsDisplay = true } } }
 
@@ -104,6 +106,22 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
     private static var height: CGFloat { Metrics.compact ? 28 : 32 }
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    /// The part of the title bar the tabs take, where a press does not move the window. Under a
+    /// title bar AppKit asks this and not `mouseDownCanMoveWindow`, and says "none" for any view
+    /// that is not a control: every tab dragged took the whole window along with it (issue 6073).
+    @objc(_opaqueRectForWindowMoveWhenInTitlebar) private var tabsRect: NSRect {
+        tabs.isEmpty ? .zero : tabRect(0).union(tabRect(tabs.count - 1))
+    }
+
+    /// A tab can be dragged straight out of a window behind another app's.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        let pt = convert(event.locationInWindow, from: nil)
+        // (the first click on a × only brings the window to the front, as before)
+        guard let i = tab(at: pt) else { return false }
+        return !(showsClose(i, hoveredTab: i) && closeRect(i).contains(pt)) && !(showsTerminal(i, hoveredTab: i) && terminalRect(i).contains(pt))
+    }
 
     /// Width every tab gets, and the strip's total width (the "+" button sits right after it).
     var tabWidth: CGFloat {
@@ -156,6 +174,15 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
         guard w.indices.contains(i) else { return .zero }
         let x = 4 + w[..<i].reduce(0) { $0 + $1 + 4 }
         return NSRect(x: x, y: bounds.height - Self.height, width: w[i], height: Self.height)
+    }
+
+    /// The place among the tabs for one of another window held at this screen point, however far
+    /// above or below the strip. `guest`: where that tab is shown already, which does not count.
+    func insertIndex(at screen: NSPoint, guest: Int?) -> Int {
+        guard let window else { return tabs.count }
+        let p = convert(window.convertPoint(fromScreen: screen), from: nil)
+        let rest = tabs.indices.filter { $0 != guest }
+        return rest.firstIndex { p.x < tabRect($0).midX } ?? rest.count
     }
 
     private func closeRect(_ i: Int) -> NSRect {
@@ -292,16 +319,25 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
             return
         }
         onSelect?(i)
-        dragging = (i, pt, false)
+        if tabs.count > 1 {
+            dragging = (i, pt)
+        } else {
+            onDragWindow?()
+            window?.performDrag(with: event)
+        }
     }
 
-    /// Dragging a tab sideways moves it among the others; far enough up or down, it leaves the
-    /// strip and becomes a window of its own when let go (workspace.rs tab drag).
+    /// Dragging a tab sideways moves it among the others; far enough out of the strip it goes on
+    /// in a window of its own, at once: from there on there is one kind of drag, a window by its only tab.
     override func mouseDragged(with event: NSEvent) {
         guard var d = dragging else { return }
         let pt = convert(event.locationInWindow, from: nil)
-        d.out = tabs.count > 1 && abs(pt.y - bounds.midY) > bounds.height + 20
-        if !d.out, abs(pt.x - d.start.x) > 4 {
+        if tabs.count > 1, !bounds.insetBy(dx: -40, dy: -40).contains(pt), let window {
+            dragging = nil
+            onTearOff?(d.index, window.convertPoint(toScreen: event.locationInWindow))
+            return
+        }
+        if abs(pt.x - d.start.x) > 4 {
             let target = tabs.indices.first { pt.x < tabRect($0).maxX + 2 } ?? tabs.count - 1
             if target != d.index {
                 onMove?(d.index, target)
@@ -317,9 +353,6 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
         if let i = pressedTerminal, terminalRect(i).contains(pt) { onTerminal?(i) }
         pressedClose = nil
         pressedTerminal = nil
-        if let d = dragging, d.out, let w = window {
-            onTearOff?(d.index, w.convertPoint(toScreen: event.locationInWindow))
-        }
         dragging = nil
     }
 
