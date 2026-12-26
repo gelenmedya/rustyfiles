@@ -967,6 +967,7 @@ fn save_and_quit(cx: &mut App) {
         return;
     }
     rf_win::handover::trace("quit: leaving, requests are refused from now on");
+    rf_win::explorer_catch::shutdown();
     // Windows that never went through `on_window_should_close` (restart, `quit_all`, a quit deferred by
     // `quit_when_idle`) are still on screen for the settings save and the indexer's shutdown below
     // (up to 2 s on this thread). Hide them now, after the gate: a held-back quit must not hide a
@@ -2373,7 +2374,11 @@ pub fn main() {
         // that cut running copies in half and makes background mode impossible. We decide.
         cx.set_quit_mode(QuitMode::Explicit);
         #[cfg(windows)]
-        cx.on_app_quit(|cx| cx.background_spawn(async { hyperdrive::shutdown() })).detach();
+        cx.on_app_quit(|cx| {
+            rf_win::explorer_catch::shutdown();
+            cx.background_spawn(async { hyperdrive::shutdown() })
+        })
+        .detach();
         cx.on_window_closed(move |cx, id| {
             workspace::save_closed_placement(id, cx);
             last_window::settle(cx, switcher_preview);
@@ -2383,6 +2388,7 @@ pub fn main() {
     });
     rf_win::handover::trace("main: event loop ended");
     rf_win::clipboard::flush_on_exit();
+    rf_win::explorer_catch::shutdown();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {
