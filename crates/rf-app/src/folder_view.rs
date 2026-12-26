@@ -8708,6 +8708,7 @@ impl FolderView {
                 path: path.clone(),
                 folder_size,
                 media,
+                contents: None,
                 git,
                 dark,
                 owner_hwnd,
