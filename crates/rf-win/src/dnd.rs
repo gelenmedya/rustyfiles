@@ -274,12 +274,19 @@ impl DeferredDrop {
 
 fn hglobal_medium(bytes: &[u8]) -> windows::core::Result<windows::Win32::System::Com::STGMEDIUM> {
     use std::mem::ManuallyDrop;
+    use windows::Win32::Foundation::{E_OUTOFMEMORY, GlobalFree};
     use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let p = GlobalLock(h) as *mut u8;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        if p.is_null() {
+            let _ = GlobalFree(Some(h));
+            return Err(windows::core::Error::from(E_OUTOFMEMORY));
+        }
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        }
         let _ = GlobalUnlock(h);
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,

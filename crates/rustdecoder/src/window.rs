@@ -241,12 +241,16 @@ thread_local! {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    const MAX_EVENTS: usize = 1024;
     let push = |e: WindowEvent| SHARED.with(|s| {
         if let Some(s) = s.borrow().as_ref() {
-            let mut q = s.events.lock().unwrap();
+            let mut q = s.events.lock().unwrap_or_else(|e| e.into_inner());
             // moves arrive by the hundred: one in the queue says it all
             if e == WindowEvent::MouseMove && q.back() == Some(&e) {
                 return;
+            }
+            if q.len() >= MAX_EVENTS {
+                q.pop_front();
             }
             q.push_back(e);
         }
@@ -360,12 +364,18 @@ fn window_thread(place: Placement, visible: bool, shared: Arc<Shared>, tx: Sende
                 return;
             }
         };
+        if SHARED.with(|s| s.borrow().as_ref().is_some_and(|sh| sh.stop.load(Ordering::SeqCst))) {
+            let _ = DestroyWindow(hwnd);
+            return;
+        }
         if visible {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         let _ = tx.send(Ok(hwnd.0 as isize));
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while !SHARED.with(|s| s.borrow().as_ref().is_some_and(|sh| sh.stop.load(Ordering::SeqCst)))
+            && GetMessageW(&mut msg, None, 0, 0).as_bool()
+        {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -595,9 +605,32 @@ impl Render {
             self.context.CopyResource(staging, &t.texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|e| format!("Map: {e}"))?;
-            let mut bgra = Vec::with_capacity((t.width * t.height * 4) as usize);
+            let row_bytes = (t.width as usize).checked_mul(4).ok_or_else(|| {
+                self.context.Unmap(staging, 0);
+                "capture row size overflow".to_string()
+            })?;
+            let total = row_bytes.checked_mul(t.height as usize).ok_or_else(|| {
+                self.context.Unmap(staging, 0);
+                "capture size overflow".to_string()
+            })?;
+            if m.pData.is_null() || (m.RowPitch as usize) < row_bytes {
+                self.context.Unmap(staging, 0);
+                return Err(format!("invalid mapped staging buffer (pitch {}, need {row_bytes})", m.RowPitch));
+            }
+            let mut bgra = Vec::new();
+            if bgra.try_reserve_exact(total).is_err() {
+                self.context.Unmap(staging, 0);
+                return Err("capture allocation failed".to_string());
+            }
             for row in 0..t.height as usize {
-                bgra.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), t.width as usize * 4));
+                let off = match row.checked_mul(m.RowPitch as usize) {
+                    Some(v) => v,
+                    None => {
+                        self.context.Unmap(staging, 0);
+                        return Err("capture row offset overflow".to_string());
+                    }
+                };
+                bgra.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(off), row_bytes));
             }
             self.context.Unmap(staging, 0);
             Ok(Capture { width: t.width, height: t.height, bgra })
@@ -723,7 +756,10 @@ impl VideoWindow {
                         let _ = t.join();
                         return Err(Error::Gpu(e));
                     }
-                    Err(_) => return Err(Error::Gpu("window thread did not answer".into())),
+                    Err(_) => {
+                        shared.stop.store(true, Ordering::SeqCst);
+                        return Err(Error::Gpu("window thread did not answer".into()));
+                    }
                 }
             }
         };

@@ -191,17 +191,21 @@ impl Inner {
         s
     }
 
-    /// Seconds of sound (silence from under-runs excluded) played in total.
-    fn played(&self) -> f64 {
-        let mut r = self.ring.lock().unwrap();
-        let d = self.dev.lock().unwrap();
-        let s = (self.device_secs(&d, r.running, r.pos_zero + r.last) - r.pos_zero).max(0.0);
+    fn played_locked(&self, r: &mut Ring, d: &Dev) -> f64 {
+        let s = (self.device_secs(d, r.running, r.pos_zero + r.last) - r.pos_zero).max(0.0);
         let frames = s * d.rate as f64;
         let silent: f64 = r.silence.iter().map(|&(a, n)| (frames - a as f64).clamp(0.0, n as f64)).sum();
         let t = r.cum + (frames - silent) / d.rate as f64;
         let t = t.max(r.last_total());
         r.last = t - r.cum;
         t
+    }
+
+    /// Seconds of sound (silence from under-runs excluded) played in total.
+    fn played(&self) -> f64 {
+        let mut r = self.ring.lock().unwrap();
+        let d = self.dev.lock().unwrap();
+        self.played_locked(&mut r, &d)
     }
 
     /// Moves the clock, the queue and the volume over to a freshly opened stream. The clock
@@ -267,9 +271,23 @@ impl Inner {
     }
 
     fn request_reopen(&self) {
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
         self.reopen.store(true, Ordering::SeqCst);
         unsafe {
             let _ = SetEvent(self.wake.0);
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if !self.wake.0.is_invalid() {
+            // SAFETY: last `Arc<Inner>` dropped, so no `DeviceWatcher` callback can call `SetEvent`.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.wake.0);
+            }
         }
     }
 }
@@ -403,9 +421,6 @@ impl Drop for AudioOutput {
         if let Some(h) = self.thread.lock().ok().and_then(|mut g| g.take()) {
             let _ = h.join();
         }
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.inner.wake.0);
-        }
     }
 }
 
@@ -474,11 +489,13 @@ impl AudioSink for AudioOutput {
     }
 
     fn position(&self) -> Option<f64> {
-        let base = self.inner.ring.lock().unwrap().base_media?;
+        let mut r = self.inner.ring.lock().unwrap();
+        let base = r.base_media?;
+        let d = self.inner.dev.lock().unwrap();
         // `played` counts sound from the output's start; the movie position counts from the
-        // last flush (`cum_flush`)
-        let played = self.inner.played();
-        let at_flush = self.inner.ring.lock().unwrap().cum_flush;
+        // last flush (`cum_flush`). Read atomically under the same lock acquisition.
+        let played = self.inner.played_locked(&mut r, &d);
+        let at_flush = r.cum_flush;
         Some(base + (played - at_flush).max(0.0))
     }
 
@@ -563,17 +580,26 @@ fn open_stream(en: &IMMDeviceEnumerator) -> std::result::Result<Stream, String> 
         let wf = *mix;
         let tag = wf.wFormatTag;
         let bits = wf.wBitsPerSample;
-        let format = if tag == 3 || (tag == 0xFFFE && {
-            let ext = &*(mix as *const WAVEFORMATEXTENSIBLE);
-            ext.SubFormat.data1 == 3
-        }) {
+        const EXT_MIN_CB: usize = size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>();
+        let ext_subtype = if tag == 0xFFFE && wf.cbSize as usize >= EXT_MIN_CB {
+            // SAFETY: driver reported cbSize >= size diff for WAVEFORMATEXTENSIBLE.
+            Some(std::ptr::read_unaligned(mix as *const WAVEFORMATEXTENSIBLE).SubFormat)
+        } else {
+            None
+        };
+        const KSDATAFORMAT_SUBTYPE_PCM: windows_core::GUID = windows_core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+        const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows_core::GUID = windows_core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+        let format = if tag == 3 || ext_subtype == Some(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) {
             (bits == 32).then_some(SampleFormat::F32)
-        } else if tag == 1 || tag == 0xFFFE {
+        } else if tag == 1 || ext_subtype == Some(KSDATAFORMAT_SUBTYPE_PCM) {
             (bits == 16).then_some(SampleFormat::I16)
         } else {
             None
         };
         let (rate, channels) = (wf.nSamplesPerSec, wf.nChannels as usize);
+        if rate == 0 || channels == 0 {
+            return Err("device reported zero sample rate or channel count".into());
+        }
         // A device whose mix format is neither 32-bit float nor 16-bit PCM (24- or 32-bit integer: common on headphones, USB and
         // HDMI outputs) is given 32-bit float at its own rate and channels, and the audio engine converts. WHY (issue 660:
         // "DirectLook: no audio"; it played through the TV, not through the headphones, and DirectLook was not even in the
@@ -682,27 +708,45 @@ fn fill(inner: &Inner, st: &Stream, max_frames: u32) -> bool {
         if muted || have == 0 {
             flags |= AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
         }
+        let Some(total_samples) = n.checked_mul(channels) else {
+            let _ = st.render.ReleaseBuffer(max_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+            return false;
+        };
+        if p.is_null() {
+            let _ = st.render.ReleaseBuffer(max_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+            return false;
+        }
         match st.format {
             SampleFormat::F32 => {
-                let out = std::slice::from_raw_parts_mut(p as *mut f32, n * channels);
+                if !(p as usize).is_multiple_of(align_of::<f32>()) {
+                    let _ = st.render.ReleaseBuffer(max_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+                    return false;
+                }
+                let out = std::slice::from_raw_parts_mut(p as *mut f32, total_samples);
                 if flags != 0 {
                     out.fill(0.0);
                 } else {
-                    for (o, s) in out.iter_mut().zip(&tmp) {
+                    let copied = tmp.len().min(out.len());
+                    for (o, s) in out[..copied].iter_mut().zip(&tmp[..copied]) {
                         *o = (s * gain).clamp(-1.0, 1.0);
                     }
-                    out[tmp.len()..].fill(0.0);
+                    out[copied..].fill(0.0);
                 }
             }
             SampleFormat::I16 => {
-                let out = std::slice::from_raw_parts_mut(p as *mut i16, n * channels);
+                if !(p as usize).is_multiple_of(align_of::<i16>()) {
+                    let _ = st.render.ReleaseBuffer(max_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+                    return false;
+                }
+                let out = std::slice::from_raw_parts_mut(p as *mut i16, total_samples);
                 if flags != 0 {
                     out.fill(0);
                 } else {
-                    for (o, s) in out.iter_mut().zip(&tmp) {
+                    let copied = tmp.len().min(out.len());
+                    for (o, s) in out[..copied].iter_mut().zip(&tmp[..copied]) {
                         *o = ((s * gain).clamp(-1.0, 1.0) * 32767.0).round() as i16;
                     }
-                    out[tmp.len()..].fill(0);
+                    out[copied..].fill(0);
                 }
             }
         }

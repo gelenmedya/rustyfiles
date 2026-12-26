@@ -63,7 +63,13 @@ impl Drop for Lease {
         if let Some(g) = self.0.take() {
             // what the video released is freed now (D3D11 destroys on the next flush)
             unsafe { g.context.Flush() };
-            IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.push(g);
+            // Never return a device-removed/TDR'd GPU device to the idle pool.
+            if unsafe { g.device.GetDeviceRemovedReason().is_ok() } {
+                let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+                if idle.0.len() < 8 {
+                    idle.0.push(g);
+                }
+            }
         }
     }
 }
@@ -436,22 +442,37 @@ impl HwDecoder {
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             gpu("Map", g.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m)))?;
             let high = self.format == DXGI_FORMAT_P010;
+            let sample_bytes = if high { 2usize } else { 1usize };
             let (l, r, t, b) = crop;
-            let (w, h) = (coded.0 - l - r, coded.1 - t - b);
-            let base = m.pData as *const u8;
+            let w = coded.0.checked_sub(l).and_then(|v| v.checked_sub(r));
+            let h = coded.1.checked_sub(t).and_then(|v| v.checked_sub(b));
+            let (Some(w), Some(h)) = (w, h) else {
+                g.context.Unmap(staging, 0);
+                return Err(Error::Invalid("invalid crop dimensions"));
+            };
             let pitch = m.RowPitch as usize;
+            let needed_pitch = (self.width as usize).saturating_mul(sample_bytes);
+            if m.pData.is_null()
+                || l.saturating_add(w) > self.width
+                || t.saturating_add(h) > self.height
+                || pitch < needed_pitch
+            {
+                g.context.Unmap(staging, 0);
+                return Err(Error::Gpu("mapped staging texture bounds invalid".into()));
+            }
+            let base = m.pData as *const u8;
             let sample = |row: usize, col: usize, plane_row0: usize| -> u16 {
-                let p = base.add((plane_row0 + row) * pitch + col * if high { 2 } else { 1 });
+                let p = base.add((plane_row0 + row) * pitch + col * sample_bytes);
                 if high { u16::from_le_bytes([*p, *p.add(1)]) >> 6 } else { *p as u16 }
             };
-            let mut y = Vec::with_capacity((w * h) as usize);
+            let mut y = Vec::with_capacity((w as usize).saturating_mul(h as usize));
             for row in 0..h as usize {
                 for col in 0..w as usize {
                     y.push(sample(row + t as usize, col + l as usize, 0));
                 }
             }
             let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-            let mut uv = Vec::with_capacity((cw * ch * 2) as usize);
+            let mut uv = Vec::with_capacity((cw as usize).saturating_mul(ch as usize).saturating_mul(2));
             for row in 0..ch as usize {
                 for col in 0..(cw * 2) as usize {
                     uv.push(sample(row + t as usize / 2, col + l as usize, self.height as usize));

@@ -49,9 +49,25 @@ pub(crate) unsafe fn alloc(bytes: &[u8]) -> anyhow::Result<HGLOBAL> {
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let p = GlobalLock(h) as *mut u8;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        if p.is_null() {
+            let _ = GlobalFree(Some(h));
+            anyhow::bail!("GlobalLock returned null");
+        }
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        }
         let _ = GlobalUnlock(h);
         Ok(h)
+    }
+}
+
+unsafe fn set_data_or_free(fmt: u32, h: HGLOBAL) -> anyhow::Result<()> {
+    unsafe {
+        if let Err(e) = SetClipboardData(fmt, Some(HANDLE(h.0))) {
+            let _ = GlobalFree(Some(h));
+            return Err(e.into());
+        }
+        Ok(())
     }
 }
 
@@ -104,27 +120,27 @@ pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Resu
     unsafe {
         EmptyClipboard()?;
         let h = alloc(&bytes)?;
-        SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
+        set_data_or_free(CF_HDROP.0 as u32, h)?;
         let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
-        let h2 = alloc(&effect.to_le_bytes())?;
-        SetClipboardData(fmt, Some(HANDLE(h2.0)))?;
+        if fmt != 0 {
+            let h2 = alloc(&effect.to_le_bytes())?;
+            set_data_or_free(fmt, h2)?;
+        }
         // CorelDRAW needs the shell's single-file Unicode name to enable Paste.
         if kind == Transfer::Copy && paths.len() == 1 {
             let fmt = RegisterClipboardFormatW(w!("FileNameW"));
             // Reuse the UTF-16 path, omitting the header and the file list's extra NUL.
             let filename = &bytes[std::mem::size_of::<DROPFILES>()..bytes.len() - 2];
-            if fmt != 0 && let Ok(name) = alloc(filename)
-                && SetClipboardData(fmt, Some(HANDLE(name.0))).is_err()
-            {
-                let _ = GlobalFree(Some(name));
+            if fmt != 0 && let Ok(name) = alloc(filename) {
+                let _ = set_data_or_free(fmt, name);
             }
         }
         // Without the item list Explorer's menus only offer a plain Paste: no "Paste shortcut" on the desktop or in a folder.
         // (best effort: a clipboard without it still pastes files)
         if let Some(cida) = shell_id_list(paths) {
             let fmt = RegisterClipboardFormatW(w!("Shell IDList Array"));
-            if let Ok(h3) = alloc(&cida) {
-                let _ = SetClipboardData(fmt, Some(HANDLE(h3.0)));
+            if fmt != 0 && let Ok(h3) = alloc(&cida) {
+                let _ = set_data_or_free(fmt, h3);
             }
         }
     }
@@ -363,15 +379,42 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     // (a plain 40-byte header with bit fields carries its three masks after it; a V4/V5 header holds them inside)
+    let masks = if compression == 3 && bits == 32 {
+        let mo = if size == 40 || size >= 52 { 40 } else { return None };
+        let r = u32_at(mo)?;
+        let g = u32_at(mo + 4)?;
+        let b = u32_at(mo + 8)?;
+        let a = if size >= 56 { u32_at(52).unwrap_or(0) } else { 0 };
+        if r == 0 || g == 0 || b == 0 {
+            return None;
+        }
+        Some((r, g, b, a))
+    } else {
+        None
+    };
     let start = size + if compression == 3 && size == 40 { 12 } else { 0 } + colors_used.min(256) * 4;
     let stride = (w * bits).div_ceil(32) * 4;
     let px = dib.get(start..start.checked_add(stride.checked_mul(h)?)?)?;
+    let chan = |v: u32, m: u32| -> u8 {
+        if m == 0 { return 0; }
+        let shift = m.trailing_zeros();
+        let max = m >> shift;
+        let val = (v & m) >> shift;
+        if max == 255 { val as u8 } else { ((val as u64 * 255) / max as u64) as u8 }
+    };
     let mut rgba = Vec::with_capacity(w * h * 4);
     for row in 0..h {
         let src = if top_down { row } else { h - 1 - row };
         let line = &px[src * stride..src * stride + stride];
         if bits == 32 {
-            rgba.extend(line[..w * 4].chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+            if let Some((rm, gm, bm, am)) = masks {
+                for p in line[..w * 4].chunks_exact(4) {
+                    let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                    rgba.extend_from_slice(&[chan(v, rm), chan(v, gm), chan(v, bm), if am == 0 { 255 } else { chan(v, am) }]);
+                }
+            } else {
+                rgba.extend(line[..w * 4].chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+            }
         } else {
             rgba.extend(line[..w * 3].chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]));
         }
@@ -390,14 +433,23 @@ pub fn get_files(owner: HWND) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>
     let _g = open(owner)?;
     unsafe {
         let h = GetClipboardData(CF_HDROP.0 as u32)?;
+        if h.0.is_null() {
+            return Ok(None);
+        }
         let hdrop = HDROP(h.0);
         let n = DragQueryFileW(hdrop, u32::MAX, None);
-        let mut out = Vec::with_capacity(n as usize);
+        let mut out = Vec::with_capacity((n as usize).min(200_000));
         for i in 0..n {
             let len = DragQueryFileW(hdrop, i, None) as usize;
+            if len == 0 || len > 32_768 {
+                continue;
+            }
             let mut buf = vec![0u16; len + 1];
-            DragQueryFileW(hdrop, i, Some(&mut buf));
-            out.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            let copied = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+            if copied == 0 {
+                continue;
+            }
+            out.push(PathBuf::from(String::from_utf16_lossy(&buf[..copied.min(len)])));
         }
         let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
         let mut kind = Transfer::Copy;
@@ -449,9 +501,11 @@ pub fn set_image(owner: HWND, w: u32, h: u32, rgba: &[u8], png: &[u8]) -> anyhow
     let _g = open(owner)?;
     unsafe {
         EmptyClipboard()?;
-        SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(alloc(&dib)?.0)))?;
+        set_data_or_free(CF_DIB.0 as u32, alloc(&dib)?)?;
         let fmt = RegisterClipboardFormatW(w!("PNG"));
-        SetClipboardData(fmt, Some(HANDLE(alloc(png)?.0)))?;
+        if fmt != 0 && !png.is_empty() {
+            set_data_or_free(fmt, alloc(png)?)?;
+        }
     }
     Ok(())
 }

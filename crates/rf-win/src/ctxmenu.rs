@@ -117,6 +117,7 @@ fn menu_for_items(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContextMenu
 }
 
 fn menu_across_folders(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContextMenu> {
+    anyhow::ensure!(!items.is_empty(), "no items");
     use std::mem::ManuallyDrop;
     use windows::Win32::UI::Shell::{DEFCONTEXTMENU, IQueryAssociations, SHBindToParent, SHCreateDefaultContextMenu, SHGetDesktopFolder};
     let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
@@ -125,6 +126,7 @@ fn menu_across_folders(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContex
         let sf: IShellFolder = SHBindToParent(abs[0].0, Some(&mut last))?;
         sf.GetUIObjectOf(owner, &[last as *const ITEMIDLIST], None)?
     };
+    let assoc_unk: windows::core::IUnknown = assoc.cast()?;
     let desktop = unsafe { SHGetDesktopFolder()? };
     let mut full: Vec<*mut ITEMIDLIST> = abs.iter().map(|p| p.0).collect();
     let mut dcm = DEFCONTEXTMENU {
@@ -134,7 +136,7 @@ fn menu_across_folders(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContex
         psf: ManuallyDrop::new(Some(desktop)),
         cidl: full.len() as u32,
         apidl: full.as_mut_ptr(),
-        punkAssociationInfo: ManuallyDrop::new(Some(assoc.cast()?)),
+        punkAssociationInfo: ManuallyDrop::new(Some(assoc_unk)),
         cKeys: 0,
         aKeys: std::ptr::null(),
     };
@@ -704,11 +706,12 @@ pub fn fill_deferred(session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> 
     // The session's parts are copied out and SESSIONS is let go before any handler runs: a handler that pumps messages (the same
     // reason `keep_session` drops outside the borrow) can re-enter `build` and `keep_session`, and that borrow_mut panicked with
     // "already borrowed" while this one was held (issue 4630, right click on an app of shell:AppsFolder, "Show more options").
-    let (cm, deferred, ext) = SESSIONS.with(|v| {
-        let v = v.borrow();
-        let s = v.iter().find(|s| s.id == session).ok_or_else(|| anyhow::anyhow!("menu session expired"))?;
-        Ok::<_, anyhow::Error>((s.cm.clone(), s.deferred.clone(), s.ext.clone()))
-    })?;
+    // Take the session out of SESSIONS so handlers that pump STA messages (issue 4630) cannot
+    // re-entrantly borrow_mut SESSIONS or evict/DestroyMenu this session's deferred HMENUs.
+    let s = take_session(session).ok_or_else(|| anyhow::anyhow!("menu session expired"))?;
+    let cm = s.cm.clone();
+    let deferred = s.deferred.clone();
+    let ext = s.ext.clone();
     let cm3: Option<IContextMenu3> = cm.cast().ok();
     let cm2: Option<IContextMenu2> = cm.cast().ok();
     let mut out = Vec::new();
@@ -723,6 +726,7 @@ pub fn fill_deferred(session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> 
             out.push((k as u8, children));
         }
     }
+    keep_session(s);
     // a submenu filled now may have loaded handlers of its own: kept loaded as well (issue 605)
     crate::extpin::pin_loaded();
     Ok(out)
@@ -875,6 +879,7 @@ fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> a
 /// Runs command `id` of session `session` (from [`build`]). `screen` is where the menu was
 /// opened (some handlers place their UI there). Call on the shell STA thread.
 pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow::Result<MenuOutcome> {
+    anyhow::ensure!((1..=0x7FFF).contains(&id), "invalid menu command id {id}");
     let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };

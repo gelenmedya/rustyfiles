@@ -305,6 +305,9 @@ impl AudioDecoder {
             return self.group_block();
         }
         let ch = self.info.channels as usize;
+        if ch == 0 || self.info.sample_rate == 0 {
+            return Err(Error::Invalid("audio stream has zero channels or sample rate"));
+        }
         loop {
             let have = (self.pending.len() / ch).saturating_sub(self.pending_off);
             if have == 0 {
@@ -313,24 +316,24 @@ impl AudioDecoder {
                 }
                 continue;
             }
-            let start = self.pending_start + self.pending_off as i64;
+            let start = self.pending_start.saturating_add(self.pending_off as i64);
             let mut n = have.min(BLOCK_FRAMES);
             if let Some(e) = self.end_frame {
                 if start >= e {
                     return Ok(None);
                 }
-                n = n.min((e - start) as usize);
+                n = n.min(e.saturating_sub(start).max(0) as usize);
             }
-            if start + (n as i64) <= self.skip_frame {
+            if start.saturating_add(n as i64) <= self.skip_frame {
                 self.pending_off += n;
                 continue;
             }
-            let cut = (self.skip_frame - start).max(0) as usize;
+            let cut = (self.skip_frame.saturating_sub(start).max(0) as usize).min(n);
             let from = self.pending_off + cut;
             let n = n - cut;
             let samples = self.pending[from * ch..(from + n) * ch].to_vec();
             self.pending_off = from + n;
-            return Ok(Some(AudioBlock { pts: (start + cut as i64) as f64 / self.info.sample_rate as f64, samples }));
+            return Ok(Some(AudioBlock { pts: start.saturating_add(cut as i64) as f64 / self.info.sample_rate as f64, samples }));
         }
     }
 
@@ -820,6 +823,9 @@ mod mft {
                 t.SetOutputType(0, &o, 0).map_err(e("output type"))?;
                 let out_rate = o.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate);
                 let out_ch = o.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(channels as u32);
+                if out_rate == 0 || out_ch == 0 || out_ch > u16::MAX as u32 {
+                    return Err(Error::Invalid("audio decoder reported invalid output format"));
+                }
                 t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(e("begin"))?;
                 t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(e("start"))?;
                 let info = t.GetOutputStreamInfo(0).map_err(e("stream info"))?;
@@ -834,13 +840,20 @@ mod mft {
 
         /// Gives the decoder one packet.
         pub fn push(&mut self, packet: &[u8], time: i64, duration: i64) -> Result<()> {
+            let pkt_len = u32::try_from(packet.len()).map_err(|_| Error::Invalid("audio packet exceeds u32::MAX"))?;
             unsafe {
-                let buf = MFCreateMemoryBuffer(packet.len().max(1) as u32).map_err(|e| gpu_err("buffer", e))?;
+                let buf = MFCreateMemoryBuffer(pkt_len.max(1)).map_err(|e| gpu_err("buffer", e))?;
                 let mut p = std::ptr::null_mut();
                 buf.Lock(&mut p, None, None).map_err(|e| gpu_err("lock", e))?;
-                std::ptr::copy_nonoverlapping(packet.as_ptr(), p, packet.len());
+                if p.is_null() {
+                    let _ = buf.Unlock();
+                    return Err(Error::Invalid("audio buffer lock returned null"));
+                }
+                if !packet.is_empty() {
+                    std::ptr::copy_nonoverlapping(packet.as_ptr(), p, packet.len());
+                }
                 buf.Unlock().map_err(|e| gpu_err("unlock", e))?;
-                buf.SetCurrentLength(packet.len() as u32).map_err(|e| gpu_err("length", e))?;
+                buf.SetCurrentLength(pkt_len).map_err(|e| gpu_err("length", e))?;
                 let s = MFCreateSample().map_err(|e| gpu_err("sample", e))?;
                 s.AddBuffer(&buf).map_err(|e| gpu_err("add buffer", e))?;
                 // some transforms refuse a sample that has no duration
@@ -887,7 +900,11 @@ mod mft {
                             let buf = sample.ConvertToContiguousBuffer().map_err(|e| gpu_err("output buffer", e))?;
                             let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
                             buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| gpu_err("lock output", e))?;
-                            let bytes = std::slice::from_raw_parts(p, len as usize).to_vec();
+                            if p.is_null() && len > 0 {
+                                let _ = buf.Unlock();
+                                return Err(Error::Invalid("audio output buffer lock returned null"));
+                            }
+                            let bytes = if p.is_null() { Vec::new() } else { std::slice::from_raw_parts(p, len as usize).to_vec() };
                             buf.Unlock().map_err(|e| gpu_err("unlock output", e))?;
                             let mut pcm = Vec::with_capacity(bytes.len() / 4);
                             super::convert_pcm(&bytes, self.bits as u16, self.float, false, &mut pcm);
@@ -902,8 +919,13 @@ mod mft {
                                 return Err(Error::Unsupported("audio decoder offers no PCM output"));
                             };
                             self.t.SetOutputType(0, &c, 0).map_err(|e| gpu_err("output type", e))?;
-                            self.rate = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(self.rate);
-                            self.channels = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(self.channels as u32) as u16;
+                            let new_rate = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(self.rate);
+                            let new_ch = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(self.channels as u32);
+                            if new_rate == 0 || new_ch == 0 || new_ch > u16::MAX as u32 {
+                                return Err(Error::Invalid("audio decoder stream change reported invalid format"));
+                            }
+                            self.rate = new_rate;
+                            self.channels = new_ch as u16;
                             self.bits = bits;
                             self.float = float;
                         }

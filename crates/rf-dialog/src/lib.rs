@@ -64,10 +64,16 @@ mod com {
 
     /// comdlg32.dll's own `DllGetClassObject` (our HKCU registration would otherwise point CoCreateInstance back at us).
     fn comdlg32_class_object() -> Result<DllGetClassObjectFn> {
+        static FN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        if let Some(&addr) = FN.get() {
+            return Ok(unsafe { std::mem::transmute::<usize, DllGetClassObjectFn>(addr) });
+        }
         unsafe {
             let lib = LoadLibraryW(w!("comdlg32.dll"))?;
             let f = GetProcAddress(lib, windows::core::s!("DllGetClassObject")).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-            Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, DllGetClassObjectFn>(f))
+            let addr = f as usize;
+            let _ = FN.set(addr);
+            Ok(std::mem::transmute::<usize, DllGetClassObjectFn>(addr))
         }
     }
 
@@ -191,7 +197,7 @@ mod com {
         file_name: String,
         /// The app added its own controls: only the real dialog can show them.
         customized: bool,
-        sinks: Vec<(u32, IFileDialogEvents)>,
+        sinks: Vec<(u32, IFileDialogEvents, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
         /// The properties the app gave with SetProperties (a save dialog hands them back).
         properties: Option<IPropertyStore>,
         /// Picked in rustyfiles (None: not shown by us, the real dialog has the answer).
@@ -231,8 +237,9 @@ mod com {
     /// call a relay that points at freed memory). Each app sink still advised is unadvised here.
     impl Drop for Dialog {
         fn drop(&mut self) {
-            let cookies: Vec<u32> = self.st.get_mut().sinks.drain(..).map(|(c, _)| c).collect();
-            for c in cookies {
+            let entries: Vec<(u32, _, std::sync::Arc<std::sync::atomic::AtomicBool>)> = self.st.get_mut().sinks.drain(..).collect();
+            for (c, _, alive) in entries {
+                alive.store(false, std::sync::atomic::Ordering::Release);
                 // SAFETY: `real` is alive until this struct is gone, and the cookie came from its own Advise
                 let _ = unsafe { self.real.Unadvise(c) };
             }
@@ -376,7 +383,7 @@ mod com {
         fn folder_label(&self) -> String {
             let (sinks, before, plain_open) = {
                 let st = self.st.borrow();
-                (st.sinks.iter().map(|(_, s)| s.clone()).collect::<Vec<IFileDialogEvents>>(), st.ok_label.clone(), !self.save && st.options.0 & FOS_PICKFOLDERS.0 == 0)
+                (st.sinks.iter().map(|(_, s, _)| s.clone()).collect::<Vec<IFileDialogEvents>>(), st.ok_label.clone(), !self.save && st.options.0 & FOS_PICKFOLDERS.0 == 0)
             };
             if !plain_open || sinks.is_empty() {
                 return String::new();
@@ -448,7 +455,7 @@ mod com {
             // An app that takes a folder too is not told: after a folder change the JetBrains runtime takes a cancelled dialog
             // for use the folder that was open, so cancelling in GoLand opened the starting folder as a project (issue 4300).
             {
-                let sinks: Vec<IFileDialogEvents> = self.st.borrow().sinks.iter().map(|(_, s)| s.clone()).collect();
+                let sinks: Vec<IFileDialogEvents> = self.st.borrow().sinks.iter().map(|(_, s, _)| s.clone()).collect();
                 if req.folder_label.is_empty()
                     && !sinks.is_empty()
                     && let Ok(me) = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>()
@@ -504,7 +511,7 @@ mod com {
             // The app may still refuse the choice: only S_FALSE from OnFileOk does that. Anything else accepts, as in Windows'
             // dialog: Chrome's sinks answer E_NOTIMPL, which windows-rs would report as an error.
             let me: IFileDialog = self.to_interface::<IFileOpenDialog>().cast()?;
-            let sinks: Vec<IFileDialogEvents> = self.st.borrow().sinks.iter().map(|(_, s)| s.clone()).collect();
+            let sinks: Vec<IFileDialogEvents> = self.st.borrow().sinks.iter().map(|(_, s, _)| s.clone()).collect();
             // The folder the pick was made in is told first, as Windows' dialog tells every folder it goes to (OnFolderChanging).
             // WHY (issue 1107, Free Download Manager: "the path in FDM still doesn't update" after 1.1.2; the reporter found it in Qt's
             // source): Qt 6's dialog keeps its `currentFolder` only from OnFolderChanging, and FDM reads that, not the selection, so
@@ -623,14 +630,27 @@ mod com {
             // Windows' dialog is given a relay: what it tells the sink names THIS object, the one the app holds (see `Relay`)
             let me = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>()?;
             let me_custom = self.to_interface::<IFileDialogCustomize>();
-            let relay: IFileDialogEvents = Relay { app: s.clone(), me: me.as_raw(), me_custom: me_custom.as_raw() }.into();
+            let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let relay: IFileDialogEvents = Relay { app: s.clone(), me: me.as_raw(), me_custom: me_custom.as_raw(), alive: alive.clone() }.into();
             let cookie = unsafe { self.real.Advise(&relay)? };
-            self.st.borrow_mut().sinks.push((cookie, s.clone()));
+            self.st.borrow_mut().sinks.push((cookie, s.clone(), alive));
             Ok(cookie)
         }
         fn Unadvise(&self, cookie: u32) -> Result<()> {
             trace("Unadvise");
-            self.st.borrow_mut().sinks.retain(|(c, _)| *c != cookie);
+            let removed: Vec<_> = {
+                let mut st = self.st.borrow_mut();
+                let mut kept = Vec::with_capacity(st.sinks.len());
+                let mut gone = Vec::new();
+                for entry in st.sinks.drain(..) {
+                    if entry.0 == cookie { gone.push(entry); } else { kept.push(entry); }
+                }
+                st.sinks = kept;
+                gone
+            };
+            for (_, _, alive) in removed {
+                alive.store(false, std::sync::atomic::Ordering::Release);
+            }
             unsafe { self.real.Unadvise(cookie) }
         }
         fn SetOptions(&self, fos: FILEOPENDIALOGOPTIONS) -> Result<()> {
@@ -825,11 +845,12 @@ mod com {
     ///
     /// `me` and `me_custom` are not counted references: the wrapper owns Windows' dialog, which owns this relay, so the wrapper outlives
     /// every call made here (a counted one would keep the three alive for ever).
-    #[implement(IFileDialogEvents, IFileDialogControlEvents)]
+    #[implement(IFileDialogEvents, IFileDialogControlEvents, Agile = false)]
     struct Relay {
         app: IFileDialogEvents,
         me: *mut c_void,
         me_custom: *mut c_void,
+        alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     /// An HRESULT as the `Result` of an implemented method, keeping a success code other than S_OK (an OnFileOk's S_FALSE refuses the
@@ -1187,7 +1208,7 @@ mod com {
             let sink: IFileDialogEvents = Remembers { told: told.clone() }.into();
             let theirs = real_dialog(&FileSaveDialog).unwrap();
             let relay: IFileDialogEvents =
-                Relay { app: sink, me: mine.as_raw(), me_custom: dialog.cast::<IFileDialogCustomize>().unwrap().as_raw() }.into();
+                Relay { app: sink, me: mine.as_raw(), me_custom: dialog.cast::<IFileDialogCustomize>().unwrap().as_raw(), alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) }.into();
             // Windows' dialog calls the relay with ITSELF
             let ok = unsafe { (Interface::vtable(&relay).OnFileOk)(Interface::as_raw(&relay), Interface::as_raw(&theirs)) };
             let _ = unsafe { relay.OnTypeChange(&theirs) };
