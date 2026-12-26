@@ -51,7 +51,7 @@ impl FolderView {
     /// Whether an input method may write in the list now: where typed letters look for a name.
     fn takes_input_method(&self, cx: &App) -> bool {
         self.renaming.is_none()
-            && !matches!(self.location(), Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew | Location::RecycleBin)
+            && !matches!(self.location(), Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::Box | Location::WhatsNew | Location::RecycleBin)
             && crate::keymap_editor::capturing(cx).is_none()
             && writes_with_input_method(cx.keyboard_layout().id())
     }

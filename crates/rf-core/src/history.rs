@@ -25,6 +25,8 @@ pub enum Location {
     DiskUsage(PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
+    /// The desktop collection box: desktop items and the collection library, by category.
+    Box,
     /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
     WhatsNew,
 }
@@ -59,6 +61,8 @@ impl Location {
             }
             // (HyperDownload's page, as a saved session names it)
             "rustyfiles:downloads" => Some(Location::Downloads),
+            // (the desktop collection box, as a saved session names it)
+            "rustyfiles:box" => Some(Location::Box),
             // (the Settings page, as a saved session names it)
             "rustyfiles:settings" => Some(Location::Settings),
             _ => None,
@@ -146,7 +150,7 @@ impl Location {
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
             Location::DiskUsage(p) => Some(Location::Path(p.clone())),
-            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::WhatsNew => {
+            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::Box | Location::WhatsNew => {
                 Some(Location::Home)
             }
             Location::Shell { parsing, .. } if Self::from_saved_search_file(Path::new(parsing)).is_some() => {
@@ -172,6 +176,7 @@ impl Location {
             Location::Shell { name, .. } => name.clone(),
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
+            Location::Box => "Kutu".into(),
             Location::WhatsNew => "Yenilikler".into(),
             Location::Path(p) => display_name(p),
         }
@@ -447,6 +452,9 @@ mod tests {
         assert_eq!(Location::from_shell_name("shell:RecycleBinFolder"), Some(Location::RecycleBin));
         assert_eq!(Location::from_shell_name("shell:MyComputerFolder"), Some(Location::this_pc()));
         assert_eq!(Location::from_shell_name("::{679F85CB-0220-4080-B29B-5540CC05AAB6}"), Some(Location::Home));
+        // (the pages a saved session names)
+        assert_eq!(Location::from_shell_name("rustyfiles:box"), Some(Location::Box));
+        assert_eq!(Location::Box.parent(), Some(Location::Home));
         // Control Panel etc. stay with Explorer
         assert_eq!(Location::from_shell_name("::{26EE0668-A00A-44D7-9371-BEB064C98683}"), None);
         assert_eq!(Location::from_shell_name(r"C:\Windows"), None);

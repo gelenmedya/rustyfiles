@@ -1,0 +1,13 @@
+[package]
+name = "rf-box"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Desktop collection box: category rules, classification and the physical move operations (from DCX)"
+
+[dependencies]
+rf-win.workspace = true
+serde.workspace = true
+toml.workspace = true
+chrono.workspace = true
