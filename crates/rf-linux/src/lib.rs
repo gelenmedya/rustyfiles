@@ -17,6 +17,7 @@ pub mod ffmpeg_video;
 mod inotify;
 pub mod indexer;
 pub mod lockers;
+pub mod maintenance;
 pub mod gvfs;
 // SFTP (issue 1379), camera embedded thumbnails, and the translator of the shared crates' texts (issue 1225):
 // the Windows build's own pure-Rust code, shared directly on Linux.
