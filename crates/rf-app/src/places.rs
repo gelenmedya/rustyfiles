@@ -453,6 +453,80 @@ pub fn note_arrivals(items: &[PathBuf]) {
     }
 }
 
+/// The downloads and noted arrivals at or under `sources`, each with the time Home's recent list gives it: what a move of them has to
+/// carry along (asked before the move, while they are still there).
+pub fn arrivals_under(sources: &[PathBuf]) -> Vec<(PathBuf, i64)> {
+    let since = ms_of(std::time::SystemTime::now()) - ARRIVAL_DAYS * 86_400_000;
+    let mut known: Vec<(PathBuf, i64)> = with_arrivals(|l| l.iter().filter(|(_, at)| *at >= since).cloned().collect());
+    // (Downloads is read only when something leaves it)
+    if let Some(dir) = rf_win::known::KnownFolder::Downloads.path()
+        && recent_probe_allowed(&dir)
+        && sources.iter().any(|s| s.starts_with(&dir))
+    {
+        known.extend(arrived_in(&dir, since).into_iter().map(|r| (r.target, r.used_ms)));
+    }
+    known.retain(|(p, _)| sources.iter().any(|s| p.starts_with(s)));
+    known
+}
+
+/// Home's recent list follows a move: what was in it (`recent`, from [`arrivals_under`]) is noted where it went (`moves`, from and to).
+pub fn follow_moves(recent: &[(PathBuf, i64)], moves: &[(PathBuf, PathBuf)]) {
+    if recent.is_empty() || moves.is_empty() {
+        return;
+    }
+    let text = with_arrivals(|list| {
+        moved_arrivals(list, recent, moves);
+        serde_json::to_string(list).ok()
+    });
+    if let (Some(t), Some(p)) = (text, arrivals_file()) {
+        let _ = std::fs::write(p, t);
+    }
+}
+
+/// [`follow_moves`] on the list itself. An item keeps its time: moving a download of last week does not make it the newest. Pure.
+fn moved_arrivals(list: &mut Vec<(PathBuf, i64)>, recent: &[(PathBuf, i64)], moves: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moves {
+        // (in both lists, a download copied from elsewhere: the newest time, as the recent list shows it)
+        let Some(at) = recent.iter().filter(|(p, _)| p == from).map(|(_, at)| *at).max() else { continue };
+        list.retain(|(p, _)| p != from && p != to);
+        list.push((to.clone(), at));
+    }
+    list.sort_by(|a, b| b.1.cmp(&a.1));
+    list.truncate(ARRIVALS_KEPT);
+}
+
+#[cfg(test)]
+mod moved_arrivals_tests {
+    use std::path::PathBuf;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn a_moved_download_is_noted_at_its_new_place_with_its_own_time() {
+        let mut list = vec![(p("C:/pics/newer.png"), 30)];
+        super::moved_arrivals(&mut list, &[(p("C:/dl/a.pdf"), 10)], &[(p("C:/dl/a.pdf"), p("C:/work/a.pdf"))]);
+        assert_eq!(list, [(p("C:/pics/newer.png"), 30), (p("C:/work/a.pdf"), 10)]);
+    }
+
+    #[test]
+    fn moved_on_again_it_is_listed_once() {
+        let mut list = vec![(p("C:/work/a.pdf"), 10)];
+        let recent = list.clone();
+        super::moved_arrivals(&mut list, &recent, &[(p("C:/work/a.pdf"), p("C:/done/a.pdf"))]);
+        assert_eq!(list, [(p("C:/done/a.pdf"), 10)]);
+    }
+
+    #[test]
+    fn an_old_file_moved_along_with_a_download_is_not_noted() {
+        let mut list = Vec::new();
+        let moves = [(p("C:/dl/a.pdf"), p("C:/work/a.pdf")), (p("C:/dl/old.pdf"), p("C:/work/old.pdf"))];
+        super::moved_arrivals(&mut list, &[(p("C:/dl/a.pdf"), 10)], &moves);
+        assert_eq!(list, [(p("C:/work/a.pdf"), 10)]);
+    }
+}
+
 /// The noted arrivals still on the disk and still recent.
 fn arrivals() -> Vec<Recent> {
     let since = ms_of(std::time::SystemTime::now()) - ARRIVAL_DAYS * 86_400_000;

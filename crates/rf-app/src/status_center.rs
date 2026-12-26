@@ -1412,6 +1412,8 @@ fn transfer_now(
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
         *t.names.lock().unwrap() = replay.unwrap_or_default();
+        // (asked before the move: afterwards a download is no longer in Downloads)
+        let recent = if kind == Transfer::Move { crate::places::arrivals_under(&touched) } else { Vec::new() };
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
         // (a phone's folder or an FTP server on either side: only Windows' engine reaches them; so does the drag of a remote
         // client that waits for Windows' engine to tell it where its empty stand-in folder was dropped)
@@ -1436,6 +1438,10 @@ fn transfer_now(
         // what came onto this PC from elsewhere (another drive, a phone, a share) is noted for Home's recent list (issue 421)
         if comes_from_elsewhere(&sources, &top) {
             crate::places::note_arrivals(&tops);
+        } else if !recent.is_empty() {
+            // a download put away in another folder of the same drive left the list, which looks for downloads in Downloads only
+            let paths: Vec<std::path::PathBuf> = recent.iter().map(|(p, _)| p.clone()).collect();
+            crate::places::follow_moves(&recent, &rf_core::tags::moved_to(&paths, &pairs));
         }
         *landed.lock().unwrap() = tops;
         if record && !pairs.is_empty() {
