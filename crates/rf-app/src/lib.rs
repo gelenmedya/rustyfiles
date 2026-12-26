@@ -206,6 +206,8 @@ mod themes;
 mod theme_bundle;
 mod themes_market;
 mod thumb_cache;
+pub mod tiling;
+mod tiling_page;
 mod workspace;
 
 use crate::settings::SettingsExt as _;
@@ -2328,6 +2330,7 @@ pub fn main() {
     });
     rf_win::handover::trace("main: event loop ended");
     rf_win::clipboard::flush_on_exit();
+    crate::tiling::stop();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {

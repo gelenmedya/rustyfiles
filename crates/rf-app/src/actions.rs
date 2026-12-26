@@ -160,6 +160,12 @@ gpui::actions!(
         SortSizeLargestFirst,
         SortSizeSmallestFirst,
         ToggleFilter,
+        TilingToggle,
+        TilingCycleLayout,
+        TilingToggleFloating,
+        TilingToggleFullscreen,
+        TilingToggleSplit,
+        TilingRetile,
     ]
 );
 

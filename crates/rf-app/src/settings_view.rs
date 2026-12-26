@@ -36,6 +36,7 @@ pub enum Page {
     Appearance,
     Dock,
     Desktop,
+    Tiling,
     Layout,
     Files,
     FileTypes,
@@ -51,11 +52,12 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, L, &str); 17] = [
+const PAGES: [(Page, L, &str); 18] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
     (Page::Desktop, L::Monitor, "Masaüstü"),
+    (Page::Tiling, L::LayoutGrid, "Pencere döşeme"),
     (Page::Layout, L::LayoutGrid, "Sayfa düzeni"),
     (Page::Files, L::Folder, "Dosyalar ve klasörler"),
     (Page::FileTypes, L::FileType, "Dosya türleri"),
@@ -774,6 +776,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
         }
         Page::Desktop => crate::desktop_page::page(p, s),
+        Page::Tiling => crate::tiling_page::page(p, s, cx),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
@@ -7344,7 +7347,7 @@ fn shortcut_group(action: &str) -> Option<usize> {
         | "DeleteItems" | "DeletePermanently" | "RenameItem" | "DuplicateItems" | "Undo" | "CopyPath" | "CopyName" | "CopyNameWithoutExtension"
         | "OpenWith" | "Properties" | "AddToShelf" | "RotateRight" | "RotateLeft" => 6,
         "OpenTerminal" | "OpenTerminalAdmin" | "OpenInIde" | "EditFiles" | "OrganizeFolder" | "MapNetworkDrive" | "DisconnectNetworkDrive"
-        | "RestartApp" => 7,
+        | "RestartApp" | "TilingToggle" | "TilingCycleLayout" | "TilingToggleFloating" | "TilingToggleSplit" | "TilingRetile" => 7,
         _ => return None,
     })
 }
