@@ -947,6 +947,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             applyScrollBars()
         case "previewDetails":
             previewPane.needsLayout = true
+        case "statusBarSpace": updateSpace()
         case "showCommandBar", "showStatusBar", "previewPosition", "toolbarHidden", "toolbarAdded":
             commandBar.needsLayout = true
             card.needsLayout = true
@@ -1006,7 +1007,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if viewMode == .details || viewMode == .columns { table.tile() }
         adaptLayout(for: url)
         updateMillerColumns()
-        if !same { refreshGit() }
+        if !same {
+            refreshGit()
+            // (another volume's number must not stand here until this one answers)
+            status.space = ""
+        }
+        updateSpace()
         var rows = IndexSet(names.compactMap { folder.rowOf(name: $0).map(Int.init) })
         if let target = selectFirstIn, target.standardizedFileURL.path == url.standardizedFileURL.path || !same {
             selectFirstIn = nil
@@ -1238,10 +1244,36 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         onChange?()
     }
 
+    /// The folders whose volume is being asked for its free space: a share that doesn't answer
+    /// keeps one thread waiting, not one more for every change of the folder.
+    private var askingSpace: Set<String> = []
+
+    /// The free space of the volume the folder is on, in the status bar (issue 6074). Asked again
+    /// with every listing, so it follows what is copied and deleted here.
+    private func updateSpace() {
+        guard AppSettings.statusBarSpace, AppSettings.showStatusBar, let url, url.isFileURL, archive == nil else {
+            status.space = ""
+            return
+        }
+        guard askingSpace.insert(url.path).inserted else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let text = HomeView.spaceText(of: url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.askingSpace.remove(url.path)
+                    // the pane went elsewhere meanwhile: that folder asks for itself
+                    if self.url == url, AppSettings.statusBarSpace { self.status.space = text }
+                }
+            }
+        }
+    }
+
     private func updateStatus() {
         guard let folder else {
             status.count = ""
             status.selection = ""
+            status.space = ""
             return
         }
         let n = isFolded ? groupCounts.values.reduce(0, +) : Int(folder.count())
