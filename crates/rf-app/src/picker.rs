@@ -117,6 +117,9 @@ fn is_pick_pipe(pipe: &str) -> bool {
 pub fn begin(pipe: String, cx: &mut App) {
     if !is_pick_pipe(&pipe) {
         log::warn!("picker request: not a dialog's pipe, ignored: {pipe:?}");
+        if crate::background::one_shot() {
+            crate::last_window::settle(cx, true);
+        }
         return;
     }
     let task = cx.background_spawn(async move {
@@ -133,9 +136,20 @@ pub fn begin(pipe: String, cx: &mut App) {
                     resolve_start_folder(candidates, |p, limit| crate::is_dir_bounded(p.to_path_buf(), limit))
                 })
                 .await;
-            cx.update(|cx| open_window(f, req, start, cx));
+            cx.update(|cx| {
+                if !open_window(f, req, start, cx) && crate::background::one_shot() {
+                    crate::last_window::settle(cx, true);
+                }
+            });
         }
-        Err(e) => log::warn!("picker request: {e}"),
+        Err(e) => {
+            log::warn!("picker request: {e}");
+            let _ = cx.update(|cx| {
+                if crate::background::one_shot() {
+                    crate::last_window::settle(cx, true);
+                }
+            });
+        }
     })
     .detach();
 }
@@ -616,7 +630,7 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
+fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool {
     crate::preview_trace::process_facts("picker: window requested");
     let title = {
         let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { req.title.clone() };
@@ -797,7 +811,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
         Ok(picker) => picker,
         Err(e) => {
             log::error!("picker window: {e:#}");
-            return;
+            return false;
         }
     };
     // The app that asked can go away while its dialog is up (it crashed, or was ended): its window goes with it, and the dialog
@@ -880,6 +894,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
         }
     })
     .detach();
+    true
 }
 
 /// Whether the picker's startup retry loop should keep pulling the dialog back to the front.
