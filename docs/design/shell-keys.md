@@ -69,11 +69,11 @@ asked for` and sends the dock's own "start menu" tap (`rf_win::dock::triggers::s
 ignores), so the tap is not lost.
 
 In an elevated full-screen game Windows can get the tap without the hook ever seeing it (issues 4972 and 3090).
-Under Dock > Start and search > Administrator privileges, Support elevated games is off by default.
+Under Dock > Start and search > Administrator privileges, Support elevated applications is off by default.
 When enabled with the Dock handling Start, the Dock asks Windows to elevate its sibling
 `rustyfiles-winkey.exe <dock_pid>` once per activation. Declining does not trigger a retry loop.
 Only the helper runs elevated. It launches no programs and only hooks
-when the Dock owns `Local\rustyfiles-WinTap-<pid>-<hwnd>` for the elevated full-screen game in front. On a clean
+when the Dock owns `Local\rustyfiles-WinTap-<pid>-<hwnd>` for the foreground window of a confirmed elevated application, regardless of window size. On a clean
 physical Windows-key tap it sends the mask key and signals that one-way event so the Dock toggles its Start panel.
 The helper exits when the Dock exits or withdraws its request (including when the option is turned off).
 

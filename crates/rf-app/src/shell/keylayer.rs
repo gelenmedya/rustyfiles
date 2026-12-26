@@ -69,7 +69,7 @@ fn tap_opens_search(s: &Settings) -> bool {
     s.quick_search && s.quick_search_win_key
 }
 
-fn take_start_after_game(s: &Settings) -> bool {
+fn elevated_start_enabled(s: &Settings) -> bool {
     s.dock_game_helper && wanted(s).0 && !tap_opens_search(s)
 }
 
@@ -978,7 +978,7 @@ fn start(cx: &mut App, role: Role) {
         }
         let Some(shared) = service.shared() else { return };
         let mut result = Beat::Idle;
-        let mut game_tap = rf_win::dock::start_handoff::GameTap::default();
+        let mut elevated_tap = rf_win::dock::start_handoff::ElevatedTap::default();
         let mut helper = rf_win::dock::start_handoff::Helper::default();
         let mut own_start = false;
         loop {
@@ -988,7 +988,7 @@ fn start(cx: &mut App, role: Role) {
             let live = service.installed() && shared.delivery_available();
             let requested = own_start && role == Role::Dock && !log_only;
             helper.update(requested);
-            let tap = game_tap.poll(requested && live && shared.win_on()
+            let tap = elevated_tap.poll(requested && live && shared.win_on()
                 && !shared.stale() && !shared.remote_in_front());
             if report.unbounded_send((shared.clone(), live, exclusive_d3d, immersive_fullscreen, result, tap)).is_err() {
                 break;
@@ -1010,16 +1010,16 @@ fn start(cx: &mut App, role: Role) {
                     apply(cx, role);
                 }
                 if tap.is_some() { log::info!("WinTrace Dock received tap"); }
-                if let Some(game) = tap
-                    && rf_win::window::foreground() == game
-                    && cx.try_global::<Settings>().is_some_and(take_start_after_game)
+                if let Some(window) = tap
+                    && rf_win::window::foreground() == window
+                    && cx.try_global::<Settings>().is_some_and(elevated_start_enabled)
                 {
-                    log::info!("start: Windows key helper requested Start over a game");
+                    log::info!("start: Windows key helper requested Start over an elevated application");
                     crate::dock::toggle_start(cx);
                 }
             });
             cx.background_executor().timer(Duration::from_millis(HEARTBEAT_EVERY_MS)).await;
-            let enabled = cx.update(|cx| cx.try_global::<Settings>().is_some_and(take_start_after_game));
+            let enabled = cx.update(|cx| cx.try_global::<Settings>().is_some_and(elevated_start_enabled));
             if tick.unbounded_send(enabled).is_err() { break; }
         }
     });
@@ -1040,16 +1040,16 @@ mod win_e_tests {
     use super::{Role, Settings, search_tap_wanted, win_e_wanted};
 
     #[test]
-    fn only_the_docks_own_start_shortcut_takes_over_after_a_game() {
-        use super::take_start_after_game;
+    fn only_the_docks_own_start_shortcut_takes_over_for_elevated_apps() {
+        use super::elevated_start_enabled;
         let on = Settings { dock_enabled: true, shell_win_key: true, dock_own_start: true, ..Default::default() };
-        assert!(!take_start_after_game(&on));
+        assert!(!elevated_start_enabled(&on));
         let on = Settings { dock_game_helper: true, ..on };
-        assert!(take_start_after_game(&on));
-        assert!(!take_start_after_game(&Settings { dock_enabled: false, ..on.clone() }));
-        assert!(!take_start_after_game(&Settings { shell_win_key: false, ..on.clone() }));
-        assert!(!take_start_after_game(&Settings { dock_own_start: false, ..on.clone() }));
-        assert!(!take_start_after_game(&Settings { quick_search: true, quick_search_win_key: true, ..on }));
+        assert!(elevated_start_enabled(&on));
+        assert!(!elevated_start_enabled(&Settings { dock_enabled: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { shell_win_key: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { dock_own_start: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { quick_search: true, quick_search_win_key: true, ..on }));
     }
 
     /// Issue 5062: HyperSearch on the Windows key, in one process and never both.

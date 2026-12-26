@@ -1,5 +1,5 @@
-//! A Windows key tap in an elevated game can reach only Windows (issues 4972, 3090).
-//! While such a game is in front, the Dock owns a one-bit event that the optional
+//! A Windows key tap in an elevated application can reach only Windows (issues 4972, 3090).
+//! While such an application is in front, the Dock owns a one-bit event that the optional
 //! elevated `rustyfiles-winkey.exe` helper can signal when the user taps the Windows key.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::core::PCWSTR;
 
 /// Only a one-bit notification crosses the privilege boundary. The dock owns the event
-/// while this specific game has focus. The optional helper cannot launch programs for it.
+/// while this specific window has focus. The optional helper cannot launch programs for it.
 pub fn tap_event(pid: u32, game: isize) -> Vec<u16> {
     format!("Local\\rustyfiles-WinTap-{pid}-{game:x}\0").encode_utf16().collect()
 }
@@ -110,13 +110,19 @@ fn launch() {
 }
 
 #[derive(Default)]
-pub struct GameTap {
+pub struct ElevatedTap {
     /// Check the token once per foreground change, not four times a second.
     checked: Option<(isize, u32, bool)>,
     event: Option<(isize, OwnedHandle)>,
 }
 
-impl GameTap {
+// A normal window can need the same handoff as a full-screen game (#2071, #5431).
+// An unreadable token alone does not justify enabling an elevated keyboard hook.
+fn needs_helper(dock: Option<bool>, foreground: Option<bool>) -> bool {
+    dock == Some(false) && foreground == Some(true)
+}
+
+impl ElevatedTap {
 
     pub fn poll(&mut self, enabled: bool) -> Option<isize> {
         if !enabled {
@@ -129,19 +135,24 @@ impl GameTap {
         if front != 0 {
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         }
-        let elevated = match self.checked {
-            Some((h, p, elevated)) if h == front && p == pid => elevated,
-            _ => pid != 0 && crate::single_instance::front_out_of_reach(),
+        let eligible = match self.checked {
+            Some((h, p, eligible)) if h == front && p == pid => eligible,
+            _ => {
+                use crate::single_instance::elevation_of;
+                pid != 0 && pid != std::process::id()
+                    && needs_helper(elevation_of(None), elevation_of(Some(pid)))
+            }
         };
-        let game = elevated && super::fullscreen::foreground_is_fullscreen();
         if front != crate::window::foreground() {
+            self.event = None;
             return None;
         }
-        if self.checked != Some((front, pid, elevated)) || game != self.event.is_some() {
-            log::info!("WinTrace foreground pid={pid} elevated_or_unreachable={elevated} eligible={game}");
+        if self.checked != Some((front, pid, eligible)) {
+            self.event = None;
+            log::info!("WinTrace foreground pid={pid} eligible={eligible}");
         }
-        self.checked = Some((front, pid, elevated));
-        if !game {
+        self.checked = Some((front, pid, eligible));
+        if !eligible {
             self.event = None;
             return None;
         }
@@ -177,6 +188,15 @@ mod tests {
         assert_eq!(calls, 2);
         drop(helper);
         assert!(!requested(pid));
+    }
+
+    #[test]
+    fn only_a_confirmed_elevated_foreground_needs_a_normal_docks_helper() {
+        for dock in [None, Some(false), Some(true)] {
+            for front in [None, Some(false), Some(true)] {
+                assert_eq!(needs_helper(dock, front), matches!((dock, front), (Some(false), Some(true))));
+            }
+        }
     }
 
     #[test]

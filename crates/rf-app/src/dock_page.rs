@@ -825,8 +825,8 @@ fn start_rows() -> Vec<Entry> {
             Start,
             Needs::WinKey,
             L::Command,
-            t!("Yönetici olarak çalışan oyunları destekle"),
-            Some(t!("Tam ekran oyunlarda Başlat’ı açmak için ayrı bir klavye yardımcısı yönetici izni ister. Bu ayarı kapattığınızda yardımcı durur.")),
+            t!("Yönetici olarak çalışan uygulamaları destekle"),
+            Some(t!("Yönetici olarak çalışan uygulamalarda Windows tuşuyla Başlat’ı açmak için ayrı bir klavye yardımcısı yönetici izni ister. Bu ayarı kapattığınızda yardımcı durur.")),
             Control::Switch(|s| s.dock_game_helper, |s, v| s.dock_game_helper = v),
         ),
     ]
