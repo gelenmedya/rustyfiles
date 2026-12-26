@@ -2452,6 +2452,8 @@ pub struct Settings {
     pub dock_network_speed: bool,
     /// The processor and the memory in use, beside the Dock's own symbols (off).
     pub dock_system_load: bool,
+    /// What is left of the Claude Code and Codex plans' limits, beside the clock (off). Read from what the tools leave on this PC.
+    pub dock_ai_limits: bool,
     /// The app's name under each icon of the middle island (off). Issue 137: "would really like to see app names under the icon".
     pub dock_labels: bool,
     /// One colour for the Dock's text, `#RRGGBB` (empty: the look's own, light on dark glass and dark on light glass). A user wanted
@@ -3345,6 +3347,7 @@ impl Default for Settings {
             dock_battery_block: false,
             dock_network_speed: false,
             dock_system_load: false,
+            dock_ai_limits: false,
             dock_labels: false,
             dock_text_color: String::new(),
             dock_pins_left: false,

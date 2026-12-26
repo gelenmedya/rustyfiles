@@ -26,6 +26,7 @@ pub struct Shown {
 pub fn on(which: Readout, cx: &App) -> bool {
     cx.try_global::<Settings>().is_some_and(|s| match which {
         Readout::Load => s.dock_system_load,
+        Readout::AiLimits => s.dock_ai_limits,
     })
 }
 
@@ -33,18 +34,21 @@ pub fn on(which: Readout, cx: &App) -> bool {
 pub fn turn_off(which: Readout, s: &mut Settings) {
     match which {
         Readout::Load => s.dock_system_load = false,
+        Readout::AiLimits => s.dock_ai_limits = false,
     }
 }
 
 pub fn name(which: Readout) -> &'static str {
     match which {
         Readout::Load => crate::t!("Sistem yükü"),
+        Readout::AiLimits => crate::t!("Yapay zekâ sınırları"),
     }
 }
 
 pub fn icon(which: Readout) -> L {
     match which {
         Readout::Load => L::Cpu,
+        Readout::AiLimits => L::Gauge,
     }
 }
 
@@ -52,13 +56,15 @@ pub fn icon(which: Readout) -> L {
 pub fn follow(which: Readout, cx: &mut gpui::Context<RightIsland>) -> Task<()> {
     match which {
         Readout::Load => super::system_load::follow(cx),
+        Readout::AiLimits => super::ai_limits::follow(cx),
     }
 }
 
 /// The click.
-pub fn run(which: Readout, _cx: &mut App) {
+pub fn run(which: Readout, cx: &mut App) {
     match which {
         Readout::Load => super::actions::open_task_manager(),
+        Readout::AiLimits => super::ai_limits::click(cx),
     }
 }
 
@@ -66,6 +72,7 @@ pub fn run(which: Readout, _cx: &mut App) {
 fn widest(which: Readout) -> &'static str {
     match which {
         Readout::Load => "CPU 100%",
+        Readout::AiLimits => "Claude 100%",
     }
 }
 
