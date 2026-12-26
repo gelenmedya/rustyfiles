@@ -9963,6 +9963,34 @@ impl FolderView {
         Some(dir.join(name))
     }
 
+    fn plain_shell_dir_ref(&self) -> Option<&std::path::Path> {
+        match self.location() {
+            Location::Path(p)
+                if !rf_win::ftp::is_remote(p)
+                    && !rf_core::hyperdrive::is_cloud(p)
+                    && !crate::archive_view::is_browsable_path_by_name(p) =>
+            {
+                Some(p.as_path())
+            }
+            _ => None,
+        }
+    }
+
+    /// Cheap folder/order check (no name cloning, no path allocation) plus the focused index
+    /// for `IFolderView` (issue #5660).
+    pub(crate) fn shell_view_state(&self) -> (Option<&std::path::Path>, u64, u64, Option<usize>) {
+        (self.plain_shell_dir_ref(), self.view_gen, self.entries_gen, self.cursor.filter(|&c| c < self.visible.len()))
+    }
+
+    /// Displayed item names and focused index for `IFolderView` (issue #5660). Call only when the
+    /// folder, `view_gen`, or `entries_gen` changed — cursor moves use `set_active_focus`.
+    pub(crate) fn shell_view_snapshot(&self) -> Option<(PathBuf, Vec<String>, Option<usize>)> {
+        let dir = self.plain_shell_dir_ref()?.to_path_buf();
+        let names = self.visible.iter().filter_map(|&i| self.entries.get(i as usize).map(|e| e.name.to_string())).collect();
+        let focused = self.cursor.filter(|&c| c < self.visible.len());
+        Some((dir, names, focused))
+    }
+
     pub(crate) fn places_pinned_paths(&self, cx: &App) -> Vec<PathBuf> {
         self.places.read(cx).pinned.iter().map(|p| p.path.clone()).collect()
     }
