@@ -118,6 +118,7 @@ pub mod recents;
 pub mod searchmark;
 pub mod power;
 pub mod resample;
+pub mod start_handoff;
 pub mod startapps;
 pub mod startdrag;
 pub mod startkeys;

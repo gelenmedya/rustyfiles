@@ -2516,6 +2516,7 @@ pub struct Settings {
     pub dock_leave_win_shift_s: bool,
     /// The same for Win+V and a clipboard manager. Our own clipboard history (`shell_clip_panel`) still takes the key while it is on.
     pub dock_leave_win_v: bool,
+    pub dock_game_helper: bool,
     /// Win+1 .. Win+0 are left to other programs (a window manager's workspaces) instead of opening the dock's apps (off: the
     /// dock takes them, as the taskbar does). The rest of the Windows key stays the dock's.
     pub dock_leave_digits: bool,
@@ -3393,6 +3394,7 @@ impl Default for Settings {
             dock_switcher_leave_grave: false,
             dock_leave_win_shift_s: false,
             dock_leave_win_v: false,
+            dock_game_helper: false,
             dock_leave_digits: false,
             dock_switcher_glass: true,
             dock_app_badges: false,
