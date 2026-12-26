@@ -223,14 +223,15 @@ final class PreviewPane: FlippedView {
         // the slow ones (folder contents, picture size, duration) come when they are known
         let gen = generation
         if folder {
-            // list the folder separately from slowProperties so recursive folderSize never delays the list (issue 4163)
+            // list the folder and look up its row icons off the main thread so a slow share never freezes the window (issue 4163)
             DispatchQueue.global(qos: .userInitiated).async {
                 let listing = Self.folderEntries(at: url, showHidden: showHidden)
+                let icons = listing.map { $0.entries.map { NSWorkspace.shared.icon(forFile: $0.url.path) } } ?? []
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.generation, let listing, !listing.entries.isEmpty else { return }
                         self.iconView.isHidden = true
-                        self.folderPreview.setEntries(listing.entries, totalCount: listing.totalCount)
+                        self.folderPreview.setEntries(listing.entries, icons: icons, totalCount: listing.totalCount)
                         self.folderPreview.isHidden = false
                         self.needsLayout = true
                     }
@@ -469,8 +470,8 @@ final class FolderPreviewView: FlippedView {
         updateListFrame()
     }
 
-    func setEntries(_ entries: [FolderPreviewEntry], totalCount: Int) {
-        listView.setEntries(entries, totalCount: totalCount)
+    func setEntries(_ entries: [FolderPreviewEntry], icons: [NSImage] = [], totalCount: Int) {
+        listView.setEntries(entries, icons: icons, totalCount: totalCount)
         updateListFrame()
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -502,10 +503,10 @@ private final class FolderPreviewListView: HoverView {
         return Self.padY * 2 + CGFloat(rows) * Self.rowHeight
     }
 
-    func setEntries(_ entries: [FolderPreviewEntry], totalCount: Int) {
+    func setEntries(_ entries: [FolderPreviewEntry], icons: [NSImage], totalCount: Int) {
         self.entries = entries
         self.totalCount = totalCount
-        icons = entries.map { NSWorkspace.shared.icon(forFile: $0.url.path) }
+        self.icons = icons
         hoverPoint = nil
         hovered = false
         needsDisplay = true
@@ -545,7 +546,9 @@ private final class FolderPreviewListView: HoverView {
                 Draw.roundedRect(hr, radius: Metrics.radiusSmall, fill: p.hover)
             }
             let iconRect = NSRect(x: Self.padX, y: y + (Self.rowHeight - 16) / 2, width: 16, height: 16)
-            icons[i].draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            if i < icons.count {
+                icons[i].draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
             let detail = entry.isDir ? String(localized: "Folder") : (entry.size.map { formatSize(bytes: $0) } ?? "")
             let detailW = detail.isEmpty ? 0 : Draw.textWidth(detail, font: Metrics.textXs)
             let rightEdge = bounds.width - Self.padX
