@@ -124,6 +124,8 @@ pub struct Shared {
     /// Alt+` (the key above Tab) is left to the program in front: it does not open the switcher (a setting, off unless asked for;
     /// issue 4712). An open switcher still steps with it.
     grave_left: AtomicBool,
+    /// Typing filters the cards of the open switcher (a setting, off unless asked for).
+    switcher_filter: AtomicBool,
     /// Win+Shift+S / Win+V are left to other programs (see [`Shared::snip_left`], [`Shared::win_v_left`]).
     snip_left: AtomicBool,
     win_v_left: AtomicBool,
@@ -171,6 +173,7 @@ impl Shared {
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
             grave_left: AtomicBool::new(false),
+            switcher_filter: AtomicBool::new(false),
             snip_left: AtomicBool::new(false),
             win_v_left: AtomicBool::new(false),
             clip_until: AtomicU64::new(0),
@@ -346,6 +349,15 @@ impl Shared {
     /// Alt+` is to be left to the program in front ([`Shared::grave_left`]).
     pub fn set_grave_left(&self, on: bool) {
         self.grave_left.store(on, Ordering::Relaxed);
+    }
+
+    pub fn switcher_filter(&self) -> bool {
+        self.switcher_filter.load(Ordering::Relaxed)
+    }
+
+    /// Typing is to filter the open switcher's cards ([`Shared::switcher_filter`]).
+    pub fn set_switcher_filter(&self, on: bool) {
+        self.switcher_filter.store(on, Ordering::Relaxed);
     }
 
     /// With the chords ours (no Explorer): Win+Shift+S passes to a screenshot program all the same (issue 4296).

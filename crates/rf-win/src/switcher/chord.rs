@@ -34,6 +34,9 @@ pub enum Key {
     /// + W closes the tab or middle click"). Delete is what Windows' own switcher takes; W is the key of "close this tab", and
     /// Ctrl is not looked at, so with Alt held both W and Ctrl+W do it.
     Close,
+    /// A letter, a digit, the space bar or Backspace by its virtual-key code, while typing filters the cards (a setting; the layer
+    /// makes these, see [`is_typing`]). Only an open switcher takes it.
+    Type(u8),
     /// Either Alt key.
     Alt,
     /// Any other key (not swallowed, not used).
@@ -42,9 +45,29 @@ pub enum Key {
 
 impl Key {
     /// This key's place in a [`Chord`]'s set of swallowed keys.
-    const fn bit(self) -> u16 {
-        1 << (self as u16)
+    const fn bit(self) -> u128 {
+        let place = match self {
+            Key::Tab => 0,
+            Key::Grave => 1,
+            Key::Left => 2,
+            Key::Right => 3,
+            Key::Up => 4,
+            Key::Down => 5,
+            Key::Enter => 6,
+            Key::Escape => 7,
+            Key::Close => 8,
+            Key::Alt => 9,
+            Key::Other => 10,
+            // (the codes of `is_typing` end at 0x5A: every one has a place of its own under 128)
+            Key::Type(vk) => 16 + (vk & 0x5F) as u32,
+        };
+        1 << place
     }
+}
+
+/// Whether a virtual-key code is one that filters the cards when typed: Backspace, the space bar, the digits, the letter keys.
+pub const fn is_typing(vk: u32) -> bool {
+    matches!(vk, 0x08 | 0x20 | 0x30..=0x39 | 0x41..=0x5A)
 }
 
 /// One key event.
@@ -104,6 +127,9 @@ pub enum Effect {
     Cancel,
     /// Ask the selected window to close; the switcher stays open.
     Close,
+    /// A key that filters the cards was typed (its virtual-key code: what it types depends on the keyboard layout, which the hook's
+    /// callback must not ask for).
+    Type(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,7 +159,7 @@ pub struct Chord {
     state: State,
     /// Keys whose press was swallowed, one bit each (see [`Key::bit`]): their release is swallowed too (a release with no press
     /// confuses programs). A set of bits and not a list: pushing to a list allocates, in a hook callback.
-    swallowed: u16,
+    swallowed: u128,
     /// A key was swallowed while Alt was down: the next Alt release needs the mask key.
     tainted: bool,
 }
@@ -223,6 +249,7 @@ impl Chord {
                     Key::Enter => Effect::Choose,
                     Key::Escape => Effect::Cancel,
                     Key::Close => Effect::Close,
+                    Key::Type(vk) => Effect::Type(vk),
                     // Alt pressed again (auto repeat) or any other key: not ours
                     Key::Alt | Key::Other => return Reaction::NOTHING,
                 };
@@ -270,6 +297,20 @@ mod tests {
         assert!(c.feed(KeyInput::up(Key::Close).with_alt()).swallow, "the release follows its press");
         assert_eq!(c.feed(KeyInput::down(Key::Close).with_alt()).effect, Some(Effect::Close), "and again");
         assert_eq!(c.feed(KeyInput::up(Key::Alt)).effect, Some(Effect::Choose), "letting Alt go still chooses");
+    }
+
+    #[test]
+    fn a_typed_key_is_taken_only_while_the_switcher_is_open_and_each_has_its_own_release() {
+        let mut c = Chord::new();
+        let (a, z) = (Key::Type(0x41), Key::Type(0x5A));
+        assert_eq!(c.feed(KeyInput::down(a).with_alt()), Reaction::NOTHING, "closed: Alt+A is the program's");
+        c.feed(alt_tab());
+        let r = c.feed(KeyInput::down(a).with_alt());
+        assert_eq!((r.swallow, r.effect), (true, Some(Effect::Type(0x41))));
+        assert!(c.is_open_held());
+        assert!(!c.feed(KeyInput::up(z).with_alt()).swallow, "Z was never pressed here");
+        c.feed(KeyInput::up(Key::Alt));
+        assert!(c.feed(KeyInput::up(a)).swallow, "the release follows its press, also after the choice");
     }
 
     #[test]
@@ -450,10 +491,11 @@ mod tests {
         fn is_copy<T: Copy>() {}
         is_copy::<Chord>();
         is_copy::<Reaction>();
-        // every key has its own bit in a 16-bit set
-        let all = [Key::Tab, Key::Grave, Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Escape, Key::Alt, Key::Other];
-        let mut seen = 0u16;
-        for k in all {
+        // every key has its own bit in the set, each of the typed ones too
+        let all = [Key::Tab, Key::Grave, Key::Left, Key::Right, Key::Up, Key::Down, Key::Enter, Key::Escape, Key::Close, Key::Alt, Key::Other];
+        let typed = (0..=255u32).filter(|v| is_typing(*v)).map(|v| Key::Type(v as u8));
+        let mut seen = 0u128;
+        for k in all.into_iter().chain(typed) {
             assert_eq!(seen & k.bit(), 0, "{k:?} shares a bit");
             seen |= k.bit();
         }

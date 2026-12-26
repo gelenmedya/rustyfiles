@@ -207,6 +207,8 @@ const CODE_COMBO_SETTINGS: u32 = 19;
 /// Win+X: the system tools menu.
 const CODE_COMBO_SYSTEM_MENU: u32 = 20;
 const CODE_CHORD: u32 = 0x20;
+/// A key typed into the open switcher; its virtual-key code is in bits 32 to 39.
+const CODE_CHORD_TYPE: u32 = 0x2F;
 /// Navigation key codes start above the switcher chords. The high half carries the emoji session.
 const CODE_CLIP: u32 = 0x40;
 const CODE_EMOJI_KEY: u32 = 0x50;
@@ -233,6 +235,7 @@ fn effect_code(e: Effect) -> u32 {
         Effect::Choose => 10,
         Effect::Cancel => 11,
         Effect::Close => 12,
+        Effect::Type(_) => CODE_CHORD_TYPE - CODE_CHORD,
     }
 }
 
@@ -288,6 +291,7 @@ impl Posted {
                 };
             }
             Posted::TaskManager => CODE_TASK_MANAGER,
+            Posted::Chord { effect: Effect::Type(vk), seq } => return (u64::from(vk) << 32) | (u64::from(seq) << 16) | u64::from(CODE_CHORD_TYPE),
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         };
         u64::from(code)
@@ -324,6 +328,7 @@ impl Posted {
                 shift: bits & (1 << 57) != 0, altgr: bits & (1 << 58) != 0,
                 caps: bits & (1 << 59) != 0, num: bits & (1 << 60) != 0,
             }),
+            CODE_CHORD_TYPE => Some(Posted::Chord { effect: Effect::Type((bits >> 32) as u8), seq: (v >> 16) as u16 }),
             c @ CODE_CLIP..=0x4B => Some(Posted::ClipKey(ClipKey::ALL[(c - CODE_CLIP) as usize])),
             c if c >= CODE_CHORD => effect_of(c - CODE_CHORD).map(|effect| Posted::Chord { effect, seq: (v >> 16) as u16 }),
             _ => None,
@@ -415,6 +420,14 @@ mod tests {
         for edit in EmojiEdit::ALL {
             let p = Posted::EmojiKey { key: EmojiKey::Edit(edit), session: 42 };
             assert_eq!(Posted::decode(p.encode()), Some(p), "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_typed_into_the_switcher_keeps_its_code_and_its_opening() {
+        for vk in [0x08, 0x20, 0x30, 0x5A] {
+            let p = Posted::Chord { effect: Effect::Type(vk), seq: 65535 };
+            assert_eq!(Posted::decode(p.encode()), Some(p));
         }
     }
 

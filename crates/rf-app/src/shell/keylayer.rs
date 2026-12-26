@@ -828,6 +828,7 @@ fn apply(cx: &mut App, role: Role) {
     crate::snip::set_backup_hotkey(combos && !snip_left, cx);
     // (Alt+` left to the program in front: issue 4712)
     let grave_left = cx.try_global::<Settings>().is_some_and(|s| s.dock_switcher_leave_grave);
+    let switcher_filter = cx.try_global::<Settings>().is_some_and(|s| s.dock_switcher_filter);
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
     // (a window manager's workspaces on Win+1 .. Win+0: discussion 1622)
     let leave_digits = cx.try_global::<Settings>().is_some_and(|s| s.dock_leave_digits);
@@ -839,6 +840,7 @@ fn apply(cx: &mut App, role: Role) {
     if !history || !host.installed { shared.set_history(false); }
     shared.set_task_manager(task_manager && host.installed);
     shared.set_grave_left(grave_left);
+    shared.set_switcher_filter(switcher_filter);
     shared.set_chords_left(snip_left, win_v_left);
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(digits_wanted(role, win, dock_enabled, leave_digits));
