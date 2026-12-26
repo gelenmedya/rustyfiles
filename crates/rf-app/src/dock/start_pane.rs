@@ -117,7 +117,7 @@ pub(super) fn kind_of(entry: &Entry) -> Kind {
             Target::Url { .. } => Kind::Link,
             Target::Web { .. } => Kind::Web,
             Target::RecycleBin => Kind::Folder,
-            Target::Setting { .. } => Kind::Setting,
+            Target::Setting { .. } | Target::Timer { .. } => Kind::Setting,
             Target::Calc { .. } => Kind::Answer,
         },
     }
@@ -430,6 +430,7 @@ impl StartView {
                 Target::RecycleBin => (item.title.clone().into(), glyph(L::Trash), (!item.detail.is_empty()).then(|| item.detail.clone())),
                 // (the sum under its answer: "Copy to clipboard" is the action below)
                 Target::Calc { .. } => (item.title.clone().into(), glyph(L::Copy), Some(self.query.trim().to_string())),
+                Target::Timer { .. } => (item.title.clone().into(), glyph(L::Timer), Some(item.detail.clone())),
                 Target::Setting { .. } => (item.title.clone().into(), glyph(L::Settings), (!item.detail.is_empty()).then(|| item.detail.clone())),
             },
         }

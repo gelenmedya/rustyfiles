@@ -1319,6 +1319,10 @@ impl StartView {
                         cx.write_to_clipboard(ClipboardItem::new_string(result.clone()));
                         self.finish(cx);
                     }
+                    (Target::Timer { seconds, focus }, _) => {
+                        quick_search::start_timer(*seconds, *focus);
+                        self.finish(cx);
+                    }
                     (Target::RecycleBin, _) => {
                         Self::let_it_come_forward();
                         super::actions::run_rustyfiles(vec!["shell:RecycleBinFolder".to_string()]);
@@ -1975,8 +1979,11 @@ impl StartView {
                 list = list.pt(px(8.));
             } else if last != Some(section) {
                 last = Some(section);
-                list = list.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_xs().text_color(tertiary).child(quick_search::section_title(section)));
-                child += 1;
+                // (a typed countdown has no title over it, as in the quick search)
+                if section != Section::Calc {
+                    list = list.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_xs().text_color(tertiary).child(quick_search::section_title(section)));
+                    child += 1;
+                }
             }
             if ix == self.sel_ix {
                 selected_child = child;
@@ -2001,6 +2008,7 @@ impl StartView {
                         Target::Web { .. } => Icon::new(L::Search).size(icon::XL).text_color(secondary).into_any_element(),
                         Target::Setting { .. } => Icon::new(L::Settings).size(icon::XL).text_color(secondary).into_any_element(),
                         Target::Calc { .. } => Icon::new(L::Copy).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::Timer { .. } => Icon::new(L::Timer).size(icon::XL).text_color(secondary).into_any_element(),
                         Target::RecycleBin => Icon::new(L::Trash).size(icon::XL).text_color(secondary).into_any_element(),
                     };
                     (title, item.detail.clone(), icon)

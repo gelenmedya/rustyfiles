@@ -35,6 +35,8 @@ pub enum Activity {
     Transfer { title: String, fraction: Option<f32>, state: TransferState },
     /// A lock key was pressed: whether its lock is on now.
     LockKey { key: LockKey, on: bool },
+    /// A countdown (`dock::timer`): the time left as it is shown, and the share of it that is left (1 to 0).
+    Timer { focus: bool, text: String, share: f32, state: TimerState },
     /// All add-ons share one place, so a burst never fills the island.
     AddOn(notice::Notice),
 }
@@ -68,6 +70,14 @@ impl LockKey {
     }
 }
 
+/// Where a [`Activity::Timer`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerState {
+    Running,
+    Paused,
+    Done,
+}
+
 /// Where a [`Activity::Transfer`] stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransferState {
@@ -89,6 +99,7 @@ pub enum Kind {
     Music,
     Transfer,
     LockKey,
+    Timer,
     AddOn,
 }
 
@@ -104,6 +115,7 @@ impl Activity {
             Activity::Music { .. } => Kind::Music,
             Activity::Transfer { .. } => Kind::Transfer,
             Activity::LockKey { .. } => Kind::LockKey,
+            Activity::Timer { .. } => Kind::Timer,
             Activity::AddOn(_) => Kind::AddOn,
         }
     }
@@ -111,6 +123,8 @@ impl Activity {
     fn lifetime(&self) -> u64 {
         match self {
             Activity::AddOn(n) => n.ms,
+            // (the end is what the user waits for: long enough to be seen by one who looks up at the sound)
+            Activity::Timer { state: TimerState::Done, .. } => 8000,
             _ => duration_ms(self.kind()),
         }
     }
@@ -122,7 +136,7 @@ pub fn duration_ms(kind: Kind) -> u64 {
         Kind::Volume | Kind::Brightness | Kind::LockKey => 1500,
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
         // (a running operation is updated about once a second, each time with its time again: it stays while it runs)
-        Kind::Transfer => 3000,
+        Kind::Transfer | Kind::Timer => 3000,
         Kind::AddOn => 4000,
     }
 }
@@ -196,6 +210,22 @@ impl Island {
             }
             _ => false,
         }
+    }
+
+    /// What `kind` was about is over (the user stopped the timer): it goes at once. True when it was there.
+    pub fn remove(&mut self, kind: Kind, now_ms: u64) -> bool {
+        let in_front = self.compact().is_some_and(|a| a.kind() == kind);
+        if in_front {
+            self.collapse(now_ms);
+        }
+        let before = self.live.len();
+        self.live.retain(|(a, _)| a.kind() != kind);
+        if self.live.len() == before {
+            return false;
+        }
+        self.turns = 0;
+        self.closed &= !self.live.is_empty();
+        true
     }
 
     /// The checks can finish in either order, even while another activity is in front.
@@ -366,6 +396,7 @@ pub fn compact_width(kind: Kind) -> f32 {
         Kind::Music => 320.0,
         Kind::Transfer | Kind::AddOn => 300.0,
         Kind::LockKey => 180.0,
+        Kind::Timer => 200.0,
     }
 }
 
@@ -380,7 +411,7 @@ pub fn content_width(a: &Activity) -> f32 {
     // plate (24) + gaps and padding (8 + 10 + 16)
     let chrome = 58.0;
     let w = match a {
-        Activity::Volume { .. } | Activity::Brightness { .. } | Activity::LockKey { .. } => compact_width(a.kind()),
+        Activity::Volume { .. } | Activity::Brightness { .. } | Activity::LockKey { .. } | Activity::Timer { .. } => compact_width(a.kind()),
         Activity::Language { code } => chrome + letters(code) * 9.0,
         Activity::Headset { name, battery } => chrome + letters(name) * 7.5 + battery.map_or(0.0, |_| 44.0),
         Activity::Power { percent, low, plugged } => chrome + if *plugged || *low { 92.0 } else { 46.0 } + percent.map_or(0.0, |_| 40.0),
@@ -403,6 +434,8 @@ pub fn expanded_height(kind: Kind) -> f32 {
         // (the words, the track's bar and the buttons)
         Kind::Music => 160.0,
         Kind::Transfer | Kind::AddOn => 120.0,
+        // (the time, its line and the buttons)
+        Kind::Timer => 150.0,
     }
 }
 
@@ -410,7 +443,7 @@ pub fn expanded_height(kind: Kind) -> f32 {
 /// times beside the bar would be cut off by the corners.
 pub fn corner_radius(kind: Kind, h: f32) -> f32 {
     let full = h / 2.0;
-    if kind == Kind::Music { full.min(44.0) } else { full }
+    if matches!(kind, Kind::Music | Kind::Timer) { full.min(44.0) } else { full }
 }
 
 /// Where HyperIsland stands in `form`, device px. In the Dock `anchor` is the middle island's glass rectangle and the island stands
@@ -523,6 +556,23 @@ mod tests {
         assert_eq!(LockKey::of(0x2D), None, "Insert has no state to show");
         let a = Activity::LockKey { key: LockKey::Caps, on: true };
         assert_eq!((a.kind(), content_width(&a), duration_ms(a.kind())), (Kind::LockKey, 180.0, 1500));
+    }
+
+    #[test]
+    fn a_stopped_timer_goes_at_once_and_leaves_the_others() {
+        let timer = |state| Activity::Timer { focus: false, text: "1:00".into(), share: 0.5, state };
+        let mut i = Island::new();
+        i.push(Activity::Volume { level: 0.5, muted: false }, 0);
+        i.push(timer(TimerState::Running), 10);
+        i.expand();
+        assert!(i.remove(Kind::Timer, 20));
+        assert_eq!((i.form(), i.compact().map(Activity::kind)), (Form::Compact, Some(Kind::Volume)));
+        assert!(!i.remove(Kind::Timer, 30), "it is gone already");
+        i.push(timer(TimerState::Done), 40);
+        i.tick(8039);
+        assert_eq!(i.compact().map(Activity::kind), Some(Kind::Timer), "the end stays long enough to be seen");
+        i.tick(8040);
+        assert_eq!(i.form(), Form::Hidden);
     }
 
     #[test]
@@ -690,6 +740,7 @@ mod tests {
             Kind::SafeToRemove,
             Kind::Transfer,
             Kind::LockKey,
+            Kind::Timer,
             Kind::AddOn,
         ] {
             assert!(!suppress_in_fullscreen(kind, true, true), "{kind:?} still shows in full screen");

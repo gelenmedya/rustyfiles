@@ -15,6 +15,7 @@
 
 pub(crate) mod open;
 pub(crate) mod sources;
+pub(crate) mod timer;
 mod view;
 
 use std::time::Duration;
@@ -47,6 +48,8 @@ pub enum Event {
     Cover,
     /// The media session changed with nothing to announce: a live activity says the new state (`Island::refresh`).
     Refresh(Activity),
+    /// What this kind was about is over: it goes at once.
+    Remove(rules::Kind),
 }
 
 struct Hyper {
@@ -92,7 +95,7 @@ pub(crate) fn on_settings(cx: &mut App) {
 /// the capsule moves.
 fn frame_size() -> (f32, f32) {
     let w = (rules::MAX_W + rules::GAP + rules::MINIMAL_D).max(rules::EXPANDED_W) + 8.0;
-    let h = rules::expanded_height(rules::Kind::Music).max(rules::expanded_height(rules::Kind::Headset)) + 8.0;
+    let h = rules::expanded_height(rules::Kind::Music).max(rules::expanded_height(rules::Kind::Timer)).max(rules::expanded_height(rules::Kind::Headset)) + 8.0;
     (w, h)
 }
 
@@ -127,6 +130,7 @@ fn start(cx: &mut App) {
     if let Some(h) = hyper_mut(cx) {
         h._sources = Some(started);
     }
+    timer::on_start();
     log::info!("hyperisland: started");
 }
 
@@ -135,6 +139,7 @@ pub(super) fn stop(cx: &mut App) {
     if !cx.has_global::<Hyper>() {
         return;
     }
+    timer::shutdown(cx);
     let h = cx.remove_global::<Hyper>();
     let _ = h.window.update(cx, |_, window, _| window.remove_window());
     log::info!("hyperisland: stopped");
@@ -209,6 +214,9 @@ pub fn apply(event: Event, cx: &mut App) {
         Event::Expand => h.model.expand(),
         Event::Collapse => h.model.collapse(now),
         Event::Cover => {}
+        Event::Remove(kind) => {
+            h.model.remove(kind, now);
+        }
         Event::Refresh(a) => {
             // (nothing changed in the model: the buttons may have, so the view only draws again)
             if !h.model.refresh(a) {

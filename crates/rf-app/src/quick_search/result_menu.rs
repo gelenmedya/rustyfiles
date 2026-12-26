@@ -49,7 +49,7 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
             rows.extend([Properties, More]);
         }
         Target::Url { .. } | Target::Web { .. } => rows.push(CopyLink),
-        Target::App { .. } | Target::Setting { .. } | Target::Calc { .. } | Target::RecycleBin => {}
+        Target::App { .. } | Target::Setting { .. } | Target::Calc { .. } | Target::Timer { .. } | Target::RecycleBin => {}
     }
     if recent {
         rows.push(Forget);
@@ -63,6 +63,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
         Open => match target {
             Target::Calc { .. } => (t!("Panoya kopyala"), L::Copy, "Enter"),
             Target::Web { .. } => (t!("Webde ara"), L::Search, "Enter"),
+            Target::Timer { .. } => (t!("Başlat"), L::Timer, "Enter"),
             Target::Url { .. } => (t!("Tarayıcıda aç"), L::Globe, "Enter"),
             _ => (t!("Aç"), L::SquareArrowOutUpRight, "Enter"),
         },
