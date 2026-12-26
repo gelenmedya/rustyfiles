@@ -396,9 +396,9 @@ impl Fallback {
                 self.cleared = Some(ok);
                 FbStep::Kill
             }
-            FbStep::Kill => FbStep::Restore,
-            FbStep::Restore => FbStep::Taskbar,
-            FbStep::Taskbar => FbStep::Probe,
+            FbStep::Kill => FbStep::Taskbar,
+            FbStep::Taskbar => FbStep::Restore,
+            FbStep::Restore => FbStep::Probe,
             FbStep::Probe => {
                 if ok {
                     self.explorer = ExplorerState::AlreadyUp;

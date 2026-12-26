@@ -75,16 +75,21 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-fn thread_main() {
+fn thread_main(init_tx: std::sync::mpsc::Sender<Result<(), String>>) {
     // SAFETY: a hotkey with no window belongs to this thread and arrives as WM_HOTKEY in its queue.
-    unsafe {
-        let _ = RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_NOREPEAT.0), VK_E);
-    }
+    let hotkey_ok = unsafe {
+        RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_NOREPEAT.0), VK_E).is_ok()
+    };
     // SAFETY: `hook_proc` is a plain function; the module handle is this exe's.
     let _hook: Option<HHOOK> = unsafe {
         let module = GetModuleHandleW(None).ok();
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module.map(|m| windows::Win32::Foundation::HINSTANCE(m.0)), 0).ok()
     };
+    if !hotkey_ok && _hook.is_none() {
+        let _ = init_tx.send(Err("both RegisterHotKey and SetWindowsHookExW failed".into()));
+        return;
+    }
+    let _ = init_tx.send(Ok(()));
     let mut msg = MSG::default();
     // SAFETY: the standard message loop; it ends only when the process does.
     unsafe {
@@ -122,7 +127,8 @@ impl Hotkey for RealHotkey {
         }
         self.create_event_only()?;
         let h = HANDLE(self.event.unwrap_or(0) as *mut _);
-        std::thread::Builder::new().name("escape-chord".into()).spawn(thread_main).map_err(|e| {
+        let (init_tx, init_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("escape-chord".into()).spawn(move || thread_main(init_tx)).map_err(|e| {
             // SAFETY: closing the event just created.
             unsafe {
                 let _ = CloseHandle(h);
@@ -131,7 +137,25 @@ impl Hotkey for RealHotkey {
             signals::WAKE.store(0, Ordering::SeqCst);
             e.to_string()
         })?;
-        Ok(())
+        match init_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+                self.event = None;
+                signals::WAKE.store(0, Ordering::SeqCst);
+                Err(e)
+            }
+            Err(_) => {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+                self.event = None;
+                signals::WAKE.store(0, Ordering::SeqCst);
+                Err("escape hotkey thread did not report registration status".into())
+            }
+        }
     }
 
     fn waitable(&self) -> isize {
