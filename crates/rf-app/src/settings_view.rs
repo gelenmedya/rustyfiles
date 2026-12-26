@@ -23,7 +23,7 @@ use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
     self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, InactiveTabStyle, PlaceholderIconsPref,
-    LayoutDirection, ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
+    LayoutDirection, MenuStyle, ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
 use crate::t;
@@ -3494,6 +3494,36 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (ProgramCommands::Classic, t!("Yalnızca klasik menü").to_string()),
             ],
             |s, v| s.menu.program_commands = v,
+        ),
+    ));
+    v.push(card(
+        p,
+        L::Menu,
+        t!("Sağ tık menüsü"),
+        Some(t!("rustyfiles'ın menüsü, Windows'un klasik menüsü ya da Windows 11'in menüsünün düzeni (Windows 11'de).")),
+        dropdown(
+            "menu-style",
+            p,
+            s.menu.style(rf_win::osver::build()),
+            vec![
+                (MenuStyle::RustyFiles, t!("rustyfiles menüsü").to_string()),
+                (MenuStyle::Classic, t!("Klasik Windows menüsü").to_string()),
+                (MenuStyle::Windows11, t!("Windows 11 düzeninde menü").to_string()),
+            ],
+            |s, v| match v {
+                MenuStyle::Classic => {
+                    s.menu.always_classic = true;
+                    s.menu.windows11_style = false;
+                }
+                MenuStyle::Windows11 => {
+                    s.menu.always_classic = false;
+                    s.menu.windows11_style = true;
+                }
+                MenuStyle::RustyFiles => {
+                    s.menu.always_classic = false;
+                    s.menu.windows11_style = false;
+                }
+            },
         ),
     ));
     v.push(card(
@@ -11148,6 +11178,8 @@ mod placement_tests {
         // Discord, Dugl: the context menu's switches are with the context menu now, not among the tabs
         assert_eq!(on("general", "Tüm komutları göster").as_deref(), Some("ContextMenu"));
         assert_eq!(on("general", "Benzer komutlar satırın yanında düğme olarak").as_deref(), Some("ContextMenu"));
+        assert_eq!(on("general", "Sağ tık menüsü").as_deref(), Some("ContextMenu"), "issue 4413: the menu style choice sits with the context menu");
+
         assert_eq!(on("general", "Sekmelerde kapatma düğmesi").as_deref(), Some("Tabs"));
         assert_eq!(on("general", "Dil"), None, "the language stays on the page's own sub-page");
         assert_eq!(on("files", "Arşivleri klasör gibi aç").as_deref(), Some("FilesArchives"));

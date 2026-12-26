@@ -84,6 +84,21 @@ pub enum ProgramCommands {
     Classic,
 }
 
+/// Which menu a right click opens (issue 4413): rustyfiles' own menu, Windows' classic menu, or a menu laid out as Windows 11's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuStyle {
+    #[default]
+    RustyFiles,
+    Classic,
+    Windows11,
+}
+impl MenuStyle {
+    pub fn effective(self, build: u32) -> Self {
+        match self { Self::Windows11 if build < 22000 => Self::RustyFiles, other => other }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultView {
@@ -943,6 +958,8 @@ pub struct MenuPrefs {
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
+    /// A right click opens a menu laid out as Windows 11's own (issue 4413). Off, ignored below Windows 11.
+    pub windows11_style: bool,
     /// Shift+right-click opens Windows' classic menu, as it did until issue 833 (off: rustyfiles' menu with every command, which the
     /// settings and tips had promised).
     pub shift_classic: bool,
@@ -998,6 +1015,7 @@ impl Default for MenuPrefs {
             program_commands: ProgramCommands::Both,
             hidden_commands: Vec::new(),
             always_classic: false,
+            windows11_style: false,
             shift_classic: false,
             home_recent_own_menu: false,
             prepare_on_hover: false,
@@ -1011,6 +1029,15 @@ impl Default for MenuPrefs {
             open_in_bridge: false,
             copy_name: true,
         }
+    }
+}
+
+impl MenuPrefs {
+    pub fn style(&self, build: u32) -> MenuStyle {
+        if self.always_classic { MenuStyle::Classic } else if self.windows11_style { MenuStyle::Windows11.effective(build) } else { MenuStyle::RustyFiles }
+    }
+    pub fn windows11_layout(&self, build: u32) -> bool {
+        self.windows11_style && MenuStyle::Windows11.effective(build) == MenuStyle::Windows11
     }
 }
 
