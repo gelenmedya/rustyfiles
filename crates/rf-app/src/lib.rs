@@ -1482,12 +1482,6 @@ pub fn main() {
         }
         return;
     }
-    // `--explorer-veil-guard <pid> <record>`: short-lived guard spawned only while an Explorer window is veiled,
-    // restoring uncaught windows immediately if the parent terminates abruptly (see rf_win::explorer_catch).
-    if std::env::args().nth(1).as_deref() == Some(rf_win::explorer_catch::GUARD_ARG) {
-        let rest: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(rf_win::explorer_catch::guard_main(&rest));
-    }
     start_mark("main");
     shell::timing::mark("main");
     wait_for_the_old_one();

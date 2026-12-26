@@ -5,41 +5,35 @@
 //! although rustyfiles is the default file manager). Such a program starts `explorer.exe /select,"<file>"` by name, so nothing
 //! that decides the default is asked; the only thing rustyfiles can do is notice the window that appears.
 //!
-//! HOW. A lightweight `FindWindowExW("CabinetWClass")` sweep plus `EVENT_SYSTEM_FOREGROUND` and `EVENT_OBJECT_SHOW` hooks catch
-//! new top-level `CabinetWClass` frames while they are still hidden (typically 120–400 ms before `ShowWindow`) and veil them at
-//! alpha zero with DWM transitions disabled before the first opaque frame can paint — without subscribing to high-volume global
-//! `EVENT_OBJECT_CREATE` / `EVENT_OBJECT_NAMECHANGE` streams. A caught window is read a moment after it is shown (its view has to
-//! be there), through the shell's list of its windows. A window whose folder is no file-system folder (This PC, Control Panel) is
-//! left alone and cleanly restored, and so is every window shown while rustyfiles itself is opening Explorer ([`quiet_for`]).
+//! HOW (issue 4371). Watch CREATE only in Explorer processes, so we can make a new frame transparent before it paints.
+//! SHOW also covers a new Explorer process we haven't seen yet. Only a frame waiting for its folder and selection needs
+//! a timer. A shell place such as Control Panel is given back, as is any window still waiting when we stop.
 
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, FindWindowExW, GA_ROOT, GWL_EXSTYLE, GetAncestor,
-    GetLayeredWindowAttributes, GetMessageW, GetWindowLongPtrW, IsWindow, IsWindowVisible, KillTimer, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
-    LWA_ALPHA, MSG, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_SHOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_TIMER, WS_EX_LAYERED,
+    DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, FindWindowExW, GA_ROOT, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetLayeredWindowAttributes, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    KillTimer, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    PostThreadMessageW, SW_HIDE, SW_SHOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_QUIT, WM_TIMER, WS_EX_LAYERED,
 };
 use windows::core::{PCWSTR, w};
 
-/// Command-line flag for the short-lived out-of-process unveil guard spawned while any Explorer window is veiled.
-pub const GUARD_ARG: &str = "--explorer-veil-guard";
-
 const VEIL_RECORD_PREFIX: &str = "rustyfiles-explorer-veiled-";
 const VEIL_RECORD_SUFFIX: &str = ".txt";
-#[cfg(not(test))]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(not(test))]
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 /// Where an Explorer window was: its folder, and the item selected in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +47,7 @@ struct WaitingWindow {
     key: isize,
     veiled_at: Instant,
     shown_at: Option<Instant>,
+    closing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,19 +57,19 @@ struct VeiledEntry {
     original_ex: Option<isize>,
 }
 
-static ON: AtomicBool = AtomicBool::new(false);
-static STARTED: AtomicBool = AtomicBool::new(false);
+// A new watcher claims STARTING only after its message queue exists. An old one coming back
+// from a shell call after a quick off/on must not close a window the user has already got back.
+const STARTING: u32 = u32::MAX;
+static WATCHER: AtomicU32 = AtomicU32::new(0);
 /// Until when (milliseconds since 1970) a new Explorer window is left alone: rustyfiles is opening one itself.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
 static HANDLER: Mutex<Option<Box<dyn Fn(Caught) + Send>>> = Mutex::new(None);
 /// Globally tracked veiled windows so shutdown, panics, or setting changes from any thread can restore them synchronously.
 static VEILED: Mutex<Vec<VeiledEntry>> = Mutex::new(Vec::new());
-#[cfg(not(test))]
-static GUARD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK_INSTALLED: Once = Once::new();
 
-/// Interval of the lightweight `FindWindowExW("CabinetWClass")` pre-show sweep (~1.5 us per tick when idle).
-const SWEEP_MS: u32 = 15;
+/// Explorer can reset the layered style as it shows a frame. Check only that frame while it settles.
+const WAITING_TICK_MS: u32 = 15;
 /// How often waiting windows are inspected via `IShellWindows` (five times a second).
 const INSPECT_EVERY: Duration = Duration::from_millis(200);
 /// How long after it becomes visible a window is read (Explorer fills its view and selection after showing the frame).
@@ -117,40 +112,48 @@ fn quiet_now() -> bool {
     std::fs::read_to_string(quiet_log()).is_ok_and(|text| now < quiet_until_in(&text))
 }
 
-/// Switches the taking over on or off. The first switch on starts the watching thread; `found` is called (on that thread) for
-/// every window taken over, after it was closed. Switching off immediately restores any currently veiled windows.
+/// The callback runs on the watcher's thread, after a folder is taken over.
 pub fn set(on: bool, found: impl Fn(Caught) + Send + 'static) {
-    ON.store(on, Ordering::SeqCst);
     if !on {
-        restore_all_veiled();
+        shutdown();
         return;
     }
-    install_panic_restore();
-    if let Ok(mut h) = HANDLER.lock() {
-        *h = Some(Box::new(found));
-    }
-    if STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::Builder::new().name("explorer-catch".into()).spawn(run).ok();
-}
-
-/// Synchronously stops catching and restores every Explorer window currently veiled by this process.
-/// Call on normal quit, restart, or update exit so no uncaught window is ever left transparent.
-pub fn shutdown() {
-    ON.store(false, Ordering::SeqCst);
-    restore_all_veiled();
-}
-
-fn install_panic_restore() {
     PANIC_HOOK_INSTALLED.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            ON.store(false, Ordering::SeqCst);
-            restore_all_veiled();
+            stop_watcher();
             prev(info);
         }));
     });
+    *HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(found));
+    if WATCHER.compare_exchange(0, STARTING, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        && let Err(e) = std::thread::Builder::new().name("explorer-catch".into()).spawn(run)
+    {
+        let _ = WATCHER.compare_exchange(STARTING, 0, Ordering::SeqCst, Ordering::SeqCst);
+        log::warn!("explorer catch: {e}");
+    }
+}
+
+fn watching() -> bool {
+    WATCHER.load(Ordering::SeqCst) == unsafe { GetCurrentThreadId() }
+}
+
+/// Give back every veiled window before quit, restart or update, even if the shell is busy.
+pub fn shutdown() {
+    stop_watcher();
+    if let Ok(mut h) = HANDLER.try_lock() {
+        *h = None;
+    }
+}
+
+fn stop_watcher() {
+    let tid = WATCHER.swap(0, Ordering::SeqCst);
+    if tid != 0 && tid != STARTING && tid != unsafe { GetCurrentThreadId() } {
+        let _ = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+    if tid != 0 {
+        restore_all_veiled();
+    }
 }
 
 fn veil_record_path_for(pid: u32) -> PathBuf {
@@ -204,40 +207,30 @@ fn sync_veil_record_file(entries: &[VeiledEntry]) {
     }
 }
 
-fn record_veiled(key: isize, original_ex: Option<isize>) {
-    let snapshot = {
-        let mut v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
-        if !ON.load(Ordering::SeqCst) {
-            drop(v);
-            restore_window(HWND(key as *mut _), original_ex);
-            return;
-        }
-        if let Some(existing) = v.iter_mut().find(|e| e.key == key) {
-            existing.original_ex = original_ex;
-        } else {
-            v.push(VeiledEntry { key, original_ex });
-        }
-        v.clone()
-    };
-    sync_veil_record_file(&snapshot);
-    ensure_guard_running();
-}
-
-fn take_veiled(key: isize) -> Option<Option<isize>> {
-    let (removed, snapshot) = {
-        let mut v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
-        let removed = v.iter().position(|e| e.key == key).map(|i| v.remove(i).original_ex);
-        (removed, v.clone())
-    };
-    if removed.is_some() {
-        sync_veil_record_file(&snapshot);
+fn record_veiled(key: isize, original_ex: Option<isize>) -> bool {
+    let mut v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
+    if !watching() {
+        drop(v);
+        restore_window(HWND(key as *mut _), original_ex);
+        return false;
     }
-    removed
+    v.push(VeiledEntry { key, original_ex });
+    sync_veil_record_file(&v);
+    true
 }
 
-fn is_layered_veiled(key: isize) -> bool {
-    let v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
-    v.iter().find(|e| e.key == key).and_then(|e| e.original_ex).is_some()
+fn take_veiled(key: isize) -> Option<VeiledEntry> {
+    let mut v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
+    if !watching() {
+        return None;
+    }
+    let at = v.iter().position(|e| e.key == key)?;
+    let entry = v.swap_remove(at);
+    sync_veil_record_file(&v);
+    if v.is_empty() {
+        *v = Vec::new();
+    }
+    Some(entry)
 }
 
 fn restore_all_veiled() {
@@ -245,104 +238,12 @@ fn restore_all_veiled() {
         let mut v = VEILED.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *v)
     };
-    let _ = std::fs::remove_file(own_veil_record_path());
-    for entry in entries {
-        restore_window(HWND(entry.key as *mut _), entry.original_ex);
+    if !entries.is_empty() {
+        for entry in entries {
+            restore_window(HWND(entry.key as *mut _), entry.original_ex);
+        }
+        let _ = std::fs::remove_file(own_veil_record_path());
     }
-}
-
-/// Spawns a tiny short-lived guard process (`rustyfiles.exe --explorer-veil-guard <pid> <record>`) while any window is veiled.
-/// If this process is killed abruptly (`TerminateProcess` / crash) before unveiling, the OS signals the parent handle immediately
-/// and the guard restores every veiled `CabinetWClass` window within milliseconds. Exits automatically once idle with no veiled windows.
-fn ensure_guard_running() {
-    #[cfg(test)]
-    {
-        return;
-    }
-    #[cfg(not(test))]
-    {
-        if GUARD_ACTIVE.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else {
-            GUARD_ACTIVE.store(false, Ordering::Release);
-            return;
-        };
-        let pid = std::process::id().to_string();
-        let record = own_veil_record_path();
-        if std::thread::Builder::new()
-            .name("explorer-veil-guard-watch".into())
-            .spawn(move || {
-                use std::os::windows::process::CommandExt;
-                let mut child = None;
-                for flags in [CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW] {
-                    if let Ok(c) = std::process::Command::new(&exe)
-                        .arg(GUARD_ARG)
-                        .arg(&pid)
-                        .arg(&record)
-                        .current_dir(std::env::temp_dir())
-                        .creation_flags(flags)
-                        .spawn()
-                    {
-                        child = Some(c);
-                        break;
-                    }
-                }
-                if let Some(mut c) = child {
-                    let _ = c.wait();
-                }
-                GUARD_ACTIVE.store(false, Ordering::Release);
-                // If another window became veiled right as the guard exited, spin up a fresh guard.
-                let still_veiled = !VEILED.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-                if still_veiled {
-                    ensure_guard_running();
-                }
-            })
-            .is_err()
-        {
-            GUARD_ACTIVE.store(false, Ordering::Release);
-        }
-    }
-}
-
-/// Entry point for `--explorer-veil-guard <parent_pid> <record_path>`.
-/// Watches `parent_pid` and restores any veiled `CabinetWClass` windows in `record_path` if the parent terminates unexpectedly.
-pub fn guard_main(args: &[String]) -> i32 {
-    let Some(parent_pid) = args.first().and_then(|s| s.parse::<u32>().ok()) else { return 2 };
-    let Some(record_path) = args.get(1).map(PathBuf::from) else { return 2 };
-
-    let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) };
-    let Ok(parent) = parent else {
-        // Parent already exited before the guard opened it: recover immediately.
-        restore_from_record_file(&record_path);
-        return 0;
-    };
-
-    let mut idle_ticks = 0u32;
-    loop {
-        let waited = unsafe { WaitForSingleObject(parent, 250) };
-        if waited == WAIT_OBJECT_0 {
-            restore_from_record_file(&record_path);
-            break;
-        }
-        if waited != WAIT_TIMEOUT {
-            break;
-        }
-        let empty = match std::fs::read_to_string(&record_path) {
-            Ok(text) => text.trim().is_empty(),
-            Err(_) => true,
-        };
-        if empty {
-            idle_ticks += 1;
-            if idle_ticks >= 4 {
-                break;
-            }
-        } else {
-            idle_ticks = 0;
-        }
-    }
-    let _ = unsafe { CloseHandle(parent) };
-    0
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -389,8 +290,7 @@ fn restore_cabinet_if_still_veiled(hwnd: HWND, original_ex: Option<isize>) {
     }
 }
 
-/// Sweeps any leftover veil records from dead RustyFiles processes on startup (handles kill-on-close job objects where the guard
-/// was terminated alongside the host).
+/// Sweeps any leftover veil records from dead RustyFiles processes on startup.
 fn recover_stale_veiled_records() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     let own = std::process::id();
@@ -404,26 +304,75 @@ fn recover_stale_veiled_records() {
 }
 
 thread_local! {
-    /// Top-level `CabinetWClass` HWNDs already seen (either caught or intentionally left alone).
-    static SEEN: std::cell::RefCell<HashSet<isize>> = std::cell::RefCell::new(HashSet::new());
-    /// Windows currently veiled and waiting to be read.
-    static WAITING: std::cell::RefCell<Vec<WaitingWindow>> = const { std::cell::RefCell::new(Vec::new()) };
-    static LAST_INSPECT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    static SWEEP_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static SEEN: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static WAITING: RefCell<Vec<WaitingWindow>> = const { RefCell::new(Vec::new()) };
+    static CREATE_HOOKS: RefCell<Vec<(u32, HWINEVENTHOOK)>> = const { RefCell::new(Vec::new()) };
+    static WAITING_TIMER: Cell<Option<usize>> = const { Cell::new(None) };
+    static LAST_INSPECT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// True for the low-volume WinEvent notifications we subscribe to (`EVENT_SYSTEM_FOREGROUND` and `EVENT_OBJECT_SHOW`).
-fn is_relevant_event(event: u32, id_object: i32, id_child: i32) -> bool {
-    id_child == 0 && id_object == OBJID_WINDOW.0 && (event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_SHOW)
+fn is_explorer(name: &[u16]) -> bool {
+    let name = name.split(|&c| c == 0).next().unwrap_or_default();
+    name.len() == b"explorer.exe".len()
+        && name.iter().zip(b"explorer.exe").all(|(&c, b)| c < 128 && (c as u8).eq_ignore_ascii_case(b))
 }
 
-/// Pure decision for an unseen `CabinetWClass` window: veil it if it is still hidden (before `ShowWindow`), or on its own
-/// `EVENT_OBJECT_SHOW`. An already-visible window seen via foreground/sweep is pre-existing and left alone.
-fn should_catch_new(already_seen: bool, is_visible: bool, is_root_show: bool, quiet: bool) -> bool {
-    if already_seen || quiet {
-        return false;
+/// A global CREATE hook would deliver every application's controls. Take a process snapshot on
+/// enable and when SHOW reveals a new Explorer (a shell restart or a separate folder process).
+fn sync_create_hooks() {
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return };
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut live = Vec::new();
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
+    while more {
+        if entry.th32ProcessID != 0 && is_explorer(&entry.szExeFile) {
+            live.push(entry.th32ProcessID);
+        }
+        more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
     }
-    !is_visible || is_root_show
+    let _ = unsafe { CloseHandle(snap) };
+    let mut hooks = CREATE_HOOKS.take();
+    hooks.retain(|&(pid, hook)| {
+        if live.contains(&pid) {
+            return true;
+        }
+        let _ = unsafe { UnhookWinEvent(hook) };
+        false
+    });
+    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    for pid in live {
+        if hooks.iter().any(|&(p, _)| p == pid) {
+            continue;
+        }
+        let hook = unsafe { SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(on_event), pid, 0, flags) };
+        if !hook.is_invalid() {
+            hooks.push((pid, hook));
+        }
+    }
+    CREATE_HOOKS.set(hooks);
+}
+
+fn ensure_waiting_timer() -> bool {
+    if WAITING_TIMER.get().is_none() {
+        let id = unsafe { SetTimer(None, 0, WAITING_TICK_MS, None) };
+        if id == 0 {
+            return false;
+        }
+        WAITING_TIMER.set(Some(id));
+    }
+    true
+}
+
+fn stop_waiting_timer_if_idle() {
+    if WAITING.with_borrow(|w| w.is_empty()) && let Some(id) = WAITING_TIMER.take() {
+        let _ = unsafe { KillTimer(None, id) };
+        LAST_INSPECT.set(None);
+        WAITING.take();
+    }
+}
+
+fn is_relevant_event(event: u32, id_object: i32, id_child: i32) -> bool {
+    id_child == 0 && id_object == OBJID_WINDOW.0 && matches!(event, EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW)
 }
 
 /// Pure decision for whether a waiting veiled window is ready to inspect (or has timed out waiting to show).
@@ -434,71 +383,76 @@ fn is_due_to_inspect(veiled_elapsed: Duration, shown_elapsed: Option<Duration>) 
     }
 }
 
-/// Inspects a top-level `CabinetWClass` window and veils it if unseen and eligible.
-fn handle_cabinet(hwnd: HWND, is_root_show: bool) {
-    if !ON.load(Ordering::Relaxed) {
-        return;
-    }
+// CREATE is delivered asynchronously. If the new frame has already become visible, it still
+// belongs to us. Only the visible windows seeded before watching are pre-existing.
+fn handle_cabinet(hwnd: HWND, shown: bool) {
     let key = hwnd.0 as isize;
     let now = Instant::now();
-    let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-
-    let mut was_waiting = false;
-    WAITING.with(|w| {
-        if let Some(entry) = w.borrow_mut().iter_mut().find(|e| e.key == key) {
-            was_waiting = true;
-            if entry.shown_at.is_none() && (is_visible || is_root_show) {
-                entry.shown_at = Some(now);
-            }
+    let visible = shown || unsafe { IsWindowVisible(hwnd) }.as_bool();
+    if WAITING.with_borrow_mut(|waiting| {
+        let Some(entry) = waiting.iter_mut().find(|e| e.key == key) else { return false };
+        if visible {
+            entry.shown_at.get_or_insert(now);
         }
-    });
-    if was_waiting {
+        true
+    }) {
         keep_veiled(hwnd, key);
         return;
     }
 
-    let already_seen = SEEN.with(|s| s.borrow().contains(&key));
-    if already_seen {
+    let new = SEEN.with_borrow_mut(|seen| {
+        if seen.contains(&key) {
+            return false;
+        }
+        seen.retain(|&k| unsafe { IsWindow(Some(HWND(k as *mut _))) }.as_bool());
+        seen.push(key);
+        true
+    });
+    // Do not hide a window we cannot revisit, even if Windows has run out of timers.
+    if !new || quiet_now() || !ensure_waiting_timer() {
         return;
     }
-    if is_visible && !is_root_show {
-        // Pre-existing Explorer window (e.g. opened while catching was off): remember and leave it alone.
-        SEEN.with(|s| s.borrow_mut().insert(key));
-        return;
-    }
-    SEEN.with(|s| s.borrow_mut().insert(key));
-    if !should_catch_new(false, is_visible, is_root_show, quiet_now()) {
-        return;
-    }
-    // Out of sight before Explorer shows it (issue 781: hooking only EVENT_OBJECT_SHOW still let the first opaque frame flash).
-    // Made fully see-through, not hidden: a hidden window gives the foreground away, and one that turns out not to be ours
-    // (Control Panel) came back behind the window in front, after a flash (issues 4556 and 2864). Hidden only when it cannot be
-    // made see-through.
-    let how = veil(hwnd);
-    record_veiled(key, how);
-    WAITING.with(|w| {
-        w.borrow_mut().push(WaitingWindow {
+    if record_veiled(key, veil(hwnd)) {
+        WAITING.with_borrow_mut(|w| w.push(WaitingWindow {
             key,
             veiled_at: now,
-            shown_at: (is_visible || is_root_show).then_some(now),
-        })
-    });
+            shown_at: visible.then_some(now),
+            closing: false,
+        }));
+    } else {
+        stop_waiting_timer_if_idle();
+    }
 }
 
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
-    if hwnd.is_invalid() || !is_relevant_event(event, id_object, id_child) || !ON.load(Ordering::Relaxed) {
+    if hwnd.is_invalid() || !is_relevant_event(event, id_object, id_child) || !watching()
+        || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd
+    {
         return;
     }
-    // Top-level Explorer frames only.
-    if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd || crate::look::target::class_of(hwnd) != "CabinetWClass" {
+    // Check the class once, without allocating a String for every window shown on the desktop.
+    let mut buf = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    let class_is = |name: &str| name.encode_utf16().eq(buf[..len].iter().copied());
+    let shown = event == EVENT_OBJECT_SHOW;
+    if class_is("CabinetWClass") {
+        handle_cabinet(hwnd, shown);
+    } else if !shown || !(class_is("Shell_TrayWnd") || class_is("Progman")) {
         return;
     }
-    handle_cabinet(hwnd, event == EVENT_OBJECT_SHOW);
+    if shown {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 && !CREATE_HOOKS.with_borrow(|hooks| hooks.iter().any(|&(p, _)| p == pid)) {
+            sync_create_hooks();
+        }
+    }
 }
 
-/// Re-applies full transparency to a window currently held in `WAITING` if Explorer cleared its layered style or alpha.
 fn keep_veiled(hwnd: HWND, key: isize) {
-    if !is_layered_veiled(key) {
+    let original = VEILED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.key == key).and_then(|e| e.original_ex);
+    let Some(original) = original else { return };
+    if !watching() {
         return;
     }
     unsafe {
@@ -511,6 +465,9 @@ fn keep_veiled(hwnd: HWND, key: isize) {
                 let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
             }
             let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA);
+            if !watching() {
+                restore_window(hwnd, Some(original));
+            }
         }
     }
 }
@@ -558,126 +515,120 @@ fn restore_window(hwnd: HWND, original_ex: Option<isize>) {
 /// Brings back a window that was put out of sight while it was read and is not taken over.
 fn give_back(key: isize) {
     let hwnd = HWND(key as *mut _);
-    if let Some(how) = take_veiled(key) {
-        restore_window(hwnd, how);
-    }
-}
-
-/// Walks every top-level `CabinetWClass` window via the kernel class-atom lookup (no heap allocation when none exist).
-fn for_each_cabinet(mut f: impl FnMut(HWND)) {
-    let mut after: Option<HWND> = None;
-    loop {
-        let Ok(hwnd) = (unsafe { FindWindowExW(None, after, w!("CabinetWClass"), PCWSTR::null()) }) else {
-            break;
-        };
-        if hwnd.0.is_null() {
-            break;
-        }
-        f(hwnd);
-        after = Some(hwnd);
+    if let Some(entry) = take_veiled(key) {
+        restore_window(hwnd, entry.original_ex);
     }
 }
 
 fn seed_existing_cabinets() {
-    for_each_cabinet(|hwnd| {
+    let mut after: Option<HWND> = None;
+    while let Ok(hwnd) = unsafe { FindWindowExW(None, after, w!("CabinetWClass"), PCWSTR::null()) } {
         if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            SEEN.with(|s| s.borrow_mut().insert(hwnd.0 as isize));
+            SEEN.with_borrow_mut(|s| s.push(hwnd.0 as isize));
         }
-    });
+        after = Some(hwnd);
+    }
 }
 
-fn on_sweep_tick() {
+fn on_waiting_tick() {
     let now = Instant::now();
-
-    if ON.load(Ordering::Relaxed) {
-        for_each_cabinet(|hwnd| {
-            let key = hwnd.0 as isize;
-            if !SEEN.with(|s| s.borrow().contains(&key)) {
-                handle_cabinet(hwnd, false);
-            }
-        });
-    } else if WAITING.with(|w| !w.borrow().is_empty()) {
-        for entry in WAITING.with(|w| std::mem::take(&mut *w.borrow_mut())) {
-            give_back(entry.key);
-        }
+    let inspect = LAST_INSPECT.get().is_none_or(|t| now.duration_since(t) >= INSPECT_EVERY);
+    if inspect {
+        LAST_INSPECT.set(Some(now));
     }
-
-    // Track ShowWindow transitions and keep waiting windows veiled until look_at_waiting decides.
-    let mut dead: Vec<isize> = Vec::new();
-    let mut active_keep: Vec<(HWND, isize)> = Vec::new();
-    WAITING.with(|w| {
-        for entry in w.borrow_mut().iter_mut() {
-            let hwnd = HWND(entry.key as *mut _);
-            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-                dead.push(entry.key);
+    // Shell calls can pump messages, including SHOW for a second frame. Keep no borrow across a
+    // call. New frames are appended, so walking backwards needs no per-tick copy of the queue.
+    let count = WAITING.with_borrow(Vec::len);
+    for i in (0..count).rev() {
+        if !watching() {
+            return;
+        }
+        let entry = WAITING.with_borrow(|w| w[i]);
+        let key = entry.key;
+        let hwnd = HWND(key as *mut _);
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            SEEN.with_borrow_mut(|s| s.retain(|&k| k != key));
+            let _ = take_veiled(key);
+        } else {
+            keep_veiled(hwnd, key);
+            if entry.shown_at.is_none() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                WAITING.with_borrow_mut(|w| w[i].shown_at = Some(now));
                 continue;
             }
-            if entry.shown_at.is_none() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                entry.shown_at = Some(now);
+            let shown = entry.shown_at.map(|t| now.duration_since(t));
+            if !inspect || !is_due_to_inspect(now.duration_since(entry.veiled_at), shown) {
+                continue;
             }
-            active_keep.push((hwnd, entry.key));
-        }
-    });
-    for key in dead {
-        SEEN.with(|s| s.borrow_mut().remove(&key));
-        WAITING.with(|w| w.borrow_mut().retain(|e| e.key != key));
-        let _ = take_veiled(key);
-    }
-    for (hwnd, key) in active_keep {
-        keep_veiled(hwnd, key);
-    }
-
-    let inspect_due = LAST_INSPECT.with(|c| c.get().is_none_or(|t| now.duration_since(t) >= INSPECT_EVERY));
-    if inspect_due {
-        LAST_INSPECT.with(|c| c.set(Some(now)));
-        if WAITING.with(|w| !w.borrow().is_empty()) {
-            look_at_waiting();
-        }
-    }
-
-    // Periodically prune destroyed HWNDs from SEEN (~every 2 s) so recycled handles are caught cleanly.
-    let ticks = SWEEP_TICKS.with(|t| {
-        let next = t.get().wrapping_add(1);
-        t.set(next);
-        next
-    });
-    if ticks & 0x7F == 0 {
-        SEEN.with(|s| {
-            let mut set = s.borrow_mut();
-            if !set.is_empty() {
-                set.retain(|&k| {
-                    let h = HWND(k as *mut _);
-                    unsafe { IsWindow(Some(h)) }.as_bool() && crate::look::target::class_of(h) == "CabinetWClass"
-                });
+            match shown {
+                Some(elapsed) if entry.closing && elapsed < GIVE_UP => continue,
+                Some(elapsed) if !entry.closing => {
+                    if !inspect_window(hwnd, key, elapsed, i) {
+                        continue;
+                    }
+                }
+                _ => give_back(key),
             }
-        });
+        }
+        WAITING.with_borrow_mut(|w| w.remove(i));
     }
+    stop_waiting_timer_if_idle();
+}
+
+/// Keep waiting while Explorer fills its view or is closing.
+fn inspect_window(hwnd: HWND, key: isize, elapsed: Duration, index: usize) -> bool {
+    use crate::look::target::ExplorerPlace;
+    let place = crate::look::target::explorer_place_now(key);
+    if !watching() {
+        return true;
+    }
+    match place {
+        ExplorerPlace::Folder(c) => {
+            if unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
+                give_back(key);
+            } else {
+                // WM_CLOSE is asynchronous. Keep the record until the frame is gone, and
+                // give it back on timeout if Explorer ignored the request. Hand it over once.
+                WAITING.with_borrow_mut(|w| w[index].closing = true);
+                log::info!("explorer catch: took over {:?}", c.folder);
+                if let Ok(h) = HANDLER.lock() && let Some(f) = h.as_ref() {
+                    f(c);
+                }
+                return false;
+            }
+        }
+        ExplorerPlace::NotReady if elapsed < GIVE_UP => return false,
+        ExplorerPlace::NotReady | ExplorerPlace::Elsewhere => give_back(key),
+    }
+    true
 }
 
 fn run() {
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut msg = MSG::default();
+    let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+    let tid = unsafe { GetCurrentThreadId() };
+    if WATCHER.compare_exchange(STARTING, tid, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let mut com = false;
     recover_stale_veiled_records();
     seed_existing_cabinets();
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    let ranges = [
-        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
-    ];
-    let mut hooks = Vec::with_capacity(ranges.len());
-    for (min, max) in ranges {
-        let hook = unsafe { SetWinEventHook(min, max, None, Some(on_event), 0, 0, flags) };
-        if !hook.is_invalid() {
-            hooks.push(hook);
-        }
+    let show = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, flags) };
+    sync_create_hooks();
+    if show.is_invalid() {
+        log::warn!("explorer catch: the window show hook could not be set");
     }
-    if hooks.is_empty() {
-        log::warn!("explorer catch: the window hook could not be set");
-    }
-    let timer = unsafe { SetTimer(None, 0, SWEEP_MS, None) };
-    let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-        if msg.message == WM_TIMER {
-            on_sweep_tick();
+    while watching() && unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if msg.message == WM_TIMER && msg.hwnd.is_invalid() && WAITING_TIMER.get() == Some(msg.wParam.0) {
+            // Only reading a waiting window needs the shell's COM apartment.
+            if !com {
+                com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            }
+            on_waiting_tick();
+            if com && WAITING_TIMER.get().is_none() {
+                unsafe { CoUninitialize() };
+                com = false;
+            }
             continue;
         }
         unsafe {
@@ -685,73 +636,19 @@ fn run() {
             DispatchMessageW(&msg);
         }
     }
-    let _ = unsafe { KillTimer(None, timer) };
-    for hook in hooks {
+    if WATCHER.compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        restore_all_veiled();
+    }
+    WAITING.take();
+    stop_waiting_timer_if_idle();
+    for (_, hook) in CREATE_HOOKS.take() {
         let _ = unsafe { UnhookWinEvent(hook) };
     }
-}
-
-fn look_at_waiting() {
-    let now = Instant::now();
-    let due: Vec<WaitingWindow> = WAITING.with(|w| {
-        w.borrow()
-            .iter()
-            .copied()
-            .filter(|e| is_due_to_inspect(now.duration_since(e.veiled_at), e.shown_at.map(|s| now.duration_since(s))))
-            .collect()
-    });
-    for entry in due {
-        let key = entry.key;
-        if !ON.load(Ordering::Relaxed) {
-            // switched off meanwhile: every window still waiting is shown again
-            for e in WAITING.with(|w| std::mem::take(&mut *w.borrow_mut())) {
-                give_back(e.key);
-            }
-            return;
-        }
-        let hwnd = HWND(key as *mut _);
-        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-            SEEN.with(|s| s.borrow_mut().remove(&key));
-            let _ = take_veiled(key);
-            WAITING.with(|w| w.borrow_mut().retain(|e| e.key != key));
-            continue;
-        }
-        // A hidden window that timed out without ever showing: restore and stop tracking it.
-        if entry.shown_at.is_none() {
-            give_back(key);
-            WAITING.with(|w| w.borrow_mut().retain(|e| e.key != key));
-            continue;
-        }
-        use crate::look::target::ExplorerPlace;
-        let done = match crate::look::target::explorer_place_now(key) {
-            ExplorerPlace::Folder(c) => {
-                let _ = take_veiled(key);
-                let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-                log::info!("explorer catch: took over {:?}", c.folder);
-                if let Ok(h) = HANDLER.lock()
-                    && let Some(f) = h.as_ref()
-                {
-                    f(c);
-                }
-                true
-            }
-            // no file-system folder (This PC, Control Panel): left alone, and seen again at once
-            ExplorerPlace::Elsewhere => {
-                give_back(key);
-                true
-            }
-            // not ready yet: tried again for a while, then left alone (and shown)
-            ExplorerPlace::NotReady => {
-                let over = entry.shown_at.is_some_and(|s| now.duration_since(s) >= GIVE_UP);
-                if over {
-                    give_back(key);
-                }
-                over
-            }
-        };
-        if done {
-            WAITING.with(|w| w.borrow_mut().retain(|e| e.key != key));
-        }
+    if !show.is_invalid() {
+        let _ = unsafe { UnhookWinEvent(show) };
+    }
+    if com {
+        unsafe { CoUninitialize() };
     }
 }
 
@@ -770,6 +667,7 @@ pub fn args_for(c: &Caught) -> Vec<std::ffi::OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
     /// Issue 4557: the quiet moment crosses from the process that ends to the resident process through the shared note.
     #[test]
@@ -790,20 +688,20 @@ mod tests {
     }
 
     #[test]
-    fn only_low_volume_window_events_are_relevant() {
+    fn only_create_and_show_root_window_events_are_relevant() {
+        assert!(is_relevant_event(EVENT_OBJECT_CREATE, OBJID_WINDOW.0, 0));
         assert!(is_relevant_event(EVENT_OBJECT_SHOW, OBJID_WINDOW.0, 0));
-        assert!(is_relevant_event(EVENT_SYSTEM_FOREGROUND, OBJID_WINDOW.0, 0));
         assert!(!is_relevant_event(EVENT_OBJECT_SHOW, -4, 0));
-        assert!(!is_relevant_event(EVENT_OBJECT_SHOW, OBJID_WINDOW.0, 1));
+        assert!(!is_relevant_event(EVENT_OBJECT_CREATE, OBJID_WINDOW.0, 1));
     }
 
     #[test]
-    fn pre_show_windows_are_veiled_and_pre_existing_visible_ones_are_left_alone() {
-        assert!(should_catch_new(false, false, false, false), "hidden frame caught before ShowWindow");
-        assert!(should_catch_new(false, true, true, false), "frame first seen at root SHOW is caught");
-        assert!(!should_catch_new(false, true, false, false), "already-visible window seen via sweep/foreground is left alone");
-        assert!(!should_catch_new(true, false, true, false), "already seen window is not caught again");
-        assert!(!should_catch_new(false, false, false, true), "quiet window opened by rustyfiles is left alone");
+    fn only_explorer_processes_get_create_events() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert!(is_explorer(&wide("Explorer.EXE\0unused")));
+        assert!(!is_explorer(&wide("iexplore.exe")));
+        assert!(!is_explorer(&wide("explorer.exe.bak")));
+        assert!(!is_explorer(&wide("myexplorer.exe")));
     }
 
     #[test]
@@ -812,6 +710,23 @@ mod tests {
         assert!(is_due_to_inspect(PRE_SHOW_GIVE_UP, None), "hidden window eventually times out safely");
         assert!(!is_due_to_inspect(Duration::from_secs(1), Some(Duration::from_millis(200))), "waits SETTLE after ShowWindow");
         assert!(is_due_to_inspect(Duration::from_secs(1), Some(SETTLE)), "inspects once SETTLE elapsed after ShowWindow");
+    }
+
+    #[test]
+    fn waiting_timer_runs_only_while_waiting_is_non_empty() {
+        assert_eq!(WAITING_TIMER.get(), None, "no timer at rest");
+        WAITING.with_borrow_mut(|w| w.push(WaitingWindow { key: 1, veiled_at: Instant::now(), shown_at: None, closing: false }));
+        assert!(ensure_waiting_timer());
+        let id = WAITING_TIMER.get();
+        assert!(id.is_some());
+        assert!(ensure_waiting_timer());
+        assert_eq!(WAITING_TIMER.get(), id, "all waiting frames share one timer");
+        stop_waiting_timer_if_idle();
+        assert_eq!(WAITING_TIMER.get(), id, "still needed");
+        WAITING.with_borrow_mut(Vec::clear);
+        stop_waiting_timer_if_idle();
+        assert_eq!(WAITING_TIMER.get(), None);
+        assert_eq!(WAITING.with_borrow(Vec::capacity), 0);
     }
 
     #[test]
@@ -827,28 +742,19 @@ mod tests {
         assert_eq!(parse_record_pid("rustyfiles-explorer-quiet.txt"), None);
     }
 
+    fn test_window() -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("rf explorer_catch test"), WS_OVERLAPPEDWINDOW,
+                -4000, -4000, 200, 100, None, None, None, None,
+            ).unwrap()
+        }
+    }
+
     #[test]
     fn restore_window_clears_added_layered_style_and_restores_alpha() {
-        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
-        let class = crate::wide::wide("STATIC");
-        let title = crate::wide::wide("rf explorer_catch unveil test");
-        let h = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                PCWSTR(class.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                WS_OVERLAPPEDWINDOW,
-                -4000,
-                -4000,
-                200,
-                100,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-        };
+        let h = test_window();
         let how = veil(h);
         assert!(how.is_some(), "expected layered veil to succeed on test window");
         let veiled_ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
@@ -866,33 +772,16 @@ mod tests {
 
     #[test]
     fn shutdown_restores_recorded_windows_and_blocks_late_veils() {
-        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
-        let class = crate::wide::wide("STATIC");
-        let title = crate::wide::wide("rf explorer_catch shutdown test");
-        let h = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                PCWSTR(class.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                WS_OVERLAPPEDWINDOW,
-                -4000,
-                -4000,
-                200,
-                100,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-        };
-        ON.store(true, Ordering::SeqCst);
+        let h = test_window();
+        WATCHER.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
         let how = veil(h);
         record_veiled(h.0 as isize, how);
         assert!(own_veil_record_path().exists(), "record file written while veiled");
 
         shutdown();
+        assert!(!watching());
         assert!(!own_veil_record_path().exists(), "record file removed on shutdown");
+        assert_eq!(VEILED.lock().unwrap().capacity(), 0, "veiled buffer capacity released on shutdown");
         let restored_ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
         assert_eq!(restored_ex & WS_EX_LAYERED.0 as isize, 0, "shutdown restored veiled window");
 
