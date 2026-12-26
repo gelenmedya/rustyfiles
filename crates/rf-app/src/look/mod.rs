@@ -274,6 +274,12 @@ impl LookManager {
         if Self::current_path(cx).as_ref() == Some(&path) {
             return;
         }
+        // Excluded extensions must close the active preview instead of replacing it (issue 6176).
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !system::LookFilter::from_settings(cx.global::<LookSettings>()).allows(&name) {
+            Self::close(cx);
+            return;
+        }
         Self::with_active(cx, |v, w, cx| v.set_path(path, w, cx));
     }
 
