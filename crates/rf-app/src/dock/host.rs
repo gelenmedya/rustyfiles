@@ -1326,6 +1326,9 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     if for_fullscreen && panel_here {
         super::panel::close(rf_win::dock::panel::CloseCause::FullScreen, cx);
     }
+    if for_fullscreen {
+        cx.defer(super::hyperisland::full_screen_began);
+    }
     // (a full-screen program takes the screen's corners too)
     super::corners::refresh(cx);
     super::gaps::refresh(cx);

@@ -13,6 +13,7 @@
 //!
 //! WHAT RUNS. Nothing while nothing is shown: one timer to the model's next deadline, frames only while the capsule moves.
 
+mod codes;
 pub(crate) mod open;
 pub(crate) mod sources;
 mod view;
@@ -86,6 +87,7 @@ pub(crate) fn on_settings(cx: &mut App) {
         (false, true) => stop(cx),
         _ => {}
     }
+    codes::sync(cx);
 }
 
 /// The window's size, logical px: the widest capsule (with its circle) and the tallest expanded form, so that it never resizes while
@@ -136,6 +138,7 @@ pub(super) fn stop(cx: &mut App) {
         return;
     }
     let h = cx.remove_global::<Hyper>();
+    codes::sync(cx);
     let _ = h.window.update(cx, |_, window, _| window.remove_window());
     log::info!("hyperisland: stopped");
 }
@@ -192,11 +195,23 @@ fn target_is_fullscreen(cx: &App) -> bool {
     host::is_fullscreen_on(mon, cx)
 }
 
+/// A full-screen program came to the front on some monitor: a login code that is showing goes, if that is where HyperIsland would be.
+pub(crate) fn full_screen_began(cx: &mut App) {
+    let has_code = model(cx).is_some_and(|m| m.has_kind(rules::Kind::Code));
+    if !has_code || !target_is_fullscreen(cx) {
+        return;
+    }
+    if hyper_mut(cx).is_some_and(|h| h.model.drop_kind(rules::Kind::Code)) {
+        refresh(cx);
+    }
+}
+
 /// Something happened (from the sources, the islands, the view).
 pub fn apply(event: Event, cx: &mut App) {
     if let Event::Push(ref a) = event {
         let hide_music = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_hide_music_fullscreen);
-        if hide_music && a.kind() == rules::Kind::Music && rules::suppress_in_fullscreen(a.kind(), target_is_fullscreen(cx), hide_music) {
+        let asks = a.kind() == rules::Kind::Code || hide_music && a.kind() == rules::Kind::Music;
+        if asks && rules::suppress_in_fullscreen(a.kind(), target_is_fullscreen(cx), hide_music) {
             return;
         }
     }
