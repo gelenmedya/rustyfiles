@@ -85,6 +85,33 @@ pub struct ExtraSub {
 
 const EXTRA_BASE: u32 = 0x9000;
 
+/// Number of native Win32 popup menus currently open (`TrackPopupMenuEx`).
+static MENU_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a native Win32 context menu is currently open on any thread.
+pub fn menu_open() -> bool {
+    MENU_OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// RAII guard marking a native Win32 popup menu open until it closes (or unwinds).
+/// When the last open menu closes, any deferred preview host show/attach is flushed (issue 4963).
+pub(crate) struct MenuOpenGuard;
+
+impl MenuOpenGuard {
+    pub(crate) fn enter() -> Self {
+        MENU_OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for MenuOpenGuard {
+    fn drop(&mut self) {
+        if MENU_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            crate::preview_host::on_menu_closed();
+        }
+    }
+}
+
 pub(crate) struct Pidl(pub(crate) *mut ITEMIDLIST);
 impl Drop for Pidl {
     fn drop(&mut self) {
@@ -1455,10 +1482,14 @@ fn run_menu(
             }));
         });
 
-        let _ = SetForegroundWindow(owner);
-        crate::menu_theme::apply();
-        let cmd = TrackPopupMenuEx(hmenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None);
-        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let cmd = {
+            let _open = MenuOpenGuard::enter();
+            let _ = SetForegroundWindow(owner);
+            crate::menu_theme::apply();
+            let cmd = TrackPopupMenuEx(hmenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None);
+            let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+            cmd
+        };
         MENU_HOOK.with(|h| *h.borrow_mut() = None);
 
         let id = cmd.0 as u32;
@@ -1630,10 +1661,14 @@ pub fn show_simple(owner: HWND, screen: (i32, i32), items: &[ExtraItem]) -> Opti
             }
             let _ = InsertMenuW(hmenu, i as u32, f, (EXTRA_BASE + it.id) as usize, PCWSTR(label.as_ptr()));
         }
-        let _ = SetForegroundWindow(owner);
-        crate::menu_theme::apply();
-        let cmd = TrackPopupMenuEx(hmenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, screen.0, screen.1, owner, None);
-        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let cmd = {
+            let _open = MenuOpenGuard::enter();
+            let _ = SetForegroundWindow(owner);
+            crate::menu_theme::apply();
+            let cmd = TrackPopupMenuEx(hmenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, screen.0, screen.1, owner, None);
+            let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+            cmd
+        };
         let _ = DestroyMenu(hmenu);
         let id = cmd.0 as u32;
         (id >= EXTRA_BASE).then(|| id - EXTRA_BASE)
@@ -2062,6 +2097,32 @@ mod tests {
             let rows = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
             assert!(rows.as_ref().is_ok_and(|n| *n > 0), "{}: {rows:?}", p.display());
         }
+    }
+
+    #[test]
+    fn menu_open_guard_tracks_nested_menus_and_clears_on_drop() {
+        let _guard = crate::preview_host::test_lock();
+        assert!(!super::menu_open());
+        {
+            let outer = super::MenuOpenGuard::enter();
+            assert!(super::menu_open());
+            {
+                let inner = super::MenuOpenGuard::enter();
+                assert!(super::menu_open());
+                drop(inner);
+            }
+            assert!(super::menu_open());
+            drop(outer);
+        }
+        assert!(!super::menu_open());
+
+        let unwound = std::panic::catch_unwind(|| {
+            let _g = super::MenuOpenGuard::enter();
+            assert!(super::menu_open());
+            panic!("simulated unwind");
+        });
+        assert!(unwound.is_err());
+        assert!(!super::menu_open());
     }
 }
 

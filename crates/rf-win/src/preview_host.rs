@@ -610,9 +610,10 @@ pub fn media_play_from(owner: isize, path: &Path, rect: Option<RECT>, start: Opt
                     x.owner = owner;
                 }
             });
-            attach_and_position(hwnd, owner, r);
+            attach_or_defer(GEN.load(Ordering::SeqCst), hwnd, owner, r, HostKind::Media, None);
         }
         _ => {
+            clear_deferred();
             HOST.with(|h| {
                 if let Some(x) = h.borrow_mut().as_mut() {
                     x.owner = 0;
@@ -734,12 +735,16 @@ pub fn media_state() -> Option<MediaState> {
 
 /// Moves the player's video (pane resized / window moved). Preview STA thread.
 pub fn media_reposition(rect: RECT) {
+    if update_deferred_rect(rect, HostKind::Media) {
+        return;
+    }
     let target = HOST.with(|h| h.borrow().as_ref().filter(|x| x.player.is_some() && x.owner != 0).map(|x| (x.hwnd, x.owner)));
     if let Some((hwnd, owner)) = target {
-        attach_and_position(hwnd, owner, rect);
-        if let Some(mp) = current_player() {
-            unsafe {
-                let _ = mp.UpdateVideo();
+        if attach_or_defer(GEN.load(Ordering::SeqCst), hwnd, owner, rect, HostKind::Media, None) {
+            if let Some(mp) = current_player() {
+                unsafe {
+                    let _ = mp.UpdateVideo();
+                }
             }
         }
     }
@@ -902,6 +907,7 @@ fn watch_shown(epoch: u64, host: HWND, handler: usize, path: &Path) {
             HUNG_TYPES.lock().unwrap_or_else(|e| e.into_inner()).push(kind.clone());
             ABANDONED.store(handler, Ordering::SeqCst);
             GEN.fetch_add(1, Ordering::SeqCst);
+            clear_deferred();
             unsafe { detach_window(host) };
             return;
         }
@@ -932,9 +938,228 @@ fn answers(w: HWND) -> bool {
 }
 
 /// Theme colors for handlers that support it (dark mode text/background).
+#[derive(Clone, Copy)]
 pub struct Colors {
     pub background: u32,
     pub text: u32,
+}
+
+/// Deferred preview work held while a native Win32 context menu is open (issue 4963).
+struct DeferredShow {
+    epoch: u64,
+    owner: isize,
+    path: PathBuf,
+    rect: RECT,
+    colors: Colors,
+}
+
+#[derive(Clone)]
+struct DeferredAttach {
+    epoch: u64,
+    owner: isize,
+    rect: RECT,
+    kind: HostKind,
+    watch_path: Option<PathBuf>,
+}
+
+enum Deferred {
+    Show(DeferredShow),
+    Attach(DeferredAttach),
+}
+
+impl Deferred {
+    fn epoch(&self) -> u64 {
+        match self {
+            Deferred::Show(s) => s.epoch,
+            Deferred::Attach(a) => a.epoch,
+        }
+    }
+
+    fn owner(&self) -> isize {
+        match self {
+            Deferred::Show(s) => s.owner,
+            Deferred::Attach(a) => a.owner,
+        }
+    }
+}
+
+enum DeferOutcome {
+    Deferred,
+    Proceed,
+    Stale,
+}
+
+enum LoadOutcome {
+    Loaded(IPreviewHandler),
+    DeferredForMenu,
+    Failed,
+}
+
+static DEFERRED: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
+
+fn clear_deferred() {
+    *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn clear_deferred_for_owner(owner: isize) -> bool {
+    let mut slot = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|d| d.owner() == owner) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn deferred_for_owner(owner: isize) -> bool {
+    DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| d.owner() == owner)
+}
+
+fn clear_deferred_matching_paths(paths: &[PathBuf]) -> bool {
+    let mut slot = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+    let hit = slot.as_ref().is_some_and(|d| match d {
+        Deferred::Show(s) => paths.iter().any(|p| s.path.starts_with(p)),
+        Deferred::Attach(a) => a.watch_path.as_ref().is_some_and(|s| paths.iter().any(|p| s.starts_with(p))),
+    });
+    if hit {
+        *slot = None;
+    }
+    hit
+}
+
+/// Defers `next` while a native context menu is open, rechecking `ctxmenu::menu_open()` and `GEN`
+/// under `DEFERRED`'s lock so a menu closing concurrently can never leave `next` stranded (issue 4963).
+fn defer_if_menu_open(mut next: Deferred) -> DeferOutcome {
+    if !crate::ctxmenu::menu_open() {
+        return if GEN.load(Ordering::SeqCst) != next.epoch() {
+            DeferOutcome::Stale
+        } else {
+            DeferOutcome::Proceed
+        };
+    }
+    let mut slot = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+    if GEN.load(Ordering::SeqCst) != next.epoch() {
+        return DeferOutcome::Stale;
+    }
+    if !crate::ctxmenu::menu_open() {
+        return DeferOutcome::Proceed;
+    }
+    if let (Some(Deferred::Attach(prev)), Deferred::Attach(curr)) = (slot.as_mut(), &mut next) {
+        if prev.epoch == curr.epoch && prev.owner == curr.owner && prev.kind == curr.kind && curr.watch_path.is_none() {
+            curr.watch_path = prev.watch_path.take();
+        }
+    }
+    *slot = Some(next);
+    DeferOutcome::Deferred
+}
+
+fn update_deferred_rect(rect: RECT, kind: HostKind) -> bool {
+    let mut slot = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = slot.as_mut() else { return false };
+    if entry.epoch() != GEN.load(Ordering::SeqCst) {
+        *slot = None;
+        return false;
+    }
+    match entry {
+        Deferred::Show(s) if kind == HostKind::Handler => {
+            s.rect = rect;
+            true
+        }
+        Deferred::Attach(a) if a.kind == kind => {
+            a.rect = rect;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn is_placed_at(hwnd: HWND, owner: isize, rect: RECT) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    if SHOWN_OWNER.load(Ordering::SeqCst) != owner {
+        return false;
+    }
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+    let mut now = RECT::default();
+    unsafe {
+        IsWindowVisible(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut now).is_ok()
+            && (now.left, now.top, now.right - now.left, now.bottom - now.top) == (rect.left, rect.top, w, h)
+    }
+}
+
+/// Attaches and positions `hwnd`, or defers until the open native context menu closes so a late
+/// preview never steals focus or disturbs Z-order while a menu is tracked (issue 4963).
+/// Returns `true` only if the host was actually attached/placed (or was already placed there).
+fn attach_or_defer(epoch: u64, hwnd: HWND, owner: isize, rect: RECT, kind: HostKind, watch_path: Option<PathBuf>) -> bool {
+    if !owner_can_show(owner) {
+        unsafe { detach_window(hwnd) };
+        PLACED.with(|p| p.set(None));
+        return false;
+    }
+    if is_placed_at(hwnd, owner, rect) {
+        return true;
+    }
+    match defer_if_menu_open(Deferred::Attach(DeferredAttach { epoch, owner, rect, kind, watch_path })) {
+        DeferOutcome::Deferred | DeferOutcome::Stale => false,
+        DeferOutcome::Proceed => {
+            attach_and_position(hwnd, owner, rect);
+            true
+        }
+    }
+}
+
+/// Called when the last open native Win32 context menu closes (issue 4963).
+/// Queues deferred preview work on the preview STA only when something is actually pending.
+pub(crate) fn on_menu_closed() {
+    let pending = DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if pending {
+        crate::sta::run_preview(|_| flush_deferred());
+    }
+}
+
+fn flush_deferred() {
+    let work = {
+        let mut slot = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::ctxmenu::menu_open() {
+            return;
+        }
+        slot.take()
+    };
+    let Some(work) = work else { return };
+    match work {
+        Deferred::Show(s) => {
+            let _ = show_gen(s.epoch, s.owner, &s.path, s.rect, &s.colors);
+        }
+        Deferred::Attach(a) => {
+            if GEN.load(Ordering::SeqCst) != a.epoch || !owner_can_show(a.owner) {
+                return;
+            }
+            let target = HOST.with(|h| {
+                h.borrow()
+                    .as_ref()
+                    .filter(|x| x.kind == a.kind && x.owner == a.owner && x.owner != 0)
+                    .map(|x| (x.hwnd, x.handler.clone(), x.player.as_ref().map(|p| p.mp.clone())))
+            });
+            let Some((hwnd, handler, player)) = target else { return };
+            if attach_or_defer(a.epoch, hwnd, a.owner, a.rect, a.kind, a.watch_path.clone()) {
+                if let Some(ph) = handler {
+                    let r = client_rect(a.rect);
+                    unsafe {
+                        let _ = ph.SetRect(&r);
+                    }
+                    if let Some(path) = a.watch_path.as_deref() {
+                        watch_shown(a.epoch, hwnd, ph.as_raw() as usize, path);
+                    }
+                }
+                if let Some(mp) = player {
+                    unsafe {
+                        let _ = mp.UpdateVideo();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Starts a new preview generation for `owner` on the UI thread; pass the returned token to
@@ -942,7 +1167,9 @@ pub struct Colors {
 /// an in-flight load before it attaches to `owner`.
 pub fn begin_show(owner: isize) -> u64 {
     PENDING_OWNER.store(owner, Ordering::SeqCst);
-    GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    let epoch = GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    clear_deferred();
+    epoch
 }
 
 /// Shows `path` over `rect` (screen pixels). Returns false if no handler could preview it.
@@ -954,24 +1181,46 @@ pub fn show(owner: isize, path: &Path, rect: RECT, colors: &Colors) -> bool {
 
 /// Like [`show`], cancelling without attaching if [`begin_show`], [`detach_for_hide`], or
 /// [`detach_from`] advanced the generation while the handler was loading (issue 471).
+/// Defers loading/attaching while a native Win32 context menu is open (issue 4963).
 pub fn show_gen(epoch: u64, owner: isize, path: &Path, rect: RECT, colors: &Colors) -> bool {
+    show_gen_inner(epoch, owner, path, rect, colors, false)
+}
+
+fn show_gen_inner(epoch: u64, owner: isize, path: &Path, rect: RECT, colors: &Colors, retried: bool) -> bool {
     if GEN.load(Ordering::SeqCst) != epoch || !owner_can_show(owner) || stopped_answering(path) {
         return false;
     }
-    let Some(hwnd) = ensure_host_window(HostKind::Handler) else { return false };
-    let same = HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.owner == owner && x.path.as_deref() == Some(path) && x.handler.is_some()));
+    let same = HOST.with(|h| {
+        h.borrow().as_ref().is_some_and(|x| x.kind == HostKind::Handler && x.owner == owner && x.path.as_deref() == Some(path) && x.handler.is_some())
+    });
     if same {
-        attach_and_position(hwnd, owner, rect);
-        HOST.with(|h| {
-            if let Some(ph) = h.borrow().as_ref().and_then(|x| x.handler.clone()) {
-                let r = client_rect(rect);
-                unsafe {
-                    let _ = ph.SetRect(&r);
+        let Some(hwnd) = ensure_host_window(HostKind::Handler) else { return false };
+        if attach_or_defer(epoch, hwnd, owner, rect, HostKind::Handler, None) {
+            HOST.with(|h| {
+                if let Some(ph) = h.borrow().as_ref().and_then(|x| x.handler.clone()) {
+                    let r = client_rect(rect);
+                    unsafe {
+                        let _ = ph.SetRect(&r);
+                    }
                 }
-            }
-        });
+            });
+        }
         return true;
     }
+    // Don't start an out-of-process preview handler or show the host while a native context menu is
+    // open: a late handler window or attach/Z-order change can dismiss the menu (issue 4963).
+    match defer_if_menu_open(Deferred::Show(DeferredShow {
+        epoch,
+        owner,
+        path: path.to_path_buf(),
+        rect,
+        colors: *colors,
+    })) {
+        DeferOutcome::Deferred => return true,
+        DeferOutcome::Stale => return false,
+        DeferOutcome::Proceed => {}
+    }
+    let Some(hwnd) = ensure_host_window(HostKind::Handler) else { return false };
     // Detach from the UI window and hide BEFORE unloading the old handler or loading the new one:
     // while `hwnd` has no owner, slow COM/PDF preview teardown or initialization can never form a
     // cross-thread Win32 wait chain with the UI thread (issue 471).
@@ -988,8 +1237,26 @@ pub fn show_gen(epoch: u64, owner: isize, path: &Path, rect: RECT, colors: &Colo
     // Size the hidden, unowned host to the target dimensions before SetWindow/DoPreview so the
     // handler lays out its initial view at the right client rect without being visible or owned.
     position_hidden(hwnd, rect);
-    let Some(ph) = load(hwnd, path, rect, colors) else {
-        return false;
+    let ph = match load(hwnd, path, rect, colors) {
+        LoadOutcome::Loaded(ph) => ph,
+        LoadOutcome::DeferredForMenu => {
+            if GEN.load(Ordering::SeqCst) != epoch || !owner_can_show(owner) {
+                return false;
+            }
+            return match defer_if_menu_open(Deferred::Show(DeferredShow {
+                epoch,
+                owner,
+                path: path.to_path_buf(),
+                rect,
+                colors: *colors,
+            })) {
+                DeferOutcome::Deferred => true,
+                DeferOutcome::Stale => false,
+                DeferOutcome::Proceed if !retried => show_gen_inner(epoch, owner, path, rect, colors, true),
+                DeferOutcome::Proceed => false,
+            };
+        }
+        LoadOutcome::Failed => return false,
     };
     if GEN.load(Ordering::SeqCst) != epoch || !owner_can_show(owner) {
         unload(Some(ph));
@@ -1002,12 +1269,13 @@ pub fn show_gen(epoch: u64, owner: isize, path: &Path, rect: RECT, colors: &Colo
             x.handler = Some(ph.clone());
         }
     });
-    attach_and_position(hwnd, owner, rect);
-    let r = client_rect(rect);
-    unsafe {
-        let _ = ph.SetRect(&r);
+    if attach_or_defer(epoch, hwnd, owner, rect, HostKind::Handler, Some(path.to_path_buf())) {
+        let r = client_rect(rect);
+        unsafe {
+            let _ = ph.SetRect(&r);
+        }
+        watch_shown(epoch, hwnd, ph.as_raw() as usize, path);
     }
-    watch_shown(epoch, hwnd, ph.as_raw() as usize, path);
     true
 }
 
@@ -1036,7 +1304,7 @@ fn position_hidden(hwnd: HWND, rect: RECT) {
 /// to the front (issues 75 and 471). A window already attached and shown at `rect` is left alone.
 fn attach_and_position(hwnd: HWND, owner: isize, rect: RECT) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDPREV, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GW_HWNDPREV, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindow, GetWindowLongPtrW,
         HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SetWindowLongPtrW, WS_EX_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
     };
     if !owner_can_show(owner) {
@@ -1048,12 +1316,7 @@ fn attach_and_position(hwnd: HWND, owner: isize, rect: RECT) {
     let h = (rect.bottom - rect.top).max(1);
     let already_owned = SHOWN_OWNER.load(Ordering::SeqCst) == owner;
     unsafe {
-        let mut now = RECT::default();
-        if already_owned
-            && IsWindowVisible(hwnd).as_bool()
-            && GetWindowRect(hwnd, &mut now).is_ok()
-            && (now.left, now.top, now.right - now.left, now.bottom - now.top) == (rect.left, rect.top, w, h)
-        {
+        if is_placed_at(hwnd, owner, rect) {
             return;
         }
         if !already_owned {
@@ -1184,10 +1447,14 @@ unsafe fn create_handler(clsid: &GUID) -> Option<IPreviewHandler> {
     }
 }
 
-fn load(hwnd: HWND, path: &Path, rect: RECT, colors: &Colors) -> Option<IPreviewHandler> {
-    let clsid = handler_for(path)?;
+fn load(hwnd: HWND, path: &Path, rect: RECT, colors: &Colors) -> LoadOutcome {
+    let Some(clsid) = handler_for(path) else {
+        return LoadOutcome::Failed;
+    };
     unsafe {
-        let ph = create_handler(&clsid)?;
+        let Some(ph) = create_handler(&clsid) else {
+            return LoadOutcome::Failed;
+        };
         let wpath = wide(path);
         let mut ok = false;
         // The stream goes first (issue 2631: a PDF shown in the pane could not be saved over
@@ -1213,22 +1480,31 @@ fn load(hwnd: HWND, path: &Path, rect: RECT, colors: &Colors) -> Option<IPreview
             }
         }
         if !ok {
-            return None;
+            return LoadOutcome::Failed;
         }
         if let Ok(vis) = ph.cast::<IPreviewHandlerVisuals>() {
             let _ = vis.SetBackgroundColor(COLORREF(bgr(colors.background)));
             let _ = vis.SetTextColor(COLORREF(bgr(colors.text)));
         }
         let r = client_rect(rect);
-        ph.SetWindow(hwnd, &r).ok()?;
+        if ph.SetWindow(hwnd, &r).is_err() {
+            return LoadOutcome::Failed;
+        }
         if ph.DoPreview().is_err() {
+            // Avoid showing the host even off-screen while a native context menu is open (issue 4963).
+            if crate::ctxmenu::menu_open() {
+                unload(Some(ph));
+                return LoadOutcome::DeferredForMenu;
+            }
             // Excel's handler refuses a hidden host (0x80070006 on Windows 10, issue 1308: an empty pane where File Explorer shows
             // the sheet). Once more with the host shown off the screen, still unowned and not activated, so the rule of the hidden
             // host (issue 471) holds for every handler that takes it; `attach_and_position` then brings it over the pane.
             show_off_screen(hwnd, r.right, r.bottom);
-            ph.DoPreview().ok()?;
+            if ph.DoPreview().is_err() {
+                return LoadOutcome::Failed;
+            }
         }
-        Some(ph)
+        LoadOutcome::Loaded(ph)
     }
 }
 
@@ -1239,6 +1515,7 @@ fn bgr(c: u32) -> u32 {
 
 /// Hides the host and unloads the handler (frees the document). Call on the preview STA thread.
 pub fn hide() {
+    clear_deferred();
     stop_player();
     let (hwnd, handler) = HOST.with(|h| match h.borrow_mut().as_mut() {
         Some(x) => {
@@ -1261,7 +1538,10 @@ pub fn hide() {
 /// with the preview pane closed it deletes). A preview handler keeps the document open while it shows it (Edge's PDF previewer
 /// does), and a share refuses to delete a file that is open, so the delete failed and the list showed the file again.
 pub fn release_paths(paths: &[PathBuf], limit: std::time::Duration) -> bool {
-    if SHOWN.load(Ordering::SeqCst) == 0 && PENDING_OWNER.load(Ordering::SeqCst) == 0 {
+    if SHOWN.load(Ordering::SeqCst) == 0
+        && PENDING_OWNER.load(Ordering::SeqCst) == 0
+        && DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    {
         return false;
     }
     let paths = paths.to_vec();
@@ -1269,9 +1549,12 @@ pub fn release_paths(paths: &[PathBuf], limit: std::time::Duration) -> bool {
     crate::sta::run_preview(move |_| {
         let showing = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.path.clone()));
         let hit = showing.is_some_and(|s| paths.iter().any(|p| s.starts_with(p)));
+        let deferred_hit = clear_deferred_matching_paths(&paths);
         if hit {
             GEN.fetch_add(1, Ordering::SeqCst);
             hide();
+        } else if deferred_hit {
+            GEN.fetch_add(1, Ordering::SeqCst);
         }
         let _ = tx.send(hit);
     });
@@ -1296,6 +1579,7 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 pub fn detach_for_hide() {
     GEN.fetch_add(1, Ordering::SeqCst);
     PENDING_OWNER.store(0, Ordering::SeqCst);
+    clear_deferred();
     let host = SHOWN.load(Ordering::SeqCst);
     if host != 0 {
         unsafe { detach_window(HWND(host as *mut _)) };
@@ -1311,10 +1595,11 @@ pub fn hide_for_owner(owner: isize) {
     }
     let attached = SHOWN_OWNER.load(Ordering::SeqCst);
     let pending = PENDING_OWNER.load(Ordering::SeqCst);
-    if attached != owner && pending != owner {
+    if attached != owner && pending != owner && !deferred_for_owner(owner) {
         return;
     }
     GEN.fetch_add(1, Ordering::SeqCst);
+    clear_deferred_for_owner(owner);
     let _ = PENDING_OWNER.compare_exchange(owner, 0, Ordering::SeqCst, Ordering::SeqCst);
     let host = SHOWN.load(Ordering::SeqCst);
     if host != 0 && attached == owner {
@@ -1341,10 +1626,11 @@ fn hide_owned_by(owner: isize) {
 pub fn detach_from(owner: isize) {
     let attached = SHOWN_OWNER.load(Ordering::SeqCst);
     let pending = PENDING_OWNER.load(Ordering::SeqCst);
-    if attached != owner && pending != owner {
+    if attached != owner && pending != owner && !deferred_for_owner(owner) {
         return;
     }
     GEN.fetch_add(1, Ordering::SeqCst);
+    clear_deferred_for_owner(owner);
     let _ = PENDING_OWNER.compare_exchange(owner, 0, Ordering::SeqCst, Ordering::SeqCst);
     let host = SHOWN.load(Ordering::SeqCst);
     if host != 0 && attached == owner {
@@ -1357,6 +1643,7 @@ pub fn detach_from(owner: isize) {
 /// thread. (The host is owned by the app window but lives on this thread, and Windows does not destroy an owned window of another
 /// thread with its owner: a file picker's PDF preview stayed on the screen after the picker closed, issue 146.)
 pub fn owner_closed(owner: isize) {
+    clear_deferred_for_owner(owner);
     let old = HOST.with(|h| {
         let mut h = h.borrow_mut();
         if h.as_ref().is_some_and(|x| x.owner == owner) { h.take() } else { None }
@@ -1384,13 +1671,17 @@ fn destroy_host(old: Host) {
 
 /// Moves the visible host (window moved / pane resized) without reloading.
 pub fn reposition(rect: RECT) {
+    if update_deferred_rect(rect, HostKind::Handler) {
+        return;
+    }
     HOST.with(|h| {
         if let Some(x) = h.borrow().as_ref() {
             if x.handler.is_some() && x.owner != 0 {
-                attach_and_position(x.hwnd, x.owner, rect);
-                if let Some(ph) = &x.handler {
-                    unsafe {
-                        let _ = ph.SetRect(&client_rect(rect));
+                if attach_or_defer(GEN.load(Ordering::SeqCst), x.hwnd, x.owner, rect, HostKind::Handler, None) {
+                    if let Some(ph) = &x.handler {
+                        unsafe {
+                            let _ = ph.SetRect(&client_rect(rect));
+                        }
                     }
                 }
             }
@@ -1399,11 +1690,16 @@ pub fn reposition(rect: RECT) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    mf_tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod mf_tests {
     use super::*;
 
     /// Serializes tests that touch the process-global preview host state (`GEN`, `SHOWN`, `SHOWN_OWNER`).
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn h264_has_a_decoder_and_unknown_codecs_dont() {
@@ -1428,13 +1724,21 @@ mod mf_tests {
     #[test]
     fn a_document_never_inherits_a_hidden_video_window() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let video = ensure_host_window(HostKind::Media).unwrap();
-        hide();
-        let document = ensure_host_window(HostKind::Handler).unwrap();
-        assert!(!is_window_alive(video.0 as isize));
-        assert_eq!(SHOWN.load(Ordering::SeqCst), document.0 as isize);
-        assert_eq!(ensure_host_window(HostKind::Handler), Some(document));
-        owner_closed(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::sta::run_preview(move |_| {
+            let video = ensure_host_window(HostKind::Media).unwrap();
+            hide();
+            let document = ensure_host_window(HostKind::Handler).unwrap();
+            let alive = is_window_alive(video.0 as isize);
+            let shown = SHOWN.load(Ordering::SeqCst);
+            let reused = ensure_host_window(HostKind::Handler).map(|h| h.0 as isize);
+            owner_closed(0);
+            let _ = tx.send((alive, shown, document.0 as isize, reused));
+        });
+        let (alive, shown, document, reused) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(!alive);
+        assert_eq!(shown, document);
+        assert_eq!(reused, Some(document));
     }
 
     #[test]
@@ -1675,6 +1979,243 @@ mod mf_tests {
             let _ = DestroyWindow(owner_hwnd);
         }
         run_sta(Box::new(|| {}));
+    }
+
+    #[test]
+    fn open_context_menu_defers_preview_attach_until_menu_closes() {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_OWNER, GetWindow,
+            GetWindowRect, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+            TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let pump = |ms: u64| {
+            let until = std::time::Instant::now() + Duration::from_millis(ms);
+            while std::time::Instant::now() < until {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let run_sta = |f: Box<dyn FnOnce() + Send>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::sta::run_preview(move |_| {
+                f();
+                let _ = tx.send(());
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while rx.try_recv().is_err() {
+                assert!(std::time::Instant::now() < deadline, "preview STA timed out");
+                pump(10);
+            }
+        };
+
+        unsafe extern "system" fn owner_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        let owner_hwnd = unsafe {
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("rustyfiles-preview-menu-defer-owner");
+            let wc = WNDCLASSW { lpfnWndProc: Some(owner_wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!(""),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                480,
+                320,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .unwrap()
+        };
+        let owner = owner_hwnd.0 as isize;
+        let rect1 = RECT { left: 100, top: 80, right: 300, bottom: 240 };
+        let rect2 = RECT { left: 140, top: 90, right: 380, bottom: 270 };
+        pump(50);
+
+        let epoch = begin_show(owner);
+        run_sta(Box::new(move || {
+            let hwnd = ensure_host_window(HostKind::Handler).expect("host window");
+            HOST.with(|h| {
+                if let Some(x) = h.borrow_mut().as_mut() {
+                    x.owner = owner;
+                }
+            });
+            unsafe { detach_window(hwnd) };
+        }));
+        let host = HWND(SHOWN.load(Ordering::SeqCst) as *mut _);
+        assert!(!host.0.is_null());
+
+        let menu_guard = crate::ctxmenu::MenuOpenGuard::enter();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let host_raw = host.0 as isize;
+        crate::sta::run_preview(move |_| {
+            let attached = attach_or_defer(epoch, HWND(host_raw as *mut _), owner, rect1, HostKind::Handler, None);
+            let _ = tx.send(attached);
+        });
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap(), "attach must defer while context menu is open");
+        pump(30);
+        assert!(!unsafe { IsWindowVisible(host).as_bool() }, "host remains hidden while menu is open");
+        assert_eq!(unsafe { GetWindow(host, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0) }, 0);
+        assert_eq!(SHOWN_OWNER.load(Ordering::SeqCst), 0);
+
+        // Resizing/repositioning while deferred updates the pending rect without showing the host.
+        run_sta(Box::new(move || {
+            reposition(rect2);
+        }));
+        pump(30);
+        assert!(!unsafe { IsWindowVisible(host).as_bool() }, "reposition must keep host hidden while menu is open");
+        assert_eq!(SHOWN_OWNER.load(Ordering::SeqCst), 0);
+
+        // Closing the menu flushes the deferred attach at rect2.
+        drop(menu_guard);
+        run_sta(Box::new(|| {}));
+        pump(80);
+        assert!(unsafe { IsWindowVisible(host).as_bool() }, "host becomes visible after menu closes");
+        assert_eq!(unsafe { GetWindow(host, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0) }, owner);
+        assert_eq!(SHOWN_OWNER.load(Ordering::SeqCst), owner);
+        let mut actual = RECT::default();
+        assert!(unsafe { GetWindowRect(host, &mut actual) }.is_ok());
+        assert_eq!((actual.left, actual.top, actual.right, actual.bottom), (rect2.left, rect2.top, rect2.right, rect2.bottom));
+
+        detach_from(owner);
+        unsafe {
+            let _ = DestroyWindow(owner_hwnd);
+        }
+        run_sta(Box::new(|| {}));
+    }
+
+    #[test]
+    fn cancelling_preview_while_menu_is_open_drops_deferred_work() {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_OWNER, GetWindow,
+            IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, TranslateMessage,
+            WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let pump = |ms: u64| {
+            let until = std::time::Instant::now() + Duration::from_millis(ms);
+            while std::time::Instant::now() < until {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let run_sta = |f: Box<dyn FnOnce() + Send>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::sta::run_preview(move |_| {
+                f();
+                let _ = tx.send(());
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while rx.try_recv().is_err() {
+                assert!(std::time::Instant::now() < deadline, "preview STA timed out");
+                pump(10);
+            }
+        };
+
+        unsafe extern "system" fn owner_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        let owner_hwnd = unsafe {
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("rustyfiles-preview-menu-cancel-owner");
+            let wc = WNDCLASSW { lpfnWndProc: Some(owner_wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!(""),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                40,
+                40,
+                400,
+                300,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .unwrap()
+        };
+        let owner = owner_hwnd.0 as isize;
+        let rect = RECT { left: 100, top: 80, right: 300, bottom: 240 };
+        pump(50);
+
+        // 1. detach_for_hide cancels a deferred attach so nothing appears when the menu closes.
+        let epoch1 = begin_show(owner);
+        run_sta(Box::new(move || {
+            let hwnd = ensure_host_window(HostKind::Handler).expect("host window");
+            HOST.with(|h| {
+                if let Some(x) = h.borrow_mut().as_mut() {
+                    x.owner = owner;
+                }
+            });
+            unsafe { detach_window(hwnd) };
+        }));
+        let host = HWND(SHOWN.load(Ordering::SeqCst) as *mut _);
+        let host_raw = host.0 as isize;
+
+        let menu1 = crate::ctxmenu::MenuOpenGuard::enter();
+        run_sta(Box::new(move || {
+            assert!(!attach_or_defer(epoch1, HWND(host_raw as *mut _), owner, rect, HostKind::Handler, None));
+        }));
+        assert!(deferred_for_owner(owner));
+        detach_for_hide();
+        assert!(!deferred_for_owner(owner));
+        drop(menu1);
+        run_sta(Box::new(|| {}));
+        pump(50);
+        assert!(!unsafe { IsWindowVisible(host).as_bool() });
+        assert_eq!(unsafe { GetWindow(host, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0) }, 0);
+        assert_eq!(SHOWN_OWNER.load(Ordering::SeqCst), 0);
+
+        // 2. hide_for_owner ignores another owner and cancels its own deferred show.
+        let menu2 = crate::ctxmenu::MenuOpenGuard::enter();
+        let epoch2 = begin_show(owner);
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::sta::run_preview(move |_| {
+            let deferred = show_gen(epoch2, owner, Path::new(r"C:\nonexistent.docx"), rect, &Colors { background: 0, text: 0 });
+            let _ = tx.send(deferred);
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "show_gen defers while menu is open");
+        assert!(deferred_for_owner(owner));
+        hide_for_owner(owner.wrapping_add(1));
+        assert!(deferred_for_owner(owner), "hide_for_owner leaves another owner's deferred show intact");
+        hide_for_owner(owner);
+        assert!(!deferred_for_owner(owner), "hide_for_owner clears its own owner's deferred show");
+        drop(menu2);
+        run_sta(Box::new(|| {}));
+        pump(50);
+        assert!(!unsafe { IsWindowVisible(host).as_bool() });
+        assert_eq!(unsafe { GetWindow(host, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0) }, 0);
+        assert_eq!(SHOWN_OWNER.load(Ordering::SeqCst), 0);
+
+        detach_from(owner);
+        unsafe {
+            let _ = DestroyWindow(owner_hwnd);
+        }
+        run_sta(Box::new(|| owner_closed(0)));
     }
 }
 
