@@ -127,10 +127,12 @@ pub fn search_for(mode: crate::settings::DockSearch, room: rf_win::dock::monitor
 pub const SEARCH_BUTTON: f32 = LOGO;
 
 /// A secondary monitor's left island: the logo and the search (a field, or a button on a narrow monitor), no weather (the weather is
-/// the primary monitor's). Dock units.
+/// the primary monitor's). Returns 0 when Start is restricted to the main monitor and search is hidden, so the island can be hidden
+/// completely (issue 6107). Dock units.
 pub fn left_width_secondary(search: rf_win::dock::monitors::Search) -> f32 {
     let shown = shown_search(search);
     match shown {
+        None if start_main_only() => 0.0,
         Some(s) if !secondary_logo(shown) => width_without_logo(s),
         _ => left_width_with(shown, None, None),
     }
@@ -156,10 +158,10 @@ pub fn start_main_only() -> bool {
     START_MAIN_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether a secondary monitor's left island shows the Start button: not with "Start only on the main screen", unless the island
-/// would hold nothing at all then (its search hidden too).
-pub fn secondary_logo(search: Option<rf_win::dock::monitors::Search>) -> bool {
-    !start_main_only() || search.is_none()
+/// Whether a secondary monitor's left island shows the Start button: false with "Start only on the main screen".
+/// When the search is hidden too, `left_width_secondary` returns 0 so the empty island is hidden (issue 6107).
+pub fn secondary_logo(_search: Option<rf_win::dock::monitors::Search>) -> bool {
+    !start_main_only()
 }
 
 /// A secondary left island with its search and no Start button: the padding, the search, the padding.
@@ -1223,13 +1225,17 @@ mod tests {
 
     #[test]
     fn a_secondary_left_island_without_start_is_its_search_alone() {
+        use crate::settings::DockSearch;
         use rf_win::dock::monitors::Search;
-        // (the statics are the process's: this test sets and puts back the switch, and the search's mode is left at its default)
+        // (the statics are the process's: this test sets and puts back both switches)
         set_start_main_only(true);
         assert!(!secondary_logo(Some(Search::Field)));
-        assert!(secondary_logo(None), "with the search hidden too the button stays: the island is never empty");
+        assert!(!secondary_logo(None), "with search hidden too the Start button stays off so the island hides (issue 6107)");
         assert_eq!(width_without_logo(Search::Field), left_width_with(Some(Search::Field), None, None) - LOGO - LOGO_GAP);
         assert_eq!(width_without_logo(Search::Button), left_width_with(Some(Search::Button), None, None) - LOGO - LOGO_GAP);
+        set_search_mode(DockSearch::Hidden);
+        assert_eq!(left_width_secondary(Search::Field), 0.0);
+        set_search_mode(DockSearch::Field);
         set_start_main_only(false);
         assert!(secondary_logo(Some(Search::Field)));
     }
