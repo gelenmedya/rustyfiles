@@ -118,25 +118,49 @@ pub fn clear_passwords() {
     }
 }
 
+/// The place inside its outer archive for the copy of a nested archive member (issue 2973):
+/// `A.zip\B.zip` for the copy of B.zip taken out to TEMP. None for an archive on disk.
+fn member_place(archive: &Path) -> Option<PathBuf> {
+    NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| {
+        m.iter().find(|(_, real)| real.as_path() == archive).map(|((outer, _, inner), _)| outer.join(inner))
+    })
+}
+
 /// Drops the password for `archive` once an operation has read it when session retention is off (issue 3484).
 pub fn forget_if_not_remembered(archive: &Path) {
     if !remember_passwords() {
+        let place = member_place(archive);
         if let Some(m) = PASSWORDS.lock().unwrap().as_mut() {
             m.remove(archive);
+            if let Some(place) = place {
+                m.remove(&place);
+            }
         }
     }
 }
 
 pub fn set_password(archive: &Path, pw: Option<String>) {
+    // A nested archive is browsed from its copy in TEMP and its password was kept under that
+    // copy alone (issue 6211). The copy is made again under a new path once TEMP is cleaned
+    // or the outer archive is forgotten, and the remembered password then matched nothing.
+    // It is also kept under the place inside the outer archive, which does not move, and
+    // `options` already reads it from there for any fresh copy.
+    let place = member_place(archive);
     {
         let mut g = PASSWORDS.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
         match pw {
             Some(p) => {
+                if let Some(place) = place {
+                    m.insert(place, p.clone());
+                }
                 m.insert(archive.to_path_buf(), p);
             }
             None => {
                 m.remove(archive);
+                if let Some(place) = place {
+                    m.remove(&place);
+                }
             }
         }
     }
@@ -151,9 +175,7 @@ pub fn options(archive: &Path) -> rf_archive::Options {
     // the copy of an archive inside another archive (issue 2973) also answers to the password
     // remembered for its place inside the outer archive: the extract menu asks by that place
     let password = direct.or_else(|| {
-        let member = NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| {
-            m.iter().find(|(_, real)| real.as_path() == archive).map(|((outer, _, inner), _)| outer.join(inner))
-        })?;
+        let member = member_place(archive)?;
         PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(&member).cloned())
     });
     rf_archive::Options { password, ..Default::default() }
@@ -1504,7 +1526,17 @@ mod tests {
         assert_eq!(names(list_inside(&real, &rest).unwrap()), ["hello.txt"]);
         // the copy is kept while the outer archive is unchanged
         assert_eq!(resolved(outer.clone(), PathBuf::from("B.zip")).0, real);
-        assert_eq!(member_file(&outer.join("B.zip")), Some(real.clone()));
+        // (issue 6211) a password remembered for the nested archive survives its copy being
+        // made again under a new path, as after TEMP is cleaned or the outer archive forgotten
+        set_remember_passwords(true);
+        set_password(&real, Some("inner secret".into()));
+        forget(&outer);
+        let (real_again, _) = resolved(outer.clone(), PathBuf::from("B.zip"));
+        assert_ne!(real_again, real);
+        assert_eq!(options(&real_again).password.as_deref(), Some("inner secret"));
+        set_password(&real_again, None);
+        assert_eq!(options(&real_again).password, None);
+        assert_eq!(member_file(&outer.join("B.zip")), Some(real_again.clone()));
         // an item inside the nested archive copies out of it
         let got = extract_items(&[outer.join("B.zip").join("hello.txt")], &|| false, &mut |_| {}).unwrap();
         assert_eq!(std::fs::read(&got[0]).unwrap(), b"hello");
