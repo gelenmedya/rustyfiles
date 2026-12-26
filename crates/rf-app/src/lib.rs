@@ -193,6 +193,7 @@ mod run_names;
 mod settings_rows;
 mod search_kinds;
 mod search_pipe;
+mod search_sites;
 mod hotkey_field;
 mod recycle_groups;
 mod recycle_settings_view;
