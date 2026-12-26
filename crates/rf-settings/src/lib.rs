@@ -2401,6 +2401,8 @@ pub struct Settings {
     /// in the Dock's calendar, read-only (empty: none, and nothing is fetched). Secrets: never logged.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dock_calendar_url: String,
+    /// To-dos and events of the user's own in the clock's panel (off): `agenda.json` beside the settings.
+    pub dock_agenda: bool,
     /// With auto-hide on: how long the pointer has to stay at the screen's edge before the dock comes up, in tens of milliseconds
     /// (0: at once, as it always did). With a wait, the buttons along the bottom of a window can be used without the dock coming up
     /// over them each time the pointer passes the edge.
@@ -3326,6 +3328,7 @@ impl Default for Settings {
             dock_start_main_only: false,
             dock_start_logo_round: false,
             dock_calendar_url: String::new(),
+            dock_agenda: false,
             dock_reveal_delay: 0,
             dock_opaque: false,
             dock_opacity: None,

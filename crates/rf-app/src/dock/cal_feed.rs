@@ -14,6 +14,8 @@ use std::time::Duration;
 use parking_lot::RwLock;
 use rf_core::ical::{self, Event, Occurrence};
 
+use super::agenda;
+
 /// How often the calendars are fetched again.
 const EVERY: Duration = Duration::from_secs(30 * 60);
 /// One request's time limit (the whole answer may take three times this, see `http_get_limited`).
@@ -63,19 +65,28 @@ fn parse_feeds(text: &str) -> Vec<(String, Option<u32>)> {
     feeds
 }
 
-/// Whether an address is set (the panel has room for the events then).
+/// Whether there are events to show: an address is set, or the user's own list is on (`agenda.rs`). The panel has room for them then.
 pub fn has_feed() -> bool {
-    !STATE.read().urls.is_empty()
+    !STATE.read().urls.is_empty() || agenda::on()
 }
 
 /// Whether there is more than one calendar to tell apart (issue 3589).
 pub fn several() -> bool {
-    STATE.read().urls.len() > 1
+    STATE.read().urls.len() + usize::from(agenda::on()) > 1
 }
 
-/// The colour the user gave each calendar, in the setting's order (`None`: ours to choose).
+/// The colour the user gave each calendar, in the setting's order (`None`: ours to choose). The user's own events come after them.
 pub fn colours() -> Vec<Option<u32>> {
-    STATE.read().colours.clone()
+    let mut colours = STATE.read().colours.clone();
+    if agenda::on() {
+        colours.push(None);
+    }
+    colours
+}
+
+/// The place of the user's own events among the calendars, when they are on.
+pub fn own() -> Option<usize> {
+    agenda::on().then(|| STATE.read().urls.len())
 }
 
 /// The events of `from..=to` (the panel's grid, or one day), at the PC's own offset from UTC.
@@ -83,10 +94,13 @@ pub fn events(from: rf_win::dock::calendar::Date, to: rf_win::dock::calendar::Da
     let (Some(from), Some(to)) = (naive(from), naive(to)) else { return Vec::new() };
     let offset = chrono::Local::now().offset().local_minus_utc() / 60;
     let st = STATE.read();
-    if st.urls.is_empty() {
-        return Vec::new();
+    let mut lists: Vec<Vec<Occurrence>> = st.feeds.iter().map(|events| ical::occurrences(events, from, to, offset)).collect();
+    if agenda::on() {
+        // (after every address, also one whose events are not read yet: `own`)
+        lists.resize(st.urls.len(), Vec::new());
+        lists.push(agenda::events(from, to));
     }
-    merge(st.feeds.iter().map(|events| ical::occurrences(events, from, to, offset)).collect())
+    merge(lists)
 }
 
 /// The occurrences of several feeds as one list: in order of day and time, and one both feeds carry (a shared holiday) shown once,
