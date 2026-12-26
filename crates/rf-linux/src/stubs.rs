@@ -823,8 +823,8 @@ pub mod localized {
     pub fn is_known(_p: &Path) -> bool { false }
     // (a network place GVfs connected is "docs on nas" in the breadcrumb and the tab title, not its mount folder's
     // "smb-share:server=nas,share=docs")
-    pub fn folder_label(p: &Path, _attrs: Option<u32>) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).map(Into::into) }
-    pub fn label_if_known(p: &Path) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).map(Into::into) }
+    pub fn folder_label(p: &Path, _attrs: Option<u32>) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).or_else(|| crate::kio::mount_label(p)).map(Into::into) }
+    pub fn label_if_known(p: &Path) -> Option<std::sync::Arc<str>> { crate::gvfs::mount_label(p).or_else(|| crate::kio::mount_label(p)).map(Into::into) }
     pub fn warm<I: IntoIterator<Item = PathBuf>>(_dirs: I) -> usize { 0 }
 }
 
@@ -902,7 +902,7 @@ pub mod network {
         assert_eq!(wifi_rate("Not connected.\n"), None);
     }
     /// Linux: the network places GVfs has connected ("docs on nas"), in the sidebar's Network section.
-    pub fn network_shortcuts() -> Vec<(String, PathBuf)> { crate::gvfs::mounts() }
+    pub fn network_shortcuts() -> Vec<(String, PathBuf)> { [crate::gvfs::mounts(), crate::kio::mounts()].concat() }
     pub fn map_drive_dialog(_owner: isize) {}
     pub fn disconnect_drive_dialog(_owner: isize) {}
     /// The Windows windows the Network menu starts. Linux has none of them: the menu's items do nothing here.
@@ -1276,7 +1276,20 @@ pub mod shellfolder {
     pub fn display_name(_parsing: &str) -> Option<String> { None }
     pub fn parent(_parsing: &str) -> Option<Place> { None }
     pub fn devices() -> Vec<ShellChild> { Vec::new() }
-    pub fn list(_parsing: &str, _cancel: &dyn Fn() -> bool, _on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> { Ok(0) }
+    /// Linux has one shell folder: Network, the computers that announce themselves (discovery.rs). A computer's `parsing`
+    /// is its `smb://` address, which the app connects when it is opened.
+    pub fn list(parsing: &str, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
+        if !parsing.eq_ignore_ascii_case(NETWORK) {
+            return Ok(0);
+        }
+        let found: Vec<ShellChild> = crate::discovery::computers(cancel)?
+            .into_iter()
+            .map(|c| ShellChild { name: c.name, parsing: c.uri, is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None })
+            .collect();
+        let n = found.len();
+        on_batch(found);
+        Ok(n)
+    }
     pub fn to_lines(_children: &[ShellChild]) -> String { String::new() }
     pub fn from_lines(_s: &str) -> Vec<ShellChild> { Vec::new() }
     pub fn copy_out(_sources: &[String], _dest: &std::path::Path) -> anyhow::Result<bool> { Ok(false) }

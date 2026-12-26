@@ -84,8 +84,13 @@ pub fn combos_wanted(win_key: bool, mode: Option<ShellMode>) -> bool {
     win_key && mode == Some(ShellMode::Shell)
 }
 
-fn windows_switcher_takes_full_screen(exclusive_fullscreen: bool, mode: Option<ShellMode>) -> bool {
-    exclusive_fullscreen && mode != Some(ShellMode::Shell)
+/// Whether Windows' own Alt+Tab switcher should handle the foreground window instead of ours.
+/// Exclusive D3D apps stand down only beside Explorer; full-screen Store (UWP) apps in immersive
+/// bands stand down in Shell mode too, because a Store app can only enter immersive full screen
+/// while Explorer or ShellAppRuntime.exe is running (and both host Windows' native switcher),
+/// whereas a desktop-band switcher cannot paint over or take focus from Band 8/10.
+fn windows_switcher_takes_full_screen(exclusive_d3d: bool, immersive_fullscreen: bool, mode: Option<ShellMode>) -> bool {
+    immersive_fullscreen || (exclusive_d3d && mode != Some(ShellMode::Shell))
 }
 
 /// Beside Explorer a history switch is enough. As the shell we still require our Start shortcut.
@@ -978,13 +983,14 @@ fn start(cx: &mut App, role: Role) {
         let mut own_start = false;
         loop {
             shared.set_remote(rf_win::winkey::remote::foreground_is_remote_client());
-            let full = rf_win::dock::fullscreen::exclusive_d3d();
+            let exclusive_d3d = rf_win::dock::fullscreen::exclusive_d3d();
+            let immersive_fullscreen = rf_win::dock::fullscreen::foreground_is_immersive_fullscreen();
             let live = service.installed() && shared.delivery_available();
             let requested = own_start && role == Role::Dock && !log_only;
             helper.update(requested);
             let tap = game_tap.poll(requested && live && shared.win_on()
                 && !shared.stale() && !shared.remote_in_front());
-            if report.unbounded_send((shared.clone(), live, full, result, tap)).is_err() {
+            if report.unbounded_send((shared.clone(), live, exclusive_d3d, immersive_fullscreen, result, tap)).is_err() {
                 break;
             }
             let Some(enabled) = ticks.next().await else { break };
@@ -993,9 +999,9 @@ fn start(cx: &mut App, role: Role) {
         }
     }).detach();
     let beat = cx.spawn(async move |cx| {
-        while let Some((shared, live, full, result, tap)) = reports.next().await {
+        while let Some((shared, live, exclusive_d3d, immersive_fullscreen, result, tap)) = reports.next().await {
             cx.update(|cx| {
-                shared.beat(windows_switcher_takes_full_screen(full, super::live::current()));
+                shared.beat(windows_switcher_takes_full_screen(exclusive_d3d, immersive_fullscreen, super::live::current()));
                 let host = cx.global_mut::<KeysHost>();
                 let changed = host.shared.is_none() || host.installed != live;
                 host.shared = Some(shared);
@@ -1643,10 +1649,18 @@ mod tests {
     #[test]
     fn an_exclusive_full_screen_program_keeps_alt_tab_for_windows_only_while_explorer_is_there() {
         use rf_win::shellhost::ShellMode::{Beside, Shell};
-        assert!(windows_switcher_takes_full_screen(true, Some(Beside)), "Explorer's switcher takes an exclusive full-screen program out of full screen");
-        assert!(windows_switcher_takes_full_screen(true, None), "the host has not looked yet: left to Windows, as before");
-        assert!(!windows_switcher_takes_full_screen(true, Some(Shell)), "as the shell nothing else answers Alt+Tab: ours opens");
-        assert!(!windows_switcher_takes_full_screen(false, Some(Beside)) && !windows_switcher_takes_full_screen(false, Some(Shell)), "a borderless full-screen window (not exclusive) never takes Alt+Tab for Windows");
+        assert!(windows_switcher_takes_full_screen(true, false, Some(Beside)), "Explorer's switcher takes an exclusive full-screen program out of full screen");
+        assert!(windows_switcher_takes_full_screen(true, false, None), "the host has not looked yet: left to Windows, as before");
+        assert!(!windows_switcher_takes_full_screen(true, false, Some(Shell)), "as the shell nothing else answers Alt+Tab for exclusive D3D: ours opens");
+        assert!(!windows_switcher_takes_full_screen(false, false, Some(Beside)) && !windows_switcher_takes_full_screen(false, false, Some(Shell)), "a borderless full-screen window (not exclusive) never takes Alt+Tab for Windows");
+    }
+
+    #[test]
+    fn a_fullscreen_store_app_keeps_alt_tab_for_windows_in_both_beside_and_shell_mode() {
+        use rf_win::shellhost::ShellMode::{Beside, Shell};
+        assert!(windows_switcher_takes_full_screen(false, true, Some(Beside)), "Beside mode hands off to Explorer's switcher");
+        assert!(windows_switcher_takes_full_screen(false, true, Some(Shell)), "Shell mode hands off to ShellAppRuntime's native switcher");
+        assert!(windows_switcher_takes_full_screen(false, true, None), "before mode is known: left to Windows");
     }
 
     #[test]
