@@ -88,6 +88,7 @@ pub(crate) use panel::panel_theme;
 pub(crate) mod panel_parts;
 mod plan;
 mod readout;
+mod github_activity;
 pub(crate) mod popup_win;
 mod recent_apps;
 mod reorder;

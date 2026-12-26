@@ -39,11 +39,13 @@ pub enum Status {
 pub enum Readout {
     /// The processor and the memory in use.
     Load,
+    /// The GitHub contributions of a user.
+    Github,
 }
 
 impl Readout {
     /// In the order the island draws them.
-    pub const ALL: [Readout; 1] = [Readout::Load];
+    pub const ALL: [Readout; 2] = [Readout::Load, Readout::Github];
 }
 
 impl Status {

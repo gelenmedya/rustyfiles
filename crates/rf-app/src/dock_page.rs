@@ -1251,6 +1251,16 @@ fn tray_rows() -> Vec<Entry> {
             Control::Switch(|s| s.dock_system_load, |s, v| s.dock_system_load = v),
         ),
         e(
+            "dock-github-user",
+            "dock_github_user",
+            Tray,
+            dock,
+            L::GitBranch,
+            t!("GitHub etkinliği (kullanıcı adı)"),
+            None,
+            Control::Apps(|s| s.dock_github_user.as_str(), |s, v| s.dock_github_user = v),
+        ),
+        e(
             "dock-show-desktop",
             "dock_show_desktop",
             Tray,
@@ -2156,8 +2166,12 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         ),
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => {
-            // (two rows use this control: each has a clear button and an example of its own)
-            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
+            // (three rows use this control: each has a clear button and an example of its own)
+            let (clear_id, example) = match e.id {
+                "dock-fullscreen-ignored-apps" => ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe"),
+                "dock-github-user" => ("dock-github-user-clear", "octocat"),
+                _ => ("dock-ignored-apps-clear", "chrome.exe, Spotify"),
+            };
             text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
         }
         Control::Calendar(get, set) => text_editor(
@@ -2601,7 +2615,7 @@ mod tests {
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
         assert_eq!(ids(Section::HyperTask), ["dock_hypertask"]);
-        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_two_rows", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_system_load", "dock_show_desktop", "dock_language_hint"]);
+        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_two_rows", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_system_load", "dock_github_user", "dock_show_desktop", "dock_language_hint"]);
     }
 
     /// "Reset to defaults" on a page puts back the settings one sees there: a row that moves to another page takes its reset along.

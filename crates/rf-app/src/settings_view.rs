@@ -9202,6 +9202,7 @@ fn privacy(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         // older than 12 hours)
         (Sub::Addons, None, t!("Eklentilerin yıldız ve indirme sayıları"), t!("Eklenti mağazası açılınca GitHub'dan okunur, en çok 12 saatte bir").to_string()),
         (Sub::DockLeft, None, t!("Hava durumu"), t!("Yalnızca Dock'ta bir şehir ya da konum seçiliyken Open-Meteo'dan alınır").to_string()),
+        (Sub::DockRight, None, t!("GitHub etkinliği"), t!("Yalnızca Dock'ta bir kullanıcı adı yazılıyken github.com'dan alınır, yarım saatte bir").to_string()),
         // (who sees this PC is the Ferry choice, not its switch: with "No one" or trusted devices only, the network at large does not)
         (Sub::Ferry, Some("Bu bilgisayarı kimler görebilir"), "Ferry", if s.ferry_enabled {
             let who = match s.ferry_visibility {
