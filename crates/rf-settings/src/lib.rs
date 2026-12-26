@@ -2262,6 +2262,8 @@ pub struct Settings {
     /// A tap of the Windows key alone opens HyperSearch instead of Start, Windows' or ours (issue 5062). Off by default. It needs
     /// `quick_search`, and works with and without the Dock.
     pub quick_search_win_key: bool,
+    /// Tab opens the selected result's details and actions in the list's place (issue 5290); off: Tab goes to the next result.
+    pub quick_search_tab_details: bool,
     /// HyperSearch as a narrow bar with round corners that springs open in the upper part of the screen; off: the ordinary window.
     pub quick_search_bar: bool,
     /// Allow the HyperSearch hotkey to open over a full-screen window (issue 5667); off preserves issue 4248 (staying closed over
@@ -3267,6 +3269,7 @@ impl Default for Settings {
             quick_search_file_limit: crate::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
             quick_search_win_key: false,
+            quick_search_tab_details: false,
             quick_search_bar: false,
             quick_search_allow_fullscreen: false,
             quick_search_bar_moved: None,
