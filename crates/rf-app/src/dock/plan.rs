@@ -385,6 +385,11 @@ pub fn network_speed_button(widest: &str) -> f32 {
     BUTTON + SPEED_GAP + SPEED_ARROW + 2.0 + (clock_chars(widest) * CLOCK_CHAR * SPEED_SIZE / CLOCK_DATE_SIZE).ceil()
 }
 
+/// A readout's width (`readout.rs`) with lines as wide as `widest`: the usual button, the gap and the text.
+pub fn readout_button(widest: &str) -> f32 {
+    BUTTON + SPEED_GAP + (clock_chars(widest) * CLOCK_CHAR * SPEED_SIZE / CLOCK_DATE_SIZE).ceil()
+}
+
 /// The "Show desktop" strip at the right end of the primary monitor's right island (issue 127): its width, and what it adds to the
 /// island with the gap before it.
 pub const SHOW_DESKTOP_W: f32 = 2.0;
