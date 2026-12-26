@@ -837,6 +837,23 @@ enum SelfTest {
         fm.createFile(atPath: first.path, contents: Data("1".utf8))
         fm.createFile(atPath: second.path, contents: Data("2".utf8))
 
+        // over the tabs the window stays put, or a dragged tab takes it along (issue 6073)
+        do {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            let strip = TabStripView(frame: NSRect(x: 0, y: 0, width: 800, height: 40))
+            w.contentView = strip
+            func moves(over x: CGFloat, tabs n: Int) -> Bool {
+                strip.tabs = Array(repeating: TabInfo(title: "tab", icon: "folder"), count: n)
+                strip.layoutSubtreeIfNeeded()
+                strip.holdWindow(pointer: NSPoint(x: x, y: strip.bounds.midY))
+                return w.isMovable
+            }
+            check(!moves(over: 30, tabs: 2), "the window stays put under a dragged tab")
+            check(moves(over: strip.usedWidth + 40, tabs: 2), "the empty part of the tab strip moves the window")
+            check(moves(over: 30, tabs: 1), "a window's only tab moves the window")
+        }
+
         // with "Open new tabs in dual pane" the first tab, a later one and restored ones are split
         // (issue 5621); Settings is not
         let newTabsWere = AppSettings.dualPaneNewTabs
