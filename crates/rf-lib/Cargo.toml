@@ -1,0 +1,25 @@
+[package]
+name = "rf-lib"
+description = "C ABI shared/static library exposing RustyFiles core and Linux platform capabilities for native frontends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rf"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rf-core.workspace = true
+rf-linux.workspace = true
+rf-archive.workspace = true
+rf-nearby.workspace = true
+rf-convert.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+image = { workspace = true, features = ["png"] }
