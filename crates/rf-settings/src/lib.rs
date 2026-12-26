@@ -2580,6 +2580,8 @@ pub struct Settings {
     pub dock_hyperisland_hide_music_fullscreen: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
+    /// A player's hover preview has previous, play / pause and next under its windows (off).
+    pub dock_preview_media: bool,
     /// A middle click on a running app's icon in the middle island ends the app's task, as the app menu's "End task" row does,
     /// instead of opening another instance (off; issue 4209). A pinned app that is not running still opens another instance.
     pub dock_middle_click_end_task: bool,
@@ -3398,6 +3400,7 @@ impl Default for Settings {
             dock_hyperisland_lock_keys: false,
             dock_hyperisland_hide_music_fullscreen: false,
             dock_preview_middle_close: false,
+            dock_preview_media: false,
             dock_middle_click_end_task: false,
             dock_middle_click_close: false,
             dock_app_menu: true,
