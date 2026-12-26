@@ -591,7 +591,7 @@ pub(crate) fn remember_for(query: &str, item: &Item) {
 
 pub(crate) fn remember(item: &Item) {
     // a typed web search or calculation is not something to offer again (and stays off the disk)
-    if matches!(item.target, Target::Web { .. } | Target::Calc { .. }) {
+    if matches!(item.target, Target::Web { .. } | Target::Calc { .. } | Target::Timer { .. }) {
         return;
     }
     let key = item.target.key();
@@ -754,7 +754,7 @@ pub(crate) fn best_is_a_file(query: &str) -> bool {
 /// Keeps the choice of `target` for the typed `query` (not a web search, not without a query). The use count is another matter
 /// ([`remember`]).
 pub(crate) fn remember_pick(query: &str, target: &Target) {
-    if matches!(target, Target::Web { .. } | Target::Calc { .. }) {
+    if matches!(target, Target::Web { .. } | Target::Calc { .. } | Target::Timer { .. }) {
         return;
     }
     let key = target.key();
@@ -918,6 +918,8 @@ pub enum Target {
     Setting { launch: String, name: String },
     /// The answer to a typed calculation (`calc.rs`): copied, never opened or remembered.
     Calc { result: String },
+    /// A countdown for HyperIsland (`rf_win::dock::timer`): started, never remembered.
+    Timer { seconds: u64, focus: bool },
     /// The Recycle Bin (issue 3208): none of the search's sources stands for it, so it is offered
     /// by its own name and opens in rustyfiles.
     RecycleBin,
@@ -932,6 +934,7 @@ impl Target {
             Target::Web { query } => format!("web:{query}"),
             Target::Setting { launch, name } => format!("setting:{launch}:{}", name.to_lowercase()),
             Target::Calc { result } => format!("calc:{result}"),
+            Target::Timer { seconds, focus } => format!("timer:{seconds}:{focus}"),
             Target::RecycleBin => "recycle-bin".to_string(),
         }
     }
@@ -940,7 +943,7 @@ impl Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Recent,
-    /// The answer to a typed calculation: above everything else, without a header.
+    /// The answer to a typed calculation, or a typed countdown: above everything else, without a header.
     Calc,
     /// The one item the picks speak for most for this query (`merge_with`): first, whatever its kind.
     Best,
@@ -1176,6 +1179,10 @@ pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool)
     let q = fold(query.trim());
     let (_, lift) = lifts(query);
     let mut items = Vec::new();
+    #[cfg(windows)]
+    if TIMERS.load(std::sync::atomic::Ordering::Relaxed) {
+        items.extend(timer_item(query));
+    }
     // apps: by their display name, and by the file name of their program (`cmd` finds "Komut İstemi"; see `run_names.rs`). A match on
     // the program's name ranks a little below the same kind of match on the display name.
     let listed = apps();
@@ -1250,6 +1257,31 @@ static INCLUDE_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 // Both the HyperSearch popup and the Dock search for files off the UI thread.
 static FILE_RESULT_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_FILE_RESULT_LIMIT);
+
+/// Whether a typed countdown is offered: its setting, HyperIsland and the Dock are on. Set with the settings.
+static TIMERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_timers(on: bool) {
+    TIMERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The row of a typed countdown ("timer 10", "focus 25").
+#[cfg(windows)]
+fn timer_item(query: &str) -> Option<Item> {
+    let r = rf_win::dock::timer::parse(query, (t!("zamanlayıcı"), t!("odak")))?;
+    let time = rf_win::sysstatus::media::clock(r.seconds * 1000);
+    let title = if r.focus { t!("Odaklanma: {t}") } else { t!("Zamanlayıcı: {t}") }.replace("{t}", &time);
+    let detail = if r.focus { t!("Bildirimler susar, süre HyperIsland'da görünür") } else { t!("HyperIsland'da başlat") };
+    Some(Item { title, detail: detail.to_string(), target: Target::Timer { seconds: r.seconds, focus: r.focus }, section: Section::Calc, score: 0 })
+}
+
+/// Sends a chosen countdown to the Dock.
+pub(crate) fn start_timer(seconds: u64, focus: bool) {
+    #[cfg(windows)]
+    launch(move || crate::dock::control::start_timer(rf_win::dock::timer::Request { seconds, focus }));
+    #[cfg(not(windows))]
+    let _ = (seconds, focus);
+}
 
 pub(crate) fn set_file_search_options(include_hidden: bool, result_limit: usize) {
     INCLUDE_HIDDEN.store(include_hidden, std::sync::atomic::Ordering::Relaxed);
@@ -1860,13 +1892,14 @@ impl QuickSearch {
                 });
             }
             (Target::Calc { result }, _) => cx.write_to_clipboard(ClipboardItem::new_string(result.clone())),
+            (Target::Timer { seconds, focus }, _) => start_timer(*seconds, *focus),
             (Target::RecycleBin, _) => {
                 let msg = "shell:RecycleBinFolder".to_string();
                 cx.defer(move |cx| crate::workspace::route_ipc(msg, cx));
             }
         }
         // (an answer has nothing to preview: every way of choosing it copies and closes)
-        if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. }) {
+        if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. } | Target::Timer { .. }) {
             let query = self.input.read(cx).value().to_string();
             remember_for(&query, &item);
             close_later(cx);
@@ -2133,6 +2166,7 @@ impl QuickSearch {
             Target::Web { .. } => L::Search,
             Target::Setting { .. } => L::Settings,
             Target::Calc { .. } => L::Copy,
+            Target::Timer { .. } => L::Timer,
             Target::RecycleBin => L::Trash,
         };
         let bar = self.bar;

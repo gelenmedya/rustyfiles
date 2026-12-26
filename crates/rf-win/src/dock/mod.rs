@@ -134,6 +134,7 @@ pub mod size_live;
 pub mod system;
 pub mod taskmgr;
 pub mod thin;
+pub mod timer;
 pub mod toastpos;
 pub mod tray_order;
 pub mod tray_strip;

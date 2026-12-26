@@ -9,7 +9,7 @@ use std::rc::Rc;
 use rf_ui::{Icon, IconName as L};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
-use rf_win::dock::hyperisland::{self as rules, Activity, Form, TransferState};
+use rf_win::dock::hyperisland::{self as rules, Activity, Form, TimerState, TransferState};
 
 use super::super::panel_parts::Look;
 use super::Event;
@@ -262,6 +262,9 @@ fn icon_of(a: &Activity) -> L {
         Activity::Transfer { state: TransferState::Failed(_), .. } => L::CircleAlert,
         Activity::LockKey { on: true, .. } => L::Lock,
         Activity::LockKey { .. } => L::LockOpen,
+        Activity::Timer { state: TimerState::Paused, .. } => L::Pause,
+        Activity::Timer { focus: true, .. } => L::BellOff,
+        Activity::Timer { .. } => L::Timer,
         Activity::AddOn(n) => match n.icon {
             NoticeIcon::Check => L::CircleCheck,
             NoticeIcon::Copy => L::Copy,
@@ -295,6 +298,8 @@ fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
         Activity::Transfer { title, state: TransferState::Done, .. } => (t!("Bitti").to_string(), Some(title.clone()), None),
         Activity::Transfer { title, state: TransferState::Failed(why), .. } => (title.clone(), Some(why.clone()), None),
         Activity::LockKey { key, on } => (key.name().to_string(), Some(if *on { t!("Açık") } else { t!("Kapalı") }.to_string()), None),
+        Activity::Timer { state: TimerState::Done, focus, .. } => (if *focus { t!("Odaklanma bitti") } else { t!("Süre doldu") }.to_string(), None, None),
+        Activity::Timer { text, share, .. } => (text.clone(), None, Some(*share)),
         Activity::AddOn(n) => (n.title.clone(), n.subtitle.clone(), None),
     }
 }
@@ -711,6 +716,34 @@ fn expanded(
     }
     if let Some(l) = level {
         col = col.child(level_line(l, Some(280.0), ink));
+    }
+    if let Activity::Timer { state, .. } = a && *state != TimerState::Done {
+        let press = |id: &'static str, icon: L, words: &'static str, act: fn(&mut App)| {
+            h_flex()
+                .id(id)
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(5.))
+                .items_center()
+                .rounded_full()
+                .bg(ink.track)
+                .hover(move |s| s.bg(ink.accent.opacity(0.35)))
+                .text_size(px(12.))
+                .child(Icon::new(icon).size(px(12.)).text_color(ink.text))
+                .child(words)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.defer(act);
+                })
+        };
+        let paused = *state == TimerState::Paused;
+        col = col.child(
+            h_flex()
+                .gap(px(8.))
+                .child(press("hi-timer-toggle", if paused { L::Play } else { L::Pause }, if paused { t!("Sürdür") } else { t!("Duraklat") }, super::timer::toggle))
+                .child(press("hi-timer-more", L::Plus, t!("1 dk"), super::timer::add_minute))
+                .child(press("hi-timer-stop", L::X, t!("Durdur"), super::timer::stop)),
+        );
     }
     col.into_any_element()
 }

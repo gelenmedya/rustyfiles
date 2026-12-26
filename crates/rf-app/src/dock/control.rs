@@ -34,6 +34,8 @@ pub enum Command {
     Snip,
     /// The size slider moved or was let go.
     Size(rf_win::dock::size_live::Msg),
+    /// `timer <seconds> <0|1>`: a countdown typed into HyperSearch or Start (1: a focus timer).
+    Timer(rf_win::dock::timer::Request),
     /// A test run only (a dock started with `RUSTYFILES_TOASTS_FAKE`, whose notifications are made up): open or close the bell's
     /// panel. The bell itself follows the real pointer and buttons, so a script cannot press it.
     ToggleNotifications,
@@ -51,7 +53,10 @@ pub fn parse_command(line: &str) -> Command {
         crate::snip::ARG => Command::Snip,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
-        other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        other => rf_win::dock::timer::Request::from_message(other)
+            .map(Command::Timer)
+            .or_else(|| rf_win::dock::size_live::parse_message(other).map(Command::Size))
+            .unwrap_or(Command::Nothing),
     }
 }
 
@@ -94,6 +99,13 @@ fn may_send_size_in(side_process: bool, no_dock: bool, config_dir_override: bool
 /// Whether a dock process answers on its pipe right now.
 pub fn is_running() -> bool {
     rf_win::single_instance::send_to(APP, "ping")
+}
+
+/// Starts a countdown in the running dock. Blocks for the pipe: call it off the interface thread.
+pub fn start_timer(request: rf_win::dock::timer::Request) {
+    if !rf_win::single_instance::send_to(APP, &request.message()) {
+        log::warn!("dock: no dock took the timer");
+    }
 }
 
 /// Starts the process. It outlives this one (its own process group, no console).
@@ -704,7 +716,9 @@ mod tests {
         use rf_win::dock::size_live::Msg;
         assert_eq!(parse_command("size 12 1250 0"), Command::Size(Msg { stamp: 12, permille: 1250, released: false }));
         assert_eq!(parse_command("size 13 1250 1\r"), Command::Size(Msg { stamp: 13, permille: 1250, released: true }));
-        for bad in ["size", "size 1", "size 1 2", "size a b c", "size 1 1000 5", "sizes 1 1000 0"] {
+        let timer = rf_win::dock::timer::Request { seconds: 600, focus: true };
+        assert_eq!(parse_command(&timer.message()), Command::Timer(timer));
+        for bad in ["timer", "timer 0 1", "size", "size 1", "size 1 2", "size a b c", "size 1 1000 5", "sizes 1 1000 0"] {
             assert_eq!(parse_command(bad), Command::Nothing, "{bad}");
         }
     }
