@@ -143,6 +143,12 @@ extension AppSettings {
         set { store(newValue, "showStatusBar") }
     }
 
+    /// The free space of the folder's volume in the status bar, as Finder's shows it (issue 6074).
+    static var statusBarSpace: Bool {
+        get { flag("statusBarSpace", false) }
+        set { store(newValue, "statusBarSpace") }
+    }
+
     /// The preview pane at the right of the list or under it.
     static var previewAtBottom: Bool {
         get { d.string(forKey: "previewPosition") == "bottom" }
@@ -404,6 +410,10 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Show the status bar"), detail: nil, icon: "panel-bottom",
                 control: .toggle(get: { AppSettings.showStatusBar }, set: { AppSettings.showStatusBar = $0 })),
+            .card(
+                title: String(localized: "Free space in the status bar"),
+                detail: String(localized: "How much room is left on the disk or network share the folder is on"), icon: "hard-drive",
+                control: .toggle(get: { AppSettings.statusBarSpace }, set: { AppSettings.statusBarSpace = $0 })),
             .card(
                 title: String(localized: "Preview pane position"), detail: nil, icon: "panel-right",
                 control: .choice(

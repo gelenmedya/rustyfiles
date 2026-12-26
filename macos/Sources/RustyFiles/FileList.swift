@@ -866,6 +866,8 @@ final class StatusBarView: FlippedView {
     var progress = "" { didSet { needsDisplay = true } }
     var progressFraction: Double? { didSet { needsDisplay = true } }
     var performance = "" { didSet { needsDisplay = true } }
+    /// The free space of the folder's volume, last at the right (Appearance › Free space in the status bar).
+    var space = "" { didSet { if space != oldValue { needsDisplay = true } } }
     /// A search is still walking the folders: a small arc turns before the text at the right.
     var searching = false {
         didSet {
@@ -935,7 +937,7 @@ final class StatusBarView: FlippedView {
             Draw.text(text, in: NSRect(x: gitRect.minX + 6 + 16, y: gitRect.minY, width: tw, height: gitRect.height), font: Metrics.textXs, color: p.text)
             r.size.width = max(gitRect.minX - 12 - r.minX, 0)
         }
-        let right = [progress, performance].filter { !$0.isEmpty }.joined(separator: "   ")
+        let right = [progress, performance, space].filter { !$0.isEmpty }.joined(separator: "   ")
         if !right.isEmpty {
             let rw = min(Draw.textWidth(right, font: Metrics.textXs), r.width * 0.6)
             var x = r.maxX - rw

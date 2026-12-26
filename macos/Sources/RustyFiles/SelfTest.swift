@@ -818,6 +818,9 @@ enum SelfTest {
                       "on exFAT a copy into its own subfolder by a link or other letter case is refused")
                 let vol = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
                 check(vol.map { HomeView.freeBytes($0) > 0 } ?? false, "an exFAT disk's free space is not 0 (issue 758)")
+                let space = HomeView.spaceText(of: volume)
+                check(!space.isEmpty && space != HomeView.spaceText(of: URL(fileURLWithPath: NSHomeDirectory())),
+                      "the status bar's free space is that of the disk the folder is on (issue 6074)")
                 _ = hdiutil(["detach", volume.path])
                 done()
             }
