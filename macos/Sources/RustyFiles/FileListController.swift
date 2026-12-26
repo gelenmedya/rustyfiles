@@ -307,6 +307,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             guard let self else { return }
             self.gitMenu(info).popUp(positioning: nil, at: NSPoint(x: rect.minX, y: rect.minY - 4), in: view)
         }
+        previewPane.onOpen = { [weak self] url in
+            // double-clicking a folder preview row opens directories in place and files externally (issue 4163)
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if values?.isDirectory == true && values?.isPackage != true {
+                self?.onOpenFolder?(url)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+        }
         previewHandle.currentWidth = { [weak self] in self?.previewWidth ?? PreviewPane.defaultWidth }
         previewHandle.onDrag = { [weak self] w in
             self?.previewWidth = w
