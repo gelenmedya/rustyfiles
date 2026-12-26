@@ -166,7 +166,7 @@ pub fn page_of(s: Status) -> Option<Page> {
         Status::Volume => Some(Page::Sound),
         Status::Battery => Some(Page::Power),
         Status::Security => Some(Page::Security),
-        Status::Eject => None,
+        Status::Eject | Status::Readout(_) => None,
     }
 }
 
@@ -712,6 +712,7 @@ impl MenuView {
                 let show = !shown(s, cx);
                 crate::settings::update(cx, move |st| st.dock_status_hidden = status_order::with_hidden(&st.dock_status_hidden, s, show));
             }
+            Row::Hide(Status::Readout(w)) => crate::settings::update(cx, move |st| super::readout::turn_off(w, st)),
             Row::Hide(s) => crate::settings::update(cx, move |st| st.dock_status_hidden = status_order::with_hidden(&st.dock_status_hidden, s, false)),
             Row::DesktopStrip => crate::settings::update(cx, |st| st.dock_show_desktop = !st.dock_show_desktop),
             Row::TrayCompact => crate::settings::update(cx, |st| st.dock_tray_compact = !st.dock_tray_compact),

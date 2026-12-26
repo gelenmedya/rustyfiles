@@ -37,6 +37,7 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod btaudio;
 pub mod hyperwatch;
+pub mod load;
 pub mod media;
 pub mod netspeed;
 pub mod network;
