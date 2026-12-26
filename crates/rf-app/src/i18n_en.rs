@@ -59,6 +59,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Emoji bulunamadı", "No emoji found"),
     ("Daha kısa bir sözcük veya İngilizce deneyin.", "Try a shorter word or search in English."),
     ("Esc ile temizle", "Esc to clear"),
+    ("Menü gölgesi", "Menu shadow"),
+    ("Menülerin ve açılır listelerin kenarlarını arka plandan ayırmak için yumuşak bir gölge gösterir.", "Show a soft shadow to separate menus and drop-down lists from the background."),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
     ("Yeni kısayollara kısa ad", "Short names for new shortcuts"),
     ("Yeni bir kısayol yalnızca dosyanın adını alır: \"rapor.pdf - Kısayol\" yerine \"rapor\"", "A new shortcut takes only the file's name: \"report\" instead of \"report.pdf - Shortcut\""),
