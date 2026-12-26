@@ -967,6 +967,7 @@ fn save_and_quit(cx: &mut App) {
         return;
     }
     rf_win::handover::trace("quit: leaving, requests are refused from now on");
+    rf_win::explorer_catch::shutdown();
     // Windows that never went through `on_window_should_close` (restart, `quit_all`, a quit deferred by
     // `quit_when_idle`) are still on screen for the settings save and the indexer's shutdown below
     // (up to 2 s on this thread). Hide them now, after the gate: a held-back quit must not hide a
@@ -1480,6 +1481,12 @@ pub fn main() {
             rf_win::taskbar_autohide::release(&dir);
         }
         return;
+    }
+    // `--explorer-veil-guard <pid> <record>`: short-lived guard spawned only while an Explorer window is veiled,
+    // restoring uncaught windows immediately if the parent terminates abruptly (see rf_win::explorer_catch).
+    if std::env::args().nth(1).as_deref() == Some(rf_win::explorer_catch::GUARD_ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rf_win::explorer_catch::guard_main(&rest));
     }
     start_mark("main");
     shell::timing::mark("main");
@@ -2321,7 +2328,11 @@ pub fn main() {
         // that cut running copies in half and makes background mode impossible. We decide.
         cx.set_quit_mode(QuitMode::Explicit);
         #[cfg(windows)]
-        cx.on_app_quit(|cx| cx.background_spawn(async { hyperdrive::shutdown() })).detach();
+        cx.on_app_quit(|cx| {
+            rf_win::explorer_catch::shutdown();
+            cx.background_spawn(async { hyperdrive::shutdown() })
+        })
+        .detach();
         cx.on_window_closed(move |cx, id| {
             workspace::save_closed_placement(id, cx);
             last_window::settle(cx, switcher_preview);
@@ -2331,6 +2342,7 @@ pub fn main() {
     });
     rf_win::handover::trace("main: event loop ended");
     rf_win::clipboard::flush_on_exit();
+    rf_win::explorer_catch::shutdown();
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {

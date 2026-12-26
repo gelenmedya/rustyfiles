@@ -632,7 +632,11 @@ pub mod explorer_catch {
         pub selected: Option<PathBuf>,
     }
 
+    pub const GUARD_ARG: &str = "--explorer-veil-guard";
+
     pub fn set(_on: bool, _cb: impl Fn(Caught) + Send + 'static) {}
+    pub fn shutdown() {}
+    pub fn guard_main(_args: &[String]) -> i32 { 0 }
     pub fn quiet_for(_d: Duration) {}
     pub fn args_for(_c: &Caught) -> Vec<String> { Vec::new() }
 }
