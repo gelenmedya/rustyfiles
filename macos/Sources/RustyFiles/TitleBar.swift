@@ -101,7 +101,7 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
 
     private static let minW: CGFloat = 72
     private static let maxW: CGFloat = 220
-    private static var height: CGFloat { Metrics.compact ? 28 : 32 }
+    fileprivate static var height: CGFloat { Metrics.compact ? 28 : 32 }
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -386,8 +386,6 @@ final class TitleBarView: FlippedView {
     /// box, so its top corners are round and its bottom is flat (glass.rs `LensShape::Tab`).
     private let tabClip = FlippedView()
     private let tabLens = LensView(cornerRadius: Metrics.radius)
-    /// The round glass behind "+" (`LensShape::Circle`).
-    private let plusLens = LensView(cornerRadius: 14)
     /// A saved session's name, beside the "+".
     var sessionName: String? { didSet { sessionLabel.stringValue = sessionName ?? ""; sessionLabel.isHidden = sessionName == nil } }
     private let sessionLabel = NSTextField(labelWithString: "")
@@ -397,8 +395,8 @@ final class TitleBarView: FlippedView {
         tabClip.wantsLayer = true
         tabClip.layer?.masksToBounds = true
         tabClip.addSubview(tabLens)
-        // lenses first: they lie under the tabs' text and the "+" icon
-        [tabClip, plusLens, strip, plus].forEach(addSubview)
+        // The button supplies its own hover glass. Only the active tab stays highlighted.
+        [tabClip, strip, plus].forEach(addSubview)
         sessionLabel.font = Metrics.textXs
         sessionLabel.textColor = .tertiaryLabelColor
         sessionLabel.lineBreakMode = .byTruncatingTail
@@ -420,13 +418,13 @@ final class TitleBarView: FlippedView {
         // The tabs start right after the window buttons (the sidebar toggle is in the nav row).
         // (in the window's own points: the window buttons do not grow with the interface scale)
         let stripX = Metrics.trafficLightsWidth / max(convert(NSSize(width: 1, height: 0), to: nil).width, 0.1)
-        let room = max(bounds.width - stripX - 4 - 28 - 12, 120)
+        let size = plus.intrinsicContentSize
+        let room = max(bounds.width - stripX - 4 - size.width - 12, 120)
         strip.frame = NSRect(x: stripX, y: 0, width: room, height: bounds.height)
-        // the "+" follows the last tab: ml_1 and 2 px off the bottom
-        let plusX = stripX + min(strip.usedWidth, room)
-        plus.frame = NSRect(x: plusX, y: bounds.height - 2 - 28, width: 28, height: 28)
-        plusLens.frame = plus.frame
-        plusLens.isHidden = !AppSettings.isGlass
+        // Compact tabs are shorter, but keep the same hit area for the button.
+        let plusX = stripX + min(strip.usedWidth, room) + 4
+        let tabCenter = bounds.height - TabStripView.height / 2
+        plus.frame = NSRect(origin: NSPoint(x: plusX, y: tabCenter - size.height / 2), size: size)
         if !sessionLabel.isHidden {
             sessionLabel.textColor = Palette.of(self).textSecondary
             let w = min(sessionLabel.intrinsicContentSize.width, max(bounds.width - plus.frame.maxX - 16, 0))
