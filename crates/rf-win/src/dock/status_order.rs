@@ -29,6 +29,21 @@ pub enum Status {
     /// Not a button of its own in the settings: it goes with the input language ([`Status::Language`]: shown, hidden and moved with
     /// it, directly before it, as on Windows' taskbar: [`drawn`]), so it is not in [`Status::ALL`] nor in the saved lists.
     ImeMode,
+    /// A small button with figures, before all the others and in a fixed order. Each has a switch of its own, so it is not in
+    /// [`Status::ALL`] nor in the saved lists either.
+    Readout(Readout),
+}
+
+/// The buttons with figures (`rf-app`'s `dock/readout.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Readout {
+    /// The processor and the memory in use.
+    Load,
+}
+
+impl Readout {
+    /// In the order the island draws them.
+    pub const ALL: [Readout; 1] = [Readout::Load];
 }
 
 impl Status {
@@ -46,6 +61,7 @@ impl Status {
             Status::Volume => "volume",
             Status::Battery => "battery",
             Status::ImeMode => "ime-mode",
+            Status::Readout(_) => "readout",
         }
     }
 
@@ -147,6 +163,12 @@ pub fn drop_moves(at: usize, insert: usize) -> bool {
 /// their neighbours: `which` is put directly before the shown button it was dropped before, or directly after the last shown one,
 /// and nothing else changes its order.
 pub fn dropped(saved: &[String], shown: &[Status], which: Status, insert: usize) -> Option<Vec<String>> {
+    // (the readouts stand first and do not move: a button dropped before or among them becomes the first of the others)
+    let readouts = shown.iter().filter(|s| matches!(s, Status::Readout(_))).count();
+    if readouts > 0 {
+        let others: Vec<Status> = shown.iter().copied().filter(|s| !matches!(s, Status::Readout(_))).collect();
+        return dropped(saved, &others, which, insert.saturating_sub(readouts));
+    }
     // (the IME's mode goes with the input language: dragged, the pair moves, and the place counts in the buttons without the mode;
     // the mode alone stands for the language)
     if shown.contains(&Status::ImeMode) {
@@ -279,6 +301,19 @@ mod tests {
         // a drop before itself or before its right neighbour moves nothing
         assert!(!drop_moves(1, 1) && !drop_moves(1, 2));
         assert!(drop_moves(1, 0) && drop_moves(1, 3) && drop_moves(0, 2) && drop_moves(3, 0));
+    }
+
+    #[test]
+    fn the_readouts_stay_first_and_are_never_saved() {
+        const R: Status = Status::Readout(Readout::Load);
+        let shown: Vec<Status> = std::iter::once(R).chain(Status::ALL).collect();
+        assert_eq!(dropped(&[], &shown, R, 4), None, "a readout does not move");
+        // volume (the fifth of the others) before everything: the first of the others
+        let first = Some(keys(&["volume", "eject", "security", "language", "network", "battery"]));
+        assert_eq!(dropped(&[], &shown, V, 0), first);
+        assert_eq!(dropped(&[], &shown, V, 1), first);
+        assert_eq!(dropped(&[], &shown, V, 5), None, "on its own place");
+        assert!(Status::from_key(R.key()).is_none());
     }
 
     #[test]

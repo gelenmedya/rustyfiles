@@ -27,6 +27,8 @@ pub fn name(which: Status) -> &'static str {
         Status::Network => t!("Ağ"),
         Status::Volume => t!("Ses"),
         Status::Battery => t!("Pil"),
+        // (no row either: each has a switch of its own)
+        Status::Readout(w) => super::readout::name(w),
     }
 }
 
@@ -40,6 +42,7 @@ pub fn icon(which: Status) -> L {
         Status::Network => L::Wifi,
         Status::Volume => L::Volume2,
         Status::Battery => L::BatteryFull,
+        Status::Readout(w) => super::readout::icon(w),
     }
 }
 
