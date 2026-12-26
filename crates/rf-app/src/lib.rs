@@ -1527,6 +1527,11 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
     }
+    // `--claude-status-line`: what Claude Code's status line runs (see dock/ai_limits)
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(dock::STATUS_LINE_ARG) {
+        std::process::exit(dock::ai_status_line());
+    }
     // `convert <files...> --to <format>`: the converter from a terminal or a script, no window (see convert_cli)
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();

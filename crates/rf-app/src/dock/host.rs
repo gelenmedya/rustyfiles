@@ -3073,6 +3073,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         right.update(cx, |v, cx| {
             v.clock_setting_changed(cx);
             v.network_speed_changed(cx);
+            v.readouts_changed(cx);
         });
     }
     // The parts follow the one dock switch and their own values (`parts.rs`). The same order as at start-up, and its mirror on the way
