@@ -622,7 +622,7 @@ enum SelfTest {
 
     /// 12. what can't be copied stops the copy, and a move to another disk keeps its source
     /// (issue 712): a folder holding a file nobody may read, copied, then moved onto an exFAT
-    /// disk image; readable again, the move goes through.
+    /// disk image; readable again, the move goes through. Undo takes back what was done before.
     private static func unreadable(_ root: URL, then done: @escaping () -> Void) {
         let fm = FileManager.default
         let src = root.appendingPathComponent("locked"), to = root.appendingPathComponent("e")
@@ -632,10 +632,31 @@ enum SelfTest {
         fm.createFile(atPath: src.appendingPathComponent("a.txt").path, contents: Data("a".utf8))
         fm.createFile(atPath: secret.path, contents: Data("s".utf8), attributes: [.posixPermissions: 0])
         func readable() { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path) }
+        func names(_ dir: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        }
+        let whole = root.appendingPathComponent("whole"), twin = root.appendingPathComponent("twin/whole")
+        for d in [whole, twin] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let um = FileUndo.shared.manager
+        um.removeAllActions()
         var copied = false
-        Transfer(.copy, [src], into: to).start(window: nil) { _ in copied = true }
+        for items in [[whole, twin], [src], [secret]] {
+            Transfer(.copy, items, into: to).start(window: nil) { _ in copied = true }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             check(!copied, "a copy that can't read a file does not finish as done")
+            check(names(to.appendingPathComponent("whole")).isEmpty, "a folder is not copied into another one of its name")
+            // the user gives the name of the incomplete copy to another folder
+            let theirs = to.appendingPathComponent("locked")
+            try? fm.removeItem(at: theirs)
+            try? fm.createDirectory(at: theirs, withIntermediateDirectories: true)
+            for _ in 1...2 { um.undo() }
+            check(names(to) == ["locked"], "undo takes back what a failed copy made, and nothing else")
+            check(!um.canUndo, "a copy that made nothing leaves nothing to undo")
+            // (out of the Trash again)
+            for _ in 1...2 { um.redo() }
+            check(names(to) == ["locked", "whole"], "redo brings back what a failed copy made")
+            um.removeAllActions()
             let image = root.appendingPathComponent("disk.dmg"), volume = root.appendingPathComponent("volume")
             guard hdiutil(["create", "-size", "8m", "-fs", "ExFAT", "-volname", "RFTEST", image.path]),
                   hdiutil(["attach", "-nobrowse", "-mountpoint", volume.path, image.path]) else {
@@ -644,9 +665,12 @@ enum SelfTest {
                 return done()
             }
             var moved = false
-            Transfer(.move, [src], into: volume).start(window: nil) { _ in moved = true }
+            Transfer(.move, [whole, src], into: volume).start(window: nil) { _ in moved = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(!moved && fm.fileExists(atPath: secret.path), "a move to another disk that can't copy a file keeps its source")
+                check(names(volume) == ["locked", "whole"], "a move to another disk that fails keeps what it moved")
+                um.undo()
+                check(names(volume).isEmpty && fm.fileExists(atPath: whole.path), "undo takes back a move that failed")
                 readable()
                 try? fm.removeItem(at: volume.appendingPathComponent("locked"))
                 var made: [URL] = []
@@ -656,8 +680,51 @@ enum SelfTest {
                           && (try? String(contentsOf: volume.appendingPathComponent("locked/sub/secret.txt"), encoding: .utf8)) == "s",
                           "a move to another disk that copied everything deletes its source")
                     _ = hdiutil(["detach", volume.path])
-                    done()
+                    stopped(root, then: done)
                 }
+            }
+        }
+    }
+
+    /// 12b. Stop deletes only what the copy wrote. While four copies of a folder run, another folder takes the name of
+    /// the first, and a file is put into the second. The fourth goes on, and finds another file where its next one goes.
+    private static func stopped(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("stop"), src = dir.appendingPathComponent("Photos"), files = ["1.bin", "2.bin"]
+        let to = ["taken", "shared", "plain", "next"].map { dir.appendingPathComponent($0 + "/Photos") }
+        let theirs = dir.appendingPathComponent("theirs/Photos"), twice = dir.appendingPathComponent("twice")
+        for d in [src, theirs, twice] + to.map({ $0.deletingLastPathComponent() }) {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        for n in files {
+            try? Data(repeating: 7, count: 12_000_000).write(to: src.appendingPathComponent(n))
+            fm.createFile(atPath: theirs.appendingPathComponent(n).path, contents: Data("m".utf8))
+        }
+        func text(_ u: URL) -> String? { try? String(contentsOf: u, encoding: .utf8) }
+        // (with a speed limit the bytes are written, not cloned: each file takes a second and a half)
+        let limit = AppSettings.copyLimit
+        AppSettings.copyLimit = 8
+        let copies = to.map { Transfer(.copy, [src], into: $0.deletingLastPathComponent()) }
+        for c in copies { c.start(window: nil) { _ in } }
+        AppSettings.copyLimit = limit
+        Transfer(.copy, [theirs, src], into: twice).start(window: nil) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            check(to.allSatisfy { fm.fileExists(atPath: $0.path) }, "the copies are part-way")
+            check((try? fm.contentsOfDirectory(atPath: twice.appendingPathComponent("Photos").path).sorted()) == files,
+                  "a folder is not copied into another one of its name")
+            try? fm.moveItem(at: to[0], to: dir.appendingPathComponent("aside"))
+            try? fm.moveItem(at: theirs, to: to[0])
+            let mine = to[1].appendingPathComponent("mine.txt")
+            let next = files.map { to[3].appendingPathComponent($0) }.first { !fm.fileExists(atPath: $0.path) }
+            for u in [mine, next] { if let u { fm.createFile(atPath: u.path, contents: Data("m".utf8)) } }
+            for c in copies.dropLast() { c.cancelled = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                check(files.allSatisfy { text(to[0].appendingPathComponent($0)) == "m" },
+                      "Stop leaves another folder of the name alone")
+                check(fm.fileExists(atPath: mine.path), "Stop deletes nothing when something else is in the new folder")
+                check(!fm.fileExists(atPath: to[2].path), "Stop deletes a half copied folder")
+                check(next.flatMap(text) == "m", "a copy with a speed limit does not overwrite a file that is there by then")
+                done()
             }
         }
     }
