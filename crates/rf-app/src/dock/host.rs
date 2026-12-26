@@ -2111,6 +2111,7 @@ struct Setup {
     job: Job,
     glass: Rc<RefCell<IslandGlass>>,
     unit: f32,
+    hidden: bool,
 }
 
 fn setup_jobs(dock: &Dock, geo: &Geo) -> Vec<Setup> {
@@ -2120,7 +2121,7 @@ fn setup_jobs(dock: &Dock, geo: &Geo) -> Vec<Setup> {
             let pl = geo.placement(p.kind);
             let unit = if p.kind == Kind::Middle { geo.unit } else { geo.side_unit };
             p.glass.borrow_mut().set_shape(pl.glass_in_window());
-            Setup { job: Job { hwnd: p.hwnd, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit }
+            Setup { job: Job { hwnd: p.hwnd, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit, hidden: island_hidden(dock, p.kind) }
         })
         .collect()
 }
@@ -2134,6 +2135,9 @@ fn start_windows(setup: Vec<Setup>, dark: bool) {
         island::place(s.job.hwnd, s.job.window);
         if let Some(parts) = &s.job.parts {
             hit::set_region(s.job.hwnd, parts);
+        }
+        if s.hidden {
+            island::set_visible(s.job.hwnd, false);
         }
     }
     for s in &setup {
