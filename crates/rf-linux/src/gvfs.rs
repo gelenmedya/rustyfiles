@@ -27,7 +27,7 @@ fn root() -> Option<PathBuf> {
 pub fn mount(uri: &str, limit: Duration) -> anyhow::Result<PathBuf> {
     let uri = uri.trim();
     anyhow::ensure!(is_uri(uri), "not a network address: {uri}");
-    // (on KDE, KIO first: the logins KDE already has)
+    // (on KDE, KIO first: its own logins and password window)
     if let Some(p) = crate::kio::mount(uri)? {
         return Ok(p);
     }
@@ -93,10 +93,10 @@ const NO_GIO: &str = "GVfs is not installed (the gio command was not found)";
 
 /// What a failed mount says when the place wants a user name and password: the app then asks for the password
 /// ([`wants_login`], [`mount_with_password`]).
-const ASKS_LOGIN: &str = "the server asks for a user name and password";
+pub(crate) const ASKS_LOGIN: &str = "the server asks for a user name and password";
 
 /// What [`mount_with_password`] says when the server refused the login.
-const WRONG_LOGIN: &str = "the user name or password was not accepted";
+pub(crate) const WRONG_LOGIN: &str = "the user name or password was not accepted";
 
 /// Whether a failed [`mount`] or [`mount_with_password`] wants a password (asked again after a refused one).
 pub fn wants_login(e: &anyhow::Error) -> bool {
@@ -118,6 +118,20 @@ pub fn login_target(uri: &str) -> String {
     };
     let host = host_port.strip_prefix('[').and_then(|v6| v6.split_once(']')).map_or_else(|| host_port.split(':').next().unwrap_or(""), |(h, _)| h);
     if user.is_empty() { host.to_string() } else { format!("{user}@{host}") }
+}
+
+/// Connects `uri` as `user` with `password`: through KIO on KDE, else GVfs. A user written in the address is the one used.
+pub fn mount_with_login(uri: &str, user: &str, password: &str, limit: Duration) -> anyhow::Result<PathBuf> {
+    let uri = uri.trim();
+    let named = crate::kio::user_of(uri);
+    let user = named.as_deref().unwrap_or(user);
+    if crate::kio::applies(uri) {
+        return crate::kio::mount_with_login(uri, user, password);
+    }
+    match uri.split_once("://") {
+        Some((scheme, rest)) if named.is_none() && !user.is_empty() => mount_with_password(&format!("{scheme}://{user}@{rest}"), password, limit),
+        _ => mount_with_password(uri, password, limit),
+    }
 }
 
 /// Connects `uri` signed in with `password`, as the address's user (`smb://me@nas/docs`; `DOMAIN;me@` for a domain) or the

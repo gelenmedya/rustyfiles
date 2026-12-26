@@ -143,6 +143,8 @@ pub mod shell;
 #[cfg(windows)]
 mod snip;
 mod ftp_ask;
+#[cfg(target_os = "linux")]
+mod network_ask;
 mod sftp_ask;
 #[cfg(windows)]
 mod shell_view;
