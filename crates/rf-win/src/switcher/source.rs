@@ -239,6 +239,16 @@ pub fn app_process(h: isize, class: &str, frame_pid: u32) -> u32 {
     if s.found != 0 { s.found } else { frame_pid }
 }
 
+/// The program a window belongs to.
+pub fn program_of(h: isize) -> Option<PathBuf> {
+    if h == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd(h), Some(&mut pid)) };
+    (pid != 0).then(|| exe_of(app_process(h, &class_of(hwnd(h)), pid))).flatten()
+}
+
 /// The program of a process.
 pub fn exe_of(pid: u32) -> Option<PathBuf> {
     crate::tasklist::exe_of(pid)

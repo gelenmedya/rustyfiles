@@ -152,7 +152,7 @@ const IDLE_BEFORE_WALK: Duration = Duration::from_secs(60);
 const RESCAN_NETWORK: Duration = Duration::from_secs(30 * 60);
 
 /// Time since the last keyboard or mouse input in this session.
-fn idle_for() -> Duration {
+pub fn idle_for() -> Duration {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };

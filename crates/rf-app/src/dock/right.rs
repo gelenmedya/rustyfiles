@@ -29,7 +29,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::dock::clock::{self, ClockLines};
 use rf_win::dock::monitors::Content;
 use rf_win::dock::panel as geo;
-use rf_win::dock::status_order::{self, Status};
+use rf_win::dock::status_order::{self, Readout, Status};
 use rf_win::dock::tray_strip::{self as ts, PointerButton, Press, Step};
 use rf_win::sysstatus::netspeed;
 use rf_win::sysstatus::network::NetworkSnapshot;
@@ -38,6 +38,7 @@ use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
 use super::look::Palette;
 use super::net_speed;
+use super::readout;
 use super::plan;
 
 /// How long files are held over the "Show desktop" strip before the desktop is shown: as over an app's icon before its window comes
@@ -83,6 +84,8 @@ pub struct RightIsland {
     speed: Option<net_speed::Texts>,
     /// The task that reads it, while the setting is on.
     speed_task: Option<Task<()>>,
+    /// The readouts that are on (`readout.rs`): what each shows (`None` before its first reading) and the task that reads it.
+    readouts: Vec<(Readout, Option<readout::Shown>, Task<()>)>,
 }
 
 /// A button held on one of the island's own buttons, from the press to the release.
@@ -177,10 +180,11 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, readouts: Vec::new() };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
+        island.readouts_changed(cx);
         island
     }
 
@@ -254,6 +258,47 @@ impl RightIsland {
             self.drives_changed(cx);
             self.refresh_tip(Status::Network, cx);
         }
+    }
+
+    /// The settings were read again: the readouts' switches are followed.
+    pub fn readouts_changed(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for which in Readout::ALL {
+            let on = self.mon.is_home() && readout::on(which, cx);
+            if on == self.readouts.iter().any(|(r, ..)| *r == which) {
+                continue;
+            }
+            changed = true;
+            if on {
+                let task = readout::follow(which, cx);
+                self.readouts.push((which, None, task));
+            } else {
+                self.readouts.retain(|(r, ..)| *r != which);
+                readout::stopped(which);
+            }
+        }
+        if changed {
+            self.drives_changed(cx);
+        }
+    }
+
+    /// Whether the island can be seen now (a readout reads nothing while the dock is away).
+    pub fn seen(&self, cx: &App) -> bool {
+        !super::host::dock_away_on(self.mon, cx)
+    }
+
+    /// A readout was read. The same figures draw nothing.
+    pub fn set_readout(&mut self, which: Readout, shown: Option<readout::Shown>, cx: &mut Context<Self>) {
+        let Some(slot) = self.readouts.iter_mut().find(|(r, ..)| *r == which) else { return };
+        if slot.1 != shown {
+            slot.1 = shown;
+            cx.notify();
+            self.refresh_tip(Status::Readout(which), cx);
+        }
+    }
+
+    fn readout(&self, which: Readout) -> Option<&readout::Shown> {
+        self.readouts.iter().find(|(r, ..)| *r == which).and_then(|(_, s, _)| s.as_ref())
     }
 
     /// The tip over one of the island's own buttons says what is new at once, while the pointer rests on it. Only the text of a tip
@@ -360,7 +405,7 @@ impl RightIsland {
             power: list.contains(&Status::Battery),
         };
         super::tray_feed::set_buttons_shown(buttons, list.contains(&Status::Security));
-        list
+        Readout::ALL.into_iter().filter(|w| self.readouts.iter().any(|(r, ..)| r == w)).map(Status::Readout).chain(list).collect()
     }
 
     /// Nothing can be typed in while an IME is in use (the desktop in front): the IME's mode is a cross, as on Windows' taskbar.
@@ -428,12 +473,14 @@ impl RightIsland {
     /// `dock_network_speed`). Along a side edge the column keeps its width, and both buttons stay square.
     fn status_widths(&self, cx: &App) -> Vec<f32> {
         let block = battery_block_wide(cx);
-        let speed = self.speed.is_some() && !super::host::vertical(cx);
+        let vertical = super::host::vertical(cx);
+        let speed = self.speed.is_some() && !vertical;
         self.status_buttons(cx)
             .iter()
             .map(|s| match s {
                 Status::Battery if block => plan::BATTERY_BLOCK_BUTTON,
                 Status::Network if speed => net_speed::button_width(),
+                Status::Readout(w) if !vertical => readout::width(*w),
                 _ => plan::BUTTON,
             })
             .collect()
@@ -778,6 +825,7 @@ impl RightIsland {
                     Status::ImeMode => self.lang.mode.map_or_else(|| self.lang.ime.clone(), |m| super::island_menu::mode_name(m).to_string()),
                     // (the input language with an IME: the IME in use by its name, when it can be told)
                     Status::Language if self.lang.ime_layout => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(s).to_string(), |t| t.name.clone()),
+                    Status::Readout(w) => self.readout(w).map_or_else(|| readout::name(w).to_string(), |s| s.tip.clone()),
                     _ => super::status_card::name(s).to_string(),
                 },
             ),
@@ -824,6 +872,7 @@ fn run_status(which: Status, cx: &mut App) {
         Status::Language | Status::ImeMode => {}
         Status::Volume => open_volume(cx),
         Status::Network | Status::Battery => open_controls(cx),
+        Status::Readout(w) => readout::run(w, cx),
     }
 }
 
@@ -1192,7 +1241,8 @@ impl OwnTip {
     /// The tip machine's key: apart from every tray icon's (theirs are hashes; the chevron's is `u64::MAX`).
     fn key(self) -> super::tray_source::IconKey {
         let n = match self {
-            OwnTip::Status(s) => 4 + s as u64,
+            OwnTip::Status(Status::Readout(w)) => 0x40 + w as u64,
+            OwnTip::Status(s) => 4 + Status::ALL.iter().position(|a| *a == s).unwrap_or(Status::ALL.len()) as u64,
             OwnTip::Clock => 1,
             OwnTip::Bell => 2,
             OwnTip::ShowDesktop => 3,
@@ -1498,6 +1548,7 @@ impl Render for RightIsland {
                     Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), pal, k),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),
+                    Status::Readout(w) => readout::button(w, self.readout(w), vertical, pal, k),
                 };
                 row = row.child(
                     div()
