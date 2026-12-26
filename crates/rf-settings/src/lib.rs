@@ -1401,6 +1401,9 @@ pub struct Settings {
     /// The file's details under its preview (type, size, dates, location, the hash button). Asked for on the rustyfiles Discord: "Hope
     /// the Properties can have an option to hide".
     pub preview_details: bool,
+    /// An RGB histogram of the picture displayed in the right pane.
+    #[serde(skip_serializing_if = "is_false")]
+    pub preview_histogram: bool,
     /// The preview pane lists what is in the selected folder (issue 4163). Off.
     pub preview_folder_contents: bool,
     pub preview_autoplay_video: bool,
@@ -3169,6 +3172,7 @@ impl Default for Settings {
             before_bundle: None,
             tab_terminal_button: true,
             preview_details: true,
+            preview_histogram: false,
             preview_folder_contents: false,
             preview_autoplay_video: false,
             preview_narrow_mode: NarrowPreviewMode::Hide,

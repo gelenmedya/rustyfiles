@@ -5367,6 +5367,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::FileImage,
+        t!("Önizleme histogramı"),
+        Some(t!("Sağdaki bölmede önizleme piksellerinin RGB dağılımını gösterir")),
+        sw("preview-histogram", p, s.preview_histogram, |s, v| s.preview_histogram = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::FolderOpen,
         t!("Önizlemede klasör içeriği"),
         Some(t!("Seçilen klasörün içindeki dosya ve klasörleri önizleme panelinde listeler")),

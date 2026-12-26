@@ -23,6 +23,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::PCWSTR;
 
+use rf_core::previewpane::PictureSource;
 use crate::shell::ensure_com;
 use crate::thumb_limit;
 use crate::wide::wide;
@@ -296,7 +297,7 @@ pub fn set_outside_shell(f: fn(&Path, u32) -> Option<Bgra>) {
 /// a file's own picture or nothing. Blocking.
 pub fn shell_picture_here(path: &Path, size: u32) -> Option<Bgra> {
     keep_gdiplus_alive();
-    shell_image(path, size, if path.is_dir() { Kind::Thumbnail } else { Kind::ThumbnailOnly }).ok()
+    shell_image(path, size, if path.is_dir() { Kind::Thumbnail } else { Kind::ThumbnailOnly }).ok().map(|(picture, _)| picture)
 }
 
 /// Whether the shell's picture of `path` would load a DLL from outside Windows that must not run in this process: a PDF's provider, or
@@ -350,6 +351,12 @@ pub fn stand_in(is_dir: bool, ext: &str) -> std::path::PathBuf {
 }
 
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    sourced_image(path, size, kind).map(|(image, _)| image)
+}
+
+type SourcedImage = (Bgra, Option<PictureSource>);
+
+fn sourced_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImage> {
     if path.starts_with(stand_in_dir()) && !path.exists() {
         let _ = std::fs::create_dir_all(stand_in_dir());
         let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
@@ -366,7 +373,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
             }
         };
         return match (picture, kind) {
-            (Some(b), _) => Ok(b),
+            (Some(b), _) => Ok((b, Some(PictureSource::Thumbnail))),
             (None, Kind::ThumbnailOnly) => Err(anyhow::anyhow!("no cloud picture for {}", path.display())),
             (None, _) => shell_image(path, size, Kind::Icon),
         };
@@ -375,19 +382,19 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     let kind = if matches!(kind, Kind::Cloud) { Kind::Thumbnail } else { kind };
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::Document)));
         }
         // a camera JPEG or RAW from the preview the camera put inside the file (see `embedded_thumb`): tens of times faster than
         // the shell's decode of the whole picture; a file without such a preview goes on to the shell
         if crate::embedded_thumb::handles(path)
             && let Some(b) = crate::embedded_thumb::thumbnail(path, size)
         {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::Embedded)));
         }
         // a big JPEG without such a preview from the average of its 8x8 blocks (see `dc_thumb`): 20-28 ms against the shell's
         // 166-244 ms; a small, progressive or otherwise unusual file goes on to the shell
         if let Some(b) = crate::dc_thumb::thumbnail(path, size) {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::File)));
         }
         // a video's first picture decoded on the graphics card by our own engine (4K HEVC 24 ms against the shell's ~400 ms); a
         // file or codec it cannot do, a black first picture, an error, a timeout and a panic all go on to the shell
@@ -395,19 +402,19 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
             && let Some(f) = VIDEO_THUMBNAIL.get()
             && let Some(b) = f(path, size)
         {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::Thumbnail)));
         }
         // SVG drawings from the file itself (issue 1001): Windows has no thumbnail provider for them either
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"))
             && let Some(b) = crate::look::decode::svg_thumbnail(path, size)
         {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::File)));
         }
         // Photoshop files from the file itself: Windows has no thumbnail provider for them
         if crate::psd_thumb::handles(path)
             && let Some(b) = crate::psd_thumb::thumbnail(path, size)
         {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::Document)));
         }
         // An ordinary picture file (JPEG, PNG, BMP, GIF, TIFF, WebP) decoded where the call is made: the shell hands a
         // thumbnail of such a file over through its thumbnail cache, a handler and another apartment, and with several
@@ -420,7 +427,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         // being made at normal priority (`Burst`): in background mode the shell is the better deal, because it decodes
         // in another process at its own priority.
         if in_burst() && crate::pane_picture::handles(path) && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size) {
-            return Ok(b);
+            return Ok((b, Some(PictureSource::File)));
         }
     }
     // A customised folder's icon straight from the file its desktop.ini names. The shell keeps a folder's desktop.ini in this
@@ -438,7 +445,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         if !crate::folder_custom::icon_on_another_computer(&file, Some(path))
             && let Some(b) = crate::dock::icons::extract_resource(&file, index, size)
         {
-            return Ok(b);
+            return Ok((b, None));
         }
     }
     // A picture type whose thumbnail provider is a DLL from outside Windows is decoded here first, so that DLL is not loaded into this
@@ -449,7 +456,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         && path.extension().and_then(|e| e.to_str()).is_some_and(foreign_picture_provider)
         && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size)
     {
-        return Ok(b);
+        return Ok((b, Some(PictureSource::File)));
     }
     // The same for a PDF with a provider from outside Windows: Adobe's PDFShell64.dll ended the program seven times on one folder
     // of PDFs (issue 5483). A PDF Windows cannot draw (a password) goes to the shell in the helper process below.
@@ -458,7 +465,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         && foreign_picture_provider("pdf")
         && let Some(b) = pdf_first_page(path, size)
     {
-        return Ok(b);
+        return Ok((b, Some(PictureSource::Document)));
     }
     // What is left that would load such a DLL is asked of the shell in a process of its own: a crash there costs one picture.
     if matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly)
@@ -468,7 +475,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
             Ok(false) => {}
             Ok(true) => {
                 return match (outside(path, size), kind) {
-                    (Some(b), _) => Ok(b),
+                    (Some(b), _) => Ok((b, Some(PictureSource::Thumbnail))),
                     (None, Kind::Thumbnail) => shell_image(path, size, Kind::Icon),
                     (None, _) => Err(anyhow::anyhow!("no picture for {}", path.display())),
                 };
@@ -498,7 +505,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
                     if kind != Kind::CachedThumbnail && is_common_picture(path)
                         && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size)
                     {
-                        return Ok(b);
+                        return Ok((b, Some(PictureSource::File)));
                     }
                     Err(anyhow::anyhow!("the shell thumbnail did not answer: {why:?}"))
                 }
@@ -508,7 +515,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
 }
 
 /// The shell's picture for `path`: blocking, so only from a worker thread (see [`get_image`]).
-fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImage> {
     ensure_com();
     let w = wide(path);
     let factory: IShellItemImageFactory = match unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) } {
@@ -544,7 +551,7 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
                 if is_common_picture(path)
                     && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size)
                 {
-                    return Ok(b);
+                    return Ok((b, Some(PictureSource::File)));
                 }
                 (get_icon()?, true)
             }
@@ -558,7 +565,7 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
     }
     if matches!(kind, Kind::Icon) {
-        return r.map(|b| fit_to(b, size));
+        return r.map(|b| (fit_to(b, size), None));
     }
     // A folder's preview is the folder drawn with its first pictures in it, on a transparent ground. For some folders (a hidden one,
     // some with programs' pictures in them) the shell hands it over with no alpha at all, and it came out as a black square with the
@@ -570,9 +577,22 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         unsafe {
             let _ = DeleteObject(HGDIOBJ(hbmp.0));
         }
-        return r;
+        return r.map(|b| (b, None));
     }
-    r
+    r.map(|b| (b, shell_source(icon)))
+}
+
+fn shell_source(icon: bool) -> Option<PictureSource> {
+    (!icon).then_some(PictureSource::Thumbnail)
+}
+
+#[cfg(test)]
+mod source_tests {
+    #[test]
+    fn a_shell_icon_is_never_a_photo_even_after_a_thumbnail_request() {
+        assert_eq!(super::shell_source(true), None);
+        assert_eq!(super::shell_source(false), Some(super::PictureSource::Thumbnail));
+    }
 }
 
 /// Whether a picture the shell gave when asked for a folder's preview is one: the folder drawn large, on a see-through ground.
@@ -934,6 +954,7 @@ impl Request {
 pub struct Response {
     pub key: u64,
     pub image: Option<Arc<Bgra>>,
+    pub source: Option<PictureSource>,
     /// Request was discarded (backlog) — not a failure; may be retried.
     pub dropped: bool,
     /// How long the request stood in the queue, and how long making the picture took (zero when dropped).
@@ -968,7 +989,7 @@ fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
             return Some(b);
         }
     }
-    get_image(path, size, kind).ok()
+    None
 }
 
 /// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
@@ -1265,8 +1286,11 @@ impl Lane {
                             let req = q.lock().pop();
                             let Some(req) = req else { break };
                             let started = std::time::Instant::now();
-                            let image = urgent_image(&req.path, req.size, req.kind).map(Arc::new);
-                            on_done(Response { key: req.key, image, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: true });
+                            let (image, source) = urgent_image(&req.path, req.size, req.kind)
+                                .map(|b| (b, Some(PictureSource::File)))
+                                .or_else(|| sourced_image(&req.path, req.size, req.kind).ok())
+                                .map_or((None, None), |(b, source)| (Some(Arc::new(b)), source));
+                            on_done(Response { key: req.key, image, source, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: true });
                         }
                     }
                 })
@@ -1450,7 +1474,7 @@ impl ThumbPool {
                             if on_device(&req.path) {
                                 device_busy.fetch_sub(1, Ordering::SeqCst);
                             }
-                            on_done(Response { key: req.key, image, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: false });
+                            on_done(Response { key: req.key, image, source: None, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: false });
                         }
                         // (not the quick worker: refreshing a kept icon can hold it as a slow handler would)
                         if !quick_only {
@@ -1476,7 +1500,7 @@ impl ThumbPool {
         drop(s);
         // Tell the cache so those slots don't stay "pending" forever (they will be re-requested).
         for d in dropped {
-            (self.on_done)(Response { key: d.key, image: None, dropped: true, waited: d.queued.elapsed(), took: std::time::Duration::ZERO, urgent: d.urgent });
+            (self.on_done)(Response { key: d.key, image: None, source: None, dropped: true, waited: d.queued.elapsed(), took: std::time::Duration::ZERO, urgent: d.urgent });
         }
         let _ = self.wake.send(());
         if quick {
@@ -1493,7 +1517,7 @@ impl ThumbPool {
         q.push(req);
         drop(q);
         for d in dropped {
-            (self.on_done)(Response { key: d.key, image: None, dropped: true, waited: d.queued.elapsed(), took: std::time::Duration::ZERO, urgent: true });
+            (self.on_done)(Response { key: d.key, image: None, source: None, dropped: true, waited: d.queued.elapsed(), took: std::time::Duration::ZERO, urgent: true });
         }
         let _ = lane.wake.send(());
     }
