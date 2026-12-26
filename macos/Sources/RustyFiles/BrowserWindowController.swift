@@ -394,6 +394,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         // keep its frame for the next window, and give the name up for it
         window?.saveFrame(usingName: "rustyfiles.window")
         window?.setFrameAutosaveName("")
+        windowDrag?.timer.invalidate()
+        _ = tabHeld(at: nil)
         tabs.forEach { $0.stopDiskScansInBothPanes() }
         onClose?(self)
     }
@@ -534,6 +536,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         titleBar.strip.menuFor = { [weak self] i in self?.tabMenu(i) }
         titleBar.strip.onMove = { [weak self] from, to in self?.moveTab(from, to) }
         titleBar.strip.onTearOff = { [weak self] i, at in self?.tearOff(i, at: at) }
+        titleBar.strip.onDragWindow = { [weak self] in self?.followWindowDrag() }
         titleBar.strip.dropFolder = { [weak self] i in
             guard let t = self?.tabs[safe: i], !t.isPage, t.url.isFileURL, t.archive == nil else { return nil }
             return t.url
@@ -660,7 +663,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         defer { AppDelegate.shared.saveSession() }
         // tabs of folders with the same name each get the folder above that tells them apart
         let hints = TabStripView.hints(tabs.map { $0.isPage || !$0.url.isFileURL ? nil : $0.url })
-        titleBar.strip.tabs = tabs.enumerated().map { i, t in
+        var infos = tabs.enumerated().map { i, t in
             var info = t.info
             if !t.isPage, t.url.isFileURL {
                 info.path = (t.url.path as NSString).abbreviatingWithTildeInPath
@@ -680,7 +683,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             }
             return info
         }
-        titleBar.strip.active = active
+        if let g = guest { infos.insert(g.tab, at: min(g.at, infos.count)) }
+        titleBar.strip.tabs = infos
+        titleBar.strip.active = guest?.at ?? active
         titleBar.needsLayout = true
         window?.title = tab.info.title
     }
@@ -1026,14 +1031,125 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         refreshTabs()
     }
 
-    /// A tab dragged out of the strip: a window of its own, its top left where it was let go.
+    /// How near the middle of another window's tab bar a dragged tab is caught by it: some 60
+    /// points around the bar, so it takes no aiming. Once caught it is held on to a good deal
+    /// further, so an unsteady hand does not lose it.
+    private static let tabReach: CGFloat = 80, tabHoldReach: CGFloat = 130
+
+    /// The title bar with the tabs, on the screen.
+    private var barFrame: NSRect { window?.convertToScreen(titleBar.convert(titleBar.bounds, to: nil)) ?? .zero }
+
+    /// The window that takes this one's only tab, held at this screen point: the one whose tab bar
+    /// is nearest, when it is within reach and not under some other window. Never one with a sheet open.
+    private func otherWindow(at point: NSPoint) -> BrowserWindowController? {
+        AppDelegate.shared.controllers.compactMap { wc -> (wc: BrowserWindowController, far: CGFloat)? in
+            guard wc !== self, let own = window, let w = wc.window, w.attachedSheet == nil else { return nil }
+            // (the bar's middle line, clear of the window's round corners)
+            let bar = wc.barFrame.insetBy(dx: 20, dy: 0)
+            let near = NSPoint(x: min(max(point.x, bar.minX), bar.maxX), y: bar.midY)
+            let far = hypot(point.x - near.x, point.y - near.y)
+            guard far <= (wc === heldOver ? Self.tabHoldReach : Self.tabReach) else { return nil }
+            // (looked for under this window, which itself lies over the tabs it is brought to)
+            return NSWindow.windowNumber(at: near, belowWindowWithWindowNumber: own.windowNumber) == w.windowNumber ? (wc, far) : nil
+        }.min { $0.far < $1.far }?.wc
+    }
+
+    /// The window this one's only tab is held over, which shows it as its guest.
+    private weak var heldOver: BrowserWindowController?
+
+    /// The tab of another window held over this one: shown among the tabs, where it would go.
+    private(set) var guest: (tab: TabInfo, at: Int)? { didSet { if guest?.at != oldValue?.at { refreshTabs() } } }
+
+    private func guestIndex(at point: NSPoint) -> Int { titleBar.strip.insertIndex(at: point, guest: guest?.at) }
+
+    /// Shows the only tab in the window that would take it at this screen point (nil: let go), if one would.
+    private func tabHeld(at point: NSPoint?) -> Bool {
+        let other = point.flatMap(otherWindow(at:))
+        if heldOver !== other { heldOver?.guest = nil }
+        heldOver = other
+        if let other, let point, let info = titleBar.strip.tabs.first { other.guest = (info, other.guestIndex(at: point)) }
+        return other != nil
+    }
+
+    /// The window dragged by its only tab: where that began, what follows it, and for a tab just
+    /// pulled out, the point of the window that stays under the pointer (else macOS moves it).
+    private var windowDrag: (from: NSPoint, timer: Timer, grip: NSPoint?)?
+
+    /// Nobody tells when the button is let go (macOS moves the window by itself, or the press was in
+    /// the window the tab came from), so the pointer is watched until then.
+    private func followWindowDrag(grip: NSPoint? = nil) {
+        windowDrag?.timer.invalidate()
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.windowDragged(to: NSEvent.mouseLocation, held: NSEvent.pressedMouseButtons & 1 == 1) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        windowDrag = (NSEvent.mouseLocation, timer, grip)
+    }
+
+    /// The window dragged by its only tab is at this screen point: near another window's tabs it
+    /// fades, for the tab to be seen among them, and let go there it leaves the tab with them.
+    func windowDragged(to point: NSPoint, held: Bool) {
+        guard let window else { return }
+        let from = windowDrag?.from ?? .zero, grip = windowDrag?.grip
+        if let grip { window.setFrameOrigin(NSPoint(x: point.x - grip.x, y: point.y - grip.y)) }
+        // (a click with a little shake in it moves no tab)
+        let moved = grip != nil || heldOver != nil || hypot(point.x - from.x, point.y - from.y) > 10
+        if held {
+            window.alphaValue = moved && tabHeld(at: point) ? 0.25 : 1
+            return
+        }
+        windowDrag?.timer.invalidate()
+        windowDrag = nil
+        if moved, let other = otherWindow(at: point) { moveTab(0, to: other, at: other.guestIndex(at: point)) }
+        _ = tabHeld(at: nil)
+        window.alphaValue = 1
+    }
+
+    /// A tab dragged into another window: the tab itself goes, with its history, selection and
+    /// second pane. The window it was the last tab of closes, whatever Settings › Closing the
+    /// last tab says: that is about closing a tab, and this one stays open.
+    func moveTab(_ i: Int, to other: BrowserWindowController, at index: Int) {
+        guard other !== self, let t = tabs[safe: i] else { return }
+        saveTabState()
+        let last = tabs.count == 1
+        if last {
+            // (a window is never without a tab, not even while it closes)
+            tabs = [BrowserTab(url: BrowserTab.homeURL)]
+        } else {
+            removeTab(at: i)
+        }
+        other.adopt(t, at: index)
+        if last { window?.close() }
+    }
+
+    /// Takes in a tab of another window, in front.
+    private func adopt(_ t: BrowserTab, at index: Int) {
+        guest = nil
+        saveTabState()
+        active = min(max(index, 0), tabs.count)
+        tabs.insert(t, at: active)
+        navBar.omnibar.end()
+        leaveDualLayout()
+        showTab()
+        // listed again here: a listing or search still on its way would answer to the window left
+        for p in [t, t.right].compactMap({ $0 }) where !p.isPage && (p.searchSpec == nil || !p.searchDone) { load(p) }
+        refreshTabs()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// A tab dragged out of the strip: a window of its own under the pointer, which it goes on with.
     private func tearOff(_ i: Int, at point: NSPoint) {
-        guard tabs.count > 1, tabs.indices.contains(i) else { return }
-        if i == active { saveTabState() }
-        let t = tabs[i]
-        closeTabs([i])
-        let wc = AppDelegate.shared.openWindow(at: t.url, selecting: t.selection.first)
-        wc.window?.setFrameTopLeftPoint(NSPoint(x: point.x - 60, y: point.y + 20))
+        guard tabs.count > 1, tabs.indices.contains(i), let window else { return }
+        let wc = AppDelegate.shared.makeController(at: BrowserTab.homeURL)
+        guard let out = wc.window else { return }
+        out.animationBehavior = .none
+        if !window.styleMask.contains(.fullScreen) { out.setFrame(NSRect(origin: out.frame.origin, size: window.frame.size), display: false) }
+        moveTab(i, to: wc, at: 0)
+        wc.removeTab(at: 1)
+        out.layoutIfNeeded()
+        let strip = wc.titleBar.strip, tab = strip.tabRect(0)
+        wc.followWindowDrag(grip: strip.convert(NSPoint(x: tab.minX + 60, y: tab.midY), to: nil))
+        wc.windowDragged(to: point, held: true)
     }
 
     private func closeTab(at i: Int) {
@@ -1054,6 +1170,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if i == active { saveTabState() }
         closedTabs.append(tabs[i].url)
         tabs[i].stopDiskScansInBothPanes()
+        removeTab(at: i)
+    }
+
+    /// Takes tab `i`, not the only one, out of the window.
+    private func removeTab(at i: Int) {
         tabs.remove(at: i)
         if i < active || active >= tabs.count { active = max(active - 1, 0) }
         showTab()

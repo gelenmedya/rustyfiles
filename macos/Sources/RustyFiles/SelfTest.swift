@@ -606,7 +606,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { finish(root) } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { tabToWindow(root) { finish(root) } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -1568,6 +1568,103 @@ enum SelfTest {
         }
         grouped()
         done()
+    }
+
+    /// 25. a tab dragged onto another window goes there with its history; the window it was the
+    /// last tab of closes. (What macOS itself does with the mouse is not in here: that takes a real drag.)
+    private static func tabToWindow(_ root: URL, then done: @escaping () -> Void) {
+        let dirs = ["one", "two", "three"].map { root.appendingPathComponent("tab-drag/\($0)") }
+        for d in dirs { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        /// The windows' folders by name.
+        func names(_ urls: [URL]) -> [String] { urls.map(\.lastPathComponent) }
+        let closing = AppSettings.lastTabClose
+        AppSettings.lastTabClose = "home"
+        weak var gone: BrowserWindowController?
+        let to = AppDelegate.shared.openWindow(at: dirs[2])
+        func strip(_ wc: BrowserWindowController) -> TabStripView {
+            func find(_ v: NSView) -> TabStripView? { v as? TabStripView ?? v.subviews.lazy.compactMap(find).first }
+            return find(wc.window!.contentView!)!
+        }
+        func onScreen(_ v: NSView, _ p: NSPoint) -> NSPoint { v.window!.convertPoint(toScreen: v.convert(p, to: nil)) }
+        /// Presses tab `i` and drags it this far; the window of its own it goes on in, if it left the strip.
+        func pull(_ i: Int, of wc: BrowserWindowController, by d: NSSize) -> BrowserWindowController? {
+            let s = strip(wc), w = wc.window!, r = s.tabRect(i), before = AppDelegate.shared.controllers.count
+            let from = s.convert(NSPoint(x: r.minX + 30, y: r.midY), to: nil)
+            func send(_ type: NSEvent.EventType, _ p: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            let end = NSPoint(x: from.x + d.width, y: from.y + d.height)
+            s.mouseDown(with: send(.leftMouseDown, from))
+            s.mouseDragged(with: send(.leftMouseDragged, end))
+            s.mouseUp(with: send(.leftMouseUp, end))
+            guard AppDelegate.shared.controllers.count > before, let out = AppDelegate.shared.controllers.last else { return nil }
+            out.window!.level = .floating
+            out.window!.orderFrontRegardless()
+            return out
+        }
+        do {
+            let from = AppDelegate.shared.openWindow(at: dirs[0])
+            gone = from
+            from.navigate(to: dirs[1])
+            from.openTab(dirs[0], activate: true)
+            // edge to edge, over other apps' windows
+            let area = NSScreen.main!.visibleFrame, half = NSSize(width: 730, height: 500)
+            for (wc, x) in [(from, area.minX), (to, min(area.minX + half.width, area.maxX - half.width))] {
+                wc.window!.level = .floating
+                wc.window!.setFrame(NSRect(origin: NSPoint(x: x, y: area.midY - 250), size: half), display: true)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated {
+            if let from = gone {
+                let s = strip(from), place = from.window!.frame
+                check(pull(0, of: from, by: NSSize(width: s.tabRect(1).midX - s.tabRect(0).minX, height: -30)) == nil && names(from.tabURLs) == ["one", "two"], "a tab dragged along its strip stays, in its new place")
+                if let out = pull(1, of: from, by: NSSize(width: 0, height: -90)) {
+                    check(names(from.tabURLs) == ["one"] && names(out.tabURLs) == ["two"] && from.window!.frame == place, "a tab dragged out of the strip goes on in a window of its own")
+                    out.windowDragged(to: onScreen(s, NSPoint(x: s.tabRect(0).maxX, y: s.bounds.midY)), held: true)
+                    check(from.guest?.at == 1, "a tab dragged out can go straight back")
+                    let bar = strip(to), end = onScreen(bar, NSPoint(x: bar.tabRect(0).maxX, y: bar.bounds.midY))
+                    out.windowDragged(to: end, held: true)
+                    check(from.guest == nil && strip(from).tabs.count == 1 && to.guest?.at == 1 && strip(to).tabs.count == 2, "a tab held over another window shows where it would go, until it is let go")
+                    out.windowDragged(to: end, held: false)
+                } else { check(false, "a tab dragged out of the strip goes on in a window of its own") }
+                check(to.guest == nil && names(from.tabURLs) == ["one"] && names(to.tabURLs) == ["three", "two"] && to.activeTab == 1 && AppDelegate.shared.controllers.count == 2,
+                      "a tab dragged to another window's tabs goes there (\(names(from.tabURLs)), \(names(to.tabURLs)), \(AppDelegate.shared.controllers.count))")
+                to.goBack(nil)
+                check(names([to.current]) == ["one"], "the tab brings its history along")
+                from.toggleDualPane(nil)
+                let first = strip(to).tabRect(0), w = from.window!
+                /// The window with its only tab under the pointer at this height of the other window's
+                /// strip (which counts down from its top), over that window as macOS brings it there.
+                @MainActor func bring(_ y: CGFloat, held: Bool) -> Int? {
+                    let p = onScreen(strip(to), NSPoint(x: first.minX + 5, y: y)), tab = onScreen(s, NSPoint(x: s.tabRect(0).minX + 30, y: s.tabRect(0).midY))
+                    w.setFrameOrigin(NSPoint(x: w.frame.minX + p.x - tab.x, y: w.frame.minY + p.y - tab.y))
+                    w.orderFrontRegardless()
+                    from.windowDragged(to: p, held: held)
+                    return to.guest?.at
+                }
+                for y in [-120, 300] as [CGFloat] {
+                    let at = bring(y, held: true)
+                    _ = bring(y, held: false)
+                    check(at == nil && w.alphaValue == 1 && names(from.tabURLs) == ["one"], "a window moved by its only tab, let go away from another window's tabs, stays (\(y))")
+                }
+                let caught = bring(s.bounds.midY, held: true), faint = w.alphaValue
+                check(caught == 0 && faint < 1, "a window moved by its only tab over another window's tabs shows the tab there, and fades (\(caught ?? -1), \(faint))")
+                check(bring(-90, held: true) == 0, "a caught tab is not lost by an unsteady hand")
+                check(bring(-200, held: true) == nil && w.alphaValue == 1 && strip(to).tabs.count == to.tabURLs.count, "a caught tab taken away again goes along")
+                let near = bring(-50, held: true)
+                _ = bring(-50, held: false)
+                check(near == 0 && names(to.tabURLs) == ["one", "three", "one"] && to.activeTab == 0, "a tab let go near another window's tabs goes among them")
+                check(to.isDualPane, "the tab brings its second pane along")
+                check(!AppDelegate.shared.controllers.contains { $0 === from } && from.window?.isVisible == false, "the window whose last tab was dragged away closes")
+            } else { check(false, "the window to drag a tab from is open") }
+            AppSettings.lastTabClose = closing
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { MainActor.assumeIsolated {
+                check(gone == nil, "a window closed by dragging its last tab away goes from memory")
+                check(to.list.url?.lastPathComponent == "one" && to.list.folder != nil, "the tab dragged over is listed in its new window")
+                to.close()
+                done()
+            } }
+        } }
     }
 
     /// A list of its own in a window kept off the screen, so no drag test takes the focus.
