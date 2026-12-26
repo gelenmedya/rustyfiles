@@ -119,6 +119,13 @@ extension AppSettings {
         set { store(newValue, "bookmarksBar") }
     }
 
+    /// Settings › Command bar › Address bar at bottom: moves the navigation and address bar
+    /// to the bottom edge of the window instead of under the tabs (issue 3579).
+    static var addressBarAtBottom: Bool {
+        get { flag("addressBarAtBottom", false) }
+        set { store(newValue, "addressBarAtBottom") }
+    }
+
     /// Settings › Appearance › Alternating row colors: every other row of Details and Columns, and every
     /// other line of List, lightly shaded (settings.rs `alternating_rows`).
     static var alternatingRows: Bool {
@@ -346,6 +353,11 @@ extension SettingsContent {
                 detail: String(localized: "A row of bookmarks under the address bar, as browsers have. Drop folders on it; its menu imports a browser's bookmarks."),
                 icon: "bookmark",
                 control: .toggle(get: { AppSettings.bookmarksBar }, set: { AppSettings.bookmarksBar = $0 })),
+            .card(
+                title: String(localized: "Address bar at bottom"),
+                detail: String(localized: "Places the navigation and address bar at the bottom of the window instead of under the tabs."),
+                icon: "panel-bottom",
+                control: .toggle(get: { AppSettings.addressBarAtBottom }, set: { AppSettings.addressBarAtBottom = $0 })),
             .card(
                 title: String(localized: "Alternating row colors"),
                 detail: String(localized: "In Details, List and Columns, every other row is lightly shaded, so that rows next to each other are easier to tell apart."),
