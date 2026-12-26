@@ -69,6 +69,10 @@ fn tap_opens_search(s: &Settings) -> bool {
     s.quick_search && s.quick_search_win_key
 }
 
+fn elevated_start_enabled(s: &Settings) -> bool {
+    s.dock_game_helper && wanted(s).0 && !tap_opens_search(s)
+}
+
 /// Whether Win+1 .. Win+0 open the dock's apps: the dock stands in for the taskbar, unless they are left to other programs.
 pub fn digits_wanted(role: Role, win_key: bool, dock_enabled: bool, leave: bool) -> bool {
     role == Role::Dock && win_key && dock_enabled && !leave
@@ -965,8 +969,8 @@ fn start(cx: &mut App, role: Role) {
     // Starting, reinstalling and joining the hook can wait on Windows. Only the UI
     // stamps the heartbeat. The worker gets one request per reply and exits when
     // the host drops its task, even if the first install is still in progress.
-    let (tick, mut ticks) = futures::channel::mpsc::unbounded::<()>();
-    let (report, mut reports) = futures::channel::mpsc::unbounded::<(Arc<Shared>, bool, bool, bool, Beat)>();
+    let (tick, mut ticks) = futures::channel::mpsc::unbounded::<bool>();
+    let (report, mut reports) = futures::channel::mpsc::unbounded();
     cx.background_executor().spawn(async move {
         let mut service = KeyService::system(deliver, log_only);
         if let Err(e) = service.start_disarmed() {
@@ -974,19 +978,28 @@ fn start(cx: &mut App, role: Role) {
         }
         let Some(shared) = service.shared() else { return };
         let mut result = Beat::Idle;
+        let mut elevated_tap = rf_win::dock::start_handoff::ElevatedTap::default();
+        let mut helper = rf_win::dock::start_handoff::Helper::default();
+        let mut own_start = false;
         loop {
             shared.set_remote(rf_win::winkey::remote::foreground_is_remote_client());
             let exclusive_d3d = rf_win::dock::fullscreen::exclusive_d3d();
             let immersive_fullscreen = rf_win::dock::fullscreen::foreground_is_immersive_fullscreen();
             let live = service.installed() && shared.delivery_available();
-            if report.unbounded_send((shared.clone(), live, exclusive_d3d, immersive_fullscreen, result)).is_err() || ticks.next().await.is_none() {
+            let requested = own_start && role == Role::Dock && !log_only;
+            helper.update(requested);
+            let tap = elevated_tap.poll(requested && live && shared.win_on()
+                && !shared.stale() && !shared.remote_in_front());
+            if report.unbounded_send((shared.clone(), live, exclusive_d3d, immersive_fullscreen, result, tap)).is_err() {
                 break;
             }
+            let Some(enabled) = ticks.next().await else { break };
+            own_start = enabled;
             result = service.check_hook();
         }
     }).detach();
     let beat = cx.spawn(async move |cx| {
-        while let Some((shared, live, exclusive_d3d, immersive_fullscreen, result)) = reports.next().await {
+        while let Some((shared, live, exclusive_d3d, immersive_fullscreen, result, tap)) = reports.next().await {
             cx.update(|cx| {
                 shared.beat(windows_switcher_takes_full_screen(exclusive_d3d, immersive_fullscreen, super::live::current()));
                 let host = cx.global_mut::<KeysHost>();
@@ -996,9 +1009,18 @@ fn start(cx: &mut App, role: Role) {
                 if changed || matches!(result, Beat::Reinstalled(_)) {
                     apply(cx, role);
                 }
+                if tap.is_some() { log::info!("WinTrace Dock received tap"); }
+                if let Some(window) = tap
+                    && rf_win::window::foreground() == window
+                    && cx.try_global::<Settings>().is_some_and(elevated_start_enabled)
+                {
+                    log::info!("start: Windows key helper requested Start over an elevated application");
+                    crate::dock::toggle_start(cx);
+                }
             });
             cx.background_executor().timer(Duration::from_millis(HEARTBEAT_EVERY_MS)).await;
-            if tick.unbounded_send(()).is_err() { break; }
+            let enabled = cx.update(|cx| cx.try_global::<Settings>().is_some_and(elevated_start_enabled));
+            if tick.unbounded_send(enabled).is_err() { break; }
         }
     });
     cx.set_global(KeysHost { shared: None, installed: false, log_only, last_ready: String::new(), _beat: beat, _posts: posts });
@@ -1016,6 +1038,19 @@ fn on_posted(p: Posted, cx: &mut App) {
 #[cfg(test)]
 mod win_e_tests {
     use super::{Role, Settings, search_tap_wanted, win_e_wanted};
+
+    #[test]
+    fn only_the_docks_own_start_shortcut_takes_over_for_elevated_apps() {
+        use super::elevated_start_enabled;
+        let on = Settings { dock_enabled: true, shell_win_key: true, dock_own_start: true, ..Default::default() };
+        assert!(!elevated_start_enabled(&on));
+        let on = Settings { dock_game_helper: true, ..on };
+        assert!(elevated_start_enabled(&on));
+        assert!(!elevated_start_enabled(&Settings { dock_enabled: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { shell_win_key: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { dock_own_start: false, ..on.clone() }));
+        assert!(!elevated_start_enabled(&Settings { quick_search: true, quick_search_win_key: true, ..on }));
+    }
 
     /// Issue 5062: HyperSearch on the Windows key, in one process and never both.
     #[test]

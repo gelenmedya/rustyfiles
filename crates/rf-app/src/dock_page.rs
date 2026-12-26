@@ -768,38 +768,6 @@ fn start_rows() -> Vec<Entry> {
             Some(t!("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır")),
             Control::Switch(|s| s.dock_power_skip_confirmation, |s, v| s.dock_power_skip_confirmation = v),
         ),
-        // (a part of the one switch, a switch of its own since M28, design 6.1: the one value that takes Win, Win+E/D/R and Space,
-        // I4296, D3801. It does nothing with Windows' Start chosen: `keylayer::wanted` asks for our Start too, issue 155)
-        e(
-            "dock-win-key",
-            "shell_win_key",
-            Start,
-            Needs::OwnStart,
-            L::Command,
-            t!("Windows tuşu rustyfiles Başlat'ını açsın"),
-            Some(t!("Windows tuşuna tek başına basınca Windows'unki yerine rustyfiles'ın Başlat'ı açılır; rustyfiles Windows kabuğuyken Win+E, Win+D ve Win+R de onundur. Kapalıyken tuş Windows'undur.")),
-            Control::Switch(|s| s.shell_win_key, |s, v| s.shell_win_key = v),
-        ),
-        e(
-            "dock-win-search",
-            "dock_win_search",
-            Start,
-            Needs::WinKey,
-            L::Search,
-            t!("Win+S ve Win+Q Dock'un aramasını açsın"),
-            Some(t!("Bu tuşlar Windows'un araması yerine, ona tıklamak gibi Dock'un aramasını açar. Windows tuşu rustyfiles Başlat'ını açarken çalışır.")),
-            Control::Switch(|s| s.dock_win_search, |s, v| s.dock_win_search = v),
-        ),
-        e(
-            "dock-leave-digits",
-            "dock_leave_digits",
-            Start,
-            dock,
-            L::Keyboard,
-            t!("Win+sayı diğer programlara kalsın"),
-            Some(t!("Açıkken Win+1 … Win+9 ve Win+0 Dock'taki uygulamaları açmaz: tuşlar diğer programların kısayollarına gider. Windows tuşunun diğer işlevleri değişmez.")),
-            Control::Switch(|s| s.dock_leave_digits, |s, v| s.dock_leave_digits = v),
-        ),
         e(
             "dock-search",
             "dock_search",
@@ -830,6 +798,48 @@ fn start_rows() -> Vec<Entry> {
             t!("Renkli hava durumu"),
             Some(t!("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.")),
             Control::Switch(|s| s.dock_weather_colors, |s, v| s.dock_weather_colors = v),
+        ),
+        // (a part of the one switch, a switch of its own since M28, design 6.1: the one value that takes Win, Win+E/D/R and Space,
+        // I4296, D3801. It does nothing with Windows' Start chosen: `keylayer::wanted` asks for our Start too, issue 155)
+        e(
+            "dock-win-key",
+            "shell_win_key",
+            Start,
+            Needs::OwnStart,
+            L::Command,
+            t!("Windows tuşuyla rustyfiles Başlat menüsünü aç"),
+            Some(t!("Windows tuşuna tek başına basınca Windows'unki yerine rustyfiles'ın Başlat'ı açılır; rustyfiles Windows kabuğuyken Win+E, Win+D ve Win+R de onundur. Kapalıyken tuş Windows'undur.")),
+            Control::Switch(|s| s.shell_win_key, |s, v| s.shell_win_key = v),
+        ),
+        e(
+            "dock-win-search",
+            "dock_win_search",
+            Start,
+            Needs::WinKey,
+            L::Search,
+            t!("Win+S ve Win+Q Dock'un aramasını açsın"),
+            Some(t!("Bu tuşlar Windows'un araması yerine, ona tıklamak gibi Dock'un aramasını açar. Windows tuşu rustyfiles Başlat'ını açarken çalışır.")),
+            Control::Switch(|s| s.dock_win_search, |s, v| s.dock_win_search = v),
+        ),
+        e(
+            "dock-leave-digits",
+            "dock_leave_digits",
+            Start,
+            dock,
+            L::Keyboard,
+            t!("Win+sayı diğer programlara kalsın"),
+            Some(t!("Açıkken Win+1 … Win+9 ve Win+0 Dock'taki uygulamaları açmaz: tuşlar diğer programların kısayollarına gider. Windows tuşunun diğer işlevleri değişmez.")),
+            Control::Switch(|s| s.dock_leave_digits, |s, v| s.dock_leave_digits = v),
+        ),
+        e(
+            "dock-game-helper",
+            "dock_game_helper",
+            Start,
+            Needs::WinKey,
+            L::Command,
+            t!("Yönetici olarak çalışan uygulamaları destekle"),
+            Some(t!("Yönetici olarak çalışan uygulamalarda Windows tuşuyla Başlat’ı açmak için ayrı bir klavye yardımcısı yönetici izni ister. Bu ayarı kapattığınızda yardımcı durur.")),
+            Control::Switch(|s| s.dock_game_helper, |s, v| s.dock_game_helper = v),
         ),
     ]
 }
@@ -1498,6 +1508,8 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 /// (the user, 2026-12-20: "everything dry under each other and mixed up").
 pub(crate) fn group_heading(field: &str) -> Option<&'static str> {
     Some(match field {
+        "shell_win_key" => t!("Windows tuşu"),
+        "dock_game_helper" => t!("Yönetici ayrıcalıkları"),
         // the Dock page (its first row is the page's own hero, with what the Dock takes over under it)
         "dock_size" => t!("Konum ve boyut"),
         "dock_all_monitors" => t!("Birden çok ekran"),
@@ -2721,7 +2733,7 @@ mod tests {
         assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
-        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city", "dock_weather_colors"]);
+        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_weather_city", "dock_weather_colors", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_game_helper"]);
         assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_close_ms", "dock_preview_near", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
@@ -2743,7 +2755,9 @@ mod tests {
     fn the_group_headings_start_groups_of_the_page() {
         let all = entries();
         let headed: Vec<&Entry> = all.iter().filter(|e| group_heading(e.field).is_some()).collect();
-        assert_eq!(headed.len(), 15, "a heading for a field that is not on the page is never drawn");
+        assert!(headed.iter().any(|e| e.field == "dock_game_helper"));
+        assert!(headed.iter().any(|e| e.field == "shell_win_key"));
+        assert_eq!(headed.len(), 17, "a heading for a field that is not on the page is never drawn");
         let mut titles: Vec<&str> = headed.iter().filter_map(|e| group_heading(e.field)).collect();
         titles.sort();
         titles.dedup();

@@ -4393,6 +4393,10 @@ pub const EN: &[(&str, &str)] = &[
     // Copy link and the trail of moves (settings redesign, M31)
     ("Buraya ‘{x}’ sayfasından taşındı", "Moved here from ‘{x}’"),
     // the keys left to other programs as the Windows shell (settings redesign 6.11, M33)
+    ("Yönetici ayrıcalıkları", "Administrator privileges"),
+    ("Windows tuşuyla rustyfiles Başlat menüsünü aç", "Open rustyfiles Start with the Windows key"),
+    ("Yönetici olarak çalışan uygulamaları destekle", "Support elevated applications"),
+    ("Yönetici olarak çalışan uygulamalarda Windows tuşuyla Başlat’ı açmak için ayrı bir klavye yardımcısı yönetici izni ister. Bu ayarı kapattığınızda yardımcı durur.", "Open rustyfiles Start with the Windows key when an application running as administrator is in focus. Windows asks for permission to run a separate keyboard helper. Turning this off stops the helper."),
     ("Windows kabuğuyken", "As the Windows shell"),
     ("Yalnızca rustyfiles Windows kabuğuyken işe yarar.", "Only when rustyfiles is the Windows shell."),
     ("rustyfiles pano geçmişi açıkken Win+V onundur.", "While rustyfiles' clipboard history is on, it takes Win+V."),
