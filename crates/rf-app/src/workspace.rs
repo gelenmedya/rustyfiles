@@ -2256,13 +2256,19 @@ fn one_selected_file(tab: &FolderView) -> Option<PathBuf> {
 
 /// True for a picture that a double click or Enter should show in DirectLook (Settings → DirectLook → "Open pictures in
 /// DirectLook") instead of handing it to the system's photo viewer, whose arrows only walk the folder it was given.
+pub(crate) fn look_filter_allows(path: &std::path::Path, cx: &App) -> bool {
+    cx.try_global::<crate::look::config::LookSettings>()
+        .is_none_or(|l| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            crate::look::system::LookFilter::from_settings(l).allows(&name)
+        })
+}
+
 pub(crate) fn opens_in_look(path: &std::path::Path, cx: &App) -> bool {
     let s = cx.global::<crate::settings::Settings>();
     // a picture the preview filter leaves out (issue 5793) goes to its own app as any other file: sent to
     // DirectLook it was dropped by `show_filtered`, and Enter and the double click did nothing at all
-    let allowed = cx
-        .try_global::<crate::look::config::LookSettings>()
-        .is_none_or(|l| crate::look::system::LookFilter::from_settings(l).allows(&path.to_string_lossy()));
+    let allowed = look_filter_allows(path, cx);
     picture_opens_in_look(path, s.look_pictures_open, s.directlook_enabled, allowed)
 }
 
@@ -5487,6 +5493,10 @@ impl Workspace {
         match (open, target) {
             (true, None) => return self.close_direct_look(cx),
             (_, Some((path, size))) => {
+                // Excluded extensions must not be sent to DirectLook or mark QUICK_LOOK_OPEN when no preview is open (issue 6179).
+                if !open && !look_filter_allows(&path, cx) {
+                    return;
+                }
                 *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
                 // an item inside an archive is extracted first; DirectLook decides whether to
                 // close a visible preview or raise one buried behind this window / minimized (issue 4764)

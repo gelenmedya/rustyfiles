@@ -9316,8 +9316,16 @@ impl FolderView {
                     return;
                 }
                 // Home keeps its selection in home_selected and has no folder cursor (issue 3024): ask what the preview would show instead.
-                if self.can_preview() || QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
-                    self.space_hold = (!QUICK_LOOK_OPEN.load(Ordering::Relaxed)).then_some(now);
+                let ql_open = QUICK_LOOK_OPEN.load(Ordering::Relaxed);
+                let excluded = !ql_open && {
+                    let s = cx.global::<crate::settings::Settings>();
+                    s.directlook_enabled
+                        && !s.space_quicklook
+                        && !s.space_seer
+                        && self.preview_target().is_some_and(|(p, _)| !crate::workspace::look_filter_allows(&p, cx))
+                };
+                if !excluded && (self.can_preview() || ql_open) {
+                    self.space_hold = (!ql_open).then_some(now);
                     cx.emit(FolderEvent::QuickLook);
                     cx.stop_propagation();
                 }
