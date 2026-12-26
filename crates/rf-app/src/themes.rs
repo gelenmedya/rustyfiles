@@ -10,6 +10,7 @@
 //!   its extension.
 //! * `[[file_colors]]` in `theme.toml`: a colour for the names of files by their extension (issue 2324), used only while Settings >
 //!   Appearance > "Colour file names by type" is on.
+//! * `[dark.heatmap]` and `[light.heatmap]`: colours by file age for the recent changes heatmap (issue 352).
 //!
 //! Read when the setting changes; a theme that cannot be read is no theme (and says why in the log). `docs/themes.md` has an
 //! example.
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use gpui::Hsla;
+use gpui::{Hsla, Rgba};
 
 use crate::theme::Palette;
 
@@ -41,6 +42,7 @@ pub struct Theme {
     light: Vec<(String, Hsla)>,
     // The dock can read just the glass tint without rebuilding a window palette.
     cards: [Option<Hsla>; 2],
+    heatmaps: [Option<Heatmap>; 2],
     font: Option<String>,
     text_percent: Option<u16>,
     font_started: std::sync::OnceLock<()>,
@@ -149,7 +151,8 @@ pub fn load(folder: &Path, name: &str) -> Theme {
         }
     }
     // what was found, in the log, so that a theme that "does nothing" says why (issue 997: "Nothing is written to rustyfiles.log")
-    log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons, {} file name colours", t.dark.len(), t.light.len(), t.icons.len(), t.file_colors.len());
+    log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons, {} file name colours, heatmap dark={} light={}",
+        t.dark.len(), t.light.len(), t.icons.len(), t.file_colors.len(), t.heatmaps[1].is_some(), t.heatmaps[0].is_some());
     t
 }
 
@@ -170,6 +173,10 @@ fn rank(ext: &str) -> usize {
 }
 
 impl Theme {
+    pub(crate) fn heatmap(&self, dark: bool) -> Option<Heatmap> {
+        self.heatmaps[usize::from(dark)].clone()
+    }
+
     #[cfg(test)]
     pub fn has_both_palettes(&self) -> bool {
         !self.dark.is_empty() && !self.light.is_empty()
@@ -177,6 +184,7 @@ impl Theme {
 
     pub fn has_overrides(&self) -> bool {
         !self.dark.is_empty() || !self.light.is_empty() || self.font.is_some() || self.text_percent.is_some() || self.file_colors.len() > 0
+            || self.heatmaps.iter().any(Option::is_some)
     }
 }
 
@@ -188,7 +196,7 @@ pub fn parse(text: &str) -> Result<Theme, String> {
         t.iter()
             .filter(|(k, _)| {
                 let known = COLOR_KEYS.contains(&k.as_str());
-                if !known {
+                if !known && k.as_str() != "heatmap" {
                     log::warn!("theme: {key}.{k} is no colour key of the palette (docs/themes.md lists them)");
                 }
                 known
@@ -218,7 +226,8 @@ pub fn parse(text: &str) -> Result<Theme, String> {
     });
     let (light, dark) = (part("light"), part("dark"));
     let cards = [&light, &dark].map(|set| set.iter().find(|(key, _)| key == "card_bg").map(|(_, c)| *c));
-    Ok(Theme { dark, light, cards, font, text_percent, file_colors: parse_file_colors(text), ..Default::default() })
+    let heatmaps = ["light", "dark"].map(|mode| Heatmap::parse(table.get(mode)?.get("heatmap")?, mode));
+    Ok(Theme { dark, light, cards, heatmaps, font, text_percent, file_colors: parse_file_colors(text), ..Default::default() })
 }
 
 /// The `[[file_colors]]` of a `theme.toml`: each entry a list of `extensions` and its colour, `dark` and `light` for each theme or
@@ -295,13 +304,73 @@ impl NameColors {
     }
 }
 
+/// Take the gradient once for a batch of rows or tiles.
+pub(crate) fn heatmap(dark: bool) -> Option<Heatmap> {
+    current()?.heatmap(dark)
+}
+
+/// Stops in log(1 + minutes), the same time scale as the built-in heatmap.
+#[derive(Clone, Debug)]
+pub(crate) struct Heatmap(Arc<[(f64, Rgba)]>);
+
+impl Heatmap {
+    fn parse(value: &toml::Value, mode: &str) -> Option<Self> {
+        let Some(table) = value.as_table() else {
+            log::warn!("theme: {mode}.heatmap should be a table of ages and colours");
+            return None;
+        };
+        let mut stops = std::collections::BTreeMap::new();
+        for (age, value) in table {
+            if let (Some(m), Some(c)) = (age_minutes(age), value.as_str().and_then(parse_rgba)) {
+                stops.entry(m).or_insert(c); // equivalent ages (24h and 1d) are a single stop
+            } else {
+                log::warn!("theme: ignoring {mode}.heatmap.{age}, expected an age and a hex colour");
+            }
+        }
+        if stops.len() < 2 {
+            log::warn!("theme: {mode}.heatmap needs at least two distinct ages, using the built-in colours");
+            return None;
+        }
+        Some(Self(stops.into_iter().map(|(m, c)| (f64::from(m).ln_1p(), c)).collect()))
+    }
+
+    pub(crate) fn color(&self, minutes: f32) -> Rgba {
+        let x = f64::from(minutes).ln_1p();
+        let i = self.0.partition_point(|&(age, _)| age < x).clamp(1, self.0.len() - 1);
+        let ((start, a), (end, b)) = (self.0[i - 1], self.0[i]);
+        let t = ((x - start) / (end - start)).clamp(0., 1.) as f32;
+        let mix = |a: f32, b: f32| a * (1. - t) + b * t;
+        Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) }
+    }
+}
+
+fn age_minutes(age: &str) -> Option<u32> {
+    let (n, suffix) = age.split_at(age.find(|c: char| !c.is_ascii_digit())?);
+    let unit = match suffix {
+        "m" => 1,
+        "h" => 60,
+        "d" => 1440,
+        "w" => 7 * 1440,
+        "y" => 365 * 1440,
+        _ => return None,
+    };
+    n.parse::<u32>().ok()?.checked_mul(unit)
+}
+
 /// `#RRGGBB` or `#RRGGBBAA`. Pure.
 pub fn parse_hex(s: &str) -> Option<Hsla> {
+    parse_rgba(s).map(Into::into)
+}
+
+fn parse_rgba(s: &str) -> Option<Rgba> {
     let h = s.trim().strip_prefix('#')?;
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let v = u32::from_str_radix(h, 16).ok()?;
     match h.len() {
-        6 => Some(gpui::rgb(v).into()),
-        8 => Some(gpui::rgba(v).into()),
+        6 => Some(gpui::rgb(v)),
+        8 => Some(gpui::rgba(v)),
         _ => None,
     }
 }
@@ -494,6 +563,52 @@ accent = \"#4CC3FF\"
         assert_eq!(light.len(), 1);
         assert!((dark[1].1.a - 0.8).abs() < 0.01, "#RRGGBBAA keeps its alpha");
         assert!(parse("[dark\n").is_err());
+    }
+
+    #[test]
+    fn heatmap_colours_and_opacity_follow_log_time_in_each_mode() {
+        let theme = parse("
+            dark.heatmap = { 1y = '#112233', 15m = '#FFFFFF', 0m = '#00000000', 2h = '#FF0000' }
+            light.heatmap = { 2d = '#00FF00', 1w = '#0000FF' }
+        ").unwrap();
+        assert!(theme.has_overrides() && !theme.has_both_palettes());
+        let dark = theme.heatmap(true).unwrap();
+        assert_eq!(dark.color(0.), gpui::rgba(0));
+        // log(1 + 3) is halfway between log(1 + 0) and log(1 + 15).
+        assert_eq!(dark.color(3.), Rgba { r: 0.5, g: 0.5, b: 0.5, a: 0.5 });
+        assert_eq!(dark.color(120.), gpui::rgb(0xff0000));
+        assert_eq!(dark.color(365. * 1440.), gpui::rgb(0x112233));
+        let light = theme.heatmap(false).unwrap();
+        assert_eq!(light.color(0.), gpui::rgb(0x00ff00));
+        assert_eq!(light.color(2. * 1440.), gpui::rgb(0x00ff00));
+        assert_eq!(light.color(7. * 1440.), gpui::rgb(0x0000ff));
+        assert_eq!(light.color(30. * 1440.), gpui::rgb(0x0000ff));
+    }
+
+    #[test]
+    fn invalid_heatmap_entries_leave_other_overrides_in_place() {
+        let theme = parse("
+            font = 'Inal Sans'
+            text_percent = 112
+            dark.accent = '#ABCDEF'
+            file_colors = [{ extensions = ['rs'], color = '#30B0C7' }]
+            light.heatmap = { 0m = '#ABCDEF', 1h = 'bad', 2h = '#12345600' }
+            [dark.heatmap]
+            1d = '#FF0000'
+            24h = '#0000FF'
+            4294967295w = '#111111'
+            yesterday = '#FFFFFF'
+            3h = 3
+            '+5m' = '#123456'
+            6h = '#+12345'
+        ").unwrap();
+        assert_eq!((theme.dark.len(), theme.file_colors.len()), (1, 1));
+        assert_eq!((theme.font.as_deref(), theme.text_percent), (Some("Inal Sans"), Some(112)));
+        assert!(theme.heatmap(true).is_none(), "only one distinct age remains");
+        let light = theme.heatmap(false).unwrap();
+        assert_eq!(light.color(0.), gpui::rgb(0xabcdef));
+        assert_eq!(light.color(120.), gpui::rgba(0x12345600));
+        assert!(!parse("[dark]\nheatmap = 42\n[light.heatmap]\n").unwrap().has_overrides());
     }
 
     /// Issue 2324: `[[file_colors]]` gives a colour to file names by extension.

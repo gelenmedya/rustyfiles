@@ -552,8 +552,7 @@ struct GridCellCtx {
     hover: Hsla,
     /// The marks of a compared split tab (Shift+F2).
     compare_marks: Option<std::rc::Rc<rf_core::panecompare::Marks>>,
-    /// The time of the frame with the "Recent changes heatmap" on (see `heat_fill`), None with it off.
-    heat_now: Option<i64>,
+    heat: Option<HeatFrame>,
     /// A screen reader is connected: only then do the cells make what it announces after the name (see `a11y_item_description`).
     a11y: bool,
 }
@@ -614,18 +613,36 @@ fn heat_color(minutes: f32) -> (f32, f32, f32) {
     (h, s, l)
 }
 
-/// The age in minutes of an item that changed at `changed_ms`, None for an unknown date; a date in the future (a clock that was
-/// ahead) counts as just now.
-fn heat_minutes(changed_ms: i64, now_ms: i64) -> Option<f32> {
-    (changed_ms > 0).then(|| (now_ms - changed_ms).max(0) as f32 / 60_000.)
+/// Read the clock and theme once for all the visible items.
+struct HeatFrame {
+    now: i64,
+    dark: bool,
+    custom: Option<crate::themes::Heatmap>,
 }
 
-/// The tint of an item's box with the "Recent changes heatmap" on, for an item last modified or created at `changed_ms` (`now_ms`
-/// is the time of the frame): the hue of [`HEAT_SCALE`], at one light strength for every age so that the names and the
-/// selection read as before; what is years old is greyer, as its badge is.
-pub(crate) fn heat_fill(changed_ms: i64, now_ms: i64, dark: bool) -> Option<Hsla> {
-    let (h, s, _) = heat_color(heat_minutes(changed_ms, now_ms)?);
-    Some(hsla(h / 360., s, if dark { 0.6 } else { 0.55 }, if dark { 0.22 } else { 0.2 }))
+impl HeatFrame {
+    fn for_view(cx: &App, dark: bool) -> Option<Self> {
+        let enabled = cx.global::<crate::settings::Settings>().heatmap;
+        enabled.then(|| Self { now: now_ms(), dark, custom: crate::themes::heatmap(dark) })
+    }
+
+    /// A copied file can keep its original modified date. Its creation then tells when it arrived here.
+    fn minutes(&self, e: &Entry) -> Option<f32> {
+        let changed = e.modified_ms.max(e.created_ms);
+        (changed > 0).then(|| (self.now - changed).max(0) as f32 / 60_000.)
+    }
+
+    fn tint(&self, e: &Entry) -> Option<Hsla> {
+        let minutes = self.minutes(e)?;
+        let alpha = if self.dark { 0.22 } else { 0.2 };
+        if let Some(custom) = &self.custom {
+            let c = custom.color(minutes).opacity(alpha);
+            // Leave the stripe in place when the theme fades older items out entirely.
+            return (c.a > 0.).then(|| c.into());
+        }
+        let (h, s, _) = heat_color(minutes);
+        Some(hsla(h / 360., s, if self.dark { 0.6 } else { 0.55 }, alpha))
+    }
 }
 
 /// How the age column's badge is drawn: its fill, its text and, on glass, its edge.
@@ -636,30 +653,36 @@ struct HeatBadge {
     edge: Option<Hsla>,
 }
 
-/// The age column's badge for an item that changed at `changed_ms`: the hue of [`HEAT_SCALE`] in every theme, as that is what
-/// tells the age, with its lightness made for the theme. Light: One Commander's own opaque pastel with dark text. Dark: the same
-/// hue deeper with light text, as a pastel badge stood out of a dark list like a sticker; what is years old gets darker and greyer
-/// there as it gets paler and greyer in light. Glass (`liquid`): see-through, with an edge of its own hue, as the other controls
-/// on glass are.
-fn heat_badge(changed_ms: i64, now_ms: i64, dark: bool, liquid: bool) -> Option<HeatBadge> {
-    let (h, s, l) = heat_color(heat_minutes(changed_ms, now_ms)?);
+fn heat_badge(minutes: f32, custom: Option<&crate::themes::Heatmap>, p: &Palette, row: Option<Hsla>) -> HeatBadge {
+    let alpha = if p.liquid { 0.72 } else { 1. };
+    if let Some(custom) = custom {
+        let c = custom.color(minutes);
+        let fill = c.opacity(alpha);
+        // Choose the higher contrast against the visible badge, including the row behind a translucent fill.
+        let bg = p.window_bg.to_rgb().blend(p.content_bg.into());
+        let bg = row.map_or(bg, |r| bg.blend(r.into()));
+        let luminance = theme::luminance(bg.blend(fill));
+        let black_contrast = (luminance + 0.05) / 0.05;
+        let white_contrast = 1.05 / (luminance + 0.05);
+        return HeatBadge {
+            fill: fill.into(),
+            text: if black_contrast > white_contrast { gpui::black() } else { gpui::white() },
+            edge: p.liquid.then(|| c.opacity(0.55).into()),
+        };
+    }
+    // One Commander's pastel in light mode, the same hue deeper in dark mode. Glass adds a translucent edge.
+    let (h, s, l) = heat_color(minutes);
+    let dark = p.dark;
     let (s, l) = if dark { (s * 0.78, 0.40 - (l - 0.79) * 0.8) } else { (s, l) };
-    let alpha = if liquid { 0.72 } else { 1. };
-    Some(HeatBadge {
+    HeatBadge {
         fill: hsla(h / 360., s, l, alpha),
         text: if dark { hsla(0., 0., 0.95, 1.) } else { rgb(0x1b2230).into() },
-        edge: liquid.then(|| hsla(h / 360., s, if dark { 0.6 } else { 0.55 }, 0.55)),
-    })
+        edge: p.liquid.then(|| hsla(h / 360., s, if dark { 0.6 } else { 0.55 }, 0.55)),
+    }
 }
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
-/// An entry's heatmap tint (see [`heat_fill`]): by the later of its modified and created times, as a downloaded or copied file
-/// keeps the date it was modified at its source and only its creation tells when it arrived here.
-fn entry_heat(e: &Entry, now: i64, dark: bool) -> Option<Hsla> {
-    heat_fill(e.modified_ms.max(e.created_ms), now, dark)
 }
 
 /// One line of the GROUPED Grid (issue 130: "grouping is only drawn in the Details view"). The list draws lines of one height,
@@ -3511,8 +3534,8 @@ impl FolderView {
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
         let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
-        let heat_now = cx.global::<crate::settings::Settings>().heatmap.then(now_ms);
         let p = Palette::for_window(window);
+        let frame = HeatFrame::for_view(cx, p.dark);
         let row_icons = icons::RowIcons::new(cx.global::<crate::settings::Settings>(), p.dark, px(COL_ROW_H));
         // Settings › "Colour file names by type" (issue 2324)
         let name_colors = crate::themes::name_colors(cx.global::<crate::settings::Settings>().file_type_colors, p.dark);
@@ -3524,7 +3547,7 @@ impl FolderView {
             let Some(&ei) = self.visible.get(vi) else { break };
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
-            let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
+            let heat = frame.as_ref().and_then(|f| f.tint(e));
             let picture = self.row_picture(&row_icons, ei, None, cx);
             let overlay = self.overlay_of(ei, row_icons.side, cx);
             let sync_mark = sync_box(self.sync_icons(ei, vi, false, true, &p, cx));
@@ -7356,9 +7379,10 @@ impl FolderView {
         let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
         let first = self.list_cols.partition_point(|&(x, w)| x + w < off);
         let last = self.list_cols.partition_point(|&(x, _)| x <= off + width);
+        let p = Palette::for_window(window);
         let mut g = GridCellCtx {
             hover_select: cx.global::<crate::settings::Settings>().select_on_hover,
-            p: Palette::for_window(window),
+            p,
             tile_w: px(LIST_COL_MIN),
             row_h,
             thumb_px: picture_px(self.grid_thumb_px(), px(20.), window.scale_factor()),
@@ -7366,9 +7390,9 @@ impl FolderView {
             visual_px: px(20.),
             ext,
             renamed: self.renamed.clone(),
-            hover: Palette::for_window(window).hover,
+            hover: p.hover,
             compare_marks: self.compare_marks(cx),
-            heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
+            heat: HeatFrame::for_view(cx, p.dark),
             a11y: window.is_a11y_active(),
         };
         // Settings → "Alternating row colors": every other line across all the columns, under them, from the left padding to the
@@ -7633,7 +7657,7 @@ impl FolderView {
             renamed: self.renamed.clone(),
             hover: p.hover,
             compare_marks: self.compare_marks(cx),
-            heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
+            heat: HeatFrame::for_view(cx, p.dark),
             a11y: window.is_a11y_active(),
         };
         for u in range {
@@ -7713,7 +7737,8 @@ impl FolderView {
         let mut out = Vec::with_capacity(range.len());
         let (_, slice_h) = self.grid_slices();
         let compare_marks = self.compare_marks(cx);
-        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), a11y: window.is_a11y_active() };
+        let heat = HeatFrame::for_view(cx, p.dark);
+        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat, a11y: window.is_a11y_active() };
         // the row of tiles (by its first tile) that the lines above have drawn already
         let mut drawn = None;
         for row in range {
@@ -8335,7 +8360,7 @@ impl FolderView {
                 d.when(selected, |d| d.bg(focus_walk_fill(&p))).relative().child(focus_ring(&p, theme::RADIUS))
             })
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
-            .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
+            .when_some(g.heat.as_ref().filter(|_| !selected).and_then(|f| f.tint(e)), |d, h| d.bg(h))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
             .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
             .on_mouse_down(
@@ -11700,14 +11725,15 @@ impl FolderView {
         // (see render_col_rows)
         let a11y = window.is_a11y_active();
         // (with the style "column" the age has a column of its own and the rows stay plain)
-        let heat_now = (prefs.heatmap && !heat_column(prefs)).then(now_ms);
+        let heat = HeatFrame::for_view(cx, p.dark);
+        let row_heat = heat.as_ref().filter(|_| !heat_column(prefs));
         // folders inside an archive have no size of their own to measure
         let measurable = !self.location().path().is_some_and(crate::archive_view::is_browsable_path);
         let folder_sizes = self.folder_sizes_here(cx) || prefs.folder_sizes_everything;
         let on_disk = prefs.folder_size_on_disk;
         let vis = self.visible_cols(cx);
         let show_date = vis.modified;
-        let age_now = vis.modified_age.then(now_ms);
+        let age_heat = heat.as_ref().filter(|_| vis.modified_age);
         let show_created = vis.created;
         let show_type = vis.kind;
         let show_size = vis.size;
@@ -11788,11 +11814,15 @@ impl FolderView {
             let calc_link = dir_path.filter(|_| dir_size.is_none());
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
-            let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
             // (the rows next to it that are selected too: the fill and the pill join them; a group heading breaks the run)
             let sel_above = selected && r > 0 && display_row_selected(&self.rows, &self.visible, &self.selected, grouped, r - 1);
             let sel_below = selected && display_row_selected(&self.rows, &self.visible, &self.selected, grouped, r + 1);
             let is_cursor = self.cursor == Some(vi);
+            let row_bg = if selected {
+                Some(if is_cursor && self.focus_walk { focus_walk_fill(&p) } else { theme::selected_item(&p, cx) })
+            } else {
+                row_heat.and_then(|f| f.tint(e)).or_else(|| (alternating && vi % 2 == 1).then(|| p.stripe()))
+            };
             // (hidden, a cloud file not on this PC, or cut: issue 201)
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
             let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
@@ -11974,20 +12004,16 @@ impl FolderView {
                 .text_size(list_text)
                 .relative()
                 .when(!names_only && hand, |d| d.cursor_pointer())
-                .when(selected, |d| d.bg(theme::selected_item(&p, cx)).child(theme::selection_pill_joined(&p, sel_above, sel_below)))
+                .when(selected, |d| d.child(theme::selection_pill_joined(&p, sel_above, sel_below)))
                 // Settings → "Alternating row colors": by the visible index, which counts the rows as they are drawn (folded groups'
                 // rows are not in it), so the shading does not move when the list scrolls
                 // (any hovered row takes the stripe's hover: the plain hover was the stripe's own shade, a hovered plain row looked
                 // like a striped one)
-                .when(!selected && alternating && vi % 2 == 1, |d| d.bg(p.stripe()))
-                // the "Recent changes heatmap" (Sort and group menu): over the stripe, under the hover
-                .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
+                .when_some(row_bg, |d, bg| d.bg(bg))
                 .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
                 // the keyboard cursor during a Ctrl+arrow walk: an inner accent ring laid over the row, so it never shifts the row's
                 // content or pill (issue 276), and a stronger accent wash on a selected row (see `focus_ring`)
-                .when(is_cursor && self.focus_walk, |d| {
-                    d.when(selected, |d| d.bg(focus_walk_fill(&p))).child(focus_ring(&p, theme::RADIUS_SM))
-                })
+                .when(is_cursor && self.focus_walk, |d| d.child(focus_ring(&p, theme::RADIUS_SM)))
                 // the focused one of several outside a focus walk: quiet accent outline, an overlay as above (issue 276)
                 // (with Total Commander's keys the arrows walk too, so the ring above covers its cursor)
                 .when(!self.focus_walk && cursor_outline(is_cursor, selected, self.selected.len(), false, self.tc_on), |d| {
@@ -12094,11 +12120,10 @@ impl FolderView {
                     cells.extend(git_cell.map(|c| (ColKey::Git, c.into_any_element())));
                     cells.extend(sync_cell.map(|c| (ColKey::Sync, c.into_any_element())));
                     cells.extend(commit_cells);
-                    cells.extend(age_now.map(|now| {
-                        // the later of modified and created, as the tint of the other views (a copied file keeps its source's date);
+                    cells.extend(age_heat.map(|frame| {
                         // minutes rounded as Date modified's "22 min ago" is, so that the two agree
-                        let changed = e.modified_ms.max(e.created_ms);
-                        let badge = heat_minutes(changed, now).zip(heat_badge(changed, now, p.dark, p.liquid)).map(|(m, badge)| {
+                        let badge = frame.minutes(e).map(|m| {
+                            let badge = heat_badge(m, frame.custom.as_ref(), &p, row_bg);
                             h_flex()
                                 .w(age_badge_w)
                                 .max_w_full()
@@ -18310,7 +18335,37 @@ mod a11y_description_tests {
 
 #[cfg(test)]
 mod heatmap_tests {
-    use super::{heat_badge, heat_color, heat_fill};
+    use super::{HeatFrame, Palette, heat_badge, heat_color};
+    use rf_core::{Entry, EntryKind};
+
+    #[test]
+    fn custom_heatmap_tints_entries_and_keeps_transparent_badges_readable() {
+        let theme = crate::themes::parse("[dark.heatmap]\n0m = '#FFFFFF'\n1h = '#000000'\n1d = '#00FF0080'\n1y = '#8892A600'").unwrap();
+        assert!(theme.has_overrides() && theme.heatmap(false).is_none());
+        let now = 1_800_000_000_000;
+        let frame = HeatFrame { now, dark: true, custom: theme.heatmap(true) };
+        let mut p = Palette::dark();
+        let custom = frame.custom.as_ref();
+        let badge = |m, row| heat_badge(m, custom, &p, row);
+        assert_eq!(badge(0., None).text, gpui::black());
+        assert_eq!(badge(60., None).text, gpui::white());
+        let year = 365. * 1440.;
+        assert_eq!(badge(year, None).fill.a, 0.);
+        assert_eq!(badge(year, None).text, gpui::white());
+        assert_eq!(badge(year, Some(gpui::white())).text, gpui::black());
+
+        let old = now - 365 * 86_400_000;
+        let file = |created| Entry::new("copy", EntryKind::File, 0, old, created, 0);
+        assert_eq!(frame.tint(&file(old)), None);
+        let tint = frame.tint(&file(now - 86_400_000)).unwrap();
+        let day = badge(1440., None).fill;
+        assert_eq!((tint.h, tint.s, tint.l), (day.h, day.s, day.l));
+        assert!((tint.a - 0.22 * 128. / 255.).abs() < 0.001);
+        p.liquid = true;
+        let glass = heat_badge(1440., custom, &p, None);
+        assert!((glass.fill.a - 0.72 * 128. / 255.).abs() < 0.001);
+        assert!((glass.edge.unwrap().a - 0.55 * 128. / 255.).abs() < 0.001);
+    }
 
     /// The heatmap follows One Commander's badges as measured: red now, yellow at a day, green by three weeks, turquoise at a
     /// month, blue at six months, lilac at a year and paler after; the same strength of tint for every age, none for an unknown
@@ -18334,18 +18389,23 @@ mod heatmap_tests {
         assert!(ages.windows(2).all(|w| hue(w[0]) < hue(w[1])));
         assert!(heat_color(3. * 365. * day).1 < heat_color(180. * day).1);
         let now = 1_800_000_000_000;
-        let (fresh, old) = (heat_fill(now - 60_000, now, false).unwrap(), heat_fill(now - 400 * 24 * 3_600_000, now, false).unwrap());
+        let frame = HeatFrame { now, dark: false, custom: None };
+        let file = |changed| Entry::new("file", EntryKind::File, 0, changed, 0, 0);
+        let (fresh, old) = (frame.tint(&file(now - 60_000)).unwrap(), frame.tint(&file(now - 400 * 24 * 3_600_000)).unwrap());
         assert_eq!(fresh.a, old.a);
-        assert_eq!(heat_fill(0, now, false), None);
-        assert_eq!(heat_badge(0, now, false, false), None);
+        assert_eq!(frame.tint(&file(0)), None);
+        assert_eq!(frame.minutes(&file(0)), None);
         // the badge keeps its hue in every theme; it is opaque but on glass, where it has an edge
-        let day_old = now - 24 * 3_600_000;
-        let (light, dark, glass) = (heat_badge(day_old, now, false, false).unwrap(), heat_badge(day_old, now, true, false).unwrap(), heat_badge(day_old, now, true, true).unwrap());
+        let mut p = Palette::dark();
+        let light = heat_badge(day, None, &Palette::light(), None);
+        let dark = heat_badge(day, None, &p, None);
+        p.liquid = true;
+        let glass = heat_badge(day, None, &p, None);
         assert_eq!((light.fill.h, light.fill.a, light.edge), (dark.fill.h, 1., None));
         assert!(dark.fill.l < 0.5 && light.fill.l > 0.7 && dark.text.l > light.text.l);
         assert!(glass.fill.a < 1. && glass.edge.is_some());
         // a date in the future (a clock that was ahead) counts as just now
-        assert_eq!(heat_fill(now + 3_600_000, now, true).map(|c| c.h), heat_fill(now, now, true).map(|c| c.h));
+        assert_eq!(frame.tint(&file(now + 3_600_000)), frame.tint(&file(now)));
     }
 }
 

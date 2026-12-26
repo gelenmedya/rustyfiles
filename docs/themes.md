@@ -80,6 +80,29 @@ the text stays as it is. A command that cannot be chosen keeps its dimmed text.
 With Mica or HyperGlass as the background material, the backgrounds stay partly see-through;
 choose Settings › Appearance › Background material › Solid to see a theme's backgrounds as they are.
 
+### Recent changes heatmap
+
+Turn on **Recent changes heatmap** in Settings. A theme can contain just the gradient.
+Use `[dark.heatmap]` for dark mode and `[light.heatmap]` for light mode, or include both.
+
+```toml
+[dark.heatmap]
+0m = "#FF875F"
+1h = "#F9C74F9F"
+1d = "#43AA8B5F"
+1w = "#5779C84F"
+1y = "#8892A600"
+```
+
+Use non-negative whole numbers of minutes (`m`), hours (`h`), days (`d`), weeks (`w`) or years (`y`, 365 days).
+Age runs from the later of creation and last modification. Colours and opacity blend on a logarithmic time scale.
+Outside the range, the nearest colour applies. Invalid entries are ignored. Each mode keeps the built-in gradient
+unless it has at least two distinct valid ages (`24h` and `1d` count as one).
+
+The Age column uses these colours directly. Rows and tiles use a faint tint. The last two digits in
+`#RRGGBBAA` scale the usual opacity, including on glass. Here the colour fades out by one year and the
+age stays readable. Switch away from the theme and back to reload it after editing.
+
 ### File names by type: `[[file_colors]]`
 
 A theme can colour the names of files by their extension, so that types stand out in a folder of
@@ -120,7 +143,7 @@ and the export names them; the limits are the store's, below.
 The store accepts a single palette as before. For a bundle, point the same
 `file.url` at a file ending in `.zip` and set `file.sha256` to the digest of
 the whole ZIP. Put `theme.toml` at the archive root, without a wrapper directory.
-Keep at least one valid palette colour, a font or a text size. Icon PNGs are at most 1024 × 1024. Optional assets include `background.png`,
+Include at least one valid palette colour, file name colour, heatmap, font or text size. Icon PNGs are at most 1024 × 1024. Optional assets include `background.png`,
 `preview.png`, `icons/` (see below), and `NOTICE.txt`, `LICENSE` or `LICENSE.txt`.
 Font files in `fonts/` (.ttf, .otf and LICENSE.txt) travel as data only.
 Use letters and digits from ASCII, hyphens and underscores for icon stems
