@@ -2335,6 +2335,9 @@ pub struct FolderView {
     pub(crate) picks_made_for: Option<(crate::workspace::filter_strip::Choices, Location)>,
     /// A recent item of the Home page pressed with the left button, and where: moved far enough, it is dragged out (`drag_paths_out`).
     home_press: Option<(PathBuf, Point<Pixels>)>,
+    /// An item of a column beside the list's own pressed with the left button, and where (Columns): moved far enough, it is dragged out
+    /// with no click first (issue 2670).
+    side_press: Option<(PathBuf, Point<Pixels>)>,
     /// Where the right button went down on an item of the details or grid list: a move from there starts a drag with the right button
     /// (dropped on Explorer or the desktop, Windows asks Copy here / Move here), a release without one opens the menu (issue 557: the
     /// menu opened on the press, so a right-button drag never started). The columns layout still opens it on the press.
@@ -2922,6 +2925,7 @@ impl FolderView {
             choices: Default::default(),
             picks_made_for: None,
             home_press: None,
+            side_press: None,
             right_press: None,
             home_selected: None,
             home_groups: Vec::new(),
@@ -8606,6 +8610,7 @@ impl FolderView {
         let s = cx.global::<crate::settings::Settings>();
         let from_rows = boxes_from_rows(self.view_mode, s.row_selection_box, s.details_box_in_columns);
         let band = row_press_band(self.view_mode, on_name || on_icon || on_text, was_selected, from_rows, plain);
+        self.side_press = None;
         self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
@@ -9004,6 +9009,8 @@ impl FolderView {
 
     /// A click on a row of a column beside the list's own (`second`: the second of a double click).
     fn column_row_click(&mut self, dir: PathBuf, name: String, is_dir: bool, second: bool, ctrl: bool, cx: &mut Context<Self>) {
+        // (released where it was pressed: the columns may shift under a still pointer, and the next press is another item's)
+        self.side_press = None;
         // Ctrl+double-click on a folder opens a new tab (discussion 3256), as the column's middle click does: always in front
         if second && ctrl && is_dir && self.ctrl_double_on(cx) {
             self.col_pick = None;
@@ -12614,6 +12621,16 @@ impl FolderView {
                                             }
                                             return;
                                         }
+                                        if let Some((path, at)) = v.side_press.take() {
+                                            if ev.pressed_button == Some(MouseButton::Left) {
+                                                if (ev.position - at).x.abs() + (ev.position - at).y.abs() > px(8.) {
+                                                    crate::ops::drag_paths_out(vec![path]);
+                                                } else {
+                                                    v.side_press = Some((path, at));
+                                                }
+                                            }
+                                            return;
+                                        }
                                         if v.marquee.is_none() {
                                             v.on_drag_motion(ev, window, cx);
                                         }
@@ -15228,6 +15245,13 @@ mod earlier_column_tests {
     use super::is_earlier_column;
     use std::path::Path;
 
+    /// Issue 2670: an item is dragged out of a side column by its path, so one that is no file on this PC is left to the selection's drag.
+    #[test]
+    fn only_items_on_this_pc_are_dragged_by_their_path() {
+        assert!(super::drags_as_it_is(&std::env::temp_dir()));
+        assert!(!super::drags_as_it_is(Path::new("ftp://host/a.txt")));
+    }
+
     /// Issue 3573: only a column before the list's own has columns after it to keep open.
     #[test]
     fn a_column_before_the_lists_own_is_an_earlier_one() {
@@ -15239,7 +15263,13 @@ mod earlier_column_tests {
     }
 }
 
-/// A read-only column (ancestor or next folder) in the columns view.
+/// Whether an item can be handed to a drag by its path alone. What is inside an archive or on a server has to be fetched first, which
+/// only a drag of the selection does (`start_drag_out`).
+fn drags_as_it_is(path: &Path) -> bool {
+    !rf_win::ftp::is_remote(path) && !rf_core::hyperdrive::is_cloud(path) && crate::archive_view::split_inside(path).is_none()
+}
+
+/// A column beside the list's own (ancestor or next folder) in the columns view.
 fn static_column(
     id: ElementId,
     dir: PathBuf,
@@ -15316,7 +15346,13 @@ fn static_column(
                             // the press is the row's: the list's background under the columns took it as a click on nothing and
                             // cleared the selection, which took this column away before the button came up, and the click was lost
                             // (issue 57: "If I click on one of the folders in the second column, it disappears")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Left, {
+                                let (view, target) = (view.clone(), target.clone());
+                                move |ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    view.update(cx, |v, _| v.side_press = drags_as_it_is(&target).then(|| (target.clone(), ev.position)));
+                                }
+                            })
                             .on_mouse_down(MouseButton::Right, {
                                 let (view, dir, name) = (view.clone(), dir.clone(), e.name.to_string());
                                 move |_, window, cx| {
