@@ -1036,7 +1036,16 @@ pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
     if (*slot - width).abs() < 0.5 {
         return true;
     }
+    let was_hidden = kind == Kind::Left && *slot <= 0.0;
+    let now_hidden = kind == Kind::Left && width <= 0.0;
     *slot = width;
+    if kind == Kind::Left && was_hidden != now_hidden {
+        let show = !now_hidden && !dock.tucked && !dock.fullscreen;
+        if let Some(p) = dock.placed.iter().find(|p| p.kind == Kind::Left) {
+            let hwnd = p.hwnd;
+            on_message_loop(cx, move || island::set_visible(hwnd, show));
+        }
+    }
     request_layout(cx);
     true
 }
@@ -1287,8 +1296,12 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
         let seen = if for_fullscreen { rf_win::dock::fullscreen::seen_on(dock.monitor.rect) } else { String::new() };
         log::info!("dock: {} on {}: full screen {for_fullscreen}, auto-hidden {} {seen}", if visible { "shown" } else { "hidden" }, dock.name.as_deref().unwrap_or("the main monitor"), dock.tucked);
     }
-    // (a slide left to run hides and puts back the islands itself)
-    let hwnds: Vec<isize> = if leaving { Vec::new() } else { dock.placed.iter().map(|p| p.hwnd).collect() };
+    // (a slide left to run hides and puts back the islands itself; a zero-width left island stays hidden, issue 6107)
+    let hwnds: Vec<isize> = if leaving {
+        Vec::new()
+    } else {
+        dock.placed.iter().filter(|p| !visible || !island_hidden(dock, p.kind)).map(|p| p.hwnd).collect()
+    };
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     on_message_loop(cx, move || {
@@ -2271,10 +2284,15 @@ const SLIDE_FRAME: Duration = Duration::from_millis(15);
 /// A wait for the display's refresh that returns faster than this did not wait for one (as `rf_glass` counts it).
 const INSTANT_FLUSH: Duration = Duration::from_micros(500);
 
+/// Whether an island is empty and kept hidden (a secondary left island with Start on main only and search hidden, issue 6107).
+fn island_hidden(dock: &Dock, kind: Kind) -> bool {
+    kind == Kind::Left && dock.widths.left <= 0.0
+}
+
 /// Each island window of `dock` with the rectangle it stands at when it is up (device px, from the last layout).
 fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
     let Some(geo) = dock.geo else { return Vec::new() };
-    dock.placed.iter().map(|p| (p.hwnd, geo.placement(p.kind).window)).collect()
+    dock.placed.iter().filter(|p| !island_hidden(dock, p.kind)).map(|p| (p.hwnd, geo.placement(p.kind).window)).collect()
 }
 
 /// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along y for
