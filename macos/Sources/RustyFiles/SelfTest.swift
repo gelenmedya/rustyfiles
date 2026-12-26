@@ -37,6 +37,17 @@ enum SelfTest {
                 && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 2) == sidebarOrder,
               "a sidebar drop can move a section to either end or leave it in place")
 
+        // a drag that starts on a tab is the tab's; beside the tabs it moves the window (issue 6073)
+        do {
+            let strip = TabStripView(frame: NSRect(x: 0, y: 0, width: 800, height: 40))
+            strip.tabs = ["one", "two"].map { TabInfo(title: $0, icon: "folder") }
+            // (AppKit's own name for it: were it to change, tabs would move the window again)
+            let name = "_opaqueRectForWindowMoveWhenInTitlebar"
+            let kept = NSView.instancesRespond(to: Selector((name))) ? strip.value(forKey: name) as? NSRect ?? .zero : .zero
+            check(kept.contains(strip.tabRect(0)) && kept.contains(strip.tabRect(1)) && kept.width < strip.bounds.width - 100,
+                  "a drag that starts on a tab does not move the window, beside the tabs it does")
+        }
+
         do {
             let fakeLib = root.appendingPathComponent("Library")
             let cloud = fakeLib.appendingPathComponent("CloudStorage")

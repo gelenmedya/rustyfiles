@@ -105,6 +105,22 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// The part of the title bar the tabs take, where a press does not move the window. Under a
+    /// title bar AppKit asks this and not `mouseDownCanMoveWindow`, and says "none" for any view
+    /// that is not a control: every tab dragged took the whole window along with it (issue 6073).
+    @objc(_opaqueRectForWindowMoveWhenInTitlebar) private var tabsRect: NSRect {
+        tabs.isEmpty ? .zero : tabRect(0).union(tabRect(tabs.count - 1))
+    }
+
+    /// A tab can be dragged straight out of a window behind another app's.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        let pt = convert(event.locationInWindow, from: nil)
+        // (the first click on a × only brings the window to the front, as before)
+        guard let i = tab(at: pt) else { return false }
+        return !(showsClose(i, hoveredTab: i) && closeRect(i).contains(pt)) && !(showsTerminal(i, hoveredTab: i) && terminalRect(i).contains(pt))
+    }
+
     /// Width every tab gets, and the strip's total width (the "+" button sits right after it).
     var tabWidth: CGFloat {
         let n = CGFloat(max(tabs.count, 1))
@@ -292,7 +308,12 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
             return
         }
         onSelect?(i)
-        dragging = (i, pt, false)
+        if tabs.count > 1 {
+            dragging = (i, pt, false)
+        } else {
+            // (the only tab has no other place to go: its window is moved)
+            window?.performDrag(with: event)
+        }
     }
 
     /// Dragging a tab sideways moves it among the others; far enough up or down, it leaves the
