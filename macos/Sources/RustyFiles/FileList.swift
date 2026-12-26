@@ -259,6 +259,16 @@ final class ListHeaderView: HoverView {
 
     private var resizing: (left: Int, right: Int, startX: CGFloat, leftStart: CGFloat, rightStart: CGFloat)?
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // NSView.clipsToBounds defaults to false on macOS 14+: clip overflow columns so headers
+        // never paint over the preview or shelf panes when the list narrows (issue 4163).
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
     private var columns: [(ListColumn, NSRect)] {
         guard let table else { return [] }
         let n = table.tableColumns.count
@@ -278,15 +288,19 @@ final class ListHeaderView: HoverView {
 
     override func resetCursorRects() {
         for (i, (_, r)) in columns.enumerated() where i > 0 {
-            addCursorRect(NSRect(x: r.minX - 4, y: 0, width: 8, height: bounds.height), cursor: .resizeLeftRight)
+            let rect = NSRect(x: r.minX - 4, y: 0, width: 8, height: bounds.height).intersection(bounds)
+            if !rect.isEmpty { addCursorRect(rect, cursor: .resizeLeftRight) }
         }
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        bounds.clip()
+        defer { NSGraphicsContext.restoreGraphicsState() }
         let p = Palette.of(self)
         let cols = columns
         let hot = hoverPoint.flatMap { pt in handle(at: pt) == nil ? cols.firstIndex { $0.1.contains(pt) } : nil }
-        for (i, (col, r)) in cols.enumerated() {
+        for (i, (col, r)) in cols.enumerated() where r.intersects(bounds) {
             let box = r.insetBy(dx: 0, dy: 2)
             if hot == i { Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.hover) }
             let active = col == sortKey

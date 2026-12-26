@@ -4,6 +4,14 @@ import AVKit
 import ImageIO
 import Quartz
 
+/// A single row shown inside a folder's preview listing (issue 4163).
+struct FolderPreviewEntry: Equatable {
+    let url: URL
+    let name: String
+    let isDir: Bool
+    let size: UInt64?
+}
+
 /// The preview / details pane at the right of the list (preview.rs): a large picture of the
 /// focused item, its name, and its properties. Quick Look draws the picture, so pictures,
 /// PDFs, text, code, audio and video (playable) show as they do in Finder; a folder shows its
@@ -17,6 +25,7 @@ final class PreviewPane: FlippedView {
     private let visualBox = FlippedView()
     private var quickLook: QLPreviewView?
     private let iconView = NSImageView()
+    private let folderPreview = FolderPreviewView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let rows = FlippedView()
     private let empty = NSTextField(labelWithString: String(localized: "Select an item to preview"))
@@ -37,7 +46,9 @@ final class PreviewPane: FlippedView {
         visualBox.layer?.cornerRadius = Metrics.radius
         visualBox.layer?.masksToBounds = true
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        folderPreview.isHidden = true
         visualBox.addSubview(iconView)
+        visualBox.addSubview(folderPreview)
         nameLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
         nameLabel.maximumNumberOfLines = 4
         nameLabel.isSelectable = true
@@ -60,12 +71,17 @@ final class PreviewPane: FlippedView {
     /// Under the list (Appearance › Preview pane position): the picture at the left, the
     /// name and properties beside it (preview_wide.rs).
     var atBottom = false { didSet { if atBottom != oldValue { needsLayout = true; needsDisplay = true } } }
+    /// Called when the user double-clicks an entry in the folder preview list (issue 4163).
+    var onOpen: ((URL) -> Void)? { didSet { folderPreview.onOpen = onOpen } }
+    /// Exposed for SelfTest to verify async folder preview visibility (issue 4163).
+    var folderPreviewIsVisible: Bool { !folderPreview.isHidden }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         let p = Palette.of(self)
         nameLabel.textColor = p.text
         empty.textColor = p.textSecondary
+        folderPreview.needsDisplay = true
         for pair in rows.subviews.chunked(2) {
             guard pair.count == 2, let key = pair[0] as? NSTextField, let value = pair[1] as? NSTextField else { continue }
             key.textColor = p.textSecondary
@@ -103,6 +119,7 @@ final class PreviewPane: FlippedView {
             let w = scroll.contentSize.width, h = scroll.contentSize.height
             visualBox.frame = NSRect(x: 12, y: 12, width: w - 24, height: h - 24)
             quickLook?.frame = visualBox.bounds
+            folderPreview.frame = visualBox.bounds
             iconView.frame = NSRect(x: (w - 24 - 96) / 2, y: (h - 24 - 96) / 2, width: 96, height: 96)
             content.frame = NSRect(x: 0, y: 0, width: w, height: h)
             return
@@ -114,6 +131,7 @@ final class PreviewPane: FlippedView {
         let visualH: CGFloat = 232
         visualBox.frame = NSRect(x: 12, y: y, width: inner, height: visualH)
         quickLook?.frame = visualBox.bounds
+        folderPreview.frame = visualBox.bounds
         iconView.frame = NSRect(x: (inner - 96) / 2, y: (visualH - 96) / 2, width: 96, height: 96)
         y += visualH + 12
         nameLabel.preferredMaxLayoutWidth = inner
@@ -131,6 +149,7 @@ final class PreviewPane: FlippedView {
         let side = min(h - 24, 320, w * 0.4)
         visualBox.frame = NSRect(x: 12, y: 12, width: side, height: side)
         quickLook?.frame = visualBox.bounds
+        folderPreview.frame = visualBox.bounds
         iconView.frame = NSRect(x: (side - 96) / 2, y: (side - 96) / 2, width: 96, height: 96)
         let x = 12 + side + 16, inner = w - x - 12
         nameLabel.preferredMaxLayoutWidth = inner
@@ -170,14 +189,20 @@ final class PreviewPane: FlippedView {
         emptyIcon.isHidden = !none
         guard let url else {
             quickLook?.previewItem = nil
+            folderPreview.isHidden = true
+            folderPreview.setEntries([], totalCount: 0)
             return
         }
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
         let folder = values?.isDirectory == true && values?.isPackage != true
         nameLabel.stringValue = FileManager.default.displayName(atPath: url.path)
+        let showHidden = AppSettings.showHidden
 
         if folder {
             quickLook?.isHidden = true
+            // keep the folder icon up until the async listing arrives so there is no blank flash (issue 4163)
+            folderPreview.isHidden = true
+            folderPreview.setEntries([], totalCount: 0)
             iconView.isHidden = false
             iconView.image = NSWorkspace.shared.icon(forFile: url.path)
         } else {
@@ -187,6 +212,8 @@ final class PreviewPane: FlippedView {
                 visualBox.addSubview(q)
                 quickLook = q
             }
+            folderPreview.isHidden = true
+            folderPreview.setEntries([], totalCount: 0)
             quickLook?.isHidden = false
             iconView.isHidden = true
             quickLook?.previewItem = url as NSURL
@@ -195,6 +222,22 @@ final class PreviewPane: FlippedView {
         setProperties(Self.quickProperties(url, folder: folder))
         // the slow ones (folder contents, picture size, duration) come when they are known
         let gen = generation
+        if folder {
+            // list the folder and look up its row icons off the main thread so a slow share never freezes the window (issue 4163)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let listing = Self.folderEntries(at: url, showHidden: showHidden)
+                let icons = listing.map { $0.entries.map { NSWorkspace.shared.icon(forFile: $0.url.path) } } ?? []
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard gen == self.generation, let listing, !listing.entries.isEmpty else { return }
+                        self.iconView.isHidden = true
+                        self.folderPreview.setEntries(listing.entries, icons: icons, totalCount: listing.totalCount)
+                        self.folderPreview.isHidden = false
+                        self.needsLayout = true
+                    }
+                }
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let more = Self.slowProperties(url, folder: folder)
             DispatchQueue.main.async {
@@ -320,6 +363,32 @@ final class PreviewPane: FlippedView {
         return out
     }
 
+    /// Reads a folder's immediate entries for the preview pane (issue 4163).
+    /// Returns nil when the directory cannot be listed, or `([], 0)` when it is empty.
+    nonisolated static func folderEntries(at url: URL, showHidden: Bool, limit: Int = 80) -> (entries: [FolderPreviewEntry], totalCount: Int)? {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .fileSizeKey, .isHiddenKey]
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: options) else {
+            return nil
+        }
+        if urls.isEmpty { return ([], 0) }
+        let keySet = Set(keys)
+        var all: [FolderPreviewEntry] = []
+        all.reserveCapacity(urls.count)
+        for item in urls {
+            let values = try? item.resourceValues(forKeys: keySet)
+            let isDir = values?.isDirectory == true && values?.isPackage != true
+            let size = isDir ? nil : values?.fileSize.map { UInt64(max($0, 0)) }
+            all.append(FolderPreviewEntry(url: item, name: item.lastPathComponent, isDir: isDir, size: size))
+        }
+        all.sort { lhs, rhs in
+            if lhs.isDir != rhs.isDir { return lhs.isDir }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        let capped = Array(all.prefix(max(limit, 0)))
+        return (capped, all.count)
+    }
+
     /// Read off the main thread: a folder's contents and size; a picture's dimensions; a
     /// recording's length; Finder tags.
     nonisolated private static func slowProperties(_ url: URL, folder: Bool) -> [(String, String)] {
@@ -365,6 +434,146 @@ final class PreviewPane: FlippedView {
             out.append((String(localized: "Tags"), tags.joined(separator: ", ")))
         }
         return out
+    }
+}
+
+/// Scrollable list of a selected folder's contents inside the preview pane (issue 4163).
+@MainActor
+final class FolderPreviewView: FlippedView {
+    private let scroll = NSScrollView()
+    private let listView = FolderPreviewListView()
+    var onOpen: ((URL) -> Void)? { didSet { listView.onOpen = onOpen } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = listView
+        addSubview(scroll)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        listView.needsDisplay = true
+        scroll.needsDisplay = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        updateListFrame()
+    }
+
+    func setEntries(_ entries: [FolderPreviewEntry], icons: [NSImage] = [], totalCount: Int) {
+        listView.setEntries(entries, icons: icons, totalCount: totalCount)
+        updateListFrame()
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func updateListFrame() {
+        let width = max(scroll.contentSize.width, bounds.width)
+        let height = max(listView.preferredHeight, bounds.height)
+        listView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    }
+}
+
+/// Custom-drawn rows for FolderPreviewView so rendering up to 80 items stays instant (issue 4163).
+@MainActor
+private final class FolderPreviewListView: HoverView {
+    private static let rowHeight: CGFloat = 24
+    private static let padX: CGFloat = 8
+    private static let padY: CGFloat = 4
+
+    private var entries: [FolderPreviewEntry] = []
+    private var icons: [NSImage] = []
+    private var totalCount = 0
+    var onOpen: ((URL) -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    var preferredHeight: CGFloat {
+        let rows = entries.count + (totalCount > entries.count ? 1 : 0)
+        return Self.padY * 2 + CGFloat(rows) * Self.rowHeight
+    }
+
+    func setEntries(_ entries: [FolderPreviewEntry], icons: [NSImage], totalCount: Int) {
+        self.entries = entries
+        self.totalCount = totalCount
+        self.icons = icons
+        hoverPoint = nil
+        hovered = false
+        needsDisplay = true
+    }
+
+    private func rowIndex(at pt: NSPoint) -> Int? {
+        guard pt.x >= 0, pt.x <= bounds.width, pt.y >= Self.padY else { return nil }
+        let idx = Int((pt.y - Self.padY) / Self.rowHeight)
+        return idx >= 0 && idx < entries.count ? idx : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount == 2 else { return super.mouseDown(with: event) }
+        let pt = convert(event.locationInWindow, from: nil)
+        if let idx = rowIndex(at: pt) { onOpen?(entries[idx].url) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let totalRows = entries.count + (totalCount > entries.count ? 1 : 0)
+        guard totalRows > 0 else { return }
+        let p = Palette.of(self)
+        let first = max(0, Int(floor((dirtyRect.minY - Self.padY) / Self.rowHeight)))
+        let last = min(totalRows - 1, Int(ceil((dirtyRect.maxY - Self.padY) / Self.rowHeight)))
+        guard first <= last else { return }
+        let hoveredRow = hovered ? hoverPoint.flatMap(rowIndex(at:)) : nil
+        for i in first...last {
+            let y = Self.padY + CGFloat(i) * Self.rowHeight
+            if i == entries.count {
+                let text = String(localized: "+ \(totalCount - entries.count) more")
+                let r = NSRect(x: Self.padX, y: y, width: max(bounds.width - Self.padX * 2, 0), height: Self.rowHeight)
+                Draw.text(text, in: r, font: Metrics.textXs, color: p.textSecondary)
+                continue
+            }
+            let entry = entries[i]
+            if hoveredRow == i, bounds.width > 8 {
+                let hr = NSRect(x: 4, y: y, width: bounds.width - 8, height: Self.rowHeight)
+                Draw.roundedRect(hr, radius: Metrics.radiusSmall, fill: p.hover)
+            }
+            let iconRect = NSRect(x: Self.padX, y: y + (Self.rowHeight - 16) / 2, width: 16, height: 16)
+            if i < icons.count {
+                icons[i].draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            let detail = entry.isDir ? String(localized: "Folder") : (entry.size.map { formatSize(bytes: $0) } ?? "")
+            let detailW = detail.isEmpty ? 0 : Draw.textWidth(detail, font: Metrics.textXs)
+            let rightEdge = bounds.width - Self.padX
+            let nameX = iconRect.maxX + 6
+            let detailGap: CGFloat = detailW > 0 ? 8 : 0
+            let nameW = max(rightEdge - detailW - detailGap - nameX, 0)
+            if nameW > 0 {
+                Draw.text(
+                    entry.name,
+                    in: NSRect(x: nameX, y: y, width: nameW, height: Self.rowHeight),
+                    font: Metrics.textXs,
+                    color: p.text,
+                    truncation: .byTruncatingTail
+                )
+            }
+            if detailW > 0 {
+                Draw.text(
+                    detail,
+                    in: NSRect(x: max(rightEdge - detailW, nameX), y: y, width: min(detailW, max(rightEdge - nameX, 0)), height: Self.rowHeight),
+                    font: Metrics.textXs,
+                    color: p.textSecondary,
+                    align: .right
+                )
+            }
+        }
     }
 }
 
