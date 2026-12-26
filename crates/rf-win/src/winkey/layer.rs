@@ -47,7 +47,7 @@ use super::shared::PanelMode;
 use super::queue::{ClipKey, EmojiEdit, EmojiKey, Posted};
 use super::service::KeyProbe;
 use super::shared::{Shared, Tracked};
-use crate::switcher::chord::{Chord, Effect, Key};
+use crate::switcher::chord::{Chord, Effect, Key, is_typing};
 use crate::switcher::hook::{LLKHF_ALTDOWN, RawKey, VK_LMENU, VK_MENU, VK_RMENU, translate};
 
 /// The Esc key.
@@ -562,6 +562,15 @@ impl KeyLayer {
         // closed chord: a release still follows its press (rule 2), and an open switcher still steps with the key.
         if k.down && input.key == Key::Grave && !self.chord.is_open() && self.shared.grave_left() {
             input.key = Key::Other;
+        }
+        // Typing filters the open switcher's cards (a setting): W is a letter then, and Delete alone closes. A release is the typed
+        // key's when its press was, whatever happened to the switcher or the setting since (rule 2).
+        if is_typing(k.vk) {
+            let typed = Key::Type(k.vk as u8);
+            let ours = if k.down { self.chord.is_open() && self.shared.switcher_filter() && !k.mods.ctrl() } else { self.chord.holds(typed) };
+            if ours {
+                input.key = typed;
+            }
         }
         if !k.down {
             // A release always goes through the chord, whatever the layer's state: it is swallowed exactly when its press was.
@@ -2575,6 +2584,27 @@ mod tests {
         assert!(r.key(GRAVE, SCAN_GRAVE, false, true));
         let effects: Vec<Effect> = r.posted().into_iter().filter_map(|p| match p { Posted::Chord { effect, .. } => Some(effect), _ => None }).collect();
         assert!(matches!(effects.as_slice(), [Effect::Open { scope: Scope::AllWindows, .. }, Effect::Step { backwards: false }]), "{effects:?}");
+    }
+
+    // ---------------------------------------------------------------- typing filters the switcher
+
+    #[test]
+    fn letters_reach_the_open_switcher_only_with_the_setting_on() {
+        const W: u32 = 0x57;
+        for (on, wanted) in [(false, Effect::Close), (true, Effect::Type(0x57))] {
+            let mut r = rig();
+            r.shared.set_switcher_filter(on);
+            r.alt_down();
+            assert!(!r.key(W, 0x11, true, true), "closed: Alt+W is the program's");
+            assert!(!r.key(W, 0x11, false, true));
+            r.tab_down();
+            r.tab_up();
+            assert!(r.key(W, 0x11, true, true));
+            assert!(r.key(W, 0x11, false, true), "its release follows its press");
+            assert_eq!(r.key(0x41, 0x1E, true, true), on, "another letter is taken only while typing filters");
+            let effects: Vec<Effect> = r.posted().into_iter().filter_map(|p| match p { Posted::Chord { effect, .. } => Some(effect), _ => None }).collect();
+            assert_eq!(effects[1], wanted);
+        }
     }
 
     // ---------------------------------------------------------------- Ctrl+Shift+Esc

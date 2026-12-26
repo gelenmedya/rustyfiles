@@ -24,9 +24,25 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Session {
     items: Vec<SwitchItem>,
+    /// Every window of the scope, those that did not fit or do not match what was typed too: a filter looks through all of them.
+    all: Vec<SwitchItem>,
+    /// What was typed to filter the cards.
+    query: String,
+    /// The first window is the one in front (see [`Session::open_from`]).
+    first_is_current: bool,
     selection: Selection,
     scope: Scope,
 }
+
+/// Whether a window's card stays while `query` is typed: every word of it is in the title or in the program's file name.
+fn matches(item: &SwitchItem, query: &str) -> bool {
+    let title = item.title.to_lowercase();
+    let program = item.exe.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    query.to_lowercase().split_whitespace().all(|word| title.contains(word) || program.contains(word))
+}
+
+/// More than anyone types to find a window.
+const MAX_QUERY: usize = 40;
 
 impl Session {
     /// The windows for `scope` (for `ThisApp` those of the app of the first window, which is the one in front), with the selection a
@@ -41,7 +57,38 @@ impl Session {
         let items = keep_scope(all, scope, |i| i.group.clone());
         // (the columns are not known until the layout is: `fit` sets them)
         let selection = Selection::opened_from(items.len(), 1, backwards, first_is_current);
-        Session { items, selection, scope }
+        Session { all: items.clone(), items, query: String::new(), first_is_current, selection, scope }
+    }
+
+    /// What was typed so far.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// `c` was typed: only the matching cards stay, the first of them (the one used last) selected. False when nothing changed. The
+    /// host lays the cards out anew ([`Session::fit`]), as after a close.
+    pub fn type_char(&mut self, c: char) -> bool {
+        // (a leading space would filter nothing and only stand in the way of the next letters)
+        if c.is_control() || (c == ' ' && (self.query.is_empty() || self.query.ends_with(' '))) || self.query.chars().count() >= MAX_QUERY {
+            return false;
+        }
+        self.query.push(c);
+        self.filter();
+        true
+    }
+
+    /// Backspace: the last letter goes and the cards it hid come back. False when nothing was typed.
+    pub fn erase(&mut self) -> bool {
+        if self.query.pop().is_none() {
+            return false;
+        }
+        self.filter();
+        true
+    }
+
+    fn filter(&mut self) {
+        self.items = self.all.iter().filter(|i| matches(i, &self.query)).cloned().collect();
+        self.selection = Selection::opened_from(self.items.len(), 1, false, self.query.is_empty() && self.first_is_current);
     }
 
     /// The layout was worked out for these items: the columns for the arrow keys, and the cards that did not fit are dropped (the
@@ -88,6 +135,8 @@ impl Session {
                 };
             }
             Effect::Cancel => return Step::Cancel,
+            // (the host knows the keyboard layout: it says what the key types, `type_char`)
+            Effect::Type(_) => return Step::Nothing,
             Effect::Close => {
                 return match self.selection.index().filter(|_| !self.items.is_empty()) {
                     Some(i) => self.close_at(i),
@@ -116,6 +165,13 @@ impl Session {
         }
         let selected = self.selection.index().map(|s| if s > i { s - 1 } else { s });
         let gone = self.items.remove(i);
+        self.all.retain(|a| a.hwnd != gone.hwnd);
+        if self.items.is_empty() && !self.query.is_empty() {
+            // the last match was closed: the other windows come back instead of the switcher ending
+            self.query.clear();
+            self.filter();
+            return Step::Close(gone.hwnd, gone.pid);
+        }
         // (the columns are the new layout's: `fit` sets them, as after `open`)
         self.selection = Selection::opened(self.items.len(), 1, false);
         if let Some(s) = selected.filter(|_| !self.items.is_empty()) {
@@ -156,6 +212,55 @@ mod tests {
 
     fn four() -> Vec<SwitchItem> {
         vec![item(1, "a"), item(2, "b"), item(3, "a"), item(4, "c")]
+    }
+
+    fn typed(s: &mut Session, text: &str) {
+        for c in text.chars() {
+            s.type_char(c);
+        }
+    }
+
+    fn shown(s: &Session) -> Vec<isize> {
+        s.items().iter().map(|i| i.hwnd).collect()
+    }
+
+    #[test]
+    fn typing_keeps_the_matching_cards_and_backspace_brings_the_others_back() {
+        let mut all = four();
+        all[2].title = "Quarterly Report - Word".into();
+        all[3].exe = Some(r"C:\apps\Spotify.exe".into());
+        let mut s = Session::open(all, Scope::AllWindows, false);
+        typed(&mut s, "rep WORD");
+        assert_eq!((shown(&s), s.selected(), s.query()), (vec![3], Some(0), "rep WORD"));
+        for _ in 0..8 {
+            assert!(s.erase());
+        }
+        assert!(!s.erase());
+        assert_eq!((shown(&s), s.selected()), (vec![1, 2, 3, 4], Some(1)), "as it opened");
+        assert!(!s.type_char(' '), "a space first filters nothing");
+        typed(&mut s, "spot");
+        assert_eq!(s.apply(Effect::Choose), Step::Choose(4), "by the program's name");
+        typed(&mut s, "x");
+        assert_eq!(s.apply(Effect::Choose), Step::Cancel, "nothing matches: nothing is chosen");
+    }
+
+    #[test]
+    fn a_window_that_did_not_fit_is_found_by_typing() {
+        let mut s = Session::open(four(), Scope::AllWindows, false);
+        let mut layout = plan(4, Rect::new(0, 0, 1920, 1080), 1.0);
+        layout.visible = 2;
+        s.fit(&layout);
+        assert_eq!(shown(&s), [1, 2]);
+        typed(&mut s, "w4");
+        assert_eq!(shown(&s), [4]);
+    }
+
+    #[test]
+    fn closing_the_last_match_brings_the_other_windows_back() {
+        let mut s = Session::open(four(), Scope::AllWindows, false);
+        typed(&mut s, "w3");
+        assert_eq!(s.apply(Effect::Close), Step::Close(3, 1));
+        assert_eq!((shown(&s), s.query()), (vec![1, 2, 4], ""));
     }
 
     #[test]

@@ -2492,6 +2492,8 @@ pub struct Settings {
     /// Alt+` (the key above Tab) is left to the program in front and to other shortcuts instead of opening our switcher with only
     /// the front app's windows (off: Alt+` stays the switcher's, as it always was; issue 4712). Alt+Tab is not changed.
     pub dock_switcher_leave_grave: bool,
+    /// Letters typed while the switcher is open keep only the windows whose title or program matches (off).
+    pub dock_switcher_filter: bool,
     /// With rustyfiles in Explorer's place: Win+Shift+S is left to another screenshot program instead of starting our snip (off: it
     /// goes with the other Windows-key chords, as it always did; issue 4296).
     pub dock_leave_win_shift_s: bool,
@@ -3365,6 +3367,7 @@ impl Default for Settings {
             dock_recent_apps: false,
             dock_switcher_hover_selects: false,
             dock_switcher_leave_grave: false,
+            dock_switcher_filter: false,
             dock_leave_win_shift_s: false,
             dock_leave_win_v: false,
             dock_leave_digits: false,

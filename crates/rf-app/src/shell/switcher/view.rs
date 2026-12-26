@@ -102,6 +102,8 @@ pub struct SwitcherView {
     /// Settings › Dock › "Alt+Tab: glass background" (`dock_switcher_glass`), read when the switcher opens (issue 1874). Off, no
     /// glass is started at all and the panel paints its own solid fill, fully opaque.
     glass: bool,
+    /// Settings › Dock › "Alt+Tab: type to filter" (`dock_switcher_filter`), read when the switcher opens.
+    filter: bool,
     /// Where the pointer rested (screen px) when the switcher opened or when a key last moved the selection, and whether it has
     /// gone away from there since. With `hover_selects` a card is chosen by hovering only once the pointer has really gone
     /// somewhere: Windows tells a window that appears under a still pointer that the mouse moved over it (issue 431), and a hand
@@ -152,7 +154,7 @@ fn effect_while_menu_open(effect: Effect) -> MenuChordAction {
     match effect {
         Effect::Choose => MenuChordAction::ReleaseToSticky,
         Effect::Cancel => MenuChordAction::CloseMenu,
-        Effect::Open { .. } | Effect::Step { .. } | Effect::Move(_) | Effect::Close => MenuChordAction::Ignore,
+        Effect::Open { .. } | Effect::Step { .. } | Effect::Move(_) | Effect::Close | Effect::Type(_) => MenuChordAction::Ignore,
     }
 }
 
@@ -209,6 +211,7 @@ impl SwitcherView {
             closing: false,
             hover_selects: cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_switcher_hover_selects),
             glass: cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_switcher_glass),
+            filter: cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_switcher_filter),
             pointer_rest: rf_win::dock::panel::cursor(),
             pointer_free: false,
             _subs: vec![sub],
@@ -370,6 +373,9 @@ impl SwitcherView {
             }
             return;
         }
+        if let Effect::Type(vk) = effect {
+            return self.typed(rf_win::switcher::typed_char(vk), cx);
+        }
         match self.session.apply(effect) {
             Step::Nothing => {}
             Step::Redraw => {
@@ -490,6 +496,26 @@ impl SwitcherView {
         if self.session.is_empty() {
             return self.finish(Closing::Cancelled, cx);
         }
+        self.lay_out(cx);
+    }
+
+    /// A letter to filter the cards by was typed (`None`: Backspace).
+    fn typed(&mut self, c: Option<char>, cx: &mut Context<Self>) {
+        let changed = match c {
+            Some(c) => self.session.type_char(c),
+            None => self.session.erase(),
+        };
+        if changed {
+            self.pointer_rest = rf_win::dock::panel::cursor();
+            self.pointer_free = false;
+            self.lay_out(cx);
+            // (a window that had no room at the opening may have a card now)
+            self.load_icons(cx);
+        }
+    }
+
+    /// The cards of the session are laid out anew in the same window, which takes the new layout's place and size.
+    fn lay_out(&mut self, cx: &mut Context<Self>) {
         let plan = rf_win::switcher::layout::plan(self.session.items().len(), self.work, self.layout.scale);
         self.session.fit(&plan);
         self.layout = plan;
@@ -514,6 +540,16 @@ impl SwitcherView {
 
     fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
+        if self.filter && !self.closing && !m.control && !m.alt && !m.platform && !fluent_menu::is_open_for(self.wid, cx) {
+            let typed = match ev.keystroke.key.as_str() {
+                "backspace" => Some(None),
+                _ => ev.keystroke.key_char.as_deref().and_then(|s| s.chars().next()).filter(|c| c.is_alphanumeric() || *c == ' ').map(Some),
+            };
+            if let Some(c) = typed {
+                cx.stop_propagation();
+                return self.typed(c, cx);
+            }
+        }
         let reaction = self.chord.feed(keys::key_down(ev.keystroke.key.as_str(), m.shift, m.alt));
         if let Some(effect) = reaction.effect {
             self.apply(effect, cx);
@@ -582,12 +618,22 @@ impl Render for SwitcherView {
             .key_context("Switcher")
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.key_down(ev, cx)));
 
+        if !self.session.query().is_empty() {
+            // (in the panel's upper edge, over the cards: nothing moves when the first letter is typed)
+            root = root.child(
+                div().absolute().top(px(3.)).left_0().w_full().flex().justify_center().child(
+                    div().max_w(px(200.)).truncate().px(px(8.)).rounded(px(6.)).bg(wash).text_size(px(12.)).child(self.session.query().to_string()),
+                ),
+            );
+        }
+
         if self.session.is_empty() {
+            let words = if self.session.query().is_empty() { t!("Açık pencere yok") } else { t!("Eşleşen pencere yok") };
             return root
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_color(theme.text_secondary).child(t!("Açık pencere yok")))
+                .child(div().text_color(theme.text_secondary).child(words))
                 .into_any_element();
         }
 

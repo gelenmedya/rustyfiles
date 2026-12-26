@@ -61,6 +61,26 @@ pub struct SwitchItem {
     pub other_desktop: bool,
 }
 
+/// The character a key of [`chord::is_typing`] types, on the keyboard layout of the window in front (a letter key is another letter
+/// on a Greek or Cyrillic layout). A digit key is its digit on every layout: French types them with Shift. `None` for Backspace.
+pub fn typed_char(vk: u8) -> Option<char> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_CHAR, MapVirtualKeyExW};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    match vk {
+        0x20 => Some(' '),
+        0x30..=0x39 => Some(vk as char),
+        0x41..=0x5A => {
+            let code = unsafe {
+                let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+                MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_CHAR, Some(layout))
+            };
+            // (the top bit marks a dead key)
+            char::from_u32(code & 0x7FFF_FFFF).filter(|c| c.is_alphanumeric()).or(Some(vk as char)).and_then(|c| c.to_lowercase().next())
+        }
+        _ => None,
+    }
+}
+
 impl SwitchItem {
     /// Whether the card shows the app's icon in place of a live picture: DWM has nothing to show of a window that is minimized or
     /// suspended.
