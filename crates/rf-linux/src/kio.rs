@@ -1,6 +1,6 @@
 //! Network places on a KDE desktop through KIOFuse: `org.kde.KIOFuse.VFS.mountUrl` shows a KIO address (`smb://server`) as an
-//! ordinary folder under `$XDG_RUNTIME_DIR/kio-fuse-XXXXXX/<scheme>/<server>/…`. Logins are the ones KDE already has: KIOFuse
-//! asks for none itself. Asked over D-Bus with `busctl`, as gvfs.rs runs `gio`. GVfs stays the way everywhere else.
+//! ordinary folder under `$XDG_RUNTIME_DIR/kio-fuse-XXXXXX/<scheme>/<server>/…`. Logins are KDE's own: its password window
+//! and KWallet. Asked over D-Bus with `busctl`, as gvfs.rs runs `gio`. GVfs stays the way everywhere else.
 //!
 //! KIOFuse has no way to unmount one place, so these have no "Disconnect".
 
@@ -14,7 +14,7 @@ const SCHEMES: [(&str, &str); 4] = [("smb", "smb"), ("nfs", "nfs"), ("dav", "web
 /// The start of the name of KIOFuse's mount folder in `$XDG_RUNTIME_DIR`.
 const MOUNT_PREFIX: &str = "kio-fuse-";
 
-/// How long a mount may take.
+/// How long a mount may take: KDE's password window waits for the user inside it.
 const MOUNT_LIMIT: Duration = Duration::from_secs(300);
 
 /// Whether this desktop is KDE, whose own tools are then asked first.
@@ -47,6 +47,32 @@ fn is_unavailable(err: &str) -> bool {
     err.contains("was not provided by any .service files") || err.contains("ServiceUnknown") || err.contains("not activatable")
 }
 
+/// Whether KIO is the way for `uri` here.
+pub fn applies(uri: &str) -> bool {
+    on_kde() && kio_url(uri).is_some()
+}
+
+/// The user written in the address (`smb://me@nas`).
+pub fn user_of(uri: &str) -> Option<String> {
+    let authority = uri.split_once("://")?.1.split('/').next()?;
+    authority.rsplit_once('@').map(|(user, _)| user.to_string())
+}
+
+/// `s` with every byte an address could read as its own written as `%XX`; `;` stays (`DOMAIN;user`).
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~;".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// `uri` as KIO takes it, signed in as `user` with `password`.
+fn login_url(uri: &str, user: &str, password: &str) -> Option<String> {
+    let url = kio_url(uri)?;
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    Some(format!("{scheme}://{}:{}@{}{path}", encode(user), encode(password), host(authority)))
+}
+
 /// How long the first reading of a mounted folder may take.
 const READ_LIMIT: Duration = Duration::from_secs(30);
 
@@ -60,11 +86,35 @@ fn first_read(dir: PathBuf) -> std::io::Result<()> {
     rx.recv_timeout(READ_LIMIT).unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the server did not answer in time")))
 }
 
-/// Mounts `uri` through KIOFuse. `Ok(None)`: not for KIO (not KDE, another scheme, no KIOFuse), so GVfs is asked.
-/// Blocking: run it off the UI thread.
+/// Mounts `uri` signed in, over D-Bus by rustyfiles' own client: on a command line the password would show in the process
+/// list. KDE keeps the connection for the session; nothing is saved. Blocking: off the UI thread.
+pub fn mount_with_login(uri: &str, user: &str, password: &str) -> anyhow::Result<PathBuf> {
+    let url = login_url(uri, user, password).ok_or_else(|| anyhow::anyhow!("{uri}: not a KDE network address"))?;
+    let dir = call_mount_url(&url).map_err(|_| anyhow::anyhow!("{uri}: could not connect"))?;
+    match first_read(dir.clone()) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => anyhow::bail!("{uri}: {}", crate::gvfs::WRONG_LOGIN),
+        Err(e) => anyhow::bail!("{uri}: {e}"),
+    }
+}
+
+/// `org.kde.KIOFuse.VFS.mountUrl`, the folder it answers with.
+fn call_mount_url(url: &str) -> std::io::Result<PathBuf> {
+    let mut bus = crate::dbus::SessionBus::connect()?;
+    bus.stream.set_read_timeout(Some(MOUNT_LIMIT))?;
+    let mut body = crate::dbus::Writer::new();
+    body.string(url);
+    let serial = bus.send_call("org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS", "mountUrl", Some("s"), &body.into_bytes())?;
+    let reply = bus.wait_reply(serial)?;
+    let path = crate::dbus::Reader::new(&reply.body, reply.le).string().map(PathBuf::from);
+    path.filter(|p| p.is_absolute()).ok_or_else(|| std::io::Error::other("KIOFuse gave no folder"))
+}
+
+/// Mounts `uri` through KIOFuse. `Ok(None)`: not for KIO (not KDE, another scheme, no KIOFuse), so GVfs is asked. Waits for
+/// KDE's password window when there is one: run it off the UI thread.
 pub fn mount(uri: &str) -> anyhow::Result<Option<PathBuf>> {
     let Some(url) = kio_url(uri).filter(|_| on_kde()) else { return Ok(None) };
-    anyhow::ensure!(!has_password(&url), "leave the password out of the address: it would show in the process list");
+    anyhow::ensure!(!has_password(&url), "leave the password out of the address: KDE asks for it");
     let timeout = format!("--timeout={}", MOUNT_LIMIT.as_secs());
     let out = Command::new("busctl")
         .args(["--user", "--json=short", &timeout, "call", "org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS", "mountUrl", "s", &url])
@@ -86,7 +136,7 @@ pub fn mount(uri: &str) -> anyhow::Result<Option<PathBuf>> {
     // (KIOFuse answers with a folder even for a share the server does not have)
     match first_read(dir.clone()) {
         Ok(()) => Ok(Some(dir)),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => anyhow::bail!("{uri}: the server refused access; sign in to it once in Dolphin, then try again"),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => anyhow::bail!("{uri}: {}", crate::gvfs::ASKS_LOGIN),
         Err(e) => anyhow::bail!("{uri}: {e}"),
     }
 }
@@ -210,6 +260,43 @@ mod tests {
         assert!(has_password("smb://me:secret@nas/docs"));
         assert!(!has_password("smb://me@nas:445/docs"));
         assert!(!has_password("smb://nas/a:b@c"));
+    }
+
+    #[test]
+    fn a_login_is_written_into_the_address_safely() {
+        assert_eq!(login_url("smb://nas", "me", "p@ss:w/d #é").as_deref(), Some("smb://me:p%40ss%3Aw%2Fd%20%23%C3%A9@nas"));
+        assert_eq!(login_url("smb://old@nas/docs", "DOM;me", "x").as_deref(), Some("smb://DOM;me:x@nas/docs"));
+        assert_eq!(login_url("afp://mac", "me", "x"), None);
+    }
+
+    #[test]
+    fn a_mounted_folder_is_shown_by_its_address() {
+        let run = Path::new(RUN);
+        let address = |p: &str| address_under(run, &run.join(p));
+        assert_eq!(address("kio-fuse-ab/smb/me@nas/docs/a b").as_deref(), Some("smb://me@nas/docs/a b"));
+        assert_eq!(address("kio-fuse-ab/webdavs/cloud").as_deref(), Some("davs://cloud"));
+        assert_eq!(address("kio-fuse-ab/smb/nas/C# 100%?").as_deref(), Some("smb://nas/C%23 100%25%3F"));
+        assert_eq!(address("kio-fuse-ab/smb"), None);
+        assert_eq!(address("gvfs/a/b"), None);
+    }
+
+    #[test]
+    fn a_mounted_folder_has_one_crumb_per_level_from_the_server() {
+        let run = Path::new(RUN);
+        let server = run.join("kio-fuse-ab/smb/me@nas");
+        let found = crumbs_under(run, &server.join("docs/sub")).unwrap();
+        assert_eq!(found, vec![
+            ("nas".to_string(), server.clone()),
+            ("docs".to_string(), server.join("docs")),
+            ("sub".to_string(), server.join("docs/sub")),
+        ]);
+        assert_eq!(crumbs_under(run, Path::new("/home/me")), None);
+    }
+
+    #[test]
+    fn the_user_of_an_address_is_read() {
+        assert_eq!(user_of("smb://me@nas/docs").as_deref(), Some("me"));
+        assert_eq!(user_of("smb://nas/a@b"), None);
     }
 
     #[test]

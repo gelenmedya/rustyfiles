@@ -3993,6 +3993,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Enter a user name.", "Enter a user name."),
     ("The server did not accept this sign-in. Try again.", "The server did not accept this sign-in. Try again."),
     ("The server asks for a sign-in. It is kept until rustyfiles closes and is not saved.", "The server asks for a sign-in. It is kept until rustyfiles closes and is not saved."),
+    ("The server asks for a sign-in. The password is not saved.", "The server asks for a sign-in. The password is not saved."),
     ("Not copied, left on the server:", "Not copied, left on the server:"),
     ("Not copied:", "Not copied:"),
     ("{name}: this name cannot be used on Windows", "{name}: this name cannot be used on Windows"),

@@ -87,16 +87,16 @@ enum Outcome {
 }
 
 impl Workspace {
-    /// Linux: connects the network address `uri` through GVfs, off the UI thread, signed in with `password` when there is one,
-    /// and opens the folder GVfs shows it at; the sidebar's network places are read again to list it. A place that wants a
-    /// login asks for the password, and asks again when the server refused it.
+    /// Linux: connects the network address `uri` through KIO or GVfs, off the UI thread, signed in with `login` (user,
+    /// password) when there is one, and opens the folder it is seen at; the sidebar's network places are read again to list it.
+    /// A place that wants a login asks for it, and asks again when the server refused it.
     #[cfg(target_os = "linux")]
-    pub(super) fn connect_network_place(&mut self, uri: String, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn connect_network_place(&mut self, uri: String, login: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let u = uri.clone();
         let work = cx.background_spawn(async move {
             let limit = Duration::from_secs(30);
-            match password {
-                Some(pw) => rf_win::gvfs::mount_with_password(&u, &pw, limit),
+            match login {
+                Some((user, password)) => rf_win::gvfs::mount_with_login(&u, &user, &password, limit),
                 None => rf_win::gvfs::mount(&u, limit),
             }
         });
@@ -107,43 +107,11 @@ impl Workspace {
                     ws.places.update(cx, |p, cx| p.refresh(cx));
                     ws.navigate(Location::Path(dir), window, cx);
                 }
-                Err(e) if rf_win::gvfs::wants_login(&e) => ws.ask_network_password(uri, rf_win::gvfs::login_refused(&e), window, cx),
+                Err(e) if rf_win::gvfs::wants_login(&e) => crate::network_ask::ask(uri, rf_win::gvfs::login_refused(&e), cx.entity().downgrade(), window, cx),
                 Err(e) => crate::prompt::notice(crate::t!("Could not connect to the network place"), format!("{e:#}"), window, cx),
             });
         })
         .detach();
-    }
-
-    /// Linux: the password of the network place `uri`, for the user GVfs signs in as (the address's, or the login's);
-    /// `refused`: the last one was not accepted. Cancel or Escape leaves the place unconnected.
-    #[cfg(target_os = "linux")]
-    fn ask_network_password(&mut self, uri: String, refused: bool, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::prompt::{Button, Kind};
-        let msg = if refused {
-            crate::t!("The password was not accepted. Try again.")
-        } else {
-            crate::t!("This place asks for a password. It is used for this connection only and is not saved. To sign in as another user, put the name in the address: smb://name@server/share")
-        };
-        let me = cx.entity().downgrade();
-        crate::prompt::show_secret(
-            format!("{} — {}", crate::t!("Parola"), rf_win::gvfs::login_target(&uri)),
-            Some(msg.to_string()),
-            crate::t!("Parola").to_string(),
-            vec![
-                Button::new(crate::t!("Tamam"), Kind::Primary, move |text, window, cx| {
-                    let pw = text.unwrap_or_default();
-                    if pw.is_empty() {
-                        return Err(crate::t!("Parola boş olamaz").to_string());
-                    }
-                    let uri = uri.clone();
-                    let _ = me.update(cx, |ws, cx| ws.connect_network_place(uri, Some(pw), window, cx));
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
     }
 
     /// Linux: disconnects the network place GVfs shows at `dir`, off the UI thread; the tabs in it go Home.
