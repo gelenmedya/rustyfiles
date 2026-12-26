@@ -8883,6 +8883,14 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         ),
         catch_explorer,
+        // Right-clicking a window's Minimize button hides it in the notification area (issue 3840, after RBTray)
+        card(
+            p,
+            L::Minimize2,
+            t!("Küçült düğmesine sağ tıklayınca pencereyi bildirim alanına gizle"),
+            Some(t!("Açıkken bir pencerenin küçült düğmesine sağ tıklamak pencereyi görev çubuğu yerine bildirim alanına koyar: simgesi pencerenin kendi resmi ve başlığıyla oraya eklenir. Simgeye bir kez tıklamak aynı pencereyi öne getirir; simgenin menüsünde Geri yükle ve Kapat vardır. Sol tıkla küçültme değişmez. Klavyeden Ctrl+Alt+Aşağı da öndeki pencereyi aynı şekilde bildirim alanına koyar. RustyFiles dışındaki programlarda da çalışır; yönetici olarak açılmış pencerelere dokunmaz.")),
+            sw("minimize-to-tray", p, s.minimize_to_tray, |s, v| s.minimize_to_tray = v),
+        ),
     ]);
     // (Explorer's own icon on the taskbar starts Explorer itself, which the switches above may not catch: issue 4618)
     #[cfg(windows)]

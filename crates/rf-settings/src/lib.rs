@@ -2568,6 +2568,11 @@ pub struct Settings {
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
     /// as the wheel over the volume symbol does (off; issue 3604).
     pub dock_scroll_volume_overall: bool,
+    /// Right-clicking a window's Minimize button puts the window into the notification area instead of the taskbar (off; issue
+    /// 3840, after RBTray): a tray icon with the window's own picture and title, a single click on it brings the same window back
+    /// in front, its menu has Restore and Close. Left click Minimize is unchanged; works with other programs too; elevated windows
+    /// are left alone. The helper is `trayhide` (rf_win::trayhide).
+    pub minimize_to_tray: bool,
     /// How far a notch of the wheel turns a volume on the dock, in hundredths: over the volume symbol and, with `dock_scroll_volume`
     /// or `dock_scroll_volume_overall`, over an app's icon. 0 (the default) keeps each one's own step: 2 for the system's volume, as
     /// over Windows' own symbol, and 5 for an app's.
@@ -3398,6 +3403,7 @@ impl Default for Settings {
             dock_tray_all_icons: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
+            minimize_to_tray: false,
             dock_scroll_volume_step: 0,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
