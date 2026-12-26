@@ -1000,6 +1000,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Geri Dönüşüm Kutusu boşaltılsın mı?", "Empty the Recycle Bin?"),
     ("Geri Dönüşüm Kutusu boşaltıldı mı doğrulanamadı", "Could not verify whether the Recycle Bin was emptied"),
     ("Geri Dönüşüm Kutusu boşaltılamadı", "Could not empty the Recycle Bin"),
+    ("Geri Dönüşüm Kutusu şu anda boşaltılıyor ya da içinden öğeler siliniyor. Bitince yeniden deneyin.", "The Recycle Bin is being emptied, or items are being deleted from it. Try again when that has finished."),
     ("Kutudaki tüm öğeler kalıcı olarak silinecek. Bu geri alınamaz.", "Everything in the bin will be deleted permanently. This cannot be undone."),
     ("Boşalt", "Empty"),
     ("geri alınamayacak şekilde silinecek.", "will be deleted and can't be recovered."),

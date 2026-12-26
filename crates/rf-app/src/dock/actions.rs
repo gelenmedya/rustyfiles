@@ -67,6 +67,11 @@ pub fn open_place(place: Place) {
 /// The Dock's Recycle Bin menu: Windows empties the bin after its own question (discussion 1439). Off the interface thread.
 pub fn empty_bin() {
     std::thread::spawn(|| {
+        // (a rustyfiles window is deleting from the bin: said here, because Windows would ask and then empty it under that, issue 5976)
+        if rf_win::recycle::is_busy() {
+            rf_win::single_instance::notice(crate::t!("Geri Dönüşüm Kutusu boşaltılamadı"), crate::recycle_text::busy());
+            return;
+        }
         rf_win::shell::ensure_com();
         if let Err(e) = rf_win::recycle::empty(true) {
             log::warn!("dock: empty the Recycle Bin: {e:#}");

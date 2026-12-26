@@ -4812,6 +4812,11 @@ pub mod recycle {
         }
     }
 
+    /// The Windows side's guard between Empty and Delete (issue 5976). Here both only unlink files, and one that is gone is skipped.
+    pub fn is_busy() -> bool {
+        false
+    }
+
     pub fn empty(_confirm: bool) -> anyhow::Result<()> {
         empty_in(trash().as_ref())
     }

@@ -894,6 +894,11 @@ impl RecycleView {
         if rows.is_empty() {
             return;
         }
+        // (another page, the sidebar, the desktop or the Dock is at it: issue 5976)
+        if rf_win::recycle::is_busy() {
+            crate::prompt::notice(t!("Hiçbir öğe silinmedi"), recycle_text::busy().to_string(), window, cx);
+            return;
+        }
         let facts = rf_core::recycle_bin::delete_facts(rows.iter().map(|&i| (self.items[i].is_dir, self.items[i].size)));
         let name = (rows.len() == 1).then(|| self.items[rows[0]].name.clone());
         let keys: Vec<String> = rows.iter().map(|&i| self.items[i].parsing_path.clone()).collect();
@@ -906,6 +911,9 @@ impl RecycleView {
             None,
             vec![
                 crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                    if rf_win::recycle::is_busy() {
+                        return Err(recycle_text::busy().to_string());
+                    }
                     // Sorting the last batch may have completed while the prompt was open. The same
                     // query and listing still identify the confirmed paths, even in a different order.
                     me.update(cx, |v, cx| {
@@ -1797,8 +1805,13 @@ mod tests {
 }
 
 /// "Empty the Recycle Bin?": our dialog, so the bin's button, the sidebar menu and the Desktop's icon ask the same way and none of them
-/// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
+/// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees. While the bin is being emptied or deleted from,
+/// here or anywhere else, it says so and asks nothing (issue 5976).
 pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
+    if rf_win::recycle::is_busy() {
+        crate::prompt::notice(t!("Geri Dönüşüm Kutusu boşaltılamadı"), recycle_text::busy().to_string(), window, cx);
+        return;
+    }
     let on_yes = std::rc::Rc::new(on_yes);
     crate::prompt::show(
         t!("Geri Dönüşüm Kutusu boşaltılsın mı?"),
@@ -1806,6 +1819,10 @@ pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&
         None,
         vec![
             crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                // (a deletion may have started in another window while the question was open)
+                if rf_win::recycle::is_busy() {
+                    return Err(recycle_text::busy().to_string());
+                }
                 on_yes(cx);
                 Ok(())
             }),

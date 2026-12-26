@@ -68,6 +68,11 @@ pub fn delete_status(r: &DeleteReport) -> (String, bool) {
     (s, !r.all_done())
 }
 
+/// Why nothing is emptied or deleted now: another Empty or Delete of the bin is running (issue 5976).
+pub fn busy() -> &'static str {
+    t!("Geri Dönüşüm Kutusu şu anda boşaltılıyor ya da içinden öğeler siliniyor. Bitince yeniden deneyin.")
+}
+
 /// What the bin view's status line says after emptying the Recycle Bin (`None` when emptied cleanly).
 pub fn empty_status(r: &EmptyReport) -> Option<(String, bool)> {
     if r.all_done() {

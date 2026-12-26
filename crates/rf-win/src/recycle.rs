@@ -476,13 +476,80 @@ impl rf_core::recycle_bin::BinBackend for ShellBin {
     fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()> {
         let paths = keys.iter().map(|k| self.paths.get(k).cloned()).collect::<Option<Vec<_>>>()
             .ok_or_else(|| anyhow::anyhow!(crate::tr::tr("Öğeler Geri Dönüşüm Kutusu'nda bulunamadı")))?;
-        crate::sta::call(SHELL_LIMIT, move || delete_by_keys(&paths)).unwrap_or_else(|| Err(anyhow::Error::new(rf_core::recycle_bin::TimedOut)))
+        // (the turn goes with the job, not with this wait: past the limit the deletion still runs, and an Empty must still wait for it)
+        let turn = BinTurn::take(BIN_TURN)?;
+        crate::sta::call(SHELL_LIMIT, move || {
+            let _turn = turn;
+            delete_by_keys(&paths)
+        })
+        .unwrap_or_else(|| Err(anyhow::Error::new(rf_core::recycle_bin::TimedOut)))
     }
 }
 
+/// The name that stands for "the bin is being emptied, or items are being deleted from it" in this Windows session.
+const BIN_TURN: &str = "Local\\rustyfiles-bin-delete";
+
+/// One Empty or one Delete of the bin at a time (issue 5976: a page was deleting 51,477 items when Empty was chosen elsewhere, and
+/// both went on at once, the deletion over items that were gone). A named object and not a flag, because the Dock empties the bin
+/// from a process of its own. It is held by keeping its handle open, not by a thread owning the mutex: the deletion is asked for on
+/// one thread and runs on the shell's, and Windows closes the handle of a program that ends in the middle.
+struct BinTurn(windows::Win32::Foundation::HANDLE);
+
+// SAFETY: a kernel handle is valid on every thread of the process; nothing here waits on the mutex or owns it.
+unsafe impl Send for BinTurn {}
+
+impl BinTurn {
+    /// The turn, or the error that says somebody else has it. Never waits.
+    fn take(name: &str) -> anyhow::Result<Self> {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
+        let name = crate::wide::wide(name);
+        let made = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, PCWSTR(name.as_ptr())) };
+        let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        match made {
+            // (dropping the turn closes this second handle, the owner's stays)
+            Ok(h) => {
+                let turn = Self(h);
+                anyhow::ensure!(!taken, crate::tr::tr(BUSY));
+                Ok(turn)
+            }
+            // (a rustyfiles run as administrator has it: the name is there, but is not ours to open)
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => anyhow::bail!(crate::tr::tr(BUSY)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn is_taken(name: &str) -> bool {
+        use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        let name = crate::wide::wide(name);
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
+            Ok(h) => {
+                let _ = unsafe { CloseHandle(h) };
+                true
+            }
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+impl Drop for BinTurn {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+const BUSY: &str = "Geri Dönüşüm Kutusu şu anda boşaltılıyor ya da içinden öğeler siliniyor. Bitince yeniden deneyin.";
+
+/// Whether an Empty or a Delete of the bin is running, in this rustyfiles or another one (the Dock): asked before the question, so
+/// that nobody confirms what would then be refused. Does not wait or touch the disk.
+pub fn is_busy() -> bool {
+    BinTurn::is_taken(BIN_TURN)
+}
+
 /// Empties the bin on all drives. With `confirm == false` no confirmation dialog, progress UI or
-/// sound is shown (the caller is expected to have asked already).
+/// sound is shown (the caller is expected to have asked already). Refused while items are being deleted from the bin (issue 5976).
 pub fn empty(confirm: bool) -> anyhow::Result<()> {
+    let _turn = BinTurn::take(BIN_TURN)?;
     ensure_com();
     let flags = if confirm { 0 } else { SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND };
     unsafe { SHEmptyRecycleBinW(crate::fileops::dialog_owner(), PCWSTR::null(), flags)? };
@@ -998,6 +1065,31 @@ mod tests {
     #[test]
     fn restore_empty_slice_is_noop() {
         restore(&[]).unwrap();
+    }
+
+    /// Issue 5976: while one deletion has the turn nobody else gets it, from any thread, and it is free again when the job is over.
+    #[test]
+    fn only_one_empty_or_delete_has_the_bin_at_a_time() {
+        let name = format!("Local\\rustyfiles-bin-test-{}", std::process::id());
+        assert!(!BinTurn::is_taken(&name));
+        let turn = BinTurn::take(&name).unwrap();
+        assert!(BinTurn::is_taken(&name));
+        // (asking, and being refused, neither takes the turn away nor keeps it)
+        for _ in 0..2 {
+            let e = BinTurn::take(&name).err().expect("refused");
+            assert_eq!(e.to_string(), crate::tr::tr(BUSY));
+        }
+        // as `ShellBin::delete_keys` does: taken here, given back by the thread that did the work
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let work = std::thread::spawn(move || {
+            let _turn = turn;
+            let _ = wait.recv();
+        });
+        assert!(BinTurn::take(&name).is_err(), "the deletion is still running");
+        go.send(()).unwrap();
+        work.join().unwrap();
+        assert!(!BinTurn::is_taken(&name));
+        assert!(BinTurn::take(&name).is_ok());
     }
 
     /// With no shell window the bin's verbs are refused before anything is looked up or invoked (the real bin is not touched).
