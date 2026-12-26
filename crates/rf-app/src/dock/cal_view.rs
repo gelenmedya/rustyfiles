@@ -11,6 +11,11 @@
 //! one written after its address, or one of ours, the first calendar's being the accent): a day has a dot for each calendar with an event on it, and each event in the list has its calendar's dot
 //! (issue 3589: a lunar calendar has an event every day, and its dots hid the public holidays of the other one).
 //!
+//! THE USER'S OWN LIST (`agenda.rs`, Settings › Dock › "To-dos and events"). Under the events: the to-dos, each with a box to tick, and
+//! a line to write in. "Team lunch Friday at 1 pm" becomes an event on that day, which is then the chosen one; a line without a day or a
+//! time becomes a to-do. The user's own events stand with the calendars' as one more calendar, with a cross that takes them away. What
+//! was ticked goes when the panel closes.
+//!
 //! NOT IN THIS VERSION: other time zones, alarms.
 //!
 //! THE KEYBOARD. The arrow keys move the chosen day (left and right a day, up and down a week), Page Up and Page Down a month, Home
@@ -25,6 +30,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use rf_ui::input::{InputEvent, InputState};
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
@@ -58,6 +64,11 @@ const AGENDA_H: f32 = AGENDA_LINES as f32 * AGENDA_LINE_H + AGENDA_LINE_H;
 const WHEN_W: f32 = 52.0;
 const PLACE_W: f32 = 90.0;
 const DOT: f32 = 4.0;
+/// The user's to-dos: a scrolling list this many lines tall, and the line to write in.
+const TODO_LINES: usize = 3;
+const TODO_LINE_H: f32 = 26.0;
+const TODO_H: f32 = TODO_LINES as f32 * TODO_LINE_H;
+const WRITE_H: f32 = 32.0;
 /// The panel's text size.
 const TEXT: f32 = 13.0;
 
@@ -128,6 +139,25 @@ fn lines_of(text: &str, width: f32, window: &Window) -> usize {
     shaped.map_or(1, |lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>().max(1))
 }
 
+/// The small cross that takes one of the user's own events away.
+fn cross(id: impl Into<ElementId>, look: &Look, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    let hover = look.pal.hover_fill().hsla();
+    div()
+        .id(id)
+        .size(px(AGENDA_LINE_H - 4.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |_, cx| rf_ui::tooltip::label(t!("Sil"), cx))
+        .child(Icon::new(L::X).size(icon::XS).text_color(look.pal.text_secondary().hsla()))
+        .on_click(click)
+        .into_any_element()
+}
+
 fn dot(colour: Hsla) -> Div {
     div().size(px(DOT)).flex_shrink_0().rounded_full().bg(colour)
 }
@@ -137,7 +167,8 @@ fn dot(colour: Hsla) -> Div {
 pub fn height() -> f32 {
     let others = clock::other_clocks().len() as f32;
     let agenda = if super::cal_feed::has_feed() { AGENDA_H + GAP } else { 0.0 };
-    2.0 * PAD + DATE_H + NAV_H + HEAD_H + 6.0 * CELL_H + TIME_H + LINK_H + 4.0 * GAP + others * OTHER_H + agenda
+    let own = if super::agenda::on() { TODO_H + WRITE_H + 2.0 * GAP } else { 0.0 };
+    2.0 * PAD + DATE_H + NAV_H + HEAD_H + 6.0 * CELL_H + TIME_H + LINK_H + 4.0 * GAP + others * OTHER_H + agenda + own
 }
 
 pub fn size() -> (f32, f32) {
@@ -231,6 +262,9 @@ pub struct CalView {
     /// The day under the pointer (cell index in the grid). The hover look comes from this state and a repaint at once: a style-only
     /// hover waited for the next tick of the seconds (up to a second or two) before it showed.
     hot_day: Option<usize>,
+    /// The line to write a to-do or an event in, made when it is first shown.
+    write: Option<Entity<InputState>>,
+    _write_sub: Option<Subscription>,
 }
 
 impl CalView {
@@ -253,7 +287,30 @@ impl CalView {
             pm: "PM".into(),
             other_clocks: Vec::new(),
             _tick: None,
+            write: None,
+            _write_sub: None,
         }
+    }
+
+    /// The field to write in has the keys.
+    fn writing(&self, window: &Window, cx: &App) -> bool {
+        self.write.as_ref().is_some_and(|w| w.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Enter in the field: the line goes to the list, and the panel to the day it is on.
+    fn write_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.write.clone().filter(|_| self.live()) else { return };
+        let typed = input.read(cx).value().to_string();
+        if typed.trim().is_empty() {
+            return;
+        }
+        if let Some(day) = super::agenda::add(&typed)
+            && let Some(date) = Date::new(chrono::Datelike::year(&day), chrono::Datelike::month(&day) as u8, chrono::Datelike::day(&day) as u8)
+        {
+            self.model.pick(date);
+        }
+        input.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
     }
 
     fn stop(&self, key: &'static str, i: usize, cx: &mut Context<Self>) -> FocusHandle {
@@ -263,7 +320,7 @@ impl CalView {
     // ------------------------------------------------------------------ opening and closing (called by panel.rs)
 
     /// About to be shown: today, the user's week and time pattern, and the ticker for the seconds.
-    pub fn on_open(&mut self, _dark: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn on_open(&mut self, _dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = true;
         self.closing = false;
         self.anim = Some((Instant::now(), true));
@@ -276,6 +333,15 @@ impl CalView {
         self.pm = f.pm;
         self.other_clocks = clock::other_clocks();
         self.start_ticker(cx);
+        if super::agenda::on() && self.write.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Cuma 13:00 ekip yemeği, ya da bir yapılacak")));
+            self._write_sub = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.write_down(window, cx);
+                }
+            }));
+            self.write = Some(input);
+        }
         cx.notify();
     }
 
@@ -316,6 +382,7 @@ impl CalView {
         self._watch = None;
         self._tick = None;
         self.hot_day = None;
+        super::agenda::sweep();
         cx.notify();
     }
 
@@ -540,7 +607,7 @@ impl CalView {
 
     /// The chosen day's events (only with a calendar's address): its calendar's dot (with several addresses), "Tüm gün" or the time,
     /// the title, the place in grey.
-    fn render_agenda(&self, look: &Look, window: &Window) -> Option<AnyElement> {
+    fn render_agenda(&self, look: &Look, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !super::cal_feed::has_feed() {
             return None;
         }
@@ -564,7 +631,10 @@ impl CalView {
             .collect();
         // (the last line says how many more there are, when there are more)
         let room = if day.len() > AGENDA_LINES { AGENDA_LINES } else { AGENDA_LINES + 1 };
-        for (FeedDay { feeds, event: o }, lines) in day.iter().zip(share_lines(&needed, room)) {
+        let own = super::cal_feed::own();
+        for (i, (FeedDay { feeds, event: o }, lines)) in day.iter().zip(share_lines(&needed, room)).enumerate() {
+            // (an event a calendar carries as well is the calendar's too: it would only come back)
+            let mine = own.is_some_and(|w| feeds.as_slice() == [w]);
             let when = o.time.map_or_else(|| t!("Tüm gün").to_string(), |t| t.format("%H:%M").to_string());
             col = col.child(
                 h_flex()
@@ -584,6 +654,13 @@ impl CalView {
                     .child(div().flex_1().min_w_0().line_clamp(lines).text_ellipsis().child(o.summary.clone()))
                     .when(!o.location.is_empty(), |d| {
                         d.child(div().max_w(px(PLACE_W)).flex_shrink_0().line_clamp(lines).text_ellipsis().text_color(secondary).child(o.location.clone()))
+                    })
+                    .when(mine, |d| {
+                        let event = o.clone();
+                        d.child(cross(("cal-own", i), look, cx.listener(move |_, _, _, cx| {
+                            super::agenda::remove(&event);
+                            cx.notify();
+                        })))
                     }),
             );
         }
@@ -591,6 +668,48 @@ impl CalView {
             col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().text_color(secondary).child(t!("+{n} daha").replace("{n}", &(day.len() - AGENDA_LINES).to_string())));
         }
         Some(col.into_any_element())
+    }
+
+    /// The user's to-dos and the line to write in (`dock_agenda`).
+    fn render_own(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let input = self.write.as_ref().filter(|_| super::agenda::on())?;
+        let secondary = look.pal.text_secondary().hsla();
+        let hover = look.pal.hover_fill().hsla();
+        let todos = super::agenda::todos();
+        let mut list = v_flex().id("cal-todos").h(px(TODO_H)).flex_shrink_0().overflow_y_scroll();
+        if todos.is_empty() {
+            list = list.child(div().h(px(TODO_LINE_H)).flex().items_center().text_color(secondary).child(t!("Yapılacak bir şey yok")));
+        }
+        for item in todos {
+            let (id, done) = (item.id, item.done);
+            list = list.child(
+                h_flex()
+                    .id(("cal-todo", id as usize))
+                    .h(px(TODO_LINE_H))
+                    .flex_shrink_0()
+                    .px(px(4.))
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(if done { L::SquareCheck } else { L::Square }).size(icon::SM).text_color(if done { look.accent } else { secondary }))
+                    .child(div().flex_1().min_w_0().truncate().when(done, |d| d.line_through().text_color(secondary)).child(item.text))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        super::agenda::toggle(id);
+                        cx.notify();
+                    })),
+            );
+        }
+        let field = h_flex()
+            .h(px(WRITE_H))
+            .flex_shrink_0()
+            .px(px(10.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(hover)
+            .child(crate::text_menu::input(input).appearance(false).font_family(rf_ui::theme::system_font(cx)));
+        Some(v_flex().flex_shrink_0().gap(px(GAP)).child(list).child(field).into_any_element())
     }
 
     fn render_link(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -652,7 +771,8 @@ impl Render for CalView {
             .child(div().h(px(DATE_H)).flex_shrink_0().flex().items_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(labels.long_date().to_owned()))
             .child(self.render_nav(&look, labels, cx))
             .child(self.render_grid(&look, labels, cx))
-            .children(self.render_agenda(&look, window))
+            .children(self.render_agenda(&look, window, cx))
+            .children(self.render_own(&look, cx))
             .child(
                 div()
                     .h(px(TIME_H))
@@ -689,6 +809,8 @@ impl Render for CalView {
                     } else {
                         window.focus_next(cx);
                     }
+                } else if this.writing(window, cx) {
+                    // (the arrows, Home and End move in the line, not in the month)
                 } else if let Some(k) = Key::from_name(key) {
                     cx.stop_propagation();
                     this.model.key(k);

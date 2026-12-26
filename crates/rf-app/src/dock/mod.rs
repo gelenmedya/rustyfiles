@@ -45,6 +45,7 @@ mod backdrop;
 mod band_backdrop;
 mod snow_strip;
 mod bin_feed;
+mod agenda;
 pub(crate) mod cal_feed;
 mod cal_view;
 mod cc_model;
