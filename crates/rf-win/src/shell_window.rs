@@ -792,6 +792,25 @@ fn set_active_folder_with_mode(owner: isize, folder: &Path, names: Vec<String>, 
     unsafe { let _ = PostThreadMessageW(host.thread_id, WM_HOST_SYNC, WPARAM(0), LPARAM(0)); }
 }
 
+/// Updates only the focused item index of the active-folder shell window owned by `owner`,
+/// without copying the file-name list (issue #5660).
+pub fn set_active_focus(owner: isize, focused: Option<usize>) {
+    let guard = ACTIVE_HOST.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(host) = guard.as_ref() else { return };
+    {
+        let mut desired = host.desired.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = desired.as_mut() else { return };
+        if d.owner != owner {
+            return;
+        }
+        d.focused = focused.filter(|&i| i < d.names.len());
+    }
+    if let Some((_, _, view)) = host.current_view.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let mut st = view.lock().unwrap_or_else(|e| e.into_inner());
+        st.focused = focused.filter(|&i| i < st.names.len());
+    }
+}
+
 /// Revokes the active-folder shell window if `owner` is the window that published it.
 pub fn clear_active_folder(owner: isize) {
     let guard = ACTIVE_HOST.lock().unwrap_or_else(|e| e.into_inner());
@@ -1201,6 +1220,16 @@ mod tests {
             let (names2, focused2) = read_order();
             assert_eq!(names2, second_order);
             assert_eq!(focused2, 0);
+
+            // Moving focus updates GetFocusedItem without changing order or letting another owner overwrite it.
+            set_active_focus(owner, Some(2));
+            let (names3, focused3) = read_order();
+            assert_eq!(names3, second_order);
+            assert_eq!(focused3, 2);
+            set_active_focus(owner + 1, Some(0));
+            assert_eq!(fv.GetFocusedItem().unwrap(), 2);
+            set_active_focus(owner, None);
+            assert!(fv.GetFocusedItem().is_err());
 
             CoTaskMemFree(Some(folder_pidl as *const _));
             CoUninitialize();

@@ -1265,6 +1265,7 @@ pub mod shell_window {
     pub fn wait_for_select(_dir: &Path, _timeout: Duration) -> Option<PathBuf> { None }
     pub fn set_select_handler(_handler: impl Fn(PathBuf) + Send + Sync + 'static) {}
     pub fn set_active_folder(_owner: isize, _folder: &Path, _names: Vec<String>, _focused: Option<usize>) {}
+    pub fn set_active_focus(_owner: isize, _focused: Option<usize>) {}
     pub fn clear_active_folder(_owner: isize) {}
 }
 
