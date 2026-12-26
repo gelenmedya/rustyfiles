@@ -243,10 +243,22 @@ impl Island {
             self.hover_notice(false, now_ms);
         }
         let before = self.live.len();
-        self.live.retain(|(a, until)| *until > now_ms || (self.notice_hovered && matches!(a, Activity::AddOn(_))));
+        let mut removed_before_head = 0usize;
+        let orig_head = if self.turns > 0 { self.live.len().saturating_sub(self.turns % self.live.len()) } else { 0 };
+        let mut idx = 0usize;
+        self.live.retain(|(a, until)| {
+            let keep = *until > now_ms || (self.notice_hovered && matches!(a, Activity::AddOn(_)));
+            if !keep && self.turns > 0 && idx < orig_head {
+                removed_before_head += 1;
+            }
+            idx += 1;
+            keep
+        });
         if self.live.is_empty() {
             self.closed = false;
             self.turns = 0;
+        } else if self.turns > 0 {
+            self.turns = self.turns.saturating_sub(removed_before_head).min(self.live.len().saturating_sub(1));
         }
         self.live.len() != before
     }

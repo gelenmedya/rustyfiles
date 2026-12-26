@@ -334,16 +334,17 @@ pub enum MediaEvent {
     DoubleClick,
 }
 
-static MEDIA_EVENTS: std::sync::Mutex<Option<Box<dyn Fn(MediaEvent) + Send>>> = std::sync::Mutex::new(None);
+static MEDIA_EVENTS: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(MediaEvent) + Send + Sync>>> = std::sync::Mutex::new(None);
 
 /// Sends the player's events to `f` (called on the shell STA thread; the newest caller wins).
-pub fn set_media_events(f: impl Fn(MediaEvent) + Send + 'static) {
-    *MEDIA_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+pub fn set_media_events(f: impl Fn(MediaEvent) + Send + Sync + 'static) {
+    *MEDIA_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(f));
 }
 
 fn emit(e: MediaEvent) {
-    if let Some(f) = MEDIA_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        f(e);
+    let cb = MEDIA_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(f) = cb {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(e)));
     }
 }
 
@@ -844,7 +845,7 @@ fn ensure_host_window(kind: HostKind) -> Option<HWND> {
 fn unload(handler: Option<IPreviewHandler>) {
     if let Some(ph) = handler {
         // a handler that stopped answering is let go without a word: Unload and even Release would be calls into it and wait
-        if ph.as_raw() as usize == ABANDONED.load(Ordering::SeqCst) {
+        if ABANDONED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&(ph.as_raw() as usize))) {
             std::mem::forget(ph);
             return;
         }
@@ -859,8 +860,10 @@ fn unload(handler: Option<IPreviewHandler>) {
 /// The types whose preview handler stopped answering while it was shown, this session (lowercase, with the dot). They are not
 /// previewed again: the pane shows what it shows for a type without a handler.
 static HUNG_TYPES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-/// The handler that stopped answering (its interface pointer): [`unload`] lets it go without calling it.
-static ABANDONED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The handlers that stopped answering (their interface pointers): [`unload`] lets them go without calling them.
+static ABANDONED: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+/// Guards cross-thread detach against host destruction.
+static DETACH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// How long a handler's window may take to answer before it counts as stopped (Windows itself calls a window hung after 5 s).
 const ANSWER_WITHIN_MS: u32 = 5000;
 /// How often a shown handler is asked.
@@ -895,14 +898,22 @@ fn watch_shown(epoch: u64, host: HWND, handler: usize, path: &Path) {
             if handler_windows(host).into_iter().all(answers) {
                 continue;
             }
-            if GEN.load(Ordering::SeqCst) != epoch {
+            if GEN.compare_exchange(epoch, epoch.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 return;
             }
             log::warn!("preview: the handler for {kind} files stopped answering; its preview is put away and {kind} files are not previewed again until rustyfiles restarts");
-            HUNG_TYPES.lock().unwrap_or_else(|e| e.into_inner()).push(kind.clone());
-            ABANDONED.store(handler, Ordering::SeqCst);
-            GEN.fetch_add(1, Ordering::SeqCst);
-            unsafe { detach_window(host) };
+            {
+                let mut hung = HUNG_TYPES.lock().unwrap_or_else(|e| e.into_inner());
+                if !hung.contains(&kind) {
+                    hung.push(kind.clone());
+                }
+            }
+            ABANDONED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::collections::HashSet::new).insert(handler);
+            if let Ok(_g) = DETACH_LOCK.try_lock()
+                && SHOWN.load(Ordering::SeqCst) == host.0 as isize
+            {
+                unsafe { detach_window(host) };
+            }
             return;
         }
     });
@@ -1226,7 +1237,10 @@ fn load(hwnd: HWND, path: &Path, rect: RECT, colors: &Colors) -> Option<IPreview
             // the sheet). Once more with the host shown off the screen, still unowned and not activated, so the rule of the hidden
             // host (issue 471) holds for every handler that takes it; `attach_and_position` then brings it over the pane.
             show_off_screen(hwnd, r.right, r.bottom);
-            ph.DoPreview().ok()?;
+            if ph.DoPreview().is_err() {
+                detach_window(hwnd);
+                return None;
+            }
         }
         Some(ph)
     }
@@ -1366,6 +1380,7 @@ pub fn owner_closed(owner: isize) {
 }
 
 fn destroy_host(old: Host) {
+    let _g = DETACH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { detach_window(old.hwnd) };
     unload(old.handler);
     if let Some(p) = old.player {
@@ -1738,7 +1753,7 @@ mod watch_tests {
         }
         assert!(super::stopped_answering(path), "the type is marked");
         assert_ne!(super::GEN.load(std::sync::atomic::Ordering::SeqCst), epoch, "the shown generation ended");
-        assert_eq!(super::ABANDONED.load(std::sync::atomic::Ordering::SeqCst), 0x1234, "the handler is let go");
+        assert!(super::ABANDONED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&0x1234)), "the handler is let go");
     }
 
     /// A hole is cut only where it lies on the host, and in the host's own coordinates; one beside it cuts nothing.

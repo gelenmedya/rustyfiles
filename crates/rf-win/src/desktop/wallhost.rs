@@ -231,6 +231,7 @@ static RAISED_AFTER: AtomicIsize = AtomicIsize::new(0);
 
 struct HostHandle {
     join: Option<std::thread::JoinHandle<()>>,
+    stop_requested: std::sync::Arc<AtomicBool>,
 }
 
 static HOST: Mutex<Option<HostHandle>> = Mutex::new(None);
@@ -516,6 +517,9 @@ pub fn sync(enabled: bool) -> bool {
 /// Stops the shell-mode wallpaper host and destroys its windows. Safe to call when already stopped.
 pub fn stop() {
     let handle = host_lock().take();
+    if let Some(ref hh) = handle {
+        hh.stop_requested.store(true, Ordering::Release);
+    }
     let h = PROGMAN_HWND.swap(0, Ordering::AcqRel);
     WORKER_HWND.store(0, Ordering::Release);
     FLOOR_HWND.store(0, Ordering::Release);
@@ -570,14 +574,16 @@ fn ensure_started() {
     LAYOUT_CODE.store(layout.code(), Ordering::Release);
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<isize, String>>();
+    let stop_requested = std::sync::Arc::new(AtomicBool::new(false));
+    let thread_stop = stop_requested.clone();
     let spawned = std::thread::Builder::new().name("rf-wallhost".into()).spawn(move || {
-        run_thread(layout, ready_tx);
+        run_thread(layout, ready_tx, thread_stop);
     });
     match spawned {
         Ok(join) => match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(hwnd)) => {
                 log::info!("wallhost: started ({layout:?}, build {build:?}, progman {hwnd:#x})");
-                *g = Some(HostHandle { join: Some(join) });
+                *g = Some(HostHandle { join: Some(join), stop_requested });
             }
             Ok(Err(why)) => {
                 log::warn!("wallhost: could not start: {why}");
@@ -585,7 +591,7 @@ fn ensure_started() {
             }
             Err(e) => {
                 log::warn!("wallhost: timed out waiting for startup: {e}");
-                *g = Some(HostHandle { join: Some(join) });
+                *g = Some(HostHandle { join: Some(join), stop_requested });
             }
         },
         Err(e) => {
@@ -695,7 +701,7 @@ fn make_defview(parent: HWND, hinst: HINSTANCE) {
     }
 }
 
-fn run_thread(layout: HostLayout, ready_tx: std::sync::mpsc::Sender<Result<isize, String>>) {
+fn run_thread(layout: HostLayout, ready_tx: std::sync::mpsc::Sender<Result<isize, String>>, stop_requested: std::sync::Arc<AtomicBool>) {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -740,6 +746,17 @@ fn run_thread(layout: HostLayout, ready_tx: std::sync::mpsc::Sender<Result<isize
 
     make_defview(progman, hinst);
 
+    if stop_requested.load(Ordering::Acquire) {
+        let _ = ready_tx.send(Err("stopped before startup completed".into()));
+        unsafe {
+            let _ = DestroyWindow(progman);
+            let _ = UnregisterClassW(CLASS_DEFVIEW, Some(hinst));
+            let _ = UnregisterClassW(CLASS_WORKERW, Some(hinst));
+            let _ = UnregisterClassW(CLASS_PROGMAN, Some(hinst));
+        }
+        return;
+    }
+
     PROGMAN_HWND.store(progman.0 as isize, Ordering::Release);
     unsafe {
         // HWND_TOP is rewritten by progman_proc's WM_WINDOWPOSCHANGING into either directly above
@@ -751,10 +768,12 @@ fn run_thread(layout: HostLayout, ready_tx: std::sync::mpsc::Sender<Result<isize
     // Sucrose, Rainmeter) on a separate thread so this thread enters GetMessageW immediately and
     // answers incoming 0x052C messages without delay.
     #[cfg(not(test))]
-    let _ = std::thread::Builder::new().name("rf-wallhost-announce".into()).spawn(announce_desktop_ready);
+    if !stop_requested.load(Ordering::Acquire) {
+        let _ = std::thread::Builder::new().name("rf-wallhost-announce".into()).spawn(announce_desktop_ready);
+    }
 
     let mut msg = MSG::default();
-    loop {
+    while !stop_requested.load(Ordering::Acquire) {
         let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
         if r.0 <= 0 {
             break;
@@ -1353,7 +1372,7 @@ mod tests {
     fn sibling_host_look() {
         LAYOUT_CODE.store(HostLayout::SiblingWorkerW.code(), Ordering::Release);
         let (tx, rx) = std::sync::mpsc::channel();
-        let join = std::thread::spawn(move || run_thread(HostLayout::SiblingWorkerW, tx));
+        let join = std::thread::spawn(move || run_thread(HostLayout::SiblingWorkerW, tx, std::sync::Arc::new(AtomicBool::new(false))));
         let progman = HWND(rx.recv_timeout(Duration::from_secs(3)).expect("the host answers").expect("the host starts") as *mut _);
         assert!(has_child_defview(progman), "before 0x052C SHELLDLL_DefView is in Progman");
         let spawn = || unsafe { SendMessageTimeoutW(progman, WM_SPAWN_WORKER, WPARAM(0xD), LPARAM(0x1), SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, None) };

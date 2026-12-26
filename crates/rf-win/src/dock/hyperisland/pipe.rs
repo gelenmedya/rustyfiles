@@ -116,7 +116,11 @@ fn listen(name: &str, post: impl FnMut(Request) + Send + 'static) -> io::Result<
                 if pipe.connect().await.is_ok() {
                     serve_one(&mut pipe, &shared).await;
                 }
-                if pipe.disconnect().is_err() {
+                if let Err(e) = pipe.disconnect() {
+                    if e.raw_os_error() == Some(windows::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED.0 as i32) {
+                        continue;
+                    }
+                    log::warn!("hyperisland pipe instance retired: {e}");
                     // A failed instance must not spin on a broken handle.
                     break;
                 }

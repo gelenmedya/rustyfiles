@@ -331,8 +331,10 @@ pub fn transfer_news(
             Some(OpPhase::Failed(why)) => out.push(Event::Push(Activity::Transfer { title, fraction: None, state: TransferState::Failed(why) })),
             _ => {}
         }
-    } else if let Some((id, _)) = w.seen
+    }
+    if let Some((id, _)) = w.seen
         && newest != Some(id)
+        && w.shown.as_ref().map(|(s, _)| *s) != Some(id)
         && let Some(OpPhase::Failed(why)) = phase(id)
     {
         out.push(Event::Push(Activity::Transfer { title: crate::t!("İşlem başarısız oldu").to_string(), fraction: None, state: TransferState::Failed(why) }));
