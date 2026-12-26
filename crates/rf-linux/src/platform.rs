@@ -4343,6 +4343,7 @@ pub mod look {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
+        pub fn comparison_picture(_path: &Path, _max_side: u32) -> Option<Bgra> { None }
         pub fn decode_raw_detail(
             _path: &Path,
             _max_side: u32,
