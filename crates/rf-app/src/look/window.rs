@@ -358,7 +358,7 @@ impl LookWindow {
             self.apply(prepared, resize, window, cx);
             return;
         }
-        if rf_win::drives::slow_to_read(&self.path) {
+        if self.hover_mode || rf_win::drives::slow_to_read(&self.path) {
             self.load_in_background(resize, window, cx);
             return;
         }
@@ -387,6 +387,7 @@ impl LookWindow {
                     return;
                 }
                 this.busy = false;
+                viewer.set_hover_mode(this.hover_mode);
                 let prepared = viewer.prepare(&probe, cx);
                 this.viewer = viewer;
                 this.apply(prepared, resize, window, cx);
