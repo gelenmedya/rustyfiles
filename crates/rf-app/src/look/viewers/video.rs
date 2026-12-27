@@ -81,6 +81,7 @@ pub struct VideoViewer {
     view: Option<Entity<MediaView>>,
     /// The file opened off the UI thread (a network drive), see `Viewer::loader`.
     opened: Option<Opened>,
+    hover: bool,
 }
 
 /// The window a video asks for: its picture (pixel aspect applied) with the title bar above and
@@ -200,11 +201,15 @@ impl Viewer for VideoViewer {
     fn take_loaded(&mut self, loaded: crate::look::viewer::Loaded) {
         self.opened = loaded.downcast::<Opened>().ok().map(|o| *o);
     }
+    fn set_hover_mode(&mut self, hover: bool) {
+        self.hover = hover;
+    }
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         // yalnız dizin okunur (hızlı); ilk karenin çözülebildiği arka planda denenir (MediaView::new)
         let Opened(kind, prepared) = self.opened.take().unwrap_or_else(|| open_media(&f.path));
         let path = f.path.clone();
-        self.view = Some(cx.new(|cx| MediaView::new(path, kind, cx)));
+        let hover = self.hover;
+        self.view = Some(cx.new(|cx| MediaView::new(path, kind, hover, cx)));
         prepared
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
@@ -311,6 +316,7 @@ pub struct MediaView {
     target: (u32, u32),
     volume: f32,
     muted: bool,
+    autoplay: bool,
     looping: bool,
     controls: bool,
     hovered_controls: bool,
@@ -358,9 +364,12 @@ pub struct MediaView {
 }
 
 impl MediaView {
-    fn new(path: PathBuf, kind: Kind, cx: &mut Context<Self>) -> Self {
+    fn new(path: PathBuf, kind: Kind, hover: bool, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<LookSettings>();
-        let (volume, looping, muted) = (s.look_volume.clamp(0.0, 1.0), s.look_loop, s.look_muted);
+        let is_audio = matches!(kind, Kind::Audio(_));
+        let (volume, looping) = (s.look_volume.clamp(0.0, 1.0), s.look_loop);
+        let muted = s.look_muted || (hover && !is_audio);
+        let autoplay = !(hover && is_audio);
         let mut v = Self {
             path: path.clone(),
             video: false,
@@ -375,6 +384,7 @@ impl MediaView {
             target: (0, 0),
             volume,
             muted,
+            autoplay,
             looping,
             controls: true,
             hovered_controls: false,
@@ -445,7 +455,9 @@ impl MediaView {
                 p.set_volume(volume);
                 p.set_mute(self.muted);
                 p.set_loop(looping);
-                p.play();
+                if self.autoplay {
+                    p.play();
+                }
                 self.player = Some(p);
                 self.tick(cx);
             }
