@@ -399,7 +399,7 @@ impl Render for InfoView {
         if self.show_contents && self.folder.is_some() {
             let list_body: AnyElement = match &self.children {
                 None => div().p_3().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
-                Some((items, _)) if items.is_empty() => div().p_3().text_sm().text_color(p.text_secondary).child(t!("Empty folder")).into_any_element(),
+                Some((items, _)) if items.is_empty() => div().p_3().text_sm().text_color(p.text_secondary).child(t!("Bu klasör boş")).into_any_element(),
                 Some((items, more)) => {
                     let mut rows: Vec<AnyElement> = items
                         .iter()
