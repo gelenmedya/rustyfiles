@@ -1317,7 +1317,12 @@ impl DesktopView {
                         return;
                     }
                     let hwnd = crate::look::window::hwnd_of(window);
-                    if *hovered && this.renaming.is_none() && this.drag.is_none() && !crate::fluent_menu::is_open(cx) {
+                    if *hovered
+                        && this.renaming.is_none()
+                        && this.drag.is_none()
+                        && !crate::fluent_menu::is_open(cx)
+                        && !crate::hover_tip::other_window_at_cursor(hwnd)
+                    {
                         if let Some(path) = this.path_of(&id_hover) {
                             crate::hover_tip::hover_desktop_item(hwnd, path, window.scale_factor(), cx);
                         }
