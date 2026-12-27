@@ -186,6 +186,102 @@ pub fn picture_own_format<'a>(exts: impl IntoIterator<Item = &'a str>) -> Option
     formats.all(|f| f == Some(first)).then_some(first)
 }
 
+/// Whether every one of these files can be written again in its own format at another size ("Resize"). Not an icon file: it holds
+/// several sizes of its own, on squares.
+pub fn resizable<'a>(exts: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut exts = exts.into_iter().peekable();
+    exts.peek().is_some() && exts.all(|e| PictureFormat::of_ext(e).is_some_and(|f| f != PictureFormat::Ico))
+}
+
+/// How a picture meets a size of another shape than its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Fit {
+    /// The whole picture in its own proportions, as big as the size allows: one side can come out shorter.
+    #[default]
+    Inside,
+    /// Exactly the size, in the picture's own proportions: what is too much is cut off evenly at both ends.
+    Crop,
+    /// Exactly the size, the proportions given up.
+    Stretch,
+}
+
+/// A size asked for in pixels. Unlike [`PictureOptions::max_side`] it also makes a small picture bigger: it was typed, so it is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PictureSize {
+    /// `None`: whatever goes with the height in the picture's own proportions.
+    pub width: Option<u32>,
+    /// `None`: whatever goes with the width in the picture's own proportions.
+    pub height: Option<u32>,
+    pub fit: Fit,
+}
+
+impl PictureSize {
+    /// The longest side that can be asked for. A picture this big on both sides is 400 MB while it is worked on.
+    pub const MAX: u32 = 10_000;
+
+    /// The part of a `w` x `h` picture that is used, and the size it is made.
+    fn shape(self, w: u32, h: u32) -> (Part, (u64, u64)) {
+        // (`v` by `num` / `den`, rounded, never zero)
+        let scale = |v: u32, num: u32, den: u32| ((u64::from(v) * u64::from(num) + u64::from(den) / 2) / u64::from(den)).max(1);
+        let whole = Part { x: 0, y: 0, w, h };
+        let by_width = |a: u32| (u64::from(a), scale(h, a, w));
+        let by_height = |b: u32| (scale(w, b, h), u64::from(b));
+        let (a, b) = match (self.width, self.height) {
+            (None, None) => return (whole, (u64::from(w), u64::from(h))),
+            (Some(a), None) => return (whole, by_width(a.max(1))),
+            (None, Some(b)) => return (whole, by_height(b.max(1))),
+            (Some(a), Some(b)) => (a.max(1), b.max(1)),
+        };
+        let exact = (u64::from(a), u64::from(b));
+        // whether the picture is wider, for its height, than the size
+        let wider = u64::from(w) * u64::from(b) > u64::from(a) * u64::from(h);
+        match self.fit {
+            Fit::Stretch => (whole, exact),
+            Fit::Inside => (whole, if wider { by_width(a) } else { by_height(b) }),
+            Fit::Crop if wider => {
+                let cut = scale(h, a, b).min(u64::from(w)) as u32;
+                (Part { x: (w - cut) / 2, w: cut, ..whole }, exact)
+            }
+            Fit::Crop => {
+                let cut = scale(w, b, a).min(u64::from(h)) as u32;
+                (Part { y: (h - cut) / 2, h: cut, ..whole }, exact)
+            }
+        }
+    }
+}
+
+/// A rectangle of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Part {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Part {
+    /// This part of `img`; `img` itself when it is all of it.
+    fn of<P: image::Pixel<Subpixel: 'static> + 'static>(self, img: image::ImageBuffer<P, Vec<P::Subpixel>>) -> image::ImageBuffer<P, Vec<P::Subpixel>> {
+        if (self.w, self.h) == img.dimensions() { img } else { image::imageops::crop_imm(&img, self.x, self.y, self.w, self.h).to_image() }
+    }
+}
+
+/// The part of a `w` x `h` picture that `options` put into a file of `format`, and the size it gets there: the size asked for, or
+/// the picture's own fitted into the longest side that was asked for and the format allows.
+pub(crate) fn shape(w: u32, h: u32, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<(Part, (u32, u32))> {
+    if let Some(size) = options.size {
+        let (part, (nw, nh)) = size.shape(w, h);
+        // (a long strip given only its short side)
+        ensure!(nw.max(nh) <= u64::from(PictureSize::MAX.max(w).max(h)), "the picture would be {nw} x {nh} pixels, too big");
+        return Ok((part, (nw as u32, nh as u32)));
+    }
+    let limit = match (options.max_side, format.max_side()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    Ok((Part { x: 0, y: 0, w, h }, limit.map_or((w, h), |m| fitted(w, h, m.max(1)))))
+}
+
 /// How a picture is written.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PictureOptions {
@@ -193,6 +289,8 @@ pub struct PictureOptions {
     pub quality: u8,
     /// The longest side of the result; a bigger picture is made smaller, a smaller one is left as it is. `None`: the picture's own.
     pub max_side: Option<u32>,
+    /// A width and height asked for; `max_side` is then not looked at.
+    pub size: Option<PictureSize>,
     /// What shows through where the picture is see-through, for a format that cannot be (JPEG, BMP).
     pub background: [u8; 3],
     /// What of the source's EXIF goes into the result (JPEG, PNG and WebP hold it; the others get none).
@@ -203,7 +301,7 @@ pub struct PictureOptions {
 
 impl Default for PictureOptions {
     fn default() -> Self {
-        Self { quality: 90, max_side: None, background: [255, 255, 255], metadata: Metadata::Remove, first_frame_only: false }
+        Self { quality: 90, max_side: None, size: None, background: [255, 255, 255], metadata: Metadata::Remove, first_frame_only: false }
     }
 }
 
@@ -288,19 +386,14 @@ pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &Pic
 /// [`encode_picture`] with the source's EXIF note (made ready by [`prepare_exif`]) for the formats that hold one: JPEG, PNG, WebP.
 pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
     picture.check()?;
-    // the size: what was asked for, inside what the format allows
-    let limit = match (options.max_side, format.max_side()) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let (w, h) = limit.map_or((picture.width, picture.height), |m| fitted(picture.width, picture.height, m.max(1)));
-    let smaller;
+    let (part, (w, h)) = shape(picture.width, picture.height, format, options)?;
+    let changed;
     let rgba: &[u8] = if (w, h) == (picture.width, picture.height) {
         picture.rgba
     } else {
         let src = image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba.to_vec()).context("the picture's data does not fit its size")?;
-        smaller = resized(&src, w, h, image::imageops::FilterType::CatmullRom).into_raw();
-        &smaller
+        changed = resized(&part.of(src), w, h, image::imageops::FilterType::CatmullRom).into_raw();
+        &changed
     };
     let solid = opaque(rgba);
     // three channels where the format has no transparency or the picture has none; four otherwise
@@ -528,6 +621,53 @@ mod tests {
         let small = encode_picture(Picture { width: w, height: h, rgba: &rgba }, PictureFormat::Png, &PictureOptions { max_side: Some(60), ..Default::default() }).unwrap();
         let back = image::load_from_memory(&small).unwrap();
         assert_eq!((back.width(), back.height()), (60, 30));
+    }
+
+    #[test]
+    fn a_typed_size_is_met_in_the_way_that_was_chosen() {
+        let shape = |w, h, width, height, fit| PictureSize { width, height, fit }.shape(w, h);
+        let whole = |w, h| Part { x: 0, y: 0, w, h };
+        let (a, b) = (Some(100), Some(100));
+        assert_eq!(shape(1920, 1080, a, b, Fit::Inside), (whole(1920, 1080), (100, 56)));
+        assert_eq!(shape(1080, 1920, a, b, Fit::Inside), (whole(1080, 1920), (56, 100)));
+        assert_eq!(shape(1920, 1080, a, b, Fit::Stretch), (whole(1920, 1080), (100, 100)));
+        assert_eq!(shape(1920, 1080, a, b, Fit::Crop), (Part { x: 420, y: 0, w: 1080, h: 1080 }, (100, 100)));
+        assert_eq!(shape(1080, 1920, a, b, Fit::Crop), (Part { x: 0, y: 420, w: 1080, h: 1080 }, (100, 100)));
+        // one side alone brings the other with it, whatever the fit
+        assert_eq!(shape(1920, 1080, Some(960), None, Fit::Crop), (whole(1920, 1080), (960, 540)));
+        assert_eq!(shape(1920, 1080, None, Some(540), Fit::Stretch), (whole(1920, 1080), (960, 540)));
+        // a small picture is made bigger; no side is ever zero
+        assert_eq!(shape(50, 25, a, b, Fit::Inside).1, (100, 50));
+        assert_eq!(shape(10_000, 1, a, b, Fit::Inside).1, (100, 1));
+        assert_eq!(shape(1, 10_000, a, b, Fit::Crop).0, Part { x: 0, y: 4999, w: 1, h: 1 });
+    }
+
+    #[test]
+    fn a_resized_file_has_the_size_and_a_cropped_one_keeps_the_middle() {
+        // red, green and blue thirds
+        let (w, h) = (90, 30);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]][(i % w / 30) as usize]).collect();
+        let size = |width, height, fit| PictureOptions { quality: 100, size: Some(PictureSize { width, height, fit }), ..Default::default() };
+        let picture = Picture { width: w, height: h, rgba: &rgba };
+        for f in [PictureFormat::Png, PictureFormat::Jpeg, PictureFormat::Webp, PictureFormat::Bmp, PictureFormat::Tiff, PictureFormat::Gif, PictureFormat::Qoi] {
+            let bytes = encode_picture(picture, f, &size(Some(20), Some(20), Fit::Crop)).unwrap();
+            let back = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            assert_eq!(back.dimensions(), (20, 20), "{}", f.label());
+            assert!(back.pixels().all(|p| p[1] > 200 && p[0] < 60 && p[2] < 60), "{}: only the green middle", f.label());
+        }
+        let stretched = image::load_from_memory(&encode_picture(picture, PictureFormat::Png, &size(Some(30), Some(60), Fit::Stretch)).unwrap()).unwrap().to_rgb8();
+        assert_eq!(stretched.dimensions(), (30, 60));
+        assert!(stretched.get_pixel(2, 30)[0] > 200 && stretched.get_pixel(27, 30)[2] > 200, "both ends are still there");
+        // a strip given only its short side would be endless
+        let strip = [255u8; 4 * 2000];
+        assert!(encode_picture(Picture { width: 2000, height: 1, rgba: &strip }, PictureFormat::Png, &size(None, Some(100), Fit::Inside)).is_err());
+    }
+
+    #[test]
+    fn only_pictures_that_can_be_written_as_they_are_can_be_resized() {
+        assert!(resizable(["png"]) && resizable(["jpg", "png", "webp"]), "a mixed selection: each stays what it is");
+        assert!(!resizable([]) && !resizable(["png", "txt"]));
+        assert!(!resizable(["heic"]) && !resizable(["svg"]) && !resizable(["ico"]));
     }
 
     #[test]

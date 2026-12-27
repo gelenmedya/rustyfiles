@@ -984,6 +984,11 @@ impl FolderView {
         if mp.convert && !in_archive && let Some(rows) = convert_rows(items) {
             v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), rows));
         }
+        // pictures at a typed size, each in the format it has
+        if mp.convert && !in_archive && crate::resize_dialog::takes(items) {
+            let items = items.to_vec();
+            v.push(Item::action(t!("Boyutlandır…"), icon(L::Ruler), move |window, cx| crate::resize_dialog::show(items.clone(), window, cx)));
+        }
         // a .torrent file, with HyperDownload installed: downloaded next to it
         if items.len() == 1
             && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
