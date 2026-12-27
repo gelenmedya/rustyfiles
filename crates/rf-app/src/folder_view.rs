@@ -8843,7 +8843,7 @@ impl FolderView {
         let Some(&ei) = self.visible.get(vi) else { return };
         let path = self.path_of(ei);
         let s = cx.global::<crate::settings::Settings>();
-        if s.item_hover_details && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() && !self.sync_icon_pointed(vi) {
+        if (s.item_hover_details || s.item_hover_preview) && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() && !self.sync_icon_pointed(vi) {
             let entry = self.entries[ei as usize].clone();
             let folder_size = path.as_ref().filter(|_| entry.is_dir()).and_then(|p| self.hover_size_text(p, cx));
             let media: HoverMedia = path
