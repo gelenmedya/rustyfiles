@@ -1308,11 +1308,33 @@ impl DesktopView {
         if !ghost {
             let accepts = self.accepts_of_item(it);
             let takes = self.takes_files(it, accepts);
-            let (id1, id2) = (id.clone(), id.clone());
+            let (id1, id2, id_hover) = (id.clone(), id.clone(), id.clone());
             el = el
                 .when(nlines > label::NORMAL_LINES, |d| d.block_mouse_except_scroll())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_tile_down(&id1, ev, window, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.on_tile_right(&id2, window, cx)));
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    let s = cx.global::<crate::settings::Settings>();
+                    if !s.item_hover_preview || !s.item_hover_preview_desktop {
+                        return;
+                    }
+                    let hwnd = crate::look::window::hwnd_of(window);
+                    if *hovered && this.renaming.is_none() && this.drag.is_none() && !crate::fluent_menu::is_open(cx) {
+                        if let Some(path) = this.path_of(&id_hover) {
+                            crate::hover_tip::hover_desktop_item(hwnd, path, window.scale_factor(), cx);
+                        }
+                    } else if let Some(path) = this.path_of(&id_hover) {
+                        crate::hover_tip::hover_leave((hwnd, path.to_string_lossy().into_owned()), cx);
+                    } else {
+                        crate::hover_tip::hover(None, cx);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    crate::hover_tip::press(cx);
+                    this.on_tile_down(&id1, ev, window, cx);
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    crate::hover_tip::press(cx);
+                    this.on_tile_right(&id2, window, cx);
+                }));
             // (a folder that would refuse the files is not lit as a target: the drop falls through to the desktop's own decision, which
             // says why)
             if takes {
