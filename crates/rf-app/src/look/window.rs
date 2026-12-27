@@ -89,6 +89,10 @@ pub struct LookWindow {
     user_size: Option<(f32, f32)>,
     /// Az önce biz boyutladık: bu süre içindeki boyut değişikliği bizimdir, kullanıcının değil.
     resizing_until: Option<std::time::Instant>,
+    pub(crate) hover_mode: bool,
+    pub(crate) hover_ratio: Option<f32>,
+    pub(crate) hover_cursor: Option<(f32, f32)>,
+    hover_leave_task: Option<Task<()>>,
 }
 
 /// Decision for the fallback foreground watcher that runs while a preview has not yet been active
@@ -330,6 +334,10 @@ impl LookWindow {
             programmatic: (0.0, 0.0),
             user_size: None,
             resizing_until: None,
+            hover_mode: false,
+            hover_ratio: None,
+            hover_cursor: None,
+            hover_leave_task: None,
         };
         let b = window.bounds();
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
@@ -394,13 +402,14 @@ impl LookWindow {
         let keep_user_size = self.user_size.is_some() && prepared.resizable;
         let mut draw_after_resize = false;
         // Fitting the next file would resize the maximized window itself (issue 2002).
-        if resize && !window.is_fullscreen() && !window.is_maximized() && !keep_user_size {
+        if (resize || self.hover_mode) && !window.is_fullscreen() && !window.is_maximized() && !keep_user_size {
             let b = window.bounds();
             let cur = (f32::from(b.size.width), f32::from(b.size.height));
             // (a size the user dragged to is recorded by the bounds observer, see `new`)
             let w = rf_win::look::win::work_area_of(self.hwnd);
             let work = Rect { x: w[0], y: w[1], w: w[2], h: w[3] };
-            let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
+            let ratio = self.hover_ratio.unwrap_or(prepared.fit_ratio);
+            let size = geometry::fit(prepared.preferred, work, ratio);
             // The window as `set_rect` places it: its OUTER rectangle. GPUI's bounds are the client area (WM_MOVE / WM_SIZE), which
             // lacks the invisible resize border at the bottom, so its middle lay a few pixels above the window's: every picture moved
             // the window up by that much, until it reached the top edge and snapped to it (a Discord report, 1.0.5: "it glues to the
@@ -411,7 +420,11 @@ impl LookWindow {
                 None => Rect { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: cur.0, h: cur.1 },
             };
             // (the size is the client area's: the window's own frame is added, see `outer_for_client`)
-            let r = geometry::relocate(old, geometry::outer_for_client(size, old, cur), work);
+            let outer = geometry::outer_for_client(size, old, cur);
+            let r = match (self.hover_mode, self.hover_cursor) {
+                (true, Some(cursor)) => geometry::place_hover(cursor, outer, work),
+                _ => geometry::relocate(old, outer, work),
+            };
             self.resizing_until = Some(std::time::Instant::now() + Duration::from_millis(400));
             // Not from inside this update: SetWindowPos delivers the new size at once, while the
             // app is still borrowed, and GPUI drops it ("handling resize: RefCell already
@@ -495,6 +508,10 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_mode = false;
+        self.hover_ratio = None;
+        self.hover_cursor = None;
+        self.hover_leave_task = None;
         self.path = path;
         self.other = None;
         // Another picture in the same window keeps the window as it is: stepping through a folder resized (and re-centred) it on every
@@ -503,6 +520,56 @@ impl LookWindow {
         // file's size; a maximized window and a size the user dragged to are kept all the same (`apply`).
         let fit = cx.global::<LookSettings>().look_fit_each_file;
         self.reload_viewer(fit, window, cx);
+    }
+
+    pub(crate) fn set_hover_path(&mut self, path: PathBuf, cursor: (f32, f32), ratio: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_mode = true;
+        self.hover_ratio = Some(ratio);
+        self.hover_cursor = Some(cursor);
+        self.hover_leave_task = None;
+        self.user_size = None;
+        if self.path == path && self.other.is_none() {
+            return;
+        }
+        self.path = path;
+        self.other = None;
+        self.reload_viewer(true, window, cx);
+    }
+
+    pub(crate) fn request_hover_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hover_mode || self.pinned {
+            return;
+        }
+        let cursor_in_self = |hwnd: isize| -> bool {
+            if let (Some((cx_px, cy_px)), Some((r, _))) = (rf_win::dock::panel::cursor(), rf_win::window::rect(hwnd)) {
+                cx_px >= r[0] && cx_px <= r[2] && cy_px >= r[1] && cy_px <= r[3]
+            } else {
+                false
+            }
+        };
+        if !cursor_in_self(self.hwnd) {
+            self.hover_leave_task = None;
+            window.remove_window();
+            return;
+        }
+        if self.hover_leave_task.is_some() {
+            return;
+        }
+        let hwnd = self.hwnd;
+        self.hover_leave_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                if !cursor_in_self(hwnd) {
+                    let _ = this.update_in(cx, |this, window, _| {
+                        this.hover_leave_task = None;
+                        if this.hover_mode && !this.pinned {
+                            window.remove_window();
+                        }
+                    });
+                    break;
+                }
+            }
+        }));
     }
 
     /// Shows two files side by side; the next `set_path` goes back to one.
