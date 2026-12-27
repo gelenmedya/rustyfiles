@@ -286,6 +286,7 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
     super::panel::close(CloseCause::Chosen, cx);
     super::island_menu::close(CloseCause::ForegroundLost, cx);
     super::app_menu::close(CloseCause::ForegroundLost, cx);
+    super::drawer_popup::close(CloseCause::ForegroundLost, cx);
 
     host::set_active(mon, cx);
     let Some(basis) = basis_of(mon, cx) else {

@@ -739,7 +739,7 @@ fn open_anything(cx: &App) -> bool {
     let keep_thin = window_titles() || cx.try_global::<Settings>().is_some_and(|s| (s.dock_thin_when_maximized && s.dock_keep_thin_on_hover) || s.dock_middle_low);
     popup_grows_thin(
         keep_thin,
-        super::app_menu::is_open(cx),
+        super::app_menu::is_open(cx) || super::drawer_popup::is_open(cx),
         super::island_menu::is_open_on(host::Kind::Middle, cx),
         super::hover_preview::is_shown(cx),
     ) || super::panel::shared_start_open(cx)

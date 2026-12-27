@@ -30,6 +30,7 @@ pub fn start(launch: &Launch) -> anyhow::Result<()> {
         Launch::Link(p) => open_with_shell(p.as_os_str(), "", None),
         Launch::Exe { path, args } => open_with_shell(path.as_os_str(), args, path.parent()),
         Launch::Packaged(id) => start_packaged(id),
+        Launch::Drawer { .. } => anyhow::bail!("drawers open as a popup, not a process"),
     }
 }
 
@@ -99,6 +100,7 @@ pub fn open_files(launch: &Launch, files: &[std::path::PathBuf]) -> anyhow::Resu
                 _ => open_with_shell(lnk.as_os_str(), &quoted, None),
             }
         }
+        Launch::Drawer { .. } => anyhow::bail!("cannot open files with a drawer"),
     }
 }
 
@@ -641,7 +643,7 @@ pub fn resolve_tray_chat_program(launch: &Launch) -> Option<std::path::PathBuf> 
             let info = super::pins::read_link(lnk)?;
             is_tray_chat_program(&info.target).then_some(info.target)
         }
-        Launch::Packaged(_) => None,
+        Launch::Packaged(_) | Launch::Drawer { .. } => None,
     }
 }
 

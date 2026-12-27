@@ -14,6 +14,8 @@ pub enum Launch {
     Exe { path: PathBuf, args: String },
     /// A packaged (Store) app by its AppUserModelID.
     Packaged(String),
+    /// A user-created drawer holding pinned apps on the middle dock.
+    Drawer { id: String, items: Vec<PinnedApp> },
 }
 
 impl Launch {
@@ -22,7 +24,7 @@ impl Launch {
     pub fn file(&self) -> Option<&std::path::Path> {
         match self {
             Launch::Link(p) | Launch::Exe { path: p, .. } => Some(p),
-            Launch::Packaged(_) => None,
+            Launch::Packaged(_) | Launch::Drawer { .. } => None,
         }
     }
 }
@@ -152,10 +154,31 @@ impl DockApp {
     }
 }
 
+/// A manual drawer of pinned apps on the middle island.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockDrawer {
+    pub id: String,
+    pub name: String,
+    pub icon: IconSource,
+    pub apps: Vec<DockApp>,
+}
+
+impl DockDrawer {
+    pub fn any_running(&self) -> bool {
+        self.apps.iter().any(DockApp::running)
+    }
+
+    pub fn any_active(&self) -> bool {
+        self.apps.iter().any(|a| a.active)
+    }
+}
+
 /// An item of the middle island, left to right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DockItem {
     App(DockApp),
+    /// A user-created drawer of pinned apps.
+    Drawer(DockDrawer),
     /// The thin line between the apps and the places.
     Separator,
     Place(Place),
@@ -455,8 +478,7 @@ pub fn merge(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: i
 /// whose saved `icon` in `dock-pins.json` pointed at a previously chosen `.ico` file (issue #4891).
 fn apply_own_app_icon(items: &mut [DockItem], own: Option<Option<IconSource>>) {
     let Some(chosen) = own else { return };
-    for item in items {
-        let DockItem::App(app) = item else { continue };
+    let apply_one = |app: &mut DockApp| {
         let own_exe = match &app.launch {
             Some(Launch::Exe { path, .. }) if super::linkicon::is_own_program(path) => Some(path.clone()),
             _ => match &app.icon {
@@ -467,11 +489,18 @@ fn apply_own_app_icon(items: &mut [DockItem], own: Option<Option<IconSource>>) {
                 }
             },
         };
-        let Some(exe) = own_exe else { continue };
+        let Some(exe) = own_exe else { return };
         app.icon = match &chosen {
             Some(src) => src.clone(),
             None => IconSource::File(exe),
         };
+    };
+    for item in items {
+        match item {
+            DockItem::App(app) => apply_one(app),
+            DockItem::Drawer(d) => d.apps.iter_mut().for_each(&apply_one),
+            _ => {}
+        }
     }
 }
 
@@ -494,11 +523,17 @@ fn use_site_shortcuts(items: &mut [DockItem], shortcut: impl Fn(&str) -> Option<
 }
 
 fn use_start_menu_icons(items: &mut [DockItem], start_menu_icon: impl Fn(&Path) -> Option<IconSource>) {
-    for item in items {
-        let DockItem::App(app) = item else { continue };
-        let IconSource::File(program) = &app.icon else { continue };
+    let apply_one = |app: &mut DockApp| {
+        let IconSource::File(program) = &app.icon else { return };
         if let Some(icon) = start_menu_icon(program) {
             app.icon = icon;
+        }
+    };
+    for item in items {
+        match item {
+            DockItem::App(app) => apply_one(app),
+            DockItem::Drawer(d) => d.apps.iter_mut().for_each(&apply_one),
+            _ => {}
         }
     }
 }
@@ -538,6 +573,40 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
     // The group with a pin's own id is that pin's: another pin of the same program must not take it first (issue 7732).
     let own: Vec<Option<usize>> = pins.iter().map(|p| groups.iter().position(|g| g.as_ref().is_some_and(|(k, _)| p.aumid.as_ref() == Some(k)))).collect();
     for (n, pin) in pins.iter().enumerate() {
+        if let Launch::Drawer { id, items: children } = &pin.launch {
+            let apps = children
+                .iter()
+                .map(|child| {
+                    // Peek running windows without consuming them so running apps stay one-click reachable on the dock
+                    // while the drawer reflects live running state and raises existing windows when clicked.
+                    let hit = groups.iter().position(|g| g.as_ref().is_some_and(|(k, t)| pin_matches(child, k, t)));
+                    let (key, windows, active, running_icon) = match hit.and_then(|i| groups[i].as_ref()) {
+                        Some((k, t)) if !t.is_empty() => {
+                            let app = running_app_with(k, t, foreground, &has_icon, knows_id);
+                            (k.clone(), app.windows, app.active, Some(app.icon))
+                        }
+                        _ => (child.aumid.clone().or_else(|| child.exe.clone()).unwrap_or_else(|| child.name.to_lowercase()), Vec::new(), false, None),
+                    };
+                    let icon = match (&child.icon, running_icon) {
+                        (IconSource::File(p) | IconSource::Resource { file: p, .. }, Some(module @ IconSource::Resource { .. }))
+                            if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("soffice.exe") || n.eq_ignore_ascii_case("soffice.bin")) => module,
+                        (IconSource::File(p), Some(better)) if !has_icon(p) => better,
+                        _ => child.icon.clone(),
+                    };
+                    DockApp {
+                        key,
+                        name: child.name.clone(),
+                        pinned: true,
+                        launch: Some(child.launch.clone()),
+                        icon,
+                        active,
+                        windows,
+                    }
+                })
+                .collect();
+            items.push(DockItem::Drawer(DockDrawer { id: id.clone(), name: pin.name.clone(), icon: pin.icon.clone(), apps }));
+            continue;
+        }
         let hit = own[n].filter(|&i| groups[i].is_some()).or_else(|| {
             let free = |i: usize| !own[n + 1..].contains(&Some(i));
             groups.iter().enumerate().position(|(i, g)| free(i) && g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)))
@@ -630,7 +699,7 @@ pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, d
         .filter(|i| match i {
             DockItem::Place(p) => !hidden_places.hides(*p),
             DockItem::App(a) => !is_ignored(a),
-            DockItem::Separator => true,
+            DockItem::Drawer(_) | DockItem::Separator => true,
         })
         .collect();
     if !out.iter().any(|i| matches!(i, DockItem::Place(_))) {
@@ -647,7 +716,7 @@ pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, d
     }
     drop_lone_separator(&mut out);
     if divider {
-        let last_pinned = out.iter().rposition(|i| matches!(i, DockItem::App(a) if a.pinned));
+        let last_pinned = out.iter().rposition(|i| matches!(i, DockItem::App(a) if a.pinned) || matches!(i, DockItem::Drawer(_)));
         let first_running = out.iter().position(|i| matches!(i, DockItem::App(a) if !a.pinned));
         if let (Some(lp), Some(fr)) = (last_pinned, first_running)
             && fr == lp + 1
@@ -660,7 +729,7 @@ pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, d
 
 /// The separator stands between the apps and the places: with no app before it, it separates nothing and goes (issue 160).
 pub fn drop_lone_separator(items: &mut Vec<DockItem>) {
-    if !items.iter().any(|i| matches!(i, DockItem::App(_))) {
+    if !items.iter().any(|i| matches!(i, DockItem::App(_) | DockItem::Drawer(_))) {
         items.retain(|i| !matches!(i, DockItem::Separator));
     }
 }
@@ -747,6 +816,7 @@ mod shape_tests {
             .iter()
             .map(|i| match i {
                 DockItem::App(a) => a.name.clone(),
+                DockItem::Drawer(d) => d.name.clone(),
                 DockItem::Separator => "|".into(),
                 DockItem::Place(p) => format!("{p:?}"),
             })
@@ -1485,5 +1555,39 @@ mod tests {
         assert_eq!(Place::TaskManager.open_argument(), "taskmgr");
         assert!(matches!(Place::RecycleBin.icon_source(), IconSource::Shell(_)));
         assert!(matches!(Place::TaskManager.icon_source(), IconSource::File(_)));
+    }
+
+    #[test]
+    fn drawer_reflects_running_state_without_hiding_running_dock_apps() {
+        let browser = pin("Browser", Some(r"C:\apps\browser.exe"), None);
+        let mail = pin("Mail", Some(r"C:\apps\mail.exe"), None);
+        let drawer = PinnedApp {
+            name: "Web".into(),
+            aumid: None,
+            exe: None,
+            launch: Launch::Drawer { id: "drawer-1".into(), items: vec![browser, mail] },
+            icon: IconSource::Shell("rf:drawer".into()),
+        };
+        let running_browser = vec![group(vec![task(42, r"C:\apps\browser.exe", None)])];
+        let items = merge_with(&[drawer], running_browser, 42, |_| true, &|_| false);
+        let DockItem::Drawer(d) = &items[0] else { panic!("expected drawer first") };
+        assert_eq!(d.name, "Web");
+        assert!(d.any_running() && d.any_active());
+        assert_eq!(d.apps[0].windows, vec![42]);
+        assert!(d.apps[1].windows.is_empty());
+        // Running browser is NOT consumed, so it remains one-click reachable in the running section.
+        assert!(matches!(&items[1], DockItem::App(a) if !a.pinned && a.windows == vec![42]));
+        // Divider stands between the drawer (pinned section) and the running app.
+        let shaped = shape(items, HiddenPlaces::NONE, "", true, false);
+        let labels: Vec<String> = shaped
+            .iter()
+            .map(|i| match i {
+                DockItem::App(a) => a.name.clone(),
+                DockItem::Drawer(d) => d.name.clone(),
+                DockItem::Separator => "|".into(),
+                DockItem::Place(p) => format!("{p:?}"),
+            })
+            .collect();
+        assert_eq!(labels, vec!["Web", "|", "Browser", "|", "RecycleBin", "Downloads"]);
     }
 }

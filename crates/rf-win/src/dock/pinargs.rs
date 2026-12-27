@@ -163,7 +163,7 @@ fn pin_args(launch: &Launch) -> Option<Vec<String>> {
     let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     match launch {
         Launch::Exe { args, .. } => Some(super::launch::split(args)),
-        Launch::Packaged(_) => None,
+        Launch::Packaged(_) | Launch::Drawer { .. } => None,
         Launch::Link(path) => {
             let now = changed(path);
             let known = LINKS.lock().ok()?.as_ref().and_then(|m| m.get(path)).filter(|(at, _)| *at == now).map(|(_, args)| args.clone());

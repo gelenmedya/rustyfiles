@@ -69,9 +69,17 @@ pub fn is_open(cx: &App) -> bool {
     cx.try_global::<MenuHost>().is_some_and(|h| h.open)
 }
 
-/// The toolkit's id of the menu's window, when it has been made.
+/// The toolkit's id of the menu's windows (main + drawer submenu), when made.
 pub fn window_ids(cx: &App) -> Vec<WindowId> {
-    cx.try_global::<MenuHost>().and_then(|h| h.made.as_ref().map(|m| m.window)).into_iter().collect()
+    let Some(h) = cx.try_global::<MenuHost>() else { return Vec::new() };
+    let mut ids = Vec::new();
+    if let Some(m) = h.made.as_ref() {
+        ids.push(m.window);
+    }
+    if let Some(s) = h.sub_made.as_ref() {
+        ids.push(s.window);
+    }
+    ids
 }
 
 /// The dock ends: the window goes with it.
@@ -80,6 +88,12 @@ pub fn shutdown(cx: &mut App) {
         return;
     }
     let host = cx.remove_global::<MenuHost>();
+    if let Some(s) = host.sub_made {
+        let _ = s.handle.update(cx, |v, window, cx| {
+            v.on_hidden(window, cx);
+            window.remove_window();
+        });
+    }
     if let Some(m) = host.made {
         let _ = m.handle.update(cx, |v, window, cx| {
             v.on_hidden(window, cx);
@@ -92,6 +106,12 @@ pub fn shutdown(cx: &mut App) {
 
 struct Made {
     handle: WindowHandle<MenuView>,
+    hwnd: isize,
+    window: WindowId,
+}
+
+struct SubMade {
+    handle: WindowHandle<DrawerSubMenuView>,
     hwnd: isize,
     window: WindowId,
 }
@@ -119,10 +139,13 @@ struct Basis {
 #[derive(Default)]
 struct MenuHost {
     made: Option<Made>,
+    sub_made: Option<SubMade>,
     open: bool,
+    sub_open: bool,
     /// Bumped at every open and close: a task of an earlier state sees that and does nothing.
     serial: u64,
     rect: Rect,
+    sub_rect: Rect,
     basis: Option<Basis>,
     anchor_x: i32,
     previous: isize,
@@ -159,7 +182,89 @@ fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(Win
     Some((handle, hwnd, true))
 }
 
+fn ensure_sub_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(WindowHandle<DrawerSubMenuView>, isize)> {
+    if let Some(m) = cx.try_global::<MenuHost>().and_then(|h| h.sub_made.as_ref()) {
+        return Some((m.handle, m.hwnd));
+    }
+    let (scale, _, glass) = popup_win::anchor_basis(cx)?;
+    let display = cx.primary_display().map(|d| d.id());
+    let isl = island.clone();
+    let handle = popup_win::open_hidden((SUB_WIDTH, 140.0), display, glass, scale, on_window_close, move |window, cx| DrawerSubMenuView::new(isl, window, cx), cx)?;
+    let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
+    host_g(cx).sub_made = Some(SubMade { handle, hwnd, window: handle.window_id() });
+    Some((handle, hwnd))
+}
+
+fn open_drawer_submenu(
+    island: Rc<RefCell<IslandGlass>>,
+    app: DockApp,
+    mon: host::MonId,
+    drawers: Vec<(String, String, rf_win::dock::IconSource)>,
+    row_top_logical: f32,
+    cx: &mut App,
+) {
+    let Some((main_rect, basis, serial)) = cx.try_global::<MenuHost>().and_then(|h| (h.open).then_some((h.rect, h.basis?, h.serial))) else { return };
+    let Some((handle, hwnd)) = ensure_sub_window(&island, cx) else { return };
+    let dark = island.borrow().dark();
+    let height = handle
+        .update(cx, |v, _, cx| {
+            v.on_open(app, mon, drawers, cx);
+            v.height()
+        })
+        .unwrap_or(120.0);
+    let sub_w = (SUB_WIDTH * basis.scale).round() as i32;
+    let sub_h = (height * basis.scale).round() as i32;
+    let gap = (4.0 * basis.scale).round() as i32;
+    let left = if main_rect.right + gap + sub_w <= basis.work.right {
+        main_rect.right + gap
+    } else {
+        (main_rect.left - gap - sub_w).max(basis.work.left)
+    };
+    let desired_top = main_rect.top + (row_top_logical * basis.scale).round() as i32 - (model::PAD * basis.scale).round() as i32;
+    let top = desired_top.clamp(basis.work.top, (basis.work.bottom - sub_h).max(basis.work.top));
+    let rect = Rect::from_xywh(left, top, sub_w, sub_h);
+    {
+        let h = host_g(cx);
+        if h.serial != serial {
+            return;
+        }
+        h.sub_open = true;
+        h.sub_rect = rect;
+    }
+    cx.spawn(async move |cx| {
+        rf_win::window::set_dark_mode(hwnd, dark);
+        geo::show_at(hwnd, rect);
+        cx.update(|cx| {
+            if cx.try_global::<MenuHost>().is_some_and(|h| h.open && h.sub_open && h.serial == serial) {
+                let _ = handle.update(cx, |v, window, cx| v.on_shown(dark, window, cx));
+            }
+        });
+    })
+    .detach();
+}
+
+fn close_drawer_submenu(cx: &mut App) {
+    let Some(h) = cx.try_global::<MenuHost>() else { return };
+    let (true, Some(sub)) = (h.sub_open, h.sub_made.as_ref()) else { return };
+    let (hwnd, handle) = (sub.hwnd, sub.handle);
+    {
+        let h = cx.global_mut::<MenuHost>();
+        h.sub_open = false;
+        h.sub_rect = Rect::default();
+    }
+    cx.spawn(async move |cx| {
+        geo::hide(hwnd);
+        cx.update(|cx| {
+            if !cx.try_global::<MenuHost>().is_some_and(|h| h.sub_open) {
+                let _ = handle.update(cx, |v, window, cx| v.on_hidden(window, cx));
+            }
+        });
+    })
+    .detach();
+}
+
 fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
+    close_drawer_submenu(cx);
     if host::is_fullscreen(cx) {
         return;
     }
@@ -305,7 +410,8 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         return true;
     }
     let hwnd = made.hwnd;
-    let (rect, opened_at, been_front, was_down, then) = (h.rect, h.opened_at, h.been_front, h.mouse_was_down, h.basis);
+    let sub_hwnd = h.sub_open.then(|| h.sub_made.as_ref().map(|s| s.hwnd)).flatten();
+    let (rect, sub_rect, opened_at, been_front, was_down, then) = (h.rect, if h.sub_open { h.sub_rect } else { Rect::default() }, h.opened_at, h.been_front, h.mouse_was_down, h.basis);
     if host::is_fullscreen(cx) {
         close(CloseCause::FullScreen, cx);
         return false;
@@ -316,17 +422,17 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         return false;
     }
     let fg = rf_win::dock::foreground_root();
-    let front = fg == hwnd;
+    let front = fg == hwnd || sub_hwnd == Some(fg);
     let down = geo::any_button_down();
     // (the dock's own island is not exempt: a click on another icon closes this menu, and its mouse-up opens that icon's)
-    let outside = geo::cursor().is_some_and(|c| geo::outside_click(was_down, down, c, rect, Rect::default()));
+    let outside = geo::cursor().is_some_and(|c| geo::outside_click(was_down, down, c, rect, sub_rect));
     {
         let h = cx.global_mut::<MenuHost>();
         h.been_front |= front;
         h.mouse_was_down = down;
     }
     // (a screenshot is being taken: the menu stays to be in the picture, as the dock's panels do; see `panel::watch_once`)
-    if fg != 0 && fg != hwnd && rf_win::dock::fullscreen::is_capture_overlay(fg) {
+    if fg != 0 && !front && rf_win::dock::fullscreen::is_capture_overlay(fg) {
         return true;
     }
     if outside {
@@ -334,7 +440,8 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         return false;
     }
     let since = opened_at.map_or(0, |t| t.elapsed().as_millis() as u64);
-    if geo::lost_foreground(hwnd, fg, been_front || front, since) {
+    let active_hwnd = if sub_hwnd == Some(fg) { fg } else { hwnd };
+    if geo::lost_foreground(active_hwnd, fg, been_front || front, since) {
         close(CloseCause::ForegroundLost, cx);
         return false;
     }
@@ -344,6 +451,7 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
 /// Puts the menu away: it eases out over 120 ms (at once with animations off), then the window is hidden and the glass taken off.
 /// Does nothing when none is open.
 pub fn close(cause: CloseCause, cx: &mut App) {
+    close_drawer_submenu(cx);
     let Some(h) = cx.try_global::<MenuHost>() else { return };
     let (true, Some(made)) = (h.open, h.made.as_ref()) else { return };
     let (hwnd, handle, previous) = (made.hwnd, made.handle, h.previous);
@@ -407,6 +515,8 @@ struct Active {
     icon: Option<Arc<RenderImage>>,
     /// A better name for the bold line than the dock's, once the shell has answered (see `jump_source::display_name`).
     display_name: Option<String>,
+    /// The middle dock's drawers `(id, name, icon)` at the time the menu opened, shown in the "Add to drawer" submenu.
+    drawers: Vec<(String, String, rf_win::dock::IconSource)>,
     menu: Menu,
     /// The sections that have lines (the menu's indices count these).
     sections: Vec<Section>,
@@ -470,12 +580,15 @@ impl MenuView {
         let fixed = model::with_recent_row(fixed, is_recent);
         // with a dock on every monitor: the pin can be this screen's only (the dock that was clicked is the active one by now)
         let mon = host::active(cx);
+        let drawers = host::middle_island_on(mon, cx).map(|m| m.read(cx).drawers()).unwrap_or_default();
+        let can_pin = app.pinned || ownpins::pin_from_app(&app).is_some();
         let fixed = model::with_screen_row(fixed, host::middle_island_on(mon, cx).and_then(|m| m.read(cx).pin_screen(&app, cx)));
+        let fixed = model::with_drawer_rows(fixed, !drawers.is_empty(), can_pin);
         let fixed = model::with_window_rows(fixed, &monitors);
         let fixed = without_dead_admin_row(fixed, app.launch.as_ref(), cx);
         // the rows the user took out of the menu, last: the ones above are placed by rows that may be hidden
         let fixed = model::without_hidden(fixed, &cx.global::<crate::settings::Settings>().dock_app_menu_hidden);
-        self.active = Some(Active { app, mon, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
+        self.active = Some(Active { app, mon, windows, jump, icon, display_name: None, drawers, menu: Menu::new(fixed), sections: Vec::new() });
         self.shown = true;
         self.closing = false;
         // (a menu that moves from one icon to another does not ease in again from nothing)
@@ -588,12 +701,40 @@ impl MenuView {
         let Some(a) = self.active.as_mut() else { return };
         if on {
             a.menu.hover(Some(id));
-        } else if a.menu.highlighted() == Some(id) {
+            if id == RowId::Fixed(Fixed::AddToDrawer) {
+                self.show_drawer_submenu(cx);
+            } else {
+                cx.defer(close_drawer_submenu);
+            }
+        } else if a.menu.highlighted() == Some(id) && id != RowId::Fixed(Fixed::AddToDrawer) {
             a.menu.hover(None);
         } else {
             return;
         }
         cx.notify();
+    }
+
+    fn show_drawer_submenu(&self, cx: &mut Context<Self>) {
+        let Some(a) = self.active.as_ref() else { return };
+        if a.drawers.is_empty() {
+            return;
+        }
+        let mut y = model::PAD;
+        for item in a.menu.items() {
+            if item == Item::Row(RowId::Fixed(Fixed::AddToDrawer)) {
+                break;
+            }
+            y += match item {
+                Item::Header(_) => model::HEADER_H,
+                Item::Row(_) => model::ROW_H,
+                Item::Separator => model::SEPARATOR_H,
+            };
+        }
+        let island = self.island.clone();
+        let app = a.app.clone();
+        let mon = a.mon;
+        let drawers = a.drawers.clone();
+        cx.defer(move |cx| open_drawer_submenu(island, app, mon, drawers, y, cx));
     }
 
     /// A row was chosen (a click, or Enter on the highlighted one): do it, and put the menu away.
@@ -666,6 +807,26 @@ impl MenuView {
                 }
             }
             RowId::Fixed(Fixed::PinEverywhere) => super::own_pins::set_pinned(a.app.clone(), true, cx),
+            RowId::Fixed(Fixed::AddToDrawer) => {
+                self.show_drawer_submenu(cx);
+                return;
+            }
+            RowId::Fixed(Fixed::NewDrawer) => {
+                let mon = a.mon;
+                let default_name = t!("Yeni çekmece").to_string();
+                super::own_pins::create_drawer(
+                    default_name,
+                    Some(a.app.clone()),
+                    move |id, cx| {
+                        if let Some(id) = id
+                            && let Some(island) = host::middle_island_on(mon, cx)
+                        {
+                            island.update(cx, |m, _| m.open_drawer_on_refresh(id, super::drawer_popup::Mode::Customize, true));
+                        }
+                    },
+                    cx,
+                );
+            }
             RowId::Fixed(Fixed::PinStart) => super::start::pin_dock_app(a.app.clone(), true, cx),
             RowId::Fixed(Fixed::UnpinStart) => super::start::pin_dock_app(a.app.clone(), false, cx),
             RowId::Fixed(Fixed::RemoveRecent) => super::recent_apps::remove(&a.app.key, cx),
@@ -785,9 +946,10 @@ impl MenuView {
     }
 
     fn render_row(&self, id: RowId, hot: bool, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (hover, text) = (pal.hover_fill().hsla(), pal.text().hsla());
+        let (hover, text, secondary) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla());
         let (image, glyph, label) = self.row_content(id);
         let name_row = id == RowId::Fixed(Fixed::Open);
+        let has_submenu = id == RowId::Fixed(Fixed::AddToDrawer);
         let lead: AnyElement = match (image, glyph) {
             (Some(img), _) => gpui::img(img).size(px(18.)).into_any_element(),
             (None, Some(g)) => Icon::new(g).size(icon::MD).text_color(text).into_any_element(),
@@ -816,8 +978,159 @@ impl MenuView {
             .when(hot, move |d| d.bg(hover))
             .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
             .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(has_submenu, move |d| d.child(Icon::new(L::ChevronRight).size(px(14.)).text_color(secondary)))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(id, *on, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.choose(id, cx)))
+            .into_any_element()
+    }
+}
+
+// ---------------------------------------------------------------- drawer submenu
+
+const SUB_WIDTH: f32 = 224.0;
+const SUB_MAX_DRAWERS: usize = 10;
+
+struct DrawerSubMenuView {
+    island: Rc<RefCell<IslandGlass>>,
+    hwnd: isize,
+    popup: Option<PopupGlass>,
+    _watch: Option<Task<()>>,
+    shown: bool,
+    app: Option<DockApp>,
+    mon: host::MonId,
+    drawers: Vec<(String, String, rf_win::dock::IconSource)>,
+}
+
+impl DrawerSubMenuView {
+    fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        DrawerSubMenuView {
+            island,
+            hwnd: crate::look::window::hwnd_of(window),
+            popup: None,
+            _watch: None,
+            shown: false,
+            app: None,
+            mon: host::MonId::HOME,
+            drawers: Vec::new(),
+        }
+    }
+
+    fn on_open(&mut self, app: DockApp, mon: host::MonId, drawers: Vec<(String, String, rf_win::dock::IconSource)>, cx: &mut Context<Self>) {
+        self.app = Some(app);
+        self.mon = mon;
+        self.drawers = drawers;
+        self.shown = true;
+        cx.notify();
+    }
+
+    fn on_shown(&mut self, dark: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_none() && self.shown {
+            self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, dark));
+            self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
+        }
+        cx.notify();
+    }
+
+    fn on_hidden(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = false;
+        self.popup = None;
+        self._watch = None;
+        self.app = None;
+        self.drawers.clear();
+        cx.notify();
+    }
+
+    fn height(&self) -> f32 {
+        let vis = self.drawers.len().min(SUB_MAX_DRAWERS);
+        2.0 * model::PAD + vis as f32 * model::ROW_H + model::SEPARATOR_H + model::ROW_H
+    }
+}
+
+impl Render for DrawerSubMenuView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.shown {
+            return div().size_full().into_any_element();
+        }
+        let Some(app) = self.app.clone() else {
+            return div().size_full().into_any_element();
+        };
+        let (pal, _) = host::frame_palette(&self.island, window);
+        let dark = pal.mix < 0.5;
+        let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
+        let (hover, text, line) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.separator().hsla());
+        let vis = self.drawers.len().min(SUB_MAX_DRAWERS);
+        let list_h = vis as f32 * model::ROW_H;
+        let mut list = v_flex().id("drawer-sub-list").w_full().h(px(list_h)).overflow_y_scroll();
+        for (i, (id, name, icon_src)) in self.drawers.iter().enumerate() {
+            let glyph = super::drawer_popup::builtin_icon(icon_src).unwrap_or(L::Folder);
+            let id = id.clone();
+            let app = app.clone();
+            list = list.child(
+                h_flex()
+                    .id(("drawer-sub-item", i))
+                    .h(px(model::ROW_H))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(Icon::new(glyph).size(icon::MD).text_color(text))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .on_click(move |_, _, cx| {
+                        super::own_pins::add_to_drawer(id.clone(), app.clone(), cx);
+                        cx.defer(|cx| close(CloseCause::Chosen, cx));
+                    }),
+            );
+        }
+        let mon = self.mon;
+        let app_new = app;
+        let new_row = h_flex()
+            .id("drawer-sub-new")
+            .h(px(model::ROW_H))
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(Icon::new(L::FolderPlus).size(icon::MD).text_color(text))
+            .child(div().flex_1().min_w_0().truncate().child(t!("Yeni çekmece")))
+            .on_click(move |_, _, cx| {
+                let default_name = t!("Yeni çekmece").to_string();
+                super::own_pins::create_drawer(
+                    default_name,
+                    Some(app_new.clone()),
+                    move |id, cx| {
+                        if let Some(id) = id
+                            && let Some(island) = host::middle_island_on(mon, cx)
+                        {
+                            island.update(cx, |m, _| m.open_drawer_on_refresh(id, super::drawer_popup::Mode::Customize, true));
+                        }
+                    },
+                    cx,
+                );
+                cx.defer(|cx| close(CloseCause::Chosen, cx));
+            });
+
+        let font = host::dock_font(cx);
+        div()
+            .id("drawer-submenu")
+            .size_full()
+            .when_some(font, |d, f| d.font_family(f))
+            .bg(fill)
+            .text_color(text)
+            .text_size(px(13.))
+            .child(
+                v_flex()
+                    .size_full()
+                    .p(px(model::PAD))
+                    .child(list)
+                    .child(div().h(px(model::SEPARATOR_H)).flex_shrink_0().flex().items_center().px(px(6.)).child(div().h(px(1.)).w_full().bg(line)))
+                    .child(new_row),
+            )
             .into_any_element()
     }
 }
@@ -856,6 +1169,8 @@ pub(super) fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
         Fixed::Unpin => (Some(L::PinOff), t!("Dock'tan kaldır").to_string()),
         Fixed::PinHere => (Some(L::Pin), t!("Yalnızca bu ekrana sabitle").to_string()),
         Fixed::PinEverywhere => (Some(L::Pin), t!("Her ekrana sabitle").to_string()),
+        Fixed::AddToDrawer => (Some(L::FolderInput), t!("Çekmeceye ekle").to_string()),
+        Fixed::NewDrawer => (Some(L::FolderPlus), t!("Yeni çekmeceye taşı").to_string()),
         Fixed::PinStart => (Some(L::Pin), t!("Başlat'a sabitle").to_string()),
         Fixed::UnpinStart => (Some(L::PinOff), t!("Başlat'tan kaldır").to_string()),
         Fixed::RemoveRecent => (Some(L::X), t!("Son uygulamalardan kaldır").to_string()),

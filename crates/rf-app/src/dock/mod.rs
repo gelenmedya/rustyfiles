@@ -51,6 +51,8 @@ mod cc_model;
 pub mod control;
 mod control_centre;
 mod corners;
+// vertical menu-style popup for middle-dock pinned app drawers
+mod drawer_popup;
 // the middle island's highlight while an app from the Start panel is dragged over it
 mod drop_hint;
 mod eject_view;

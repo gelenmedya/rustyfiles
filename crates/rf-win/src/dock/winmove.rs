@@ -107,7 +107,7 @@ pub fn program_of(launch: &Launch) -> Option<PathBuf> {
     match launch {
         Launch::Exe { path, .. } => is_exe(path).then(|| path.clone()),
         Launch::Link(link) => crate::shortcut::resolve(link).ok().map(|s| s.target).filter(|t| is_exe(t)),
-        Launch::Packaged(_) => None,
+        Launch::Packaged(_) | Launch::Drawer { .. } => None,
     }
 }
 

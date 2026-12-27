@@ -84,6 +84,7 @@ fn app_is_never_recent(app: &DockApp) -> bool {
         || app.launch.as_ref().is_some_and(|launch| match launch {
             super::model::Launch::Exe { path, .. } | super::model::Launch::Link(path) => is_never_recent(&path.to_string_lossy()),
             super::model::Launch::Packaged(id) => is_never_recent(id),
+            super::model::Launch::Drawer { .. } => true,
         })
 }
 
@@ -96,6 +97,7 @@ fn recent_is_never_recent(recent: &Recent) -> bool {
         || match &recent.app.launch {
             LaunchRec::Exe { path, .. } | LaunchRec::Link { path } => is_never_recent(&path.to_string_lossy()),
             LaunchRec::Packaged { id } => is_never_recent(id),
+            LaunchRec::Drawer { .. } => true,
         }
 }
 
@@ -149,7 +151,14 @@ fn same_app(a: &DockApp, r: &Recent) -> bool {
 /// The recent apps to show beside `items`: the newest first, at most `limit`, without those the island shows already (pinned or
 /// running) and without those running on another monitor's dock (`elsewhere`: their keys).
 pub fn idle(list: &[Recent], items: &[DockItem], elsewhere: &[String], limit: usize) -> Vec<DockApp> {
-    let shown: Vec<&DockApp> = items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a) } else { None }).collect();
+    let shown: Vec<&DockApp> = items
+        .iter()
+        .flat_map(|i| match i {
+            DockItem::App(a) => vec![a],
+            DockItem::Drawer(d) => d.apps.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
     list.iter()
         .filter(|r| !recent_is_never_recent(r) && !elsewhere.contains(&r.key) && !shown.iter().any(|a| same_app(a, r)))
         .take(limit)
@@ -193,6 +202,7 @@ pub fn load(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<Recent> {
         .filter(|r| match &r.app.launch {
             LaunchRec::Exe { path, .. } | LaunchRec::Link { path } => exists(path),
             LaunchRec::Packaged { .. } => true,
+            LaunchRec::Drawer { .. } => false,
         })
         .collect();
     apps.sort_by(|a, b| b.used_ms.cmp(&a.used_ms));
@@ -242,6 +252,7 @@ mod tests {
             .iter()
             .map(|i| match i {
                 DockItem::App(a) => a.name.clone(),
+                DockItem::Drawer(d) => d.name.clone(),
                 DockItem::Separator => "|".into(),
                 DockItem::Place(_) => "place".into(),
             })

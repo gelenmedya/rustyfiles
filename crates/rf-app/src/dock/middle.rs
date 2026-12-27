@@ -334,6 +334,8 @@ pub struct MiddleIsland {
     /// With the pinned apps that are not running in the left island (`Settings::dock_pins_left`): those apps, with their icon's key and
     /// sources. This dock's middle island holds them and loads their pictures; its left island draws them (`left.rs`).
     left_pins: Vec<(rf_win::dock::DockApp, String, Vec<IconSource>)>,
+    /// Newly created drawer to open as soon as its icon appears in `rest_items`.
+    pending_drawer_open: Option<(String, super::drawer_popup::Mode, bool)>,
 }
 
 impl MiddleIsland {
@@ -450,6 +452,7 @@ impl MiddleIsland {
             icon_seen: std::collections::HashMap::new(),
             badges: Vec::new(),
             left_pins: Vec::new(),
+            pending_drawer_open: None,
         };
         // (the app menu tells it when the dock's own pin list changed)
         super::own_pins::register(cx.entity().downgrade(), cx);
@@ -669,6 +672,7 @@ impl MiddleIsland {
         let same_shape = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| item_name(a) == item_name(b));
         self.items = items;
         hover_preview::windows_changed(&self.glass, &self.items, cx);
+        super::drawer_popup::sync_drawers(&self.items, cx);
         // (other windows, or the same ones under other icons)
         self.min_told = None;
         if !same_shape {
@@ -1149,6 +1153,22 @@ impl MiddleIsland {
         split_given(&self.given, self.mon.is_home(), name.as_deref(), pins_main_only(cx))
     }
 
+    /// The drawers shown on this middle island as `(id, name, icon)` tuples, in order.
+    pub(super) fn drawers(&self) -> Vec<(String, String, IconSource)> {
+        self.items
+            .iter()
+            .filter_map(|i| match i {
+                DockItem::Drawer(d) => Some((d.id.clone(), d.name.clone(), d.icon.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Requests opening the drawer `id` as soon as the next layout places its icon on screen.
+    pub(super) fn open_drawer_on_refresh(&mut self, id: String, mode: super::drawer_popup::Mode, start_rename: bool) {
+        self.pending_drawer_open = Some((id, mode, start_rename));
+    }
+
     /// What the app's menu offers about this dock's screen (`appmenu::with_screen_row`): nothing with one dock only, or with the
     /// pins on the main screen only (a screen's own pin would be nowhere to see: issue 1644); else whether the app's pin, or its
     /// launcher on the left island, is this screen's.
@@ -1481,6 +1501,24 @@ impl MiddleIsland {
             );
             return;
         }
+        if let (Some(DockItem::Drawer(drawer)), Some(anchor_x)) = (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
+            if !host::claim_active(self.mon, cx) {
+                super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
+                host::force_active(self.mon, cx);
+            }
+            super::drawer_popup::open(
+                super::drawer_popup::DrawerRequest {
+                    drawer: drawer.clone(),
+                    mode: super::drawer_popup::Mode::Customize,
+                    start_rename: false,
+                    mon: self.mon,
+                    anchor_x,
+                    glass: self.glass.clone(),
+                },
+                cx,
+            );
+            return;
+        }
         let (Some(DockItem::App(app)), Some(anchor_x)) = (self.items.get(ix), self.icon_anchor_x(ix, cx)) else { return };
         // (the menu is placed on the monitor of the dock it was asked on; a panel that is open on another monitor's dock is outside this
         // click and goes first, so the menu is not placed from that monitor's numbers)
@@ -1664,6 +1702,25 @@ impl MiddleIsland {
         match self.items.get(ix).cloned() {
             Some(DockItem::App(app)) if shift => self.another_instance(&app, cx),
             Some(DockItem::App(app)) => self.click_app(ix, app, cx),
+            Some(DockItem::Drawer(drawer)) => {
+                if let Some(anchor_x) = self.icon_anchor_x(ix, cx) {
+                    if !host::claim_active(self.mon, cx) {
+                        super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
+                        host::force_active(self.mon, cx);
+                    }
+                    super::drawer_popup::toggle(
+                        super::drawer_popup::DrawerRequest {
+                            drawer,
+                            mode: super::drawer_popup::Mode::Apps,
+                            start_rename: false,
+                            mon: self.mon,
+                            anchor_x,
+                            glass: self.glass.clone(),
+                        },
+                        cx,
+                    );
+                }
+            }
             Some(DockItem::Place(p)) => super::actions::open_place(p, super::open_here::wish_place(self.mon, cx)),
             _ => {}
         }
@@ -1819,6 +1876,10 @@ impl MiddleIsland {
                         me.end_drag(false, cx);
                         return false;
                     }
+                    let now = me.now_ms();
+                    if me.drag.as_mut().is_some_and(|d| d.tick(now)) {
+                        cx.notify();
+                    }
                     me.carry_picture(cx);
                     true
                 });
@@ -1908,6 +1969,49 @@ impl MiddleIsland {
     /// A drop changed the order: the model is changed here and now (so that nothing flickers back while the file is written), the island is
     /// rebuilt from the task list it last saw, and the pin file is written on a worker thread.
     fn commit_drop(&mut self, landing: Landing, cx: &mut Context<Self>) {
+        match landing {
+            Landing::AddToDrawer { from, drawer } => {
+                let Some(DockItem::Drawer(d)) = self.items.get(drawer) else { return };
+                let drawer_id = d.id.clone();
+                match self.items.get(from) {
+                    Some(DockItem::App(app)) if app.pinned => {
+                        if let Some(pin_ix) = reorder::pin_index_of(&self.items, &self.pins, from) {
+                            super::own_pins::add_pin_index_to_drawer(drawer_id, pin_ix, cx);
+                        }
+                    }
+                    Some(DockItem::App(app)) => super::own_pins::add_to_drawer(drawer_id, app.clone(), cx),
+                    _ => {}
+                }
+                return;
+            }
+            Landing::StackIntoDrawer { from, target } => {
+                let Some(target_pin_ix) = reorder::pin_index_of(&self.items, &self.pins, target) else { return };
+                let dragged = match self.items.get(from) {
+                    Some(DockItem::App(app)) if app.pinned => match reorder::pin_index_of(&self.items, &self.pins, from) {
+                        Some(ix) => rf_win::dock::ownpins::DrawerAddSource::PinIndex(ix),
+                        None => return,
+                    },
+                    Some(DockItem::App(app)) => rf_win::dock::ownpins::DrawerAddSource::RunningApp(app.clone()),
+                    _ => return,
+                };
+                let mon = self.mon;
+                super::own_pins::create_drawer_from_drop(
+                    target_pin_ix,
+                    dragged,
+                    t!("Yeni çekmece").to_string(),
+                    move |id, cx| {
+                        if let Some(id) = id
+                            && let Some(island) = host::middle_island_on(mon, cx)
+                        {
+                            island.update(cx, |m, _| m.open_drawer_on_refresh(id, super::drawer_popup::Mode::Apps, false));
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
+            _ => {}
+        }
         // (what the pin file is told, worked out from the pins as they were: their names are what it checks its own list against)
         let before: Vec<String> = self.pins.iter().map(|p| p.name.clone()).collect();
         let placed = reorder::placed(landing, &self.items, &self.pins);
@@ -2041,6 +2145,7 @@ fn icon_count(slots: &[Slot]) -> usize {
 fn item_icons(item: &DockItem) -> Option<Vec<IconSource>> {
     match item {
         DockItem::App(a) => Some(a.icon_chain()),
+        DockItem::Drawer(d) => super::drawer_popup::builtin_icon(&d.icon).is_none().then(|| vec![d.icon.clone()]),
         // (the program it starts, and Windows' own while that has no icon to give; issue 6649)
         DockItem::Place(p @ Place::TaskManager) => Some(super::actions::task_manager_icon().map(IconSource::File).into_iter().chain([p.icon_source()]).collect()),
         DockItem::Place(p) => Some(vec![p.icon_source()]),
@@ -2070,6 +2175,9 @@ fn icon_sources(items: &[DockItem]) -> Vec<Option<(String, Vec<IconSource>)>> {
         .iter()
         .map(|i| match i {
             DockItem::App(a) => Some((app_icon_key(items, a), a.icon_chain())),
+            DockItem::Drawer(d) => super::drawer_popup::builtin_icon(&d.icon)
+                .is_none()
+                .then(|| (format!("drawer:{}:{}", d.id, plan::icon_key(&d.icon)), vec![d.icon.clone()])),
             _ => item_icons(i).and_then(|srcs| srcs.first().map(|first| (plan::icon_key(first), srcs.clone()))),
         })
         .collect()
@@ -2113,6 +2221,7 @@ fn feel_keys(items: &[DockItem]) -> Vec<String> {
 fn same_item(a: &DockItem, b: &DockItem) -> bool {
     match (a, b) {
         (DockItem::App(a), DockItem::App(b)) => feedback::key_of(a) == feedback::key_of(b),
+        (DockItem::Drawer(a), DockItem::Drawer(b)) => a.id == b.id,
         (DockItem::Place(a), DockItem::Place(b)) => a == b,
         _ => false,
     }
@@ -2122,6 +2231,7 @@ fn same_item(a: &DockItem, b: &DockItem) -> bool {
 fn item_name(item: &DockItem) -> String {
     match item {
         DockItem::App(a) => a.name.clone(),
+        DockItem::Drawer(d) => d.name.clone(),
         DockItem::Place(Place::RecycleBin) => t!("Geri dönüşüm kutusu").to_string(),
         DockItem::Place(Place::Downloads) => t!("İndirilenler").to_string(),
         DockItem::Place(Place::TaskManager) => t!("Görev Yöneticisi").to_string(),
@@ -2381,6 +2491,25 @@ impl Render for MiddleIsland {
             self.min_told = None;
         }
         self.rest_items.clone_from(&rest);
+        if let Some((ref id, mode, start_rename)) = self.pending_drawer_open
+            && let Some(ix) = self.items.iter().position(|i| matches!(i, DockItem::Drawer(d) if d.id == *id))
+            && let Some(DockItem::Drawer(drawer)) = self.items.get(ix).cloned()
+            && let Some(anchor_x) = self.icon_anchor_x(ix, cx)
+        {
+            self.pending_drawer_open = None;
+            let mon = self.mon;
+            let glass = self.glass.clone();
+            cx.defer(move |cx| {
+                if !host::claim_active(mon, cx) {
+                    super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
+                    host::force_active(mon, cx);
+                }
+                super::drawer_popup::open(
+                    super::drawer_popup::DrawerRequest { drawer, mode, start_rename, mon, anchor_x, glass },
+                    cx,
+                );
+            });
+        }
         self.tell_min_targets(rest_width, &sq, compact, cx);
         // (what a drag measures the pointer against)
         self.last_slots.clone_from(&pic.items);
@@ -2419,7 +2548,7 @@ impl Render for MiddleIsland {
                 }
             };
             let mut draw = Draw { x, w, held, dx: 0.0, grow: 0.0, up: 0.0, opacity: 1.0, mark: None, failed: false };
-            if matches!(item, DockItem::App(_) | DockItem::Place(_)) {
+            if matches!(item, DockItem::App(_) | DockItem::Drawer(_) | DockItem::Place(_)) {
                 // How the picture is drawn away from its place for a moment: the press (a little smaller and dimmer while the button is
                 // down), the answer to a click (a bounce up, a pulse, a dip, a shake: `feedback.rs`) and being in the hand (a little bigger).
                 // The cell and the running mark do not move: only the picture, which at rest is drawn exactly as it always was.
@@ -2535,18 +2664,34 @@ impl Render for MiddleIsland {
                     .when(vertical, |d| d.h(u(w)).w(u(36. * sq.icon)))
                     .bg(pal.separator().hsla())
                     .into_any_element(),
-                DockItem::App(_) | DockItem::Place(_) if titles => {
+                DockItem::App(_) | DockItem::Drawer(_) | DockItem::Place(_) if titles => {
                     let (running, in_front) = match item {
                         DockItem::App(a) => (a.running(), a.active),
+                        DockItem::Drawer(d) => (d.any_running(), d.any_active()),
                         _ => (false, false),
                     };
-                    let show_title = running && w >= plan::TASK_TITLE_MIN_W;
+                    let show_title = matches!(item, DockItem::App(_)) && running && w >= plan::TASK_TITLE_MIN_W;
                     let icon_side = if show_title { plan::TASK_ICON } else { plan::TASK_PIN_ICON };
                     let drawn_px = icon_side * scale;
                     let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
-                    let picture: AnyElement = match shown {
-                        Some(img) => gpui::img(img).size_full().into_any_element(),
-                        None => div()
+                    let picture: AnyElement = match (shown, item) {
+                        (Some(img), _) => gpui::img(img).size_full().into_any_element(),
+                        (None, DockItem::Drawer(d)) => {
+                            let glyph = super::drawer_popup::builtin_icon(&d.icon).unwrap_or(L::Folder);
+                            let accent: Hsla = gpui::rgb(cx.try_global::<look::Env>().map_or(0x0078D4, |e| e.accent)).into();
+                            div()
+                                .size_full()
+                                .rounded(u(icon_side * 0.24))
+                                .bg(accent.opacity(0.20))
+                                .border(u(1.0))
+                                .border_color(accent.opacity(0.45))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(glyph).size(u(icon_side * 0.56)).text_color(pal.text().hsla()))
+                                .into_any_element()
+                        }
+                        (None, _) => div()
                             .size_full()
                             .rounded(u(icon_side * 0.22))
                             .bg(pal.placeholder_fill().hsla())
@@ -2700,19 +2845,34 @@ impl Render for MiddleIsland {
                         .on_scroll(cx.listener(move |me, ev: &ScrollEvent, _, cx| me.item_scrolled(ix, ev, cx)))
                         .into_any_element()
                 }
-                DockItem::App(_) | DockItem::Place(_) => {
+                DockItem::App(_) | DockItem::Drawer(_) | DockItem::Place(_) => {
                     // The picture kept at the size nearest above the one this icon is drawn at in this frame (device px: its width in
                     // dock units times the unit), so it is reduced by a quarter at most - and not at all at rest and at the peak.
                     let drawn_px = w * scale;
                     let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
                     // (the icon's own shadow layer, under it: only on the dock's own sets, and only while the glass is light)
                     let under = shadow_o.zip(self.icon_srcs.get(ix).and_then(|k| k.as_ref())).and_then(|(o, (key, _))| Some((self.levels.get(key)?.shadow(drawn_px)?, o)));
-                    let picture: AnyElement = match shown {
-                        Some(img) => match under {
+                    let picture: AnyElement = match (shown, item) {
+                        (Some(img), _) => match under {
                             Some((s, o)) => div().relative().size_full().child(super::icon_shadow::layer(s, o)).child(gpui::img(img).size_full()).into_any_element(),
                             None => gpui::img(img).size_full().into_any_element(),
                         },
-                        None => div()
+                        (None, DockItem::Drawer(d)) => {
+                            let glyph = super::drawer_popup::builtin_icon(&d.icon).unwrap_or(L::Folder);
+                            let accent: Hsla = gpui::rgb(cx.try_global::<look::Env>().map_or(0x0078D4, |e| e.accent)).into();
+                            div()
+                                .size_full()
+                                .rounded(u(w * 0.24))
+                                .bg(pal.field_fill().hsla().blend(accent.opacity(0.24)))
+                                .border(u(1.0))
+                                .border_color(accent.opacity(0.55))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(glyph).size(u(w * 0.50)).text_color(pal.text().hsla()))
+                                .into_any_element()
+                        }
+                        (None, _) => div()
                             .size_full()
                             .rounded(u(w * 0.24))
                             .bg(pal.placeholder_fill().hsla())
@@ -2725,8 +2885,19 @@ impl Render for MiddleIsland {
                     };
                     let (running, in_front) = match item {
                         DockItem::App(a) => (a.running(), a.active),
+                        DockItem::Drawer(d) => (d.any_running(), d.any_active()),
                         _ => (false, false),
                     };
+                    let stack_ring = drag.is_some_and(|d| d.stack_target() == Some(ix)).then(|| {
+                        let accent: Hsla = gpui::rgb(cx.try_global::<look::Env>().map_or(0x0078D4, |e| e.accent)).into();
+                        div()
+                            .absolute()
+                            .inset(u(-3.0))
+                            .rounded(u(w * 0.28))
+                            .bg(accent.opacity(0.18))
+                            .border(u(2.0))
+                            .border_color(accent)
+                    });
                     // The badge and the attention dot are drawn on the picture as it is posed (grown, raised, moved), so they grow and move
                     // with the icon under the pointer; on the resting box they stayed behind while the icon rose over them.
                     let posed = w + 2.0 * grow * w;
@@ -2793,6 +2964,7 @@ impl Render for MiddleIsland {
                         .h(u(w))
                         .cursor_pointer()
                         .children(plate)
+                        .children(stack_ring)
                         .child(picture)
                         // The sound level over the picture, inside the icon's own box (the window's shape is cut around the icons: nothing
                         // may be drawn outside them): the symbol, the number and a thin bar, light on a dark plate in either theme.

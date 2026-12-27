@@ -106,6 +106,8 @@ pub enum Row {
     TaskManager,
     /// Minimizes every window (again: brings them back); its shortcut, a double click on the empty glass, is written beside it.
     ShowDesktop,
+    /// Creates a new empty pinned-app drawer on the middle dock.
+    NewDrawer,
     /// One of the island's own symbols, ticked while it is shown.
     Shown(Status),
     /// The "Show desktop" strip after the bell, ticked while it is there.
@@ -226,6 +228,9 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
         Spot::Glass => {
             v.push(Item::Row(Row::TaskManager));
             v.push(Item::Row(Row::ShowDesktop));
+            if !right {
+                v.push(Item::Row(Row::NewDrawer));
+            }
             v.push(Item::Separator);
             v.push(Item::Header(Head::Dock));
             v.extend([Row::AutoHide, Row::LockIcons, Row::Labels].map(Item::Row));
@@ -762,6 +767,22 @@ impl MenuView {
                 })
                 .detach();
             }
+            Row::NewDrawer => {
+                let mon = host::active(cx);
+                let default_name = t!("Yeni çekmece").to_string();
+                super::own_pins::create_drawer(
+                    default_name,
+                    None,
+                    move |id, cx| {
+                        if let Some(id) = id
+                            && let Some(island) = host::middle_island_on(mon, cx)
+                        {
+                            island.update(cx, |m, _| m.open_drawer_on_refresh(id, super::drawer_popup::Mode::Customize, true));
+                        }
+                    },
+                    cx,
+                );
+            }
             Row::Shown(s) => {
                 let show = !shown(s, cx);
                 crate::settings::update(cx, move |st| st.dock_status_hidden = status_order::with_hidden(&st.dock_status_hidden, s, show));
@@ -933,6 +954,7 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
     match row {
         Row::TaskManager => (Some(L::Activity), t!("Görev Yöneticisi").to_string(), None),
         Row::ShowDesktop => (Some(L::Monitor), t!("Masaüstünü göster").to_string(), Some(t!("Çift tık"))),
+        Row::NewDrawer => (Some(L::FolderPlus), t!("Yeni çekmece").to_string(), None),
         Row::Shown(s) => (None, super::status_card::name(s).to_string(), None),
         Row::DesktopStrip => (None, t!("Masaüstünü göster şeridi").to_string(), None),
         Row::TrayCompact => (None, t!("Tepsi simgeleri sık dursun").to_string(), None),
@@ -1195,8 +1217,9 @@ mod tests {
         assert_eq!(rows(&items(Spot::Glass, true, false, &offered, true)), plain);
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayCompact), "no tray strip: no tray rows");
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayAllIcons), "no tray strip: no tray rows");
-        // the middle and the left island's empty glass: the dock's switches, none of the right island's own groups
-        assert_eq!(rows(&items(Spot::Glass, false, true, &offered, true)), plain);
+        // the middle and the left island's empty glass: the dock's switches plus "New drawer", none of the right island's own groups
+        let middle_plain: Vec<Row> = [Row::TaskManager, Row::ShowDesktop, Row::NewDrawer].into_iter().chain(quick).chain([Row::DockSettings]).collect();
+        assert_eq!(rows(&items(Spot::Glass, false, true, &offered, true)), middle_plain);
     }
 
     #[test]

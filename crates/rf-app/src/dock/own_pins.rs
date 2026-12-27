@@ -287,6 +287,173 @@ pub fn set_order(placed: Vec<Placed>, before: Vec<String>, cx: &mut App) {
     .detach();
 }
 
+/// Creates a new drawer on the middle dock (optionally seeding it with `seed`), on a worker thread, and calls `on_created` with
+/// the new drawer's id after reloading the islands.
+pub fn create_drawer(name: String, seed: Option<DockApp>, on_created: impl FnOnce(Option<String>, &mut App) + 'static, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let created = cx
+            .background_executor()
+            .spawn(async move {
+                let mut id = None;
+                let res = apply_with(|f| {
+                    id = f.create_drawer(name, seed.as_ref());
+                    id.is_some()
+                });
+                match res {
+                    Ok(Changed::Written) => id,
+                    Ok(Changed::Same) => None,
+                    Err(e) => {
+                        log::warn!("dock: cannot create drawer: {e:?}");
+                        None
+                    }
+                }
+            })
+            .await;
+        cx.update(move |cx| {
+            if created.is_some() {
+                reload_islands(cx);
+            }
+            on_created(created, cx);
+        });
+    })
+    .detach();
+}
+
+/// Creates a new drawer by stacking a dragged app onto the shown pin at `target_shown_ix`, on a worker thread.
+pub fn create_drawer_from_drop(
+    target_shown_ix: usize,
+    dragged: ownpins::DrawerAddSource,
+    default_name: String,
+    on_created: impl FnOnce(Option<String>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let created = cx
+            .background_executor()
+            .spawn(async move {
+                let mut id = None;
+                let res = apply_with(|f| {
+                    id = f.create_drawer_from_drop(target_shown_ix, dragged, default_name, |p| p.exists());
+                    id.is_some()
+                });
+                match res {
+                    Ok(Changed::Written) => id,
+                    Ok(Changed::Same) => None,
+                    Err(e) => {
+                        log::warn!("dock: cannot create drawer from drop: {e:?}");
+                        None
+                    }
+                }
+            })
+            .await;
+        cx.update(move |cx| {
+            reload_islands(cx);
+            on_created(created, cx);
+        });
+    })
+    .detach();
+}
+
+/// Moves or pins `app` into drawer `drawer_id`, on a worker thread.
+pub fn add_to_drawer(drawer_id: String, app: DockApp, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.add_to_drawer(&drawer_id, &app)) }).await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot add app to drawer: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Moves the top-level shown pin at `pin_shown_ix` into drawer `drawer_id`, on a worker thread.
+pub fn add_pin_index_to_drawer(drawer_id: String, pin_shown_ix: usize, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.add_pin_index_to_drawer(&drawer_id, pin_shown_ix, |p| p.exists())) }).await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => cx.update(reload_islands),
+            Err(e) => {
+                log::warn!("dock: cannot drop pin into drawer: {e:?}");
+                cx.update(reload_islands);
+            }
+        }
+    })
+    .detach();
+}
+
+/// Removes item `item_shown_ix` from drawer `drawer_id`. When `to_dock` is `true`, restores it as a top-level dock pin.
+pub fn remove_from_drawer(drawer_id: String, item_shown_ix: usize, to_dock: bool, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx
+            .background_executor()
+            .spawn(async move { apply_with(|f| f.remove_from_drawer(&drawer_id, item_shown_ix, to_dock, |p| p.exists())) })
+            .await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot remove item from drawer: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Reorders an item inside drawer `drawer_id` from `from_shown` to `to_shown`, on a worker thread.
+pub fn reorder_drawer_item(drawer_id: String, from_shown: usize, to_shown: usize, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx
+            .background_executor()
+            .spawn(async move { apply_with(|f| f.reorder_drawer_item(&drawer_id, from_shown, to_shown, |p| p.exists())) })
+            .await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot reorder drawer item: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Renames drawer `drawer_id`, on a worker thread.
+pub fn rename_drawer(drawer_id: String, new_name: String, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.rename_drawer(&drawer_id, new_name)) }).await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot rename drawer: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Sets the icon (built-in or custom image file) of drawer `drawer_id`, on a worker thread.
+pub fn set_drawer_icon(drawer_id: String, icon: ownpins::IconRec, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.set_drawer_icon(&drawer_id, icon)) }).await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot change drawer icon: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Deletes drawer `drawer_id` from the dock; when `keep_pins` is `true`, splices its apps back onto the dock.
+pub fn delete_drawer(drawer_id: String, keep_pins: bool, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.delete_drawer(&drawer_id, keep_pins)) }).await;
+        match done {
+            Ok(Changed::Written) => cx.update(reload_islands),
+            Ok(Changed::Same) => {}
+            Err(e) => log::warn!("dock: cannot delete drawer: {e:?}"),
+        }
+    })
+    .detach();
+}
+
 /// Returns `(can_pin, is_pinned)` for an app of the Start panel on the dock (the middle island's effective pins or the left island's
 /// launchers). Blocks (disk, the shell): a worker thread.
 pub fn start_app_dock_state(app: &rf_win::apps::App) -> (bool, bool) {
