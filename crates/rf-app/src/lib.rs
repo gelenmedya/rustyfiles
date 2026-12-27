@@ -24,6 +24,7 @@ mod actions;
 #[cfg(windows)]
 mod admin_helper;
 mod torrent_choice;
+mod shell_profile;
 mod state_api;
 mod convert_audio;
 mod convert_cli;

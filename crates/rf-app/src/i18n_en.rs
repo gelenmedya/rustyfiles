@@ -4532,6 +4532,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Artık kendiliğinden yeniden denenmiyor: yalnızca Yenile yeniden dener.", "It is no longer tried again by itself: only Refresh tries again."),
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
+    // rfcopy, the copy engine's command in the terminal (Settings > Copy and move, shell_profile.rs, issue 6771)
+    ("Terminalde rfcopy komutu", "The rfcopy command in the terminal"),
+    ("Terminalde \"rfcopy <öğeler> --to <klasör>\" yazınca aynı motorla kopyalar. Kabuğunuzun başlangıç dosyasına (Windows'ta PowerShell profili) eklenir; yeni açılan terminallerde çalışır.", "Typing \"rfcopy <items> --to <folder>\" in a terminal copies with the same engine. It is added to your shell's start file (on Windows, the PowerShell profile) and works in terminals opened from then on."),
+    ("rfcopy ekle", "Add rfcopy"),
+    ("rfcopy'yi kaldır", "Remove rfcopy"),
+    ("Bu bilgisayarda PowerShell betik çalıştırmıyor (yürütme ilkesi), bu yüzden rfcopy eklenmedi.", "PowerShell does not run scripts on this PC (its execution policy), so rfcopy was not added."),
+    ("Bu kabuk için rfcopy eklenemiyor: {shell}", "rfcopy cannot be added for this shell: {shell}"),
 ];
 
 

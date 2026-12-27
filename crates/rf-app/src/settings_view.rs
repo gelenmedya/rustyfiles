@@ -8073,6 +8073,61 @@ fn automatic_text_editor(cx: &mut App) -> String {
     }
 }
 
+/// `rfcopy`, the copy engine's command, in the user's terminal (see `shell_profile`): one button that adds it to the shell's start file
+/// or removes it. The file is what counts, so it is read again while the page is open (on another thread, at most every two seconds):
+/// the user may edit it too.
+fn rfcopy_card(p: &Palette, cx: &mut App) -> AnyElement {
+    #[derive(Clone)]
+    struct State {
+        added: Option<bool>,
+        error: Option<String>,
+        read: Option<std::time::Instant>,
+        busy: bool,
+    }
+    static STATE: std::sync::Mutex<State> = std::sync::Mutex::new(State { added: None, error: None, read: None, busy: false });
+    fn state() -> std::sync::MutexGuard<'static, State> {
+        STATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Does `set` first when it is given, then reads the file. One read at a time; a press of the button never waits for one.
+    fn work(set: Option<bool>, cx: &mut App) {
+        if std::mem::replace(&mut state().busy, true) && set.is_none() {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            let (done, added) = cx
+                .background_executor()
+                .spawn(async move { (set.map(crate::shell_profile::set), crate::shell_profile::added()) })
+                .await;
+            let changed = {
+                let mut s = state();
+                let changed = done.is_some() || s.added != Some(added);
+                if let Some(done) = done {
+                    s.error = done.err().map(|e| format!("{e:#}"));
+                }
+                (s.added, s.read, s.busy) = (Some(added), Some(std::time::Instant::now()), false);
+                changed
+            };
+            if changed {
+                let _ = cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
+    }
+    let now = state().clone();
+    if now.read.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2)) {
+        work(None, cx);
+    }
+    let added = now.added.unwrap_or(false);
+    let about = t!("Terminalde \"rfcopy <öğeler> --to <klasör>\" yazınca aynı motorla kopyalar. Kabuğunuzun başlangıç dosyasına (Windows'ta PowerShell profili) eklenir; yeni açılan terminallerde çalışır.");
+    card(
+        p,
+        L::SquareTerminal,
+        t!("Terminalde rfcopy komutu"),
+        Some(now.error.as_deref().unwrap_or(about)),
+        button("rfcopy", p, if added { t!("rfcopy'yi kaldır") } else { t!("rfcopy ekle") }, move |_, cx| work(Some(!added), cx)),
+    )
+}
+
 /// The text editors a file can be edited in with F4 (or the toolbar's "Edit"): Notepad, the usual ones that are installed, the code
 /// editors found for "Open in editor", or any program through "Browse".
 fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::Editor], cx: &mut App) -> AnyElement {
@@ -8919,6 +8974,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("fast-ops", p, s.fast_file_ops, |s, v| s.fast_file_ops = v),
         ),
         disk_kinds(p, s, cx),
+        rfcopy_card(p, cx),
     ]);
     part_at(out.len(), Sub::FilesDelete);
     out.extend(vec![
