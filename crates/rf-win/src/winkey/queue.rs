@@ -227,6 +227,8 @@ const CODE_TASK_MANAGER: u32 = 26;
 const CODE_VOLUME_MUTE: u32 = 27;
 const CODE_VOLUME_DOWN: u32 = 28;
 const CODE_VOLUME_UP: u32 = 29;
+/// Win+Shift+R: Windows' screen recorder.
+const CODE_COMBO_SCREEN_RECORD: u32 = 30;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -267,6 +269,7 @@ impl Posted {
             Posted::WinCombo(Combo::Desktop) => CODE_COMBO_DESKTOP,
             Posted::WinCombo(Combo::Run) => CODE_COMBO_RUN,
             Posted::WinCombo(Combo::Snip) => CODE_COMBO_SNIP,
+            Posted::WinCombo(Combo::ScreenRecord) => CODE_COMBO_SCREEN_RECORD,
             Posted::WinCombo(Combo::InputPanel(View::Emoji)) => CODE_COMBO_EMOJI,
             Posted::WinCombo(Combo::InputPanel(View::Clipboard)) => CODE_COMBO_CLIPBOARD,
             Posted::WinCombo(Combo::App(n)) if n >= 9 => CODE_COMBO_APP_TEN,
@@ -315,6 +318,7 @@ impl Posted {
             CODE_COMBO_SETTINGS => Some(Posted::WinCombo(Combo::Settings)),
             CODE_COMBO_SYSTEM_MENU => Some(Posted::WinCombo(Combo::SystemMenu)),
             CODE_COMBO_SNIP => Some(Posted::WinCombo(Combo::Snip)),
+            CODE_COMBO_SCREEN_RECORD => Some(Posted::WinCombo(Combo::ScreenRecord)),
             CODE_COMBO_EMOJI => Some(Posted::WinCombo(Combo::InputPanel(View::Emoji))),
             CODE_COMBO_CLIPBOARD => Some(Posted::WinCombo(Combo::InputPanel(View::Clipboard))),
             CODE_COMBO_SEARCH => Some(Posted::WinCombo(Combo::Search)),
@@ -486,6 +490,8 @@ mod tests {
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Run).encode()), Some(Posted::WinCombo(Combo::Run)));
         assert!(Posted::WinCombo(Combo::Run).encode() < u64::from(CODE_CHORD), "Run stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Snip).encode()), Some(Posted::WinCombo(Combo::Snip)));
+        assert_eq!(Posted::decode(Posted::WinCombo(Combo::ScreenRecord).encode()), Some(Posted::WinCombo(Combo::ScreenRecord)));
+        assert!(Posted::WinCombo(Combo::ScreenRecord).encode() < u64::from(CODE_CHORD), "ScreenRecord stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::NextLayout).encode()), Some(Posted::WinCombo(Combo::NextLayout)));
         assert!(Posted::WinCombo(Combo::NextLayout).encode() < u64::from(CODE_CHORD), "the layout key stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Settings).encode()), Some(Posted::WinCombo(Combo::Settings)));

@@ -35,6 +35,8 @@ pub enum Combo {
     Run,
     /// Win+Shift+S: the screen snip.
     Snip,
+    /// Win+Shift+R: Windows' screen recorder.
+    ScreenRecord,
     /// Win+. and Win+V: the Windows input panel's emoji and clipboard views (issue 1097).
     InputPanel(View),
     /// Win+1 .. Win+9: the dock's first .. ninth app (0 .. 8), as on Windows' taskbar (issue 91).
@@ -231,6 +233,10 @@ impl WinMachine {
                     if vk == VK_S && shift_only {
                         self.last_combo = Some(vk);
                         return WinOutcome::Combo(Combo::Snip);
+                    }
+                    if vk == VK_R && shift_only {
+                        self.last_combo = Some(vk);
+                        return WinOutcome::Combo(Combo::ScreenRecord);
                     }
                 }
                 self.combo_ok = false;
@@ -532,6 +538,15 @@ mod tests {
         let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (KEY_S, true), (KEY_S, false), (VK_LSHIFT, false), (VK_LWIN, false)]);
         assert_eq!(r[2], WinOutcome::Combo(Combo::Snip), "{r:?}");
         assert_eq!(r.iter().filter(|o| **o != WinOutcome::Nothing).count(), 1, "nothing else is said, and no Start after the chord");
+        assert!(!m.any_down());
+    }
+
+    #[test]
+    fn win_then_shift_then_r_is_screen_record() {
+        let mut m = WinMachine::new();
+        let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (VK_R, true), (VK_R, false), (VK_LSHIFT, false), (VK_LWIN, false)]);
+        assert_eq!(r[2], WinOutcome::Combo(Combo::ScreenRecord), "{r:?}");
+        assert_eq!(r.iter().filter(|o| **o != WinOutcome::Nothing).count(), 1);
         assert!(!m.any_down());
     }
 

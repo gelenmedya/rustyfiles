@@ -208,6 +208,8 @@ pub trait Actions {
     fn open_task_view(&mut self) -> bool;
     /// Win+Shift+S: our screen snip.
     fn start_snip(&mut self);
+    /// Win+Shift+R: Windows' screen recorder.
+    fn start_screen_record(&mut self);
     /// Win+. or Win+V: open our panel if enabled, otherwise the corresponding Windows view.
     fn show_input_panel(&mut self, view: View);
     /// A key of our clipboard panel's list (only posted while the panel is open): moves the selection, pastes, closes or deletes.
@@ -371,6 +373,14 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
             } else {
                 a.start_snip();
                 a.log("win+shift+s: screen snip started");
+            }
+        }
+        Posted::WinCombo(Combo::ScreenRecord) => {
+            if log_only {
+                a.log("win+shift+r: would start the screen recorder (log only)");
+            } else {
+                a.start_screen_record();
+                a.log("win+shift+r: screen recorder started");
             }
         }
         Posted::WinCombo(Combo::InputPanel(view)) => {
@@ -541,6 +551,10 @@ impl Actions for GpuiActions<'_> {
 
     fn start_snip(&mut self) {
         crate::snip::start(self.cx);
+    }
+
+    fn start_screen_record(&mut self) {
+        crate::dock::panel_parts::open_uri("ms-screenclip:?clippingMode=Recording");
     }
 
     fn show_input_panel(&mut self, view: View) {
@@ -1218,6 +1232,7 @@ mod tests {
         quick_searches: u32,
         task_views: u32,
         snips: u32,
+        screen_records: u32,
         input_panels: Vec<View>,
         clip_keys: Vec<ClipKey>,
         task_managers: u32,
@@ -1269,6 +1284,9 @@ mod tests {
         }
         fn start_snip(&mut self) {
             self.snips += 1;
+        }
+        fn start_screen_record(&mut self) {
+            self.screen_records += 1;
         }
         fn emoji_key(&mut self, key: EmojiKey, _: u16) {
             if let EmojiKey::Nav(key) = key { self.clip_key(key); }
@@ -1647,6 +1665,14 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Snip), false, &shared(), &mut f);
         assert_eq!((f.snips, f.files, f.desktops), (1, 0, 0));
         assert_eq!(f.lines, vec!["win+shift+s: screen snip started"]);
+    }
+
+    #[test]
+    fn win_shift_r_starts_the_screen_recorder_and_says_so() {
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::ScreenRecord), false, &shared(), &mut f);
+        assert_eq!((f.screen_records, f.runs, f.snips), (1, 0, 0));
+        assert_eq!(f.lines, vec!["win+shift+r: screen recorder started"]);
     }
 
     #[test]
