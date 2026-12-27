@@ -56,6 +56,26 @@ fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
 /// The path in the platform's own separators. Windows: the shell's APIs cannot parse `C:/a/b` (properties and thumbnails came
 /// back empty), so `/` becomes `\`. Elsewhere `\` is a letter of a name and `/` the separator: turning them made every file
 /// "not found" on Linux (issue 2).
+fn is_cloud_placeholder(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        let a = meta.file_attributes();
+        a & (rf_core::entry::attrs::OFFLINE
+            | rf_core::entry::attrs::RECALL_ON_OPEN
+            | rf_core::entry::attrs::RECALL_ON_DATA_ACCESS)
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn native(path: PathBuf) -> PathBuf {
     if cfg!(windows) { PathBuf::from(path.to_string_lossy().replace('/', "\\")) } else { path }
 }
@@ -206,9 +226,7 @@ impl LookManager {
                 }
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
-                if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
-                }
+                let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
             }
             Err(e) => log::error!("look window: {e:#}"),
         }
@@ -239,6 +257,10 @@ impl LookManager {
     pub fn hover(path: PathBuf, cursor_x: i32, cursor_y: i32, size_pct: u8, cx: &mut App) {
         trace::start();
         let path = native(path);
+        if is_cloud_placeholder(&path) {
+            Self::hover_close(cx);
+            return;
+        }
         let ratio = (size_pct.clamp(35, 95) as f32) / 100.0;
         let cursor = (cursor_x as f32, cursor_y as f32);
         if Self::with_active(cx, |v, w, cx| {
@@ -258,12 +280,7 @@ impl LookManager {
     fn open_hover(path: PathBuf, cursor: (f32, f32), ratio: f32, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
         let work = rect(rf_win::look::win::work_area_at_cursor());
-        let slow = rf_win::drives::slow_to_read(&path);
-        let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = if slow {
-            (Box::new(window::Opening), window::Opening::prepared(&path))
-        } else {
-            window::prepare_viewer(&path, cx)
-        };
+        let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = (Box::new(window::Opening), window::Opening::prepared(&path));
         let size = geometry::fit(prepared.preferred, work, ratio);
         let r = geometry::place_hover(cursor, size, work);
         let display_id = cx
@@ -302,9 +319,7 @@ impl LookManager {
                 });
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
-                if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
-                }
+                let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
             }
             Err(e) => log::error!("look hover window: {e:#}"),
         }
