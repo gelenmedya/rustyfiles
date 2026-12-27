@@ -5011,7 +5011,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::Menu,
             t!("Kompakt menüler"),
-            Some(t!("Windows Dosya Gezgini görünümünde menüler Windows'un kendi menüsü boyutunda olur: daha sık satırlar ve 12 piksel yazı")),
+            Some(t!("Menüler Windows'un kendi menüsü boyutunda olur: daha sık satırlar ve 12 piksel yazı")),
             sw("compact-menus", p, s.compact_menus, |s, v| s.compact_menus = v),
         )),
         // (a part of the File Explorer look, on Window with it: design 1.2.4, M22)
@@ -5132,7 +5132,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )),
         // (the style row is the heatmap's own, under its switch: it was a card beside it that did nothing with the heatmap off)
         (ag(AppearanceGroup::Files), {
-            let (pp, style) = (*p, s.heatmap_style);
+            let (pp, style, date) = (*p, s.heatmap_style, s.heatmap_date);
             toggle_expander(
                 "heatmap",
                 p,
@@ -5142,18 +5142,32 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 s.heatmap,
                 |s, v| s.heatmap = v,
                 move || {
-                    vec![Kid::of(sub(
-                        &pp,
-                        t!("Isı haritası stili"),
-                        Some(t!("Tüm satır: öğenin kutusu renklenir. Yaş sütunu: Ayrıntılar görünümünde yaş, renkli bir kutuyla ayrı bir sütunda gösterilir ve satırlar sade kalır; diğer görünümlerde satır renklenmeye devam eder.")),
-                        dropdown(
-                            "heatmap-style",
+                    vec![
+                        Kid::of(sub(
                             &pp,
-                            style,
-                            vec![(crate::settings::HeatStyle::Row, t!("Tüm satır").into()), (crate::settings::HeatStyle::Column, t!("Yaş sütunu").into())],
-                            |s, v| s.heatmap_style = v,
-                        ),
-                    ))]
+                            t!("Isı haritası stili"),
+                            Some(t!("Tüm satır: öğenin kutusu renklenir. Yaş sütunu: Ayrıntılar görünümünde yaş, renkli bir kutuyla ayrı bir sütunda gösterilir ve satırlar sade kalır; diğer görünümlerde satır renklenmeye devam eder.")),
+                            dropdown(
+                                "heatmap-style",
+                                &pp,
+                                style,
+                                vec![(crate::settings::HeatStyle::Row, t!("Tüm satır").into()), (crate::settings::HeatStyle::Column, t!("Yaş sütunu").into())],
+                                |s, v| s.heatmap_style = v,
+                            ),
+                        )),
+                        Kid::of(sub(
+                            &pp,
+                            t!("Isı haritası tarihi"),
+                            Some(t!("Yedekten geri yüklenen dosyalar yeni oluşturulmuş sayılır ve yeni görünür. Yalnızca değiştirme tarihi seçilirse gerçek yaşlarıyla renklenirler.")),
+                            dropdown(
+                                "heatmap-date",
+                                &pp,
+                                date,
+                                vec![(crate::settings::HeatDate::Latest, t!("En yenisi (değiştirme veya oluşturma)").into()), (crate::settings::HeatDate::Modified, t!("Yalnızca değiştirme tarihi").into())],
+                                |s, v| s.heatmap_date = v,
+                            ),
+                        )),
+                    ]
                 },
                 cx,
             )
@@ -8610,6 +8624,14 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         dl(card(p, L::List, t!("Metinde satır numaraları"), Some(t!("Önizlemede Alt+L")), lsw("look-lines", p, l.look_text_line_numbers, |s, v| s.look_text_line_numbers = v))),
         dl(card(p, L::TextAlignJustify, t!("Metinde sözcük kaydırma"), Some(t!("Önizlemede Alt+Z")), lsw("look-wrap", p, l.look_text_wrap, |s, v| s.look_text_wrap = v))),
     ]);
+    #[cfg(windows)]
+    v.push(dl(card(
+        p,
+        L::Package,
+        t!("3B modelleri F3D ile göster"),
+        Some(t!("rustyfiles'ın kendisinin çizmediği türler için (STEP, USD gibi). Ücretsiz F3D programı (f3d.app) kurulu olmalıdır; açık olduğu sürece bir işlemci çekirdeğini meşgul eder.")),
+        lsw("look-f3d", p, l.look_f3d, |s, v| s.look_f3d = v),
+    )));
     // text font and size
     let font_label = if l.look_text_font.is_empty() { t!("Varsayılan").to_string() } else { l.look_text_font.clone() };
     let cur_font = l.look_text_font.clone();

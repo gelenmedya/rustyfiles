@@ -2813,7 +2813,7 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
         let (target, sel) = (loc.clone(), select.clone());
         let ok = handle
             .update(cx, |_, window, cx| {
-                ws.update(cx, |w, cx| w.open_tab_selecting(target, sel, window, cx));
+                ws.update(cx, |w, cx| w.open_tab_beside(target, sel, true, window, cx));
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
                 // desktop, a download manager), so this program is not the one in front and a plain request to come forward was
                 // refused (issue 379). The switcher's way to the front tries harder and flashes the button at worst.
@@ -2881,7 +2881,7 @@ pub fn show_in_folder_from(from: AnyWindowHandle, file: &Path, cx: &mut App) {
         .and_then(|g| g.0.iter().find(|(h, _)| *h == from).and_then(|(_, ws)| ws.upgrade()))
         .filter(|ws| ws.read(cx).picker.is_none());
     if let Some(ws) = here
-        && from.update(cx, |_, window, cx| ws.update(cx, |w, cx| w.open_tab_selecting(loc, select, window, cx))).is_ok()
+        && from.update(cx, |_, window, cx| ws.update(cx, |w, cx| w.open_tab_beside(loc, select, true, window, cx))).is_ok()
     {
         return;
     }
@@ -3229,7 +3229,7 @@ impl Workspace {
                     let ok = this
                         .update_in(cx, |ws, window, cx| {
                             let (loc, select) = forwarded_launch_with(&msg, startup_dir.as_deref());
-                            ws.open_tab_selecting(loc, select, window, cx);
+                            ws.open_tab_beside(loc, select, true, window, cx);
                             window.activate_window();
                         })
                         .is_ok();
@@ -4567,7 +4567,8 @@ impl Workspace {
     }
 
     /// A tab the user opens in this window, shown at once (`front`) or left behind, with `select` selected in it. "New tabs open
-    /// beside the current one" puts it right after the tab in front instead of at the end (#1783).
+    /// beside the current one" puts it right after the tab in front instead of at the end (#1783). Folders from outside the window (Win+E,
+    /// another program) come this way too (issue 6505).
     fn open_tab_beside(&mut self, loc: Location, select: Option<String>, front: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.narrow_sidebar_open = false;
         #[cfg(target_os = "linux")]
@@ -12163,7 +12164,20 @@ impl Workspace {
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), window, cx)
         });
         let perf = cx.global::<crate::settings::Settings>().show_perf_info;
+        let drop_dest = self.active_tab().read(cx).drop_dest();
+        let drop_bg = p.selection;
         h_flex()
+            // Files let go here go into the folder shown: in a list full of folders every row takes the drop for itself, and the free
+            // place under them was a long scroll away.
+            .when_some(drop_dest, |d, dir| {
+                let view = self.active_tab().downgrade();
+                let over = dir.clone();
+                d.drag_over::<ExternalPaths>(move |s, paths, _, _| if rf_win::dnd::is_invalid_drop(paths.paths(), &over) { s } else { s.bg(drop_bg) })
+                    .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir))
+                    .on_drop(move |paths: &ExternalPaths, _, cx| {
+                        let _ = view.update(cx, |v, cx| v.drop_here(paths, cx));
+                    })
+            })
             .h(px(32.))
             .flex_shrink_0()
             .px_3()
@@ -13409,6 +13423,10 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     if sources.is_empty() {
         return;
     }
+    // Always after the drop's own handler: a folder view lets go of the files inside its own update, and `after` updates that view.
+    // The ways that are over at once (FileZilla's stand-in folder, the Recycle Bin) ran it right there, and GPUI closed the program:
+    // "cannot update FolderView while it is already being updated" (issue 5064).
+    let after = move |arrived: Vec<PathBuf>, cx: &mut App| cx.defer(move |cx| after(arrived, cx));
     // Members dragged out of an archive arrive as the copies they were extracted to in TEMP, so the check for a drop into the items'
     // own folder (`drop_with_keys`) did not know them: let go in the archive folder they came from, they were added to it a second
     // time as "x (2)". Told by the members themselves, such a drop does nothing, as it does for files in a plain folder.

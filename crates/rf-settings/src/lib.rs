@@ -173,6 +173,17 @@ pub enum HeatStyle {
     Column,
 }
 
+/// Which date the "Recent changes heatmap" (and its File age column) colors by (issue 6503).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HeatDate {
+    /// The later of the modified and created dates (the default: downloads and copies keep their source's modified date).
+    #[default]
+    Latest,
+    /// The modified date only (for backups restored with their original timestamps).
+    Modified,
+}
+
 /// Which side the windows are laid out from (Settings → General, beside the language). Issue 4866: a Persian user wanted the
 /// menus in Persian with the sidebar on the left, as in English; anyone can as well choose right to left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1715,8 +1726,8 @@ pub struct Settings {
     /// With the Windows File Explorer look, File Explorer's own measures (issue 693): Segoe UI at 12 px (9 pt) in the list and the
     /// sidebar, black in the light theme, Details rows 28 px apart at the default size, the sidebar's rows 32.
     pub explorer_metrics: bool,
-    /// With the Windows File Explorer look, menus at the size of Windows' own: rows 24 px apart (Windows' classic menu: 22), 12 px
-    /// text, narrower (issue 693).
+    /// Menus at the size of Windows' own: rows 24 px apart (Windows' classic menu: 22), 12 px text, narrower (issue 693, 6489).
+    /// Works on its own, including for the desktop context menu.
     pub compact_menus: bool,
     /// With the Windows File Explorer look, the command bar stands over the list only, as without that look, instead of across the
     /// window over the sidebar too (issue 693).
@@ -1765,6 +1776,9 @@ pub struct Settings {
     /// How the heatmap shows the age: the item's whole box (the default) or a column of badges in Details. Only matters with it on.
     #[serde(default)]
     pub heatmap_style: HeatStyle,
+    /// Which date the heatmap colors by: later of modified and created (default) or modified only (issue 6503).
+    #[serde(default)]
+    pub heatmap_date: HeatDate,
     /// Lines of a name under a tile in the grid (2 to 4; issue 452: two cut long names short). The row grows by a line each.
     pub tile_name_lines: u8,
     /// A line with the size under each tile's name in the grid (off; discussion 529: Cards show it, the grid did not). A folder's
@@ -2787,6 +2801,10 @@ pub struct Settings {
     /// A request, taken once: the next time rustyfiles' own desktop starts, it takes the icon positions of Windows' desktop again (as the
     /// first start does) and clears this. Off by itself afterwards; a copy that fails leaves it on for the start after.
     pub desktop_copy_windows: bool,
+    /// Only rustyfiles' desktop, without the Dock (Settings -> Desktop): the desktop cover runs on its own and the Dock's islands
+    /// and other parts do not, whatever `dock_enabled` says. Off by default: the desktop comes with the Dock, as before
+    /// (`dock/parts.rs` is the rule). As the Windows shell it is ignored: there is no Explorer taskbar to fall back on.
+    pub desktop_only: bool,
 
     // ---- Ferry (sending files to rustyfiles on the network's other devices; Settings -> "Ferry"; crates/rf-nearby and ferry.rs)
     /// Ferry runs in the main process (off by default: it listens on a network port, and Windows' firewall may ask about that).
@@ -3137,6 +3155,7 @@ impl Default for Settings {
             scroll_past_end: false,
             heatmap: false,
             heatmap_style: HeatStyle::Row,
+            heatmap_date: HeatDate::Latest,
             tile_name_lines: 2,
             tile_size_line: false,
             grid_fill_width: false,
@@ -3536,6 +3555,7 @@ impl Default for Settings {
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
             desktop_copy_windows: false,
+            desktop_only: false,
             ferry_enabled: false,
             ferry_visibility: FerryVisibility::Trusted,
             ferry_name: String::new(),
@@ -3594,6 +3614,13 @@ pub static WINDOWS_PLACEHOLDER_ICONS: AtomicU8 = AtomicU8::new(0);
 pub static SOLID_CLEARTYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static EXPLORER_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static COMPACT_MENUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which date the heatmap uses (0: latest of modified/created, 1: modified only), cheaper than the settings struct (issue 6503).
+pub static HEATMAP_DATE: AtomicU8 = AtomicU8::new(0);
+
+/// Settings › "Heatmap date": read when coloring entries and rendering the File age column.
+pub fn heatmap_date() -> HeatDate {
+    if HEATMAP_DATE.load(Ordering::Relaxed) == 1 { HeatDate::Modified } else { HeatDate::Latest }
+}
 pub static DOCK_ON_SIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The Dock stands on a side edge of the screen: its islands are top, middle and bottom (the texts that name them follow).
@@ -3684,7 +3711,7 @@ pub fn list_text_px(window: &Window) -> Pixels {
     if explorer_metrics() { px(12.) } else { px(f32::from(window.rem_size()) * 0.875) }
 }
 
-/// Settings › "Compact menus", with the Windows look on: read by the menus' measures, where there is no `App` at hand.
+/// Settings › "Compact menus": read by the menus' measures, where there is no `App` at hand.
 pub fn compact_menus() -> bool {
     COMPACT_MENUS.load(Ordering::Relaxed)
 }
