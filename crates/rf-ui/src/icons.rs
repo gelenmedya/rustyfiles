@@ -229,6 +229,7 @@ icons! {
     Projector => "projector",
     Puzzle => "puzzle",
     Quote => "quote",
+    Radio => "radio",
     Redo2 => "redo-2",
     RefreshCw => "refresh-cw",
     Repeat => "repeat",

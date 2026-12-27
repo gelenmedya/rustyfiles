@@ -1164,7 +1164,7 @@ impl CcView {
                 cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
                 return;
             }
-            Quick::NightLight | Quick::Focus | Quick::Airplane | Quick::Cast => {
+            Quick::NightLight | Quick::Focus | Quick::Airplane | Quick::Hotspot | Quick::Cast => {
                 if let Some(page) = q.page() {
                     self.open_settings(page, cx);
                 }

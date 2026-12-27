@@ -2493,6 +2493,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Gece ışığı", "Night light"),
     ("Rahatsız etmeyin", "Do not disturb"),
     ("Uçak modu", "Airplane mode"),
+    ("Mobil etkin nokta", "Mobile hotspot"),
     ("Yansıt", "Project"),
     ("Yayınla", "Cast"),
     ("Güç modu: en iyi verimlilik", "Power mode: best power efficiency"),

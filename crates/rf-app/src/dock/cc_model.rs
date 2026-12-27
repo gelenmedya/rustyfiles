@@ -554,6 +554,7 @@ pub enum Quick {
     NightLight,
     Focus,
     Airplane,
+    Hotspot,
     Project,
     Cast,
 }
@@ -571,7 +572,8 @@ pub struct QuickState {
 }
 
 impl Quick {
-    pub const ALL: [Quick; 8] = [Quick::Dark, Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project, Quick::Cast];
+    pub const ALL: [Quick; 9] =
+        [Quick::Dark, Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Hotspot, Quick::Project, Quick::Cast];
 
     /// Its name in the settings' list of what is hidden.
     pub fn key(self) -> &'static str {
@@ -582,6 +584,7 @@ impl Quick {
             Quick::NightLight => "quick.nightlight",
             Quick::Focus => "quick.focus",
             Quick::Airplane => "quick.airplane",
+            Quick::Hotspot => "quick.hotspot",
             Quick::Project => "quick.project",
             Quick::Cast => "quick.cast",
         }
@@ -595,6 +598,7 @@ impl Quick {
             Quick::NightLight => "Gece ışığı",
             Quick::Focus => "Rahatsız etmeyin",
             Quick::Airplane => "Uçak modu",
+            Quick::Hotspot => "Mobil etkin nokta",
             Quick::Project => "Yansıt",
             Quick::Cast => "Yayınla",
         })
@@ -607,6 +611,7 @@ impl Quick {
             Quick::NightLight => Some("ms-settings:nightlight"),
             Quick::Focus => Some("ms-settings:notifications"),
             Quick::Airplane => Some("ms-settings:network-airplanemode"),
+            Quick::Hotspot => Some("ms-settings:network-mobilehotspot"),
             Quick::Cast => Some("ms-settings-connectabledevices:devicediscovery"),
             Quick::Dark | Quick::Awake | Quick::Power | Quick::Project => None,
         }
@@ -635,6 +640,7 @@ impl Quick {
             Quick::NightLight => L::Sunset,
             Quick::Focus => L::BellOff,
             Quick::Airplane => L::Plane,
+            Quick::Hotspot => L::Radio,
             Quick::Project => L::Projector,
             Quick::Cast => L::Cast,
         }
@@ -1627,10 +1633,11 @@ mod tests {
         for count in [1usize, 3, 8] {
             assert_eq!(bottom_buttons(count, room), (BOTTOM_H, 6.0), "{count}");
         }
-        // everything shown (eight quick buttons and the three): smaller, closer, still in one row
-        let (size, gap) = bottom_buttons(11, room);
+        // everything shown (nine quick buttons and the three): smaller, closer, still in one row
+        let all = Quick::ALL.len() + 3;
+        let (size, gap) = bottom_buttons(all, room);
         assert!(size < BOTTOM_H && size >= 24.0, "{size}");
-        assert!(11.0 * size + 10.0 * gap <= room);
+        assert!(all as f32 * size + (all - 1) as f32 * gap <= room);
         let (compact_size, compact_gap) = bottom_buttons(11, 176.0);
         assert_eq!((compact_size, compact_gap), (16.0, 0.0));
         assert!(11.0 * compact_size + 10.0 * compact_gap <= 176.0);
@@ -1648,10 +1655,10 @@ mod tests {
         // no power mode told by Windows: no such button
         let no_power = QuickState { power: None, ..state };
         assert!(!quick_buttons(&none, &no_power).contains(&Quick::Power));
-        assert_eq!(quick_buttons(&none, &no_power).len(), 7);
+        assert_eq!(quick_buttons(&none, &no_power).len(), 8);
         // hidden one by one, or the whole row
         let some = |k: &str| k == "quick.cast" || k == "quick.dark";
-        assert_eq!(quick_buttons(&some, &state), [Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project]);
+        assert_eq!(quick_buttons(&some, &state), [Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Hotspot, Quick::Project]);
         assert!(quick_buttons(&|k| k == "quick", &state).is_empty());
         // lit, symbol and words
         assert!(Quick::Dark.lit(&state) && !Quick::Awake.lit(&state) && !Quick::Power.lit(&state) && !Quick::Cast.lit(&state));
@@ -1668,8 +1675,9 @@ mod tests {
             assert!(q.key().starts_with("quick.") && keys.insert(q.key()), "{q:?}");
             assert_eq!(q.tip(&no_power, TR).is_empty(), false);
         }
-        assert_eq!(Quick::ALL.iter().filter(|q| q.page().is_some()).count(), 4);
+        assert_eq!(Quick::ALL.iter().filter(|q| q.page().is_some()).count(), 5);
         assert_eq!(Quick::NightLight.page(), Some("ms-settings:nightlight"));
+        assert_eq!(Quick::Hotspot.page(), Some("ms-settings:network-mobilehotspot"));
         // energy saver holds the power mode: the button says so and opens energy saver's page instead of asking for a mode Windows
         // would undo; the other buttons are not touched by it
         let held = QuickState { saver: true, ..state };
