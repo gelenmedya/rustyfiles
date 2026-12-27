@@ -431,6 +431,18 @@ pub fn hover_with_mode(anchor: Option<(ItemTipKey, ItemTipData)>, in_picker: boo
     feed(input, cx);
 }
 
+pub(crate) fn other_window_at_cursor(own: isize) -> bool {
+    #[cfg(windows)]
+    {
+        rf_win::window::other_window_at_cursor(own)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = own;
+        false
+    }
+}
+
 fn path_is_cloud_placeholder(path: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
@@ -766,7 +778,10 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
     };
     let desktop_owner = h.desktop_owner;
     let in_picker = h.in_picker;
-    if !desktop_owner && (data.owner_hwnd == 0 || rf_win::dock::foreground_root() != data.owner_hwnd) {
+    if data.owner_hwnd == 0
+        || other_window_at_cursor(data.owner_hwnd)
+        || (!desktop_owner && rf_win::dock::foreground_root() != data.owner_hwnd)
+    {
         dismiss(cx);
         return;
     }
