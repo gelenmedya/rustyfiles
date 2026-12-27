@@ -2,7 +2,12 @@
 //! displayed entry even if another program copies something before the next frame.
 
 use super::*;
+use crate::emoji_panel::tip;
+use rf_ui::input::{InputEvent, InputState};
 use crate::clip_panel::{self as clip, Edit, Status, ROW_H, Row};
+
+/// The search box and the space under it.
+const SEARCH_ROW: f32 = 36.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stop { List, Pin, Delete, Clear, Action }
@@ -10,26 +15,62 @@ enum Stop { List, Pin, Delete, Clear, Action }
 pub(super) struct Clipboard {
     rows: Vec<Row>,
     selected: usize,
-    top: usize,
+    /// The rows' list: each row is as tall as what it shows, so the list measures them.
+    list: ListState,
     page: usize,
-    scroll: f32,
     focus: Stop,
     status: Status,
     revision: u64,
     pending: bool,
     /// Puts the copied files' pictures into the rows as they come. A newer list replaces it, which stops the older one's work.
     pictures: Option<Task<()>>,
+    /// The search box, its text, and the text the rows were made for.
+    field: Option<Entity<InputState>>,
+    query: String,
+    shown_query: String,
+    /// Enter came before the rows of the typed text did: it picks from them.
+    enter_waiting: bool,
+    typed: Option<Subscription>,
+    /// The panel has the keyboard, so the box takes text.
+    focused: bool,
+    /// The most lines a row shows.
+    lines: usize,
+    /// The row under the pointer, and whether the keyboard has moved the selection: either gets a preview.
+    hover: Option<u64>,
+    moved: bool,
+    /// The entry the preview is for, and the wait before it.
+    peek_for: Option<u64>,
+    peeking: Option<Task<()>>,
 }
 
+/// How far PageUp and PageDown go: the number of one-line rows that fit.
 fn page(layout: Layout) -> usize {
-    clip::page_size(layout.height - 2. * PAD - HEAD - TITLE)
+    clip::page_size(layout.height - 2. * PAD - HEAD - TITLE - SEARCH_ROW, ROW_H)
 }
 
 impl Clipboard {
+    /// Where the preview of entry `id` goes: beside the pointer when it rests on the row, else beside the panel at the row.
+    fn spot(&self, id: u64, layout: Layout) -> Option<tip::Spot> {
+        let px = |v: f32| (v * layout.scale).round() as i32;
+        if self.hover == Some(id) {
+            let (x, y) = panel::cursor()?;
+            return Some(tip::Spot { right: x + px(16.), left: x - px(12.), below: y + px(20.), above: y - px(12.) });
+        }
+        let row = self.list.bounds_for_item(self.rows.iter().position(|r| r.id == id)?)?;
+        let y = layout.rect.top + px(f32::from(row.origin.y));
+        Some(tip::Spot { right: layout.rect.right + px(4.), left: layout.rect.left - px(4.), below: y, above: y + px(f32::from(row.size.height)) })
+    }
+
     pub(super) fn new(layout: Layout, cx: &App) -> Self {
+        let lines = cx.try_global::<crate::settings::Settings>().map_or(1, |s| usize::from(s.clip_row_lines.max(1)));
+        let rows_list = ListState::new(0, ListAlignment::Top, px(200.));
+        // (the preview belongs to a row that may have left the screen)
+        rows_list.set_scroll_handler(|_, _, cx| cx.defer(tip::hide));
         let mut list = Self {
-            rows: Vec::new(), selected: 0, top: 0, page: page(layout), scroll: 0.,
+            lines, list: rows_list, hover: None, moved: false, peek_for: None, peeking: None,
+            rows: Vec::new(), selected: 0, page: page(layout),
             focus: Stop::List, status: clip::status(cx), revision: 0, pending: false, pictures: None,
+            field: None, query: String::new(), shown_query: String::new(), enter_waiting: false, typed: None, focused: false,
         };
         list.enter();
         list
@@ -47,16 +88,19 @@ impl Clipboard {
         }
     }
 
-    fn range(&self) -> std::ops::Range<usize> {
-        clip::visible_rows(self.selected, self.rows.len(), self.page, self.top)
-    }
-
     fn refresh(&mut self, rows: Vec<Row>) {
         let id = self.rows.get(self.selected).map(|r| r.id);
         let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
         self.selected = clip::selected_index(&ids, id, self.selected);
+        let same = ids.len() == self.rows.len()
+            && self.rows.iter().zip(&rows).all(|(a, b)| a.id == b.id && a.shown == b.shown);
         self.rows = rows;
-        self.top = self.range().start;
+        if !same {
+            // Measured rows are forgotten; the list keeps the row that was on top.
+            let top = self.list.logical_scroll_top().item_ix.min(self.rows.len().saturating_sub(1));
+            self.list.reset(self.rows.len());
+            self.list.scroll_to(ListOffset { item_ix: top, offset_in_item: px(0.) });
+        }
         if self.rows.is_empty() || self.focus == Stop::Clear && self.rows.iter().all(|r| r.pinned) {
             self.enter();
         }
@@ -64,7 +108,7 @@ impl Clipboard {
 
     pub(super) fn resize(&mut self, layout: Layout) {
         self.page = page(layout);
-        self.top = self.range().start;
+        self.list.remeasure();
     }
 
     fn cycle(&mut self, tabs: &mut bool, back: bool) {
@@ -100,7 +144,114 @@ fn file_pictures(generation: u64, cx: &mut Context<Panel>) -> Option<Task<()>> {
     }))
 }
 
+/// What a key in the focused search box does to the list; `None` leaves it to the box. Left, Right, Home, End and Delete
+/// edit the typed text while there is some.
+fn search_stroke(key: &str, shift: bool, tabs: bool, empty: bool) -> Option<Stroke> {
+    let nav = match key {
+        "up" => ClipKey::Up,
+        "down" => ClipKey::Down,
+        "pageup" => ClipKey::PageUp,
+        "pagedown" => ClipKey::PageDown,
+        "enter" => ClipKey::Enter,
+        "escape" => ClipKey::Esc,
+        "tab" if shift => return Some(Stroke::BackTab),
+        "tab" => ClipKey::Tab,
+        "left" if tabs => ClipKey::Left,
+        "right" if tabs => ClipKey::Right,
+        "home" if empty && !shift => ClipKey::Home,
+        "end" if empty && !shift => ClipKey::End,
+        "delete" if empty && !shift => ClipKey::Delete,
+        _ => return None,
+    };
+    (!shift).then_some(Stroke::Nav(nav))
+}
+
 impl Panel {
+    /// A new opening's search box, and the keys it shares with the list.
+    pub(super) fn clip_search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Pano geçmişinde ara")));
+        // (the field's own menu needs the main window's root)
+        field.update(cx, |f, _| f.set_context_menu_enabled(false));
+        let typed = cx.subscribe(&field, |v: &mut Panel, field, event: &InputEvent, cx| {
+            if *event == InputEvent::Change {
+                let text = field.read(cx).value().to_string();
+                v.clip_search(text, cx);
+            }
+        });
+        let Some(p) = &mut self.pages else { return };
+        p.clipboard.field = Some(field);
+        p.clipboard.typed = Some(typed);
+        let (panel, own) = (cx.weak_entity(), window.window_handle());
+        self.keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != own { return; }
+            let k = &event.keystroke;
+            if k.modifiers.control || k.modifiers.alt || k.modifiers.platform { return; }
+            if panel.update(cx, |v, cx| v.clip_search_key(&k.key, k.modifiers.shift, window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        }));
+    }
+
+    fn clip_search_key(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.pages.as_ref().filter(|p| p.opening && p.tab == Tab::Clipboard && p.clipboard.focused) else { return false };
+        let Some(stroke) = search_stroke(key, shift, p.tabs, p.clipboard.query.is_empty()) else { return false };
+        // Esc empties the box first, then closes.
+        if stroke == Stroke::Nav(ClipKey::Esc) && !p.clipboard.query.is_empty() {
+            if let Some(field) = p.clipboard.field.clone() {
+                field.update(cx, |f, cx| f.set_value("", window, cx));
+                self.clip_search(String::new(), cx);
+            }
+            return true;
+        }
+        self.input(None, stroke, cx);
+        true
+    }
+
+    fn clip_search(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.pages else { return };
+        if p.clipboard.query == text { return; }
+        p.clipboard.query = text;
+        p.clipboard.moved = false;
+        p.clipboard.focus = Stop::List;
+        p.tabs = false;
+        self.refresh_clipboard(cx);
+        cx.notify();
+    }
+
+    /// Starts the preview of the row the user rests on: the hovered one, else the one the keyboard moved to.
+    pub(super) fn aim_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.pages else { return };
+        let c = &mut p.clipboard;
+        let aim = (p.tab == Tab::Clipboard && !p.tabs)
+            .then(|| c.hover.or_else(|| c.moved.then(|| c.rows.get(c.selected).map(|r| r.id)).flatten()))
+            .flatten()
+            .filter(|id| c.rows.iter().any(|r| r.id == *id));
+        if aim == c.peek_for { return; }
+        c.peek_for = aim;
+        cx.defer(tip::hide);
+        let lines = c.lines;
+        c.peeking = aim.map(|id| cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            let Some(task) = cx.update(|cx| clip::detail(id, lines, cx)) else { return };
+            let detail = task.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(p) = &v.pages else { return };
+                if p.clipboard.peek_for != Some(id) { return; }
+                let (Some(detail), Some(spot)) = (detail, p.clipboard.spot(id, p.layout)) else { return };
+                cx.defer(move |cx| tip::show(detail, spot, cx));
+            });
+        }));
+    }
+
+    pub(in crate::emoji_panel) fn keyboard(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.pages else { return };
+        p.clipboard.focused = on;
+        if on && let Some(field) = p.clipboard.field.clone() {
+            field.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     pub(in crate::emoji_panel) fn refresh_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(pages) = &mut self.pages else { return };
         let c = &mut pages.clipboard;
@@ -111,8 +262,9 @@ impl Panel {
             cx.notify();
         }
         let revision = clip::revision(cx);
-        if c.pending || c.revision == revision || status != Status::Ready { return; }
-        let Some(rows) = clip::snapshot(cx) else { return };
+        if c.pending || c.revision == revision && c.shown_query == c.query || status != Status::Ready { return; }
+        let query = c.query.clone();
+        let Some(rows) = clip::snapshot(&query, cx) else { return };
         let generation = pages.generation;
         c.pending = true;
         cx.spawn(async move |this, cx| {
@@ -121,10 +273,23 @@ impl Panel {
                 let Some(p) = v.pages.as_mut().filter(|p| p.generation == generation && p.opening) else { return };
                 let c = &mut p.clipboard;
                 c.pending = false;
-                if revision == clip::revision(cx) {
+                if revision == clip::revision(cx) && query == c.query {
                     c.revision = revision;
+                    if c.shown_query != query {
+                        // Other words, other rows: the first match is the one selected.
+                        c.shown_query = query;
+                        c.rows.clear();
+                        c.selected = 0;
+                        c.list.reset(0);
+                    }
                     c.refresh(rows);
                     c.pictures = file_pictures(generation, cx);
+                    if std::mem::take(&mut c.enter_waiting) {
+                        v.clip_key(Stroke::Nav(ClipKey::Enter), cx);
+                    }
+                } else {
+                    // More was typed, or copied, while these were made.
+                    v.refresh_clipboard(cx);
                 }
                 cx.notify();
             });
@@ -157,6 +322,7 @@ impl Panel {
         match stroke {
             Stroke::BackTab | Stroke::Nav(ClipKey::Tab) => c.cycle(&mut p.tabs, matches!(stroke, Stroke::BackTab)),
             Stroke::Nav(ClipKey::Enter) if c.focus == Stop::Action => self.clip_action(cx),
+            Stroke::Nav(ClipKey::Enter) if c.shown_query != c.query => c.enter_waiting = true,
             Stroke::Nav(key) if !c.rows.is_empty() => {
                 let id = c.rows[c.selected].id;
                 match key {
@@ -169,9 +335,10 @@ impl Panel {
                         Stop::Action => {}
                     },
                     _ => {
+                        c.moved = true;
                         c.focus = Stop::List;
                         c.selected = clip::move_selection(c.selected, c.rows.len(), key, c.page);
-                        c.top = c.range().start;
+                        c.list.scroll_to_reveal_item(c.selected);
                     }
                 }
             }
@@ -186,8 +353,14 @@ impl Panel {
         let generation = pages.generation;
         let focused = |stop| !pages.tabs && c.focus == stop;
         let mut body = v_flex().w_full().flex_1().min_h_0().overflow_hidden();
+        if c.status == Status::Ready && let Some(field) = &c.field {
+            body = body.child(div().w_full().h(px(SEARCH_ROW)).flex_none().px(space::BADGE_X).child(
+                crate::text_menu::input(field).filled(px(32.), p.address_bg)
+                    .prefix(Icon::new(L::Search).size(icon::SM).text_color(p.text_secondary))));
+        }
         if c.rows.is_empty() {
             let (title, hint) = match c.status {
+                Status::Ready if !c.shown_query.is_empty() => (t!("Eşleşen bir şey yok"), ""),
                 Status::Off => (t!("Pano geçmişi kapalı"), t!("Kopyaladıklarınızı burada görmek için Ayarlar’dan pano geçmişini açın.")),
                 Status::Unavailable => (t!("Pano geçmişi kullanılamıyor"), t!("Windows tuşuyla rustyfiles Başlat menüsünü açmayı etkinleştirin.")),
                 Status::Failed => (t!("Pano geçmişi başlatılamadı"), t!("Yeniden deneyin.")),
@@ -214,21 +387,19 @@ impl Panel {
         body = body.child(h_flex().w_full().h(px(TITLE)).flex_none().px(space::BADGE_X).items_center().justify_between()
             .child(div().min_w_0().truncate().text_color(p.text_secondary).child(format!("{} · {}", t!("Pano geçmişi"), c.rows.len())))
             .when(c.rows.iter().any(|r| !r.pinned), |d| d.child(clear)));
-        let mut list = v_flex().id("clip-list").w_full().relative()
-            .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
-                let Some(p) = &mut v.pages else { return };
-                let c = &mut p.clipboard;
-                c.scroll -= f32::from(e.delta.pixel_delta(px(ROW_H)).y);
-                let steps = (c.scroll / ROW_H) as isize;
-                if steps == 0 || c.rows.is_empty() { return; }
-                c.scroll %= ROW_H;
-                c.top = c.top.saturating_add_signed(steps).min(c.rows.len().saturating_sub(c.page));
-                c.selected = c.selected.clamp(c.top, c.top + c.page - 1);
-                c.focus = Stop::List;
-                p.tabs = false;
-                cx.notify();
-            }));
-        for i in c.range() {
+        let view = c.list.viewport_bounds().size.height;
+        let part = |n: usize| view * (n as f32 / c.page as f32);
+        let bar = vertical_indicator(view, part(c.rows.len()), part(c.list.logical_scroll_top().item_ix), px(0.), p.text_secondary);
+        let rows = list(c.list.clone(), cx.processor(|this, ix, window, cx| this.clip_row(ix, window, cx))).size_full();
+        body.child(div().relative().w_full().flex_1().min_h_0().child(rows).children(bar)).into_any_element()
+    }
+
+    /// One row of the list, as tall as its content.
+    fn clip_row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::for_window(window);
+        let Some(pages) = &self.pages else { return div().into_any_element() };
+        let (c, generation) = (&pages.clipboard, pages.generation);
+        let focused = |stop| !pages.tabs && c.focus == stop;
             let row = &c.rows[i];
             let id = row.id;
             let selected = i == c.selected;
@@ -251,11 +422,19 @@ impl Panel {
                     }))
             };
             let (pin, hint) = if row.pinned { (L::PinOff, t!("Sabitlemeyi kaldır")) } else { (L::Pin, t!("Sabitle")) };
-            list = list.child(h_flex().id(("clip-row", id as usize)).w_full().h(px(ROW_H)).flex_none().px(space::SM).gap(space::XS)
+            let lines = c.lines;
+            let wraps = lines > 1 && matches!(row.shown, clip::Preview::Text(_));
+            h_flex().id(("clip-row", id as usize)).w_full().min_h(px(ROW_H)).py(px(4.)).px(space::SM).gap(space::XS)
                 .items_center().rounded(radius::MEDIUM).cursor_pointer()
                 .when(selected, |d| d.bg(p.selection))
                 .when(selected && focused(Stop::List), |d| d.border_2().border_color(p.accent))
                 .hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.pressed))
+                .on_hover(cx.listener(move |v, on: &bool, _, cx| {
+                    let Some(pages) = &mut v.pages else { return };
+                    let c = &mut pages.clipboard;
+                    if *on { c.hover = Some(id); } else if c.hover == Some(id) { c.hover = None; }
+                    cx.notify();
+                }))
                 .child(match row.thumb.clone() {
                     // a picture shows itself, at the row's height (its size stays in the label)
                     Some(t) => img(t).flex_none().w(px(64.)).h(px(36.)).object_fit(ObjectFit::Contain).rounded(radius::SMALL).into_any_element(),
@@ -264,25 +443,40 @@ impl Panel {
                         .child(Icon::new(icon).size(icon::MD).text_color(p.text_secondary)).into_any_element(),
                     None => Icon::new(icon).size(icon::MD).text_color(p.text_secondary).into_any_element(),
                 })
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().flex_1().min_w_0()
+                    .map(|d| if wraps { d.overflow_hidden().line_clamp(lines).text_ellipsis() } else { d.truncate() })
+                    .child(label))
                 .child(small("clip-pin", pin, hint, Stop::Pin, Edit::Pin(id), cx))
                 .child(small("clip-delete", L::X, t!("Sil"), Stop::Delete, Edit::Delete(id), cx))
-                .on_click(cx.listener(move |_, _, _, cx| cx.defer(move |cx| host::choose(generation, Tab::Clipboard, host::Choice::Clipboard(id), cx)))));
-        }
-        let bar = vertical_indicator(px(ROW_H * c.page as f32), px(ROW_H * c.rows.len() as f32),
-            px(ROW_H * c.top as f32), px(0.), p.text_secondary);
-        body.child(list.children(bar)).into_any_element()
+                .on_click(cx.listener(move |_, _, _, cx| cx.defer(move |cx| host::choose(generation, Tab::Clipboard, host::Choice::Clipboard(id), cx))))
+                .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Clipboard, Row, Status, Stop, clip};
+    use gpui::{ListAlignment, ListState};
+    use super::{ClipKey, Clipboard, Row, Status, Stop, Stroke, clip, search_stroke};
+
+    #[test]
+    fn the_box_keeps_its_editing_keys_while_it_has_text() {
+        assert!(search_stroke("up", false, false, false) == Some(Stroke::Nav(ClipKey::Up)));
+        assert!(search_stroke("down", false, false, false) == Some(Stroke::Nav(ClipKey::Down)));
+        assert!(search_stroke("enter", false, false, false) == Some(Stroke::Nav(ClipKey::Enter)));
+        for key in ["left", "right", "home", "end", "delete"] {
+            assert!(search_stroke(key, false, false, false).is_none(), "{key} edits the text");
+        }
+        assert!(search_stroke("delete", false, false, true) == Some(Stroke::Nav(ClipKey::Delete)));
+        assert!(search_stroke("left", false, true, true) == Some(Stroke::Nav(ClipKey::Left)), "on the tabs, arrows change tab");
+        assert!(search_stroke("delete", true, false, true).is_none());
+        assert!(search_stroke("a", false, false, true).is_none());
+    }
 
     fn list(status: Status) -> Clipboard {
         let mut c = Clipboard {
-            rows: vec![], selected: 0, top: 0, page: 2, scroll: 0.,
-            focus: Stop::List, status, revision: 0, pending: false, pictures: None,
+            rows: vec![], selected: 0, page: 2,
+            focus: Stop::List, status, revision: 0, pending: false, pictures: None, lines: 1, list: ListState::new(0, ListAlignment::Top, gpui::px(200.)), hover: None, moved: false, peek_for: None, peeking: None,
+            field: None, query: String::new(), shown_query: String::new(), enter_waiting: false, typed: None, focused: false,
         };
         c.enter();
         c
@@ -299,7 +493,7 @@ mod tests {
         c.selected = 1;
         c.refresh(rows(&[1, 4, 3, 2]));
         assert_eq!(c.rows[c.selected].id, 3);
-        assert_eq!(c.range(), 1..3);
+        assert_eq!(c.list.item_count(), 4);
         c.focus = Stop::Clear;
         c.refresh(rows(&[1]));
         assert_eq!(c.rows[c.selected].id, 1);

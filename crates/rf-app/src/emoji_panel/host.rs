@@ -10,7 +10,7 @@ use rf_win::inputlang::search as keyboard;
 use rf_win::cliphist::{caret, paste};
 use rf_win::dock::panel;
 use rf_win::shellhost::input_panel::{self, View};
-use rf_win::winkey::{EmojiEdit, EmojiKey, Shared};
+use rf_win::winkey::{EmojiEdit, EmojiKey, PanelMode, Shared};
 
 use super::data;
 use super::grid::{Grid, Layout};
@@ -36,6 +36,12 @@ struct Session {
     input: mpsc::Sender<(u16, EmojiKey)>,
     pending_edits: usize,
     language: &'static str,
+    /// The panel's window once it shows.
+    popup: isize,
+    /// The panel has the keyboard, for the clipboard's search box.
+    focused: bool,
+    /// Windows would not give it the keyboard: not asked again in this opening.
+    refused: bool,
 }
 
 impl Global for Session {}
@@ -67,7 +73,7 @@ fn valid(s: &Session, cx: &App) -> bool {
         View::Clipboard => clip_panel::status(cx) == clip_panel::Status::Ready,
     };
     enabled && s.language == rf_i18n::active().code() && !s.shared.standing_down()
-        && rf_win::window::foreground() == s.target
+        && { let front = rf_win::window::foreground(); front == s.target || s.focused && front == s.popup }
         && (s.shown.is_none() || s.shared.emoji_session() == s.route)
 }
 
@@ -130,7 +136,7 @@ pub(crate) fn toggle(view: View, ours: bool, shared: Arc<Shared>, cx: &mut App) 
     let target = rf_win::window::foreground();
     let (input, mut keys) = mpsc::channel(rf_win::winkey::queue::CAPACITY);
     cx.set_global(Session { generation, target, shared, shown: None, input, pending_edits: 0,
-        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code() });
+        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code(), popup: 0, focused: false, refused: false });
     if target == 0 {
         fallback(generation, target, cx);
         return;
@@ -241,7 +247,48 @@ pub(super) fn switch(generation: u64, tab: Tab, keyboard: bool, cx: &mut App) ->
     s.waiting_for_emoji = false;
     s.route = route;
     s.tab = tab;
+    // (called from the view's own update, so the window is touched after it)
+    cx.defer(move |cx| sync_focus(generation, cx));
     true
+}
+
+/// The clipboard tab takes the keyboard for its search box, so that an input method can compose in it; the other tabs
+/// type into the program the panel was opened over, which gets the keyboard back.
+fn sync_focus(generation: u64, cx: &mut App) {
+    if !current(generation, cx) { return; }
+    let s = cx.global::<Session>();
+    let want = s.tab == Tab::Clipboard && clip_panel::status(cx) == clip_panel::Status::Ready;
+    if s.shown.is_none() || want == s.focused || want && (s.refused || !valid(s, cx)) { return; }
+    let (hwnd, tab, route, shared) = (s.popup, s.tab, s.route, s.shared.clone());
+    if want {
+        cx.global_mut::<Session>().focused = true;
+        rf_win::cliphist::set_no_activate(hwnd, false);
+        rf_win::window::bring_to_front_quietly(hwnd);
+        if rf_win::window::foreground() != hwnd {
+            // The list still works from the keyboard hook, without the search box.
+            give_back(cx);
+            cx.global_mut::<Session>().refused = true;
+            return;
+        }
+        shared.set_panel_session(route, PanelMode::Focused);
+    } else {
+        give_back(cx);
+        shared.set_panel_session(route, tab.mode());
+    }
+    let handle = cx.global::<Popup>().handle;
+    let _ = handle.update(cx, |v, window, cx| v.keyboard(want, window, cx));
+}
+
+/// Returns the keyboard to the program the panel was opened over, unless the user already went elsewhere.
+fn give_back(cx: &mut App) {
+    let Some(s) = cx.try_global::<Session>() else { return };
+    if !s.focused { return; }
+    let (popup, target) = (s.popup, s.target);
+    cx.global_mut::<Session>().focused = false;
+    if rf_win::window::foreground() == popup {
+        rf_win::window::bring_to_front_quietly(target);
+    }
+    rf_win::cliphist::set_no_activate(popup, true);
 }
 
 fn fallback(generation: u64, target: isize, cx: &mut App) {
@@ -321,8 +368,10 @@ fn show(layout: Layout, ready: Option<Ready>, generation: u64, cx: &mut App) -> 
     }
     let s = cx.global_mut::<Session>();
     s.shown = Some(layout);
+    s.popup = hwnd;
     s.emoji_ready = emoji_ready;
     s.shared.set_panel_session(s.route, tab.mode());
+    cx.defer(move |cx| sync_focus(generation, cx));
     cx.spawn(async move |cx| {
         let mut layout = layout;
         let mut ticks = 0;
@@ -363,6 +412,8 @@ fn show(layout: Layout, ready: Option<Ready>, generation: u64, cx: &mut App) -> 
                 }
                 if s.tab == Tab::Clipboard {
                     let _ = handle.update(cx, |v, _, cx| v.refresh_clipboard(cx));
+                    // (the history can become ready after the panel shows)
+                    sync_focus(generation, cx);
                 }
                 if next != layout {
                     if !panel::reposition(hwnd, next.rect) || handle.update(cx, |v, _, cx| v.resize(next, cx)).is_err() {
@@ -393,6 +444,7 @@ pub(crate) fn settings_changed(cx: &mut App) {
 
 pub(crate) fn cancel(cx: &mut App) {
     GENERATION.fetch_add(1, Ordering::AcqRel);
+    give_back(cx);
     if cx.has_global::<Session>() {
         let s = cx.remove_global::<Session>();
         if s.shown.is_some() {
@@ -415,6 +467,7 @@ pub(super) fn dismiss(generation: u64, cx: &mut App) {
     if !current(generation, cx) {
         return;
     }
+    give_back(cx);
     let s = cx.remove_global::<Session>();
     s.shared.set_emoji_session(0);
     if !crate::settings::animations() {

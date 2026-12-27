@@ -2614,6 +2614,12 @@ pub struct Settings {
     /// The clipboard history's pinned entries are also kept in an encrypted file, so they are there after a restart (discussion 5037).
     /// Off by default: the history is in memory only.
     pub clip_keep_pins: bool,
+    /// The whole clipboard history is kept in that encrypted file, not only the pins. Off by default, for the same reason.
+    pub clip_keep_history: bool,
+    /// How many entries the clipboard history holds.
+    pub clip_max_entries: u16,
+    /// The most lines a row of the clipboard history shows.
+    pub clip_row_lines: u8,
     /// The tray icons of the right island stand closer together (18 px a cell instead of 24; off). Issue 34.
     pub dock_tray_compact: bool,
     /// The tray icons in two rows at their usual size (off). Issue 34: compact was too small on a wide screen.
@@ -3481,6 +3487,9 @@ impl Default for Settings {
             dock_win_search: false,
             shell_clip_panel: false,
             clip_keep_pins: false,
+            clip_keep_history: false,
+            clip_max_entries: 50,
+            clip_row_lines: 2,
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_chevron_left: false,

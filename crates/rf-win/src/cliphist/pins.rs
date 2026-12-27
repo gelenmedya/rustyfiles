@@ -4,7 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use parking_lot::Mutex;
 use rf_core::cliphist::{Store, pins};
@@ -12,13 +12,38 @@ use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 use windows::core::w;
 
-/// A file larger than this is not ours: the whole history has room for 8 MB.
-const MAX_FILE: u64 = 16 << 20;
+/// A file larger than this is not ours: the whole history has room for 32 MB (`Limits::for_entries`).
+const MAX_FILE: u64 = 48 << 20;
+
+/// What the user wants on disk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keep {
+    Nothing,
+    /// Only the pinned entries (discussion 5037).
+    Pins,
+    /// The whole history.
+    All,
+}
+
+impl Keep {
+    fn of(value: u8) -> Keep {
+        match value {
+            1 => Keep::Pins,
+            2 => Keep::All,
+            _ => Keep::Nothing,
+        }
+    }
+
+    /// The store's counter that says whether the file is behind.
+    fn revision(self, store: &Store) -> u64 {
+        if self == Keep::All { store.revision() } else { store.pins_revision() }
+    }
+}
 
 struct State {
-    /// Whether the file is kept now; [`PinFile::want`] says what it should be.
-    on: bool,
-    /// The store's [`Store::pins_revision`] that the file holds; `None` when it holds none of it yet.
+    /// What the file holds now; [`PinFile::want`] says what it should be.
+    on: Keep,
+    /// The store's revision that the file holds (see [`Keep::revision`]); `None` when it holds none of it yet.
     saved: Option<u64>,
     /// The file is there but could not be read: the next save puts it aside instead of writing over it.
     unread: bool,
@@ -28,27 +53,34 @@ struct State {
 pub struct PinFile {
     path: PathBuf,
     /// What the switch says. Apart from the state, so quick presses end as the last one whatever order their saves run in.
-    wanted: AtomicBool,
+    wanted: AtomicU8,
     // (always locked before the store: the encryption and the disk are waited for under this lock only, never under the store's)
     state: Mutex<State>,
 }
 
 impl PinFile {
     /// Brings the saved entries back into a new store; without `keep` the file is left alone.
-    pub fn open(path: PathBuf, keep: bool, store: &mut Store) -> PinFile {
+    pub fn open(path: PathBuf, keep: Keep, store: &mut Store) -> PinFile {
         let mut state = State { on: keep, saved: None, unread: false, closed: false };
-        if keep {
-            let (list, unread) = load(&path);
-            store.restore_pinned(list);
+        if keep != Keep::Nothing {
+            let (mut list, unread) = load(&path);
+            // (a whole history left by an earlier choice gives back only its pins)
+            list.retain(|(_, _, pinned)| *pinned || keep == Keep::All);
+            store.restore(list);
             state.unread = unread;
-            state.saved = Some(store.pins_revision());
+            state.saved = Some(keep.revision(store));
         }
-        PinFile { path, wanted: AtomicBool::new(keep), state: Mutex::new(state) }
+        PinFile { path, wanted: AtomicU8::new(keep as u8), state: Mutex::new(state) }
     }
 
     /// The user's switch. `true` when that is a change: the next [`Self::save`] carries it out.
-    pub fn want(&self, keep: bool) -> bool {
-        self.wanted.swap(keep, Ordering::AcqRel) != keep
+    pub fn want(&self, keep: Keep) -> bool {
+        self.wanted.swap(keep as u8, Ordering::AcqRel) != keep as u8
+    }
+
+    /// Whether every copy is to be saved, not only a change of the pins.
+    pub fn keeps_all(&self) -> bool {
+        self.wanted.load(Ordering::Acquire) == Keep::All as u8
     }
 
     /// Writes the pinned entries if they changed since the last time; with none left the file goes. Does nothing while they are not
@@ -73,30 +105,33 @@ impl PinFile {
         if state.closed {
             return;
         }
-        let keep = self.wanted.load(Ordering::Acquire);
+        let keep = Keep::of(self.wanted.load(Ordering::Acquire));
         if keep != state.on {
             state.saved = None;
-            if keep {
-                // (a file from before is not written over: its entries join the ones pinned now)
-                let (list, unread) = load(&self.path);
-                store.lock().restore_pinned(list);
+            if state.on == Keep::Nothing {
+                // (a file from before is not written over: its entries join the ones there now)
+                let (mut list, unread) = load(&self.path);
+                list.retain(|(_, _, pinned)| *pinned || keep == Keep::All);
+                store.lock().restore(list);
                 state.unread = unread;
-            } else if !forget_file(&self.path) {
+            } else if keep == Keep::Nothing && !forget_file(&self.path) {
                 // A locked file still holds the old pins (#6539). Retry on the next save. If the switch
                 // goes back on first, write today's pins instead of restoring ones deleted in the meantime.
                 return;
             }
             state.on = keep;
         }
-        if !state.on {
+        if state.on == Keep::Nothing {
             return;
         }
         let (revision, plain) = {
             let store = store.lock();
-            if state.saved == Some(store.pins_revision()) {
+            let revision = state.on.revision(&store);
+            if state.saved == Some(revision) {
                 return;
             }
-            (store.pins_revision(), pins::encode(&store))
+            let plain = if state.on == Keep::All { pins::encode_all(&store) } else { pins::encode(&store) };
+            (revision, plain)
         };
         if state.unread && std::fs::rename(&self.path, self.path.with_extension("unreadable")).is_ok() {
             state.unread = false;
@@ -123,7 +158,7 @@ pub fn forget_file(path: &Path) -> bool {
 }
 
 /// The saved entries, and whether there is a file that could not be read.
-fn load(path: &Path) -> (Vec<(rf_core::cliphist::Kept, u64)>, bool) {
+fn load(path: &Path) -> (Vec<(rf_core::cliphist::Kept, u64, bool)>, bool) {
     match read(path) {
         Ok(list) => (list, false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), false),
@@ -134,7 +169,7 @@ fn load(path: &Path) -> (Vec<(rf_core::cliphist::Kept, u64)>, bool) {
     }
 }
 
-fn read(path: &Path) -> io::Result<Vec<(rf_core::cliphist::Kept, u64)>> {
+fn read(path: &Path) -> io::Result<Vec<(rf_core::cliphist::Kept, u64, bool)>> {
     if std::fs::metadata(path)?.len() > MAX_FILE {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -194,7 +229,7 @@ mod tests {
 
     fn opened(path: &Path) -> (PinFile, Mutex<Store>) {
         let mut store = Store::new(Limits::default());
-        let file = PinFile::open(path.into(), true, &mut store);
+        let file = PinFile::open(path.into(), Keep::Pins, &mut store);
         (file, Mutex::new(store))
     }
 
@@ -237,25 +272,25 @@ mod tests {
         let dir = folder("switch");
         let path = dir.join("clipboard-pins.dat");
         let mut store = Store::new(Limits::default());
-        let file = PinFile::open(path.clone(), false, &mut store);
+        let file = PinFile::open(path.clone(), Keep::Nothing, &mut store);
         let store = Mutex::new(store);
         let a = store.lock().add(text("pinned before"), 1).unwrap();
         store.lock().toggle_pin(a);
         file.save(&store);
         assert!(!dir.exists(), "off: not even the folder is made");
 
-        assert!(file.want(true));
-        assert!(!file.want(true), "no change");
+        assert!(file.want(Keep::Pins));
+        assert!(!file.want(Keep::Pins), "no change");
         file.save(&store);
         assert_eq!(pinned(&opened(&path).1), [text("pinned before")], "what was pinned already is kept too");
 
-        assert!(file.want(false));
+        assert!(file.want(Keep::Nothing));
         file.save(&store);
         assert!(!path.exists());
         assert_eq!(pinned(&store), [text("pinned before")], "it stays pinned in memory");
         // on and off again before a save ran: the last press counts
-        file.want(true);
-        file.want(false);
+        file.want(Keep::Pins);
+        file.want(Keep::Nothing);
         file.save(&store);
         assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -272,7 +307,7 @@ mod tests {
             store.lock().toggle_pin(id);
             file.save(&store);
             let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-            file.want(false);
+            file.want(Keep::Nothing);
             file.save(&store);
             assert!(store.lock().remove(id));
             file.save(&store);
@@ -282,7 +317,7 @@ mod tests {
                 file.save(&store);
                 assert!(!path.exists(), "the next save should retry the removal");
             }
-            file.want(true);
+            file.want(Keep::Pins);
             file.save(&store);
             assert!(pinned(&store).is_empty(), "the old pin came back");
             assert!(!path.exists());
@@ -323,6 +358,30 @@ mod tests {
         file.save(&store);
         assert_eq!(std::fs::read(path.with_extension("unreadable")).unwrap(), b"from another PC");
         assert_eq!(pinned(&opened(&path).1), [text("new")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_whole_history_survives_a_restart_and_going_back_to_pins_drops_the_rest() {
+        let dir = folder("all");
+        let path = dir.join("clipboard-pins.dat");
+        let open = |keep| {
+            let mut store = Store::new(Limits::default());
+            let file = PinFile::open(path.clone(), keep, &mut store);
+            (file, Mutex::new(store))
+        };
+        let all = |store: &Mutex<Store>| store.lock().entries().map(|e| e.kept.clone()).collect::<Vec<_>>();
+        let (file, store) = open(Keep::All);
+        store.lock().add(text("plain"), 1);
+        let a = store.lock().add(text("pinned"), 2).unwrap();
+        store.lock().toggle_pin(a);
+        file.save(&store);
+        assert!(!std::fs::read(&path).unwrap().windows(5).any(|w| w == b"plain"), "the file must not be readable");
+        assert_eq!(all(&open(Keep::All).1), [text("pinned"), text("plain")]);
+        assert_eq!(all(&open(Keep::Pins).1), [text("pinned")]);
+        assert!(file.want(Keep::Pins));
+        file.save(&store);
+        assert_eq!(all(&open(Keep::All).1), [text("pinned")], "what is not pinned left the file");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

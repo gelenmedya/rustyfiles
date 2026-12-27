@@ -12,6 +12,17 @@ pub struct Limits {
     pub max_image_bytes: usize,
 }
 
+impl Limits {
+    /// The limits for a history of `entries` (the user's choice). The room grows with the count, up to 32 MB, so a long
+    /// history is not pushed out by a few screenshots and the saved file stays small enough to write on every copy.
+    pub fn for_entries(entries: usize) -> Limits {
+        let base = Limits::default();
+        let entries = entries.clamp(1, 5000);
+        let times = entries.div_ceil(base.max_entries).clamp(1, 4);
+        Limits { max_entries: entries, max_total_bytes: base.max_total_bytes * times, ..base }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         // (a picture may take half of the room at most: one screenshot must not push everything else out. Windows' own history
@@ -57,6 +68,19 @@ impl Kept {
         }
     }
 
+    /// Whether the search box's words find this entry: in the whole text, or in a copied file's path. `needle` is lower case.
+    /// A picture has no words, so only an empty search shows it.
+    pub fn matches(&self, needle: &str) -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        match self {
+            Kept::Text(s) => s.to_lowercase().contains(needle),
+            Kept::Files { paths, .. } => paths.iter().any(|p| p.to_string_lossy().to_lowercase().contains(needle)),
+            Kept::Image { .. } => false,
+        }
+    }
+
     /// Overwrites the bytes with zeros (used when an entry is dropped).
     fn wipe(&mut self) {
         match self {
@@ -86,11 +110,12 @@ pub struct Store {
     limits: Limits,
     total: usize,
     pins_revision: u64,
+    revision: u64,
 }
 
 impl Store {
     pub fn new(limits: Limits) -> Store {
-        Store { list: VecDeque::new(), next_id: 1, limits, total: 0, pins_revision: 0 }
+        Store { list: VecDeque::new(), next_id: 1, limits, total: 0, pins_revision: 0, revision: 0 }
     }
 
     /// Changes whenever the pinned entries do (which they are, their order, how they paste): the file that holds them is behind then.
@@ -98,17 +123,40 @@ impl Store {
         self.pins_revision
     }
 
+    /// Changes with every change of the history: the file that holds all of it is behind then.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Takes new limits. What no longer fits goes, the oldest first; pinned entries stay.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+        while self.list.len() > limits.max_entries || self.total > limits.max_total_bytes {
+            let Some(i) = self.list.iter().rposition(|e| !e.pinned) else { break };
+            let mut gone = self.list.remove(i).unwrap();
+            self.total -= gone.kept.size();
+            gone.kept.wipe();
+            self.revision += 1;
+        }
+    }
+
     /// Puts saved pinned entries (newest first) into a new store, under the same limits as a copy.
     pub fn restore_pinned(&mut self, saved: Vec<(Kept, u64)>) {
-        for (kept, at_ms) in saved {
+        self.restore(saved.into_iter().map(|(kept, at_ms)| (kept, at_ms, true)).collect());
+    }
+
+    /// Puts saved entries (newest first, each with its pin) after what is there already.
+    pub fn restore(&mut self, saved: Vec<(Kept, u64, bool)>) {
+        for (kept, at_ms, pinned) in saved {
             let size = kept.size();
             if kept.is_empty() || size > self.item_cap(&kept) || self.list.len() >= self.limits.max_entries
                 || self.total + size > self.limits.max_total_bytes || self.list.iter().any(|e| e.kept.same_content(&kept)) {
                 continue;
             }
-            self.list.push_back(Entry { id: self.next_id, kept, pinned: true, at_ms });
+            self.list.push_back(Entry { id: self.next_id, kept, pinned, at_ms });
             self.next_id += 1;
             self.total += size;
+            self.revision += 1;
         }
     }
 
@@ -137,6 +185,7 @@ impl Store {
             old.wipe();
             let id = e.id;
             self.pins_revision += e.pinned as u64;
+            self.revision += 1;
             self.list.push_front(e);
             return Some(id);
         }
@@ -163,6 +212,7 @@ impl Store {
         self.next_id += 1;
         self.total += size;
         self.list.push_front(Entry { id, kept, pinned: false, at_ms: now_ms });
+        self.revision += 1;
         Some(id)
     }
 
@@ -172,6 +222,7 @@ impl Store {
                 let mut gone = self.list.remove(i).unwrap();
                 self.total -= gone.kept.size();
                 self.pins_revision += gone.pinned as u64;
+                self.revision += 1;
                 gone.kept.wipe();
                 true
             }
@@ -185,6 +236,7 @@ impl Store {
             Some(e) => {
                 e.pinned = !e.pinned;
                 self.pins_revision += 1;
+                self.revision += 1;
                 e.pinned
             }
             None => false,
@@ -192,6 +244,7 @@ impl Store {
     }
 
     pub fn clear(&mut self, keep_pinned: bool) {
+        self.revision += 1;
         let mut rest = VecDeque::new();
         for mut e in self.list.drain(..) {
             if keep_pinned && e.pinned {
@@ -421,5 +474,32 @@ mod tests {
         s.add(Kept::Image { png_or_dib: vec![7; 40], is_png: false }, 2);
         assert_eq!(s.bytes(), 43);
         assert_eq!(s.get(1).map(|e| e.kept.size()), Some(3));
+    }
+
+    #[test]
+    fn search_finds_text_anywhere_and_file_paths_without_case() {
+        let text = Kept::Text("first line\nSecond: Hello 世界".into());
+        assert!(text.matches("hello") && text.matches("世界") && text.matches(""));
+        assert!(!text.matches("absent"));
+        let file = Kept::Files { paths: vec![PathBuf::from("C:\\Docs\\Report.PDF")], move_: false };
+        assert!(file.matches("report.pdf") && file.matches("docs"));
+        let picture = Kept::Image { png_or_dib: vec![1], is_png: true };
+        assert!(picture.matches("") && !picture.matches("a"));
+    }
+
+    #[test]
+    fn a_smaller_limit_drops_the_oldest_and_keeps_pins() {
+        let mut s = Store::new(Limits::for_entries(100));
+        let first = s.add(Kept::Text("old pinned".into()), 1).unwrap();
+        s.toggle_pin(first);
+        for i in 0..80 {
+            s.add(Kept::Text(format!("entry {i}")), 2 + i);
+        }
+        assert_eq!(s.len(), 81);
+        s.set_limits(Limits::for_entries(10));
+        assert_eq!(s.len(), 10);
+        assert!(s.get(first).is_some());
+        assert_eq!(Limits::for_entries(50).max_total_bytes, Limits::default().max_total_bytes);
+        assert_eq!(Limits::for_entries(1000).max_total_bytes, 32 << 20);
     }
 }

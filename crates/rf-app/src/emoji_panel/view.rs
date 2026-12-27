@@ -141,11 +141,13 @@ pub(super) struct Panel {
     content: Option<Content>,
     glass: Option<PopupGlass>,
     watch: Option<Task<()>>,
+    /// The clipboard search box's share of the keys, for this opening.
+    keys: Option<Subscription>,
 }
 
 impl Panel {
     pub fn new(surface: Popup) -> Self {
-        Self { surface, pages: None, note: None, content: None, glass: None, watch: None }
+        Self { surface, pages: None, note: None, content: None, glass: None, watch: None, keys: None }
     }
 
     fn attach(&mut self, hwnd: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,6 +171,7 @@ impl Panel {
             clipboard: Clipboard::new(layout, cx), preview: None,
         });
         if ready.is_some() { self.loaded(ready, cx); }
+        self.clip_search_box(window, cx);
         if tab == Tab::Clipboard { self.refresh_clipboard(cx); }
         cx.notify();
     }
@@ -235,6 +238,7 @@ impl Panel {
     }
 
     pub fn closing(&mut self, cx: &mut Context<Self>) {
+        cx.defer(super::tip::hide);
         if let Some(c) = self.content.as_mut() {
             c.opening = false;
             c.field.drag = Drag::None;
@@ -247,9 +251,11 @@ impl Panel {
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
+        cx.defer(super::tip::hide);
         self.watch = None;
         self.glass = None;
         self.pages = None;
+        self.keys = None;
         self.note = None;
         self.content = None;
         cx.notify();
@@ -584,6 +590,7 @@ fn move_tone(tone: u8, key: ClipKey, rtl: bool) -> u8 {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_focus();
+        self.aim_preview(cx);
         let p = Palette::for_window(window);
         let fill = if self.glass.as_ref().is_some_and(PopupGlass::fallback) {
             // A flat dock needs its solid fallback even when the menu material is glass.

@@ -31,6 +31,8 @@ pub enum PanelMode {
     Search,
     Browse,
     Clipboard,
+    /// The panel has the keyboard itself (the clipboard's search box): the hook takes none of its keys.
+    Focused,
 }
 
 const DEADLINE: u64 = (1 << 46) - 1;
@@ -472,6 +474,7 @@ impl Shared {
         let mode = match (route >> 46) & 3 {
             0 => PanelMode::Search,
             2 => PanelMode::Clipboard,
+            3 => PanelMode::Focused,
             _ => PanelMode::Browse,
         };
         (session, mode)

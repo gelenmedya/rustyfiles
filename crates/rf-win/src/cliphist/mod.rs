@@ -18,7 +18,8 @@ pub fn make_no_activate(hwnd: isize) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
 
     unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> LRESULT {
-        if msg == WM_MOUSEACTIVATE {
+        // (while the panel has the keyboard for its search box the extended style is off, and a click is an ordinary one)
+        if msg == WM_MOUSEACTIVATE && unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_NOACTIVATE.0 as isize != 0 {
             return LRESULT(MA_NOACTIVATE as isize);
         }
         unsafe {
@@ -35,6 +36,41 @@ pub fn make_no_activate(hwnd: isize) -> bool {
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
         GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0
             && SetWindowSubclass(h, Some(panel_proc), 1, 0).as_bool()
+    }
+}
+
+/// The pointer goes through the window: for a preview that must not take a click from the list under it. Only windows of the
+/// same thread are reached that way, which the panel is.
+pub fn make_click_through(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{HTTRANSPARENT, WM_NCDESTROY, WM_NCHITTEST};
+
+    unsafe extern "system" fn through(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> LRESULT {
+        if msg == WM_NCHITTEST {
+            return LRESULT(HTTRANSPARENT as isize);
+        }
+        unsafe {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(h, Some(through), id);
+            }
+            DefSubclassProc(h, msg, wp, lp)
+        }
+    }
+
+    unsafe { SetWindowSubclass(HWND(hwnd as *mut _), Some(through), 2, 0).as_bool() }
+}
+
+/// The clipboard tab has a search box, which needs real keyboard focus for input methods; the other tabs type into the
+/// program in front. Only changes the style: bringing the window forward is the caller's part.
+pub fn set_no_activate(hwnd: isize, no_activate: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
+    unsafe {
+        let h = HWND(hwnd as *mut _);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let bit = WS_EX_NOACTIVATE.0 as isize;
+        SetWindowLongPtrW(h, GWL_EXSTYLE, if no_activate { ex | bit } else { ex & !bit });
     }
 }
 

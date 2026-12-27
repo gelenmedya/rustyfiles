@@ -3,21 +3,86 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use gpui::{App, Global};
 use parking_lot::Mutex;
 use rf_core::cliphist::{Kept, Limits, Store};
 use rf_win::cliphist::listener::{self, Listener};
 use rf_win::cliphist::paste::{self, PasteResult};
-use rf_win::cliphist::pins::{self, PinFile};
+use rf_win::cliphist::pins::{self, Keep, PinFile};
 use rf_win::thumbs::Kind;
 use rf_win::winkey::ClipKey;
 use crate::settings::Settings;
 
 pub const ROW_H: f32 = 44.;
 
-pub fn page_size(height: f32) -> usize {
-    ((height / ROW_H) as usize).max(1)
+pub fn page_size(height: f32, row: f32) -> usize {
+    ((height / row) as usize).max(1)
+}
+
+/// About how many latin letters one line of a row holds; a wide character (Chinese, Japanese) takes two.
+const COLUMNS: usize = 36;
+
+/// Whether `text` needs more than `lines` lines of a row.
+fn overflows(text: &str, lines: usize) -> bool {
+    let mut used = 0;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let width: usize = line.chars().take(COLUMNS * 8).map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        used += width.div_ceil(COLUMNS);
+        if used > lines {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the preview of an entry says when its row cannot show all of it: more of a text, the full paths of files. `None`: the
+/// row already shows it.
+pub fn detail_text(kept: &Kept, lines: usize) -> Option<String> {
+    match kept {
+        Kept::Text(s) => overflows(s, lines).then(|| s.trim().lines().take(30).collect::<Vec<_>>().join("\n").chars().take(1500).collect()),
+        Kept::Files { paths, .. } => {
+            let long = paths.len() > 1 || paths.first().and_then(|p| p.file_name()).is_some_and(|n| overflows(&n.to_string_lossy(), 1));
+            long.then(|| paths.iter().take(20).map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"))
+        }
+        Kept::Image { .. } => None,
+    }
+}
+
+/// The longest side of a preview's picture, in pixels.
+const DETAIL_SIDE: u32 = 640;
+
+#[derive(Clone, Default)]
+pub struct Detail {
+    pub text: Option<String>,
+    pub picture: Option<Arc<gpui::RenderImage>>,
+}
+
+/// The preview of an entry, made off the interface thread. `None` inside: nothing the row does not show already.
+pub fn detail(id: u64, lines: usize, cx: &App) -> Option<gpui::Task<Option<Detail>>> {
+    let store = cx.try_global::<Recording>()?.store.clone();
+    Some(cx.background_executor().spawn(async move {
+        let (text, picture, file) = {
+            let store = store.lock();
+            let kept = &store.get(id)?.kept;
+            let picture = match kept {
+                Kept::Image { png_or_dib, is_png } => Some((png_or_dib.clone(), *is_png)),
+                _ => None,
+            };
+            let file = match kept {
+                Kept::Files { paths, .. } if paths.len() == 1 => paths.first().filter(|p| is_picture(p)).cloned(),
+                _ => None,
+            };
+            (detail_text(kept, lines), picture, file)
+        };
+        // (decoded outside the lock: a large picture must not hold up a copy)
+        let picture = picture.and_then(|(bytes, is_png)| thumbnail(&bytes, is_png, DETAIL_SIDE)).or_else(|| file.and_then(|f| file_picture(&f, DETAIL_SIDE)));
+        (text.is_some() || picture.is_some()).then_some(Detail { text, picture })
+    }))
+}
+
+fn is_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|e| ["png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "avif", "tif", "tiff"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 pub fn move_selection(selected: usize, len: usize, key: ClipKey, page: usize) -> usize {
@@ -33,11 +98,6 @@ pub fn move_selection(selected: usize, len: usize, key: ClipKey, page: usize) ->
     }
 }
 
-pub fn visible_rows(selected: usize, len: usize, page: usize, top: usize) -> std::ops::Range<usize> {
-    let start = top.min(selected).min(len.saturating_sub(page)).max((selected + 1).saturating_sub(page));
-    start..(start + page).min(len)
-}
-
 /// What a row says about an entry, before it is turned into words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
@@ -46,6 +106,22 @@ pub enum Preview {
     /// How many files, and the first one's name.
     Files(usize, String),
     Image(Option<(u32, u32)>),
+}
+
+/// [`preview`] with up to `lines` non-empty lines of a text.
+pub fn preview_lines(kept: &Kept, lines: usize) -> Preview {
+    match kept {
+        Kept::Text(s) if lines > 1 => {
+            let shown: Vec<String> = s.lines().map(str::trim).filter(|l| !l.is_empty()).take(lines)
+                .map(|l| {
+                    let folded = l.split_whitespace().flat_map(|word| std::iter::once(' ').chain(word.chars()));
+                    folded.skip(1).take(120).collect()
+                })
+                .collect();
+            Preview::Text(shown.join("\n"))
+        }
+        other => preview(other),
+    }
 }
 
 /// The row's content for an entry: the first non-empty line of a text with its blanks folded (at most 120 characters), a file's name
@@ -124,11 +200,11 @@ const THUMB_SIDE: u32 = 128;
 
 /// A small copy of a copied picture for its row. The clipboard holds a PNG or a bitmap without its file header (CF_DIB): the header
 /// is put in front so the BMP reader takes it.
-pub fn thumbnail(bytes: &[u8], is_png: bool) -> Option<Arc<gpui::RenderImage>> {
+pub fn thumbnail(bytes: &[u8], is_png: bool, side: u32) -> Option<Arc<gpui::RenderImage>> {
     let img = if is_png { image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()? } else {
         image::load_from_memory_with_format(&dib_as_bmp(bytes)?, image::ImageFormat::Bmp).ok()?
     };
-    let mut buf = img.thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgba8();
+    let mut buf = img.thumbnail(side, side).to_rgba8();
     crate::icon_theme::to_bgra(buf.as_mut());
     Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)])))
 }
@@ -151,17 +227,17 @@ fn type_stand_in(path: &Path) -> PathBuf {
 }
 
 /// A copied file's picture for its row: blocking, so never on the interface thread.
-fn file_picture(path: &Path) -> Option<Arc<gpui::RenderImage>> {
+fn file_picture(path: &Path, side: u32) -> Option<Arc<gpui::RenderImage>> {
     let network = rf_win::drives::is_network_path(path);
     let (source, kind) = picture_source(path, network, !network && path.is_dir());
-    let b = rf_win::thumbs::get_image(&source, THUMB_SIDE, kind)
+    let b = rf_win::thumbs::get_image(&source, side, kind)
         // (deleted or moved since it was copied: its type's icon)
-        .or_else(|_| rf_win::thumbs::get_image(&type_stand_in(path), THUMB_SIDE, Kind::Icon))
+        .or_else(|_| rf_win::thumbs::get_image(&type_stand_in(path), side, Kind::Icon))
         .ok()?;
     let mut buf = image::RgbaImage::from_raw(b.width, b.height, b.data)?;
     // (Windows may hand over more pixels than asked)
-    if buf.width().max(buf.height()) > THUMB_SIDE {
-        buf = image::DynamicImage::ImageRgba8(buf).thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgba8();
+    if buf.width().max(buf.height()) > side {
+        buf = image::DynamicImage::ImageRgba8(buf).thumbnail(side, side).to_rgba8();
     }
     Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)])))
 }
@@ -185,7 +261,7 @@ pub fn file_pictures(cx: &App) -> Option<futures::channel::mpsc::UnboundedReceiv
             if tx.is_closed() {
                 return;
             }
-            let Some(picture) = file_picture(&path) else { continue };
+            let Some(picture) = file_picture(&path, THUMB_SIDE) else { continue };
             THUMBS.lock().insert(id, picture.clone());
             let _ = tx.unbounded_send((id, picture));
         }
@@ -230,6 +306,8 @@ struct Recording {
     pins: Option<Arc<PinFile>>,
     changes: Arc<AtomicU64>,
     active: Arc<AtomicBool>,
+    /// The entry count the store was last given.
+    limit: AtomicUsize,
 }
 
 impl Global for Recording {}
@@ -253,13 +331,21 @@ pub fn status(cx: &App) -> Status {
     else { Status::Failed }
 }
 
-/// Whether the last [`sync`] saw the pins kept on disk: switching that or the history off removes the file, a start with it off does
+/// Whether the last [`sync`] saw anything kept on disk: switching that or the history off removes the file, a start with it off does
 /// not touch it.
 static WAS_KEPT: AtomicBool = AtomicBool::new(false);
 
-/// Whether the user wants the pinned entries on disk (Settings → `clip_keep_pins`, a part of the history).
-fn keeps_pins(cx: &App) -> bool {
-    cx.try_global::<Settings>().is_some_and(|s| s.shell_clip_panel && s.clip_keep_pins)
+/// What the user wants on disk (Settings → `clip_keep_history`, `clip_keep_pins`; both a part of the history).
+fn keeps(cx: &App) -> Keep {
+    match cx.try_global::<Settings>() {
+        Some(s) if s.shell_clip_panel && s.clip_keep_history => Keep::All,
+        Some(s) if s.shell_clip_panel && s.clip_keep_pins => Keep::Pins,
+        _ => Keep::Nothing,
+    }
+}
+
+fn entry_limit(cx: &App) -> usize {
+    cx.try_global::<Settings>().map_or(Limits::default().max_entries, |s| usize::from(s.clip_max_entries))
 }
 
 fn pins_path() -> Option<std::path::PathBuf> {
@@ -267,8 +353,9 @@ fn pins_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn sync(cx: &mut App) {
-    let keep = keeps_pins(cx);
-    let forget = WAS_KEPT.swap(keep, Ordering::AcqRel) && !keep;
+    let keep = keeps(cx);
+    let forget = WAS_KEPT.swap(keep != Keep::Nothing, Ordering::AcqRel) && keep == Keep::Nothing;
+    let limit = entry_limit(cx);
     if !wanted(cx) {
         if cx.has_global::<Recording>() {
             crate::emoji_panel::cancel(cx);
@@ -291,10 +378,17 @@ pub fn sync(cx: &mut App) {
     }
     if let Some(r) = cx.try_global::<Recording>() {
         // The switch while the history runs: what is pinned now goes to the disk, or the file goes.
-        if let Some(pins) = r.pins.clone() && pins.want(keep) {
-            let (store, changes) = (r.store.clone(), r.changes.clone());
+        let file_changed = r.pins.as_ref().is_some_and(|pins| pins.want(keep));
+        let limit_changed = r.limit.swap(limit, Ordering::AcqRel) != limit;
+        if file_changed || limit_changed {
+            let (store, changes, pins) = (r.store.clone(), r.changes.clone(), r.pins.clone());
             cx.background_executor().spawn_blocking(move || {
-                pins.save(&store);
+                if limit_changed {
+                    store.lock().set_limits(Limits::for_entries(limit));
+                }
+                if let Some(pins) = pins {
+                    pins.save(&store);
+                }
                 changes.fetch_add(1, Ordering::Release);
             }).detach();
         }
@@ -307,7 +401,7 @@ pub fn sync(cx: &mut App) {
     cx.spawn(async move |cx| {
         let pool = cx.background_executor().clone();
         let started = cx.background_executor().spawn_blocking(move || {
-            let mut store = Store::new(Limits::default());
+            let mut store = Store::new(Limits::for_entries(limit));
             let pins = pins_path().map(|path| Arc::new(PinFile::open(path, keep, &mut store)));
             let store = Arc::new(Mutex::new(store));
             let changes = Arc::new(AtomicU64::new(1));
@@ -318,16 +412,16 @@ pub fn sync(cx: &mut App) {
             listener::start(move |kept| {
                 let Some(items) = items.upgrade() else { return };
                 let mut store = items.lock();
-                let pinned = store.pins_revision();
+                let (pinned, any) = (store.pins_revision(), store.revision());
                 if live.load(Ordering::Acquire) && store.add(kept, now_ms()).is_some() {
                     rev.fetch_add(1, Ordering::Release);
                 }
                 // (a pinned entry copied again: the listener's thread does not wait for the disk)
-                if store.pins_revision() != pinned && let Some(file) = file.clone() {
+                if let Some(file) = file.clone() && (store.pins_revision() != pinned || file.keeps_all() && store.revision() != any) {
                     let items = items.clone();
                     pool.spawn_blocking(move || file.save(&items)).detach();
                 }
-            }).map(|listener| Recording { listener: Arc::new(listener), store, pins, changes, active })
+            }).map(|listener| Recording { listener: Arc::new(listener), store, pins, changes, active, limit: AtomicUsize::new(limit) })
         }).await;
         cx.update(|cx| {
             cx.remove_global::<Starting>();
@@ -351,25 +445,29 @@ pub fn revision(cx: &App) -> u64 {
 }
 
 /// Only previews cross to the view. Even a single text entry can be a megabyte.
-pub fn snapshot(cx: &App) -> Option<gpui::Task<Vec<Row>>> {
+pub fn snapshot(query: &str, cx: &App) -> Option<gpui::Task<Vec<Row>>> {
     let store = cx.try_global::<Recording>()?.store.clone();
+    let needle = query.to_lowercase();
+    let lines = cx.try_global::<Settings>().map_or(1, |s| usize::from(s.clip_row_lines.max(1)));
     Some(cx.background_executor().spawn(async move {
         // (the pictures' bytes are copied out under the lock; the small copies are made after it, once per entry)
         let mut new: Vec<(u64, Vec<u8>, bool)> = Vec::new();
+        // (a search hides rows, not entries: their pictures stay made)
+        let mut alive = std::collections::HashSet::new();
         let mut rows: Vec<Row> = {
             let store = store.lock();
             let known = THUMBS.lock();
-            store.entries().map(|e| {
+            store.entries().inspect(|e| { alive.insert(e.id); }).filter(|e| e.kept.matches(&needle)).map(|e| {
                 if let Kept::Image { png_or_dib, is_png } = &e.kept && !known.contains_key(&e.id) {
                     new.push((e.id, png_or_dib.clone(), *is_png));
                 }
-                Row { id: e.id, pinned: e.pinned, shown: preview(&e.kept), thumb: None }
+                Row { id: e.id, pinned: e.pinned, shown: preview_lines(&e.kept, lines), thumb: None }
             }).collect()
         };
-        let made: Vec<(u64, Arc<gpui::RenderImage>)> = new.into_iter().filter_map(|(id, bytes, png)| thumbnail(&bytes, png).map(|t| (id, t))).collect();
+        let made: Vec<(u64, Arc<gpui::RenderImage>)> = new.into_iter().filter_map(|(id, bytes, png)| thumbnail(&bytes, png, THUMB_SIDE).map(|t| (id, t))).collect();
         let mut thumbs = THUMBS.lock();
         thumbs.extend(made);
-        thumbs.retain(|id, _| rows.iter().any(|r| r.id == *id));
+        thumbs.retain(|id, _| alive.contains(id));
         for r in &mut rows {
             r.thumb = thumbs.get(&r.id).cloned();
         }
@@ -408,7 +506,7 @@ pub fn paste_entry(id: u64, target: isize, cx: &App) -> Option<gpui::Task<PasteR
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
-    use super::{ClipKey, Kept, Preview, page_size, image_size, dib_as_bmp, thumbnail, move_selection, note_for, picture_source, preview, selected_index, visible_rows};
+    use super::{ClipKey, Kept, Preview, page_size, image_size, dib_as_bmp, thumbnail, move_selection, note_for, picture_source, preview, selected_index};
 
     #[test]
     fn a_copied_picture_gets_a_small_copy_for_its_row() {
@@ -426,15 +524,15 @@ mod tests {
         // (a 32-bit bitmap's fourth byte is padding unless masks say otherwise: the picture stays opaque, not invisible)
         let decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).unwrap().to_rgba8();
         assert_eq!(decoded.get_pixel(0, 0)[3], 255);
-        assert!(thumbnail(&dib, false).is_some());
+        assert!(thumbnail(&dib, false, 128).is_some());
         // a big PNG comes down to the row's size, its shape kept
         let mut png = Vec::new();
         image::RgbaImage::new(600, 200).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let t = thumbnail(&png, true).unwrap();
+        let t = thumbnail(&png, true, 128).unwrap();
         let size = t.size(0);
         assert_eq!((size.width.0, size.height.0), (128, 43));
         assert!(dib_as_bmp(&[0u8; 8]).is_none(), "too short to be a bitmap");
-        assert!(thumbnail(b"not a picture", true).is_none());
+        assert!(thumbnail(b"not a picture", true, 128).is_none());
     }
     use rf_win::cliphist::paste::PasteResult;
     use std::path::PathBuf;
@@ -453,19 +551,8 @@ mod tests {
 
     #[test]
     fn the_page_fits_below_the_tabs_at_both_sizes() {
-        assert_eq!(page_size(432. - 16. - 40. - 24.), 8);
-        assert_eq!(page_size(232. - 16. - 40. - 24.), 3);
-        assert_eq!(visible_rows(3, 12, 3, 1), 1..4);
-        assert_eq!(visible_rows(1, 12, 3, 3), 1..4);
-        for page in 1..=8 {
-            for len in 1..=50 {
-                for sel in 0..len {
-                    let rows = visible_rows(sel, len, page, 5);
-                    assert_eq!(rows.len(), page.min(len));
-                    assert!(rows.contains(&sel) && rows.end <= len);
-                }
-            }
-        }
+        assert_eq!(page_size(432. - 16. - 40. - 24., super::ROW_H), 8);
+        assert_eq!(page_size(232. - 16. - 40. - 24., super::ROW_H), 3);
     }
 
     #[test]
@@ -529,5 +616,17 @@ mod tests {
         assert_eq!(note_for(PasteResult::TargetElevated), Some("elevated"));
         assert_eq!(note_for(PasteResult::KeysHeld), Some("copied"));
         assert_eq!(note_for(PasteResult::NotForeground), Some("copied"));
+    }
+
+    #[test]
+    fn a_preview_is_only_for_what_the_row_cuts() {
+        use super::{detail_text, preview_lines, Preview};
+        let kept = |s: &str| Kept::Text(s.into());
+        assert_eq!(detail_text(&kept("short"), 2), None);
+        assert_eq!(detail_text(&kept("one\ntwo"), 2), None);
+        assert!(detail_text(&kept("one\ntwo\nthree"), 2).is_some());
+        assert!(detail_text(&kept(&"长".repeat(40)), 2).is_some(), "wide characters take two columns");
+        assert_eq!(detail_text(&kept(&"a".repeat(72)), 2), None);
+        assert_eq!(preview_lines(&kept("\n  one   word \n\ntwo\nthree"), 2), Preview::Text("one word\ntwo".into()));
     }
 }

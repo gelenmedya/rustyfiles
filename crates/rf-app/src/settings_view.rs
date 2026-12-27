@@ -7840,6 +7840,21 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 t!("Sabitlenenler yeniden başlatınca da kalsın"),
                 Some(t!("Yalnızca sabitledikleriniz, Windows hesabınız için şifrelenerek diske kaydedilir; diğer kopyalar bellekte kalır. Bu ayarı ya da pano geçmişini kapatınca dosya silinir.")),
                 sw("clipboard-keep-pins", p, s.clip_keep_pins, |s, v| s.clip_keep_pins = v),
+            )), Kid::of(sub(
+                p,
+                t!("Tüm pano geçmişi yeniden başlatınca da kalsın"),
+                Some(t!("Kopyaladığınız her şey, Windows hesabınız için şifrelenerek diske kaydedilir. Kapatınca yalnızca sabitlenenleri tutma ayarı geçerli olur.")),
+                sw("clipboard-keep-history", p, s.clip_keep_history, |s, v| s.clip_keep_history = v),
+            )), Kid::of(sub(
+                p,
+                t!("Pano geçmişinde tutulacak öğe sayısı"),
+                None,
+                dropdown("clipboard-max-entries", p, s.clip_max_entries, [50u16, 100, 200, 500, 1000].map(|n| (n, n.to_string())).to_vec(), |s, v| s.clip_max_entries = v),
+            )), Kid::of(sub(
+                p,
+                t!("Pano listesinde bir öğenin en fazla satır sayısı"),
+                None,
+                dropdown("clipboard-row-lines", p, s.clip_row_lines, [1u8, 2, 3, 4, 5].map(|n| (n, n.to_string())).to_vec(), |s, v| s.clip_row_lines = v),
             ))]
         },
         cx,

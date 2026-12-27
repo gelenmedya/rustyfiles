@@ -421,6 +421,24 @@ impl KeyLayer {
         }
         let key = ClipKey::from_vk(k.vk);
         let (session, mode) = self.shared.panel_route();
+        // The focused panel gets its keys as any window does. Only a release whose press was swallowed before it took the
+        // keyboard is finished here; anything else, the input method's keys included, must not close the panel.
+        if mode == PanelMode::Focused {
+            if k.down {
+                return None;
+            }
+            let mut ours = false;
+            if let Some(key) = key && self.clip_down[key.index()].take().is_some() {
+                self.clip_once[key.index()] = false;
+                ours = true;
+            }
+            if let Some(slot) = self.text_down.get_mut(k.vk as usize) && *slot != 0 {
+                *slot = 0;
+                self.text_once[k.vk as usize] = false;
+                ours = true;
+            }
+            return ours.then_some(!log_only);
+        }
         let no_alt = k.flags & LLKHF_ALTDOWN == 0 && !self.held.lalt && !self.held.ralt;
         let search_edit = if mode == PanelMode::Search {
             search_text_edit(k.vk, k.mods.ctrl(), k.mods.shift(), no_alt)
@@ -1532,6 +1550,22 @@ mod tests {
         r.shared.set_panel_session(5, PanelMode::Clipboard);
         assert!(!r.key(0x08, 0, true, false));
         assert!(!r.shared.renew_emoji(5));
+    }
+
+    #[test]
+    fn a_focused_panel_gets_every_key_itself_and_stays_open() {
+        use super::PanelMode;
+        let mut r = rig_with(false, false, false);
+        r.shared.set_panel_session(1, PanelMode::Clipboard);
+        assert!(r.key(0x28, 0, true, false), "Down is the panel's while it has no keyboard");
+        assert!(r.shared.switch_panel(1, 2, PanelMode::Focused));
+        assert!(r.key(0x28, 0, false, false), "the release of a swallowed press is finished");
+        // a letter, an arrow and the input method's key all go to the focused window
+        for vk in [A, 0x28, 0x0d, 0xe5] {
+            assert!(!r.key(vk, 0, true, false));
+            assert!(!r.key(vk, 0, false, false));
+        }
+        assert_eq!(r.shared.emoji_session(), 2, "none of them closed the panel");
     }
 
     #[test]
