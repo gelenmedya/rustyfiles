@@ -7847,6 +7847,11 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sw("clipboard-keep-history", p, s.clip_keep_history, |s, v| s.clip_keep_history = v),
             )), Kid::of(sub(
                 p,
+                t!("Pano geçmişi açılınca arama kutusuna yazılabilsin"),
+                Some(t!("Panel klavyeyi alır; odağı kaybedince kapanan yeniden adlandırma kutusu veya açılır liste kapanabilir. Kapalıyken arama kutusuna tıklayın.")),
+                sw("clipboard-search-focus", p, s.clip_search_focus, |s, v| s.clip_search_focus = v),
+            )), Kid::of(sub(
+                p,
                 t!("Pano geçmişinde tutulacak öğe sayısı"),
                 None,
                 dropdown("clipboard-max-entries", p, s.clip_max_entries, [50u16, 100, 200, 500, 1000].map(|n| (n, n.to_string())).to_vec(), |s, v| s.clip_max_entries = v),

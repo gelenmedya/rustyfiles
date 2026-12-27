@@ -2620,6 +2620,9 @@ pub struct Settings {
     pub clip_max_entries: u16,
     /// The most lines a row of the clipboard history shows.
     pub clip_row_lines: u8,
+    /// The clipboard history takes the keyboard for its search box as soon as it opens (off: once the box is clicked).
+    /// Programs that end an edit when they lose the focus do so then.
+    pub clip_search_focus: bool,
     /// The tray icons of the right island stand closer together (18 px a cell instead of 24; off). Issue 34.
     pub dock_tray_compact: bool,
     /// The tray icons in two rows at their usual size (off). Issue 34: compact was too small on a wide screen.
@@ -3490,6 +3493,7 @@ impl Default for Settings {
             clip_keep_history: false,
             clip_max_entries: 50,
             clip_row_lines: 2,
+            clip_search_focus: false,
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_chevron_left: false,

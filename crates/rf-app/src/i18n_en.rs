@@ -16,6 +16,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bayraklar", "Flags"),
     ("Win+V ile rustyfiles pano geçmişini aç", "Open rustyfiles clipboard history with Win+V"),
     ("Sabitlenenler yeniden başlatınca da kalsın", "Keep pinned items after a restart"),
+    ("Pano geçmişi açılınca arama kutusuna yazılabilsin", "Type in the search box as soon as clipboard history opens"),
+    ("Panel klavyeyi alır; odağı kaybedince kapanan yeniden adlandırma kutusu veya açılır liste kapanabilir. Kapalıyken arama kutusuna tıklayın.", "The panel takes the keyboard, which can close a rename box or a drop-down list that does not survive losing it. When off, click the search box."),
     ("Tüm pano geçmişi yeniden başlatınca da kalsın", "Keep the whole clipboard history after a restart"),
     ("Kopyaladığınız her şey, Windows hesabınız için şifrelenerek diske kaydedilir. Kapatınca yalnızca sabitlenenleri tutma ayarı geçerli olur.", "Everything you copy is saved to disk, encrypted for your Windows account. When this is off, the setting for pinned items applies."),
     ("Pano geçmişinde tutulacak öğe sayısı", "Entries kept in the clipboard history"),

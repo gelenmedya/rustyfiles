@@ -765,6 +765,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("clip_keep_history", Some(ShortcutsGlobal), Child),
     p("clip_max_entries", Some(ShortcutsGlobal), Child),
     p("clip_row_lines", Some(ShortcutsGlobal), Child),
+    p("clip_search_focus", Some(ShortcutsGlobal), Child),
     // (new in M33, design 6.11: group "As the Windows shell")
     p("dock_leave_win_shift_s", Some(ShortcutsGlobal), Top),
     p("dock_leave_win_v", Some(ShortcutsGlobal), Top),
@@ -1489,6 +1490,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("clip_keep_history", "Tüm pano geçmişi yeniden başlatınca da kalsın", Shown::Switch),
     ("clip_max_entries", "Pano geçmişinde tutulacak öğe sayısı", Shown::Name),
     ("clip_row_lines", "Pano listesinde bir öğenin en fazla satır sayısı", Shown::Name),
+    ("clip_search_focus", "Pano geçmişi açılınca arama kutusuna yazılabilsin", Shown::Switch),
     ("emoji_panel", "Win+. ile rustyfiles emoji panelini aç", Shown::Switch),
     ("emoji_panel_stay_open", "Emoji ekledikten sonra paneli açık tut", Shown::Switch),
     ("palette_folder_history", "Komut paletinde geçmiş klasörleri göster", Shown::Switch),

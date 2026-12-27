@@ -354,7 +354,9 @@ impl Panel {
         let focused = |stop| !pages.tabs && c.focus == stop;
         let mut body = v_flex().w_full().flex_1().min_h_0().overflow_hidden();
         if c.status == Status::Ready && let Some(field) = &c.field {
-            body = body.child(div().w_full().h(px(SEARCH_ROW)).flex_none().px(space::BADGE_X).child(
+            body = body.child(div().w_full().h(px(SEARCH_ROW)).flex_none().px(space::BADGE_X)
+                .capture_any_mouse_down(cx.listener(move |_, _, _, cx| crate::emoji_panel::host::take_keyboard(generation, cx)))
+                .child(
                 crate::text_menu::input(field).filled(px(32.), p.address_bg)
                     .prefix(Icon::new(L::Search).size(icon::SM).text_color(p.text_secondary))));
         }

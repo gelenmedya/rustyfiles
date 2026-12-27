@@ -42,6 +42,8 @@ struct Session {
     focused: bool,
     /// Windows would not give it the keyboard: not asked again in this opening.
     refused: bool,
+    /// The search box was clicked, so it takes the keyboard also where opening the history does not.
+    asked: bool,
 }
 
 impl Global for Session {}
@@ -136,7 +138,7 @@ pub(crate) fn toggle(view: View, ours: bool, shared: Arc<Shared>, cx: &mut App) 
     let target = rf_win::window::foreground();
     let (input, mut keys) = mpsc::channel(rf_win::winkey::queue::CAPACITY);
     cx.set_global(Session { generation, target, shared, shown: None, input, pending_edits: 0,
-        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code(), popup: 0, focused: false, refused: false });
+        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code(), popup: 0, focused: false, refused: false, asked: false });
     if target == 0 {
         fallback(generation, target, cx);
         return;
@@ -247,9 +249,21 @@ pub(super) fn switch(generation: u64, tab: Tab, keyboard: bool, cx: &mut App) ->
     s.waiting_for_emoji = false;
     s.route = route;
     s.tab = tab;
+    s.asked = false;
     // (called from the view's own update, so the window is touched after it)
     cx.defer(move |cx| sync_focus(generation, cx));
     true
+}
+
+/// A click on the search box asks for the keyboard. Called from the view's own update, so the window is touched after it.
+pub(super) fn take_keyboard(generation: u64, cx: &mut App) {
+    cx.defer(move |cx| {
+        if !current(generation, cx) { return; }
+        let s = cx.global_mut::<Session>();
+        s.asked = true;
+        s.refused = false;
+        sync_focus(generation, cx);
+    });
 }
 
 /// The clipboard tab takes the keyboard for its search box, so that an input method can compose in it; the other tabs
@@ -257,7 +271,8 @@ pub(super) fn switch(generation: u64, tab: Tab, keyboard: bool, cx: &mut App) ->
 fn sync_focus(generation: u64, cx: &mut App) {
     if !current(generation, cx) { return; }
     let s = cx.global::<Session>();
-    let want = s.tab == Tab::Clipboard && clip_panel::status(cx) == clip_panel::Status::Ready;
+    let want = s.tab == Tab::Clipboard && clip_panel::status(cx) == clip_panel::Status::Ready
+        && (s.asked || cx.try_global::<crate::settings::Settings>().is_some_and(|set| set.clip_search_focus));
     if s.shown.is_none() || want == s.focused || want && (s.refused || !valid(s, cx)) { return; }
     let (hwnd, tab, route, shared) = (s.popup, s.tab, s.route, s.shared.clone());
     if want {
