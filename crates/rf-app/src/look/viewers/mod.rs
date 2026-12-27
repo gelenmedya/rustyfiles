@@ -9,6 +9,7 @@ pub mod csv;
 pub mod document;
 pub mod email;
 pub mod font;
+pub mod html;
 #[cfg(windows)]
 pub mod f3d;
 pub mod hex;
@@ -29,6 +30,8 @@ pub fn all() -> Vec<Box<dyn Viewer>> {
         Box::new(image::ImageViewer::default()),
         Box::new(video::VideoViewer::default()),
         Box::new(pdf::PdfViewer::default()),
+        // Rendered HTML via the system preview handler, when one is registered
+        Box::new(html::HtmlViewer::default()),
         // (before the archive viewer: a docx is a zip, and equal priorities go in this order)
         Box::new(document::DocumentViewer::default()),
         Box::new(archive::ArchiveViewer::default()),
