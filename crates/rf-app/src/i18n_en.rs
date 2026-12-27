@@ -4530,6 +4530,19 @@ pub const EN: &[(&str, &str)] = &[
     ("Artık kendiliğinden yeniden denenmiyor: yalnızca Yenile yeniden dener.", "It is no longer tried again by itself: only Refresh tries again."),
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
+    // Pictures at a typed size (the right-click menu's Resize)
+    ("Boyutlandır…", "Resize…"),
+    ("Boyutlandır", "Resize"),
+    ("Boyutlandırılıyor:", "Resizing:"),
+    ("Resimleri boyutlandır", "Resize pictures"),
+    ("Kopyalar asıllarının yanına kaydedilir. Oranları korumak için kutulardan birini boş bırakabilirsiniz.", "Copies are saved next to the originals. You can leave one box empty to keep the proportions."),
+    ("Sığdır", "Fit"),
+    ("Kırp", "Crop"),
+    ("Esnet", "Stretch"),
+    ("Resmin tamamı bu boyutun içine sığar; oranları korunur.", "The whole picture fits inside this size and keeps its proportions."),
+    ("Tam bu boyutta olur; oranlar korunur, taşan kenarlar kesilir.", "Exactly this size: the proportions are kept and what sticks out is cut off."),
+    ("Tam bu boyutta olur; resmin oranları bozulabilir.", "Exactly this size: the picture can look squashed or stretched."),
+    ("Genişlik ya da yükseklik girin: 1 ile {max} piksel arası.", "Enter a width or a height, from 1 to {max} pixels."),
 ];
 
 

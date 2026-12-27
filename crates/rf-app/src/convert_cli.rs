@@ -410,6 +410,7 @@ mod tests {
         let options = rf_convert::PictureOptions {
             quality: 75,
             max_side: Some(1920),
+            size: Some(rf_convert::PictureSize { width: Some(100), height: None, fit: rf_convert::Fit::Crop }),
             background: [45, 28, 12],
             metadata: Metadata::KeepWithoutLocation,
             first_frame_only: true,

@@ -2380,18 +2380,33 @@ pub fn compress_level(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std:
 /// number. The files run a few at a time; one that cannot be read is named when the work ends, and the others are still made.
 pub fn convert_pictures(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_convert::PictureFormat, options: rf_convert::PictureOptions) {
     let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), format.label());
+    write_pictures(cx, title, sources, Some(format), options)
+}
+
+/// Pictures written again at the size in `options`, each in the format it has, next to their originals ([`convert_pictures`]).
+pub fn resize_pictures(cx: &mut App, sources: Vec<std::path::PathBuf>, options: rf_convert::PictureOptions) {
+    let title = format!("{} {}", t!("Boyutlandırılıyor:"), named(&sources));
+    write_pictures(cx, title, sources, None, options)
+}
+
+/// The work of [`convert_pictures`] and [`resize_pictures`]. `format` `None`: the one each file has.
+fn write_pictures(cx: &mut App, title: String, sources: Vec<std::path::PathBuf>, format: Option<rf_convert::PictureFormat>, options: rf_convert::PictureOptions) {
     let (reread, noted) = reread_after();
     start_with(cx, title, move |t| {
         noted.note_made(&sources.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect::<Vec<_>>());
         let progress = |done: u32, total: u32, name: &str| (t.on_progress)(total, done, Some(name.to_string()));
-        let convert = |source: &std::path::Path| crate::convert_cli::menu_picture(source, format, &options);
+        let convert = |source: &std::path::Path| {
+            let own = || rf_convert::PictureFormat::of_ext(&rf_convert::ext_of(source));
+            let format = format.or_else(own).ok_or_else(|| anyhow::anyhow!("the format cannot be written"))?;
+            crate::convert_cli::menu_picture(source, format, &options)
+        };
         let outcomes = rf_win::convert::pictures_with(&sources, &t.cancel, &progress, &convert);
         let failed: Vec<(String, String)> = outcomes
             .iter()
             .filter_map(|o| o.result.as_ref().err().map(|e| (rf_core::history::display_name(&o.source), format!("{e:#}"))))
             .collect();
         for (name, why) in &failed {
-            log::warn!("convert to {}: {name}: {why}", format.label());
+            log::warn!("convert to {}: {name}: {why}", format.map_or("its own format", |f| f.label()));
         }
         match failed.first() {
             Some((name, why)) => anyhow::bail!(

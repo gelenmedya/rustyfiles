@@ -89,11 +89,14 @@ pub(crate) fn ico(w: u32, h: u32, rgba: &[u8], cap: Option<u32>) -> anyhow::Resu
     Ok(out)
 }
 
-/// The frames made smaller, all alike, so that no side is above `max` (`None`: as they are).
-fn fit_frames(frames: &[Frame], max: Option<u32>) -> anyhow::Result<(u32, u32, Vec<Frame>)> {
+/// The frames at the size `options` and `format` give them, all alike.
+fn fit_frames(frames: &[Frame], format: PictureFormat, options: &PictureOptions) -> anyhow::Result<(u32, u32, Vec<Frame>)> {
     let first = frames.first().context("the animation has no frame")?;
     let (w, h) = (first.width, first.height);
-    let (nw, nh) = max.map_or((w, h), |m| fitted(w, h, m.max(1)));
+    let (part, (nw, nh)) = crate::shape(w, h, format, options)?;
+    // every frame is in memory at once: a long animation made much bigger would take all of it (250 million pixels are 1 GB)
+    let pixels = |w: u32, h: u32| u64::from(w) * u64::from(h) * frames.len() as u64;
+    ensure!(pixels(nw, nh) <= pixels(w, h).max(250_000_000), "the animation has too many frames to be made {nw} x {nh} pixels");
     let mut out = Vec::with_capacity(frames.len());
     for f in frames {
         ensure!((f.width, f.height) == (w, h), "the frames of the animation differ in size");
@@ -102,7 +105,7 @@ fn fit_frames(frames: &[Frame], max: Option<u32>) -> anyhow::Result<(u32, u32, V
             f.rgba.clone()
         } else {
             let img = image::RgbaImage::from_raw(w, h, f.rgba.clone()).context("a frame's data does not fit its size")?;
-            crate::resized(&img, nw, nh, image::imageops::FilterType::CatmullRom).into_raw()
+            crate::resized(&part.of(img), nw, nh, image::imageops::FilterType::CatmullRom).into_raw()
         };
         out.push(Frame { width: nw, height: nh, rgba, delay_ms: f.delay_ms });
     }
@@ -113,11 +116,7 @@ fn fit_frames(frames: &[Frame], max: Option<u32>) -> anyhow::Result<(u32, u32, V
 /// the caller writes the first frame as a still for those.
 pub fn encode_animation(frames: &[Frame], format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Vec<u8>> {
     ensure!(holds_animation(format), "{} holds no animation", format.label());
-    let limit = match (options.max_side, format.max_side()) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let (w, h, frames) = fit_frames(frames, limit)?;
+    let (w, h, frames) = fit_frames(frames, format, options)?;
     let mut out = Vec::new();
     match format {
         PictureFormat::Gif => {
@@ -221,13 +220,13 @@ fn resized_deep(src: &image::ImageBuffer<image::Rgba<u16>, Vec<u16>>, w: u32, h:
 pub fn encode_deep(deep: &Deep, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
     ensure!(matches!(format, PictureFormat::Png | PictureFormat::Tiff), "{} cannot hold 16 bits a channel", format.label());
     ensure!(deep.rgba16.len() as u64 == u64::from(deep.width) * u64::from(deep.height) * 4, "the picture's data does not fit its size");
-    let (w, h) = options.max_side.map_or((deep.width, deep.height), |m| fitted(deep.width, deep.height, m.max(1)));
+    let (part, (w, h)) = crate::shape(deep.width, deep.height, format, options)?;
     let resized;
     let data: &[u16] = if (w, h) == (deep.width, deep.height) {
         &deep.rgba16
     } else {
         let src = image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(deep.width, deep.height, deep.rgba16.clone()).context("the picture's data does not fit its size")?;
-        resized = resized_deep(&src, w, h);
+        resized = resized_deep(&part.of(src), w, h);
         &resized
     };
     let solid = data.chunks_exact(4).all(|p| p[3] == u16::MAX);
@@ -414,6 +413,12 @@ mod tests {
         // a longest side asked for makes every frame smaller alike; a format with no frames is refused
         let small = encode_animation(&src, PictureFormat::Png, &PictureOptions { max_side: Some(12), ..Default::default() }).unwrap();
         assert_eq!(image::load_from_memory(&small).unwrap().width(), 12);
+        // a typed size too, bigger or cut; but not one that would take all the memory
+        let size = |side| PictureOptions { size: Some(crate::PictureSize { width: Some(side), height: Some(side), fit: crate::Fit::Crop }), ..Default::default() };
+        let square = encode_animation(&src, PictureFormat::Gif, &size(50)).unwrap();
+        let square = image::codecs::gif::GifDecoder::new(Cursor::new(&square)).unwrap().into_frames().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(square.len() == 4 && square.iter().all(|f| f.buffer().dimensions() == (50, 50)));
+        assert!(encode_animation(&src, PictureFormat::Gif, &size(10_000)).is_err());
         assert!(encode_animation(&src, PictureFormat::Jpeg, &PictureOptions::default()).is_err());
         assert!(encode_animation(&[], PictureFormat::Gif, &PictureOptions::default()).is_err());
     }
@@ -542,6 +547,9 @@ mod tests {
         see[3] = 30_000;
         let bytes = encode_deep(&Deep { width: w, height: h, rgba16: see }, PictureFormat::Png, &PictureOptions { max_side: Some(10), ..Default::default() }, None).unwrap();
         assert_eq!(image::load_from_memory(&bytes).unwrap().color(), ColorType::Rgba16);
+        let size = crate::PictureSize { width: Some(8), height: Some(8), fit: crate::Fit::Crop };
+        let square = image::load_from_memory(&encode_deep(&deep, PictureFormat::Png, &PictureOptions { size: Some(size), ..Default::default() }, None).unwrap()).unwrap();
+        assert_eq!((square.width(), square.height(), square.color()), (8, 8, ColorType::Rgb16), "a typed size keeps the 16 bits too");
         assert!(encode_deep(&deep, PictureFormat::Jpeg, &PictureOptions::default(), None).is_err());
         // an 8-bit PNG is no deep picture
         let eight = crate::encode_picture(crate::Picture { width: w, height: h, rgba: &sample(w, h) }, PictureFormat::Png, &PictureOptions::default()).unwrap();
