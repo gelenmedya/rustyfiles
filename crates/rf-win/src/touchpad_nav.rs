@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 
 use windows::Win32::Devices::HumanInterfaceDevice::{
@@ -41,9 +42,45 @@ const HID_USAGE_TOUCH_PAD: u16 = 5;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static SINK_HWND: AtomicIsize = AtomicIsize::new(0);
-static THREAD: std::sync::OnceLock<parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>> = std::sync::OnceLock::new();
+static ACTIVE_OWNER: AtomicU64 = AtomicU64::new(0);
+static THREAD: std::sync::OnceLock<parking_lot::Mutex<Option<RunningThread>>> = std::sync::OnceLock::new();
 static HANDLER: std::sync::OnceLock<parking_lot::Mutex<Option<Box<dyn Fn(GestureEvent) + Send + Sync>>>> = std::sync::OnceLock::new();
+
+struct ThreadControl {
+    owner: u64,
+    stop: AtomicBool,
+    hwnd: AtomicIsize,
+}
+
+impl ThreadControl {
+    fn new(owner: u64) -> Self {
+        Self { owner, stop: AtomicBool::new(false), hwnd: AtomicIsize::new(0) }
+    }
+
+    /// Signals the input thread to exit and posts `WM_CLOSE` if its message window exists.
+    ///
+    /// Uses `SeqCst` to pair with `input_thread`'s store of `hwnd` followed by reading `stop`,
+    /// so either this sees a non-zero `hwnd` and posts `WM_CLOSE`, or the thread sees `stop`
+    /// before entering `GetMessageW`.
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let hwnd = self.hwnd.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn should_stop(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+struct RunningThread {
+    control: Arc<ThreadControl>,
+    handle: std::thread::JoinHandle<()>,
+}
 
 /// Events emitted by the touchpad gesture recognizer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +189,6 @@ impl SwipeRecognizer {
 
 #[derive(Clone)]
 struct Contact {
-    id: u32,
     x: f64,
     y: f64,
 }
@@ -282,6 +318,7 @@ struct Device {
     min_y: f64,
     fingers: Vec<(u16, u8)>,
     pending: Vec<Contact>,
+    seen_slots: usize,
     expected: usize,
     button: bool,
 }
@@ -305,6 +342,7 @@ impl Device {
             min_y: 0.0,
             fingers: vec![],
             pending: vec![],
+            seen_slots: 0,
             expected: 0,
             button: false,
         };
@@ -431,6 +469,7 @@ impl Device {
 
     fn abort_frame(&mut self) {
         self.pending.clear();
+        self.seen_slots = 0;
         self.expected = 0;
         self.button = false;
     }
@@ -443,6 +482,7 @@ impl Device {
                 return None;
             }
             self.pending.clear();
+            self.seen_slots = 0;
             self.expected = count;
             self.button = false;
         } else if self.expected == 0 {
@@ -450,16 +490,15 @@ impl Device {
         }
         self.button |= unsafe { self.usages(9, 0, report) }.1 != 0;
         let report_id = report.first().copied().unwrap_or(0);
+        // Scan every matching contact slot in this report packet so a non-touching slot before a
+        // touching slot cannot make us stop early and drop a 4th finger.
         for &(link, report_id_for_finger) in &self.fingers {
-            if self.pending.len() >= self.expected {
-                break;
-            }
             if report_id_for_finger != report_id {
                 continue;
             }
             let (usages, count) = unsafe { self.usages(13, link, report) };
             let touching = usages[..count].contains(&0x42);
-            let (Some(id), Some(x), Some(y)) = (
+            let (Some(_id), Some(x), Some(y)) = (
                 if touching { unsafe { self.value(13, link, 0x51, report) } } else { Some(u32::MAX) },
                 unsafe { self.value(1, link, 0x30, report) },
                 unsafe { self.value(1, link, 0x31, report) },
@@ -468,17 +507,19 @@ impl Device {
                 self.abort_frame();
                 return None;
             };
-            self.pending.push(Contact {
-                id,
-                x: (x as f64 - self.min_x) * self.scale_x,
-                y: (y as f64 - self.min_y) * self.scale_y,
-            });
+            self.seen_slots += 1;
+            if touching {
+                self.pending.push(Contact {
+                    x: (x as f64 - self.min_x) * self.scale_x,
+                    y: (y as f64 - self.min_y) * self.scale_y,
+                });
+            }
         }
-        if self.pending.len() < self.expected {
+        if self.pending.len() < self.expected && self.seen_slots < self.expected {
             return None;
         }
+        self.seen_slots = 0;
         self.expected = 0;
-        self.pending.retain(|contact| contact.id != u32::MAX);
         Some(Frame {
             touching: std::mem::take(&mut self.pending),
             button: self.button,
@@ -516,6 +557,7 @@ fn foreground_is_rustyfiles() -> bool {
 
 fn run_browser_nav(event: GestureEvent) {
     if !foreground_is_rustyfiles() {
+        log::debug!("touchpad navigation: ignoring {event:?} because foreground window is not rustyfiles.exe");
         return;
     }
     let key = match event {
@@ -580,7 +622,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     }
 }
 
-fn input_thread() {
+fn input_thread(control: Arc<ThreadControl>) {
+    if control.should_stop() {
+        return;
+    }
     let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
     let class = w!("RustyFiles.TouchpadNavigation");
     let window_class = WNDCLASSW {
@@ -601,7 +646,14 @@ fn input_thread() {
             return;
         }
     };
-    SINK_HWND.store(hwnd.0 as isize, Ordering::Release);
+    control.hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
+    if control.should_stop() {
+        control.hwnd.store(0, Ordering::SeqCst);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
 
     let mut state = Box::new(State {
         devices: HashMap::new(),
@@ -615,6 +667,15 @@ fn input_thread() {
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut State) as isize);
     }
+    if control.should_stop() {
+        control.hwnd.store(0, Ordering::SeqCst);
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    ACTIVE_OWNER.store(control.owner, Ordering::SeqCst);
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_DIGITIZERS,
         usUsage: HID_USAGE_TOUCH_PAD,
@@ -623,7 +684,8 @@ fn input_thread() {
     };
     if let Err(error) = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) } {
         log::error!("touchpad navigation: could not register for touchpad input: {error}");
-        SINK_HWND.store(0, Ordering::Release);
+        let _ = ACTIVE_OWNER.compare_exchange(control.owner, 0, Ordering::SeqCst, Ordering::SeqCst);
+        control.hwnd.store(0, Ordering::SeqCst);
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(hwnd);
@@ -631,23 +693,29 @@ fn input_thread() {
         return;
     }
 
-    let mut message = MSG::default();
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
-        unsafe {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+    if !control.should_stop() {
+        let mut message = MSG::default();
+        while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
-    let remove = RAWINPUTDEVICE {
-        usUsagePage: HID_USAGE_PAGE_DIGITIZERS,
-        usUsage: HID_USAGE_TOUCH_PAD,
-        dwFlags: RIDEV_REMOVE,
-        hwndTarget: HWND::default(),
-    };
+    if ACTIVE_OWNER.compare_exchange(control.owner, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        let remove = RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_DIGITIZERS,
+            usUsage: HID_USAGE_TOUCH_PAD,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: HWND::default(),
+        };
+        unsafe {
+            let _ = RegisterRawInputDevices(&[remove], size_of::<RAWINPUTDEVICE>() as u32);
+        }
+    }
     unsafe {
-        let _ = RegisterRawInputDevices(&[remove], size_of::<RAWINPUTDEVICE>() as u32);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        SINK_HWND.store(0, Ordering::Release);
+        control.hwnd.store(0, Ordering::SeqCst);
         if IsWindow(Some(hwnd)).as_bool() {
             let _ = DestroyWindow(hwnd);
         }
@@ -661,32 +729,34 @@ pub fn set_handler(handler: Option<Box<dyn Fn(GestureEvent) + Send + Sync>>) {
 }
 
 pub fn set_enabled(enabled: bool) {
-    if ENABLED.swap(enabled, Ordering::AcqRel) != enabled {
-        GENERATION.fetch_add(1, Ordering::AcqRel);
-    }
+    let generation = if ENABLED.swap(enabled, Ordering::AcqRel) != enabled {
+        GENERATION.fetch_add(1, Ordering::AcqRel) + 1
+    } else {
+        GENERATION.load(Ordering::Acquire)
+    };
     let thread = THREAD.get_or_init(|| parking_lot::Mutex::new(None));
     let mut thread = thread.lock();
     if !enabled {
-        let hwnd = SINK_HWND.load(Ordering::Acquire);
-        if hwnd != 0 {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
-        if let Some(handle) = thread.take() {
-            let _ = handle.join();
+        // Never join synchronously here: callers run on the UI thread, and the input thread
+        // checks `control.stop` before entering `GetMessageW` (and receives `WM_CLOSE` if the
+        // window already exists).
+        if let Some(running) = thread.take() {
+            running.control.request_stop();
+            drop(running.handle);
         }
         return;
     }
 
-    if thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
+    if thread.as_ref().is_some_and(|running| !running.handle.is_finished()) {
         return;
     }
     if let Some(finished) = thread.take() {
-        let _ = finished.join();
+        let _ = finished.handle.join();
     }
-    match std::thread::Builder::new().name("rf-touchpad-nav".into()).spawn(input_thread) {
-        Ok(handle) => *thread = Some(handle),
+    let control = Arc::new(ThreadControl::new(generation));
+    let thread_control = Arc::clone(&control);
+    match std::thread::Builder::new().name("rf-touchpad-nav".into()).spawn(move || input_thread(thread_control)) {
+        Ok(handle) => *thread = Some(RunningThread { control, handle }),
         Err(error) => log::error!("touchpad navigation: could not start the input thread: {error}"),
     }
 }
@@ -697,7 +767,7 @@ mod tests {
 
     fn frame(count: usize, x: f64, y: f64) -> Frame {
         Frame {
-            touching: (0..count).map(|id| Contact { id: id as u32, x, y }).collect(),
+            touching: (0..count).map(|_| Contact { x, y }).collect(),
             button: false,
         }
     }
@@ -766,5 +836,12 @@ mod tests {
         // Upward swipe is ignored
         assert_eq!(r.on_frame(&frame(3, 10.0, 30.0)), None);
         assert_eq!(r.on_frame(&frame(3, 10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn stop_requested_before_window_creation_never_blocks() {
+        let control = super::ThreadControl::new(1);
+        control.request_stop();
+        assert!(control.should_stop());
     }
 }
