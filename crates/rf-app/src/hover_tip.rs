@@ -424,6 +424,26 @@ pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
     feed(input, cx);
 }
 
+fn path_is_cloud_placeholder(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        let a = meta.file_attributes();
+        a & (rf_core::entry::attrs::OFFLINE
+            | rf_core::entry::attrs::RECALL_ON_OPEN
+            | rf_core::entry::attrs::RECALL_ON_DATA_ACCESS)
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Hover preview trigger for RustyFiles' desktop cover icons (does not require foreground focus).
 pub fn hover_desktop_item(owner_hwnd: isize, path: PathBuf, scale: f32, cx: &mut App) {
     if cfg!(target_os = "linux") {
@@ -748,6 +768,13 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         .try_global::<crate::settings::Settings>()
         .map_or((false, 60, true), |s| (s.item_hover_preview, s.item_hover_preview_size, s.item_hover_details));
     if hover_preview && let Some(path) = data.path.clone() {
+        if data.entry.is_cloud_placeholder() || (desktop_owner && path_is_cloud_placeholder(&path)) {
+            if cx.try_global::<HoverTipHost>().is_some_and(|h| h.hover_preview_open) {
+                host_g(cx).hover_preview_open = false;
+                crate::look::ipc::send(crate::look::ipc::Msg::HoverClose, false);
+            }
+            return;
+        }
         if let Some(m) = cx.try_global::<HoverTipHost>().and_then(|h| h.made.clone()) {
             geo::hide(m.hwnd);
         }
