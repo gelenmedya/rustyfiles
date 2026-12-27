@@ -58,6 +58,11 @@ impl DesktopView {
         paths.iter().any(|p| policy::is_under(p, &public))
     }
 
+    /// Ctrl, Shift and Alt for the drop being carried out: what its menu chose (a drop with the right button), else the keys held.
+    fn drop_keys(&self) -> (bool, bool, bool) {
+        self.asked_keys.unwrap_or_else(crate::ops::drop_keys)
+    }
+
     /// Where `sources` would go when dropped on the folder item `target`, and what the rules say about it: read-only, the Public
     /// Desktop, copy or move (`policy::into_folder`). One answer for the pointer while dragging and for the drop itself.
     pub(super) fn drop_target_folder(&self, target: &ItemId, sources: &[PathBuf], ctrl: bool, shift: bool) -> Option<(PathBuf, Result<Transfer, Refusal>)> {
@@ -320,7 +325,7 @@ impl DesktopView {
             return self.refuse(why, cx);
         }
         let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) else { return };
-        let (ctrl, shift, alt) = crate::ops::drop_keys();
+        let (ctrl, shift, alt) = self.drop_keys();
         // Alt or Ctrl+Shift, as in Explorer and the file list (issue 862): a shortcut to each item, made here, not the items themselves
         if !paths.is_empty() && crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
             return self.make_links(paths, dir, Style::Pasted, Some(at), cx);
@@ -337,7 +342,7 @@ impl DesktopView {
     /// standing at `at` (canvas pixels), as Explorer does, instead of a move of the icons (issue 862). False when those keys are not
     /// held, and the icons move as before.
     pub(super) fn links_on_desktop(&mut self, paths: Vec<PathBuf>, at: (i32, i32), cx: &mut Context<Self>) -> bool {
-        let (ctrl, shift, alt) = crate::ops::drop_keys();
+        let (ctrl, shift, alt) = self.drop_keys();
         if paths.is_empty() || !crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
             return false;
         }
@@ -712,7 +717,7 @@ impl DesktopView {
         }
         match accepts {
             Accepts::Folder => {
-                let (ctrl, shift, alt) = crate::ops::drop_keys();
+                let (ctrl, shift, alt) = self.drop_keys();
                 let Some((dest, verdict)) = self.drop_target_folder(target, &sources, ctrl, shift) else { return };
                 // Alt or Ctrl+Shift (issue 862): a shortcut to each item, made in the folder, where a copy would be allowed (never in
                 // the read-only preview or the Public Desktop); a shortcut beside its own item is made, one in the folder it points at
@@ -757,7 +762,7 @@ impl DesktopView {
                 if let Some(program) = self.path_of(target) {
                     // a shortcut that turns out to point at a folder is such a folder: it follows the same rules as one (the keys and the
                     // source's allowed effects are read now, at the drop)
-                    let (ctrl, shift, alt) = crate::ops::drop_keys();
+                    let (ctrl, shift, alt) = self.drop_keys();
                     let links = crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed());
                     let rules = FolderRules { read_only: self.read_only(), public_dir: self.public_dir(), sources_public: self.under_public(&sources), ctrl, shift, links };
                     give_to_program(program, sources, rules, cx);
@@ -780,6 +785,13 @@ impl DesktopView {
     pub(super) fn set_icon_size(&mut self, size: rf_core::desktop::grid::IconSize, cx: &mut Context<Self>) {
         self.touch_layout();
         self.store.edit().set_icon_size(size);
+        self.recompute(cx);
+        self.refresh_peers(cx);
+    }
+
+    pub(super) fn set_room(&mut self, room: rf_core::desktop::grid::Room, cx: &mut Context<Self>) {
+        self.touch_layout();
+        self.store.edit().set_room(room);
         self.recompute(cx);
         self.refresh_peers(cx);
     }
@@ -852,6 +864,8 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
     enum Outcome {
         Started,
         IntoFolder(PathBuf),
+        /// The program is a shell that would read a file's name as a command.
+        Unsafe(String),
         Failed(String),
     }
     let files_for_folder = files.clone();
@@ -873,6 +887,9 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
             let cwd = program.parent().map(PathBuf::from).unwrap_or_default();
             (program, String::new(), cwd)
         };
+        if let Err(e) = rf_win::dock::launch::only_names(&exe, &extra, &files) {
+            return Outcome::Unsafe(format!("{e:#}"));
+        }
         let mut cmd = std::process::Command::new(&exe);
         if !extra.trim().is_empty() {
             cmd.raw_arg(extra);
@@ -926,6 +943,10 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
                     let _ = this.update(cx, |v, cx| v.refuse(why, cx));
                 }
             }
+        }
+        Outcome::Unsafe(why) => {
+            log::warn!("desktop: the files were not handed to the program: {why}");
+            let _ = this.update(cx, |v, cx| v.say(t!("Bu dosya adı komut satırı programına verilmedi: program onu komut olarak okurdu."), cx));
         }
         Outcome::Failed(why) => {
             log::warn!("desktop: could not hand the files to the program: {why}");
