@@ -3,6 +3,9 @@
 // DirectLook's icon (a magnifier with the bolt): DirectLook runs in this program (`--directlook`) and its tray icon must tell apart
 // from rustyfiles' at a glance (Discord, 2026-11-23), so it loads this one (rf_win::tray::set_icon_resource).
 2 ICON "assets/directlook.ico"
+// The program manifest. It says the program is long path aware so a path past 260
+// characters works when the system long path setting is on (issue 5483).
+1 24 "rustyfiles.manifest"
 
 // The name Windows shows (Open with, Default apps, Task Manager).
 1 VERSIONINFO
