@@ -28,6 +28,13 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        let share = URL(string: "smb://me@NAS.local/Media/")!
+        check(ConnectServer.covers(URL(string: "smb://nas.local/media")!, share)
+                && ConnectServer.covers(URL(string: "smb://nas.local")!, share)
+                && !ConnectServer.covers(URL(string: "smb://nas.local/other")!, share)
+                && !ConnectServer.covers(URL(string: "smb://nas")!, share),
+              "a saved server matches its mounted share and no other")
+
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder
         check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
               "a missing sidebar order keeps the original layout")

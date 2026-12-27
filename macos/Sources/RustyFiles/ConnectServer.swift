@@ -3,15 +3,40 @@ import NetFS
 
 /// Go › Connect to Server… (Windows: network shares and FTP): an smb://, afp://, nfs://,
 /// ftp:// or WebDAV (https://) address is mounted with macOS's own NetFS, asking for a name
-/// and password when the server wants them, and the share opens here. The last servers are
-/// offered again.
+/// and password when the server wants them, and the share opens here. The last servers that
+/// connected are offered again, and stay in the sidebar.
 @MainActor
 enum ConnectServer {
     private static let key = "recentServers"
 
     static var recent: [String] {
         get { UserDefaults.standard.stringArray(forKey: key) ?? [] }
-        set { UserDefaults.standard.set(Array(newValue.prefix(10)), forKey: key) }
+        set {
+            UserDefaults.standard.set(Array(newValue.prefix(10)), forKey: key)
+            NotificationCenter.default.post(name: .rfServersChanged, object: nil)
+        }
+    }
+
+    /// One server however its address is written: without the user name, letter case or a last slash.
+    static func key(_ url: URL) -> String {
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "\(url.scheme ?? "")://\(url.host ?? "")/\(path)".lowercased()
+    }
+
+    /// Whether the mounted share is the saved server (an address without a share covers all of its).
+    static func covers(_ saved: URL, _ mounted: URL) -> Bool {
+        key(saved) == key(mounted) || (saved.path.count <= 1 && key(mounted).hasPrefix(key(saved)))
+    }
+
+    static func remember(_ url: URL) {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.password = nil
+        let address = parts?.string ?? url.absoluteString
+        recent = [address] + recent.filter { URL(string: $0).map { Self.key($0) != Self.key(url) } ?? false }
+    }
+
+    static func forget(_ url: URL) {
+        recent = recent.filter { URL(string: $0).map { !covers($0, url) } ?? false }
     }
 
     static func ask(in window: NSWindow?, then open: @escaping (URL) -> Void) {
@@ -65,7 +90,6 @@ enum ConnectServer {
         guard let url = URL(string: text), url.host != nil else {
             return fail(String(localized: "“\(text)” is not a server address."), window)
         }
-        recent = [text] + recent.filter { $0 != text }
         mount(url, window: window, then: open)
     }
 
@@ -111,7 +135,7 @@ enum ConnectServer {
         }
     }
 
-    private static func mount(_ url: URL, window: NSWindow?, then open: @escaping (URL) -> Void) {
+    static func mount(_ url: URL, window: NSWindow?, then open: @escaping (URL) -> Void) {
         let job = StatusCenter.shared.add(title: String(localized: "Connecting to \(url.host ?? url.absoluteString)"), folder: nil, cancel: nil)
         // macOS asks for the name and password itself when the server wants them
         let ui = NSMutableDictionary()
@@ -122,10 +146,14 @@ enum ConnectServer {
                 let points = (mounts as? [String]) ?? []
                 if status == 0, let first = points.first {
                     job.succeed()
-                    open(URL(fileURLWithPath: first))
+                    let share = URL(fileURLWithPath: first)
+                    // the share's own address: a typed one may not name it
+                    remember((try? share.resourceValues(forKeys: [.volumeURLForRemountingKey]))?.volumeURLForRemounting ?? url)
+                    open(share)
                 } else if status == 0 || status == Int32(EEXIST) {
                     // already mounted: the volume under /Volumes with the share's name
                     job.succeed()
+                    remember(url)
                     let name = url.lastPathComponent.isEmpty ? (url.host ?? "") : url.lastPathComponent
                     open(URL(fileURLWithPath: "/Volumes").appendingPathComponent(name))
                 } else if status == Int32(ECANCELED) || status == -128 {
