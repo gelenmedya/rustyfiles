@@ -585,34 +585,40 @@ fn user_dirs() -> anyhow::Result<(Vec<PathBuf>, bool)> {
     let sid = crate::dock::startuser::current_sid().ok_or_else(|| anyhow::anyhow!("missing user SID"))?;
     let mask = unsafe { GetLogicalDrives() };
     anyhow::ensure!(mask != 0, std::io::Error::last_os_error());
-    let letters: Vec<char> = (0..26u32)
+    let letters: Vec<(char, u32)> = (0..26u32)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| (b'A' + i as u8) as char)
-        .filter(|c| {
+        .filter_map(|c| {
             let root: Vec<u16> = format!("{c}:\\").encode_utf16().chain(std::iter::once(0)).collect();
             let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-            matches!(kind, 2 | 3 | 6) // removable, fixed or RAM disk
+            matches!(kind, 2 | 3 | 6).then_some((c, kind)) // removable, fixed or RAM disk
         })
         .collect();
     let mut complete = true;
     // a FAT or exFAT volume has no per-user bin folders: Windows puts the $I/$R files straight into X:\$Recycle.Bin (seen on an
     // exFAT disk here, 2026-12-21), and the bin looked empty in rustyfiles while Explorer's was full (issue 4722)
-    let dirs: Vec<PathBuf> = letters
-        .iter()
-        .map(|&l| {
+    let dirs: Vec<(PathBuf, u32)> = letters
+        .into_iter()
+        .filter_map(|(l, kind)| {
             reading(format!("the volume {l}:"));
+            if kind == 2 {
+                let d = crate::drives::probe_removable(l);
+                return (!d.no_media).then(|| (bin_dir_for(l, &sid, &d.fs), kind));
+            }
             let fs = crate::drives::label_and_fs_of(Path::new(&format!("{l}:\\"))).map(|(_, fs)| fs).unwrap_or_default();
-            bin_dir_for(l, &sid, &fs)
+            Some((bin_dir_for(l, &sid, &fs), kind))
         })
         .collect();
-    let dirs = dirs.into_iter().inspect(|d| reading(d.display().to_string())).filter(|d| match d.try_exists() {
-        Ok(exists) => exists,
-        // Empty card readers can have a drive letter but no mounted medium.
-        Err(e) if e.raw_os_error() == Some(windows::Win32::Foundation::ERROR_NOT_READY.0 as i32) => false,
+    let dirs = dirs.into_iter().inspect(|(d, _)| reading(d.display().to_string())).filter_map(|(d, kind)| match d.try_exists() {
+        Ok(true) => Some(d),
+        Ok(false) => None,
+        // Empty or disconnected card readers can have a drive letter with no mounted medium (issue 1206).
+        Err(e) if kind == 2 && e.raw_os_error().is_some_and(|c| crate::drives::is_no_media_win32(c as u32)) => None,
+        Err(e) if e.raw_os_error() == Some(windows::Win32::Foundation::ERROR_NOT_READY.0 as i32) => None,
         Err(e) => {
             complete = false;
             log::debug!("recycle bin {}: {e}", d.display());
-            false
+            None
         }
     }).collect();
     Ok((dirs, complete))

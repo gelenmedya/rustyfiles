@@ -1100,6 +1100,24 @@ pub mod drives {
         list_drives().into_iter().filter(|d| letter_bit(d.letter).is_none_or(|b| hidden & b == 0)).collect()
     }
     pub fn letter_present(letter: char) -> bool { list_drives().iter().any(|d| d.letter.eq_ignore_ascii_case(&letter)) }
+    pub fn ready_for_probe(letter: char) -> bool { letter_present(letter) }
+    pub fn has_no_media(_letter: char) -> bool { false }
+    pub fn probe_removable(letter: char) -> Drive {
+        list_drives()
+            .into_iter()
+            .find(|d| d.letter.eq_ignore_ascii_case(&letter))
+            .unwrap_or_else(|| Drive {
+                root: PathBuf::new(),
+                letter,
+                label: String::new(),
+                kind: DriveKind::Removable,
+                total: 0,
+                free: 0,
+                fs: String::new(),
+                external: false,
+                no_media: true,
+            })
+    }
 
     /// The mounted and mountable volumes (crate::devices: sysfs, udev and mountinfo).
     pub fn list_drives() -> Vec<Drive> { crate::devices::drives().into_iter().map(|(d, _)| d).collect() }

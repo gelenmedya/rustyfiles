@@ -109,6 +109,20 @@ pub fn letter_present(letter: char) -> bool {
     l.is_ascii_uppercase() && unsafe { GetLogicalDrives() } & (1 << (l as u32 - 'A' as u32)) != 0
 }
 
+/// Whether drive letter `letter` exists and is ready for background folder probes (such as Google Drive folder checks),
+/// skipping empty or stalled removable/optical slots without touching network shares (issue 1206).
+pub fn ready_for_probe(letter: char) -> bool {
+    if !letter_present(letter) {
+        return false;
+    }
+    match kind_of(letter) {
+        DriveKind::Fixed | DriveKind::RamDisk => true,
+        DriveKind::Removable => !probe_removable(letter).no_media,
+        DriveKind::Optical => !has_no_media(letter),
+        DriveKind::Network | DriveKind::Unknown => false,
+    }
+}
+
 /// The WinFsp installer normally writes the 32-bit registry view. A leftover
 /// key alone cannot supply the FUSE layer to a native rclone process.
 pub fn winfsp_installed() -> bool {
@@ -141,6 +155,11 @@ pub fn list_drives() -> Vec<Drive> {
     list_drives_except(0)
 }
 
+enum ProbeWait {
+    Ready(Drive),
+    Rx(std::sync::mpsc::Receiver<Drive>),
+}
+
 fn list_drives_except(skip: u32) -> Vec<Drive> {
     let mask = unsafe { GetLogicalDrives() } & !skip;
     let letters: Vec<(char, DriveKind)> = (0..26u32)
@@ -153,29 +172,39 @@ fn list_drives_except(skip: u32) -> Vec<Drive> {
     // Each drive is asked for its name and size on a thread of its own, all at once. A network drive whose server cannot be reached
     // answers after seconds, and they were asked one after the other while the sidebar waited for the list (issue 194: three
     // unavailable network drives, "it takes around 10 seconds before I can use it"). A network drive that has not answered by
-    // NETWORK_WAIT is listed without its name and size; the other kinds are waited for as before.
-    let asks: Vec<_> = letters
+    // NETWORK_WAIT is listed without its name and size; a stalled removable slot uses `start_removable_probe` so repeated polls
+    // never pile up threads on a wedged card reader (issue 1206).
+    let asks: Vec<ProbeWait> = letters
         .iter()
         .map(|&(letter, kind)| {
+            if kind == DriveKind::Removable {
+                return match start_removable_probe(letter) {
+                    Ok(rx) => ProbeWait::Rx(rx),
+                    Err(d) => ProbeWait::Ready(d),
+                };
+            }
             let (tx, rx) = std::sync::mpsc::channel();
             let _ = std::thread::Builder::new().name("drive info".into()).spawn(move || {
                 let _ = tx.send(volume_of(letter, kind));
             });
-            rx
+            ProbeWait::Rx(rx)
         })
         .collect();
-    let deadline = std::time::Instant::now() + NETWORK_WAIT;
+    let net_deadline = std::time::Instant::now() + NETWORK_WAIT;
+    let rem_deadline = std::time::Instant::now() + REMOVABLE_WAIT;
     let mut drives: Vec<Drive> = letters
         .into_iter()
         .zip(asks)
-        .map(|((letter, kind), rx)| {
-            let got = if kind == DriveKind::Network { rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok() } else { rx.recv().ok() };
-            got.unwrap_or_else(|| {
-                if kind == DriveKind::Network {
-                    log::info!("drives: {letter}: did not answer in time (a network drive whose server is away?), listed without its name");
-                }
-                Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind, total: 0, free: 0, fs: String::new(), external: false, no_media: false }
-            })
+        .map(|((letter, kind), wait)| match wait {
+            ProbeWait::Ready(d) => d,
+            ProbeWait::Rx(rx) => {
+                let got = match kind {
+                    DriveKind::Network => rx.recv_timeout(net_deadline.saturating_duration_since(std::time::Instant::now())).ok(),
+                    DriveKind::Removable => rx.recv_timeout(rem_deadline.saturating_duration_since(std::time::Instant::now())).ok(),
+                    _ => rx.recv().ok(),
+                };
+                got.unwrap_or_else(|| timed_out_drive(letter, kind))
+            }
         })
         .collect();
     // A mapped drive is named by its share, as Explorer names it ("media (\\nas) (Z:)"), not by the label of the disk behind it:
@@ -270,6 +299,97 @@ pub fn share_of(letter: char) -> Option<String> {
 
 /// How long the list waits for a network drive's name and size (`list_drives_except`).
 const NETWORK_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the list waits for a removable drive's media/volume check (`list_drives_except`):
+/// a stalled or disconnected card reader can block `GetVolumeInformationW` for >60 s (issue 1206).
+const REMOVABLE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Cooldown after a slow (>=250 ms) empty-removable probe so periodic background polls do not hammer a wedged reader;
+/// invalidated immediately whenever `removal::device_epoch()` increments on a volume broadcast.
+const STALLED_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[derive(Default, Clone, Copy)]
+struct RemovableSlot {
+    in_flight: bool,
+    stalled_until: Option<(std::time::Instant, u64)>,
+}
+
+impl RemovableSlot {
+    fn should_skip(&self, now: std::time::Instant, epoch: u64) -> bool {
+        self.in_flight || self.stalled_until.is_some_and(|(until, seen)| seen == epoch && now < until)
+    }
+}
+
+fn removable_slots() -> &'static parking_lot::Mutex<[RemovableSlot; 26]> {
+    static SLOTS: std::sync::OnceLock<parking_lot::Mutex<[RemovableSlot; 26]>> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| parking_lot::Mutex::new([RemovableSlot::default(); 26]))
+}
+
+fn start_removable_probe(letter: char) -> Result<std::sync::mpsc::Receiver<Drive>, Drive> {
+    let upper = letter.to_ascii_uppercase();
+    if !upper.is_ascii_uppercase() {
+        return Err(timed_out_drive(letter, DriveKind::Removable));
+    }
+    let idx = (upper as u8 - b'A') as usize;
+    let epoch = crate::removal::device_epoch();
+    {
+        let mut slots = removable_slots().lock();
+        if slots[idx].should_skip(std::time::Instant::now(), epoch) {
+            return Err(timed_out_drive(upper, DriveKind::Removable));
+        }
+        slots[idx].in_flight = true;
+        slots[idx].stalled_until = None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .name("drive info".into())
+        .spawn(move || {
+            let began = std::time::Instant::now();
+            let d = volume_of(upper, DriveKind::Removable);
+            let slow_empty = d.no_media && began.elapsed() >= std::time::Duration::from_millis(250);
+            let now_epoch = crate::removal::device_epoch();
+            {
+                let mut slots = removable_slots().lock();
+                slots[idx].in_flight = false;
+                if slow_empty && now_epoch == epoch {
+                    slots[idx].stalled_until = Some((std::time::Instant::now() + STALLED_COOLDOWN, now_epoch));
+                }
+            }
+            let _ = tx.send(d);
+        })
+        .is_err()
+    {
+        removable_slots().lock()[idx].in_flight = false;
+        return Err(timed_out_drive(upper, DriveKind::Removable));
+    }
+    Ok(rx)
+}
+
+/// Probes removable drive `letter` with a 1.5 s bound and single-flight deduplication so a stalled
+/// or disconnected card-reader slot cannot block callers or accumulate hung worker threads (issue 1206).
+pub fn probe_removable(letter: char) -> Drive {
+    match start_removable_probe(letter) {
+        Ok(rx) => rx.recv_timeout(REMOVABLE_WAIT).unwrap_or_else(|_| timed_out_drive(letter.to_ascii_uppercase(), DriveKind::Removable)),
+        Err(d) => d,
+    }
+}
+
+fn timed_out_drive(letter: char, kind: DriveKind) -> Drive {
+    if kind == DriveKind::Network {
+        log::info!("drives: {letter}: did not answer in time (a network drive whose server is away?), listed without its name");
+    } else if kind == DriveKind::Removable {
+        log::info!("drives: {letter}: did not answer in time (disconnected card reader?), treated as no media");
+    }
+    Drive {
+        root: PathBuf::from(format!("{letter}:\\")),
+        letter,
+        label: String::new(),
+        kind,
+        total: 0,
+        free: 0,
+        fs: String::new(),
+        external: false,
+        no_media: kind == DriveKind::Removable,
+    }
+}
 
 pub(crate) fn kind_of(letter: char) -> DriveKind {
     let w = wide(&format!("{letter}:\\"));
@@ -337,6 +457,9 @@ pub fn label_and_fs_of(root: &std::path::Path) -> Option<(String, String)> {
 /// A drive with its name, file system and sizes (none for an empty DVD tray or a volume that cannot be read).
 fn volume_of(letter: char, kind: DriveKind) -> Drive {
     let root = format!("{letter}:\\");
+    if kind == DriveKind::Removable && check_verify_no_media(letter) {
+        return Drive { root: PathBuf::from(root), letter, label: String::new(), kind, total: 0, free: 0, fs: String::new(), external: false, no_media: true };
+    }
     let w = wide(&root);
     let mut label = [0u16; 261];
     let mut fs = [0u16; 261];
@@ -354,15 +477,71 @@ fn volume_of(letter: char, kind: DriveKind) -> Drive {
     Drive { root: PathBuf::from(root), letter, label: from_wide(&label), kind, total, free, fs: from_wide(&fs), external, no_media }
 }
 
-fn is_no_media_hresult(code: windows::core::HRESULT) -> bool {
-    code == windows::Win32::Foundation::ERROR_NOT_READY.to_hresult()
-        || code == windows::Win32::Foundation::ERROR_NO_MEDIA_IN_DRIVE.to_hresult()
+/// Fast media-presence probe (`IOCTL_STORAGE_CHECK_VERIFY2`) on the volume device (`\\.\X:`) without
+/// mounting or reading a filesystem, avoiding 30–60 s `GetVolumeInformationW` stalls on dead card readers (issue 1206).
+fn check_verify_no_media(letter: char) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_MEDIA_CHANGED};
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::IOCTL_STORAGE_CHECK_VERIFY2;
+    let dev = wide(format!(r"\\.\{letter}:"));
+    unsafe {
+        let h = match CreateFileW(PCWSTR(dev.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) {
+            Ok(h) => h,
+            Err(e) => return is_no_media_hresult(e.code()),
+        };
+        let mut got = 0u32;
+        let mut ok = DeviceIoControl(h, IOCTL_STORAGE_CHECK_VERIFY2, None, 0, None, 0, Some(&mut got), None);
+        if ok.as_ref().is_err_and(|e| e.code() == ERROR_MEDIA_CHANGED.to_hresult()) {
+            ok = DeviceIoControl(h, IOCTL_STORAGE_CHECK_VERIFY2, None, 0, None, 0, Some(&mut got), None);
+        }
+        let _ = CloseHandle(h);
+        ok.is_err_and(|e| check_verify_failed_means_no_media(e.code()))
+    }
 }
 
-/// Whether the optical or removable drive `letter` currently has no media loaded, checked with one
-/// `GetVolumeInformationW` call. Used when `FindFirstFileExW` on a drive root fails with an ambiguous
-/// error such as `ERROR_INVALID_PARAMETER` (87) from a virtual or legacy optical/removable driver.
-pub(crate) fn has_no_media(letter: char) -> bool {
+/// When `CreateFileW` on `\\.\X:` succeeded and `IOCTL_STORAGE_CHECK_VERIFY2` failed (after one
+/// `ERROR_MEDIA_CHANGED` retry), any error other than "ioctl unsupported by this virtual driver"
+/// means the storage device currently has no ready medium loaded.
+fn check_verify_failed_means_no_media(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+    code != ERROR_INVALID_FUNCTION.to_hresult()
+        && code != ERROR_NOT_SUPPORTED.to_hresult()
+        && code != ERROR_INVALID_PARAMETER.to_hresult()
+}
+
+/// Win32 error codes indicating a removable/card-reader drive currently has no medium or device attached.
+pub fn is_no_media_win32(code: u32) -> bool {
+    is_no_media_hresult(windows::core::HRESULT::from_win32(code))
+}
+
+fn is_no_media_hresult(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_BAD_UNIT, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE,
+        ERROR_IO_DEVICE, ERROR_NO_MEDIA_IN_DRIVE, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY, ERROR_PATH_NOT_FOUND,
+    };
+    code == ERROR_NOT_READY.to_hresult()
+        || code == ERROR_NO_MEDIA_IN_DRIVE.to_hresult()
+        // disconnected/empty card-reader slots can fail with an I/O, device, or missing-path error instead of NOT_READY (issue 1206)
+        || code == ERROR_IO_DEVICE.to_hresult()
+        || code == ERROR_DEVICE_NOT_CONNECTED.to_hresult()
+        || code == ERROR_NO_SUCH_DEVICE.to_hresult()
+        || code == ERROR_GEN_FAILURE.to_hresult()
+        || code == ERROR_BAD_UNIT.to_hresult()
+        || code == ERROR_DEV_NOT_EXIST.to_hresult()
+        || code == ERROR_FILE_NOT_FOUND.to_hresult()
+        || code == ERROR_PATH_NOT_FOUND.to_hresult()
+}
+
+/// Whether the optical or removable drive `letter` currently has no media loaded. Removable drives go
+/// through the bounded single-flight [`probe_removable`] check so wedged card readers never block.
+pub fn has_no_media(letter: char) -> bool {
+    if kind_of(letter) == DriveKind::Removable {
+        return probe_removable(letter).no_media;
+    }
+    if check_verify_no_media(letter) {
+        return true;
+    }
     let root = format!("{letter}:\\");
     let w = wide(&root);
     unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, None) }.is_err_and(|e| {
@@ -453,6 +632,65 @@ mod tests {
         let d = super::list_drives();
         let c = d.iter().find(|d| d.letter == 'C').expect("C: exists");
         assert!(c.total > 0 && c.free <= c.total);
+    }
+
+    #[test]
+    fn disconnected_card_reader_errors_count_as_no_media_but_unformatted_does_not() {
+        use windows::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_BAD_UNIT, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND,
+            ERROR_GEN_FAILURE, ERROR_IO_DEVICE, ERROR_NO_MEDIA_IN_DRIVE, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY,
+            ERROR_PATH_NOT_FOUND, ERROR_UNRECOGNIZED_VOLUME,
+        };
+        for err in [
+            ERROR_NOT_READY,
+            ERROR_NO_MEDIA_IN_DRIVE,
+            ERROR_IO_DEVICE,
+            ERROR_DEVICE_NOT_CONNECTED,
+            ERROR_NO_SUCH_DEVICE,
+            ERROR_GEN_FAILURE,
+            ERROR_BAD_UNIT,
+            ERROR_DEV_NOT_EXIST,
+            ERROR_FILE_NOT_FOUND,
+            ERROR_PATH_NOT_FOUND,
+        ] {
+            assert!(super::is_no_media_hresult(err.to_hresult()), "{err:?} should be treated as no media");
+        }
+        assert!(!super::is_no_media_hresult(ERROR_UNRECOGNIZED_VOLUME.to_hresult()));
+        assert!(!super::is_no_media_hresult(ERROR_ACCESS_DENIED.to_hresult()));
+    }
+
+    #[test]
+    fn timed_out_removable_drive_is_marked_no_media_while_network_stays_listed() {
+        let rem = super::timed_out_drive('E', super::DriveKind::Removable);
+        assert!(rem.no_media);
+        let net = super::timed_out_drive('Z', super::DriveKind::Network);
+        assert!(!net.no_media);
+    }
+
+    #[test]
+    fn removable_slot_skips_in_flight_or_stalled_until_device_epoch_changes() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let slot = super::RemovableSlot { in_flight: true, stalled_until: None };
+        assert!(slot.should_skip(now, 1));
+        let cooled = super::RemovableSlot { in_flight: false, stalled_until: Some((now + Duration::from_secs(10), 5)) };
+        assert!(cooled.should_skip(now, 5), "still within cooldown on same epoch");
+        assert!(!cooled.should_skip(now, 6), "new volume broadcast invalidates cooldown immediately");
+        assert!(!cooled.should_skip(now + Duration::from_secs(11), 5), "expired cooldown re-probes");
+    }
+
+    #[test]
+    fn check_verify_failure_is_no_media_except_when_ioctl_is_unsupported() {
+        use windows::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_IO_DEVICE, ERROR_MEDIA_CHANGED, ERROR_NOT_READY,
+            ERROR_NOT_SUPPORTED,
+        };
+        assert!(super::check_verify_failed_means_no_media(ERROR_NOT_READY.to_hresult()));
+        assert!(super::check_verify_failed_means_no_media(ERROR_IO_DEVICE.to_hresult()));
+        assert!(super::check_verify_failed_means_no_media(ERROR_MEDIA_CHANGED.to_hresult()));
+        assert!(!super::check_verify_failed_means_no_media(ERROR_INVALID_FUNCTION.to_hresult()));
+        assert!(!super::check_verify_failed_means_no_media(ERROR_NOT_SUPPORTED.to_hresult()));
+        assert!(!super::check_verify_failed_means_no_media(ERROR_INVALID_PARAMETER.to_hresult()));
     }
 }
 

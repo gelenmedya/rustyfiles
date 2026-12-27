@@ -768,7 +768,7 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
     #[cfg(not(windows))]
     let installed = false;
     let network: Vec<char> = rf_win::drives::mapped_drives().into_iter().map(|(l, _)| l).collect();
-    let present: Vec<char> = ('A'..='Z').filter(|&l| !network.contains(&l) && rf_win::drives::letter_present(l)).collect();
+    let present: Vec<char> = ('A'..='Z').filter(|&l| !network.contains(&l) && rf_win::drives::ready_for_probe(l)).collect();
     for path in google_drive_candidates(&present, dirs::home_dir().as_deref(), installed) {
         add("Google Drive".into(), path, L::Cloud, None);
     }
@@ -904,9 +904,14 @@ impl Places {
             }
         })
         .detach();
-        // Notice drives appearing/disappearing (USB, network mappings) without any shell hooks.
+        // Notice drives appearing/disappearing (USB, SD card media, network mappings).
+        // `drive_mask` alone misses SD cards inserted/removed in a card reader whose drive letter stays assigned;
+        // dual-slot card readers and software Eject can settle their second slot or dismount state a moment after
+        // the initial broadcast (issue 1206), so a change schedules one follow-up settle read on the next tick.
         cx.spawn(async move |this, cx| {
             let mut mask = rf_win::drives::drive_mask();
+            let mut epoch = rf_win::removal::device_epoch();
+            let mut settle = false;
             loop {
                 // (every second while the user looks at a window of ours: at every three, a USB stick came and went up to 3 s late,
                 // Discord, 2026-12-26; the look itself is one cheap call)
@@ -918,8 +923,16 @@ impl Places {
                     break;
                 }
                 let now = rf_win::drives::drive_mask();
-                if now != mask {
+                let now_epoch = rf_win::removal::device_epoch();
+                if now != mask || now_epoch != epoch {
                     mask = now;
+                    epoch = now_epoch;
+                    settle = true;
+                    if this.update(cx, |p, cx| p.refresh(cx)).is_err() {
+                        break;
+                    }
+                } else if settle {
+                    settle = false;
                     if this.update(cx, |p, cx| p.refresh(cx)).is_err() {
                         break;
                     }
@@ -977,20 +990,37 @@ impl Places {
                 }
                 read_at = Some(std::time::Instant::now());
                 let Ok(roots) = this.update(cx, |p, _| {
-                    p.drives.iter().filter(|d| d.kind != DriveKind::Network && !d.no_media).map(|d| (d.letter, d.root.clone())).collect::<Vec<_>>()
+                    p.drives.iter().filter(|d| d.kind != DriveKind::Network && !d.no_media).map(|d| (d.letter, d.kind, d.root.clone())).collect::<Vec<_>>()
                 }) else {
                     break;
                 };
-                let read: Vec<DriveReading> = cx
+                let (read, lost_media): (Vec<DriveReading>, bool) = cx
                     .background_spawn(async move {
-                        roots
+                        let mut lost_media = false;
+                        let read = roots
                             .into_iter()
-                            .filter_map(|(letter, root)| {
-                                let (free, total) = rf_win::drives::space_of(&root)?;
+                            .filter_map(|(letter, kind, root)| {
+                                if kind == DriveKind::Removable {
+                                    let d = rf_win::drives::probe_removable(letter);
+                                    if d.no_media {
+                                        lost_media = true;
+                                        return None;
+                                    }
+                                    let name = (!d.fs.is_empty() || !d.label.is_empty()).then_some((d.label, d.fs));
+                                    return Some(DriveReading { letter, free: d.free, total: d.total, name });
+                                }
+                                let Some((free, total)) = rf_win::drives::space_of(&root) else {
+                                    // Optical drives that skip WM_DEVICECHANGE when a disc is ejected fail space queries here.
+                                    if kind == DriveKind::Optical && rf_win::drives::has_no_media(letter) {
+                                        lost_media = true;
+                                    }
+                                    return None;
+                                };
                                 let name = rf_win::drives::label_and_fs_of(&root);
                                 Some(DriveReading { letter, free, total, name })
                             })
-                            .collect()
+                            .collect();
+                        (read, lost_media)
                     })
                     .await;
                 let alive = this
@@ -998,6 +1028,9 @@ impl Places {
                         if put_space(&mut p.drives, &read) {
                             p.remember_read();
                             cx.notify();
+                        }
+                        if lost_media {
+                            p.refresh(cx);
                         }
                     })
                     .is_ok();
@@ -1253,15 +1286,11 @@ impl Places {
                         });
                     }
                 }
-                // A drive that is gone from the system (unplugged, ejected elsewhere) takes the panes on it Home, as our own eject does
-                // (issue 764: Explorer closes such tabs; going Home keeps the window's tabs as they were). A drive only hidden from the
-                // list is still there and is left alone.
-                let gone: Vec<char> = p
-                    .drives
-                    .iter()
-                    .map(|d| d.letter)
-                    .filter(|l| !drives.iter().any(|d| d.letter == *l) && !rf_win::drives::letter_present(*l))
-                    .collect();
+                // A drive that is gone from the system (unplugged, ejected elsewhere, or card removed from a reader) takes the
+                // panes on it Home, as our own eject does (issue 764: Explorer closes such tabs; going Home keeps the window's
+                // tabs as they were). A drive only hidden from the list is still there and is left alone.
+                let hidden_mask = rf_win::drives::hidden() | rf_win::drives::policy_hidden();
+                let gone = gone_drives(&p.drives, &drives, hidden_mask);
                 p.pinned = pinned;
                 p.user_folders = user_folders;
                 p.drives = drives;
@@ -1310,6 +1339,15 @@ impl Places {
             }
         }));
     }
+}
+
+/// Letters in `previous` that left `current` and are not hidden by user settings or Explorer policy.
+fn gone_drives(previous: &[Drive], current: &[Drive], hidden_mask: u32) -> Vec<char> {
+    previous
+        .iter()
+        .map(|d| d.letter)
+        .filter(|l| !current.iter().any(|d| d.letter == *l) && rf_win::drives::letter_bit(*l).is_none_or(|b| hidden_mask & b == 0))
+        .collect()
 }
 
 /// What the last reading of the places found (pins, user folders, drives, libraries, network shortcuts, cloud folders), for a
@@ -1541,6 +1579,14 @@ mod space_tests {
         assert!(!put_space(&mut drives, &[reading('C', 80, 500), reading('D', 7, 9)]));
         // (a drive that left the list meanwhile is skipped)
         assert!(!put_space(&mut drives, &[reading('E', 1, 2)]));
+    }
+
+    #[test]
+    fn gone_drives_excludes_hidden_drives_but_includes_removed_cards() {
+        let prev = vec![drive('C', 1, 2), drive('E', 1, 2), drive('F', 1, 2)];
+        let curr = vec![drive('C', 1, 2)];
+        let hidden = rf_win::drives::letter_bit('F').unwrap();
+        assert_eq!(super::gone_drives(&prev, &curr, hidden), vec!['E']);
     }
 
     /// A system drive's free bytes move a little on nearly every reading: when no shown number

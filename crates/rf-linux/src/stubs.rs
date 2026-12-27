@@ -1042,6 +1042,7 @@ pub mod recycle_settings {
 pub mod removal {
     pub fn start(_on_eject: impl Fn(char, std::sync::mpsc::Sender<()>) + Send + 'static) {}
     pub fn on_stayed(_f: impl Fn(char) + Send + Sync + 'static) {}
+    pub fn device_epoch() -> u64 { 0 }
 }
 
 pub mod scrollbars {

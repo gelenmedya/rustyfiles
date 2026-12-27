@@ -148,7 +148,11 @@ pub fn removable_drives() -> Vec<(char, String)> {
             let root = format!("{letter}:\\");
             let rw = wide(&root);
             let t = unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) };
-            if t != 2 && !(t == 3 && crate::drives::external_bus(letter)) {
+            if t == 2 {
+                let d = crate::drives::probe_removable(letter);
+                return (!d.no_media).then_some((letter, d.label));
+            }
+            if t != 3 || !crate::drives::external_bus(letter) {
                 return None;
             }
             volume_info(Path::new(&root)).ok().map(|v| (letter, v.label))
