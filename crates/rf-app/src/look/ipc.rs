@@ -29,6 +29,10 @@ pub enum Msg {
     Show(PathBuf, ShowOpts),
     /// Açıksa kapat, değilse göster (rustyfiles'ta Boşluk).
     Toggle(PathBuf),
+    /// Hover preview card near logical cursor coordinates with max screen ratio in percent.
+    Hover { path: PathBuf, cursor_x: i32, cursor_y: i32, size_pct: u8 },
+    /// Request closing an active hover preview card (kept open while cursor rests inside the card).
+    HoverClose,
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
     Follow(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
@@ -60,6 +64,8 @@ impl Msg {
         match self {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
+            Msg::Hover { path, cursor_x, cursor_y, size_pct } => format!("{PREFIX}hover|{cursor_x},{cursor_y},{size_pct}|{}", path.display()),
+            Msg::HoverClose => format!("{PREFIX}hover-close"),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
@@ -93,6 +99,15 @@ impl Msg {
                 Msg::Show(PathBuf::from(path), o)
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
+            "hover" => {
+                let (meta, path) = arg.split_once('|')?;
+                let mut parts = meta.split(',');
+                let cursor_x = parts.next()?.parse().ok()?;
+                let cursor_y = parts.next()?.parse().ok()?;
+                let size_pct = parts.next()?.parse().ok()?;
+                Msg::Hover { path: PathBuf::from(path), cursor_x, cursor_y, size_pct }
+            }
+            "hover-close" => Msg::HoverClose,
             "follow" => Msg::Follow(PathBuf::from(arg)),
             "compare" => {
                 let (a, b) = arg.split_once(PAIR)?;
