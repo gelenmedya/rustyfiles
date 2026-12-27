@@ -162,7 +162,7 @@ const MENU_CLEAR_TAGS: u32 = 30;
 /// The rows of the classic menu's second menu for Ferry: a device nearby each, then the settings.
 const MENU_FERRY_BASE: u32 = 10_000;
 
-/// Whether one of our own rows in the classic menu ([`FolderView::show_native_menu`]) is shown under Settings › Context menu, by
+/// Whether one of our own rows in the classic menu ([`FolderView::show_native_menu`]) is shown under Settings › File actions › Right-click menu, by
 /// the same switches as in our right-click menu (`ctx_menu`): issue 620, with "Always the classic Windows menu" on the rows switched
 /// off there were still added. The background's copy-path row has no switch in our menu either, so it stays; its terminal rows
 /// follow the terminal switch as in our menu (issue 2335).
@@ -1843,7 +1843,7 @@ impl FolderView {
         };
         let target_dir = if single_dir { items[0].clone() } else { dir.clone() };
         let mut extra = extra;
-        // the rows switched off in Settings › Context menu stay off here too (issue 620)
+        // the rows switched off in Settings › File actions › Right-click menu stay off here too (issue 620)
         let mp = cx.global::<crate::settings::Settings>().menu.clone();
         extra.retain(|i| classic_extra_shown(i.id, background, &mp));
         // (no terminal rows where no terminal can start, as in the right-click menu)
@@ -2773,7 +2773,7 @@ mod tests {
         }
     }
 
-    /// Issue 620: with "Always the classic Windows menu" on, the rows switched off in Settings › Context menu were still added.
+    /// Issue 620: with "Always the classic Windows menu" on, the rows switched off in Settings › File actions › Right-click menu were still added.
     #[test]
     fn classic_menu_follows_menu_prefs() {
         let on = MenuPrefs::default();

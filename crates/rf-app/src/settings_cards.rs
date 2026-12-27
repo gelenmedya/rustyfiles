@@ -39,9 +39,10 @@ thread_local! {
     static ROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }
 
-/// Notes the page's own width: the column with the settings, its margins and a card's border and padding taken off.
+/// Notes the page's own width: the column with the settings, its margins, a pane's border and the room at both sides of a row's
+/// name (`settings_view::line_room`) taken off.
 pub(crate) fn set_page_width(column: f32) {
-    ROOM.with(|r| r.set((column - 48. - 2. - 32.).max(0.)));
+    ROOM.with(|r| r.set((column - 48. - 2. - 56.).max(0.)));
 }
 
 /// How many of `n` tiles of at least `min_w` stand side by side in `room`.
@@ -129,7 +130,8 @@ pub(crate) fn cards(id: &'static str, p: &Palette, cards: Vec<Card>, enabled: bo
         .grid()
         .grid_cols(cols as u16)
         .gap(px(CARD_GAP))
-        .px_4()
+        .pl(crate::settings_view::line_room())
+        .pr_4()
         .pb_4()
         .children(cards.into_iter().enumerate().map(move |(i, c)| {
             let selected = c.selected;
@@ -389,7 +391,7 @@ pub(crate) fn note_line(p: &Palette, id: &'static str) -> Option<AnyElement> {
     let text = NOTE.with(|n| n.borrow().as_ref().filter(|n| n.id == id && n.at.elapsed() < NOTE_FOR).map(|n| note_text(&n.fields)))?;
     Some(
         h_flex()
-            .pl(px(56.))
+            .pl(crate::settings_view::line_room())
             .pr_4()
             .pb_3()
             .gap_3()

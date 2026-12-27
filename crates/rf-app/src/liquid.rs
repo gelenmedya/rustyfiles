@@ -167,7 +167,7 @@ fn switches() -> std::sync::MutexGuard<'static, BTreeMap<String, SwitchMotion>> 
     SWITCHES.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The track and thumb of a switch, over glass. The caller adds the state word beside it. `toggle` runs on a click; a disabled switch
+/// The track and thumb of a switch, over glass. `toggle` runs on a click; a disabled switch
 /// takes none. Keyboard behaviour is the same as the classic switch's (it has none of its own).
 pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let now = Instant::now();
@@ -200,6 +200,8 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
     }
     let mut track = div()
         .id(id)
+        .role(Role::Switch)
+        .aria_toggled(on.into())
         .group(group)
         // Tab reaches the switch, Enter / Space flips it (as the classic one)
         .tab_index(0)

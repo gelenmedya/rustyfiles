@@ -139,47 +139,56 @@ pub fn cards(p: &Palette, s: &Settings, cx: &App) -> Vec<AnyElement> {
         disk_choices.sort_unstable();
     }
     vec![
-        card(
-            p,
-            L::Image,
-            t!("Küçük resim önbelleği"),
-            Some(t!("Küçük resimler ve simgeler bellekte tutulur; sınır her pencerenin kendi önbelleği içindir ve aşılınca en eskiden kullanılanlar atılır. Windows'un kendi küçük resim önbelleğine dokunulmaz.")),
-            select_box("thumb-limit", p, format!("{current} MB"), move |_| {
-                choices
-                    .iter()
-                    .map(|&mb| {
-                        Choice::new(format!("{mb} MB"), mb == current, move |_, cx| {
-                            crate::settings::update(cx, |s| s.thumb_cache_mb = thumbcache::setting_for(mb));
+        {
+            crate::settings_panes::offer_back(&["thumb_cache_mb"]);
+            card(
+                p,
+                L::Image,
+                t!("Küçük resim önbelleği"),
+                Some(t!("Küçük resimler ve simgeler bellekte tutulur; sınır her pencerenin kendi önbelleği içindir ve aşılınca en eskiden kullanılanlar atılır. Windows'un kendi küçük resim önbelleğine dokunulmaz.")),
+                select_box("thumb-limit", p, format!("{current} MB"), move |_| {
+                    choices
+                        .iter()
+                        .map(|&mb| {
+                            Choice::new(format!("{mb} MB"), mb == current, move |_, cx| {
+                                crate::settings::update(cx, |s| s.thumb_cache_mb = thumbcache::setting_for(mb));
+                            })
                         })
-                    })
-                    .collect()
-            }),
-        ),
-        card(
-            p,
-            L::HardDrive,
-            t!("Küçük resimleri diske de kaydet"),
-            Some(t!("Hazırlanan küçük resimler rustyfiles'ın kendi klasörüne de yazılır; bir klasör ikinci kez açılınca ya da program yeniden başlayınca diskten okunur. Dosya değişince yeniden hazırlanır. Yalnızca hız farkı yaratır.")),
-            switch("thumb-disk", p, disk_on, move |_, cx| {
-                crate::settings::update(cx, |s| s.thumb_disk_cache = !disk_on);
-            }),
-        ),
-        card(
-            p,
-            L::HardDrive,
-            t!("Diskteki küçük resim sınırı"),
-            Some(t!("Aşılınca en eskiden kullanılan dosyalar silinir.")),
-            select_box("thumb-disk-limit", p, format!("{disk_current} MB"), move |_| {
-                disk_choices
-                    .iter()
-                    .map(|&mb| {
-                        Choice::new(format!("{mb} MB"), mb == disk_current, move |_, cx| {
-                            crate::settings::update(cx, |s| s.thumb_disk_mb = thumbcache::disk_setting_for(mb));
+                        .collect()
+                }),
+            )
+        },
+        {
+            crate::settings_panes::offer_back(&["thumb_disk_cache"]);
+            card(
+                p,
+                L::HardDrive,
+                t!("Küçük resimleri diske de kaydet"),
+                Some(t!("Hazırlanan küçük resimler rustyfiles'ın kendi klasörüne de yazılır; bir klasör ikinci kez açılınca ya da program yeniden başlayınca diskten okunur. Dosya değişince yeniden hazırlanır. Yalnızca hız farkı yaratır.")),
+                switch("thumb-disk", p, disk_on, move |_, cx| {
+                    crate::settings::update(cx, |s| s.thumb_disk_cache = !disk_on);
+                }),
+            )
+        },
+        {
+            crate::settings_panes::offer_back(&["thumb_disk_mb"]);
+            card(
+                p,
+                L::HardDrive,
+                t!("Diskteki küçük resim sınırı"),
+                Some(t!("Aşılınca en eskiden kullanılan dosyalar silinir.")),
+                select_box("thumb-disk-limit", p, format!("{disk_current} MB"), move |_| {
+                    disk_choices
+                        .iter()
+                        .map(|&mb| {
+                            Choice::new(format!("{mb} MB"), mb == disk_current, move |_, cx| {
+                                crate::settings::update(cx, |s| s.thumb_disk_mb = thumbcache::disk_setting_for(mb));
+                            })
                         })
-                    })
-                    .collect()
-            }),
-        ),
+                        .collect()
+                }),
+            )
+        },
         card(
             p,
             L::Eraser,

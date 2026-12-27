@@ -813,7 +813,7 @@ fn button(id: impl Into<ElementId>, p: &Palette, icon: L, label: impl Into<Share
 }
 
 fn shell(p: &Palette) -> Div {
-    v_flex().w_full().rounded(theme::RADIUS).bg(p.hover).border_1().border_color(p.border)
+    crate::settings_view::shell(p)
 }
 
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
@@ -852,7 +852,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             h_flex()
                 .gap_3()
                 .items_center()
-                .child(Icon::new(L::Gauge).size(px(22.)).text_color(p.accent))
+                .child(Icon::new(L::Gauge).size(px(22.)).text_color(crate::settings_panes::accent_on(p)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -893,22 +893,18 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     // they would get with it on (the user, 2026-12-11: those who have it off must be told)
     if !cx.global::<Settings>().run_in_background {
         out.push(
-            h_flex()
+            shell(p).child(h_flex()
                 .gap_3()
                 .items_center()
                 .px_4()
                 .py_3()
-                .rounded(theme::RADIUS)
-                .border_1()
-                .border_color(p.border)
-                .bg(p.hover)
-                .child(Icon::new(L::Zap).size(icon::MD).text_color(p.accent))
+                .child(Icon::new(L::Zap).size(icon::MD).text_color(crate::settings_panes::accent_on(p)))
                 .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(t!(
                     "Arka planda çalışma sizde kapalı, bu yüzden rustyfiles'ınız klasörleri bu testteki \"rustyfiles, arka planda\" satırından yavaş açıyor. Açarsanız o hızda açar."
                 )))
                 .child(crate::settings_view::button("bench-background-on", p, t!("Aç"), |_, cx| {
                     crate::settings::update(cx, |s| s.run_in_background = true)
-                }))
+                })))
                 .into_any_element(),
         );
     }
@@ -923,7 +919,8 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     out.push(share_card(p, note_text));
     out.push(
         h_flex()
-            .pt_1()
+            .px_4()
+            .py_2()
             .gap_2()
             .text_xs()
             .text_color(p.text_tertiary)
@@ -934,7 +931,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                 div()
                     .id("bench-delete")
                     .cursor_pointer()
-                    .text_color(p.accent)
+                    .text_color(crate::settings_panes::accent_on(p))
                     .hover(|s| s.underline())
                     .child(t!("Test dosyalarını sil"))
                     .on_click(|_, _, cx| {
@@ -966,7 +963,7 @@ fn chip(p: &Palette, id: impl Into<ElementId>, label: &str, on: bool, locked: bo
             toggle(cx);
             cx.refresh_windows();
         }))
-        .when(on, |d| d.child(Icon::new(L::Check).size(icon::XS).text_color(p.accent)))
+        .when(on, |d| d.child(Icon::new(L::Check).size(icon::XS).text_color(crate::settings_panes::accent_on(p))))
         .child(label.to_string())
         .into_any_element()
 }
@@ -1029,7 +1026,7 @@ fn race_card(p: &Palette, r: &Results, race: OpenTest, elapsed: f64) -> AnyEleme
                         .text_sm()
                         .text_right()
                         .font_weight(if winner { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .text_color(if winner { p.accent } else { p.text })
+                        .text_color(if winner { crate::settings_panes::accent_on(p) } else { p.text })
                         .child(value),
                 ),
         );
@@ -1073,7 +1070,8 @@ fn table_card(p: &Palette, r: &Results) -> AnyElement {
             };
             block = block.child(
                 h_flex()
-                    .gap_3()
+                    .gap_x_3()
+                    .flex_wrap()
                     .items_center()
                     .child(div().w(px(112.)).flex_shrink_0().text_sm().text_color(p.text_secondary).truncate().child(row_label(a.app, a.median().is_some_and(|m| m.shared))))
                     .child(
@@ -1082,10 +1080,10 @@ fn table_card(p: &Palette, r: &Results) -> AnyElement {
                             .flex_shrink_0()
                             .text_sm()
                             .font_weight(if winner { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(if winner { p.accent } else { p.text })
+                            .text_color(if winner { crate::settings_panes::accent_on(p) } else { p.text })
                             .child(time),
                     )
-                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_tertiary).child(cost)),
+                    .child(div().flex_1().min_w(px(150.)).text_xs().text_color(p.text_tertiary).child(cost)),
             );
         }
         list = list.child(block);
@@ -1168,7 +1166,7 @@ fn engines_card(p: &Palette, r: &Results) -> Option<AnyElement> {
                         .gap_3()
                         .items_center()
                         .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                        .when(!verdict.is_empty(), |d| d.child(div().flex_shrink_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(verdict))),
+                        .when(!verdict.is_empty(), |d| d.child(div().flex_shrink_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(crate::settings_panes::accent_on(p)).child(verdict))),
                 )
                 .child(div().text_sm().text_color(p.text_secondary).child(detail))
                 // what each side cost the machine, under the times
@@ -1197,7 +1195,7 @@ fn star_card(p: &Palette, r: &Results) -> AnyElement {
             h_flex()
                 .gap_3()
                 .items_center()
-                .child(Icon::new(L::Star).size(icon::XL).text_color(p.accent))
+                .child(Icon::new(L::Star).size(icon::XL).text_color(crate::settings_panes::accent_on(p)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -1233,7 +1231,7 @@ fn share_card(p: &Palette, note_text: Option<String>) -> AnyElement {
             h_flex()
                 .gap_3()
                 .items_center()
-                .child(Icon::new(L::Share2).size(icon::XL).text_color(p.accent))
+                .child(Icon::new(L::Share2).size(icon::XL).text_color(crate::settings_panes::accent_on(p)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -1241,7 +1239,7 @@ fn share_card(p: &Palette, note_text: Option<String>) -> AnyElement {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Arkadaşlarına öner")))
                         .child(div().text_sm().text_color(p.text_secondary).child(t!("Sonuç kartını paylaş: bilgisayarının özellikleri ve süreler tek bir görselde."))),
                 )
-                .children(note_text.map(|n| div().text_sm().text_color(p.accent).child(n))),
+                .children(note_text.map(|n| div().text_sm().text_color(crate::settings_panes::accent_on(p)).child(n))),
         )
         .child(
             h_flex()

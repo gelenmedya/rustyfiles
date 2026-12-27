@@ -617,20 +617,26 @@ pub fn settings_cards(p: &crate::theme::Palette, s: &Settings) -> Vec<AnyElement
         // (when the key starts it, once for the group, not inside the first card's line: keylayer.rs `combos_wanted` takes
         // Win+Shift+S only in shell mode, design 2.4, F8)
         crate::settings_spec::note_line(p, t!("Win+Shift+S onu yalnızca rustyfiles Windows kabuğuyken başlatır; öbür durumda denetim merkezindeki düğmeyi ya da rustyfiles.exe --snip'i kullanın."), false).into_any_element(),
-        crate::settings_view::card(
-            p,
-            L::Scissors,
-            t!("Her alıntıyı Resimler içindeki Ekran Görüntüleri klasörüne kaydet"),
-            Some(t!("Kapalıyken alıntı yalnızca panoya kopyalanır; bildirimdeki Kaydet düğmesi onu elle kaydeder. Açıkken her alıntı ayrıca Ekran alıntısı YYYY-AA-GG SSddss.png adıyla kaydedilir.")),
-            crate::settings_view::sw("snip-autosave", p, s.snip_autosave, |s, v| s.snip_autosave = v),
-        ),
-        crate::settings_view::card(
-            p,
-            L::Camera,
-            t!("Alıntı alınınca ses çal"),
-            Some(t!("Bir alan seçip bırakınca kısa, yumuşak bir ses duyulur.")),
-            crate::settings_view::sw("snip-sound", p, s.snip_sound, |s, v| s.snip_sound = v),
-        ),
+        {
+            crate::settings_panes::offer_back(&["snip_autosave"]);
+            crate::settings_view::card(
+                p,
+                L::Scissors,
+                t!("Her alıntıyı Resimler içindeki Ekran Görüntüleri klasörüne kaydet"),
+                Some(t!("Kapalıyken alıntı yalnızca panoya kopyalanır; bildirimdeki Kaydet düğmesi onu elle kaydeder. Açıkken her alıntı ayrıca Ekran alıntısı YYYY-AA-GG SSddss.png adıyla kaydedilir.")),
+                crate::settings_view::sw("snip-autosave", p, s.snip_autosave, |s, v| s.snip_autosave = v),
+            )
+        },
+        {
+            crate::settings_panes::offer_back(&["snip_sound"]);
+            crate::settings_view::card(
+                p,
+                L::Camera,
+                t!("Alıntı alınınca ses çal"),
+                Some(t!("Bir alan seçip bırakınca kısa, yumuşak bir ses duyulur.")),
+                crate::settings_view::sw("snip-sound", p, s.snip_sound, |s, v| s.snip_sound = v),
+            )
+        },
     ]
 }
 

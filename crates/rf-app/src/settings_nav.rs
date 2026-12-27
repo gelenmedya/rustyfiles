@@ -1,9 +1,11 @@
-//! Where a setting lives in Settings: twelve categories in the list on the left, each with its sub-pages, which the open category
-//! lists under it (category › page, a path on top). Pure data and the rules on it; `settings_view` draws it.
+//! Where a setting lives in Settings: thirteen categories in the list on the left, each with its sub-pages, which are
+//! the panes of the category's one page. The tables [`CATS`] and [`SUBS`] alone say which panes a page has, their order, which
+//! start open and which are as wide as the page. Pure data and the rules on it; `settings_view` draws it.
 //!
 //! WHY no list of cards (2026-12-24, notes/settings-redesign/design.md 6.5, decided by the owner): a category used to open a page
 //! of cards, one per sub-page, as Windows 11's Settings does. That was a level of its own between the list and the settings, four
-//! levels in all with the expanders; the research counts it as one too many. A category opens its first page now.
+//! levels in all with the expanders; the research counts it as one too many. The sub-pages then stood in the list under
+//! their category; they are panes of one page now, so a category's settings are all in one place and the list stays short.
 //!
 //! WHY (2026-12-07): seventeen flat pages of about 290 settings, five of them very long. People looked for a setting where it was
 //! not: Create shortcut under the context menu while its switch "every command" was under General (Discord, Dugl: "There're so many
@@ -23,11 +25,11 @@ pub enum Cat {
     Appearance,
     Tabs,
     Files,
-    ContextMenu,
-    Input,
-    Search,
-    Shell,
+    Actions,
     Look,
+    Search,
+    Input,
+    Shell,
     Addons,
     Advanced,
     About,
@@ -41,6 +43,7 @@ pub enum Sub {
     GeneralBackup,
     GeneralSeasonal,
     AppearanceTheme,
+    ThemeStore,
     AppearanceGlass,
     AppearanceText,
     AppearanceWindow,
@@ -51,6 +54,7 @@ pub enum Sub {
     Tabs,
     TwinPane,
     FilesView,
+    FilesThumbnails,
     FilesLayout,
     FilesBehaviour,
     FilesDelete,
@@ -105,24 +109,26 @@ pub const CATS: [(Cat, L, &str); 13] = [
     (Cat::Overview, L::Grid2x2, "Genel bakış"),
     // (design 1.1, M14: what was "Windows ile bütünleşme" under the Dock, and the start and background switches of General: asked
     // first and most, R1, and the old page was named after the Dock and shell, not after Explorer, I1537)
-    (Cat::Windows, L::AppWindow, "rustyfiles ve Windows"),
+    (Cat::Windows, L::AppWindow, "Açılış ve Windows"),
+    // (what changes how everything looks; the look of one part is with that part)
     (Cat::Appearance, L::Palette, "Görünüm"),
-    // (design 2.2: FAQ #13, people asked for "new window" and "separate windows", and looked for them under General)
-    (Cat::Tabs, L::PanelTop, "Sekmeler ve pencereler"),
-    (Cat::Files, L::Folder, "Dosyalar"),
-    (Cat::ContextMenu, L::Menu, "Sağ tık menüsü"),
-    (Cat::Input, L::Keyboard, "Klavye ve fare"),
-    (Cat::Search, L::Search, "Arama"),
-    // (design 2.2: "Dock and desktop" says what people did not know, that the Dock brings a desktop, FAQ #8; the shell's switch went
-    // to "rustyfiles ve Windows")
-    (Cat::Shell, L::PanelBottom, "Dock ve masaüstü"),
+    // (the parts of the window: FAQ #13, people asked for "new window" and "separate windows", and looked for them under General)
+    (Cat::Tabs, L::PanelTop, "Sekmeler ve düzen"),
+    // (what the list shows, apart from what is done to the files in it: they were one category of ten pages)
+    (Cat::Files, L::Folder, "Dosya listesi"),
+    (Cat::Actions, L::FilePen, "Dosya eylemleri"),
     // (design 2.2, M19: people think "preview" or "Space", not "DirectLook", FAQ #14; the Files category's preview pane moved in)
     (Cat::Look, L::Eye, "Önizlemeler"),
+    (Cat::Search, L::Search, "Arama"),
+    (Cat::Input, L::Keyboard, "Klavye ve fare"),
+    // (design 2.2: "Dock and desktop" says what people did not know, that the Dock brings a desktop, FAQ #8; the shell's switch went
+    // to "Açılış ve Windows")
+    (Cat::Shell, L::PanelBottom, "Dock ve masaüstü"),
     (Cat::Addons, L::Package, "Eklentiler"),
     // (design 2.2, M21: "General" and "Advanced" were junk drawers, and people looked in both for updates and backup; System holds
-    // what is about the program on this PC, About and help the program itself and the help)
+    // what is about the program on this PC, About and updates the program itself and the help)
     (Cat::Advanced, L::Wrench, "Sistem"),
-    (Cat::About, L::Info, "Hakkında ve yardım"),
+    (Cat::About, L::Info, "Hakkında ve güncellemeler"),
 ];
 
 /// A sub-page: its icon, name and one line on what is in it (the search reads the line). `ready`: it has its settings already (the pages
@@ -135,9 +141,30 @@ pub struct SubInfo {
     pub name: &'static str,
     pub blurb: &'static str,
     pub ready: bool,
+    /// Whether its pane starts open on its category's page.
+    pub starts_open: bool,
+    /// Whether its pane takes the whole width of the page (a long list, a shop window) instead of a column.
+    pub wide: bool,
 }
 
 impl SubInfo {
+    /// Its pane starts folded.
+    const fn folded(mut self) -> SubInfo {
+        self.starts_open = false;
+        self
+    }
+
+    /// Its pane is as wide as the page.
+    const fn wide(mut self) -> SubInfo {
+        self.wide = true;
+        self
+    }
+
+    /// What its pane is remembered by: the page's address, which stays when the page is renamed or moved.
+    pub fn key(&self) -> &'static str {
+        crate::settings_spec::Page::ALL.iter().find(|p| drawn_on(**p) == self.sub).map_or(self.name, |p| p.address())
+    }
+
     /// The page's name as shown. Turkish source text, translated where it is drawn. (The Dock's island pages were "top" and "bottom"
     /// with the Dock on the right edge of the screen, discussion 1594; they are named by what is on them now, design 2.2, M16.)
     pub fn shown_name(&self) -> &'static str {
@@ -146,91 +173,94 @@ impl SubInfo {
 }
 
 const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str, ready: bool) -> SubInfo {
-    SubInfo { sub, cat, icon, name, blurb, ready }
+    SubInfo { sub, cat, icon, name, blurb, ready, starts_open: true, wide: false }
 }
 
 /// Every sub-page, in the order its category lists them.
-pub static SUBS: [SubInfo; 60] = [
+pub static SUBS: [SubInfo; 62] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
     s(Sub::WindowsDialogs, Cat::Windows, L::AppWindow, "Aç ve Kaydet pencereleri", "Diğer programların Aç, Kaydet ve klasör seçme pencereleri", true),
     s(Sub::AppearanceTheme, Cat::Appearance, L::Palette, "Tema ve renkler", "Açık ve koyu tema, vurgu rengi, arka plan, simge teması", true),
+    // (themes were at the end of the add-on store, and people looked for them beside the colours: Discord, 2026-12-26)
+    s(Sub::ThemeStore, Cat::Appearance, L::Images, "Tema mağazası", "Tema bulma, kurma, uygulama ve kaldırma", true).folded().wide(),
     // the one home for "glass" (design 1.2.2, M15; FAQ #2: about thirty answers each had to name three or four switches on two
     // categories, the window's material under Theme and the Dock's solid background under the Dock)
     s(Sub::AppearanceGlass, Cat::Appearance, L::Sparkles, "Cam ve saydamlık", "HyperGlass, Mica ve düz arka planlar; ekran görüntülerinde ne görünür", true),
-    // (design 1.2.3, M22: the five "compact" places were on three pages; three meet here with the font and the text size)
+    // (the sidebar's own text, icon and row sizes are with the sidebar: what changes one part of the window is with that part)
     s(Sub::AppearanceText, Cat::Appearance, L::Type, "Yazı ve sıklık", "Yazı tipi, yazı boyutu ve ne kadar sık", true),
-    s(Sub::AppearanceWindow, Cat::Appearance, L::AppWindow, "Pencere", "Animasyonlar, menüler, Dosya Gezgini görünümü, durum çubuğu, Windows simgeleri", true),
-    s(Sub::AppearanceBars, Cat::Appearance, L::PanelTop, "Araç ve adres çubuğu", "Araç çubuğunun düğmeleri ve sırası, adres çubuğu", true),
-    s(Sub::AppearanceSidebar, Cat::Appearance, L::PanelLeft, "Kenar çubuğu", "Bölümler, sürücüler, klasör ağacı, satır yoğunluğu", true),
-    s(Sub::AppearanceHome, Cat::Appearance, L::House, "Ana Sayfa", "Ana Sayfa'nın bölümleri", true),
+    s(Sub::AppearanceWindow, Cat::Appearance, L::AppWindow, "Animasyonlar ve menüler", "Pencerenin animasyonları, menüler, Dosya Gezgini görünümü, durum çubuğu, Windows simgeleri", true).folded(),
     // (FAQ #16: nobody knew the effect was called "seasonal"; it was the one page General had left, M22)
-    s(Sub::GeneralSeasonal, Cat::Appearance, L::Snowflake, "Süsler", "Yılbaşı için kar ve buz", true),
+    s(Sub::GeneralSeasonal, Cat::Appearance, L::Snowflake, "Süsler", "Yılbaşı için kar ve buz", true).folded(),
     // (design 1.5.1, M18: what opens where, from General's startup page, Behaviour and the Tabs page; FAQ #13, about fifteen people)
     s(Sub::TabsOpening, Cat::Tabs, L::AppWindow, "Klasör ve pencere açma", "Yeni sekme mi yeni pencere mi, açılışta ne açılır", true),
     s(Sub::Tabs, Cat::Tabs, L::PanelTop, "Sekmeler", "Yeni sekme, son sekme kapanınca, sekme görünümü", true),
-    s(Sub::TwinPane, Cat::Tabs, L::Columns2, "Çift bölme", "İki bölme, yönü ve kapanınca ne olacağı", true),
+    s(Sub::TwinPane, Cat::Tabs, L::Columns2, "Çift bölme", "İki bölme, yönü ve kapanınca ne olacağı", true).folded(),
+    s(Sub::AppearanceBars, Cat::Tabs, L::PanelTop, "Araç ve adres çubuğu", "Araç çubuğunun düğmeleri ve sırası, adres çubuğu", true).folded(),
+    s(Sub::AppearanceSidebar, Cat::Tabs, L::PanelLeft, "Kenar çubuğu", "Bölümler, sürücüler, klasör ağacı; yazı, simge ve satır boyutu", true),
+    s(Sub::AppearanceHome, Cat::Tabs, L::House, "Ana Sayfa", "Ana Sayfa'nın bölümleri, Bu bilgisayar yerine Ana Sayfa", true).folded(),
     // (design 2.2: "Display" was one word with its own "Appearance" heading and the Appearance category, and "Behaviour" said
     // nothing of what is on the page)
-    s(Sub::FilesView, Cat::Files, L::Folder, "Listede görünenler", "Gizli öğeler, uzantılar, küçük resimler", true),
+    s(Sub::FilesView, Cat::Files, L::Folder, "Listede görünenler", "Gizli öğeler, uzantılar, satırlar ve kutucuklar", true),
+    s(Sub::FilesThumbnails, Cat::Files, L::Image, "Küçük resimler", "Resimlerin, videoların ve klasörlerin küçük resimleri, seslerin dalga biçimi", true),
     s(Sub::FilesLayout, Cat::Files, L::LayoutGrid, "Düzen ve sıralama", "Varsayılan düzen, sıralama, gruplama, sütunlar", true),
     s(Sub::FilesBehaviour, Cat::Files, L::MousePointerClick, "Tıklama ve seçme", "Tek tıklama, klasörde yazmak, seçim", true),
-    s(Sub::FilesDelete, Cat::Files, L::Trash, "Silme ve adlandırma", "Silme onayı, Geri Dönüşüm Kutusu, yeniden adlandırma", true),
+    s(Sub::FilesSizes, Cat::Files, L::HardDrive, "Klasör boyutları", "Klasörlerin toplam boyutu, üzerine gelince, önizlemede, Everything", true).folded(),
+    s(Sub::Tags, Cat::Files, L::Tag, "Etiketler", "Etiketlerin adları ve renkleri", true).folded(),
+    s(Sub::ContextMenu, Cat::Actions, L::Menu, "Sağ tıklama menüsü", "Menüdeki komutlar ve menünün davranışı", true),
     // (it holds what was General › "İşlemler ve bildirimler" too, design 1.4.5: people were sent to the wrong page for the
     // transfer progress, faq-discord §1.22)
-    s(Sub::FilesCopy, Cat::Files, L::Copy, "Kopyalama ve taşıma", "Sürükle-bırak, kopyalama motoru, ilerleme ve bildirimler", true),
-    s(Sub::FilesArchives, Cat::Files, L::FileArchive, "Arşivler", "Arşivleri açma, sıkıştırma ve çıkarma", true),
-    s(Sub::FilesSizes, Cat::Files, L::HardDrive, "Klasör boyutları", "Klasörlerin toplam boyutu, üzerine gelince, önizlemede, Everything", true),
-    s(Sub::Tags, Cat::Files, L::Tag, "Etiketler", "Etiketlerin adları ve renkleri", true),
-    s(Sub::Aliases, Cat::Files, L::Bookmark, "Takma adlar", "Klasörlere kısa adlar", true),
-    s(Sub::FileTypes, Cat::Files, L::FileType, "Dosya türleri", "Hangi dosyanın hangi programla açılacağı", true),
-    s(Sub::ContextMenu, Cat::ContextMenu, L::Menu, "Sağ tık menüsü", "Menüdeki komutlar ve menünün davranışı", true),
+    s(Sub::FilesCopy, Cat::Actions, L::Copy, "Kopyalama ve taşıma", "Sürükle-bırak, kopyalama motoru, ilerleme ve bildirimler", true).folded(),
+    s(Sub::FilesDelete, Cat::Actions, L::Trash, "Silme ve adlandırma", "Silme onayı, Geri Dönüşüm Kutusu, yeniden adlandırma", true),
+    s(Sub::FilesArchives, Cat::Actions, L::FileArchive, "Arşivler", "Arşivleri açma, sıkıştırma ve çıkarma", true).folded(),
+    s(Sub::FileTypes, Cat::Actions, L::FileType, "Dosya türleri", "Hangi dosyanın hangi programla açılacağı", true).folded(),
+    s(Sub::FilesPreview, Cat::Look, L::PanelRight, "Önizleme paneli", "Yeri ve gösterdiği bilgiler", true),
+    s(Sub::LookWindow, Cat::Look, L::Eye, "Boşlukla önizleme (DirectLook)", "DirectLook'u açma, penceresi ve davranışı", true),
+    // (DirectLook's Content and Files to preview, nine rows, as one page; "İçerik" was one word with Properties' "Contains")
+    s(Sub::LookContent, Cat::Look, L::FileText, "DirectLook'un gösterdikleri", "Resim zemini, videolar, metin, önizlenecek dosyalar", true),
+    s(Sub::HyperSearch, Cat::Search, L::Search, "HyperSearch", "Her yerden arama: kısayolu, web araması, yer imleri", true),
+    s(Sub::FileSearch, Cat::Search, L::FileSearch, "Klasörlerde arama", "Windows Arama dizini, rustyfiles'ın ad dizini, dizine alınan diskler ve klasörler", true),
+    s(Sub::Aliases, Cat::Search, L::Bookmark, "Klasör takma adları", "Klasörlere kısa adlar", true).folded(),
     // (design 1.9, M20: the keys of rustyfiles' windows apart from the ones that work everywhere, which were on three pages; and the
     // mouse's page has what Ctrl+wheel and a pinch do, from Layout and sorting)
-    s(Sub::Shortcuts, Cat::Input, L::Keyboard, "rustyfiles'taki kısayollar", "Klavye kısayolları, komut paleti, Total Commander tuşları", true),
+    s(Sub::Shortcuts, Cat::Input, L::Keyboard, "rustyfiles'taki kısayollar", "Klavye kısayolları, komut paleti, Total Commander tuşları", true).folded().wide(),
     s(Sub::ShortcutsGlobal, Cat::Input, L::Globe, "Her yerdeki kısayollar", "Win+V, Win+., USB kısayolu, ekran alıntısı: rustyfiles'ın dışında da çalışan tuşlar", true),
     s(Sub::Scrolling, Cat::Input, L::Mouse, "Fare ve dokunmatik yüzey", "Akıcı kaydırma, Ctrl+tekerlek, sıkıştırma", true),
     // the pointer's motion blur and shake to find (cursor_blur): named in the family of HyperGlass, HyperTask, HyperSearch, on its
     // own page, as the user and the main session agreed on 2026-12-13
     s(Sub::HyperMouse, Cat::Input, L::MousePointer, "HyperMouse", "İmleç hareket bulanıklığı, sallayınca büyüyen imleç", true),
-    s(Sub::HyperSearch, Cat::Search, L::Search, "HyperSearch", "Her yerden arama: kısayolu, web araması, yer imleri", true),
-    s(Sub::FileSearch, Cat::Search, L::FileSearch, "Klasörlerde arama", "Windows Arama dizini, rustyfiles'ın ad dizini, dizine alınan diskler ve klasörler", true),
     s(Sub::DockGeneral, Cat::Shell, L::PanelBottom, "Dock", "Dock'u açma, neleri üstlendiği, boyutu, yeri, gizlenmesi", true),
     // (the 48-row Dock page split in two, design 1.3.2: its look and its behaviour)
-    s(Sub::DockLook, Cat::Shell, L::Palette, "Dock'un görünüşü", "Dock tarzı, simgelerin boyutu ve büyümesi, köşeler, yazılar, hareket", true),
+    s(Sub::DockLook, Cat::Shell, L::Palette, "Dock'un görünüşü", "Dock tarzı, simgelerin boyutu ve büyümesi, köşeler, yazılar, hareket", true).folded(),
     s(Sub::DockLeft, Cat::Shell, L::PanelLeft, "Başlat ve arama", "Başlat menüsü, arama kutusu, Windows tuşu, hava durumu", true),
-    s(Sub::DockMiddle, Cat::Shell, L::LayoutGrid, "Uygulamalar", "Çalışan ve sabitlenmiş uygulamalar, önizlemeler, HyperIsland", true),
-    s(Sub::DockRight, Cat::Shell, L::PanelRight, "Tepsi, saat ve denetim merkezi", "Tepsi simgeleri, ağ ve ses simgeleri, saat, takvim, bildirimler", true),
+    s(Sub::DockMiddle, Cat::Shell, L::LayoutGrid, "Uygulamalar", "Çalışan ve sabitlenmiş uygulamalar, önizlemeler, HyperIsland", true).folded(),
+    s(Sub::DockRight, Cat::Shell, L::PanelRight, "Tepsi ve saat", "Tepsi simgeleri, ağ ve ses simgeleri, saat, takvim, denetim merkezi, bildirimler", true).folded(),
     // (FAQ #7: about twenty people looked through every page for the switcher's settings)
-    s(Sub::DockAltTab, Cat::Shell, L::AppWindow, "Alt+Tab", "rustyfiles'ın pencere değiştiricisi ya da Windows'unki", true),
+    s(Sub::DockAltTab, Cat::Shell, L::AppWindow, "Alt+Tab", "rustyfiles'ın pencere değiştiricisi ya da Windows'unki", true).folded(),
     s(Sub::Desktop, Cat::Shell, L::Monitor, "Masaüstü", "rustyfiles masaüstü ve simgeleri", true),
-    s(Sub::FilesPreview, Cat::Look, L::PanelRight, "Önizleme paneli", "Yeri ve gösterdiği bilgiler", true),
-    s(Sub::LookWindow, Cat::Look, L::Eye, "Boşlukla önizleme (DirectLook)", "DirectLook'u açma, penceresi ve davranışı", true),
-    // (DirectLook's Content and Files to preview, nine rows, as one page; "İçerik" was one word with Properties' "Contains")
-    s(Sub::LookContent, Cat::Look, L::FileText, "DirectLook'un gösterdikleri", "Resim zemini, videolar, metin, önizlenecek dosyalar", true),
-    s(Sub::Addons, Cat::Addons, L::Package, "Eklenti mağazası", "Eklentileri ve temaları kurma, kaldırma", true),
+    s(Sub::Addons, Cat::Addons, L::Package, "Mağaza", "Eklentileri kurma, kaldırma", true).wide(),
     // one page per installed add-on that has settings (design 1.10, M23; FAQ #21, "where are setting": they were inside the add-on's
     // row of the store, under all the other cards); not installed, no page (`on_this_system`)
-    s(Sub::AddonHyperDownload, Cat::Addons, L::CloudDownload, "hyperdownload", "İndirme klasörü, kendi penceresi, tarayıcı eklentisi", true),
-    s(Sub::AddonHyperTask, Cat::Addons, L::Activity, "HyperTask", "Görev Yöneticisi yerine HyperTask, Ctrl+Shift+Esc", true),
-    s(Sub::AddonInalterm, Cat::Addons, L::SquareTerminal, "inalterm", "rustyfiles'ın terminali olarak inalterm", true),
-    s(Sub::AddonHypersnip, Cat::Addons, L::Scissors, "hypersnip", "Ekran alıntıları, çizim araçları, kendi ayarları", true),
-    s(Sub::AddonHyperdrive, Cat::Addons, L::Cloud, "hyperdrive", "Bulut hesapları sürücü olarak", true),
-    s(Sub::Ferry, Cat::Addons, L::Send, "Ferry", "Yakındaki cihazlara dosya gönderme", true),
-    s(Sub::Organizer, Cat::Addons, L::WandSparkles, "Dosya düzenleyici", "Klasörleri kurallarla düzenleme", true),
+    s(Sub::AddonHyperDownload, Cat::Addons, L::CloudDownload, "hyperdownload", "İndirme klasörü, kendi penceresi, tarayıcı eklentisi", true).folded(),
+    s(Sub::AddonHyperTask, Cat::Addons, L::Activity, "HyperTask", "Görev Yöneticisi yerine HyperTask, Ctrl+Shift+Esc", true).folded(),
+    s(Sub::AddonInalterm, Cat::Addons, L::SquareTerminal, "inalterm", "rustyfiles'ın terminali olarak inalterm", true).folded(),
+    s(Sub::AddonHypersnip, Cat::Addons, L::Scissors, "hypersnip", "Ekran alıntıları, çizim araçları, kendi ayarları", true).folded(),
+    s(Sub::AddonHyperdrive, Cat::Addons, L::Cloud, "hyperdrive", "Bulut hesapları sürücü olarak", true).folded(),
+    s(Sub::Ferry, Cat::Addons, L::Send, "Ferry", "Yakındaki cihazlara dosya gönderme", true).folded(),
+    s(Sub::Organizer, Cat::Addons, L::WandSparkles, "Dosya düzenleyici", "Klasörleri kurallarla düzenleme", true).folded().wide(),
     // System (design 1.11, M21): General's language and backup, the updates from About, Advanced's pages; the speed test is a part
     // of Diagnostics, the thumbnail cache of Performance, and "Developer" was named for what it held, the terminal and the editor
     s(Sub::GeneralLanguage, Cat::Advanced, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
-    s(Sub::Updates, Cat::Advanced, L::Download, "Güncellemeler", "Güncelleme denetimi, güncelleme kanalı, yenilikler", true),
-    s(Sub::GeneralBackup, Cat::Advanced, L::Archive, "Yedekleme ve sıfırlama", "Ayarları dışa ve içe aktarma, ayar dosyası, tümünü sıfırlama", true),
-    s(Sub::Performance, Cat::Advanced, L::Gauge, "Performans", "Çizim yöntemi, küçük resim önbelleği", true),
-    s(Sub::Admin, Cat::Advanced, L::ShieldCheck, "İzinler", "Yönetici izni gereken özellikler", true),
     s(Sub::Developer, Cat::Advanced, L::Code, "Araçlar", "Terminal, metin düzenleyici, kod düzenleyici, Git", true),
-    s(Sub::Diagnostics, Cat::Advanced, L::FileText, "Tanılama", "Günlük dosyası, bu bilgisayarda hız testi", true),
-    s(Sub::Privacy, Cat::Advanced, L::Lock, "Gizlilik özeti", "Veri okuyan ya da gönderen her şey, bir bakışta", true),
-    s(Sub::About, Cat::About, L::Info, "Hakkında", "Sürüm, bağlantılar, lisanslar", true),
+    s(Sub::GeneralBackup, Cat::Advanced, L::Archive, "Yedekleme ve sıfırlama", "Ayarları dışa ve içe aktarma, ayar dosyası, tümünü sıfırlama", true),
+    s(Sub::Admin, Cat::Advanced, L::ShieldCheck, "İzinler", "Yönetici izni gereken özellikler", true),
+    s(Sub::Performance, Cat::Advanced, L::Gauge, "Performans", "Çizim yöntemi, küçük resim önbelleği", true),
+    s(Sub::Diagnostics, Cat::Advanced, L::FileText, "Tanılama", "Günlük dosyası, bu bilgisayarda hız testi", true).folded(),
+    s(Sub::Updates, Cat::About, L::Download, "Güncellemeler", "Güncelleme denetimi, güncelleme kanalı, yenilikler", true),
     s(Sub::GeneralStartup, Cat::About, L::Lightbulb, "Yardım ve ipuçları", "Hızlı kurulum, öneriler, yenilikler, kayıt klasörü", true),
+    s(Sub::Privacy, Cat::About, L::Lock, "Gizlilik", "Veri okuyan ya da gönderen her şey, bir bakışta", true).folded(),
+    s(Sub::About, Cat::About, L::Info, "Hakkında", "Sürüm, bağlantılar, lisanslar", true),
 ];
 
 pub fn info(sub: Sub) -> &'static SubInfo {
@@ -255,6 +285,43 @@ pub fn on_this_system(sub: Sub) -> bool {
 /// A category's sub-pages that are ready, in order.
 pub fn subs(cat: Cat) -> Vec<&'static SubInfo> {
     SUBS.iter().filter(|i| i.cat == cat && i.ready && on_this_system(i.sub)).collect()
+}
+
+/// A stretch of a category's page: a pane as wide as the page, or panes in two columns.
+#[derive(Debug, Clone)]
+pub enum Block {
+    Wide(&'static SubInfo),
+    Columns(Vec<&'static SubInfo>, Vec<&'static SubInfo>),
+}
+
+/// How the panes of a page stand, in the order of [`SUBS`]: each goes into the column that is shorter so far. `right_from`: what
+/// stands on top of the first right column already (the preview), in rows. Counted with the panes as they start, so that folding
+/// one never moves another to the other side. A pane as wide as the page takes that width only while `open` says it is unfolded:
+/// its head alone left an empty stretch beside the pane before it.
+pub fn blocks(panes: &[&'static SubInfo], right_from: usize, open: impl Fn(&SubInfo) -> bool) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut tall = (0, right_from);
+    for &info in panes {
+        if info.wide && open(info) {
+            out.push(Block::Wide(info));
+            tall = (0, 0);
+            continue;
+        }
+        if !matches!(out.last(), Some(Block::Columns(..))) {
+            out.push(Block::Columns(Vec::new(), Vec::new()));
+        }
+        let rows = if info.starts_open { 2 + crate::settings_reset::fields_on(info.sub).len() + crate::settings_reset::look_fields_on(info.sub).len() } else { 1 };
+        if let Some(Block::Columns(left, right)) = out.last_mut() {
+            if tall.0 <= tall.1 {
+                left.push(info);
+                tall.0 += rows;
+            } else {
+                right.push(info);
+                tall.1 += rows;
+            }
+        }
+    }
+    out
 }
 
 /// Where Settings stands: a category and a sub-page in it. `sub` is `None` only for a category with no sub-page on this system,
@@ -291,6 +358,7 @@ pub fn from_old(page: Page) -> Place {
         Page::Ferry => Sub::Ferry,
         Page::Search => Sub::HyperSearch,
         Page::Addons => Sub::Addons,
+        Page::Themes => Sub::ThemeStore,
         Page::Advanced => Sub::Performance,
         Page::Speed => Sub::Diagnostics,
         Page::Organizer => Sub::Organizer,
@@ -373,6 +441,8 @@ fn place_of_name(name: &str) -> Place {
 /// General's "İşlemler ve bildirimler" is a group of Copy and move now (M17). DirectLook's category is Previews (`preview`, M19), with
 /// the preview pane from Files and DirectLook's two last pages as one. General's language and backup pages and Advanced's pages are
 /// System's now (`system`, M21), with the speed test inside Diagnostics; its seasonal page is Look and feel's Decorations (M22).
+/// The last twelve were pages' own addresses until their page went to another category (2026-12-26): links people copied and the
+/// page kept in `settings_page` name them.
 pub(crate) const MOVED: &[(&str, Sub)] = &[
     ("shell/integration", Sub::WindowsExplorer),
     ("general/startup", Sub::WindowsStartup),
@@ -389,6 +459,18 @@ pub(crate) const MOVED: &[(&str, Sub)] = &[
     ("advanced/developer", Sub::Developer),
     ("advanced/diagnostics", Sub::Diagnostics),
     ("advanced/speed", Sub::Diagnostics),
+    ("appearance/bars", Sub::AppearanceBars),
+    ("appearance/sidebar", Sub::AppearanceSidebar),
+    ("appearance/home", Sub::AppearanceHome),
+    ("files/delete", Sub::FilesDelete),
+    ("files/copy", Sub::FilesCopy),
+    ("files/archives", Sub::FilesArchives),
+    ("files/aliases", Sub::Aliases),
+    ("files/filetypes", Sub::FileTypes),
+    ("contextmenu", Sub::ContextMenu),
+    ("contextmenu/contextmenu", Sub::ContextMenu),
+    ("system/updates", Sub::Updates),
+    ("system/privacy", Sub::Privacy),
 ];
 
 /// The sub-page that draws a page of the new layout today, so that its address opens it before the page itself is built (design
@@ -403,6 +485,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::WindowsDialogs => Sub::WindowsDialogs,
         P::TabsOpening => Sub::TabsOpening,
         P::AppearanceTheme => Sub::AppearanceTheme,
+        P::ThemeStore => Sub::ThemeStore,
         P::AppearanceText => Sub::AppearanceText,
         P::AppearanceGlass => Sub::AppearanceGlass,
         P::AppearanceWindow => Sub::AppearanceWindow,
@@ -418,6 +501,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::DockTray => Sub::DockRight,
         P::DockDesktop => Sub::Desktop,
         P::FilesView => Sub::FilesView,
+        P::FilesThumbnails => Sub::FilesThumbnails,
         P::FilesLayout => Sub::FilesLayout,
         P::FilesBehaviour => Sub::FilesBehaviour,
         P::FilesDelete => Sub::FilesDelete,
@@ -469,7 +553,7 @@ pub fn arg_of_cat(cat: Cat) -> &'static str {
         Cat::Appearance => "appearance",
         Cat::Tabs => "tabs",
         Cat::Files => "files",
-        Cat::ContextMenu => "contextmenu",
+        Cat::Actions => "actions",
         Cat::Input => "input",
         Cat::Search => "search",
         Cat::Shell => "shell",
@@ -489,6 +573,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::GeneralBackup => "backup",
         Sub::GeneralSeasonal => "decorations",
         Sub::AppearanceTheme => "theme",
+        Sub::ThemeStore => "themes",
         Sub::AppearanceGlass => "glass",
         Sub::AppearanceText => "text",
         Sub::AppearanceWindow => "window",
@@ -499,6 +584,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::Tabs => "tabs",
         Sub::TwinPane => "twinpane",
         Sub::FilesView => "view",
+        Sub::FilesThumbnails => "thumbnails",
         Sub::FilesLayout => "layout",
         Sub::FilesBehaviour => "behaviour",
         Sub::FilesDelete => "delete",
@@ -563,9 +649,9 @@ mod tests {
             assert_eq!(place_from_arg(&pair).place, Some(Place::sub(want)), "{:?}", i.sub);
         }
         // every category has at least one sub-page that is ready (else it would be an empty entry in the list); on Linux the Dock
-        // and desktop's category has none since its Windows page left for "rustyfiles ve Windows" (M14), and the list leaves it out
+        // and desktop's category has none since its Windows page left for "Açılış ve Windows" (M14), and the list leaves it out
         for (cat, _, _) in CATS {
-            assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs | Cat::ContextMenu) || (cfg!(target_os = "linux") && cat == Cat::Shell), "{cat:?} has nothing ready");
+            assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs) || (cfg!(target_os = "linux") && cat == Cat::Shell), "{cat:?} has nothing ready");
         }
     }
 
@@ -643,6 +729,37 @@ mod tests {
         [P::Overview, P::Privacy, P::About, P::AddonInalterm]
     };
 
+    /// Every pane of a category stands on its page once, in the table's order in each column, and each has a key of its own.
+    #[test]
+    fn a_categorys_page_has_each_of_its_panes_once() {
+        let mut keys = std::collections::HashSet::new();
+        for (cat, _, _) in CATS {
+            let panes = subs(cat);
+            let at = |i: &SubInfo| panes.iter().position(|x| x.sub == i.sub).unwrap();
+            for unfolded in [false, true] {
+                let mut seen = Vec::new();
+                for block in blocks(&panes, 6, |_| unfolded) {
+                    match block {
+                        Block::Wide(i) => {
+                            assert!(unfolded, "{cat:?}: a folded pane takes the whole width");
+                            seen.push(i.sub);
+                        }
+                        Block::Columns(left, right) => {
+                            for col in [&left, &right] {
+                                assert!(col.windows(2).all(|w| at(w[0]) < at(w[1])), "{cat:?}: a column is out of order");
+                                seen.extend(col.iter().map(|i| i.sub));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(seen.len(), panes.len(), "{cat:?}");
+                assert!(panes.iter().all(|i| seen.contains(&i.sub)), "{cat:?}");
+            }
+            assert!(panes.iter().all(|i| keys.insert(i.key())), "{cat:?}: two panes share a key");
+            assert!(panes.is_empty() || panes.len() == 1 || panes.iter().any(|i| i.starts_open), "{cat:?} opens on nothing but heads");
+        }
+    }
+
     /// Whether the rows of an old sub-page go to a new page (the sub-page draws that page, so the page's fields are reset there:
     /// `settings_reset::fields_on`, from the registry since M25), or the page holds nothing yet.
     fn holds(sub: Sub, page: crate::settings_spec::Page) -> bool {
@@ -651,7 +768,7 @@ mod tests {
 
     /// The sub-pages the redesign made, or moved to a category it renamed (5.1, M14 on): their pair is their new address, no old
     /// argument (the old ones that named the moved pages are in `MOVED`).
-    const NEW_SUBS: [Sub; 28] = [
+    const NEW_SUBS: [Sub; 39] = [
         Sub::Overview,
         Sub::WindowsExplorer,
         Sub::WindowsStartup,
@@ -680,9 +797,21 @@ mod tests {
         Sub::AddonInalterm,
         Sub::AddonHypersnip,
         Sub::AddonHyperdrive,
+        // (the categories of 2026-12-26)
+        Sub::ThemeStore,
+        Sub::FilesThumbnails,
+        Sub::AppearanceBars,
+        Sub::AppearanceSidebar,
+        Sub::AppearanceHome,
+        Sub::ContextMenu,
+        Sub::FilesCopy,
+        Sub::FilesDelete,
+        Sub::FilesArchives,
+        Sub::FileTypes,
+        Sub::Aliases,
     ];
     /// The categories it made, or gave a new address (`directlook` is `preview` since M19; the old name still opens DirectLook).
-    const NEW_CATS: [Cat; 4] = [Cat::Overview, Cat::Windows, Cat::Look, Cat::Advanced];
+    const NEW_CATS: [Cat; 5] = [Cat::Overview, Cat::Windows, Cat::Look, Cat::Advanced, Cat::Actions];
 
     /// Design 4.13's table of old arguments, line by line: the old argument, the address that names its place now, the sub-page it
     /// opens while that place is still drawn by the old code, and whether it named a whole category (then the new address is the
@@ -692,15 +821,15 @@ mod tests {
         ("general", "overview", Sub::Overview, true),
         ("general/language", "system/language", Sub::GeneralLanguage, false),
         ("general/startup", "windows/startup", Sub::WindowsStartup, false),
-        ("general/operations", "files/copy", Sub::FilesCopy, false),
+        ("general/operations", "actions/copy", Sub::FilesCopy, false),
         ("general/backup", "system/backup", Sub::GeneralBackup, false),
         ("general/seasonal", "appearance/decorations", Sub::GeneralSeasonal, false),
         ("appearance", "appearance/theme", Sub::AppearanceTheme, true),
         ("appearance/theme", "appearance/theme", Sub::AppearanceTheme, false),
         ("appearance/window", "appearance/window", Sub::AppearanceWindow, false),
-        ("appearance/bars", "appearance/bars", Sub::AppearanceBars, false),
-        ("appearance/sidebar", "appearance/sidebar", Sub::AppearanceSidebar, false),
-        ("appearance/home", "appearance/home", Sub::AppearanceHome, false),
+        ("appearance/bars", "tabs/bars", Sub::AppearanceBars, false),
+        ("appearance/sidebar", "tabs/sidebar", Sub::AppearanceSidebar, false),
+        ("appearance/home", "tabs/home", Sub::AppearanceHome, false),
         ("tabs", "tabs/opening", Sub::TabsOpening, true),
         ("tabs/tabs", "tabs/tabs", Sub::Tabs, false),
         ("tabs/twinpane", "tabs/dualpane", Sub::TwinPane, false),
@@ -708,17 +837,17 @@ mod tests {
         ("files/view", "files/view", Sub::FilesView, false),
         ("files/layout", "files/layout", Sub::FilesLayout, false),
         ("files/behaviour", "files/behaviour", Sub::FilesBehaviour, false),
-        ("files/delete", "files/delete", Sub::FilesDelete, false),
-        ("files/copy", "files/copy", Sub::FilesCopy, false),
-        ("files/archives", "files/archives", Sub::FilesArchives, false),
+        ("files/delete", "actions/delete", Sub::FilesDelete, false),
+        ("files/copy", "actions/copy", Sub::FilesCopy, false),
+        ("files/archives", "actions/archives", Sub::FilesArchives, false),
         ("files/sizes", "files/sizes", Sub::FilesSizes, false),
         ("files/tags", "files/tags", Sub::Tags, false),
-        ("files/aliases", "files/aliases", Sub::Aliases, false),
-        ("files/filetypes", "files/filetypes", Sub::FileTypes, false),
+        ("files/aliases", "search/aliases", Sub::Aliases, false),
+        ("files/filetypes", "actions/filetypes", Sub::FileTypes, false),
         ("files/preview", "preview/pane", Sub::FilesPreview, false),
-        ("filetypes", "files/filetypes", Sub::FileTypes, false),
-        ("contextmenu", "contextmenu", Sub::ContextMenu, true),
-        ("contextmenu/contextmenu", "contextmenu", Sub::ContextMenu, false),
+        ("filetypes", "actions/filetypes", Sub::FileTypes, false),
+        ("contextmenu", "actions/menu", Sub::ContextMenu, true),
+        ("contextmenu/contextmenu", "actions/menu", Sub::ContextMenu, false),
         ("input", "input/shortcuts", Sub::Shortcuts, true),
         ("input/shortcuts", "input/shortcuts", Sub::Shortcuts, false),
         ("input/scrolling", "input/mouse", Sub::Scrolling, false),
@@ -750,7 +879,8 @@ mod tests {
         ("advanced/diagnostics", "system/diagnostics", Sub::Diagnostics, false),
         ("speed", "system/diagnostics#action:speed_test", Sub::Diagnostics, false),
         ("advanced/speed", "system/diagnostics#action:speed_test", Sub::Diagnostics, false),
-        ("about", "about/about", Sub::About, true),
+        // (the category opens on its updates; its old name keeps opening About)
+        ("about", "about/about", Sub::About, false),
         ("about/about", "about/about", Sub::About, false),
     ];
 
@@ -793,6 +923,106 @@ mod tests {
             let opened = place_from_arg(new).place.and_then(|p| p.sub).unwrap();
             assert!(holds(opened, page), "{new} opens {opened:?}, whose rows do not go to that page");
         }
+    }
+
+    /// The addresses as they were before the categories of 2026-12-26: copied links and the page kept in `settings_page` hold them,
+    /// so each keeps opening the pane it named, wherever that pane stands now. Lines are only ever added.
+    #[test]
+    fn every_address_of_before_the_new_categories_opens_the_same_pane() {
+        let before: [(&str, Sub); 60] = [
+            ("overview", Sub::Overview),
+            ("windows/explorer", Sub::WindowsExplorer),
+            ("windows/startup", Sub::WindowsStartup),
+            ("windows/dialogs", Sub::WindowsDialogs),
+            ("appearance/theme", Sub::AppearanceTheme),
+            ("appearance/glass", Sub::AppearanceGlass),
+            ("appearance/text", Sub::AppearanceText),
+            ("appearance/window", Sub::AppearanceWindow),
+            ("appearance/bars", Sub::AppearanceBars),
+            ("appearance/sidebar", Sub::AppearanceSidebar),
+            ("appearance/home", Sub::AppearanceHome),
+            ("appearance/decorations", Sub::GeneralSeasonal),
+            ("dock/dock", Sub::DockGeneral),
+            ("dock/look", Sub::DockLook),
+            ("dock/start", Sub::DockLeft),
+            ("dock/apps", Sub::DockMiddle),
+            ("dock/tray", Sub::DockRight),
+            ("dock/alttab", Sub::DockAltTab),
+            ("dock/desktop", Sub::Desktop),
+            ("files/view", Sub::FilesView),
+            ("files/layout", Sub::FilesLayout),
+            ("files/behaviour", Sub::FilesBehaviour),
+            ("files/delete", Sub::FilesDelete),
+            ("files/copy", Sub::FilesCopy),
+            ("files/archives", Sub::FilesArchives),
+            ("files/sizes", Sub::FilesSizes),
+            ("files/tags", Sub::Tags),
+            ("files/aliases", Sub::Aliases),
+            ("files/filetypes", Sub::FileTypes),
+            ("tabs/opening", Sub::TabsOpening),
+            ("tabs/tabs", Sub::Tabs),
+            ("tabs/dualpane", Sub::TwinPane),
+            ("contextmenu", Sub::ContextMenu),
+            ("preview/pane", Sub::FilesPreview),
+            ("preview/directlook", Sub::LookWindow),
+            ("preview/content", Sub::LookContent),
+            ("search/hypersearch", Sub::HyperSearch),
+            ("search/files", Sub::FileSearch),
+            ("input/shortcuts", Sub::Shortcuts),
+            ("input/global", Sub::ShortcutsGlobal),
+            ("input/mouse", Sub::Scrolling),
+            ("input/hypermouse", Sub::HyperMouse),
+            ("addons/store", Sub::Addons),
+            ("addons/hyperdownload", Sub::AddonHyperDownload),
+            ("addons/hypertask", Sub::AddonHyperTask),
+            ("addons/inalterm", Sub::AddonInalterm),
+            ("addons/hypersnip", Sub::AddonHypersnip),
+            ("addons/hyperdrive", Sub::AddonHyperdrive),
+            ("addons/ferry", Sub::Ferry),
+            ("addons/organizer", Sub::Organizer),
+            ("system/language", Sub::GeneralLanguage),
+            ("system/updates", Sub::Updates),
+            ("system/backup", Sub::GeneralBackup),
+            ("system/performance", Sub::Performance),
+            ("system/permissions", Sub::Admin),
+            ("system/tools", Sub::Developer),
+            ("system/diagnostics", Sub::Diagnostics),
+            ("system/privacy", Sub::Privacy),
+            ("about/about", Sub::About),
+            ("about/help", Sub::GeneralStartup),
+        ];
+        for (address, sub) in before {
+            assert_eq!(place_from_arg(address).place, Some(Place::sub(sub)), "--settings={address}");
+            let link = place_from_arg(&format!("{address}#some_field"));
+            assert_eq!((link.place, link.id.as_deref()), (Some(Place::sub(sub)), Some("some_field")), "{address}");
+        }
+    }
+
+    /// The categories and their panes, in order, as docs/settings.md describes them.
+    #[test]
+    fn each_category_holds_its_panes_in_order() {
+        let map: [(Cat, &[Sub]); 13] = [
+            (Cat::Overview, &[Sub::Overview]),
+            (Cat::Windows, &[Sub::WindowsExplorer, Sub::WindowsStartup, Sub::WindowsDialogs]),
+            (Cat::Appearance, &[Sub::AppearanceTheme, Sub::ThemeStore, Sub::AppearanceGlass, Sub::AppearanceText, Sub::AppearanceWindow, Sub::GeneralSeasonal]),
+            (Cat::Tabs, &[Sub::TabsOpening, Sub::Tabs, Sub::TwinPane, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::AppearanceHome]),
+            (Cat::Files, &[Sub::FilesView, Sub::FilesThumbnails, Sub::FilesLayout, Sub::FilesBehaviour, Sub::FilesSizes, Sub::Tags]),
+            (Cat::Actions, &[Sub::ContextMenu, Sub::FilesCopy, Sub::FilesDelete, Sub::FilesArchives, Sub::FileTypes]),
+            (Cat::Look, &[Sub::FilesPreview, Sub::LookWindow, Sub::LookContent]),
+            (Cat::Search, &[Sub::HyperSearch, Sub::FileSearch, Sub::Aliases]),
+            (Cat::Input, &[Sub::Shortcuts, Sub::ShortcutsGlobal, Sub::Scrolling, Sub::HyperMouse]),
+            (Cat::Shell, &[Sub::DockGeneral, Sub::DockLook, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight, Sub::DockAltTab, Sub::Desktop]),
+            (Cat::Addons, &[Sub::Addons, Sub::AddonHyperDownload, Sub::AddonHyperTask, Sub::AddonInalterm, Sub::AddonHypersnip, Sub::AddonHyperdrive, Sub::Ferry, Sub::Organizer]),
+            (Cat::Advanced, &[Sub::GeneralLanguage, Sub::Developer, Sub::GeneralBackup, Sub::Admin, Sub::Performance, Sub::Diagnostics]),
+            (Cat::About, &[Sub::Updates, Sub::GeneralStartup, Sub::Privacy, Sub::About]),
+        ];
+        assert_eq!(map.map(|m| m.0), CATS.map(|c| c.0));
+        for (cat, panes) in map {
+            let have: Vec<Sub> = SUBS.iter().filter(|i| i.cat == cat).map(|i| i.sub).collect();
+            assert_eq!(have, panes, "{cat:?}");
+        }
+        // (the store of themes is a page of its own, read from the web when it is opened: never at the first look at Appearance)
+        assert!(info(Sub::ThemeStore).wide && !info(Sub::ThemeStore).starts_open);
     }
 
     /// Every address of the new layout opens the sub-page that draws its rows today; a new category's name opens its first page.

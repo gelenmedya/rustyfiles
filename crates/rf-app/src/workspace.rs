@@ -8512,7 +8512,7 @@ impl Workspace {
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
     fn sidebar_menu_at(&mut self, path: PathBuf, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon, Sub};
-        // Settings › Context menu › "Always the classic Windows menu" holds here as in the file list: the sidebar's items and Home's
+        // Settings › File actions › Right-click menu › "Always the classic Windows menu" holds here as in the file list: the sidebar's items and Home's
         // cards (Quick access, drives) come through this menu and kept opening ours (Discord report, Windows 10 LTSC, 1.3.1). Every
         // place here is a path, so there is no virtual entry that has to keep our menu.
         let classic = classic || cx.global::<crate::settings::Settings>().menu.always_classic;

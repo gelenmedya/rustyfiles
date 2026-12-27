@@ -1,5 +1,5 @@
 //! The Dock page's size slider: the app's own slider control (`settings_view::slider_for`, the one the HyperGlass sliders use) over the
-//! positions 0..=20 (%50 to %150 in steps of %5), the value as a percentage beside it and a small "Sıfırla" that goes back to %100.
+//! positions 0..=20 (%50 to %150 in steps of %5) and the value as a percentage beside it. The row's reset arrow goes back to %100.
 //!
 //! WHAT A STEP DOES. It sets the size in the settings in memory (so the page and everything else in this process shows it at once) and
 //! lets `settings::update_live` write the file once the steps have settled, as every slider does. Besides, it sends the number itself to
@@ -21,14 +21,13 @@ use rf_win::dock::size_live::{self as live, Msg, Outbox};
 
 use super::size_pref::DockSizePref;
 use crate::settings::{self, Settings};
-use crate::settings_view::{SliderSpec, button, hg_focus, slider_dragged, slider_for};
-use crate::t;
+use crate::settings_view::{SliderSpec, hg_focus, slider_dragged, slider_for};
 use crate::theme::Palette;
 
 /// The slider's id among the app's sliders (the HyperGlass ones are 0..=4).
 pub(crate) const SLIDER_ID: usize = 5;
 
-/// The control of the size row: slider, percentage, "Sıfırla".
+/// The control of the size row: slider, percentage. (The row's reset arrow is [`reset`].)
 pub(crate) fn control(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let value = s.dock_size;
     let focus = hg_focus(cx, SLIDER_ID);
@@ -39,7 +38,6 @@ pub(crate) fn control(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .items_center()
         .child(slider)
         .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(value.percent_text(crate::i18n::is_tr())))
-        .child(button("dock-size-reset", p, t!("Sıfırla"), |_, cx| reset(cx)))
         .into_any_element()
 }
 
@@ -71,9 +69,9 @@ fn released(cx: &mut App) {
     send(size.permille(), true, cx);
 }
 
-/// "Sıfırla": back to %100 (and final at once). At %100 already there is nothing to go back to: a click then sends nothing, so
+/// The row's reset arrow: back to %100 (and final at once). At %100 already there is nothing to go back to: a click then sends nothing, so
 /// repeated clicks do not make the dock redo its band and its icons each time.
-fn reset(cx: &mut App) {
+pub(crate) fn reset(cx: &mut App) {
     if !reset_does_anything(cx.global::<Settings>().dock_size) {
         return;
     }

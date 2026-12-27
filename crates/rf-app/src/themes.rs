@@ -1,7 +1,7 @@
 //! Theme folders: colours and icons of the user's own (issues 93 and 94: "a theme folder that loads colors and icons" as the first
 //! step towards themes and icon packs).
 //!
-//! A theme is a folder in `<settings folder>\themes\` (Settings > Appearance > Theme folder picks one):
+//! A theme is a folder in `<settings folder>\themes\` (Settings > Appearance > Theme and colors > Installed theme picks one):
 //! * `theme.toml`: optional font family and text size at the top level, and colours over the built-in palette, in a `[dark]` and a `[light]` table (one is enough), each key a colour of the
 //!   palette (`accent`, `text`, `window_bg` ...: [`COLOR_KEYS`]) and each value `#RRGGBB` or `#RRGGBBAA`;
 //! * `fonts/`: optional TrueType or OpenType faces of the selected family.

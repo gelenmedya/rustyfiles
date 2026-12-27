@@ -19,6 +19,10 @@ use crate::settings_view::{card_body, shell};
 use crate::t;
 use crate::theme::Palette;
 
+pub(crate) fn title() -> &'static str {
+    t!("Denetim merkezinde gösterilenler")
+}
+
 fn desc() -> &'static str {
     t!("İşaretli olanlar panelde görünür; gizlemek ya da geri getirmek için üzerine tıklayın. Bilgisayarda olmayan bir şey (pil, Wi-Fi) zaten gösterilmez.")
 }
@@ -48,12 +52,12 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .into_any_element()
     };
     let group = |title: &'static str, chips: Vec<AnyElement>| {
-        v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
+        v_flex().pl(px(crate::settings_spec::NOTE_INDENT)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
     let quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();
     let inner = v_flex()
-        .child(card_body(p, L::SlidersHorizontal, t!("Denetim merkezinde gösterilenler").into(), Some(desc().into()), None))
+        .child(card_body(p, L::SlidersHorizontal, title().into(), Some(desc().into()), None))
         .child(group(t!("Kartlar ve döşemeler"), parts))
         .child(group(t!("Hızlı düğmeler"), quick));
     shell(p).child(if live { inner } else { inner.opacity(0.55) })

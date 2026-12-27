@@ -19,7 +19,7 @@ use crate::settings_view::{card_body, shell};
 use crate::t;
 use crate::theme::Palette;
 
-fn title() -> &'static str {
+pub(crate) fn title() -> &'static str {
     t!("Sağ tık menüsünde gösterilenler")
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
     });
     let inner = v_flex()
         .child(card_body(p, L::ListChecks, title().into(), Some(desc().into()), None))
-        .child(h_flex().pl(px(50.)).pr_4().pb_3().flex_wrap().gap_2().children(chips));
+        .child(h_flex().pl(px(crate::settings_spec::NOTE_INDENT)).pr_4().pb_3().flex_wrap().gap_2().children(chips));
     shell(p).child(if live { inner } else { inner.opacity(0.55) })
 }
 

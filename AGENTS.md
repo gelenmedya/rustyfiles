@@ -41,6 +41,11 @@ Short rules for a tool that writes code here (and for the person driving it). Th
 - **Nothing waits on the interface thread.** Disk, shell and network calls run on a background
   executor; a slow or failing part must not freeze or take down another one.
 - **Comments say why**, in plain English, with the issue number, the way the code around them does.
+- **Settings:** read [docs/settings.md](docs/settings.md) before you add, move or rename a setting. Use its
+  questions to pick the place, draw the setting with the shared parts, and say in the pull request where it is
+  and why. Ask in the issue before you add a category or a pane.
+- **Interface:** read [docs/ux.md](docs/ux.md) before you add a button, menu item, panel or dialog, or move one.
+  Say in the pull request where it is and why.
 - **Interface texts** are written in Turkish inside `t!("...")`, with the English in
   `crates/rf-app/src/i18n_en.rs`. If you do not know Turkish, put the English in both places and say
   so in the pull request. Do not edit `crates/rf-app/locales/*.json`: the maintainer runs the
