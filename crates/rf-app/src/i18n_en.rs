@@ -2428,6 +2428,11 @@ pub const EN: &[(&str, &str)] = &[
     // (written in English in both places, the Turkish is the maintainer's to give)
     ("Pil dolu bir blok olarak", "Battery as a filled block"),
     ("Pil düğmesi, doluluğu kadar dolan yuvarlak bir bloktur: içinde sayı, şarj olurken bir şimşek, bitmek üzereyken bir ünlem, pil tasarrufunda bir yaprak. Yalnızca pili olan bilgisayarlarda.", "The battery button is a rounded block filled as far as the level, with the number in it and a bolt while charging, an exclamation mark when it is nearly empty, a leaf with battery saver. Only on computers with a battery."),
+    ("Şarjı {p} düzeyinde durdurur; böylece pil daha yavaş yıpranır. Tam şarj gerektiğinde kapatın.", "Stops charging at {p}, so the battery wears more slowly. Turn it off when you need a full charge."),
+    ("Şarjı pil dolmadan durdurur (dizüstü bilgisayara göre %60 ile %80 arasında); böylece pil daha yavaş yıpranır. Tam şarj gerektiğinde kapatın.", "Stops charging before the battery is full (at 60% to 80%, depending on the laptop), so the battery wears more slowly. Turn it off when you need a full charge."),
+    // (the charge limit's words: written in English in both places, the Turkish is the maintainer's to give)
+    ("Protected", "Protected"),
+    ("Charge limit", "Charge limit"),
     ("Pil", "Battery"),
     ("Ses aygıtı", "Sound device"),
     ("Şimdi çalıyor", "Now playing"),
