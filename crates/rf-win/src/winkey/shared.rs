@@ -135,6 +135,9 @@ pub struct Shared {
     fullscreen: AtomicBool,
     /// A remote-desktop client is in front (issue 4182): Alt+Tab and the Windows key are the remote computer's.
     remote: AtomicBool,
+    /// True while the opt-in elevated-window helper (`rf-elevate` v12) holds a live `keywatch` session and owns `Win` taps,
+    /// shell `Win` chords, `Ctrl+Shift+Esc`, and `Alt+Tab` across all integrity levels.
+    elevated_owns: AtomicBool,
     /// The clock's reading at the last heartbeat, plus one (0: never stamped).
     heartbeat: AtomicU64,
     /// A [`Reset`] from the interface, packed: `seq << 1 | give_up`; 0: none.
@@ -187,6 +190,7 @@ impl Shared {
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
             remote: AtomicBool::new(false),
+            elevated_owns: AtomicBool::new(false),
             heartbeat: AtomicU64::new(0),
             chord_reset: AtomicU32::new(0),
             open_seq: AtomicU32::new(0),
@@ -373,6 +377,14 @@ impl Shared {
     /// The volume keys are to be taken ([`Shared::volume_on`]).
     pub fn set_volume(&self, on: bool) {
         self.volume_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_elevated_owns(&self, on: bool) {
+        self.elevated_owns.store(on, Ordering::Release);
+    }
+
+    pub fn elevated_owns(&self) -> bool {
+        self.elevated_owns.load(Ordering::Acquire)
     }
 
     pub fn grave_left(&self) -> bool {

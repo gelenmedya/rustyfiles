@@ -16,7 +16,16 @@
 //!
 //! This file is the pure part (names, the task's definition, the requests), tested; `win` is the part that talks to Windows.
 
+pub mod keybridge;
 pub mod wire;
+
+/// Pure Alt+Tab chord state machine, compiled in from `rf-win` without pulling in `rf-win`'s dependencies.
+#[path = "../../rf-win/src/switcher/chord.rs"]
+pub mod chord;
+
+/// Pure virtual-key constants, modifier tracking, and bitsets shared with `rf-win`.
+#[path = "../../rf-win/src/winkey/keys.rs"]
+pub(crate) mod keys;
 
 #[cfg(windows)]
 pub mod win;
@@ -37,7 +46,9 @@ pub mod mft;
 /// 8: `usbstop` and `usbresume` are confirmed by the helper itself, as `deleteshared` and shortcut changes are.
 /// 9: the `mft` answer says each file's size on disk (wire version 2, #1155).
 /// 10: a shared shortcut's new hotkey is confirmed, and an icon on another computer is refused.
-pub const HELPER_VERSION: u32 = 10;
+/// 11: optional elevated-window keyboard bridge (`keywatch` pipe, off by default in Settings).
+/// 12: elevated-window keyboard bridge handles all windows while connected (Win tap/chords, Alt+Tab, Ctrl+Shift+Esc), with fail-open lease and hook watchdog.
+pub const HELPER_VERSION: u32 = 12;
 
 /// Whether `path` names a place on another computer (`\\server\share`, with either slash, also behind `\\?\UNC\`). Any other `\\?\`
 /// or `\\.\` form counts as one too: no icon needs it. Variables are expanded by Windows later, so one at the start is taken for one
@@ -83,6 +94,11 @@ pub fn pipe_name(sid: &str) -> String {
     format!(r"\\.\pipe\rustyfiles-elevated-{sid}")
 }
 
+/// The pipe the helper's opt-in elevated-window keyboard bridge listens on, one per user.
+pub fn key_pipe_name(sid: &str) -> String {
+    format!(r"\\.\pipe\rustyfiles-elevated-keys-{sid}")
+}
+
 /// A user's security identifier as Windows writes it (`S-1-5-21-…`): only these characters may go into the task's definition, its
 /// access rules and the pipe's name.
 pub fn valid_sid(s: &str) -> bool {
@@ -109,7 +125,9 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// The scheduled task: runs `exe serve` as the user `sid` with the highest rights the account has, only when started (no trigger),
-/// never on battery rules or idle rules, at most one at a time, for an hour at most.
+/// never on battery rules or idle rules, at most one at a time, with no hourly hard-termination limit (`PT0S` — `serve` exits on its
+/// own after [`IDLE_EXIT_MS`] whenever no request or `keywatch` session is active, so an active session is never killed every hour
+/// and forced to reinstall its `WH_KEYBOARD_LL` hook ahead of running user programs).
 pub fn task_xml(sid: &str, exe: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -139,7 +157,7 @@ pub fn task_xml(sid: &str, exe: &str) -> String {
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -558,9 +576,10 @@ mod tests {
 
     #[test]
     fn the_helper_version_was_raised_for_the_usb_requests() {
-        // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer: an
-        // installed copy older than that is replaced
-        assert_eq!(HELPER_VERSION, 10);
+        // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer,
+        // 10 shared shortcut confirmation, 11 the opt-in elevated-window keyboard bridge, 12 single-authoritative Alt+Tab/Win bridge
+        // with fail-open lease and hook watchdog: an installed copy older than that is replaced
+        assert_eq!(HELPER_VERSION, 12);
     }
 
     #[test]
@@ -579,6 +598,7 @@ mod tests {
         assert!(x.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(x.contains(r"<Command>C:\Program Files\rustyfiles-helper\rustyfiles-elevated.exe</Command>"));
         assert!(x.contains("<Arguments>serve</Arguments>"));
+        assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
         assert!(!x.contains("<Triggers>"), "only started by the app");
         // a path can't break out of the XML
         assert!(task_xml(SID, r#"C:\a"<b>&c"#).contains(r"C:\a&quot;&lt;b&gt;&amp;c"));

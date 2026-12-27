@@ -24,7 +24,12 @@ mod plate;
 mod view;
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Monotonic generation bumped on every switcher open/close so a slow background `activate` from a previous fast
+/// `Alt+Tab` never steals focus after a newer `Alt+Tab` has already started.
+static ACTIVATE_GEN: AtomicU64 = AtomicU64::new(0);
 
 use gpui::*;
 use rf_win::dock::panel as geo;
@@ -107,6 +112,7 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     if is_open(cx) {
         return true;
     }
+    ACTIVATE_GEN.fetch_add(1, Ordering::AcqRel);
     let started = Instant::now();
     let Some(mon) = rf_win::switcher::monitor_at_cursor() else {
         log::warn!("switcher: no monitor under the pointer");
@@ -161,6 +167,11 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     let took = listing.took;
     // (showing, ordering and focusing a window send it messages: from a task, with nothing borrowed, like the dock's panels)
     cx.spawn(async move |cx| {
+        // Fast Alt+Tab can close this opening before the show task runs; never flash the switcher after Choose/Cancel.
+        let still_active = cx.update(|cx| cx.try_global::<Active>().is_some_and(|a| a.handle == handle));
+        if !still_active {
+            return;
+        }
         rf_win::window::set_dark_mode(hwnd, dark);
         rf_win::switcher::mark_shell_window(hwnd);
         // (it stands there cloaked until its glass and its pictures are drawn: `SwitcherView::reveal_when_drawn`)
@@ -229,6 +240,7 @@ pub fn close(how: Closing, cx: &mut App) {
     let Some((active, on_closed)) = cx.try_global::<Active>().map(|a| (a.handle, a.on_closed.clone())) else { return };
     // from here on the switcher counts as closed: a second close, a key or a click does nothing
     cx.remove_global::<Active>();
+    let my_gen = ACTIVATE_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     cx.spawn(async move |cx| {
         // The activation can wait for a minimised window to restore and for a cloaked window to show itself. That wait
         // runs off the interface thread. The switcher window is removed only after it ends so the switcher still holds
@@ -239,6 +251,10 @@ pub fn close(how: Closing, cx: &mut App) {
             Closing::Chosen(hwnd) => {
                 let (tx, rx) = futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
+                    if ACTIVATE_GEN.load(Ordering::Acquire) != my_gen {
+                        let _ = tx.send(Outcome::Gone);
+                        return;
+                    }
                     let _ = tx.send(activate::activate(&mut Win32Ops, hwnd));
                 });
                 let limit = cx.background_executor().timer(ACTIVATE_LIMIT);
