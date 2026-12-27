@@ -1191,6 +1191,7 @@ pub fn set_left_pins(mon: MonId, n: usize, cx: &mut App) -> bool {
 /// island's own view decides, see [`request_layout`]).
 struct Job {
     hwnd: isize,
+    monitor: isize,
     window: Rect,
     parts: Option<Vec<hit::Part>>,
 }
@@ -1342,6 +1343,7 @@ pub fn request_layout(cx: &mut App) {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
         let content = host.dock(id).map(|d| host.content_of(d));
         let Some(dock) = host.dock(id) else { continue };
+        let monitor = host.area_of(dock).map_or(dock.monitor.handle, |(m, _)| m.handle);
         let Some(geo) = host.compute_geo(dock) else { continue };
         if let Some(dock) = host.dock_mut(id) {
             if let Some(c) = content {
@@ -1362,7 +1364,7 @@ pub fn request_layout(cx: &mut App) {
                     p.glass.borrow_mut().set_shape(lowered_on_edge(pl.glass_in_window(), drop, edge));
                 }
                 let win = if p.kind == Kind::Right && rshift != (0, 0) { shift_rect(pl.window, rshift) } else { pl.window };
-                jobs.push((Job { hwnd: p.hwnd, window: win, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place));
+                jobs.push((Job { hwnd: p.hwnd, monitor, window: win, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place));
             }
             dock.region = None;
             if place {
@@ -1372,6 +1374,7 @@ pub fn request_layout(cx: &mut App) {
     }
     on_message_loop(cx, move || {
         for (j, place) in jobs {
+            island::set_monitor(j.hwnd, j.monitor);
             if place {
                 island::place(j.hwnd, j.window);
             }
@@ -2394,13 +2397,14 @@ fn stands_on_screen(desktop_only: bool, fullscreen: bool, tucked: bool) -> bool 
 
 fn setup_jobs(dock: &Dock, geo: &Geo, desktop_only: bool) -> Vec<Setup> {
     let show = stands_on_screen(desktop_only, dock.fullscreen, dock.tucked);
+    let monitor = dock.monitor.handle;
     dock.placed
         .iter()
         .map(|p| {
             let pl = geo.placement(p.kind);
             let unit = if p.kind == Kind::Middle { geo.unit } else { geo.side_unit };
             p.glass.borrow_mut().set_shape(pl.glass_in_window());
-            Setup { job: Job { hwnd: p.hwnd, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit, show }
+            Setup { job: Job { hwnd: p.hwnd, monitor, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit, show }
         })
         .collect()
 }
@@ -2412,6 +2416,7 @@ fn start_windows(setup: Vec<Setup>, dark: bool) {
         if let Err(e) = island::make_island(s.job.hwnd) {
             log::warn!("dock: island style: {e:#}");
         }
+        island::set_monitor(s.job.hwnd, s.job.monitor);
         island::place(s.job.hwnd, s.job.window);
         if let Some(parts) = &s.job.parts {
             hit::set_region(s.job.hwnd, parts);
@@ -2468,11 +2473,11 @@ fn rehost_left(cx: &mut App) {
     let merged = host.prefs.merge_left;
     let jobs: Vec<_> = host.docks.iter()
         .filter(|d| d.geo.is_some_and(|g| g.merged != merged))
-        .filter_map(|d| Some((d.id, host.compute_geo_for(d, merged)?, d.left.clone()?)))
+        .filter_map(|d| Some((d.id, host.area_of(d).map_or(d.monitor.handle, |(m, _)| m.handle), host.compute_geo_for(d, merged)?, d.left.clone()?)))
         .collect();
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     let mut setup = Vec::new();
-    for (mon, geo, view) in jobs {
+    for (mon, monitor, geo, view) in jobs {
         if geo.merged {
             let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { continue };
             let Some(glass) = dock.placed_of(Kind::Middle).map(|p| p.glass.clone()) else { continue };
@@ -2494,7 +2499,7 @@ fn rehost_left(cx: &mut App) {
             let Some(placed) = open_left_window(mon, &geo, glass.clone(), view.clone(), cx) else { continue };
             let pl = geo.placements.left;
             glass.borrow_mut().set_shape(pl.glass_in_window());
-            setup.push(Setup { job: Job { hwnd: placed.hwnd, window: pl.window, parts: Some(rest_parts(&pl, geo.side_unit)) }, glass: glass.clone(), unit: geo.side_unit, show });
+            setup.push(Setup { job: Job { hwnd: placed.hwnd, monitor, window: pl.window, parts: Some(rest_parts(&pl, geo.side_unit)) }, glass: glass.clone(), unit: geo.side_unit, show });
             if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
                 dock.geo = Some(geo);
                 dock.placed.push(placed);

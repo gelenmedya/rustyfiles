@@ -7,10 +7,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GCL_STYLE, GWL_EXSTYLE, GWLP_WNDPROC, GetClassLongPtrW, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, MINMAXINFO, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WINDOWPOS, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
 
@@ -48,8 +49,50 @@ fn previous_proc(hwnd: isize) -> Option<isize> {
     PREVIOUS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(h, _)| *h == hwnd).map(|(_, p)| *p)
 }
 
-/// The island-styled windows whose frame was put away ([`make_popup`]): the client area of each is its whole window.
+/// The island-styled windows whose invisible resize frame was put away ([`make_island`], [`make_popup`]): the client area of each is its whole window.
 static FRAMELESS: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// The owning `HMONITOR` of each island window (`(hwnd, hmonitor)`), set from its dock placement so physical window rects can be
+/// clamped to that monitor's `rcMonitor` without using `MonitorFromWindow` on a potentially bleeding rect.
+static MONITORS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records the owning monitor (`HMONITOR` as `isize`) for an island window so physical moves/resizes never bleed into an adjacent monitor.
+pub fn set_monitor(hwnd: isize, hmonitor: isize) {
+    if hwnd == 0 || hmonitor == 0 {
+        return;
+    }
+    let mut list = MONITORS.lock().unwrap_or_else(|p| p.into_inner());
+    match list.iter_mut().find(|(h, _)| *h == hwnd) {
+        Some(slot) => slot.1 = hmonitor,
+        None => list.push((hwnd, hmonitor)),
+    }
+}
+
+fn monitor_bounds(hwnd: isize) -> Option<Rect> {
+    let hmon = MONITORS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(h, _)| *h == hwnd).map(|(_, m)| *m)?;
+    if hmon == 0 {
+        return None;
+    }
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(HMONITOR(hmon as *mut _), &mut mi) }.as_bool() {
+        return None;
+    }
+    let r = mi.rcMonitor;
+    Some(Rect::new(r.left, r.top, r.right, r.bottom))
+}
+
+/// Intersects `r` with `monitor` by shrinking any overflowing edge back to `monitor` (never shifting the opposite edge), keeping at
+/// least a 1x1 rectangle inside `monitor` when `monitor` is non-empty.
+pub fn clamp_to_monitor(r: Rect, monitor: Rect) -> Rect {
+    if monitor.width() <= 0 || monitor.height() <= 0 {
+        return r;
+    }
+    let left = r.left.clamp(monitor.left, monitor.right - 1);
+    let top = r.top.clamp(monitor.top, monitor.bottom - 1);
+    let right = r.right.clamp(left + 1, monitor.right);
+    let bottom = r.bottom.clamp(top + 1, monitor.bottom);
+    Rect::new(left, top, right, bottom)
+}
 
 fn is_frameless(hwnd: isize) -> bool {
     FRAMELESS.lock().unwrap_or_else(|p| p.into_inner()).contains(&hwnd)
@@ -107,6 +150,39 @@ unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     if msg == WM_WINDOWPOSCHANGING {
         // `DefWindowProcW` clamps windows that still carry `WS_CAPTION` to `SM_CYMIN` (~39 px at 100 % DPI) even when
         // `WM_GETMINMAXINFO` allows 1 x 1; handling `WM_WINDOWPOSCHANGING` keeps small islands at their exact planned height.
+        // Also clamp any physical move/resize (including toolkit DPI rounding) to the island's owning monitor so it never bleeds
+        // into an adjacent monitor (issue #6180).
+        if lp.0 != 0
+            && let Some(mon) = monitor_bounds(hwnd.0 as isize)
+        {
+            // SAFETY: `WM_WINDOWPOSCHANGING` delivers a valid mutable `WINDOWPOS` pointer in `lParam`.
+            let wp = unsafe { &mut *(lp.0 as *mut WINDOWPOS) };
+            let moving = wp.flags.0 & SWP_NOMOVE.0 == 0;
+            let sizing = wp.flags.0 & SWP_NOSIZE.0 == 0;
+            if moving || sizing {
+                let cur = rect(hwnd.0 as isize);
+                let x = if moving { wp.x } else { cur.map_or(wp.x, |c| c.left) };
+                let y = if moving { wp.y } else { cur.map_or(wp.y, |c| c.top) };
+                let w = if sizing { wp.cx } else { cur.map_or(wp.cx, |c| c.width()) };
+                let h = if sizing { wp.cy } else { cur.map_or(wp.cy, |c| c.height()) };
+                if w > 0 && h > 0 {
+                    let before = Rect::from_xywh(x, y, w, h);
+                    let clamped = clamp_to_monitor(before, mon);
+                    if clamped != before {
+                        if clamped.left != before.left || clamped.top != before.top {
+                            wp.flags &= !SWP_NOMOVE;
+                            wp.x = clamped.left;
+                            wp.y = clamped.top;
+                        }
+                        if clamped.width() != before.width() || clamped.height() != before.height() {
+                            wp.flags &= !SWP_NOSIZE;
+                            wp.cx = clamped.width();
+                            wp.cy = clamped.height();
+                        }
+                    }
+                }
+            }
+        }
         return LRESULT(0);
     }
     if let Some(reply) = frameless_reply(msg, msg == WM_NCCALCSIZE && is_frameless(hwnd.0 as isize)) {
@@ -124,6 +200,7 @@ unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     if msg == WM_NCDESTROY {
         PREVIOUS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(h, _)| *h != hwnd.0 as isize);
         FRAMELESS.lock().unwrap_or_else(|p| p.into_inner()).retain(|h| *h != hwnd.0 as isize);
+        MONITORS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(h, _)| *h != hwnd.0 as isize);
         forget(hwnd.0 as isize);
         crate::stayup::forget(hwnd.0 as isize);
     }
@@ -158,9 +235,10 @@ fn answer_mouse_activation(h: HWND) {
 }
 
 /// Makes the window an island: always on top, never activated by a click, no taskbar button, not in Alt+Tab, no system corner
-/// rounding, no border colour and no shadow. Does not move or resize it, does not activate it, and can be
-/// called again (it changes nothing the second time). Errors are for the window itself (not a window); the DWM attributes only exist
-/// on newer Windows and are ignored where the system does not know them.
+/// rounding, no border colour, no shadow, and no invisible resize frame (so the outer topmost window rectangle stays equal to its
+/// monitor-clamped client rectangle and never bleeds into an adjacent monitor — issue #6180). Does not move or resize it, does not
+/// activate it, and can be called again (it changes nothing the second time). Errors are for the window itself (not a window); the
+/// DWM attributes only exist on newer Windows and are ignored where the system does not know them.
 pub fn make_island(hwnd: isize) -> anyhow::Result<()> {
     let h = hwnd_of(hwnd);
     if !crate::window::exists(hwnd) {
@@ -196,7 +274,13 @@ pub fn make_island(hwnd: isize) -> anyhow::Result<()> {
         set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
         crate::desktop_peek::track(h);
         answer_mouse_activation(h);
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if previous_proc(hwnd).is_some() {
+            let mut list = FRAMELESS.lock().unwrap_or_else(|p| p.into_inner());
+            if !list.contains(&hwnd) {
+                list.push(hwnd);
+            }
+        }
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     Ok(())
 }
@@ -264,6 +348,10 @@ pub fn make_click_through(hwnd: isize) -> anyhow::Result<()> {
 pub fn place(hwnd: isize, r: Rect) -> bool {
     remember(hwnd, r);
     let o = super::panel::outer_for_client(r, super::panel::frame_insets(hwnd));
+    let o = match monitor_bounds(hwnd) {
+        Some(mon) => clamp_to_monitor(o, mon),
+        None => o,
+    };
     unsafe { SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), o.left, o.top, o.width().max(1), o.height().max(1), SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING).is_ok() }
 }
 
@@ -349,7 +437,7 @@ mod tests {
     #[test]
     fn only_a_frameless_window_answers_for_its_frame_and_only_that_message() {
         assert_eq!(frameless_reply(WM_NCCALCSIZE, true), Some(0), "all of the window is client area");
-        assert_eq!(frameless_reply(WM_NCCALCSIZE, false), None, "an island keeps the frame its window gives it");
+        assert_eq!(frameless_reply(WM_NCCALCSIZE, false), None, "a window not marked frameless keeps its frame");
         assert_eq!(frameless_reply(WM_MOUSEACTIVATE, true), None);
         assert_eq!(frameless_reply(0x0005 /* WM_SIZE */, true), None);
         assert!(!is_frameless(0) && !is_frameless(0x1234));
@@ -454,6 +542,42 @@ mod tests {
         assert_eq!(remembered(key), Some(want));
         unsafe { DestroyWindow(h) }.expect("destroyed");
         assert_eq!(remembered(key), None, "forgotten with the window");
+    }
+
+    #[test]
+    fn make_island_removes_invisible_resize_frame_so_outer_rect_matches_client() {
+        use crate::dock::panel::{frame_insets, outer_for_client};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CAPTION, WS_CLIPCHILDREN};
+        use windows::core::w;
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CAPTION | WS_CLIPCHILDREN, 300, 200, 220, 72, None, None, None, None) }.expect("a hidden window");
+        let key = h.0 as isize;
+        let before = frame_insets(key);
+        assert!(before.iter().any(|i| *i > 0), "a window with a title bar's style starts with a frame: {before:?}");
+        make_island(key).expect("the window exists");
+        assert!(is_frameless(key));
+        assert_eq!(frame_insets(key), [0; 4], "island must not retain an invisible resize frame that can bleed into adjacent monitors");
+        // Placed flush against a monitor boundary (e.g. bottom edge at y = 0 above a primary display): outer rect must not cross y = 0.
+        let want = Rect::new(-606, -139, 869, 0);
+        assert_eq!(outer_for_client(want, frame_insets(key)), want);
+        assert!(place(key, want));
+        assert_eq!(rect(key), Some(want));
+        unsafe { DestroyWindow(h) }.expect("destroyed");
+        assert!(!is_frameless(key), "forgotten with the window");
+    }
+
+    #[test]
+    fn clamp_to_monitor_shrinks_overflowing_edges_without_shifting() {
+        let top_mon = Rect::new(-1788, -2160, 2052, 0);
+        // 1 px DPI rounding bleed below y = 0 on top monitor
+        assert_eq!(clamp_to_monitor(Rect::new(-1777, -70, -1415, 1), top_mon), Rect::new(-1777, -70, -1415, 0));
+        assert_eq!(clamp_to_monitor(Rect::new(-559, -139, 823, 1), top_mon), Rect::new(-559, -139, 823, 0));
+        // Already inside monitor: untouched
+        assert_eq!(clamp_to_monitor(Rect::new(-373, -93, 548, 0), top_mon), Rect::new(-373, -93, 548, 0));
+        // Right-edge bleed on left monitor
+        let left_mon = Rect::new(-3840, 24, 0, 2184);
+        assert_eq!(clamp_to_monitor(Rect::new(-198, 2114, 2, 2184), left_mon), Rect::new(-198, 2114, 0, 2184));
+        // Left/top bleed
+        assert_eq!(clamp_to_monitor(Rect::new(-1800, -2170, -1500, -2100), top_mon), Rect::new(-1788, -2160, -1500, -2100));
     }
 
     #[test]
