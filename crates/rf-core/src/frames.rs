@@ -20,8 +20,8 @@
 //! THE RULE. A frame's number is the last thing in the name before the extension; everything in front of it is the same in every
 //! frame, and so is the extension (`.PNG` and `.png` are one). A version (`v02`), a size (`1920x1080`), a date and a time are no frame
 //! numbers, and the numbered pictures of cameras, scanners and screenshots are no sequence, unless they are in a format none of those
-//! writes (`IMG_0001.exr`). At least three frames, half of them with a neighbour: a folder of invoices with numbers in their names is
-//! not a film.
+//! writes (`IMG_0001.exr`). Two consecutive frames or a pair with matching multi-digit numbering can start a sequence.
+//! In longer sets at least half the frames must have a neighbour.
 //!
 //! The rule says what belongs together, not what can be shown: whoever opens a sequence asks its own reader about the format.
 
@@ -49,7 +49,7 @@ const SCREENS: &[&str] =
     &["screenshot", "screen shot", "screen_shot", "zrzut ekranu", "ekran g", "ekran alıntısı", "ekran resmi", "bildschirmfoto", "capture d", "captura de", "snipping"];
 
 /// Fewer files than this are single pictures, not a film.
-pub const FEWEST: usize = 3;
+pub const FEWEST: usize = 2;
 
 /// A longer number is a time stamp or an id. It also keeps every number well inside an `i64`.
 const MOST_DIGITS: usize = 9;
@@ -201,6 +201,10 @@ impl FrameSet {
         if n < FEWEST {
             return false;
         }
+        // Keep short renders, including the warning when the two numbered files straddle a hole (#3130).
+        if let [a, b] = self.frames.as_slice() {
+            return b.number == a.number + 1 || self.width > 0 || (a.number >= 10 && a.number.ilog10() == b.number.ilog10());
+        }
         let near = |a: usize, b: usize| self.frames[b].number - self.frames[a].number == self.step;
         let with_neighbour = (0..n).filter(|&i| (i > 0 && near(i - 1, i)) || (i + 1 < n && near(i, i + 1))).count();
         with_neighbour * 2 >= n
@@ -280,7 +284,8 @@ fn step_of(frames: &[Frame]) -> i64 {
     let apart = || frames.windows(2).map(|w| w[1].number - w[0].number);
     let Some(least) = apart().min() else { return 1 };
     let exact = apart().filter(|&d| d == least).count();
-    if least > 1 && frames.len() >= FEWEST && apart().all(|d| d % least == 0) && exact * 2 > frames.len() - 1 { least } else { 1 }
+    // A pair alone cannot tell us a render was deliberately stepped (#3130).
+    if least > 1 && frames.len() >= 3 && apart().all(|d| d % least == 0) && exact * 2 > frames.len() - 1 { least } else { 1 }
 }
 
 /// Every sequence among `names` (the files of one folder). A name in none of them is a file of its own.
@@ -451,9 +456,25 @@ mod tests {
     }
 
     #[test]
-    fn one_or_two_files_and_scattered_numbers_are_no_film() {
+    fn pairs_agree_in_the_folder_and_the_player() {
+        for names in [["file0002.png", "file0001.png"], ["shot.1001.exr", "shot.1002.exr"], ["plate.01.dpx", "plate.03.dpx"]] {
+            let groups = sets(names);
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].step, 1);
+            for name in names {
+                assert_eq!(set_of(name, names).as_ref(), groups.first());
+            }
+        }
+        assert_eq!(sets(["plate.1001.exr", "plate.1003.exr"])[0].missing(), 1);
+        for names in [["comp_v001.exr", "comp_v002.exr"], ["file01.png", "file002.png"], ["IMG_0001.jpg", "IMG_0002.jpg"]] {
+            assert!(sets(names).is_empty());
+        }
+    }
+
+    #[test]
+    fn single_files_and_scattered_numbers_are_no_film() {
         assert!(!is_film(&numbered("a.", 1..=1, 4, "png")));
-        assert!(!is_film(&numbered("a.", 1..=2, 4, "png")));
+        assert!(is_film(&numbered("a.", 1..=2, 4, "png")));
         assert!(is_film(&numbered("a.", 1..=3, 4, "png")));
         let invoices = ["invoice 102.png", "invoice 117.png", "invoice 340.png", "invoice 341.png", "invoice 902.png"].map(String::from);
         assert!(!is_film(&invoices));
