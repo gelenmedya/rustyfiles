@@ -285,14 +285,30 @@ pub struct Pasted {
     pub cancelled: bool,
 }
 
+/// Lazily registers a clipboard format once (only caching nonzero format IDs).
+fn cached_format(slot: &std::sync::atomic::AtomicU32, name: windows::core::PCWSTR) -> u16 {
+    let cached = slot.load(std::sync::atomic::Ordering::Relaxed);
+    if cached != 0 {
+        return cached as u16;
+    }
+    let fmt = unsafe { RegisterClipboardFormatW(name) };
+    if fmt != 0 {
+        slot.store(fmt, std::sync::atomic::Ordering::Relaxed);
+    }
+    fmt as u16
+}
+
 /// The two clipboard formats: the list and the contents.
 fn formats() -> (u16, u16) {
-    unsafe { (RegisterClipboardFormatW(w!("FileGroupDescriptorW")) as u16, RegisterClipboardFormatW(w!("FileContents")) as u16) }
+    static GROUP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static CONTENTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    (cached_format(&GROUP, w!("FileGroupDescriptorW")), cached_format(&CONTENTS, w!("FileContents")))
 }
 
 /// The ANSI form of the list (issue 5524).
 fn ansi_format() -> u16 {
-    unsafe { RegisterClipboardFormatW(w!("FileGroupDescriptor")) as u16 }
+    static ANSI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    cached_format(&ANSI, w!("FileGroupDescriptor"))
 }
 
 /// Does the clipboard hold virtual files and no ordinary ones? (Files with paths are pasted as files: `clipboard::get_files`.)
@@ -992,6 +1008,8 @@ fn delayed_paths(data: &IDataObject, later: &IDataObjectAsyncCapability, fetch: 
                 })
                 .collect::<Vec<_>>()
         });
+        // (kept before the source hears that all is well: it may take its files away at that word, issue 590)
+        let got = got.map(|paths| keep_under(paths, &std::env::temp_dir(), root));
         let result = got.as_ref().map_or_else(|e| e.code(), |_| windows::core::HRESULT(0));
         let _ = later.EndOperation(result, None, DROPEFFECT_COPY.0);
         got.inspect_err(|e| log::warn!("a drop of files made at the drop: {e}")).ok().filter(|paths| !paths.is_empty())
@@ -1077,9 +1095,18 @@ fn keep_under(paths: Vec<PathBuf>, temp: &Path, root: &Path) -> Vec<PathBuf> {
     sweep_old_drops(root, DROP_KEEP);
     let kept: Vec<PathBuf> = paths
         .into_iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(n, p)| {
             let Some(name) = p.file_name().filter(|_| inside(&p)) else { return p };
-            let to = dir.join(name);
+            let mut to = dir.join(name);
+            // (two of one name out of two folders: the second has a folder of its own, or its failure took the first away)
+            if std::fs::symlink_metadata(&to).is_ok() {
+                let own = dir.join(format!("{n}~"));
+                if std::fs::create_dir(&own).is_err() {
+                    return p;
+                }
+                to = own.join(name);
+            }
             let mut budget = KEEP_MAX_ENTRIES;
             match link_tree(&p, &to, &mut budget) {
                 Ok(()) => to,
@@ -1153,6 +1180,15 @@ mod tests {
         std::fs::remove_dir_all(&given[1]).unwrap();
         assert_eq!(std::fs::read(&kept[0]).unwrap(), b"two");
         assert_eq!(std::fs::read(kept[1].join("page 4.pdf")).unwrap(), b"four");
+        // two of one name out of two folders: both are kept, each with its own content
+        let twins = [temp.join("a").join("same.txt"), temp.join("b").join("same.txt")];
+        for (i, t) in twins.iter().enumerate() {
+            std::fs::create_dir_all(t.parent().unwrap()).unwrap();
+            std::fs::write(t, i.to_string()).unwrap();
+        }
+        let kept = keep_under(twins.to_vec(), &temp, &root);
+        assert!(kept[0] != kept[1] && kept.iter().all(|k| k.starts_with(&root) && k.file_name() == twins[0].file_name()), "{kept:?}");
+        assert_eq!((std::fs::read(&kept[0]).unwrap(), std::fs::read(&kept[1]).unwrap()), (b"0".to_vec(), b"1".to_vec()));
         // nothing in the temporary folder: the very same list back, no folder made
         let same = vec![elsewhere.join("mine.txt")];
         assert_eq!(keep_under(same.clone(), &temp, &root), same);

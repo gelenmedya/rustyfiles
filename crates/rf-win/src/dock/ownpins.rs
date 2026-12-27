@@ -166,32 +166,66 @@ impl Default for PinFile {
     }
 }
 
-/// Whether two pins are the same launcher: the same AppUserModelID, the same program, or the same thing to start.
+/// Whether two pins are the same launcher: they start the same thing, or are the same app by AppUserModelID or by program. Not by
+/// program alone when their arguments differ (issue 4373: three shortcuts that start Explorer with a script each are three pins).
 fn same_pin(p: &OwnPin, pin: &OwnPin) -> bool {
-    (pin.aumid.is_some() && p.aumid == pin.aumid)
-        || (pin.exe.is_some() && p.exe == pin.exe)
-        || match (&p.launch, &pin.launch) {
-            (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
-            (LaunchRec::Exe { path: pa, args: aa }, LaunchRec::Exe { path: pb, args: ab }) => {
-                pa.to_string_lossy().eq_ignore_ascii_case(&pb.to_string_lossy()) && aa == ab
-            }
-            (LaunchRec::Packaged { id: a }, LaunchRec::Packaged { id: b }) => a.eq_ignore_ascii_case(b),
-            _ => false,
-        }
+    let same_thing = match (&p.launch, &pin.launch) {
+        (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) => same_path(a, b),
+        (LaunchRec::Exe { path: pa, args: aa }, LaunchRec::Exe { path: pb, args: ab }) => same_path(pa, pb) && aa == ab,
+        (LaunchRec::Packaged { id: a }, LaunchRec::Packaged { id: b }) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    same_thing || (pin.aumid.is_some() && p.aumid == pin.aumid) || (pin.exe.is_some() && p.exe == pin.exe && !other_arguments(p, &pin.to_pinned().launch))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Whether a pin and a way to start an app surely give their program different arguments (issue 4373). The shortcut's own file is
+/// not evidence: the taskbar's Chrome and the Start menu's are two files and one app. A shortcut that cannot be read says nothing.
+/// Reads the shortcuts, so it is asked only once the program is known to be the same.
+pub(super) fn other_arguments(p: &OwnPin, launch: &Launch) -> bool {
+    let theirs = match launch {
+        Launch::Link(path) => LaunchRec::Link { path: path.clone() },
+        Launch::Exe { path, args } => LaunchRec::Exe { path: path.clone(), args: args.clone() },
+        Launch::Packaged(_) => return false,
+    };
+    if let (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) = (&p.launch, &theirs)
+        && same_path(a, b)
+    {
+        return false;
+    }
+    matches!((arguments(&p.launch), arguments(&theirs)), (Some(a), Some(b)) if a != b)
+}
+
+fn arguments(launch: &LaunchRec) -> Option<String> {
+    let args = match launch {
+        LaunchRec::Link { path } => super::pins::read_link(path)?.args,
+        LaunchRec::Exe { args, .. } => args.clone(),
+        LaunchRec::Packaged { .. } => return None,
+    };
+    let args = args.trim();
+    // (Chrome's and Edge's taskbar pins name the first profile, their Start menu shortcuts do not: one app)
+    let first_profile = args.replace('"', "").eq_ignore_ascii_case("--profile-directory=Default");
+    Some(if first_profile { String::new() } else { args.to_string() })
 }
 
 /// The index in `list` of the pin that stands for this dock app (see [`PinFile::find`] for the order of the evidence).
 fn find_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     let key = app.key.to_lowercase();
     let same = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(f);
-    same(&|p| p.aumid.as_deref() == Some(key.as_str()))
-        .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
+    let other = |p: &OwnPin| app.launch.as_ref().is_some_and(|l| other_arguments(p, l));
+    // (the very thing the app starts is the surest evidence: pins that start the same program another way stand beside it, issue 4373)
+    starts_in(list, app)
+        .or_else(|| same(&|p| p.aumid.as_deref() == Some(key.as_str())))
+        .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str()) && !other(p)))
         .or_else(|| {
             let theirs = match &app.launch {
                 Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
                 _ => None,
             }?;
-            same(&|p| p.program().as_deref() == Some(theirs.as_str()))
+            same(&|p| p.program().as_deref() == Some(theirs.as_str()) && !other(p))
         })
         .or_else(|| {
             // The name is the weakest evidence: a different program with the same name (a second build of the same app, a copy)
@@ -1066,7 +1100,7 @@ mod tests {
         let mut f = PinFile { seeded: true, pins: ["One", "Two", "Three"].iter().map(|n| OwnPin::from_pinned(&pinned(n, None, Some(exe)))).collect(), ..PinFile::default() };
         // the island's app for the second pin: the pin's name and what it starts, the program as its key
         let two = dock_app("Two", exe, Some(pinned("Two", None, Some(exe)).launch), true);
-        assert_eq!(f.find(&two), Some(0), "by the program it is the first");
+        assert_eq!(f.find(&two), Some(1), "what it starts tells it from the two beside it");
         assert!(f.pin_on(&two, Some(left.clone()), |_| true));
         assert_eq!(screens(&f), [None, Some(left.clone()), None]);
         assert!(f.pin_on(&two, None, |_| true));
@@ -1123,6 +1157,62 @@ mod tests {
         assert!(f.has_screen(&a) && !f.has_screen(&b));
         assert!(f.pin_middle_app(&a) && f.pin_middle_app(&b));
         assert_eq!(f.pins.iter().map(|p| (p.name.as_str(), p.screen.as_deref())).collect::<Vec<_>>(), [("A", Some("left")), ("B", None)]);
+    }
+
+    #[test]
+    fn pins_that_start_the_same_program_another_way_are_not_one_pin() {
+        // issue 4373: shortcuts that start the same program with different arguments are three pins. The program alone
+        // merged them, so removing one took another off and a removed one could not be pinned again.
+        let exe = r"c:\windows\explorer.exe";
+        let dir = std::env::temp_dir().join(format!("rf-pins-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shortcut = |name: &str, args: &str| {
+            let path = dir.join(format!("{name}.lnk"));
+            write_shortcut(&path, exe, args);
+            PinnedApp { launch: Launch::Link(path), ..pinned(name, None, Some(exe)) }
+        };
+        let hi = shortcut("Pwr Hi Perf", r#""C:\Pwr\Hi Perf.cmd""#);
+        let lo = shortcut("Pwr Low", r#""C:\Pwr\Low.cmd""#);
+        let mut f = PinFile::default();
+        f.seed(&[hi.clone()]);
+        assert!(f.pin_custom(OwnPin::from_pinned(&lo)), "the second shortcut is a pin of its own");
+        assert!(!f.pin_custom(OwnPin::from_pinned(&lo)), "the same shortcut twice is still one pin");
+        assert_eq!(f.pins.len(), 2);
+        // unpinning the second takes the second off, not the first with the same program
+        let lo_app = dock_app("Pwr Low", exe, Some(lo.launch.clone()), true);
+        assert_eq!(f.find(&lo_app), Some(1));
+        assert!(f.unpin(&lo_app));
+        assert_eq!(f.pins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Pwr Hi Perf"]);
+        assert!(f.pin_custom(OwnPin::from_pinned(&lo)), "and it can be pinned again");
+        // the same program with other arguments is another launcher too
+        let cmd = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        let one = OwnPin { name: "One".into(), aumid: None, exe: Some(cmd.to_string_lossy().to_lowercase()),
+            launch: LaunchRec::Exe { path: cmd.clone(), args: "/c one.cmd".into() }, icon: IconRec::File { path: cmd.clone() }, screen: None };
+        let two = OwnPin { name: "Two".into(), launch: LaunchRec::Exe { path: cmd.clone(), args: "/c two.cmd".into() }, ..one.clone() };
+        let mut g = PinFile::default();
+        assert!(g.pin_custom(one) && g.pin_custom(two));
+        assert_eq!(g.pins.len(), 2);
+        // two shortcut files that start the program the same way are one app (the taskbar's Chrome and the Start menu's)
+        let mut h = PinFile::default();
+        assert!(h.pin_custom(OwnPin::from_pinned(&shortcut("Chrome", "--profile-directory=\"Default\""))));
+        assert!(!h.pin_custom(OwnPin::from_pinned(&shortcut("Google Chrome", ""))));
+        assert!(h.pin_custom(OwnPin::from_pinned(&shortcut("Chrome, work", "--profile-directory=\"Profile 1\""))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_shortcut(path: &Path, target: &str, args: &str) {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{Interface, PCWSTR};
+        crate::shell::ensure_com();
+        let w = |s: &str| crate::wide::wide(s);
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(w(target).as_ptr())).unwrap();
+            link.SetArguments(PCWSTR(w(args).as_ptr())).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(PCWSTR(crate::wide::wide(path).as_ptr()), true).unwrap();
+        }
     }
 
     #[test]

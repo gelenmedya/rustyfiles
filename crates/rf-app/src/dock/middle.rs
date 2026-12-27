@@ -79,7 +79,7 @@ fn hang<S: Styled>(d: S, edge: DockEdge, along: Pixels, head: Pixels) -> S {
 }
 
 /// The running mark's distance below the icons.
-const DOT_DROP: f32 = 7.0;
+pub(super) const DOT_DROP: f32 = 7.0;
 /// A pointer move of less than this many logical px while the bell is settled does not draw a frame.
 const MIN_MOVE: f32 = 0.25;
 /// How often the taskbar's pins are read again (they change when the user pins or unpins in Windows).
@@ -164,8 +164,9 @@ enum MiddleClick {
 /// What a middle click on an app's icon does with these settings: with `dock_middle_click_end_task` off another instance, as it
 /// always was, and with it on the task of a running app ends — the same processes the app menu's "End task" row ends. A pinned app
 /// with no window yet has nothing to end and still opens another instance. Without a Settings global another instance, as before.
+/// A file with "close its window" on as well (each switch turns the other off) means the one that loses no work.
 fn middle_click_job(s: Option<&Settings>, running: bool) -> MiddleClick {
-    let end_task = s.is_some_and(|s| s.dock_middle_click_end_task);
+    let end_task = s.is_some_and(|s| s.dock_middle_click_end_task && !s.dock_middle_click_close);
     if end_task && running {
         MiddleClick::EndTask
     } else {
@@ -2147,7 +2148,8 @@ impl Render for MiddleIsland {
         let title_size = f32::from(
             cx.try_global::<crate::settings::Settings>().map_or(crate::settings::DOCK_WINDOW_TITLE_SIZE, |s| s.dock_window_title_size).clamp(10, 16),
         );
-        let baseline = BASELINE + if labels { LABEL_H } else { 0.0 };
+        // (the full dock's is `BASELINE`; a thin one stands its icons lower, in the middle of its lower glass)
+        let baseline = sq.foot() + if labels { LABEL_H } else { 0.0 };
         let frame = if merged { plan::align_leading(frame) } else { frame };
         let app_removed = if compact && !sq.is_full() { sq.removed_width(&self.slots, &frame.spans) } else { 0.0 };
         // Centre the compacted island symmetrically in both Separate islands and One island (RightIsland follows our trailing edge).
@@ -3395,6 +3397,8 @@ mod tests {
         assert_eq!(middle_click_job(Some(&s(false)), false), MiddleClick::AnotherInstance);
         assert_eq!(middle_click_job(Some(&s(true)), true), MiddleClick::EndTask, "on, a running app's task ends");
         assert_eq!(middle_click_job(Some(&s(true)), false), MiddleClick::AnotherInstance, "a pinned app that is not running has no task to end: another instance");
+        let both = Settings { dock_middle_click_close: true, ..s(true) };
+        assert_eq!(middle_click_job(Some(&both), true), MiddleClick::AnotherInstance, "both on: its window is asked to close, no task ends");
         assert_eq!(Settings::default().dock_middle_click_end_task, false, "the new switch is off until asked for");
     }
 
@@ -3534,6 +3538,7 @@ mod tests {
     fn a_resting_icon_sits_in_the_middle_of_the_island() {
         let above = rf_win::dock::layout::MIDDLE_HEIGHT - BASELINE - ICON_REST;
         assert_eq!(above, BASELINE, "as much room over the icon as under it");
+        assert_eq!(rf_win::dock::thin::Squeeze::FULL.foot(), BASELINE, "the full dock's icons stand where the previews expect them");
     }
 
     #[test]

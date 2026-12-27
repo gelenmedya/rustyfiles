@@ -1059,14 +1059,17 @@ impl FolderView {
             v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).command("properties").hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
         let mut quick = self.quick_clipboard(me, true);
-        if explorer_theme {
-            quick.retain(|q| !matches!(q.icon, L::ClipboardPaste | L::Wrench));
-        }
+        // The Properties switch in Settings (issue 5140): the Explorer look has a row for it, the default look the wrench of the
+        // quick bar, which stayed there with the switch off.
+        quick.retain(|q| match q.icon {
+            L::Wrench => !explorer_theme && mp.properties,
+            L::ClipboardPaste => !explorer_theme,
+            _ => true,
+        });
         // Windows 11's icon row (issue 4413): cut, copy, rename, share, delete; paste and properties are rows instead
         if win11 {
             quick.retain(|q| matches!(q.icon, L::Scissors | L::Copy | L::TextCursorInput | L::Share2 | L::Trash));
-        }
-        if in_archive {
+        }        if in_archive {
             // (Windows' share sheet needs real files)
             quick.retain(|q| q.icon != L::Share2);
         }
@@ -1165,7 +1168,7 @@ impl FolderView {
             v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).command("copyaspath"));
             if mp.copy_name {
                 let folder = dir.to_path_buf();
-                v.push(Item::action(t!("Adı kopyala"), icon(L::ClipboardCopy), move |_, cx| crate::ops::copy_folder_name(&folder, cx)));
+                v.push(Item::action(t!("Adı kopyala"), icon(L::TextCursorInput), move |_, cx| crate::ops::copy_folder_name(&folder, cx)));
             }
         }
         #[cfg(windows)]
@@ -1223,15 +1226,17 @@ impl FolderView {
         v.push(Item::Separator);
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
         own_access_keys(&mut v);
+        let mut quick = self.quick_clipboard(me, false);
+        // (the same Properties switch as in the menu of an item, issue 5140)
+        quick.retain(|q| q.icon != L::Wrench || mp.properties);
         // The Windows 11 layout (issue 4413) for the folder background: View, Sort, Group, Refresh, then Show more options
         // (New and the rest demoted). Paste stays in its row for the background in every layout.
         let bg_quick = if mp.windows11_layout(rf_win::osver::build()) {
             vec![Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), rf_win::clipboard::can_paste(), act(me, |v, w, cx| v.paste(w, cx))).key('p')]
         } else {
-            self.quick_clipboard(me, false)
+            quick
         };
-        Menu { quick: bg_quick, items: v }
-    }
+        Menu { quick: bg_quick, items: v }    }
 
     /// F2 from the menu: bulk rename for several items, inline for one.
     pub(crate) fn rename_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
