@@ -79,7 +79,12 @@ impl Viewer for DocumentViewer {
             };
             Ok(Markdown::parse(&source, super::markdown::open_link))
         }));
-        Prepared::new((900.0, 760.0), super::file_name(&f.path))
+        let pref = if matches!(f.ext.as_str(), "xlsx" | "xls" | "xlsb" | "ods") {
+            (1150.0, 740.0)
+        } else {
+            (900.0, 760.0)
+        };
+        Prepared::new(pref, super::file_name(&f.path))
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         match &self.view {
