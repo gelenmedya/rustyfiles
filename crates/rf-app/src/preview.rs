@@ -1304,7 +1304,12 @@ impl Preview {
     /// Whether `path` should go to a Windows preview handler (Office, PDF, video, fonts…):
     /// everything we don't preview ourselves, when a handler is registered.
     fn wants_handler(&mut self, path: &Path, e: &Entry, cx: &mut Context<Self>) -> bool {
-        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image) || is_text_like(e) {
+        // HTML is text-like, but the built-in text/code preview would show its source.
+        // Let a registered system preview handler render the page instead.
+        let html = matches!(e.ext.to_ascii_lowercase().as_str(), "html" | "htm");
+        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image)
+            || (is_text_like(e) && !html)
+        {
             return false;
         }
         let ext = e.ext.to_string();
