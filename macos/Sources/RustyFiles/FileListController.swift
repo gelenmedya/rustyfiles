@@ -955,7 +955,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             card.applyBackground()
         case "compactItems":
             table.rowHeight = Metrics.rowHeight
-            listLens.cornerRadius = Metrics.rowHeight / 2
+            listLens.updateCornerRadius(Metrics.rowHeight / 2)
             tileSizeChanged()
             reloadItems()
             placeListLens(animated: false)

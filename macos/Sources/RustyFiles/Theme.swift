@@ -572,6 +572,16 @@ final class LensView: GlassBackground {
         effect.layer?.backgroundColor = nextTint?.cgColor
     }
 
+    func updateCornerRadius(_ radius: CGFloat) {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), let glass = effect as? NSGlassEffectView {
+            glass.cornerRadius = radius
+            return
+        }
+        #endif
+        effect.layer?.cornerRadius = radius
+    }
+
     var tintColor: NSColor? {
         #if compiler(>=6.2)
         if #available(macOS 26, *), let glass = effect as? NSGlassEffectView {
