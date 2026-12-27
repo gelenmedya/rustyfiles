@@ -123,6 +123,8 @@ pub trait Viewer: 'static {
         None
     }
     fn take_loaded(&mut self, _loaded: Loaded) {}
+    /// Called before `prepare` when opening inside a hover preview card.
+    fn set_hover_mode(&mut self, _hover: bool) {}
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared;
     fn render(&mut self, window: &mut Window, cx: &mut App) -> AnyElement;
     fn more_menu(&self) -> Vec<MoreItem> {

@@ -15,6 +15,7 @@ use rf_win::docs::{Doc, Kind};
 #[derive(Default)]
 pub struct DocumentViewer {
     view: Option<Entity<DocView>>,
+    hover: bool,
 }
 
 pub(super) struct DocView {
@@ -69,6 +70,9 @@ impl Viewer for DocumentViewer {
     fn can_handle(&self, f: &Probe) -> bool {
         kind(f).is_some()
     }
+    fn set_hover_mode(&mut self, hover: bool) {
+        self.hover = hover;
+    }
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let path = f.path.clone();
         self.view = kind(f).map(|kind| DocView::load(cx, move || {
@@ -79,7 +83,12 @@ impl Viewer for DocumentViewer {
             };
             Ok(Markdown::parse(&source, super::markdown::open_link))
         }));
-        Prepared::new((900.0, 760.0), super::file_name(&f.path))
+        let pref = if self.hover && matches!(f.ext.as_str(), "xlsx" | "xls" | "xlsb" | "ods") {
+            (1150.0, 740.0)
+        } else {
+            (900.0, 760.0)
+        };
+        Prepared::new(pref, super::file_name(&f.path))
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         match &self.view {

@@ -31,6 +31,25 @@ pub fn first_rect(size: (f32, f32), work: Rect) -> Rect {
     clamp(Rect { x: work.x + (work.w - size.0) / 2.0, y: work.y + (work.h - size.1) / 2.0, w: size.0, h: size.1 }, work)
 }
 
+/// Places a hover preview card beside `cursor` (logical px) inside `work`, preferring the right side,
+/// then left, without covering the hovered item and clamped cleanly inside `work`.
+pub fn place_hover(cursor: (f32, f32), size: (f32, f32), work: Rect) -> Rect {
+    const GAP: f32 = 24.0;
+    let (cx, cy) = cursor;
+    let (w, h) = size;
+    let x = if cx + GAP + w <= work.x + work.w {
+        cx + GAP
+    } else if cx - GAP - w >= work.x {
+        cx - GAP - w
+    } else if (work.x + work.w - cx) >= (cx - work.x) {
+        work.x + work.w - w
+    } else {
+        work.x
+    };
+    let y = (cy - h * 0.35).clamp(work.y, (work.y + work.h - h).max(work.y));
+    clamp(Rect { x, y, w, h }, work)
+}
+
 /// Pencere yeni boyuta geçerken: eski merkez korunur; eski pencere bir kenara yakınsa (ve o kenara karşı kenardan belirgin biçimde
 /// daha yakınsa) o kenara yapışır; sonuç çalışma alanına sıkıştırılır.
 ///

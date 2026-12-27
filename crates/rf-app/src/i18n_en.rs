@@ -4507,6 +4507,27 @@ pub const EN: &[(&str, &str)] = &[
     ("Artık kendiliğinden yeniden denenmiyor: yalnızca Yenile yeniden dener.", "It is no longer tried again by itself: only Refresh tries again."),
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
+    ("Üzerine gelince önizleme", "Hover preview"),
+    ("Üzerine gelince önizleme kartı", "Hover preview card"),
+    ("Fare bir öğenin üzerinde durunca yanında, kendi en boy oranıyla bir önizleme kartı açılır", "Show a floating preview card when hovering over an item, preserving its natural aspect ratio"),
+    ("Önizleme kartının boyutu", "Hover preview card size"),
+    ("Kartın ekrana göre en büyük boyutu; dosyanın en boy oranı korunur", "Maximum size of the floating hover preview relative to your screen; file aspect ratio is preserved"),
+    ("%40 (Küçük)", "40% (Compact)"),
+    ("%55 (Orta)", "55% (Medium)"),
+    ("%60 (Dengeli)", "60% (Balanced)"),
+    ("%70 (Büyük)", "70% (Large)"),
+    ("%85 (Çok büyük)", "85% (Extra large)"),
+    ("Önizleme kartının gecikmesi", "Hover preview delay"),
+    ("Kart açılmadan önce farenin öğenin üzerinde ne kadar duracağı", "How long the pointer must rest on an item before the floating preview opens"),
+    ("150 ms (Anında)", "150 ms (Instant)"),
+    ("250 ms (Hızlı)", "250 ms (Fast)"),
+    ("350 ms (Dengeli)", "350 ms (Balanced)"),
+    ("500 ms (Sakin)", "500 ms (Relaxed)"),
+    ("800 ms (Yavaş)", "800 ms (Slow)"),
+    ("Masaüstünde de önizleme kartı", "Hover preview on desktop"),
+    ("Kart, masaüstü simgelerinin üzerine gelince de açılır", "Also trigger the floating hover preview card when hovering over desktop icons"),
+    ("DirectLook'ta klasörün içini göster", "Show folder contents in DirectLook"),
+    ("Bir klasör önizlenirken içindeki dosya ve klasörler listelenir", "List files and subfolders inside a folder when previewing it with DirectLook"),
 ];
 
 

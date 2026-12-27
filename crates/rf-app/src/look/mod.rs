@@ -56,6 +56,26 @@ fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
 /// The path in the platform's own separators. Windows: the shell's APIs cannot parse `C:/a/b` (properties and thumbnails came
 /// back empty), so `/` becomes `\`. Elsewhere `\` is a letter of a name and `/` the separator: turning them made every file
 /// "not found" on Linux (issue 2).
+fn is_cloud_placeholder(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        let a = meta.file_attributes();
+        a & (rf_core::entry::attrs::OFFLINE
+            | rf_core::entry::attrs::RECALL_ON_OPEN
+            | rf_core::entry::attrs::RECALL_ON_DATA_ACCESS)
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn native(path: PathBuf) -> PathBuf {
     if cfg!(windows) { PathBuf::from(path.to_string_lossy().replace('/', "\\")) } else { path }
 }
@@ -206,9 +226,7 @@ impl LookManager {
                 }
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
-                if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
-                }
+                let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
             }
             Err(e) => log::error!("look window: {e:#}"),
         }
@@ -234,6 +252,81 @@ impl LookManager {
             return;
         }
         Self::open(left, ShowOpts::default(), Some(right), cx);
+    }
+
+    pub fn hover(path: PathBuf, cursor_x: i32, cursor_y: i32, size_pct: u8, cx: &mut App) {
+        trace::start();
+        let path = native(path);
+        if is_cloud_placeholder(&path) {
+            Self::hover_close(cx);
+            return;
+        }
+        let ratio = (size_pct.clamp(35, 95) as f32) / 100.0;
+        let cursor = (cursor_x as f32, cursor_y as f32);
+        if Self::with_active(cx, |v, w, cx| {
+            if !v.hover_mode {
+                return;
+            }
+            v.set_hover_path(path.clone(), cursor, ratio, w, cx);
+            rf_win::look::win::raise_without_focus(v.hwnd);
+        })
+        .is_some()
+        {
+            return;
+        }
+        Self::open_hover(path, cursor, ratio, cx);
+    }
+
+    fn open_hover(path: PathBuf, cursor: (f32, f32), ratio: f32, cx: &mut App) {
+        let s = cx.global::<LookSettings>().clone();
+        let work = rect(rf_win::look::win::work_area_at_cursor());
+        let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = (Box::new(window::Opening), window::Opening::prepared(&path));
+        let size = geometry::fit(prepared.preferred, work, ratio);
+        let r = geometry::place_hover(cursor, size, work);
+        let display_id = cx
+            .displays()
+            .into_iter()
+            .find(|d| {
+                let b = d.visible_bounds();
+                (f32::from(b.origin.x) - work.x).abs() < 2.0 && (f32::from(b.origin.y) - work.y).abs() < 2.0
+            })
+            .map(|d| d.id());
+        let options = gpui::WindowOptions {
+            display_id,
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) })),
+            window_min_size: Some(gpui::size(px(geometry::MIN_SIZE.0), px(geometry::MIN_SIZE.1))),
+            window_background: backdrop(&s),
+            focus: false,
+            ..rf_ui::title_bar::window_options()
+        };
+        match cx.open_window_sync(options, move |window, cx| {
+            let hwnd = window::hwnd_of(window);
+            rf_win::look::win::set_show_in_taskbar(hwnd, false);
+            rf_win::look::win::set_topmost(hwnd, true);
+            cx.new(|cx| {
+                let mut w = LookWindow::new(path, true, viewer, prepared, window, cx);
+                w.hover_mode = true;
+                w.hover_ratio = Some(ratio);
+                w.hover_cursor = Some(cursor);
+                w
+            })
+        }) {
+            Ok(h) => {
+                let _ = h.update(cx, |v, window, _| {
+                    let hwnd = v.hwnd;
+                    rf_win::look::win::raise_without_focus(hwnd);
+                    window.on_next_frame(move |_, _| rf_win::look::win::raise_without_focus(hwnd));
+                });
+                Self::global(cx).active = Some(h);
+                Self::report_windows(cx);
+                let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
+            }
+            Err(e) => log::error!("look hover window: {e:#}"),
+        }
+    }
+
+    pub fn hover_close(cx: &mut App) {
+        Self::with_active(cx, |v, w, cx| v.request_hover_close(w, cx));
     }
 
     pub fn close(cx: &mut App) {
