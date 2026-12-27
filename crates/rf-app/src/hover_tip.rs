@@ -77,13 +77,17 @@ impl<K: Clone + PartialEq> HoverTipMachine<K> {
     }
 
     pub fn input(&mut self, now_ms: u64, input: TipInput<K>) -> TipOutput<K> {
+        self.input_with_dwell(now_ms, input, DWELL_MS)
+    }
+
+    pub fn input_with_dwell(&mut self, now_ms: u64, input: TipInput<K>, dwell_ms: u64) -> TipOutput<K> {
         match input {
             TipInput::Press => {
                 self.suppressed = self.on_item.clone();
                 self.hide()
             }
             TipInput::Leave(k) => {
-                if self.on_item.as_ref() == Some(&k) { self.input(now_ms, TipInput::Item(None)) } else { TipOutput::Nothing }
+                if self.on_item.as_ref() == Some(&k) { self.input_with_dwell(now_ms, TipInput::Item(None), dwell_ms) } else { TipOutput::Nothing }
             }
             TipInput::Item(k) => {
                 self.on_item = k.clone();
@@ -101,7 +105,7 @@ impl<K: Clone + PartialEq> HoverTipMachine<K> {
                             // pointer only passed over stayed a second, Ruchir's test 2026-12-05).
                             self.shown = None;
                             if self.suppressed.as_ref() != Some(&next) {
-                                self.dwell = Some((next, now_ms.saturating_add(DWELL_MS)));
+                                self.dwell = Some((next, now_ms.saturating_add(dwell_ms)));
                             }
                             TipOutput::Hide
                         }
@@ -119,7 +123,7 @@ impl<K: Clone + PartialEq> HoverTipMachine<K> {
                             self.dwell = None;
                             TipOutput::Nothing
                         } else {
-                            self.dwell = Some((next, now_ms.saturating_add(DWELL_MS)));
+                            self.dwell = Some((next, now_ms.saturating_add(dwell_ms)));
                             TipOutput::Nothing
                         }
                     }
@@ -375,6 +379,8 @@ struct HoverTipHost {
     timer: Option<Task<()>>,
     looker: Option<Task<()>>,
     shown: bool,
+    hover_preview_open: bool,
+    desktop_owner: bool,
     generation: u64,
     contents_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -392,6 +398,8 @@ fn host_g(cx: &mut App) -> &mut HoverTipHost {
             timer: None,
             looker: None,
             shown: false,
+            hover_preview_open: false,
+            desktop_owner: false,
             generation: 0,
             contents_cancel: None,
         });
@@ -406,12 +414,44 @@ pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
     }
     let input = match anchor {
         Some((key, data)) => {
-            host_g(cx).anchor = Some((key.clone(), data));
+            let h = host_g(cx);
+            h.desktop_owner = false;
+            h.anchor = Some((key.clone(), data));
             TipInput::Item(Some(key))
         }
         None => TipInput::Item(None),
     };
     feed(input, cx);
+}
+
+/// Hover preview trigger for RustyFiles' desktop cover icons (does not require foreground focus).
+pub fn hover_desktop_item(owner_hwnd: isize, path: PathBuf, scale: f32, cx: &mut App) {
+    if cfg!(target_os = "linux") {
+        return;
+    }
+    let key: ItemTipKey = (owner_hwnd, path.to_string_lossy().into_owned());
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let data = ItemTipData {
+        measure: None,
+        entry: Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0),
+        path: Some(path),
+        folder_size: None,
+        media: Vec::new(),
+        contents: None,
+        contents_filter: rf_core::entry::Filter::default(),
+        git: None,
+        dark: false,
+        owner_hwnd,
+        scale,
+        work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+        display: None,
+    };
+    {
+        let h = host_g(cx);
+        h.desktop_owner = true;
+        h.anchor = Some((key.clone(), data));
+    }
+    feed(TipInput::Item(Some(key)), cx);
 }
 
 /// The pointer left the item with this key (see `TipInput::Leave`).
@@ -487,6 +527,9 @@ pub fn shutdown(cx: &mut App) {
         return;
     }
     let host = cx.remove_global::<HoverTipHost>();
+    if host.hover_preview_open {
+        crate::look::ipc::send(crate::look::ipc::Msg::HoverClose, false);
+    }
     if let Some(cancel) = &host.contents_cancel { cancel.store(true, Ordering::Relaxed); }
     if let Some(m) = host.made {
         let _ = m.handle.update(cx, |v, window, cx| {
@@ -497,9 +540,13 @@ pub fn shutdown(cx: &mut App) {
 }
 
 fn feed(input: TipInput<ItemTipKey>, cx: &mut App) {
+    let dwell_ms = cx
+        .try_global::<crate::settings::Settings>()
+        .filter(|s| s.item_hover_preview)
+        .map_or(DWELL_MS, |s| s.item_hover_preview_delay_ms.clamp(50, 3000) as u64);
     let host = host_g(cx);
     let now = host.t0.elapsed().as_millis() as u64;
-    let out = host.machine.input(now, input);
+    let out = host.machine.input_with_dwell(now, input, dwell_ms);
     act(out, cx);
     rearm(cx);
 }
@@ -688,15 +735,43 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
     else {
         return;
     };
-    if data.owner_hwnd == 0 || rf_win::dock::foreground_root() != data.owner_hwnd {
+    let desktop_owner = h.desktop_owner;
+    if !desktop_owner && (data.owner_hwnd == 0 || rf_win::dock::foreground_root() != data.owner_hwnd) {
         dismiss(cx);
         return;
     }
-    let Some((handle, hwnd)) = ensure_window(&data, cx) else { return };
     let Some(cursor) = geo::cursor() else {
         dismiss(cx);
         return;
     };
+    let (hover_preview, size_pct, show_details) = cx
+        .try_global::<crate::settings::Settings>()
+        .map_or((false, 60, true), |s| (s.item_hover_preview, s.item_hover_preview_size, s.item_hover_details));
+    if hover_preview && let Some(path) = data.path.clone() {
+        if let Some(m) = cx.try_global::<HoverTipHost>().and_then(|h| h.made.clone()) {
+            geo::hide(m.hwnd);
+        }
+        let scale = data.scale.max(0.5);
+        let cursor_x = (cursor.0 as f32 / scale).round() as i32;
+        let cursor_y = (cursor.1 as f32 / scale).round() as i32;
+        {
+            let host = host_g(cx);
+            host.generation += 1;
+            host.shown = true;
+            host.hover_preview_open = true;
+            host.shown_data = Some(data.clone());
+        }
+        crate::look::ipc::send(crate::look::ipc::Msg::Hover { path, cursor_x, cursor_y, size_pct }, true);
+        return;
+    }
+    if cx.try_global::<HoverTipHost>().is_some_and(|h| h.hover_preview_open) {
+        host_g(cx).hover_preview_open = false;
+        crate::look::ipc::send(crate::look::ipc::Msg::HoverClose, false);
+    }
+    if !show_details {
+        return;
+    }
+    let Some((handle, hwnd)) = ensure_window(&data, cx) else { return };
     let rows = match data.path.as_ref() {
         Some(p) => crate::preview::item_property_rows(p, &data.entry, data.folder_size.clone(), &data.details()),
         None => Vec::new(),
@@ -768,6 +843,17 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
 fn hide_begin(cx: &mut App) -> Option<(WindowHandle<HoverTipView>, isize)> {
     let h = cx.try_global::<HoverTipHost>()?;
     if h.machine.shown().is_some() || !h.shown {
+        return None;
+    }
+    if h.hover_preview_open {
+        let h = cx.global_mut::<HoverTipHost>();
+        if let Some(cancel) = h.contents_cancel.take() { cancel.store(true, Ordering::Relaxed); }
+        h.hover_preview_open = false;
+        h.shown = false;
+        h.shown_data = None;
+        h.generation += 1;
+        h.looker = None;
+        crate::look::ipc::send(crate::look::ipc::Msg::HoverClose, false);
         return None;
     }
     let made = h.made.as_ref()?;
