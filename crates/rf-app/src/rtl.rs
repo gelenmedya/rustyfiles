@@ -26,11 +26,17 @@ pub fn display_text(text: &str) -> String {
         return text.to_owned();
     }
     if first_strong_is_rtl(text) {
+        if let Some((stem, ext)) = text.rsplit_once('.') {
+            if !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return format!("\u{2067}{stem}\u{2066}.{ext}\u{2069}\u{2069}");
+            }
+        }
         format!("\u{2067}{text}\u{2069}")
     } else {
         text.to_owned()
     }
 }
+
 
 /// The text a rename box holds for `name` and the byte offset of the name inside it. The box holds the same isolate the
 /// committed row shows the name in. Without it a Persian name put its Latin extension on the left in the box and on the
@@ -198,6 +204,7 @@ mod tests {
         assert_eq!(display_text("\u{2067}سلام\u{2069}"), "\u{2067}سلام\u{2069}");
         assert_eq!(display_text("Folder سلام"), "Folder سلام");
         assert_eq!(display_text("123 سلام"), "\u{2067}123 سلام\u{2069}");
+        assert_eq!(display_text("تقرير.pdf"), "\u{2067}تقرير\u{2066}.pdf\u{2069}\u{2069}");
     }
 
     #[test]
