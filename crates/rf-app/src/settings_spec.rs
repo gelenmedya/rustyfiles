@@ -10,7 +10,7 @@
 //! Dock page's own and moved here unchanged (step M1), so every page can use them as it moves onto the registry.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use rf_ui::{FluentBuilder as _, h_flex};
@@ -30,6 +30,7 @@ pub(crate) enum Page {
     WindowsStartup,
     WindowsDialogs,
     AppearanceTheme,
+    ThemeStore,
     AppearanceGlass,
     AppearanceText,
     AppearanceWindow,
@@ -45,6 +46,7 @@ pub(crate) enum Page {
     DockAltTab,
     DockDesktop,
     FilesView,
+    FilesThumbnails,
     FilesLayout,
     FilesBehaviour,
     FilesDelete,
@@ -89,24 +91,22 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 62] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
-        Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
-        Page::AppearanceSidebar, Page::AppearanceHome, Page::AppearanceDecorations,
-        Page::Dock, Page::DockLook, Page::DockStart, Page::DockApps, Page::DockTray, Page::DockAltTab, Page::DockDesktop,
-        Page::FilesView, Page::FilesLayout, Page::FilesBehaviour, Page::FilesDelete, Page::FilesCopy, Page::FilesArchives,
-        Page::FilesSizes, Page::FilesTags, Page::FilesAliases, Page::FilesTypes,
-        Page::TabsOpening, Page::Tabs, Page::DualPane,
-        Page::ContextMenu,
+        Page::AppearanceTheme, Page::ThemeStore, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow,
+        Page::AppearanceDecorations,
+        Page::TabsOpening, Page::Tabs, Page::DualPane, Page::AppearanceBars, Page::AppearanceSidebar, Page::AppearanceHome,
+        Page::FilesView, Page::FilesThumbnails, Page::FilesLayout, Page::FilesBehaviour, Page::FilesSizes, Page::FilesTags,
+        Page::ContextMenu, Page::FilesCopy, Page::FilesDelete, Page::FilesArchives, Page::FilesTypes,
         Page::PreviewPane, Page::DirectLook, Page::DirectLookContent,
-        Page::HyperSearch, Page::SearchFiles,
+        Page::HyperSearch, Page::SearchFiles, Page::FilesAliases,
         Page::Shortcuts, Page::ShortcutsGlobal, Page::Mouse, Page::HyperMouse,
+        Page::Dock, Page::DockLook, Page::DockStart, Page::DockApps, Page::DockTray, Page::DockAltTab, Page::DockDesktop,
         Page::AddonStore, Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip,
         Page::AddonHyperdrive, Page::Ferry, Page::Organizer,
-        Page::Language, Page::Updates, Page::Backup, Page::Performance, Page::Permissions, Page::Tools, Page::Diagnostics,
-        Page::Privacy,
-        Page::About, Page::Help,
+        Page::Language, Page::Tools, Page::Backup, Page::Permissions, Page::Performance, Page::Diagnostics,
+        Page::Updates, Page::Help, Page::Privacy, Page::About,
     ];
 
     /// The page's address, `category/page`, as `--settings=` and "Copy link" will take it (design 4.13). An add-on's page is
@@ -118,12 +118,13 @@ impl Page {
             Page::WindowsStartup => "windows/startup",
             Page::WindowsDialogs => "windows/dialogs",
             Page::AppearanceTheme => "appearance/theme",
+            Page::ThemeStore => "appearance/themes",
             Page::AppearanceGlass => "appearance/glass",
             Page::AppearanceText => "appearance/text",
             Page::AppearanceWindow => "appearance/window",
-            Page::AppearanceBars => "appearance/bars",
-            Page::AppearanceSidebar => "appearance/sidebar",
-            Page::AppearanceHome => "appearance/home",
+            Page::AppearanceBars => "tabs/bars",
+            Page::AppearanceSidebar => "tabs/sidebar",
+            Page::AppearanceHome => "tabs/home",
             Page::AppearanceDecorations => "appearance/decorations",
             Page::Dock => "dock/dock",
             Page::DockLook => "dock/look",
@@ -133,19 +134,20 @@ impl Page {
             Page::DockAltTab => "dock/alttab",
             Page::DockDesktop => "dock/desktop",
             Page::FilesView => "files/view",
+            Page::FilesThumbnails => "files/thumbnails",
             Page::FilesLayout => "files/layout",
             Page::FilesBehaviour => "files/behaviour",
-            Page::FilesDelete => "files/delete",
-            Page::FilesCopy => "files/copy",
-            Page::FilesArchives => "files/archives",
+            Page::FilesDelete => "actions/delete",
+            Page::FilesCopy => "actions/copy",
+            Page::FilesArchives => "actions/archives",
             Page::FilesSizes => "files/sizes",
             Page::FilesTags => "files/tags",
-            Page::FilesAliases => "files/aliases",
-            Page::FilesTypes => "files/filetypes",
+            Page::FilesAliases => "search/aliases",
+            Page::FilesTypes => "actions/filetypes",
             Page::TabsOpening => "tabs/opening",
             Page::Tabs => "tabs/tabs",
             Page::DualPane => "tabs/dualpane",
-            Page::ContextMenu => "contextmenu",
+            Page::ContextMenu => "actions/menu",
             Page::PreviewPane => "preview/pane",
             Page::DirectLook => "preview/directlook",
             Page::DirectLookContent => "preview/content",
@@ -164,13 +166,13 @@ impl Page {
             Page::Ferry => "addons/ferry",
             Page::Organizer => "addons/organizer",
             Page::Language => "system/language",
-            Page::Updates => "system/updates",
+            Page::Updates => "about/updates",
             Page::Backup => "system/backup",
             Page::Performance => "system/performance",
             Page::Permissions => "system/permissions",
             Page::Tools => "system/tools",
             Page::Diagnostics => "system/diagnostics",
-            Page::Privacy => "system/privacy",
+            Page::Privacy => "about/privacy",
             Page::About => "about/about",
             Page::Help => "about/help",
         }
@@ -276,12 +278,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.2 appearance/text
     p("font", Some(AppearanceText), Top),
     p("text_percent", Some(AppearanceText), Top),
-    p("sidebar_text_percent", Some(AppearanceText), Top),
-    p("sidebar_icon_px", Some(AppearanceText), Top),
     p("compact_window", Some(AppearanceText), Top),
-    p("sidebar_compact", Some(AppearanceText), Top),
-    p("sidebar_medium", Some(AppearanceText), Top),
-    p("sidebar_extra_compact", Some(AppearanceText), Top),
     // 1.2 appearance/window
     p("windows_file_explorer_theme", Some(AppearanceWindow), Top),
     p("explorer_metrics", Some(AppearanceWindow), Child),
@@ -300,7 +297,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("sidebar_windows_icons", Some(AppearanceWindow), Top),
     p("toolbar_windows_icons", Some(AppearanceWindow), Top),
     p("menu_windows_icons", Some(AppearanceWindow), Top),
-    // 1.2 appearance/bars
+    // tabs/bars
     p("show_toolbar", Some(AppearanceBars), Top),
     p("command_bar_height", Some(AppearanceBars), Child),
     p("commandbar_on_home", Some(AppearanceBars), Child),
@@ -318,8 +315,13 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("bookmarks_bar", Some(AppearanceBars), Top),
     p("bookmarks_live_drag", Some(AppearanceBars), Child),
     p("bookmarks_bar_tab_height", Some(AppearanceBars), State),
-    // 1.2 appearance/sidebar
+    // tabs/sidebar
     p("sidebar_rail", Some(AppearanceSidebar), Top),
+    p("sidebar_text_percent", Some(AppearanceSidebar), Top),
+    p("sidebar_icon_px", Some(AppearanceSidebar), Top),
+    p("sidebar_compact", Some(AppearanceSidebar), Top),
+    p("sidebar_medium", Some(AppearanceSidebar), Top),
+    p("sidebar_extra_compact", Some(AppearanceSidebar), Top),
     p("sidebar_user_folders", Some(AppearanceSidebar), Top),
     p("sidebar_recent", Some(AppearanceSidebar), Top),
     p("history_excluded", Some(AppearanceSidebar), Top),
@@ -352,10 +354,11 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("pinned_names", Some(AppearanceSidebar), State),
     p("recycle_pin_position", Some(AppearanceSidebar), State),
     p("sidebar_folded", Some(AppearanceSidebar), State),
-    // 1.2 appearance/home
+    // tabs/home
     p("home_hidden", Some(AppearanceHome), Top),
     p("home_split_drives", Some(AppearanceHome), Child),
     p("home_as_this_pc", Some(AppearanceHome), Top),
+    p("this_pc_opens_home", Some(AppearanceHome), Top),
     p("home_drives_list", Some(AppearanceHome), Child),
     p("recent_arrivals", Some(AppearanceHome), Child),
     p("recent_hidden", Some(AppearanceHome), State),
@@ -533,26 +536,12 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("show_dot_files", Some(FilesView), Child),
     p("hide_names", Some(FilesView), Top),
     p("hide_name_list", Some(FilesView), Child),
-    p("show_thumbnails", Some(FilesView), Top),
-    p("list_thumbnails", Some(FilesView), Child),
-    p("video_badge", Some(FilesView), Child),
-    p("video_badge_corner", Some(FilesView), Child),
-    p("tile_flip", Some(FilesView), Child),
-    p("thumb_app_badge", Some(FilesView), Child),
-    p("thumb_sharp_pixels", Some(FilesView), Child),
-    p("thumb_real_size", Some(FilesView), Child),
-    p("sound_waves", Some(FilesView), Child),
-    p("sound_hover_play", Some(FilesView), Child),
-    p("windows_placeholder_icons", Some(FilesView), Child),
-    p("windows_preview_icons", Some(FilesView), Child),
-    p("own_thumbnails", Some(FilesView), State),
     p("compact_items", Some(FilesView), Top),
     p("alternating_rows", Some(FilesView), Top),
     p("grid_lines", Some(FilesView), Top),
     p("size_column_unit", Some(FilesView), Top),
     p("selection_accent", Some(FilesView), Top),
     p("scroll_past_end", Some(FilesView), Top),
-    p("hide_folder_thumbnails", Some(FilesView), Child),
     p("tile_name_lines", Some(FilesView), Top),
     p("tile_size_line", Some(FilesView), Top),
     p("grid_fill_width", Some(FilesView), Top),
@@ -560,6 +549,21 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("heatmap", Some(FilesView), Top),
     p("heatmap_style", Some(FilesView), Child),
     p("heatmap_date", Some(FilesView), Child),
+    // files/thumbnails
+    p("show_thumbnails", Some(FilesThumbnails), Top),
+    p("list_thumbnails", Some(FilesThumbnails), Child),
+    p("video_badge", Some(FilesThumbnails), Child),
+    p("video_badge_corner", Some(FilesThumbnails), Child),
+    p("tile_flip", Some(FilesThumbnails), Child),
+    p("thumb_app_badge", Some(FilesThumbnails), Child),
+    p("thumb_sharp_pixels", Some(FilesThumbnails), Child),
+    p("thumb_real_size", Some(FilesThumbnails), Child),
+    p("sound_waves", Some(FilesThumbnails), Child),
+    p("sound_hover_play", Some(FilesThumbnails), Child),
+    p("windows_placeholder_icons", Some(FilesThumbnails), Child),
+    p("windows_preview_icons", Some(FilesThumbnails), Child),
+    p("own_thumbnails", Some(FilesThumbnails), State),
+    p("hide_folder_thumbnails", Some(FilesThumbnails), Child),
     // 1.4 files/layout
     p("sync_layout", Some(FilesLayout), Top),
     p("default_view", Some(FilesLayout), Top),
@@ -587,7 +591,6 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("middle_click_up", Some(FilesBehaviour), Top),
     p("ctrl_double_new_tab", Some(FilesBehaviour), Top),
     p("ctrl_double_other_pane", Some(FilesBehaviour), Top),
-    p("this_pc_opens_home", Some(FilesBehaviour), Top),
     p("item_hover_details", Some(FilesBehaviour), Top),
     p("type_to_filter", Some(FilesBehaviour), Top),
     p("type_to_search", Some(FilesBehaviour), Top),
@@ -597,7 +600,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("details_box_in_columns", Some(FilesBehaviour), Top),
     p("details_name_only", Some(FilesBehaviour), Top),
     p("select_previous_on_up", Some(FilesBehaviour), Top),
-    // 1.4 files/delete
+    // actions/delete
     p("delete_to_bin", Some(FilesDelete), Top),
     p("fast_recycle", Some(FilesDelete), Child),
     p("confirm_delete", Some(FilesDelete), Top),
@@ -608,7 +611,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("same_name_number", Some(FilesDelete), Top),
     p("rename_new_item", Some(FilesDelete), Top),
     p("rename_arrows", Some(FilesDelete), Top),
-    // 1.4 files/copy
+    // actions/copy
     p("plain_drag", Some(FilesCopy), Top),
     p("spring_folders", Some(FilesCopy), Top),
     p("paste_image_format", Some(FilesCopy), Top),
@@ -625,7 +628,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("status_clear_hours", Some(FilesCopy), Top),
     p("notify_long_ops", Some(FilesCopy), Top),
     p("sound_long_ops", Some(FilesCopy), Top),
-    // 1.4 files/archives
+    // actions/archives
     p("browse_archives", Some(FilesArchives), Top),
     p("archives_open_in", Some(FilesArchives), Child),
     p("archive_remember_passwords", Some(FilesArchives), Top),
@@ -648,9 +651,9 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("duplicates_min_mb", Some(FilesSizes), Top),
     p("folder_sizes_button", Some(FilesSizes), Top),
     p("disk_list_width", None, Bookkeeping),
-    // 1.4 files/aliases
+    // search/aliases
     p("folder_aliases", Some(FilesAliases), Top),
-    // 1.4 files/filetypes
+    // actions/filetypes
     p("open_rules", Some(FilesTypes), Top),
     p("open_packaged_alone", Some(FilesTypes), Top),
     // 1.5 tabs/opening
@@ -704,7 +707,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dual_pane_tab_titles", Some(DualPane), Top),
     p("dual_pane_tab_card", Some(DualPane), Top),
     p("dual_pane_split", Some(DualPane), State),
-    // 1.6 contextmenu
+    // actions/menu
     p("menu", Some(ContextMenu), Top),
     p("menu_show_all", Some(ContextMenu), Top),
     p("show_flatten", Some(ContextMenu), Top),
@@ -1006,9 +1009,12 @@ pub(crate) fn reason_line(p: &Palette, needs: Needs) -> Div {
     note_line(p, needs.reason(), false)
 }
 
+/// Where the lines under a row start: under the row's name (`settings_panes::row`).
+pub(crate) const NOTE_INDENT: f32 = 40.;
+
 /// A line under a row, lined up with the row's texts: why it is inert, or another note about it (`warning` in the danger colour).
 pub(crate) fn note_line(p: &Palette, text: impl Into<SharedString>, warning: bool) -> Div {
-    div().pl(px(50.)).pr_4().pb_3().text_xs().text_color(if warning { p.danger } else { p.text_secondary }).child(text.into())
+    div().pl(px(NOTE_INDENT)).pr_4().pb_3().text_xs().text_color(if warning { p.danger } else { p.text_secondary }).child(text.into())
 }
 
 /// What stands where a switch would be on an inert row: its state, with nothing to click.
@@ -1018,21 +1024,18 @@ pub(crate) fn inert_switch(id: &'static str, p: &Palette, on: bool) -> AnyElemen
         return switch(id, p, on, |_, _| {});
     }
     h_flex()
-        .gap_3()
+        .id(id)
+        .role(gpui::Role::Switch)
+        .aria_toggled(on.into())
+        .w(px(40.))
+        .h(px(20.))
+        .px(px(3.))
         .items_center()
-        .child(div().text_sm().text_color(p.text_secondary).child(if on { t!("Açık") } else { t!("Kapalı") }))
-        .child(
-            h_flex()
-                .w(px(40.))
-                .h(px(20.))
-                .px(px(3.))
-                .items_center()
-                .rounded_full()
-                .border_1()
-                .border_color(p.text_secondary)
-                .when(on, |d| d.justify_end())
-                .child(div().size(px(12.)).rounded_full().bg(p.text_secondary)),
-        )
+        .rounded_full()
+        .border_1()
+        .border_color(p.text_secondary)
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(12.)).rounded_full().bg(p.text_secondary))
         .into_any_element()
 }
 
@@ -1089,12 +1092,12 @@ pub(crate) struct RowMenu {
 /// The group the … button shows with: hovering anywhere on the row brings it up (`group_hover` finds the innermost row).
 const ROW_GROUP: &str = "set-row";
 
-/// A setting's card with the Modified bar and the … menu (design 4.3): the card's shell around `body` (the row as the page draws
-/// it, dimmed or not), the … button after it, and a right-click anywhere on the card opening the same menu. The caller adds the
-/// lines that go under the row.
-pub(crate) fn card_for(p: &Palette, row: RowMenu, changed: bool, body: impl IntoElement) -> Div {
+/// A setting's row in its pane with the … menu (design 4.3): `body` (the row as the page draws it, dimmed or not), the … button over
+/// its right margin, and a right-click anywhere on the row opening the same menu. The caller adds the lines that go under the row.
+pub(crate) fn card_for(p: &Palette, row: RowMenu, body: impl IntoElement) -> Div {
     let menu = row.clone();
-    crate::settings_view::shell(p)
+    // (in a pane with the line above that every other row has)
+    crate::settings_view::row_shell(p)
         .relative()
         .group(ROW_GROUP)
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
@@ -1103,29 +1106,82 @@ pub(crate) fn card_for(p: &Palette, row: RowMenu, changed: bool, body: impl Into
         })
         // (the … button stands outside the row's body, so a dimmed row's opacity does not reach it: the one way to reset a row
         // whose parent is off stays readable)
-        .child(h_flex().relative().w_full().child(div().flex_1().min_w_0().child(body)).child(menu_button(p, row.clone())))
-        .when(changed, |d| d.child(modified_bar(p, &row)))
+        .child(h_flex().relative().w_full().child(div().flex_1().min_w_0().child(body)).child(menu_button(p, row)))
 }
 
-/// The 3 px accent bar at the card's left edge while the row differs from its default, with the default in its tip.
-fn modified_bar(p: &Palette, row: &RowMenu) -> AnyElement {
-    let tip: SharedString = changed_tip(row.default.as_deref()).into();
-    // (the bar is 3 px, its hit area 8 px, so the tip can be found with the mouse)
-    let bar = div()
-        .id(ElementId::Name(format!("{}-changed", row.id).into()))
-        .absolute()
-        .left_0()
-        .top(px(10.))
-        .bottom(px(10.))
-        .w(px(8.))
-        .child(div().h_full().w(px(3.)).rounded(px(2.)).bg(p.accent))
-        .tooltip(move |_, cx| rf_ui::tooltip::text(tip.clone(), cx));
-    if crate::settings::animations() {
-        bar.with_animation(ElementId::Name(format!("{}-changed-fade", row.id).into()), Animation::new(rf_ui::tokens::motion::QUICK), |el, t| el.opacity(t))
-            .into_any_element()
-    } else {
-        bar.into_any_element()
+/// The arrow that puts a changed row back, with the default in its tip; `None` for a row on its default, and for one the reset
+/// cannot bring back (the menu's Reset is greyed then).
+pub(crate) fn reset_of(p: &Palette, s: &Settings, row: &RowMenu, changes: &Changes) -> Option<AnyElement> {
+    if !changes.any(&row.fields) || !can_reset(s, row) {
+        return None;
     }
+    let reset = row.reset.clone()?;
+    let id = ElementId::Name(format!("{}-reset", row.id).into());
+    Some(crate::settings_panes::reset_arrow(id, p, changed_tip(row.default.as_deref()), move |window, cx| put_back(&reset, window, cx)))
+}
+
+/// Whether the row differs from its default and its reset brings it back.
+fn can_reset(s: &Settings, row: &RowMenu) -> bool {
+    row.reset.as_ref().is_some_and(|reset| {
+        let mut after = s.clone();
+        reset(&mut after);
+        Changes::of(s).any(&row.fields) && !Changes::of(&after).any(&row.fields)
+    })
+}
+
+/// Runs a row's reset.
+fn put_back(reset: &std::rc::Rc<dyn Fn(&mut Settings)>, window: &mut Window, cx: &mut App) {
+    let was = crate::settings_risky::win_key_on(cx);
+    crate::settings::update(cx, |s| reset(s));
+    // (the Windows key's default is on: a reset that brings it back asks as its switch does, design 4.9)
+    crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
+    window.refresh();
+}
+
+/// Tells the Settings search of a row that is drawn by hand or left out now: its name and its explanation.
+pub(crate) fn note_for_search(p: &Palette, icon: rf_ui::IconName, title: &str, desc: Option<&str>) {
+    if crate::settings_view::collecting() {
+        let _ = crate::settings_view::card_body(p, icon, title.to_string().into(), desc.map(|d| d.to_string().into()), None);
+    }
+}
+
+/// A pane's row with the search told of it: for a row with a line that has to be read without asking for it (`note`), which the
+/// card builders have no place for.
+pub(crate) fn noted_row(p: &Palette, icon: rf_ui::IconName, row: crate::settings_panes::Row) -> AnyElement {
+    let desc: Vec<&str> = row.info.iter().chain(&row.note).map(|d| d.as_ref()).collect();
+    note_for_search(p, icon, &row.title, (!desc.is_empty()).then(|| desc.join("\n")).as_deref());
+    crate::settings_panes::row(p, row)
+}
+
+/// Whether a row that is hidden now has to be drawn all the same: the search is reading the pages, or the row called `title` is the
+/// result that was picked. A picked row stays until another one is, so that it does not go away when its highlight fades.
+pub(crate) fn wanted_by_search(p: &Palette, title: &str) -> bool {
+    /// What `found_mark` puts its highlight in: it only tells whether it did.
+    #[derive(Default)]
+    struct Probe {
+        style: gpui::StyleRefinement,
+        marked: bool,
+    }
+    impl Styled for Probe {
+        fn style(&mut self) -> &mut gpui::StyleRefinement {
+            &mut self.style
+        }
+    }
+    impl ParentElement for Probe {
+        fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+            self.marked |= elements.into_iter().count() > 0;
+        }
+    }
+    thread_local! {
+        static PICKED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    if crate::settings_view::collecting() {
+        return true;
+    }
+    if crate::settings_view::found_mark(title, p, Probe::default()).marked {
+        PICKED.with(|x| *x.borrow_mut() = title.to_string());
+    }
+    PICKED.with(|x| *x.borrow() == title)
 }
 
 /// The row's menu button, three dots in the card's right margin: drawn on hover only, so nothing moves when it comes, and the row's
@@ -1165,21 +1221,13 @@ fn menu_button(p: &Palette, row: RowMenu) -> AnyElement {
 pub(crate) fn open_row_menu(row: &RowMenu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
     use crate::fluent_menu::{Item, Menu, MenuIcon};
     let s = cx.global::<Settings>().clone();
-    let can_reset = row.reset.as_ref().is_some_and(|reset| {
-        let mut after = s.clone();
-        reset(&mut after);
-        Changes::of(&s).any(&row.fields) && !Changes::of(&after).any(&row.fields)
-    });
+    let can_reset = can_reset(&s, row);
     let reset = row.reset.clone();
     let mut items = vec![
         Item::action(reset_label(row.default.as_deref()), MenuIcon::Lucide(rf_ui::IconName::RotateCcw), move |window, cx| {
-            let was = crate::settings_risky::win_key_on(cx);
-            if let Some(reset) = reset.clone() {
-                crate::settings::update(cx, |s| reset(s));
+            if let Some(reset) = &reset {
+                put_back(reset, window, cx);
             }
-            // (the Windows key's default is on: a reset that brings it back asks as its switch does, design 4.9)
-            crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
-            window.refresh();
         })
         .enabled(can_reset),
     ];
@@ -1210,7 +1258,7 @@ pub(crate) fn reset_label(default: Option<&str>) -> String {
     }
 }
 
-/// The bar's tip: "Değiştirildi · varsayılan: Kapalı".
+/// The reset arrow's tip: "Değiştirildi · varsayılan: Kapalı".
 pub(crate) fn changed_tip(default: Option<&str>) -> String {
     match default {
         Some(word) => format!("{} · {} {word}", t!("Değiştirildi"), t!("varsayılan:")),
@@ -1688,6 +1736,18 @@ pub(crate) const MOVED_HERE: &[(crate::settings_nav::Sub, &str)] = &[
     (crate::settings_nav::Sub::DockRight, "Dock: sağ ada"),
     (crate::settings_nav::Sub::FilesCopy, "İşlemler ve bildirimler"),
     (crate::settings_nav::Sub::Scrolling, "Kaydırma ve fare"),
+    // (the categories of 2026-12-26)
+    (crate::settings_nav::Sub::ThemeStore, "Eklenti mağazası"),
+    (crate::settings_nav::Sub::AppearanceBars, "Görünüm"),
+    (crate::settings_nav::Sub::AppearanceSidebar, "Görünüm"),
+    (crate::settings_nav::Sub::AppearanceHome, "Görünüm"),
+    (crate::settings_nav::Sub::FilesThumbnails, "Listede görünenler"),
+    (crate::settings_nav::Sub::FilesDelete, "Dosyalar"),
+    (crate::settings_nav::Sub::FilesArchives, "Dosyalar"),
+    (crate::settings_nav::Sub::FileTypes, "Dosyalar"),
+    (crate::settings_nav::Sub::Aliases, "Dosyalar"),
+    (crate::settings_nav::Sub::Updates, "Sistem"),
+    (crate::settings_nav::Sub::Privacy, "Sistem"),
 ];
 
 /// The "Moved here from …" line of a page, while it is shown.
@@ -1755,6 +1815,38 @@ pub(crate) mod tests {
             }
             let want = (!kept).then(|| crate::settings_nav::drawn_on(place.page.unwrap()));
             assert_eq!(r::sub_of_field(f), want, "{f}");
+        }
+    }
+
+    /// The most settings a page may show at its top level (its own rows, not the ones under a switch).
+    const MOST_ON_A_PAGE: usize = 12;
+    /// The pages that were longer when the limit came, each with how many it had: a number may only go down, and a page that is
+    /// within the limit leaves the list.
+    const LONGER: &[(Page, usize)] = &[
+        (Page::DockApps, 20),
+        (Page::FilesView, 18),
+        (Page::Tabs, 18),
+        (Page::DockLook, 16),
+        (Page::DockTray, 16),
+        (Page::Dock, 15),
+        (Page::FilesLayout, 15),
+        (Page::AppearanceSidebar, 14),
+        (Page::FilesBehaviour, 14),
+    ];
+
+    /// What makes a page hard to read is many rows one after the other: a new setting goes under the one it needs, or to a page
+    /// where it fits, or the page is split.
+    #[test]
+    fn no_page_gets_longer_than_people_can_scan() {
+        for page in Page::ALL {
+            let rows = PLACEMENT.iter().filter(|p| p.page == Some(page) && matches!(p.role, Role::Hero | Role::Top)).count();
+            let was = LONGER.iter().find(|l| l.0 == page).map(|l| l.1);
+            let most = was.unwrap_or(MOST_ON_A_PAGE);
+            assert!(rows <= most, "{page:?} shows {rows} settings at its top level, and it may show {most}: put the new one under the setting it needs, or on another page, or split the page (docs/settings.md)");
+            if let Some(was) = was {
+                assert!(was > MOST_ON_A_PAGE, "{page:?} is within the limit: take it off LONGER");
+                assert_eq!(rows, was, "{page:?} got shorter: write {rows} in LONGER, so that it stays so");
+            }
         }
     }
 

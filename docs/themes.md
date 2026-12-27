@@ -1,7 +1,7 @@
 # Theme folders
 
 A theme folder can change the interface font, text size, colours and icons of folders and files. Pick one in
-Settings › Appearance › Theme folder; "Open the themes folder" there shows where they live
+Settings › Appearance › Theme and colors › Installed theme; "Open the themes folder" there shows where they live
 (`%APPDATA%\rustyfiles\themes\`, or the portable copy's own folder).
 
 ```
@@ -78,7 +78,7 @@ the row has `hover`, or the glass look's own highlight. `menu_hover_text` is the
 the text stays as it is. A command that cannot be chosen keeps its dimmed text.
 
 With Mica or HyperGlass as the background material, the backgrounds stay partly see-through;
-choose Settings › Appearance › Background material › Solid to see a theme's backgrounds as they are.
+choose Settings › Appearance › Glass › Window background › Solid to see a theme's backgrounds as they are.
 
 ### File names by type: `[[file_colors]]`
 
@@ -115,9 +115,9 @@ settings and every theme folder. Import settings on the other PC takes that file
 theme that is already there is left as it is. Files a theme cannot use (a readme, a folder of drafts) are left out,
 and the export names them; the limits are the store's, below.
 
-## Complete themes in the Add-ons store
+## Complete themes in the theme store
 
-The store accepts a single palette as before. For a bundle, point the same
+The store (Settings › Appearance › Theme store) accepts a single palette as before. For a bundle, point the same
 `file.url` at a file ending in `.zip` and set `file.sha256` to the digest of
 the whole ZIP. Put `theme.toml` at the archive root, without a wrapper directory.
 Keep at least one valid palette colour, a font or a text size. Icon PNGs are at most 1024 × 1024. Optional assets include `background.png`,
@@ -153,7 +153,7 @@ For a thumbnail before installation, the catalogue entry can carry an optional
 small JPEG (up to 64 KiB before encoding). Otherwise the store shows the colour
 strip. Keep the entire catalogue below 8 MiB. Test with a local
 `RUSTYFILES_THEMES_MANIFEST`, separate `RUSTYFILES_CONFIG_DIR` and unique
-`RUSTYFILES_INSTANCE`, then open `rustyfiles --settings=addons`.
+`RUSTYFILES_INSTANCE`, then open `rustyfiles --settings=appearance/themes`.
 
 ## Icons: `icons\`
 
@@ -174,7 +174,7 @@ this theme folder's pictures win and the pack fills what this folder does not de
 ## Themes from the community
 
 People share their themes in the theme-sharing channel of the [rustyfiles Discord](https://discord.gg/rustyfiles).
-Each theme goes in its own folder under `themes\` and pick it in Settings › Appearance › Theme folder.
+Each theme goes in its own folder under `themes\` and pick it in Settings › Appearance › Theme and colors › Installed theme.
 
 - [Catppuccin](https://discord.com/channels/1568794266015244319/1579612608552636537/1579626855357612043)
   (unofficial) by chip: every flavour and accent, 56 themes in one zip (the dark flavours come with their light variant: pick the light theme in Settings › Appearance).

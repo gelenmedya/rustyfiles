@@ -157,6 +157,8 @@ mod settings_cards;
 mod settings_changed;
 mod settings_keys;
 mod settings_overview;
+mod settings_panes;
+mod settings_preview;
 mod settings_related;
 mod settings_reset;
 mod settings_risky;

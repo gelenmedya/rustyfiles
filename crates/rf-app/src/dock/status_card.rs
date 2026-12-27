@@ -43,6 +43,11 @@ pub fn icon(which: Status) -> L {
     }
 }
 
+/// The card's title.
+pub(crate) fn title() -> &'static str {
+    t!("Ağ, ses, pil ve dil simgeleri")
+}
+
 /// What the card says under its title. (The sentence about the input language is a text of its own: it came later, and the first
 /// one keeps its translations.)
 fn desc() -> String {
@@ -108,12 +113,12 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                     })
             })
             .h(px(44.))
-            .pl(px(50.))
+            .pl(px(crate::settings_spec::NOTE_INDENT))
             .pr_4()
             .gap_3()
             .items_center()
             .border_t_1()
-            .border_color(p.border)
+            .border_color(crate::settings_panes::line(p))
             .child(Icon::new(icon(which)).size(icon::MD).text_color(if shown { p.text } else { p.text_secondary }))
             .child(div().flex_1().min_w_0().text_sm().text_color(if shown { p.text } else { p.text_secondary }).child(name(which)))
             .child(arrow(SharedString::from(format!("dock-status-up-{key}")), p, L::ArrowUp, t!("Yukarı taşı"), step(-1)))
@@ -124,7 +129,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                 }
             }))
     });
-    let inner = v_flex().child(card_body(p, L::ArrowUpDown, t!("Ağ, ses, pil ve dil simgeleri").into(), Some(desc().into()), None)).children(rows);
+    let inner = v_flex().child(card_body(p, L::ArrowUpDown, title().into(), Some(desc().into()), None)).children(rows);
     shell(p).child(if live { inner } else { inner.opacity(0.55) })
 }
 

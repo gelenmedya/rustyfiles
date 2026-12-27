@@ -9,6 +9,8 @@ use rf_core::openrules::{self, OpenRule};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::settings::{self, Settings};
+use crate::settings_panes;
+use crate::settings_spec::noted_row;
 use crate::settings_view::{button, card, card_body, section, shell, switch};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -163,12 +165,12 @@ fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_defau
     let key = ix * 1000 + pi;
     h_flex()
         .h(px(52.))
-        .pl(px(50.))
+        .pl(px(crate::settings_spec::NOTE_INDENT))
         .pr_4()
         .gap_3()
         .items_center()
         .border_t_1()
-        .border_color(p.border)
+        .border_color(crate::settings_panes::line(p))
         .child(Icon::new(L::AppWindow).size(icon::MD).text_color(p.text_secondary))
         .child(
             v_flex()
@@ -178,8 +180,8 @@ fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_defau
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(div().text_sm().child(openrules::program_label(path)))
-                        .when(is_default, |d| d.child(div().px_1p5().rounded(px(4.)).border_1().border_color(p.accent).text_xs().text_color(p.accent).child(t!("çift tıklama")))),
+                        .child(div().min_w_0().truncate().text_sm().child(openrules::program_label(path)))
+                        .when(is_default, |d| d.child(div().flex_shrink_0().px_1p5().rounded(px(4.)).border_1().border_color(p.accent).text_xs().text_color(crate::settings_panes::accent_on(p)).child(t!("çift tıklama")))),
                 )
                 .child(div().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(path.to_string())),
         )
@@ -216,22 +218,30 @@ fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_defau
 fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
     let (on, only, n) = (r.double_click, r.only_these, r.programs.len());
     let head = h_flex()
+        .flex_wrap()
+        .justify_end()
         .gap_2()
         .child(button(("or-exts", ix), p, t!("Uzantıları değiştir"), move |window, cx| ask_exts(Some(ix), window, cx)))
         .child(button(("or-del", ix), p, t!("Sil"), move |window, cx| delete_dialog(ix, window, cx)))
         .into_any_element();
     shell(p)
-        .child(card_body(p, L::FileType, openrules::exts_line(r).into(), Some(rule_line(r).into()), Some(head)))
+        .child(noted_row(
+            p,
+            L::FileType,
+            settings_panes::Row { title: openrules::exts_line(r).into(), info: None, note: Some(rule_line(r).into()), child: false, reset: None, control: head },
+        ))
         .children(r.programs.iter().enumerate().map(|(pi, path)| program_row(p, ix, pi, n, path, pi == 0 && on)))
         .child(
             h_flex()
                 .min_h(px(56.))
-                .pl(px(50.))
+                .pl(px(crate::settings_spec::NOTE_INDENT))
                 .pr_4()
+                .py_2()
                 .gap_2()
+                .flex_wrap()
                 .items_center()
                 .border_t_1()
-                .border_color(p.border)
+                .border_color(crate::settings_panes::line(p))
                 .child(button(("or-add", ix), p, t!("Program ekle…"), move |_, cx| pick_program(ix, cx)))
                 .child(button(("or-path", ix), p, t!("Yol yaz…"), move |window, cx| ask_program_path(ix, window, cx))),
         )
@@ -239,12 +249,12 @@ fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
         .child(
             h_flex()
                 .min_h(px(52.))
-                .pl(px(50.))
+                .pl(px(crate::settings_spec::NOTE_INDENT))
                 .pr_4()
                 .gap_3()
                 .items_center()
                 .border_t_1()
-                .border_color(p.border)
+                .border_color(crate::settings_panes::line(p))
                 .child(div().flex_1().min_w_0().text_sm().child(t!("Çift tıklamada ilk programla aç")))
                 .child(switch(("or-dbl", ix), p, on, move |_, cx| {
                     settings::update(cx, move |s| {
@@ -257,12 +267,12 @@ fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
         .child(
             h_flex()
                 .min_h(px(52.))
-                .pl(px(50.))
+                .pl(px(crate::settings_spec::NOTE_INDENT))
                 .pr_4()
                 .gap_3()
                 .items_center()
                 .border_t_1()
-                .border_color(p.border)
+                .border_color(crate::settings_panes::line(p))
                 .child(div().flex_1().min_w_0().text_sm().child(t!("\"Birlikte aç\" menüsünde yalnızca bu programları göster")))
                 .child(switch(("or-only", ix), p, only, move |_, cx| {
                     settings::update(cx, move |s| {
@@ -298,17 +308,20 @@ pub fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
         }),
     ));
     if s.open_rules.is_empty() {
-        out.push(
-            shell(p)
-                .child(card_body(
-                    p,
-                    L::Sparkles,
-                    t!("Henüz liste yok").into(),
-                    Some(t!("Örnek: .dll için önce dnSpy, sonra Ghidra. Çift tıklama dnSpy ile açar, Ghidra \"Birlikte aç\" menüsünde bir tık ötede durur.").into()),
-                    None,
-                ))
-                .into_any_element(),
+        // (nothing is set yet: the example has to be read, so it is no info button's)
+        let row = noted_row(
+            p,
+            L::Sparkles,
+            settings_panes::Row {
+                title: t!("Henüz liste yok").into(),
+                info: None,
+                note: Some(t!("Örnek: .dll için önce dnSpy, sonra Ghidra. Çift tıklama dnSpy ile açar, Ghidra \"Birlikte aç\" menüsünde bir tık ötede durur.").into()),
+                child: false,
+                reset: None,
+                control: div().into_any_element(),
+            },
         );
+        out.push(shell(p).child(row).into_any_element());
     } else {
         out.push(section(p, t!("Listeler")));
         for (i, r) in s.open_rules.iter().enumerate() {

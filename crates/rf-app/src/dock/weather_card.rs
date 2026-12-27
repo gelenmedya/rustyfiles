@@ -20,9 +20,15 @@ pub fn refusal_line_shown(switch_on: bool, permission: Permission) -> bool {
     switch_on && permission == Permission::Denied
 }
 
+/// The names of the settings of [`cards`], for the page that hides them while the Dock is off.
+pub(crate) fn titles() -> [&'static str; 2] {
+    [t!("Konumumu kullan"), t!("Fahrenheit kullan")]
+}
+
 /// The cards: the switch, and the refusal line after it when it applies.
 pub fn cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     let on = s.dock_weather_location;
+    crate::settings_panes::offer_back(&["dock_weather_location"]);
     let mut out = vec![card(
         p,
         L::MapPin,
@@ -44,6 +50,7 @@ pub fn cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
         ));
     }
     let fahrenheit = s.dock_weather_fahrenheit;
+    crate::settings_panes::offer_back(&["dock_weather_fahrenheit"]);
     out.push(card(
         p,
         L::Sun,

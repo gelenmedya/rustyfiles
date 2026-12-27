@@ -298,7 +298,7 @@ column by column, as Explorer's does), a Photos view that lays pictures out at t
 (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>), compact items like Explorer's compact view, grouping,
 a preview pane, search, colour tags, the Shelf, libraries, network shares, FTP and SFTP (a server's
 folders open in a tab). Details can be sorted by several columns: <kbd>Shift</kbd>+click a second
-heading. Thumbnails are kept on disk, so a folder opens faster the second time (Settings › Files).
+heading. Thumbnails are kept on disk, so a folder opens faster the second time (Settings › System › Performance).
 A Git status column. Folder sizes on demand: click "Calculate size"; they are remembered across restarts and can
 show size on disk. "Show disk usage" on a folder or drive lists what takes the space, biggest first,
 next to a treemap you can click through, and finds files with the same content so the extra copies
@@ -426,8 +426,8 @@ Settings › Add-ons has more, installed the same way. Made by us (MIT):
 - **inalterm**: a GPU terminal for Windows, experimental ([source](https://github.com/gelenmedya/inalterm)).
 
 Add-ons from the community are listed beside them, each marked Community, with its source. The page
-is a store: a list whose rows open for details, with a Themes part that installs a colour theme and
-applies it.
+is a store: a list whose rows open for details. Colour themes have a store of their own, Settings ›
+Appearance › Theme store, which installs and applies them.
 
 ## On Windows: HyperGlass (GPU only), the Dock and the desktop
 

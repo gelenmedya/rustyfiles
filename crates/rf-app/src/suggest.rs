@@ -814,7 +814,7 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
         let control = if item == Item::Archives {
             crate::settings_view::button("qs-archives", p, t!("Seç"), |_, cx| turn(Item::Archives, true, cx))
         } else {
-            crate::settings_view::switch(("qs", item as usize), p, on, move |window, cx| {
+            crate::settings_view::worded_switch(("qs", item as usize), p, on, move |window, cx| {
                 turn_asked(item, !on, window, cx);
                 window.refresh();
             })

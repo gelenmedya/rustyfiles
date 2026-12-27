@@ -144,7 +144,7 @@ impl Form for CommandEditor {
         let browse = crate::settings_view::button("browse-command-icon", &p, labels.browse,
             move |window, cx| pick_icon(icon.clone(), window, cx));
         let editor = cx.weak_entity();
-        let switch = crate::settings_view::switch("command-in-menu", &p, self.in_menu, move |_, cx| {
+        let switch = crate::settings_view::worded_switch("command-in-menu", &p, self.in_menu, move |_, cx| {
             let _ = editor.update(cx, |dialog, cx| {
                 dialog.form.in_menu = !dialog.form.in_menu;
                 cx.notify();

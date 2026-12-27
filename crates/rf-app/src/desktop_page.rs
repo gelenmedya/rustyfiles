@@ -19,7 +19,9 @@ use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 
 use crate::dock::parts::{self, Part};
 use crate::settings::Settings;
-use crate::settings_view::{card_body, dropdown, section, shell};
+use crate::settings_panes;
+use crate::settings_spec::{Changes, RowMenu, card_for, note_for_search, reset_of};
+use crate::settings_view::{dropdown, section};
 use crate::t;
 use crate::theme::Palette;
 
@@ -247,17 +249,17 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 
 // ---------------------------------------------------------------- the page
 
-/// The page: the intro, the lines that say whose is whose, then the sections.
+/// The page: its sections. (What the desktop is and whose is whose is behind the info buttons, [`info_of`].)
 pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
-    let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
-    let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
+    let mut out: Vec<AnyElement> = Vec::new();
+    let changes = Changes::of(s);
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {
-            out.push(row(p, s, &e));
+            out.push(row(p, s, &e, &changes));
         }
         if sec == Section::Icons && !parts::runs(s, Part::Desktop) {
-            out.push(div().pt_1().text_xs().text_color(p.text_secondary).child(kept_line()).into_any_element());
+            out.push(crate::settings_view::shell(p).pl(px(crate::settings_spec::NOTE_INDENT)).pr_4().py_2().text_xs().text_color(p.text_secondary).child(kept_line()).into_any_element());
         }
     }
     out
@@ -271,15 +273,55 @@ pub(crate) fn switch_of(s: &Settings, field: &str) -> Option<(bool, fn(&mut Sett
     Some((get(s), set))
 }
 
-fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
+/// What the info button of an entry says: nothing for one whose name says it all.
+fn info_of(e: &Entry) -> Option<String> {
+    match e.field {
+        "shell_desktop_cover" => Some([intro(), e.desc, parts::desktop_comes_with_the_dock()].join("\n\n")),
+        "desktop_show_icons" => Some([e.desc, whose_line(), layout_line()].join("\n\n")),
+        "desktop_icon_this_pc" | "desktop_icon_user_files" | "desktop_icon_network" | "desktop_icon_recycle_bin" => None,
+        _ => Some(e.desc.to_string()),
+    }
+}
+
+/// What the row's … menu and reset arrow know of an entry.
+fn row_menu(e: &Entry) -> RowMenu {
+    let mut path = vec![t!("Ayarlar")];
+    path.extend(crate::settings_view::path_sources(crate::settings_nav::Sub::Desktop).into_iter().map(crate::i18n::t));
+    path.push(e.title);
+    let d = Settings::default();
+    let control = e.control;
+    RowMenu {
+        id: e.id,
+        fields: vec![e.field],
+        path,
+        default: match control {
+            Control::Choice(get, _) => choice_labels().into_iter().find(|(v, _)| *v == get(&d)).map(|(_, l)| l),
+            Control::Radius(get, _) => radius_labels().into_iter().find(|(v, _)| *v == get(&d)).map(|(_, l)| l),
+            Control::Switch(get, _) => Some(if get(&d) { t!("Açık") } else { t!("Kapalı") }.to_string()),
+        },
+        reset: Some(std::rc::Rc::new(move |s: &mut Settings| {
+            let d = Settings::default();
+            match control {
+                Control::Choice(get, set) => set(s, get(&d)),
+                Control::Radius(get, set) => set(s, get(&d)),
+                Control::Switch(get, set) => set(s, get(&d)),
+            }
+        })),
+    }
+}
+
+fn row(p: &Palette, s: &Settings, e: &Entry, changes: &Changes) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
     };
-    // (the card notes its title and description for the Settings search)
-    shell(p).child(card_body(p, e.icon, e.title.into(), Some(e.desc.into()), Some(control))).into_any_element()
+    note_for_search(p, e.icon, e.title, Some(e.desc));
+    let menu = row_menu(e);
+    let reset = reset_of(p, s, &menu, changes);
+    let row = settings_panes::Row { title: e.title.into(), info: info_of(e).map(Into::into), note: None, child: false, reset, control };
+    card_for(p, menu, settings_panes::row(p, row)).into_any_element()
 }
 
 #[cfg(test)]

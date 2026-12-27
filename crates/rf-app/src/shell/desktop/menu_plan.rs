@@ -185,11 +185,11 @@ pub struct BgCtx {
     pub icons_forced_hidden: bool,
     /// A wallpaper slideshow is running: "Next desktop background" is offered, as in Windows' own menu (issue 206).
     pub slideshow: bool,
-    /// Settings › Context menu turned "Refresh" off.
+    /// Settings › File actions › Right-click menu turned "Refresh" off.
     pub hide_refresh: bool,
     /// The same for its "Sort" switch (issue 5203).
     pub hide_sort: bool,
-    /// Settings › Context menu turned "Open in terminal" off.
+    /// Settings › File actions › Right-click menu turned "Open in terminal" off.
     pub hide_terminal: bool,
 }
 

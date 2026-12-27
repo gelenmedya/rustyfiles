@@ -7,6 +7,8 @@ use rf_core::organize::summary::summary;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use super::{Organizer, Problem};
+use crate::settings_panes;
+use crate::settings_spec::noted_row;
 use crate::settings_view::{button, card, card_body, section, shell, switch};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -39,7 +41,8 @@ fn problem_card(p: &Palette, problem: &Problem, blocked: bool) -> AnyElement {
         .border_color(p.danger)
         .child(
             h_flex()
-                .px_4()
+                .pl(px(crate::settings_spec::NOTE_INDENT))
+                .pr_4()
                 .py_3()
                 .gap_4()
                 .items_center()
@@ -59,11 +62,11 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
     shell(p)
         .child(
             h_flex()
-                .px_4()
+                .pl(px(crate::settings_spec::NOTE_INDENT))
+                .pr_4()
                 .pt_3()
                 .gap_4()
                 .items_start()
-                .child(Icon::new(L::FolderCog).size(icon::LG).align_first_line().text_color(if on { p.text } else { p.text_tertiary }))
                 .child(
                     v_flex()
                         .flex_1()
@@ -73,8 +76,8 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).when(!on, |d| d.text_color(p.text_tertiary)).child(r.name.clone()))
-                                .when(r.auto, |d| d.child(div().px_1p5().rounded(px(4.)).border_1().border_color(p.accent).text_xs().text_color(p.accent).child(t!("otomatik")))),
+                                .child(div().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).when(!on, |d| d.text_color(p.text_tertiary)).child(r.name.clone()))
+                                .when(r.auto, |d| d.child(div().px_1p5().rounded(px(4.)).border_1().border_color(p.accent).text_xs().text_color(crate::settings_panes::accent_on(p)).child(t!("otomatik")))),
                         )
                         .child(div().text_xs().text_color(p.text_secondary).child(words))
                         .child(
@@ -101,8 +104,9 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                 .px_4()
                 .pt_2()
                 .pb_3()
-                .pl(px(50.))
+                .pl(px(crate::settings_spec::NOTE_INDENT))
                 .gap_2()
+                .flex_wrap()
                 .items_center()
                 .child(button(("org-run", id as usize), p, t!("Şimdi çalıştır"), move |window, cx| super::run_rule_now(id, window, cx)))
                 .child(button(("org-edit", id as usize), p, t!("Kuralı değiştir"), move |window, cx| super::edit_rule(Some(id), None, window, cx)))
@@ -163,18 +167,23 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if rules.is_empty() {
         out.push(
             shell(p)
-                .child(card_body(
+                .child(noted_row(
                     p,
                     L::Sparkles,
-                    t!("Henüz kural yok").into(),
-                    Some(t!("Bir klasör seçin, hangi dosyalara bakacağını yazın ve nereye gideceklerini belirleyin. Hiçbir kural siz kaydedene kadar oluşmaz.").into()),
-                    Some(button("org-starter", p, t!("Örnek kuralı dene"), |window, cx| super::edit_rule(None, Some(super::starter_rule()), window, cx))),
+                    settings_panes::Row {
+                        title: t!("Henüz kural yok").into(),
+                        info: None,
+                        note: Some(t!("Bir klasör seçin, hangi dosyalara bakacağını yazın ve nereye gideceklerini belirleyin. Hiçbir kural siz kaydedene kadar oluşmaz.").into()),
+                        child: false,
+                        reset: None,
+                        control: button("org-starter", p, t!("Örnek kuralı dene"), |window, cx| super::edit_rule(None, Some(super::starter_rule()), window, cx)),
+                    },
                 ))
                 .child(
                     div()
                         .px_4()
                         .pb_3()
-                        .pl(px(50.))
+                        .pl(px(crate::settings_spec::NOTE_INDENT))
                         .text_xs()
                         .text_color(p.text_secondary)
                         .child(t!("Örnek: İndirilenler klasöründeki resimler Resimler\\{year}\\{month} klasörüne gitsin.")),

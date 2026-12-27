@@ -12,7 +12,9 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::dock::size_live as live;
 
 use crate::settings::{self, Settings};
-use crate::settings_view::{SliderSpec, button, card as setting_card, hg_focus, slider_dragged, slider_for, slider_frozen, switch};
+use crate::settings_panes;
+use crate::settings_spec::{changed_tip, note_for_search};
+use crate::settings_view::{SliderSpec, hg_focus, slider_dragged, slider_for, slider_frozen, switch};
 use crate::t;
 use crate::theme::Palette;
 
@@ -86,11 +88,16 @@ fn shown_pct(s: &Settings, f: Follower) -> u8 {
     }
 }
 
+/// The names of the two rows, for the page that hides them while the Dock is off.
+pub(crate) fn titles() -> [&'static str; 2] {
+    [side().title, other_monitors().title]
+}
+
 /// Renders the "Side islands size" card and the other monitors' size card on the Dock settings page (directly below `Dock size`).
 pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let side = follower_card(p, s, side(), cx);
     let other = follower_card(p, s, other_monitors(), cx);
-    v_flex().w_full().gap_2().child(side).child(other).into_any_element()
+    crate::settings_view::row_shell(p).child(side).child(div().w_full().border_t_1().border_color(settings_panes::line(p)).child(other)).into_any_element()
 }
 
 fn follower_card(p: &Palette, s: &Settings, f: Follower, cx: &mut App) -> AnyElement {
@@ -121,27 +128,9 @@ fn follower_card(p: &Palette, s: &Settings, f: Follower, cx: &mut App) -> AnyEle
         slider_frozen(p, pos, live::POSITIONS)
     };
 
-    let reset_btn: AnyElement = if slider_live {
-        button(f.reset_id, p, t!("Sıfırla"), move |_, cx| {
-            if (f.size)(cx.global::<Settings>()) != 100 {
-                settings::update(cx, move |s| (f.set_size)(s, 100));
-            }
-        })
-    } else {
-        div()
-            .h(px(30.))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded(crate::theme::RADIUS_SM)
-            .border_1()
-            .border_color(p.border)
-            .text_sm()
-            .text_color(p.text_secondary)
-            .opacity(0.45)
-            .child(t!("Sıfırla"))
-            .into_any_element()
-    };
+    let reset = (slider_live && (f.size)(s) != 100).then(|| {
+        settings_panes::reset_arrow(f.reset_id, p, changed_tip(Some(&crate::i18n::pct(100.))), move |_, cx| settings::update(cx, move |s| (f.set_size)(s, 100)))
+    });
 
     let next_same = !same;
     let same_toggle: AnyElement = if live_dock {
@@ -150,10 +139,18 @@ fn follower_card(p: &Palette, s: &Settings, f: Follower, cx: &mut App) -> AnyEle
         div().opacity(0.45).child(switch(f.switch_id, p, same, |_, _| {})).into_any_element()
     };
 
+    // (the switch first, and the slider only for a size of its own: at 340 px the two do not fit side by side)
     let control = v_flex()
         .gap_1p5()
         .items_end()
         .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child(f.same_label))
+                .child(same_toggle),
+        )
+        .children((!same).then(|| {
             h_flex()
                 .gap_3()
                 .items_center()
@@ -168,22 +165,16 @@ fn follower_card(p: &Palette, s: &Settings, f: Follower, cx: &mut App) -> AnyEle
                         .when(!slider_live, |d| d.opacity(0.5))
                         .child(crate::i18n::pct(f32::from(pct))),
                 )
-                .child(reset_btn),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().text_xs().text_color(p.text_secondary).child(f.same_label))
-                .child(same_toggle),
-        )
+        }))
         .into_any_element();
 
-    let el = setting_card(p, L::Maximize, f.title, Some(f.desc), control);
+    // (its name says it all: the description is for the search)
+    note_for_search(p, L::Maximize, f.title, Some(f.desc));
+    let row = settings_panes::row(p, settings_panes::Row { title: f.title.into(), info: None, note: None, child: false, reset, control });
     if live_dock {
-        el
+        row
     } else {
-        div().opacity(0.55).child(el).into_any_element()
+        div().w_full().opacity(0.55).child(row).into_any_element()
     }
 }
 

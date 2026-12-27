@@ -20,12 +20,16 @@ pub fn related(sub: Sub) -> &'static [(Sub, &'static str)] {
         Sub::FilesArchives => &[(Sub::ContextMenu, "Tüm komutları göster")],
         // (the preview's folder size is a Folder sizes setting since the three met there, design 1.4.7)
         Sub::FilesPreview => &[(Sub::LookWindow, "DirectLook: Boşlukla önizleme"), (Sub::FilesSizes, "Klasör boyutu yalnızca istenince")],
-        Sub::FilesBehaviour => &[(Sub::FilesSizes, "Üzerine gelince klasör boyutlarını hesapla")],
+        Sub::FilesBehaviour => &[(Sub::FilesSizes, "Üzerine gelince klasör boyutlarını hesapla"), (Sub::AppearanceHome, "Bu bilgisayar yerine Ana Sayfayı aç")],
         Sub::FileSearch => &[(Sub::HyperSearch, "Web araması"), (Sub::FilesSizes, "Klasör boyutlarını Everything'den al")],
         Sub::FilesSizes => &[(Sub::FileSearch, "rustyfiles'ın ad dizini (hızlı)")],
         Sub::AppearanceWindow => &[(Sub::AppearanceGlass, "Düz Dock (camsız)")],
-        // (design 1.13: the other two of the five "compact" places, and the Dock's tray, whose homes are their own pages)
-        Sub::AppearanceText => &[(Sub::FilesView, "Sıkışık öğeler"), (Sub::AppearanceWindow, "Kompakt menüler"), (Sub::DockRight, "Tepsi simgeleri sık dursun")],
+        // (design 1.13: the other "compact" places, the sidebar's sizes and the Dock's tray, whose homes are their own pages)
+        Sub::AppearanceText => &[
+            (Sub::AppearanceSidebar, "Kenar çubuğunda yazı boyutu"),
+            (Sub::AppearanceSidebar, "Kenar çubuğu satırları"),
+            (Sub::FilesView, "Sıkışık öğeler"), (Sub::AppearanceWindow, "Kompakt menüler"), (Sub::DockRight, "Tepsi simgeleri sık dursun"),
+        ],
         // (design 1.2.2: the two other places glass is, whose homes are elsewhere)
         Sub::AppearanceGlass => &[(Sub::DockAltTab, "Değiştiricinin arkasında cam"), (Sub::WindowsDialogs, "Aç / Kaydet penceresinde de HyperGlass")],
         Sub::DockGeneral => &[(Sub::Desktop, "Masaüstü simgelerini göster")],

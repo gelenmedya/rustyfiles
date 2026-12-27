@@ -1166,7 +1166,7 @@ impl FolderView {
             v.push(Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(me, |v, _, cx| v.toggle_hidden(cx))).checked(show_hidden).hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)));
         }
         v.push(Item::Separator);
-        // (the switch under Settings › Context menu takes it out of the background's menu too, issue 2335; the tab's menu keeps it)
+        // (the switch under Settings › File actions › Right-click menu takes it out of the background's menu too, issue 2335; the tab's menu keeps it)
         if mp.terminal && can_open_terminal(dir) {
             let d = dir.to_path_buf();
             v.push(with_admin_terminal(

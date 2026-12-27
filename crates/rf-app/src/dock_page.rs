@@ -11,15 +11,18 @@
 //! description for the index), so the page and the index cannot drift apart. The list itself is plain data and is tested without a
 //! window: no setting left out, none twice, every switch wired to its own field, the dependency on the dock.
 
-use rf_ui::{Icon, IconName as L, tokens::icon};
+use rf_ui::IconName as L;
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
 use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
-use crate::settings_spec::{Changes, Needs, RowMenu, RowState, card_for, dimmed, inert_switch, inert_value, note_line, reason_line};
-use crate::settings_view::{SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_for, sw};
+use crate::settings_panes;
+use crate::settings_spec::{
+    Changes, NOTE_INDENT, Needs, RowMenu, RowState, card_for, changed_tip, dimmed, inert_switch, inert_value, note_for_search, note_line, reason_line, reset_of, wanted_by_search,
+};
+use crate::settings_view::{SliderSpec, button, dropdown, dropdown_with_disabled, hg_focus, section, slider_dragged, slider_for, sw};
 use crate::t;
 use crate::theme::Palette;
 
@@ -81,7 +84,7 @@ impl Section {
             Section::AltTab => t!("Alt+Tab"),
             Section::HyperTask => t!("HyperTask"),
             Section::Keys => t!("Windows kabuğuyken"),
-            Section::Tray => t!("Tepsi, saat ve denetim merkezi"),
+            Section::Tray => t!("Tepsi ve saat"),
         }
     }
 }
@@ -236,7 +239,7 @@ fn dock_rows() -> Vec<Entry> {
             dock,
             L::ChevronsUpDown,
             t!("Yan adalar Dock kadar yüksek olsun"),
-            Some(t!("Sol ve sağ ada orta adayla aynı yükseklikte çizilir. Kapalıyken daha alçaktırlar. Dock bir pencere büyütüldüğü için inceldiğinde üçü de ince olur.")),
+            None,
             Control::Switch(|s| s.dock_side_tall, |s, v| s.dock_side_tall = v),
         ),
         e(
@@ -246,7 +249,7 @@ fn dock_rows() -> Vec<Entry> {
             dock,
             L::PanelRight,
             t!("Dock'un yeri"),
-            Some(t!("Dock'un hangi ekran kenarında duracağı. Yan kenarda adalar üstte, ortada ve altta durur.")),
+            None,
             // (a place, not a yes or no: it was the switch "Dock on the right edge", off for the bottom; design 2.3)
             Control::Pick(position_of, set_position, position_choices),
         ),
@@ -347,7 +350,7 @@ fn dock_rows() -> Vec<Entry> {
             Needs::AutoHide,
             L::Timer,
             t!("Gizlenmeden önce bekleme"),
-            Some(t!("Otomatik gizleme açıkken imleç Dock'tan ayrıldıktan sonra ne kadar beklenip saklanacağı.")),
+            None,
             Control::Pick(|s| s.dock_autohide_delay, |s, v| s.dock_autohide_delay = v, autohide_delay_choices),
         ),
         e(
@@ -531,7 +534,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::Square,
             t!("Köşe yuvarlaklığı"),
-            Some(t!("Dock'un adalarının köşeleri.")),
+            None,
             Control::Pick(|s| s.dock_corner_radius, |s, v| s.dock_corner_radius = v, radius_choices),
         ),
         e(
@@ -551,7 +554,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::CaseSensitive,
             t!("İkonların altında adlar"),
-            Some(t!("Ortadaki adada her uygulamanın adı ikonunun altında yazar.")),
+            None,
             Control::Switch(|s| s.dock_labels, |s, v| s.dock_labels = v),
         ),
         e(
@@ -581,7 +584,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::Palette,
             t!("Etkin uygulamanın çizgisinde vurgu rengi"),
-            Some(t!("Öndeki pencerenin simgesinin altındaki çizgi Windows'un vurgu rengiyle çizilir.")),
+            None,
             Control::Switch(|s| s.dock_active_accent, |s, v| s.dock_active_accent = v),
         ),
         e(
@@ -611,7 +614,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::Gauge,
             t!("Animasyon hızı"),
-            Some(t!("Dock'un hareketlerinin hızı: simgelerin büyümesi, yerine kayması, Dock'un incelip kalınlaşması ve gizlenirken kayması.")),
+            None,
             Control::Pick(|s| s.dock_animation_speed, |s, v| s.dock_animation_speed = v, animation_speed_choices),
         ),
         // (the name of the setting is still `dock_start_grow`: it was the Start panel's, and now every panel's)
@@ -632,7 +635,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::Lock,
             t!("Simgeleri kilitle"),
-            Some(t!("Dock'taki simgeler sürüklenince yer değiştirmez; yanlışlıkla bozulmaz.")),
+            None,
             Control::Switch(|s| s.dock_lock_icons, |s, v| s.dock_lock_icons = v),
         ),
         e(
@@ -754,7 +757,7 @@ fn start_rows() -> Vec<Entry> {
             dock,
             L::LayoutGrid,
             t!("Daha yuvarlak Başlat logosu"),
-            Some(t!("Başlat düğmesindeki logonun dış köşeleri belirgin biçimde yuvarlatılır.")),
+            None,
             Control::Switch(|s| s.dock_start_logo_round, |s, v| s.dock_start_logo_round = v),
         ),
         e(
@@ -784,7 +787,7 @@ fn start_rows() -> Vec<Entry> {
             dock,
             L::Maximize2,
             t!("Başlat'ın boyutu"),
-            Some(t!("Başlat panelinin genişliği ve yüksekliği. Büyüdükçe yan yana ve alt alta daha çok sabitlenmiş uygulama sığar; ekranda yer yoksa panel ekrana sığdığı kadar yüksek olur.")),
+            None,
             Control::Pick(|s| s.dock_start_size, |s, v| s.dock_start_size = v, start_size_choices),
         ),
         // (issue 3196: only Restart and Shut down ask for confirmation)
@@ -858,7 +861,7 @@ fn start_rows() -> Vec<Entry> {
             dock,
             L::SunMoon,
             t!("Renkli hava durumu"),
-            Some(t!("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.")),
+            None,
             Control::Switch(|s| s.dock_weather_colors, |s, v| s.dock_weather_colors = v),
         ),
     ]
@@ -897,7 +900,7 @@ fn apps_rows() -> Vec<Entry> {
             Needs::HyperIsland,
             L::EyeOff,
             t!("Tam ekranda şarkı değişimini gizle"),
-            Some(t!("Tam ekran bir oyun ya da uygulama öndeyken yeni bir şarkı başladığında HyperIsland açılmaz; tam ekrandan çıkınca şarkı bildirimleri yine görünür.")),
+            None,
             Control::Switch(|s| s.dock_hyperisland_hide_music_fullscreen, |s, v| s.dock_hyperisland_hide_music_fullscreen = v),
         ),
         e(
@@ -907,7 +910,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::AppWindow,
             t!("Simge üzerinde pencere önizlemesi"),
-            Some(t!("Dock'taki çalışan bir uygulamanın simgesinde fareyi bir an bekletince, o uygulamanın pencereleri canlı küçük resimlerle üstte görünür: pencereye tıklayınca öne gelir, x pencereyi kapatmasını ister.")),
+            None,
             Control::Switch(|s| s.dock_hover_previews, |s, v| s.dock_hover_previews = v),
         ),
         e(
@@ -917,7 +920,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Maximize,
             t!("Önizleme boyutu"),
-            Some(t!("Dock'taki bir uygulamanın üzerine gelince açılan pencere önizlemeleri.")),
+            None,
             Control::Pick(|s| s.dock_preview_size, |s, v| s.dock_preview_size = v, preview_choices),
         ),
         e(
@@ -927,7 +930,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Timer,
             t!("Önizleme kapanma gecikmesi"),
-            Some(t!("İmleç simgeden veya önizlemeden ayrıldıktan sonra önizlemenin ne kadar açık kalacağı.")),
+            None,
             Control::PickU16(|s| s.dock_preview_close_ms, |s, v| s.dock_preview_close_ms = v, preview_close_choices),
         ),
         e(
@@ -937,7 +940,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::ArrowDownToLine,
             t!("Önizlemeyi Dock'a yaklaştır"),
-            Some(t!("Pencere önizlemeleri Dock'un hemen üstünde, büyüyen simgeye değmeden açılır. Kapalıyken diğer açılır pencereler kadar yukarıda durur.")),
+            None,
             Control::Switch(|s| s.dock_preview_near, |s, v| s.dock_preview_near = v),
         ),
         e(
@@ -947,7 +950,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::X,
             t!("Önizlemede orta tıkla pencereyi kapat"),
-            Some(t!("Pencere önizlemesinde bir pencerenin üzerine farenin orta tuşuyla (tekerlek) tıklamak, Windows görev çubuğundaki gibi o pencereyi kapatmasını ister.")),
+            None,
             Control::Switch(|s| s.dock_preview_middle_close, |s, v| s.dock_preview_middle_close = v),
         ),
         e(
@@ -1027,7 +1030,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Columns2,
             t!("Sabitlenenlerle çalışanlar arasında ayırıcı"),
-            Some(t!("Sabitlenmiş uygulamalarla sabitlenmemiş çalışan uygulamalar arasına bir çizgi konur.")),
+            None,
             Control::Switch(|s| s.dock_running_divider, |s, v| s.dock_running_divider = v),
         ),
         e(
@@ -1057,7 +1060,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Trash,
             t!("Geri Dönüşüm Kutusu'nu gizle"),
-            Some(t!("Orta adanın sonundaki Geri Dönüşüm Kutusu simgesi gösterilmez.")),
+            None,
             Control::Switch(|s| s.dock_hide_recycle_bin, |s, v| s.dock_hide_recycle_bin = v),
         ),
         e(
@@ -1067,7 +1070,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::FolderDown,
             t!("İndirilenler'i gizle"),
-            Some(t!("Orta adanın sonundaki İndirilenler simgesi gösterilmez.")),
+            None,
             Control::Switch(|s| s.dock_hide_downloads, |s, v| s.dock_hide_downloads = v),
         ),
         e(
@@ -1077,7 +1080,7 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Activity,
             t!("Dock'ta Görev Yöneticisi"),
-            Some(t!("Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.")),
+            None,
             Control::Switch(|s| s.dock_show_task_manager, |s, v| s.dock_show_task_manager = v),
         ),
         e(
@@ -1159,7 +1162,7 @@ fn tray_rows() -> Vec<Entry> {
             Needs::TrayHost,
             L::LayoutGrid,
             t!("Tepsi simgeleri sık dursun"),
-            Some(t!("Tepsi simgelerinin arası daralır. ^ paneli yerine her simgeyi göstermek için yukarıdaki anahtarı kullanın.")),
+            None,
             Control::Switch(|s| s.dock_tray_compact, |s, v| s.dock_tray_compact = v),
         ),
         e(
@@ -1179,7 +1182,7 @@ fn tray_rows() -> Vec<Entry> {
             Needs::TrayHost,
             L::ChevronUp,
             t!("Gizli simge okunu sola al"),
-            Some(t!("Taşma okunu (^) sabitlenmiş tepsi simgelerinin sağından soluna taşır.")),
+            None,
             Control::Switch(|s| s.dock_tray_chevron_left, |s, v| s.dock_tray_chevron_left = v),
         ),
         e(
@@ -1310,7 +1313,7 @@ fn tray_rows() -> Vec<Entry> {
             dock,
             L::Clock,
             t!("Saatte saniyeleri göster"),
-            Some(t!("Dock'un saati saniyeleri de gösterir; saat o zaman dakikada bir değil, saniyede bir yeniden çizilir.")),
+            None,
             Control::Switch(|s| s.dock_clock_seconds, |s, v| s.dock_clock_seconds = v),
         ),
         e(
@@ -1616,18 +1619,18 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
         .items_center()
         .child(slider)
         .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(format!("{val}%")))
-        .child(button("dock-opacity-reset", p, t!("Sıfırla"), |_, cx| {
-            if cx.global::<Settings>().dock_opacity.is_some() {
-                settings::update(cx, |s| s.dock_opacity = None);
-            }
-        }))
         .into_any_element()
 }
 
-/// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
-/// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
-/// the caller (it needs the app's focus handles); without one the row shows the value.
+/// The page: its sections. While the Dock is off each page has one row that turns it on in place of its settings; a setting that
+/// belongs to another one shows while that one is on. The search reads them all either way, and one picked there is drawn too.
+/// `size_slider` is the size row's slider, built by the caller (it needs the app's focus handles); without one the row shows the value.
 pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+    page_rows(p, s, size_slider, side_card, opacity_slider, crate::settings_view::collecting())
+}
+
+/// [`page`]; `all`: with the rows that are hidden now.
+fn page_rows(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>, all: bool) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
     let s = if shell_holds_dock && !s.dock_enabled {
@@ -1636,32 +1639,25 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
     } else {
         s
     };
-    let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()];
+    let mut out: Vec<AnyElement> = Vec::new();
     let mut size_slider = size_slider;
     let mut side_card = side_card;
     let mut opacity_slider = opacity_slider;
-    // (the file as a table once for the page: every row's Modified bar compares its field with the default)
+    // (the file as a table once for the page: every row's reset arrow compares its field with the default)
     let changes = Changes::of(s);
+    let shown = |visible: bool, title: &str| all || visible || wanted_by_search(p, title);
     // (the HyperTask add-on's row is drawn on its own page, `rows_of`)
-    for (sec, rows) in grouped(&entries()).into_iter().filter(|(sec, _)| !matches!(sec, Section::HyperTask | Section::Keys)) {
+    let every = entries();
+    for (sec, rows) in grouped(&every).into_iter().filter(|(sec, _)| !matches!(sec, Section::HyperTask | Section::Keys)) {
         crate::settings_view::part_at(out.len(), sec.sub());
-        // (a section whose first setting starts a group has the group's heading on top, not the section's as well)
-        if !rows.first().is_some_and(|e| group_heading(e.field).is_some()) {
-            out.push(section(p, sec.title()));
+        if !s.dock_enabled && !all && sec != Section::Dock {
+            out.push(dock_needed(p, sec, &rows));
         }
-        // (FAQ D2, "dock from glass to acrylic": the islands have no Acrylic of their own, the one bar has)
-        if sec == Section::Glass {
-            out.push(div().pb_1().text_sm().text_color(p.text_secondary).child(t!("Dock'un adaları cam ya da düz olur. Akrilik, tek çubuğun bir görünüşüdür: “Tek çubuğun görünüşü” içinde “Bulanık (Akrilik)” (Dock'un görünüşü).")).into_any_element());
-        }
-        let mut rows = rows.into_iter().peekable();
-        while let Some(e) = rows.next() {
-            // (both only change the thin dock: issue 3834's switch is shown with it, as the hover one is)
-            if (e.field == "dock_keep_thin_on_hover" || e.field == "dock_thin_when_idle") && !s.dock_thin_when_maximized {
-                continue;
-            }
-            if let Some(heading) = group_heading(e.field) {
-                out.push(section(p, heading));
-            }
+        // (the other pages' names say what their sections are; on the Glass page the Dock's rows are a group among others)
+        let mut heading = (sec == Section::Glass).then(|| sec.title());
+        for e in rows {
+            // (before the row is looked at: a hidden first row leaves its group's name to the next one)
+            heading = group_heading(e.field).or(heading);
             let slider = if matches!(e.control, Control::Size(..)) {
                 size_slider.take()
             } else if matches!(e.control, Control::Opacity(..)) {
@@ -1669,48 +1665,133 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             } else {
                 None
             };
-            out.push(row(p, s, &e, slider, shell_holds_dock, &changes));
+            if shown(is_shown(&e, s, &every), e.title) {
+                if let Some(heading) = heading.take() {
+                    out.push(section(p, heading));
+                }
+                out.push(row(p, s, &e, slider, shell_holds_dock, &changes));
+            }
             if e.field == "dock_size"
                 && let Some(card) = side_card.take()
+                && (s.dock_enabled || all || crate::dock::side_card::titles().into_iter().any(|t| wanted_by_search(p, t)))
             {
                 out.push(card);
             }
             // what the one switch brings, each part with its own switch mirrored from its home (design 1.3.1, 6.1, M28): where the
             // file holds a part off, its switch shows it off (the "Turn all on" line these replace)
-            if e.field == "dock_enabled" {
+            if e.field == "dock_enabled" && s.dock_enabled {
                 out.extend(takes_over(p, s, shell_holds_dock));
             }
             // the weather from the PC's position belongs with the weather city: its card (`dock/weather_card.rs`, a switch and Windows' own
             // permission, which an entry cannot show) follows that row directly instead of standing at the end of the page
-            if e.field == "dock_weather_city" {
+            if e.field == "dock_weather_city" && (s.dock_enabled || all || crate::dock::weather_card::titles().into_iter().any(|t| wanted_by_search(p, t))) {
                 out.extend(crate::dock::weather_card::cards(p, s));
             }
             // what our control centre shows: a list too, so a card of its own (`dock/cc_card.rs`) right under the switch that chooses
-            // our control centre; inert while the Dock is off or Windows' own quick settings are chosen
+            // our control centre; hidden while the Dock is off or Windows' own quick settings are chosen
             if e.field == "dock_own_control_centre" {
                 let live = Needs::DockOn.met(s) && s.dock_own_control_centre;
-                out.push(crate::dock::cc_card::card(p, s, live).into_any_element());
+                if shown(live, crate::dock::cc_card::title()) {
+                    out.push(crate::dock::cc_card::card(p, s, live).into_any_element());
+                }
             }
-            // which rows that menu has: a list too, so a card of its own (`dock/menu_card.rs`) right under the menu's switch; inert while
-            // the Dock or the menu is off
+            // which rows that menu has: a list too, so a card of its own (`dock/menu_card.rs`) right under the menu's switch; hidden
+            // while the Dock or the menu is off
             if e.field == "dock_app_menu" {
                 let live = Needs::DockOn.met(s) && s.dock_app_menu;
-                out.push(crate::dock::menu_card::card(p, s, live).into_any_element());
+                if shown(live, crate::dock::menu_card::title()) {
+                    out.push(crate::dock::menu_card::card(p, s, live).into_any_element());
+                }
             }
             // the right island's own buttons, their order and which are shown: a list, so a card of its own (`dock/status_card.rs`) at
-            // the end of the right island's section; dimmed and inert with its line while the Dock is off, like the entries
+            // the end of the right island's section
             // (the last entry of the section: the language at the caret, after the clock's seconds)
             if e.field == "dock_language_hint" {
                 let live = Needs::DockOn.met(s);
-                out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(reason_line(p, Needs::DockOn))).into_any_element());
+                if shown(live, crate::dock::status_card::title()) {
+                    out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(reason_line(p, Needs::DockOn))).into_any_element());
+                }
             }
         }
     }
     out
 }
 
+/// The one row a page of the Dock has while the Dock is off: what it needs, some of what is on the page, and the button that turns
+/// the Dock on.
+fn dock_needed(p: &Palette, sec: Section, rows: &[Entry]) -> AnyElement {
+    let some: Vec<&str> = rows.iter().filter(|e| parent_of(e).is_none()).take(3).map(|e| e.title).collect();
+    let row = settings_panes::row(
+        p,
+        settings_panes::Row {
+            title: t!("Bu ayarlar için Dock açık olmalı").into(),
+            info: None,
+            note: Some(format!("{}…", some.join(", ")).into()),
+            child: false,
+            reset: None,
+            control: button(SharedString::from(format!("dock-needed-{sec:?}")), p, t!("Dock'u aç"), |_, cx| settings::update(cx, |s| s.dock_enabled = true)),
+        },
+    );
+    crate::settings_view::shell(p).child(row).into_any_element()
+}
+
+/// The switch a setting stands under: it does nothing while that one is off, so it is hidden then. Only a switch on the same page:
+/// one on another page is named in the line under the row (`Needs::reason`).
+fn parent_of(e: &Entry) -> Option<&'static str> {
+    Some(match e.field {
+        "dock_apps_where" | "dock_pins_main_only" | "dock_places_main_only" | "dock_open_on_clicked_monitor" | "dock_start_main_only" => "dock_all_monitors",
+        "dock_keep_thin_on_hover" | "dock_thin_when_idle" => "dock_thin_when_maximized",
+        "dock_window_title_size" => "dock_window_titles",
+        "dock_start_app_overview" | "dock_start_recommended" | "dock_start_size" => "dock_own_start",
+        "dock_preview_size" | "dock_preview_close_ms" | "dock_preview_near" | "dock_preview_middle_close" => "dock_hover_previews",
+        "dock_cc_windows_button" | "dock_monitor_brightness" | "dock_volume_preview_sound" => "dock_own_control_centre",
+        "dock_calendar_weeks" | "dock_calendar_url" => "dock_own_calendar",
+        _ => match e.needs {
+            Needs::AutoHide => "dock_autohide",
+            Needs::HyperIsland => "dock_hyperisland",
+            Needs::Taskbar => "shell_hide_taskbar",
+            Needs::OwnStart => "dock_own_start",
+            Needs::WinKey => "shell_win_key",
+            Needs::Switcher => "shell_own_switcher",
+            Needs::TrayHost if e.section == Section::Tray => "shell_tray_host",
+            _ => return None,
+        },
+    })
+}
+
+/// Whether an entry's row shows with these settings: the Dock's own switch always, the others while the Dock runs and the switch
+/// they stand under is on. `all`: [`entries`].
+fn is_shown(e: &Entry, s: &Settings, all: &[Entry]) -> bool {
+    let parent_on = parent_of(e).is_none_or(|parent| all.iter().any(|x| x.field == parent && matches!(x.control, Control::Switch(get, _) if get(s))));
+    // (`Needs` looks further than the parent: Win+S needs our Start too, not only the Windows key's switch)
+    e.needs == Needs::Nothing || (s.dock_enabled && parent_on && (parent_of(e).is_none() || e.needs.met(s)))
+}
+
+/// The settings whose name says all there is to say: no info button. (The search still reads their descriptions.)
+const SAYS_IT_ALL: &[&str] = &[
+    "dock_places_main_only",
+    "dock_autohide_delay",
+    "dock_window_title_size",
+    "dock_corner_radius",
+    "dock_labels",
+    "dock_active_accent",
+    "dock_lock_icons",
+    "dock_start_logo_round",
+    "dock_search",
+    "dock_weather_colors",
+    "dock_preview_size",
+    "dock_preview_close_ms",
+    "dock_pins_left",
+    "dock_running_divider",
+    "dock_hide_recycle_bin",
+    "dock_hide_downloads",
+    "dock_show_task_manager",
+    "dock_tray_chevron_left",
+    "dock_volume_preview_sound",
+];
+
 /// The rows of one section drawn by another page than the Dock's (the HyperTask add-on's page draws `Section::HyperTask`): the same
-/// rows as on the Dock's pages, Modified bar, … menu and the line with Turn on while the Dock is off included, so that no page but this
+/// rows as on the Dock's pages, reset arrow, … menu and the line with Turn on while the Dock is off included, so that no page but this
 /// table's code draws a Dock setting (design 5.1 M16).
 pub(crate) fn rows_of(p: &Palette, s: &Settings, sec: Section) -> Vec<AnyElement> {
     let held = shell_holds_dock_on();
@@ -1737,7 +1818,8 @@ fn row_state(e: &Entry, s: &Settings, shell_holds_dock: bool) -> RowState {
 
 fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_holds_dock: bool, changes: &Changes) -> AnyElement {
     let state = row_state(e, s, shell_holds_dock);
-    let desc: Option<String> = match e.control {
+    // what the setting is set to, for one whose control does not show it
+    let value: Option<String> = match e.control {
         Control::City(get, _) => Some(city_line(get(s), s.dock_weather_location)),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
         Control::Calendar(get, _) => {
@@ -1752,14 +1834,58 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
         }
         Control::StartIcon(get, _) | Control::Program(get, _) => {
             let p = get(s).trim();
-            if p.is_empty() {
-                e.desc.map(str::to_string)
-            } else {
+            (!p.is_empty()).then(|| {
                 let name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
-                Some(format!("{name} ({p})"))
-            }
+                format!("{name} ({p})")
+            })
         }
-        _ => both_on_line(e, s).or_else(|| e.desc.map(str::to_string)),
+        _ => both_on_line(e, s),
+    };
+    // (the search reads the title and the description, usable or not)
+    note_for_search(p, e.icon, e.title, value.as_deref().or(e.desc));
+    let held = shell_holds_dock && e.field == "dock_enabled";
+    let mut notes: Vec<String> = value.into_iter().collect();
+    // (auto-hide alone does not keep maximized windows off the Dock's room, band_backdrop.rs; nothing in Settings said so plainly,
+    // I2508: design 2.4)
+    if e.field == "dock_reserve" && s.dock_autohide {
+        notes.push(t!("Dock kendiliğinden gizlenirken pencereler yine altına girer; tek çubuk tarzı bunu yine de ister.").into());
+    }
+    if e.field == "dock_enabled" {
+        notes.extend(parts::desktop_only_note(s).map(|n| n.to_string()));
+    }
+    if held {
+        notes.push(t!("rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın.").into());
+    }
+    let info = match e.field {
+        _ if SAYS_IT_ALL.contains(&e.field) => None,
+        // (what the risky parts do and how they end)
+        "dock_enabled" => Some([intro(), e.desc.unwrap_or_default(), parts::keyboard_warning(), parts::taskbar_warning()].join("\n\n")),
+        // (tokume_, Discord 2026-12-07: switched on to make a 4K screen's dock bigger, which is the size slider's job)
+        "dock_side_tall" => Some(t!("Dock'un tamamını büyütmek için Dock boyutu'nu kullanın.").to_string()),
+        // (FAQ D2, "dock from glass to acrylic": the islands have no Acrylic of their own, the one bar has)
+        "dock_opaque" => Some([e.desc.unwrap_or_default(), t!("Dock'un adaları cam ya da düz olur. Akrilik, tek çubuğun bir görünüşüdür: “Tek çubuğun görünüşü” içinde “Bulanık (Akrilik)” (Dock'un görünüşü).")].join("\n\n")),
+        _ => e.desc.map(str::to_string),
+    };
+    let menu = row_menu(e, held);
+    let reset = match e.control {
+        // (the slider's own way back: it tells the running Dock the size too)
+        Control::Size(..) if changes.any(&menu.fields) => {
+            Some(settings_panes::reset_arrow("dock-size-reset", p, changed_tip(menu.default.as_deref()), |_, cx| crate::dock::size_slider::reset(cx)))
+        }
+        _ => reset_of(p, s, &menu, changes),
+    };
+    let setting = |control: AnyElement| {
+        settings_panes::row(
+            p,
+            settings_panes::Row {
+                title: e.title.into(),
+                info: info.map(Into::into),
+                note: (!notes.is_empty()).then(|| notes.join("\n").into()),
+                child: parent_of(e).is_some(),
+                reset,
+                control,
+            },
+        )
     };
     let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
     // (choices drawn as cards under the row's words instead of a list at its right, design 4.7; only the body differs: the row's tail
@@ -1767,7 +1893,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
     let body = if let (Some(preview), Control::Pick(get, set, choices)) = (card_preview(e), e.control) {
         let body = v_flex()
             .w_full()
-            .child(card_body(p, e.icon, e.title.into(), desc.map(Into::into), None))
+            .child(setting(div().into_any_element()))
             .child(crate::settings_cards::pick_cards(e.id, p, get(s), choices(), preview, state != RowState::Inert, row_fields(e), set));
         dimmed(body, state)
     } else {
@@ -1777,20 +1903,10 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
             _ if state == RowState::Inert || is_slider => inert_control(p, s, e),
             _ => live_control(p, s, e),
         };
-        // (the card notes its title and description for the Settings search, usable or not)
-        let body = card_body(p, e.icon, e.title.into(), desc.map(Into::into), Some(control));
-        // (the opacity is the card's own: it reaches the icon, the texts and the control)
-        dimmed(body, state)
+        // (the opacity reaches the texts and the control)
+        dimmed(div().w_full().child(setting(control)), state)
     };
-    let held = shell_holds_dock && e.field == "dock_enabled";
-    let menu = row_menu(e, held);
-    let changed = changes.any(&menu.fields);
-    card_for(p, menu, changed, body)
-        // (tokume_, Discord 2026-12-07: switched on to make a 4K screen's dock bigger, which is the size slider's job)
-        .when(e.id == "dock-side-tall", |d| d.child(note_line(p, t!("Dock'un tamamını büyütmek için Dock boyutu'nu kullanın."), false)))
-        // (auto-hide alone does not keep maximized windows off the Dock's room, band_backdrop.rs; nothing in Settings said so plainly,
-        // I2508: design 2.4)
-        .when(e.field == "dock_reserve" && s.dock_autohide, |d| d.child(note_line(p, t!("Dock kendiliğinden gizlenirken pencereler yine altına girer; tek çubuk tarzı bunu yine de ister."), false)))
+    card_for(p, menu, body)
         // (with the Dock off that is the reason, whatever else the row needs; away from the Dock's own page, where its switch is not at
         // the top, the line has the button that turns it on: design 4.5)
         .when(state == RowState::Inert && !(shell_holds_dock && e.field == "dock_enabled"), |d| {
@@ -1803,10 +1919,10 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
             };
             if why == Needs::DockOn && e.section.sub() != crate::settings_nav::Sub::DockGeneral {
                 let line = t!("Dock kapalı: bu ayar yalnızca Dock çalışırken işe yarar.");
-                d.child(crate::settings_view::turn_on_line(p, SharedString::from(format!("{}-dock-on", e.id)), 50., line, t!("Şimdi aç"), |_, cx| settings::update(cx, |s| s.dock_enabled = true)))
+                d.child(crate::settings_view::turn_on_line(p, SharedString::from(format!("{}-dock-on", e.id)), NOTE_INDENT, line, t!("Şimdi aç"), |_, cx| settings::update(cx, |s| s.dock_enabled = true)))
             } else if let Some(fix) = why.fix() {
                 // (a part that is off, or Windows' Start chosen: one press turns on what the row needs, design 4.5)
-                d.child(crate::settings_view::turn_on_line(p, SharedString::from(format!("{}-need-on", e.id)), 50., why.reason(), t!("Şimdi aç"), move |window, cx| {
+                d.child(crate::settings_view::turn_on_line(p, SharedString::from(format!("{}-need-on", e.id)), NOTE_INDENT, why.reason(), t!("Şimdi aç"), move |window, cx| {
                     let was = cx.global::<Settings>().shell_win_key;
                     settings::update(cx, fix);
                     // (Win+S's Turn on can turn the Windows key on: asked as its switch asks, design 4.9)
@@ -1816,42 +1932,12 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
                 d.child(reason_line(p, why))
             }
         })
-        .when(e.field == "dock_enabled" && parts::desktop_only_note(s).is_some(), |d| {
-            d.child(note_line(p, parts::desktop_only_note(s).unwrap(), false))
-        })
-        .when(shell_holds_dock && e.field == "dock_enabled", |d| {
-            d.child(note_line(p, t!("rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın."), false))
-        })
-        // under the one switch: what the risky parts do and how they end, then a part that could not start (the others go on)
-        // (the two long notes wait behind "How it works": always open, they made the first card three paragraphs long, the user,
-        // 2026-12-06. A part that could not start is always shown.)
-        .when(e.field == "dock_enabled", |d| {
-            let faults = if s.dock_enabled { parts::failure_lines(&parts_status::cached()) } else { Vec::new() };
-            let open = HOW_OPEN.load(std::sync::atomic::Ordering::Relaxed);
-            d.child(
-                h_flex()
-                    .id("dock-how")
-                    .ml(px(50.))
-                    .mb_3()
-                    .gap_1()
-                    .items_center()
-                    .text_xs()
-                    .text_color(p.accent)
-                    .cursor_pointer()
-                    .child(t!("Nasıl çalışır?"))
-                    .child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(icon::XS))
-                    .on_click(|_, window, _| {
-                        HOW_OPEN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
-                        window.refresh();
-                    }),
-            )
-            .when(open, |d| d.child(note_line(p, parts::keyboard_warning(), false)).child(note_line(p, parts::taskbar_warning(), false)))
-            .children(faults.into_iter().map(|line| note_line(p, line, true)))
-        })
+        // under the one switch: a part that could not start (the others go on)
+        .when(e.field == "dock_enabled" && s.dock_enabled, |d| d.children(parts::failure_lines(&parts_status::cached()).into_iter().map(|line| note_line(p, line, true))))
         .into_any_element()
 }
 
-/// What the row's … menu and Modified bar know of an entry (design 4.3, step M9): its one field, where it is, its default in words,
+/// What the row's … menu and reset arrow know of an entry (design 4.3, step M9): its one field, where it is, its default in words,
 /// and its reset through its own setter. `held`: the Dock switch while rustyfiles is the shell, which nothing here may turn off.
 fn row_menu(e: &Entry, held: bool) -> RowMenu {
     // (every part as the page shows it: the title is translated already, see `RowMenu::path`)
@@ -1983,13 +2069,17 @@ fn takes_over(p: &Palette, s: &Settings, shell_holds_dock: bool) -> Vec<AnyEleme
                 mirror(p, s, field)?.0
             };
             Some(
+                // (an id of its own: the mirrored switch has the id of the one at home, which can be on the same page)
                 h_flex()
-                    .min_h(px(48.))
-                    .pl_4()
+                    .id(("dock-takes", i))
+                    .w_full()
+                    .border_t_1()
+                    .border_color(settings_panes::line(p))
+                    .min_h(px(44.))
+                    .pl(px(NOTE_INDENT))
                     .pr_2()
                     .gap_3()
                     .items_center()
-                    .when(i > 0, |d| d.border_t_1().border_color(p.border))
                     .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(title.clone()))
                     .child(div().flex_shrink_0().child(control))
                     .child(crate::settings_overview::go_button(p, ("dock-takes-go", i), sub, Some(title)))
@@ -1997,12 +2087,8 @@ fn takes_over(p: &Palette, s: &Settings, shell_holds_dock: bool) -> Vec<AnyEleme
             )
         })
         .collect();
-    vec![section(p, t!("Dock'un devraldıkları")), shell(p).children(rows).into_any_element()]
+    std::iter::once(section(p, t!("Dock'un devraldıkları"))).chain(rows).collect()
 }
-
-/// A small line under a card's text (aligned with it: past the icon).
-/// Whether the Dock switch's "How it works" notes are open (closed at every start).
-static HOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn apps_where_choices() -> Vec<(DockAppsWhere, String)> {
     vec![(DockAppsWhere::All, t!("Her ekranda hepsi").into()), (DockAppsWhere::Window, t!("Pencerenin olduğu ekranda").into()), (DockAppsWhere::Main, t!("Ana ekranda hepsi, diğerlerinde pencereninki").into())]
@@ -2315,7 +2401,6 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             p,
             get(s),
             set,
-            "dock-city-clear",
             t!("Hava durumu şehri"),
             Some(t!("Dock'un sol adasında sıcaklık gösterilir (Open-Meteo). Boş bırakırsanız hava durumu gösterilmez ve ağa hiç istek gitmez.").to_string()),
             t!("Şehir adı, örneğin: Erzincan").to_string(),
@@ -2323,46 +2408,24 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         ),
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => {
-            // (two rows use this control: each has a clear button and an example of its own)
-            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
-            text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
+            // (two rows use this control: each has an example of its own)
+            let example = if e.id == "dock-fullscreen-ignored-apps" { "FL64.exe, Lightshot.exe" } else { "chrome.exe, Spotify" };
+            text_editor(e.id, p, get(s), set, e.title, None, example.to_string(), false)
         }
         Control::Calendar(get, set) => text_editor(
             e.id,
             p,
             get(s),
             set,
-            "dock-calendar-clear",
             e.title,
             Some(format!("{}\n\n{}", t!("Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır. Birden fazla takvim için her satıra bir adres yazın; etkinlikler aynı panelde birleştirilir."), t!("Bir takvimin rengini seçmek için adresinden sonra bir boşluk bırakıp rengi yazın, örneğin: #30D158"))),
             "https://calendar.google.com/calendar/ical/…/basic.ics".to_string(),
             true,
         ),
-        Control::StartIcon(get, set) => {
-            let has = !get(s).trim().is_empty();
-            h_flex()
-                .gap_2()
-                .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)))
-                .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
-                .into_any_element()
-        }
-        Control::Program(get, set) => {
-            let has = !get(s).trim().is_empty();
-            h_flex()
-                .gap_2()
-                .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_program(cx, set)))
-                .children(has.then(|| button("dock-program-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
-                .into_any_element()
-        }
-        Control::LeftWidth(get, set) => {
-            let w = get(s);
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(inert_value(p, left_width_label(w)))
-                .children((w > 0.0).then(|| button("dock-left-width-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, 0.0)))))
-                .into_any_element()
-        }
+        Control::StartIcon(_, set) => button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)),
+        Control::Program(_, set) => button(e.id, p, t!("Gözat"), move |_, cx| pick_program(cx, set)),
+        // (set by dragging the island's edge: only the way back is here, the row's reset arrow)
+        Control::LeftWidth(get, _) => inert_value(p, left_width_label(get(s))),
     }
 }
 
@@ -2370,7 +2433,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
 /// as the accent colour is (`settings_view::accent_card`).
 fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> AnyElement {
     let chosen = rf_win::accent::parse_hex(current);
-    let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
+    let mut swatches = h_flex().flex_wrap().justify_end().gap_2().items_center();
     for (i, c) in std::iter::once(0xFFFFFF).chain(crate::settings_view::ACCENT_CHOICES).enumerate() {
         swatches = swatches.child(
             div()
@@ -2391,7 +2454,6 @@ fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> A
         .gap_2()
         .items_center()
         .justify_end()
-        .children(chosen.is_some().then(|| button("dock-text-color-default", p, t!("Varsayılan"), move |_, cx| settings::update(cx, move |s| set(s, String::new())))))
         .child(swatches)
         .child(button("dock-text-color-own", p, t!("Kendi rengim…"), move |window, cx| {
             crate::prompt::show(
@@ -2445,41 +2507,33 @@ fn pick_program(cx: &mut App, set: fn(&mut Settings, String)) {
 }
 
 /// A text setting asked for in a window of its own: the button opens the window with the current text, "Kaydet" writes the text
-/// through `set`, and "Temizle" (shown while there is a text) empties the setting. `clear_id` is the clear button's element id.
+/// through `set` (the row's reset arrow empties it).
 #[allow(clippy::too_many_arguments)]
 fn text_editor(
     id: &'static str,
     p: &Palette,
     current: &str,
     set: fn(&mut Settings, String),
-    clear_id: &'static str,
     title: &'static str,
     message: Option<String>,
     hint: String,
     multiline: bool,
 ) -> AnyElement {
     let current = current.trim().to_string();
-    h_flex()
-        .gap_2()
-        .child(button(id, p, t!("Değiştir…"), {
-            let current = current.clone();
-            move |window, cx| {
-                let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
-                    let text = text.unwrap_or_default().trim().to_string();
-                    settings::update(cx, |s| set(s, text));
-                    Ok(())
-                });
-                let buttons = vec![ok, crate::prompt::Button::cancel()];
-                let input = Some((current.clone(), hint.clone()));
-                if multiline {
-                    crate::prompt::show_multiline(title, message.clone(), input, buttons, window, cx);
-                } else {
-                    crate::prompt::show(title, message.clone(), input, buttons, window, cx);
-                }
-            }
-        }))
-        .children((!current.is_empty()).then(|| button(clear_id, p, t!("Temizle"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
-        .into_any_element()
+    button(id, p, t!("Değiştir…"), move |window, cx| {
+        let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+            let text = text.unwrap_or_default().trim().to_string();
+            settings::update(cx, |s| set(s, text));
+            Ok(())
+        });
+        let buttons = vec![ok, crate::prompt::Button::cancel()];
+        let input = Some((current.clone(), hint.clone()));
+        if multiline {
+            crate::prompt::show_multiline(title, message.clone(), input, buttons, window, cx);
+        } else {
+            crate::prompt::show(title, message.clone(), input, buttons, window, cx);
+        }
+    })
 }
 
 /// An entry's control and its value in words, drawn away from its row: the Overview's tiles and feature chips, one of the three
@@ -2557,6 +2611,7 @@ mod tests {
     use std::collections::HashSet;
 
     // Explicit imports keep GPUI's test attribute from shadowing #[test].
+    use super::{SAYS_IT_ALL, TAKES_OVER, is_shown, page_rows, parent_of};
     use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, group_heading, grouped, intro, magnify_choices, maximized_backdrop_choices, page, reset_entry, row_menu, row_state, search_choices, value_words, while_turkish};
     use crate::settings_spec::{Changes, changed_tip, path_words, reset_label};
     use crate::dock::parts::{self, Part};
@@ -3199,7 +3254,8 @@ mod tests {
         while_turkish(|| {
             for e in entries() {
                 assert!(!e.title.is_empty(), "{}", e.field);
-                assert!(e.desc.is_some_and(|d| !d.is_empty()) || matches!(e.control, Control::City(..) | Control::Apps(..) | Control::Calendar(..)), "{} has no description", e.field);
+                // a description is optional: a title that says it all has none (docs/settings.md)
+                assert!(e.desc.is_none_or(|d| !d.trim().is_empty()), "{} has an empty description", e.field);
                 assert!(!e.id.is_empty());
             }
             assert!(!intro().is_empty());
@@ -3251,18 +3307,49 @@ mod tests {
         }
         let p = Palette::light();
         let s = Settings { dock_enabled: true, ..Default::default() };
-        // (the HyperTask add-on's row is drawn on its add-on page, the two shell keys on Shortcuts everywhere, not on the Dock's; a
-        // section that opens with a group shows that group's heading instead of its own)
-        let dock_pages = |e: &Entry| !matches!(e.section, Section::HyperTask | Section::Keys);
-        let sections = grouped(&all).iter().filter(|(sec, rows)| !matches!(sec, Section::HyperTask | Section::Keys) && group_heading(rows[0].field).is_none()).count() + all.iter().filter(|e| group_heading(e.field).is_some()).count();
-        let all: Vec<Entry> = all.into_iter().filter(dock_pages).collect();
-        // (+ "What the Dock takes over": its heading and its card under the one switch, M28; + the card of the icons' menu rows;
-        // + the Glass section's line under its heading)
-        let extras = 2 + crate::dock::weather_card::cards(&p, &s).len() + 3 + 1;
-        let ungrouped = 1 + sections + all.len() + extras;
-        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
+        // (the HyperTask add-on's row is drawn on its add-on page, the two shell keys on Shortcuts everywhere, not on the Dock's; the
+        // Glass section has a heading of its own)
+        let all: Vec<Entry> = all.into_iter().filter(|e| !matches!(e.section, Section::HyperTask | Section::Keys)).collect();
+        let headings = 1 + all.iter().filter(|e| group_heading(e.field).is_some()).count();
+        // (+ the cards of the control centre, the icons' menu and the right island's buttons)
+        let cards = crate::dock::weather_card::cards(&p, &s).len() + 3;
+        // (+ "What the Dock takes over" under the one switch, M28: its heading and a row for each part)
+        let takes = 1 + TAKES_OVER.len();
+        let whole = |s: &Settings| page_rows(&p, s, None, None, None, true).len();
+        assert_eq!(whole(&s), headings + all.len() + cards + takes, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let off_extras = 2 + crate::dock::weather_card::cards(&p, &off).len() + 3 + 1;
-        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+        assert_eq!(whole(&off), headings + all.len() + cards);
+        // with the Dock off a page is one row: the Dock's its switch, the others the one that turns the Dock on
+        let pages = grouped(&all).len();
+        assert_eq!(page(&p, &off, None, None, None).len(), pages);
+    }
+
+    /// A setting that stands under a switch comes after it on the same page, and shows only while the switch is on.
+    #[test]
+    fn a_setting_under_a_switch_shows_while_the_switch_is_on() {
+        let all = entries();
+        for (at, e) in all.iter().enumerate() {
+            let Some(parent) = parent_of(e) else { continue };
+            let up = all[..at].iter().find(|x| x.field == parent).unwrap_or_else(|| panic!("{parent} is not above {}", e.field));
+            assert_eq!(up.section, e.section, "{} stands on another page than {parent}", e.field);
+            let Control::Switch(_, set) = up.control else { panic!("{parent} is no switch") };
+            let mut s = Settings { dock_enabled: true, ..Default::default() };
+            // (every switch on the way up: Win+S is under the Windows key, which is under our Start)
+            let mut above = Some(parent);
+            while let Some(field) = above {
+                let x = all.iter().find(|x| x.field == field).unwrap();
+                let Control::Switch(_, on) = x.control else { panic!("{field} is no switch") };
+                on(&mut s, true);
+                above = parent_of(x);
+            }
+            assert!(is_shown(e, &s, &all), "{} is hidden although {parent} is on", e.field);
+            set(&mut s, false);
+            assert!(!is_shown(e, &s, &all), "{} shows although {parent} is off", e.field);
+        }
+        let off = Settings { dock_enabled: false, ..Default::default() };
+        assert!(all.iter().all(|e| is_shown(e, &off, &all) == (e.field == "dock_enabled")));
+        for field in SAYS_IT_ALL {
+            assert!(all.iter().any(|e| e.field == *field), "{field} is no setting of the Dock");
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! The themes of the Add-ons store: `themes.json` in rustyfiles' own repository lists themes (a `theme.toml` each, see `themes.rs` and
+//! The themes of the theme store: `themes.json` in rustyfiles' own repository lists themes (a `theme.toml` each, see `themes.rs` and
 //! `docs/themes.md`), and one click brings one into the themes folder. Like the add-ons' list, nothing is downloaded until the user
 //! clicks, and a file whose SHA-256 is not the listed one is not written.
 //!

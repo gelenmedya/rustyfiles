@@ -856,9 +856,11 @@ pub(crate) fn send(peer: &Peer, paths: Vec<PathBuf>, cx: &mut App) {
 
 /// Settings > Ferry.
 pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    use crate::settings_spec::note_line;
+    use crate::settings_panes;
+    use crate::settings_spec::{note_line, noted_row};
     use crate::settings_view::{button, card, card_body, dropdown, needs_on, section, shell, switch};
     let on = s.ferry_enabled;
+    settings_panes::offer_back(&["ferry_enabled"]);
     let mut v = vec![card(
         p,
         L::Send,
@@ -874,13 +876,18 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         n.set(n.get() + 1);
         needs_on(p, ("ferry-needs", n.get()), on, t!("Ferry'yi kullan"), row, |_, cx| settings::update(cx, |s| s.ferry_enabled = true))
     };
+    // what Ferry found, with the words that have to be read without asking for them
+    let status = |icon: L, title: SharedString, note: SharedString, control: AnyElement| {
+        shell(p).child(noted_row(p, icon, settings_panes::Row { title, info: None, note: Some(note), child: false, reset: None, control })).into_any_element()
+    };
     let (nearby, peers, problem) = if on { cx.try_global::<Ferry>().map(|f| (f.nearby.clone(), f.peers.clone(), f.problem.clone())).unwrap_or_default() } else { Default::default() };
     if let Some(problem) = problem {
-        v.push(card(p, L::TriangleAlert, t!("Yakındaki cihazlar aranamıyor"), Some(problem.as_str()), div().into_any_element()));
+        v.push(status(L::TriangleAlert, t!("Yakındaki cihazlar aranamıyor").into(), problem.as_str().to_string().into(), div().into_any_element()));
     }
     // While Ferry runs, this page on screen shows the PC to everyone (`page_seen`), so the list reads Everyone though nobody picked
     // it: the line says why, and that leaving the page puts the earlier choice back (design 1.10; it was silent).
     let seen_by_all = nearby.is_some();
+    settings_panes::offer_back(&["ferry_visibility"]);
     v.push(need(shell(p).child(card_body(
         p,
         L::Eye,
@@ -903,13 +910,16 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ))
     .when(seen_by_all, |d| d.child(note_line(p, t!("Bu sayfa açıkken bu bilgisayarı herkes görür; sayfadan çıkınca önceki seçim geri gelir. Listeden yaptığınız seçim kalır."), false)))
     .into_any_element()));
+    // (the name and the folder are what they are set to, so they stand beside their buttons, not behind an info button)
+    let set_to = |text: String| div().min_w_0().text_sm().text_color(p.text_secondary).whitespace_normal().child(text);
     let name = name_of(s);
+    settings_panes::offer_back(&["ferry_name"]);
     v.push(need(card(
         p,
         L::Pencil,
         t!("Cihaz adı"),
-        Some(name.as_str()),
-        button("ferry-name", p, t!("Değiştir…"), move |window, cx| {
+        Some(t!("Diğer cihazlar bu bilgisayarı bu adla görür. Boş bırakırsanız bilgisayarın adı kullanılır.")),
+        h_flex().flex_wrap().justify_end().gap_2().items_center().child(set_to(name)).child(button("ferry-name", p, t!("Değiştir…"), move |window, cx| {
             let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
                 let text = text.unwrap_or_default().trim().to_string();
                 settings::update(cx, |s| s.ferry_name = text);
@@ -924,18 +934,17 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 window,
                 cx,
             );
-        }),
+        })).into_any_element(),
     )));
     let inbox = inbox_of(s).to_string_lossy().into_owned();
-    let custom = !s.ferry_inbox.trim().is_empty();
+    settings_panes::offer_back(&["ferry_inbox"]);
     v.push(need(card(
         p,
         L::FolderDown,
         t!("Gelen dosyalar"),
-        Some(inbox.as_str()),
-        h_flex()
-            .gap_2()
-            .children(custom.then(|| button("ferry-inbox-reset", p, t!("Varsayılan"), |_, cx| settings::update(cx, |s| s.ferry_inbox.clear()))))
+        None,
+        settings_panes::wide_controls()
+            .child(set_to(inbox))
             .child(button("ferry-inbox", p, t!("Değiştir…"), |_, cx| {
                 let (tx, rx) = futures::channel::oneshot::channel::<Option<PathBuf>>();
                 let title = t!("Gelen dosyaların klasörünü seçin");
@@ -952,6 +961,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .into_any_element(),
     )));
     let auto = s.ferry_auto_accept_trusted;
+    settings_panes::offer_back(&["ferry_auto_accept_trusted"]);
     v.push(need(card(
         p,
         L::ShieldCheck,
@@ -968,6 +978,8 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Cihazları yeniden ara"),
         Some(t!("Ağdaki cihazlar kendiliğinden bulunur; yeni açılan bir cihaz görünmüyorsa yeniden arayın.")),
         h_flex()
+            .flex_wrap()
+            .justify_end()
             .gap_2()
             .children((!everyone).then(|| button("ferry-everyone", p, t!("10 dakika herkese görün"), |_, cx| settings::update(cx, |s| s.ferry_visibility = FerryVisibility::Everyone))))
             .child(button("ferry-refresh", p, t!("Yenile"), |_, cx| {
@@ -978,11 +990,10 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .into_any_element(),
     )));
     if on && peers.is_empty() {
-        v.push(card(
-            p,
+        v.push(status(
             L::Wifi,
-            t!("Henüz cihaz yok"),
-            Some(t!("Diğer cihazda rustyfiles açık ve Ferry'si açık olmalı. İki cihaz henüz eşleşmediyse en az birinin görünürlüğü Herkes olmalı.")),
+            t!("Henüz cihaz yok").into(),
+            t!("Diğer cihazda rustyfiles açık ve Ferry'si açık olmalı. İki cihaz henüz eşleşmediyse en az birinin görünürlüğü Herkes olmalı.").into(),
             div().into_any_element(),
         ));
     }
@@ -997,6 +1008,8 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         }
         let id = peer.id.clone();
         let control = h_flex()
+            .flex_wrap()
+            .justify_end()
             .gap_2()
             .child(button(("ferry-speed", i), p, if measuring { t!("Ölçülüyor…") } else { t!("Hızı ölç") }, move |_, cx| measure(id.clone(), cx)))
             .children((!peer.trusted).then(|| {
@@ -1004,7 +1017,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 button(("ferry-pair", i), p, t!("Eşleştir"), move |_, cx| pair(id.clone(), cx))
             }))
             .into_any_element();
-        v.push(card(p, if peer.trusted { L::ShieldCheck } else { L::Monitor }, &peer.name, Some(desc.as_str()), control));
+        v.push(status(if peer.trusted { L::ShieldCheck } else { L::Monitor }, peer.name.clone().into(), desc.into(), control));
     }
 
     let trusted = nearby.map(|n| n.trusted()).unwrap_or_default();

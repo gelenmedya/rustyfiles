@@ -1,27 +1,40 @@
 //! The Overview (notes/settings-redesign/design.md 1.H and 4.10, step M26): the page Settings opens on the first time.
 //!
-//! No setting lives here. "Most asked" draws the settings people asked about most (the FAQ's order) as mirrors of their homes:
-//! the same control, written through the same setter, so this is one of the three places that may draw a setting twice (design
-//! 1.0, 6.10). "Features" are the hero switches of the big features as chips. "Recently changed" keeps the last changes, made
-//! anywhere, with an Undo. Nothing here is reset, and the search does not note it (it finds each setting at its home only): the
-//! rows are plain elements, not the cards that note themselves.
+//! No setting lives here. The panes on the left draw the settings people asked about most as mirrors of their homes: the same
+//! control, written through the same setter, so this is one of the three places that may draw a setting twice (design 1.0, 6.10).
+//! While the Dock is off, one row stands for the settings that do nothing without it. On the right are the hero switches of the big
+//! features, and "Recently changed": the last changes, made anywhere, with an Undo. The page resets nothing as a whole (a changed
+//! setting has its own arrow), and the search does not note it (it finds each setting at its home only): the rows are the panes' own
+//! (`settings_panes`), not the cards that note themselves.
 
 use std::cell::RefCell;
 
-use gpui::{App, AnyElement, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px};
+use gpui::{App, AnyElement, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Window, div, px};
 use rf_ui::tokens::{icon, space, typography};
 use rf_ui::{FluentBuilder as _, Icon, IconName as L, h_flex, v_flex};
 
 use crate::settings::{self, Settings};
+use crate::settings_changed::Changed;
 use crate::settings_nav::{Place, Sub};
-use crate::settings_view::{WORDS_MIN, button, mark_found, open_place, path_text, shell};
+use crate::settings_panes::{self as panes, Row};
+use crate::settings_view::{button, mark_found, open_place, path_text};
 use crate::t;
 use crate::theme::{self, Palette};
 
-/// One tile of "Most asked": the spec it mirrors, its home's field or a preset of a page (design 4.1 ids).
+/// The pane of the page a tile stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Group {
+    Windows,
+    Look,
+    Menu,
+    Dock,
+}
+
+/// One of the most asked settings: the spec it mirrors, its home's field or a preset of a page (design 4.1 ids).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Tile {
     pub id: &'static str,
+    pub group: Group,
     /// The title, where the home is not a row the registry names (a preset's card, a part that has no switch yet); else the
     /// row's own title is the tile's.
     pub title: Option<&'static str>,
@@ -29,36 +42,34 @@ pub(crate) struct Tile {
     pub home: Option<Sub>,
 }
 
-const fn tile(id: &'static str, title: Option<&'static str>, home: Option<Sub>) -> Tile {
-    Tile { id, title, home }
+const fn tile(id: &'static str, group: Group, title: Option<&'static str>, home: Option<Sub>) -> Tile {
+    Tile { id, group, title, home }
 }
 
-/// The twelve, in the FAQ's order (design 1.H): how rustyfiles runs, glass, the icons' growth, the update channel, the taskbar that
-/// slides up, HyperIsland, Alt+Tab, live wallpapers, every command, every tray icon, the taskbar layout, where folders from other
-/// programs open.
+/// The twelve the FAQ is asked about most (design 1.H), in the order their panes list them.
 pub(crate) const MOST_ASKED: [Tile; 12] = [
-    tile("preset:run_mode", Some("rustyfiles nasıl çalışsın"), Some(Sub::WindowsExplorer)),
-    tile("preset:glass", Some("Cam"), Some(Sub::AppearanceGlass)),
-    tile("dock_magnify", None, None),
-    tile("beta_updates", Some("Güncelleme kanalı"), None),
-    tile("shell_taskbar_fully_hidden", None, None),
-    tile("dock_hyperisland", None, None),
+    tile("preset:run_mode", Group::Windows, Some("rustyfiles nasıl çalışsın"), Some(Sub::WindowsExplorer)),
+    tile("launch_in_new_window", Group::Windows, Some("Başka programlardan açılan klasörler şurada açılsın"), None),
+    tile("beta_updates", Group::Windows, Some("Güncelleme kanalı"), None),
+    tile("preset:glass", Group::Look, Some("Cam"), Some(Sub::AppearanceGlass)),
+    tile("desktop_live_wallpaper", Group::Look, None, None),
+    tile("menu_show_all", Group::Menu, Some("Tüm komutları göster"), None),
+    tile("dock_magnify", Group::Dock, None, None),
+    tile("dock_apps_left", Group::Dock, None, None),
+    tile("shell_taskbar_fully_hidden", Group::Dock, None, None),
     // (the switcher's own switch since M28, the Alt+Tab page's hero)
-    tile("shell_own_switcher", None, None),
-    tile("desktop_live_wallpaper", None, None),
-    tile("menu_show_all", Some("Tüm komutları göster"), None),
-    tile("dock_tray_all_icons", None, None),
-    tile("dock_apps_left", None, None),
-    tile("launch_in_new_window", Some("Başka programlardan açılan klasörler şurada açılsın"), None),
+    tile("shell_own_switcher", Group::Dock, None, None),
+    tile("dock_hyperisland", Group::Dock, None, None),
+    tile("dock_tray_all_icons", Group::Dock, None, None),
 ];
 
-/// The features' hero switches as chips (design 4.10): the field (or `org:` the organizer's own file), the name, the icon.
-pub(crate) const FEATURES: [(&str, &str, L); 8] = [
-    ("dock_enabled", "Dock", L::PanelBottom),
-    ("shell_desktop_cover", "Masaüstü", L::Monitor),
+/// The features' hero switches (design 4.10): the field (or `org:` the organizer's own file), the name, the icon. HyperIsland's
+/// stands in the Dock pane, so that no value is on the page twice.
+pub(crate) const FEATURES: [(&str, &str, L); 7] = [
     ("directlook_enabled", "DirectLook", L::Eye),
     ("quick_search", "HyperSearch", L::Search),
-    ("dock_hyperisland", "HyperIsland", L::Sparkles),
+    ("shell_desktop_cover", "Masaüstü", L::Monitor),
+    ("dock_enabled", "Dock", L::PanelBottom),
     ("cursor_blur", "HyperMouse", L::MousePointer),
     ("ferry_enabled", "Ferry", L::Send),
     ("org:auto_enabled", "Dosya düzenleyici", L::WandSparkles),
@@ -66,7 +77,7 @@ pub(crate) const FEATURES: [(&str, &str, L); 8] = [
 
 /// How many of the last changes are kept (design 6.8), and how many the page shows.
 const RECENT_KEPT: usize = 20;
-const RECENT_SHOWN: usize = 5;
+const RECENT_SHOWN: usize = 3;
 
 /// The settings to new versions' settings: what the last update added or renamed, shown with a dot (design 4.10). Empty until a
 /// release fills it (M31 draws the dots in the pages too); the part is left out while it is empty.
@@ -114,27 +125,80 @@ fn target(t: &Tile) -> (Sub, String, Option<String>) {
     (sub, title.clone(), Some(title))
 }
 
-fn on_off(on: bool) -> &'static str {
-    if on { t!("Açık") } else { t!("Kapalı") }
+/// A tile's live control (`None`: the tile only goes to its home).
+fn control_of(id: &'static str, p: &Palette, s: &Settings) -> Option<AnyElement> {
+    use crate::settings_view::{glass_preset_select, launch_window_control, sw, switch, update_channel_control};
+    match id {
+        "preset:run_mode" => None,
+        "preset:glass" => Some(glass_preset_select(p, s)),
+        "beta_updates" => Some(update_channel_control(p, s)),
+        "menu_show_all" => Some(sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v)),
+        "launch_in_new_window" => Some(launch_window_control(p, s)),
+        "desktop_live_wallpaper" => {
+            let (on, set) = crate::desktop_page::switch_of(s, id)?;
+            Some(switch("desktop-live-wallpaper", p, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
+        }
+        _ => crate::dock_page::mirror(p, s, id).map(|(control, _)| control),
+    }
 }
 
-/// A tile's value in words and its live control (`None`: the tile only goes to its home).
-fn value_and_control(id: &'static str, p: &Palette, s: &Settings, cx: &mut App) -> (String, Option<AnyElement>) {
-    use crate::settings_view::{glass_preset_name, glass_preset_select, launch_window_choices, launch_window_control, run_mode_words_now, sw, update_channel_control, update_channels};
+/// What a tile's name does not say, behind its info button; most say enough.
+fn info_of(id: &str, s: &Settings) -> Option<&'static str> {
     match id {
-        "preset:run_mode" => (run_mode_words_now(s, cx).unwrap_or_default().to_string(), None),
-        "preset:glass" => (glass_preset_name(crate::glass_preset::of(s)).to_string(), Some(glass_preset_select(p, s))),
-        "beta_updates" => (update_channels().into_iter().find(|(c, _)| *c == s.beta_updates).map(|(_, l)| l).unwrap_or_default(), Some(update_channel_control(p, s))),
-        "menu_show_all" => (on_off(s.menu_show_all).to_string(), Some(sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v))),
-        "launch_in_new_window" => (launch_window_choices().into_iter().find(|(c, _)| *c == s.launch_in_new_window).map(|(_, l)| l).unwrap_or_default(), Some(launch_window_control(p, s))),
-        "desktop_live_wallpaper" => match crate::desktop_page::switch_of(s, id) {
-            Some((on, set)) => (on_off(on).to_string(), Some(crate::settings_view::switch("desktop-live-wallpaper", p, on, move |_, cx| settings::update(cx, |s| set(s, !on))))),
-            None => (String::new(), None),
-        },
-        _ => match crate::dock_page::mirror(p, s, id) {
-            Some((control, value)) => (value.unwrap_or_default(), Some(control)),
-            None => (String::new(), None),
-        },
+        "preset:glass" => Some(t!("HyperGlass ekran görüntülerine, kayıtlara ve ekran paylaşımına (OBS, Discord aramaları) girmez. Bunlar için “Cam yok”u seçin.")),
+        "beta_updates" if crate::installer::is_beta(env!("CARGO_PKG_VERSION")) && s.beta_updates == settings::UpdateChannel::Stable => {
+            Some(t!("Bu kopya bir test sürümüdür: kanal Kararlı olsa da kendi kanalının sonraki sürümlerini alır, kararlı sürüm çıkınca ona geçer."))
+        }
+        "beta_updates" => Some(t!("Kararlı yalnızca yayınlanan sürümleri alır, Canary betaları da, Nightly günlük yapıları da (bozulabilirler). Kararlı'ya dönünce, bir sonraki kararlı sürüm çıkana kadar şimdiki kanalın güncellemeleri gelmeye devam eder.")),
+        "menu_show_all" => Some(t!("Kapalıyken seyrek kullanılan komutlar (Kısayol oluştur, Yolu kopyala, Disk kullanımı…) Shift+sağ tıkla ya da Shift+F10 ile gelir.")),
+        "dock_apps_left" | "dock_hyperisland" | "dock_tray_all_icons" | "shell_taskbar_fully_hidden" => crate::dock_page::entries().into_iter().find(|e| e.field == id)?.desc,
+        _ => None,
+    }
+}
+
+/// What a Dock tile waits for with these settings (`None`: nothing, or no setting of the Dock's).
+fn waits_for(id: &str, s: &Settings) -> Option<crate::settings_spec::Needs> {
+    crate::dock_page::entries().into_iter().find(|e| e.field == id).map(|e| e.needs).filter(|n| !n.met(s))
+}
+
+/// The tiles of a pane that this system has, as (index in [`MOST_ASKED`], tile): those drawn as rows, and those that one row stands
+/// for while the Dock is off. `targets` as [`target`] gives them, in the tiles' order.
+fn split(group: Group, s: &Settings, targets: &[(Sub, String, Option<String>)]) -> (Vec<(usize, &'static Tile)>, Vec<(usize, &'static Tile)>) {
+    MOST_ASKED
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| t.group == group && crate::settings_nav::on_this_system(targets[*i].0))
+        .partition(|(_, t)| s.dock_enabled || waits_for(t.id, s).is_none())
+}
+
+/// The arrow of a tile that is not on its default (`None`: it is, or it has none, as how rustyfiles runs).
+fn reset_of(i: usize, id: &'static str, p: &Palette, s: &Settings, changed: &[Changed]) -> Option<AnyElement> {
+    use crate::settings_spec::reset_label;
+    if id == "preset:glass" {
+        let default = crate::glass_preset::of(&Settings::default())?;
+        if crate::glass_preset::of(s) == Some(default) {
+            return None;
+        }
+        let tip = reset_label(Some(crate::settings_view::glass_preset_name(Some(default))));
+        return Some(panes::reset_arrow(("ov-reset", i), p, tip, move |_, cx| settings::update(cx, |s| crate::glass_preset::apply(s, default))));
+    }
+    let row = changed.iter().find(|c| c.action.is_none() && c.fields.contains(&id))?;
+    let default = row.default.clone().or_else(|| default_words(id));
+    let fields = row.fields.clone();
+    Some(panes::reset_arrow(("ov-reset", i), p, reset_label(default.as_deref()), move |_, cx| {
+        if let Some(back) = crate::settings_changed::reset_row(cx.global::<Settings>(), &fields) {
+            settings::update(cx, move |s| *s = back);
+        }
+    }))
+}
+
+/// The default of a list that the registry has no words for.
+fn default_words(id: &str) -> Option<String> {
+    let d = Settings::default();
+    match id {
+        "beta_updates" => crate::settings_view::update_channels().into_iter().find(|(c, _)| *c == d.beta_updates).map(|(_, l)| l),
+        "launch_in_new_window" => crate::settings_view::launch_window_choices().into_iter().find(|(c, _)| *c == d.launch_in_new_window).map(|(_, l)| l),
+        _ => None,
     }
 }
 
@@ -163,125 +227,188 @@ pub(crate) fn go_button(p: &Palette, id: (&'static str, usize), sub: Sub, mark: 
         .into_any_element()
 }
 
-/// A row of the page: title, a line under it, what stands at the right.
-fn row(p: &Palette, title: String, line: String, right: Vec<AnyElement>) -> AnyElement {
-    shell(p)
-        .child(
-            h_flex()
-                .min_h(px(56.))
-                .pl_4()
-                .pr_2()
-                .py_2()
-                .gap_x_3()
-                .gap_y(space::SM)
-                .items_center()
-                // (as on the pages' cards, what stands at the right goes under the words when both don't fit: the taskbar layout's
-                // long value left its title one letter wide in a tile of two columns)
-                .flex_wrap()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(WORDS_MIN))
-                        .child(div().text_sm().whitespace_normal().child(title))
-                        .when(!line.is_empty(), |d| d.child(typography::CAPTION.apply(div()).whitespace_normal().text_color(p.text_secondary).child(line))),
-                )
-                .child(h_flex().flex_shrink_0().max_w_full().ml_auto().gap_3().items_center().children(right)),
-        )
+/// A value that is changed on its own page: the words and a chevron, which go there.
+fn go_link(p: &Palette, id: (&'static str, usize), words: String, sub: Sub, mark: Option<String>) -> AnyElement {
+    let pp = *p;
+    h_flex()
+        .id(id)
+        .px(space::SM)
+        .py(space::XS)
+        .gap(space::XS)
+        .items_center()
+        .rounded(theme::RADIUS_SM)
+        .cursor_pointer()
+        .tab_index(0)
+        .hover(move |d| d.bg(pp.pressed))
+        .tooltip(move |_, cx| rf_ui::tooltip::text(path_text(sub), cx))
+        .child(typography::BODY.apply(div()).child(words))
+        .child(Icon::new(L::ChevronRight).size(icon::SM).text_color(p.text_secondary))
+        .on_click(move |_, window, cx| go(sub, mark.clone(), window, cx))
         .into_any_element()
 }
 
-fn heading(p: &Palette, title: &str) -> AnyElement {
-    typography::LABEL.apply(div()).pt_5().pb(space::XS).text_color(p.text).child(title.to_string()).into_any_element()
+/// A pane's rows: its settings, or for those that wait for the Dock one row that names them and turns it on.
+fn group_rows(group: Group, p: &Palette, s: &Settings, changed: &[Changed], cx: &mut App) -> Vec<AnyElement> {
+    let targets = drawn(s, |d| d.tiles.clone());
+    let (shown, waiting) = split(group, s, &targets);
+    let mut rows = Vec::new();
+    for (i, t) in shown {
+        let (sub, title, mark) = targets[i].clone();
+        let control = control_of(t.id, p, s).unwrap_or_else(|| {
+            let words = if t.id == "preset:run_mode" { crate::settings_view::run_mode_words_now(s, cx).unwrap_or_default() } else { "" };
+            go_link(p, ("ov-go", i), words.to_string(), sub, mark)
+        });
+        rows.push(panes::row(
+            p,
+            Row {
+                title: title.into(),
+                info: info_of(t.id, s).map(Into::into),
+                // (a part of the Dock that is off: the control is dimmed, and this says why)
+                note: waits_for(t.id, s).map(|n| n.reason().into()),
+                child: false,
+                reset: reset_of(i, t.id, p, s, changed),
+                control,
+            },
+        ));
+    }
+    if !waiting.is_empty() {
+        let names: Vec<String> = waiting.iter().map(|(i, _)| targets[*i].1.clone()).collect();
+        rows.push(panes::row(
+            p,
+            Row {
+                title: t!("Bunlar için Dock gerekir").into(),
+                info: None,
+                note: Some(names.join(" · ").into()),
+                child: false,
+                reset: None,
+                control: button("ov-dock-on", p, t!("Dock'u aç"), |window, cx| set_feature("dock_enabled", true, window, cx)),
+            },
+        ));
+    }
+    rows
+}
+
+/// A row of the right column: what it is about, and what stands at the right.
+fn side_row(words: impl IntoElement, right: AnyElement) -> AnyElement {
+    h_flex()
+        .w_full()
+        .min_h(px(44.))
+        .px(space::MD)
+        .py(space::SM)
+        .gap_x(space::SM)
+        .gap_y(space::XS)
+        .items_center()
+        .flex_wrap()
+        .child(div().flex_1().min_w(px(crate::settings_view::WORDS_MIN)).child(words))
+        .child(crate::settings_view::beside(right))
+        .into_any_element()
+}
+
+/// The last changes, each with its Undo.
+fn recent_side(p: &Palette, s: &Settings) -> AnyElement {
+    let rows = drawn(s, |d| d.recent.clone());
+    let shown: Vec<(usize, Sub, String, Option<String>)> =
+        rows.into_iter().enumerate().filter_map(|(i, row)| row.and_then(|(sub, title, words)| Some((i, sub, title?, words)))).take(RECENT_SHOWN).collect();
+    if shown.is_empty() {
+        return typography::BODY.apply(div()).text_color(p.text_secondary).child(t!("Henüz bir ayar değiştirilmedi.")).into_any_element();
+    }
+    let rows = shown
+        .into_iter()
+        .filter_map(|(i, sub, title, words)| {
+            let (field, old, at) = s.settings_recent.get(i)?.clone();
+            let undo = button(("ov-undo", i), p, t!("Geri al"), move |window, cx| {
+                let was = crate::settings_risky::win_key_on(cx);
+                undo(&field, &old, cx);
+                // (an undo that turns the Windows key back on asks as its switch does, design 4.9)
+                crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
+            });
+            // (a value no short word says, a list or a text, is left out as the reset's list does; when and where are the tip)
+            let was = words.map(|w| t!("Önceki değer: {v}").replace("{v}", &w));
+            let tip = format!("{} · {}", path_text(sub), rf_core::format::datetime(at));
+            let words = v_flex()
+                .id(("ov-recent", i))
+                .cursor_pointer()
+                .tab_index(0)
+                .tooltip(move |_, cx| rf_ui::tooltip::text(tip.clone(), cx))
+                .child(typography::BODY.apply(div()).whitespace_normal().child(crate::settings_keys::title_now(&title, s)))
+                .children(was.map(|w| typography::CAPTION.apply(div()).whitespace_normal().text_color(p.text_secondary).child(w)))
+                .on_click(move |_, window, cx| go(sub, Some(title.clone()), window, cx));
+            Some(side_row(words, undo))
+        })
+        .collect();
+    panes::panel(p, rows)
+}
+
+/// The link to the Changed view (design 4.6, M29): every changed setting, grouped by page, each with its own reset.
+fn all_changed_link(p: &Palette) -> AnyElement {
+    h_flex()
+        .id("ov-changed")
+        .gap(space::XS)
+        .items_center()
+        .cursor_pointer()
+        .tab_index(0)
+        .text_color(panes::accent_on(p))
+        .hover(|d| d.underline())
+        .child(typography::BODY.apply(div()).child(t!("Değiştirdiğiniz her şeyi görün")))
+        .child(Icon::new(L::ChevronRight).size(icon::SM))
+        .on_click(|_, window, cx| {
+            crate::settings_view::set_filter(Some(crate::settings_changed::Filter::Changed), None, cx);
+            window.refresh();
+        })
+        .into_any_element()
 }
 
 /// The Overview's rows (its title and line are drawn by `settings_view::render`; the search box is at the top of the list of pages,
 /// above them only when that list is a strip of icons).
 pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    let mut out = Vec::new();
-    // Most asked: two columns, one in a narrow pane (design 4.10)
-    out.push(heading(p, t!("En çok sorulanlar")));
-    let cols = if crate::settings_view::content_width(cx) < 720. { 1 } else { 2 };
-    let targets = drawn(s, |d| d.tiles.clone());
-    let tiles: Vec<AnyElement> = MOST_ASKED
-        .iter()
-        .zip(targets)
-        .enumerate()
-        .filter_map(|(i, (t, (sub, title, mark)))| {
-            // (a home this system leaves out: the Dock's tiles on Linux)
-            if !crate::settings_nav::on_this_system(sub) {
-                return None;
-            }
-            let (value, control) = value_and_control(t.id, p, s, cx);
-            let mut right: Vec<AnyElement> = control.into_iter().map(|c| div().min_w_0().child(c).into_any_element()).collect();
-            right.push(go_button(p, ("ov-go", i), sub, mark));
-            Some(row(p, title, value, right))
-        })
-        .collect();
-    out.push(div().grid().grid_cols(cols).gap_2().children(tiles).into_any_element());
-    // Features: the hero switches as chips
-    out.push(heading(p, t!("Ana özellikler")));
-    out.push(h_flex().flex_wrap().gap_2().children(FEATURES.iter().enumerate().map(|(i, &(id, name, ic))| feature_chip(p, s, i, id, name, ic, cx))).into_any_element());
-    // Recently changed, with Undo; then how many settings differ from their defaults
-    out.push(heading(p, t!("Son değiştirilenler")));
-    let rows = drawn(s, |d| d.recent.clone());
-    let shown: Vec<(usize, Sub, String, Option<String>, String, i64)> = s
-        .settings_recent
-        .iter()
-        .zip(rows)
-        .enumerate()
-        .filter_map(|(i, ((_, old, at), row))| {
-            let (sub, title, words) = row?;
-            Some((i, sub, title?, words, old.clone(), *at))
-        })
-        .take(RECENT_SHOWN)
-        .collect();
-    if shown.is_empty() {
-        out.push(typography::BODY.apply(div()).px_1().text_color(p.text_secondary).child(t!("Henüz bir ayar değiştirilmedi.")).into_any_element());
-    }
-    for (i, sub, title, words, old, at) in shown {
-        let field = s.settings_recent[i].0.clone();
-        // (time, old value and Undo, design 4.6; a value no short word says, a list or a text, is left out as the reset's list does)
-        let was = words.map(|w| format!(" · {}", t!("Önceki değer: {v}").replace("{v}", &w))).unwrap_or_default();
-        let line = format!("{}{was} · {}", rf_core::format::datetime(at), path_text(sub));
-        let undo = button(("ov-undo", i), p, t!("Geri al"), move |window, cx| {
-            let was = crate::settings_risky::win_key_on(cx);
-            undo(&field, &old, cx);
-            // (an undo that turns the Windows key back on asks as its switch does, design 4.9)
-            crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
-        });
-        out.push(row(p, crate::settings_keys::title_now(&title, s), line, vec![undo, go_button(p, ("ov-recent", i), sub, Some(title))]));
-    }
-    // (DirectLook's own file counts too, issue 6082: worked out fresh, as it has no change count of its own)
-    let changed = drawn(s, |d| d.differ) + crate::settings_changed::look_changed(&crate::look::config::get(cx).clone()).len();
-    if changed > 0 {
-        // (the Changed view, design 4.6, M29: grouped by page, each with its own reset; the reset-all stays on Backup and reset)
-        let title = t!("Varsayılandan farklı ayarlar: {n}").replace("{n}", &changed.to_string());
-        let pp = *p;
-        let open = div()
-            .id(("ov-changed", 0usize))
-            .flex_shrink_0()
-            .p_1()
-            .rounded(theme::RADIUS_SM)
-            .cursor_pointer()
-            .hover(move |d| d.bg(pp.pressed))
-            .child(Icon::new(L::ChevronRight).size(icon::SM).text_color(p.text_secondary))
-            .on_click(|_, window, cx| {
-                crate::settings_view::set_filter(Some(crate::settings_changed::Filter::Changed), None, cx);
-                window.refresh();
-            })
-            .into_any_element();
-        out.push(row(p, title, t!("Her biri şimdiki değeri, varsayılanı ve kendi sıfırlamasıyla").to_string(), vec![open]));
+    // (as the Dock's own pages: while rustyfiles is the Windows shell the Dock runs whatever its switch says)
+    let effective;
+    let s = if crate::dock_page::shell_holds_dock_on() && !s.dock_enabled {
+        effective = Settings { dock_enabled: true, ..s.clone() };
+        &effective
+    } else {
+        s
+    };
+    let changed = crate::settings_changed::changed_now(s);
+    let mut left = Vec::new();
+    for (group, key, ic, title) in [
+        (Group::Windows, "ov-windows", L::AppWindow, "Windows"),
+        (Group::Look, "ov-look", L::Palette, t!("Görünüş")),
+        (Group::Menu, "ov-menu", L::Menu, t!("Sağ tıklama menüsü")),
+        (Group::Dock, "ov-dock", L::PanelBottom, t!("Dock")),
+    ] {
+        let rows = group_rows(group, p, s, &changed, cx);
+        // (a pane whose homes this system leaves out: the Dock's on Linux)
+        if !rows.is_empty() {
+            left.push(panes::pane(key, p, ic, title, true, rows));
+        }
     }
     // New in this version (left out while the table is empty)
     if !NEW_IN.is_empty() {
-        out.push(heading(p, t!("Bu sürümde yeni")));
-        for (i, (field, _)) in NEW_IN.iter().enumerate() {
-            if let Some((sub, Some(title))) = crate::settings_view::row_of_id(field) {
-                out.push(row(p, crate::settings_keys::title_now(&title, s), path_text(sub), vec![go_button(p, ("ov-new", i), sub, Some(title))]));
-            }
-        }
+        let rows = NEW_IN
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (field, _))| {
+                let (sub, title) = crate::settings_view::row_of_id(field)?;
+                let title = title?;
+                let shown = crate::settings_keys::title_now(&title, s).into();
+                Some(panes::row(p, Row { title: shown, info: None, note: None, child: false, reset: None, control: go_button(p, ("ov-new", i), sub, Some(title)) }))
+            })
+            .collect();
+        left.push(panes::pane("ov-new", p, L::Sparkles, t!("Bu sürümde yeni"), true, rows));
     }
-    out
+    let mut features = Vec::new();
+    for (i, &(id, name, ic)) in FEATURES.iter().enumerate() {
+        features.extend(feature_row(p, s, i, id, name, ic, cx));
+    }
+    let mut right = vec![panes::side_title(p, t!("Ana özellikler")), panes::panel(p, features), panes::side_title(p, t!("Son değiştirilenler")), recent_side(p, s)];
+    // (DirectLook's own file counts too, issue 6082)
+    if !changed.is_empty() || !crate::settings_changed::look_changed(&crate::look::config::get(cx).clone()).is_empty() {
+        right.push(all_changed_link(p));
+    }
+    // (the page's column is 980 px at most with 24 px on either side: `settings_view::render`)
+    let width = (crate::settings_view::content_width(cx) - 4.).max(0.);
+    vec![panes::columns(width, 0.34, left, right)]
 }
 
 /// A feature's state: on, and whether its switch can be used now (the Dock's, while the shell holds it on, cannot).
@@ -320,40 +447,38 @@ fn set_feature(id: &'static str, on: bool, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-fn feature_chip(p: &Palette, s: &Settings, i: usize, id: &'static str, name: &'static str, ic: L, cx: &mut App) -> AnyElement {
+/// A feature's row (`None`: one this system does not have, the Dock and the desktop on Linux).
+fn feature_row(p: &Palette, s: &Settings, i: usize, id: &'static str, name: &'static str, ic: L, cx: &mut App) -> Option<AnyElement> {
+    if crate::settings_reset::sub_of_field(id).is_some_and(|sub| !crate::settings_nav::on_this_system(sub)) {
+        return None;
+    }
     let (on, usable) = feature_state(id, s, cx);
-    let pp = *p;
-    let label: SharedString = format!("{}: {}", crate::i18n::t(name), on_off(on)).into();
-    h_flex()
-        .id(("ov-feature", i))
-        .h(px(32.))
-        .px_3()
-        .gap_2()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(if on { p.accent } else { p.border })
-        .when(on, |d| d.bg(p.accent.opacity(0.14)))
-        .child(Icon::new(ic).size(icon::SM).text_color(if on { p.accent } else { p.text_secondary }))
-        .child(div().text_sm().child(label))
-        .when(usable, |d| d.cursor_pointer().hover(move |st| st.bg(pp.pressed)).on_click(move |_, window, cx| set_feature(id, !on, window, cx)))
-        .when(!usable, |d| d.opacity(0.55))
-        .into_any_element()
+    let control = if usable { crate::settings_view::switch(("ov-feature", i), p, on, move |window, cx| set_feature(id, !on, window, cx)) } else { crate::settings_spec::inert_switch("ov-feature-held", p, on) };
+    // (only the Dock's cannot be used, while the shell holds it on)
+    let why = (!usable).then(|| t!("rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın."));
+    let words = v_flex()
+        .child(
+            h_flex()
+                .gap(space::SM)
+                .items_center()
+                .child(Icon::new(ic).size(icon::MD).text_color(if on { panes::accent_on(p) } else { p.text_secondary }))
+                .child(typography::BODY.apply(div()).min_w_0().child(crate::i18n::t(name))),
+        )
+        .children(why.map(|w| typography::CAPTION.apply(div()).whitespace_normal().text_color(p.text_secondary).child(w)));
+    Some(side_row(words, div().when(!usable, |d| d.opacity(0.55)).child(control).into_any_element()))
 }
 
 thread_local! {
     /// The settings as Settings last drew them, as a table, with the change count they had (`settings::changes`): what the next draw
     /// compares with to see what changed. A draw with the same count changed nothing and serialises nothing.
     static SEEN: RefCell<Option<(u64, toml::Table)>> = const { RefCell::new(None) };
-    /// What the page drew from the settings at a change count, so that a draw with no change since does not work it out again: how many
-    /// settings differ from their defaults (two serialisations of all of them), and the pages and titles of the tiles and of the last
-    /// changes (each a walk of the Dock's, the desktop's and the labels' tables). The language is a setting, so its change is counted.
+    /// What the page drew from the settings at a change count, so that a draw with no change since does not work it out again: the
+    /// pages and titles of the tiles and of the last changes (each a walk of the Dock's, the desktop's and the labels' tables). The language is a setting, so its change is counted.
     static DRAWN: RefCell<Option<Drawn>> = const { RefCell::new(None) };
 }
 
 struct Drawn {
     changes: u64,
-    differ: usize,
     tiles: Vec<(Sub, String, Option<String>)>,
     /// Each last change's page, title and old value in words (worked out for the rows shown only).
     recent: Vec<Option<(Sub, Option<String>, Option<String>)>>,
@@ -387,9 +512,6 @@ fn drawn<T>(s: &Settings, read: impl FnOnce(&Drawn) -> T) -> T {
         if d.as_ref().is_none_or(|d| d.changes != changes) {
             *d = Some(Drawn {
                 changes,
-                // (the Changed view's rows: a merged choice is one, M29)
-                // (the Changed view's cached list: worked out once per change for both)
-                differ: crate::settings_changed::changed_now(s).len(),
                 tiles: MOST_ASKED.iter().map(target).collect(),
                 recent: recent_rows(s),
             });
@@ -491,11 +613,11 @@ pub(crate) fn note_changes(s: &Settings, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FEATURES, MOST_ASKED, recorded, target, with_old_value};
+    use super::{FEATURES, Group, MOST_ASKED, recorded, split, target, waits_for, with_old_value};
     use crate::settings::Settings;
     use crate::settings_spec::{Role, place_of};
 
-    /// Guard 11 of the design (5.2) for the Overview (M26): every tile and chip mirrors a setting that exists, and goes to that
+    /// Guard 11 of the design (5.2) for the Overview (M26): every tile and feature mirrors a setting that exists, and goes to that
     /// setting's home; a field's tile is not a home of its own (nothing is placed on the Overview, so it resets nothing).
     #[test]
     fn every_tile_points_at_an_existing_setting_and_its_home() {
@@ -523,6 +645,42 @@ mod tests {
             assert_ne!(place.role, Role::Bookkeeping, "{id}");
         }
         assert!(crate::settings_reset::fields_on(crate::settings_nav::Sub::Overview).is_empty(), "the Overview is the home of nothing");
+    }
+
+    /// No value is on the page twice: no setting is two rows, and none is both a row and a feature.
+    #[test]
+    fn no_setting_is_drawn_twice() {
+        let mut ids = std::collections::HashSet::new();
+        for id in MOST_ASKED.iter().map(|t| t.id).chain(FEATURES.iter().map(|f| f.0)) {
+            assert!(ids.insert(id), "{id} is on the Overview twice");
+        }
+    }
+
+    /// While the Dock is off one row stands for exactly the settings that do nothing without it; with it on each is a row again, also
+    /// one that waits for a part of the Dock, which says so itself.
+    #[test]
+    fn one_row_stands_for_the_docks_settings_while_it_is_off() {
+        let ids = |tiles: Vec<(usize, &'static super::Tile)>| tiles.into_iter().map(|(_, t)| t.id).collect::<Vec<_>>();
+        let targets: Vec<_> = MOST_ASKED.iter().map(target).collect();
+        let off = Settings { dock_enabled: false, ..Default::default() };
+        let on = Settings { dock_enabled: true, shell_tray_host: false, ..Default::default() };
+        for group in [Group::Windows, Group::Look, Group::Menu, Group::Dock] {
+            let of_group: Vec<_> = MOST_ASKED.iter().filter(|t| t.group == group && crate::settings_nav::on_this_system(target(t).0)).map(|t| t.id).collect();
+            let (shown, waiting) = split(group, &off, &targets);
+            let (shown, waiting) = (ids(shown), ids(waiting));
+            if group == Group::Dock {
+                assert!(shown.is_empty(), "{shown:?} do nothing without the Dock");
+                assert_eq!(waiting, of_group);
+            } else {
+                assert!(waiting.is_empty(), "{waiting:?} wait for the Dock outside its pane");
+                assert_eq!(shown, of_group);
+            }
+            let (shown, waiting) = split(group, &on, &targets);
+            assert!(waiting.is_empty());
+            assert_eq!(ids(shown), of_group);
+        }
+        assert_eq!(waits_for("dock_tray_all_icons", &on), Some(crate::settings_spec::Needs::TrayHost));
+        assert_eq!(waits_for("dock_magnify", &on), None);
     }
 
     /// The last changes: each changed field once, newest first, with its old value; bookkeeping left out; at most twenty; a field

@@ -417,9 +417,9 @@ impl DupesView {
         let folder = self.parent.upgrade().and_then(|v| v.read(cx).search_target()).map(|(_, _, f)| f);
         let min = Self::min_bytes(cx);
         let size_line = if min == 0 {
-            t!("Her boyuttaki dosya karşılaştırılır (Ayarlar › Dosyalar › Klasör boyutları).").to_string()
+            t!("Her boyuttaki dosya karşılaştırılır (Ayarlar › Dosya listesi › Klasör boyutları).").to_string()
         } else {
-            t!("{size} altındaki dosyalar dışarıda bırakılır (Ayarlar › Dosyalar › Klasör boyutları).").replace("{size}", &format::size(min))
+            t!("{size} altındaki dosyalar dışarıda bırakılır (Ayarlar › Dosya listesi › Klasör boyutları).").replace("{size}", &format::size(min))
         };
         v_flex()
             .size_full()

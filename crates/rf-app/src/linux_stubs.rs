@@ -236,6 +236,7 @@ pub mod dock_page {
         pub title: &'static str,
         pub desc: Option<&'static str>,
         pub control: Control,
+        pub needs: crate::settings_spec::Needs,
     }
     pub(crate) fn entries() -> Vec<Entry> { Vec::new() }
     pub(crate) fn changed_rows(_s: &Settings) -> Vec<(&'static str, Option<String>, Option<String>, Vec<&'static str>)> { Vec::new() }
@@ -246,6 +247,7 @@ pub mod dock_page {
     pub(crate) fn switch_of(_s: &Settings, _field: &str) -> Option<(bool, bool, fn(&mut Settings, bool))> { None }
     pub fn while_turkish(_body: impl Fn()) {}
     pub fn switch_on_for_shell(_cx: &mut App) {}
+    pub(crate) fn shell_holds_dock_on() -> bool { false }
     pub(crate) fn draws_glass(_s: &crate::settings::Settings) -> bool { false }
     pub(crate) fn opacity_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
         div().into_any_element()

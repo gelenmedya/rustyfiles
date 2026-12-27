@@ -11,13 +11,13 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use gpui::{AnyElement, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, div, px};
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Window, div, px};
 use rf_ui::tokens::{space, typography};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::look::config::LookSettings;
 use crate::settings::{self, Settings};
-use crate::settings_nav::Sub;
+use crate::settings_nav::{Cat, Sub, cat_of};
 use crate::t;
 use crate::theme::Palette;
 
@@ -53,14 +53,6 @@ impl Filter {
             Filter::New => t!("Bu sürümde yeni"),
             Filter::Experimental => t!("Deneysel ayarlar"),
             Filter::Admin => t!("Yönetici izni isteyen ayarlar"),
-        }
-    }
-
-    /// The view's title: the heading, and the page's name for one page's Changed view.
-    pub(crate) fn heading_on(self, page: Option<Sub>) -> String {
-        match page {
-            Some(sub) => format!("{} · {}", self.heading(), crate::i18n::t(crate::settings_nav::info(sub).shown_name())),
-            None => self.heading().to_string(),
         }
     }
 
@@ -208,10 +200,29 @@ pub(crate) fn reset_shortcut(s: &Settings, action: &str) -> Settings {
     back
 }
 
+/// Puts one changed row back: its fields, or a command's shortcut (`action`).
+pub(crate) fn put_back(fields: &[&'static str], action: Option<&str>, window: &mut Window, cx: &mut App) {
+    let was = crate::settings_risky::win_key_on(cx);
+    let back = match action {
+        Some(a) => Some(reset_shortcut(cx.global::<Settings>(), a)),
+        None => reset_row(cx.global::<Settings>(), fields),
+    };
+    if let Some(back) = back {
+        settings::update(cx, move |s| *s = back);
+    }
+    // (a shortcut put back is bound anew at once, as its own row's reset in Settings does)
+    if action.is_some() {
+        crate::actions::rebind(cx);
+    }
+    // (the Windows key's default is on: a reset that brings it back asks as its switch does, design 4.9)
+    crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
+    window.refresh();
+}
+
 /// The pages and titles a chip keeps among the settings found (`None`: the chip keeps by a mark of the row, not by a list).
-pub(crate) fn titled(filter: Filter, s: &Settings, page: Option<Sub>) -> Option<HashSet<(Sub, String)>> {
+pub(crate) fn titled(filter: Filter, s: &Settings, page: Option<Cat>) -> Option<HashSet<(Sub, String)>> {
     match filter {
-        Filter::Changed => Some(changed_now(s).into_iter().filter(|c| page.is_none_or(|p| p == c.sub)).filter_map(|c| Some((c.sub, c.title?))).collect()),
+        Filter::Changed => Some(changed_now(s).into_iter().filter(|c| page.is_none_or(|p| p == cat_of(c.sub))).filter_map(|c| Some((c.sub, c.title?))).collect()),
         Filter::New => Some(crate::settings_overview::NEW_IN.iter().filter_map(|(f, _)| crate::settings_view::row_of_id(f)).filter_map(|(sub, t)| Some((sub, t?))).collect()),
         Filter::Experimental | Filter::Admin => None,
     }
@@ -228,7 +239,7 @@ pub(crate) fn keeps(filter: Filter, sub: Sub, title: &str, experimental: bool, t
 }
 
 /// The chips, the active one filled (a click on it again takes it off).
-pub(crate) fn chips(p: &Palette, active: Option<Filter>, page: Option<Sub>) -> AnyElement {
+pub(crate) fn chips(p: &Palette, active: Option<Filter>, page: Option<Cat>) -> AnyElement {
     let pp = *p;
     h_flex()
         .flex_wrap()
@@ -259,11 +270,10 @@ pub(crate) fn chips(p: &Palette, active: Option<Filter>, page: Option<Sub>) -> A
         .into_any_element()
 }
 
-/// The page's own "Changed N" chip, placed at the right of its title (issue 6083) so appearing never shifts rows down.
+/// The page's own "Only what I changed" chip, placed at the right of its title (issue 6083) so appearing never shifts rows down.
 /// When `active` is true it shows the filled state and clicking it returns to the full page.
-pub(crate) fn page_chip(p: &Palette, s: &Settings, look: &LookSettings, sub: Sub, active: bool) -> Option<AnyElement> {
-    let n = changed_all_now(s, look).iter().filter(|c| c.sub == sub).count();
-    if n == 0 && !active {
+pub(crate) fn page_chip(p: &Palette, s: &Settings, look: &LookSettings, cat: Cat, active: bool) -> Option<AnyElement> {
+    if !active && !changed_all_now(s, look).iter().any(|c| cat_of(c.sub) == cat) {
         return None;
     }
     let pp = *p;
@@ -280,15 +290,15 @@ pub(crate) fn page_chip(p: &Palette, s: &Settings, look: &LookSettings, sub: Sub
             .border_color(p.accent)
             .when(active, |d| d.bg(p.accent.opacity(0.14)))
             .text_xs()
-            .text_color(p.accent)
+            .text_color(crate::settings_panes::accent_on(p))
             .cursor_pointer()
             .hover(move |d| d.bg(pp.pressed))
-            .child(t!("Değiştirilenler: {n}").replace("{n}", &n.to_string()))
+            .child(t!("Yalnızca değiştirdiklerim"))
             .on_click(move |_, window, cx| {
                 if active {
                     crate::settings_view::set_filter(None, None, cx);
                 } else {
-                    crate::settings_view::set_filter(Some(Filter::Changed), Some(sub), cx);
+                    crate::settings_view::set_filter(Some(Filter::Changed), Some(cat), cx);
                 }
                 window.refresh();
             })
@@ -298,8 +308,8 @@ pub(crate) fn page_chip(p: &Palette, s: &Settings, look: &LookSettings, sub: Sub
 
 /// The Changed view (design 4.6): the rows that differ, grouped by page, each with its value now and its default, a reset, and a
 /// way to its page. `page`: only that page's (its "Changed N" chip). A field no row names is counted under its page.
-pub(crate) fn view(p: &Palette, s: &Settings, look: &LookSettings, page: Option<Sub>) -> Vec<AnyElement> {
-    let rows: Vec<Changed> = changed_all_now(s, look).into_iter().filter(|c| page.is_none_or(|x| x == c.sub)).collect();
+pub(crate) fn view(p: &Palette, s: &Settings, look: &LookSettings, page: Option<Cat>) -> Vec<AnyElement> {
+    let rows: Vec<Changed> = changed_all_now(s, look).into_iter().filter(|c| page.is_none_or(|x| x == cat_of(c.sub))).collect();
     if rows.is_empty() {
         return vec![typography::BODY.apply(div()).pt_4().px_1().text_color(p.text_secondary).child(t!("Varsayılanından farklı bir ayar yok.")).into_any_element()];
     }
@@ -308,10 +318,9 @@ pub(crate) fn view(p: &Palette, s: &Settings, look: &LookSettings, page: Option<
     let mut subs: Vec<Sub> = rows.iter().map(|c| c.sub).collect();
     subs.dedup();
     for (gi, sub) in subs.into_iter().enumerate() {
-        // (one page's own list stands under that page's path and title already)
-        if page.is_none() {
-            out.push(typography::CAPTION.apply(div()).pt_2().px_1().text_color(p.text_secondary).child(crate::settings_view::path_text(sub)).into_any_element());
-        }
+        // (one page's own list stands under that page's title: its panes' names are enough)
+        let head = if page.is_none() { crate::settings_view::path_text(sub) } else { crate::i18n::t(crate::settings_nav::info(sub).shown_name()).to_string() };
+        out.push(typography::CAPTION.apply(div()).pt_2().px_1().text_color(p.text_secondary).child(head).into_any_element());
         let here: Vec<&Changed> = rows.iter().filter(|c| c.sub == sub).collect();
         let unnamed = here.iter().filter(|c| c.title.is_none()).count();
         for c in here.into_iter().filter(|c| c.title.is_some()) {
@@ -325,21 +334,7 @@ pub(crate) fn view(p: &Palette, s: &Settings, look: &LookSettings, page: Option<
             let fields = c.fields.clone();
             let action = c.action.clone();
             let reset = crate::settings_view::button(("set-changed-reset", i), p, t!("Varsayılana döndür"), move |window, cx| {
-                let was = crate::settings_risky::win_key_on(cx);
-                let back = match &action {
-                    Some(a) => Some(reset_shortcut(cx.global::<Settings>(), a)),
-                    None => reset_row(cx.global::<Settings>(), &fields),
-                };
-                if let Some(back) = back {
-                    settings::update(cx, move |s| *s = back);
-                }
-                // (a shortcut put back is bound anew at once, as its own row's reset in Settings does)
-                if action.is_some() {
-                    crate::actions::rebind(cx);
-                }
-                // (the Windows key's default is on: a reset that brings it back asks as its switch does, design 4.9)
-                crate::settings_risky::ask_if_win_key_turned_on(was, window, cx);
-                window.refresh();
+                put_back(&fields, action.as_deref(), window, cx);
             });
             out.push(
                 crate::settings_view::shell(p)
