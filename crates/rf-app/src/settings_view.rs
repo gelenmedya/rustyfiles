@@ -8480,27 +8480,27 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         )));
     }
-    v.push(section(p, t!("Hover preview")));
+    v.push(section(p, t!("Üzerine gelince önizleme")));
     v.push(dl(card(
         p,
         L::Eye,
-        t!("Hover preview card"),
-        Some(t!("Show a floating preview card when hovering over an item, preserving its natural aspect ratio")),
+        t!("Üzerine gelince önizleme kartı"),
+        Some(t!("Fare bir öğenin üzerinde durunca yanında, kendi en boy oranıyla bir önizleme kartı açılır")),
         sw("hover-preview", p, s.item_hover_preview, |s, v| s.item_hover_preview = v),
     )));
     let hp_size = s.item_hover_preview_size;
     let hp_size_label = |n: u8| match n {
-        40 => t!("40% (Compact)"),
-        55 => t!("55% (Medium)"),
-        70 => t!("70% (Large)"),
-        85 => t!("85% (Extra large)"),
-        _ => t!("60% (Balanced)"),
+        40 => t!("%40 (Küçük)"),
+        55 => t!("%55 (Orta)"),
+        70 => t!("%70 (Büyük)"),
+        85 => t!("%85 (Çok büyük)"),
+        _ => t!("%60 (Dengeli)"),
     };
     let hp_size_card = card(
         p,
         L::Maximize2,
-        t!("Hover preview card size"),
-        Some(t!("Maximum size of the floating hover preview relative to your screen; file aspect ratio is preserved")),
+        t!("Önizleme kartının boyutu"),
+        Some(t!("Kartın ekrana göre en büyük boyutu; dosyanın en boy oranı korunur")),
         crate::select_box::select_box("hover-preview-size", p, hp_size_label(hp_size), move |cx| {
             let cur = cx.global::<Settings>().item_hover_preview_size;
             [40u8, 55, 60, 70, 85]
@@ -8509,20 +8509,20 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .collect()
         }),
     );
-    v.push(dl(needs_on(p, "hover-preview-size-on", s.item_hover_preview, t!("Hover preview card"), hp_size_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
+    v.push(dl(needs_on(p, "hover-preview-size-on", s.item_hover_preview, t!("Üzerine gelince önizleme kartı"), hp_size_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
     let hp_delay = s.item_hover_preview_delay_ms;
     let hp_delay_label = |ms: u16| match ms {
-        150 => t!("150 ms (Instant)"),
-        250 => t!("250 ms (Fast)"),
-        500 => t!("500 ms (Relaxed)"),
-        800 => t!("800 ms (Slow)"),
-        _ => t!("350 ms (Balanced)"),
+        150 => t!("150 ms (Anında)"),
+        250 => t!("250 ms (Hızlı)"),
+        500 => t!("500 ms (Sakin)"),
+        800 => t!("800 ms (Yavaş)"),
+        _ => t!("350 ms (Dengeli)"),
     };
     let hp_delay_card = card(
         p,
         L::Info,
-        t!("Hover preview delay"),
-        Some(t!("How long the pointer must rest on an item before the floating preview opens")),
+        t!("Önizleme kartının gecikmesi"),
+        Some(t!("Kart açılmadan önce farenin öğenin üzerinde ne kadar duracağı")),
         crate::select_box::select_box("hover-preview-delay", p, hp_delay_label(hp_delay), move |cx| {
             let cur = cx.global::<Settings>().item_hover_preview_delay_ms;
             [150u16, 250, 350, 500, 800]
@@ -8531,21 +8531,21 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .collect()
         }),
     );
-    v.push(dl(needs_on(p, "hover-preview-delay-on", s.item_hover_preview, t!("Hover preview card"), hp_delay_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
+    v.push(dl(needs_on(p, "hover-preview-delay-on", s.item_hover_preview, t!("Üzerine gelince önizleme kartı"), hp_delay_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
     let hp_desk_card = card(
         p,
         L::Monitor,
-        t!("Hover preview on desktop"),
-        Some(t!("Also trigger the floating hover preview card when hovering over desktop icons")),
+        t!("Masaüstünde de önizleme kartı"),
+        Some(t!("Kart, masaüstü simgelerinin üzerine gelince de açılır")),
         sw("hover-preview-desktop", p, s.item_hover_preview_desktop, |s, v| s.item_hover_preview_desktop = v),
     );
-    v.push(dl(needs_on(p, "hover-preview-desktop-on", s.item_hover_preview, t!("Hover preview card"), hp_desk_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
+    v.push(dl(needs_on(p, "hover-preview-desktop-on", s.item_hover_preview, t!("Üzerine gelince önizleme kartı"), hp_desk_card, |_, cx| settings::update(cx, |s| s.item_hover_preview = true))));
     let fc = s.look_folder_contents;
     v.push(dl(card(
         p,
         L::Folder,
-        t!("Show folder contents in DirectLook"),
-        Some(t!("List files and subfolders inside a folder when previewing it with DirectLook")),
+        t!("DirectLook'ta klasörün içini göster"),
+        Some(t!("Bir klasör önizlenirken içindeki dosya ve klasörler listelenir")),
         switch("dl-folder-contents", p, fc, move |_, cx| {
             settings::update(cx, |s| s.look_folder_contents = !fc);
             crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
