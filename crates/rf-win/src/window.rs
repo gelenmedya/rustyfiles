@@ -193,18 +193,15 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
-/// On Windows 10 the caption left on a GPUI popup gives it a native frame around the surface the menu and its glass draw in
-/// (issue 4333). Make the existing client rectangle the whole window, keeping the popup's activation and stacking rules.
-/// Call on the owning thread outside the GPUI update, as changing the frame can dispatch window messages synchronously.
-pub fn fit_popup_frame(hwnd: isize, radius_dip: u32) -> windows::core::Result<()> {
+/// Replaces GPUI's `WS_CAPTION | WS_EX_WINDOWEDGE` popup frame with a borderless `WS_POPUP`
+/// matching its existing client rectangle, and refreshes GPUI's cached frame insets.
+unsafe fn strip_popup_frame(h: HWND) -> windows::core::Result<()> {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
-    use windows::Win32::UI::Shell::SetWindowSubclass;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, SPI_SETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_NOZORDER,
         SendMessageW, SetWindowLongPtrW, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_WINDOWEDGE, WS_POPUP,
     };
-    let h = HWND(hwnd as *mut _);
     unsafe {
         let mut client = RECT::default();
         let mut origin = POINT::default();
@@ -217,8 +214,56 @@ pub fn fit_popup_frame(hwnd: isize, radius_dip: u32) -> windows::core::Result<()
         // GPUI caches the frame insets for window.resize(). Ask just this window to read them back from its new styles.
         SendMessageW(h, WM_SETTINGCHANGE, Some(WPARAM(SPI_SETNONCLIENTMETRICS.0 as usize)), None);
         SetWindowPos(h, None, origin.x, origin.y, client.right, client.bottom, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)?;
+    }
+    Ok(())
+}
+
+/// On Windows 10 the caption left on a GPUI popup gives it a native frame around the surface the menu and its glass draw in
+/// (issue 4333). Make the existing client rectangle the whole window, keeping the popup's activation and stacking rules.
+/// Call on the owning thread outside the GPUI update, as changing the frame can dispatch window messages synchronously.
+pub fn fit_popup_frame(hwnd: isize, radius_dip: u32) -> windows::core::Result<()> {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        strip_popup_frame(h)?;
         SetWindowSubclass(h, Some(popup_proc), 1, radius_dip as usize).ok()?;
         round_popup(h, radius_dip);
+    }
+    Ok(())
+}
+
+/// On Windows 11 GPUI's `WS_CAPTION | WS_EX_WINDOWEDGE` popup keeps an invisible non-client border on the left, right and
+/// bottom that overlaps the DWM shadow and swallows clicks (`WM_NCHITTEST` returns `HTBORDER`). Strip that frame to
+/// `WS_POPUP` without setting a window region, and ensure an explicit DWM corner preference is set so Windows 11 keeps
+/// drawing the native rounded corners, border and drop shadow (a `WS_POPUP` left at `DWMWCP_DEFAULT` loses all three).
+/// Call on the owning thread outside the GPUI update.
+pub fn fit_popup_frame_dwm(hwnd: isize, small_corners: bool) -> windows::core::Result<()> {
+    use windows::Win32::Graphics::Dwm::{
+        DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+        DwmGetWindowAttribute, DwmSetWindowAttribute,
+    };
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        // Keep a corner preference already chosen by Acrylic (DWMWCP_ROUNDSMALL), glass or opaque ClearType cards.
+        let mut current = DWMWCP_DEFAULT;
+        let has_explicit = DwmGetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&mut current as *mut DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+        .is_ok()
+            && current != DWMWCP_DEFAULT;
+        if !has_explicit {
+            let pref = if small_corners { DWMWCP_ROUNDSMALL } else { DWMWCP_ROUND };
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+        }
+        strip_popup_frame(h)?;
     }
     Ok(())
 }
@@ -807,6 +852,69 @@ fn popup_frame_follows_the_client_without_changing_activation() {
                 assert!(PtInRegion(region, width / 2, height - 1).as_bool());
                 assert!(!PtInRegion(region, width, height / 2).as_bool());
                 let _ = DeleteObject(region.into());
+            }
+            DestroyWindow(h).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dwm_popup_frame_strips_invisible_borders_without_window_region() {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+        DwmGetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetWindowRgn, RGN_ERROR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowRect, GWL_EXSTYLE,
+        WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+    };
+    use windows::core::w;
+    unsafe {
+        for (preset_small, arg_small, expected_corner) in [
+            (false, false, DWMWCP_ROUND),
+            (false, true, DWMWCP_ROUNDSMALL),
+            (true, false, DWMWCP_ROUNDSMALL),
+        ] {
+            let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_WINDOWEDGE | WS_EX_NOACTIVATE;
+            let h = CreateWindowExW(ex, w!("STATIC"), w!(""), WS_CAPTION | WS_CLIPSIBLINGS, 80, 80, 320, 240, None, None, None, None).unwrap();
+            if preset_small {
+                set_small_corners(h.0 as isize);
+            }
+            let mut origin = POINT::default();
+            let mut client = RECT::default();
+            GetClientRect(h, &mut client).unwrap();
+            ClientToScreen(h, &mut origin).ok().unwrap();
+            assert!(crate::dock::panel::frame_insets(h.0 as isize).iter().any(|&v| v > 0));
+
+            fit_popup_frame_dwm(h.0 as isize, arg_small).unwrap();
+
+            let mask = WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & mask.0, ex.0 & mask.0);
+            assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_WINDOWEDGE.0, 0);
+            assert_eq!(crate::dock::panel::frame_insets(h.0 as isize), [0; 4]);
+            let mut outer = RECT::default();
+            GetWindowRect(h, &mut outer).unwrap();
+            assert_eq!((outer.left, outer.top), (origin.x, origin.y));
+            assert_eq!((outer.right - outer.left, outer.bottom - outer.top), (client.right, client.bottom));
+
+            // No window region is set, so Windows 11 DWM keeps rounding corners and casting drop shadows.
+            let region = CreateRectRgn(0, 0, 0, 0);
+            assert_eq!(GetWindowRgn(h, region), RGN_ERROR);
+            let _ = DeleteObject(region.into());
+
+            if crate::osver::build() >= 22000 {
+                let mut corner = DWMWCP_ROUND;
+                DwmGetWindowAttribute(
+                    h,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&mut corner as *mut DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+                )
+                .unwrap();
+                assert_eq!(corner, expected_corner);
             }
             DestroyWindow(h).unwrap();
         }

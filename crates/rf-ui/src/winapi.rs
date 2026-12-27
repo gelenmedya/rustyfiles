@@ -1,10 +1,11 @@
-//! Windows 11 can restore the system border GPUI clears (issue 4925).
-//! Older Windows needs a fitted frame after the GPUI update (issue 4333).
+//! Windows 11 restores the system border GPUI clears (issue 4925) and strips the
+//! invisible caption frame while keeping DWM rounded corners and shadow.
+//! Older Windows needs a fitted frame with region clipping after the GPUI update (issue 4333).
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PopupFrame {
     Unchanged,
-    SystemBorder,
+    SystemBorder { small_corners: bool },
     Fit { radius_dip: u32 },
 }
 
@@ -16,7 +17,7 @@ pub fn popup_frame(build: u32, small: bool) -> PopupFrame {
             let radius = f32::from(crate::tokens::radius::MEDIUM) as u32;
             PopupFrame::Fit { radius_dip: if small { radius / 2 } else { radius } }
         }
-        _ => PopupFrame::SystemBorder,
+        _ => PopupFrame::SystemBorder { small_corners: small },
     }
 }
 
@@ -29,6 +30,7 @@ mod tests {
         assert_eq!(popup_frame(0, true), PopupFrame::Unchanged);
         assert_eq!(popup_frame(19045, true), PopupFrame::Fit { radius_dip: 4 });
         assert_eq!(popup_frame(21999, false), PopupFrame::Fit { radius_dip: 8 });
-        assert_eq!(popup_frame(22000, false), PopupFrame::SystemBorder);
+        assert_eq!(popup_frame(22000, false), PopupFrame::SystemBorder { small_corners: false });
+        assert_eq!(popup_frame(22000, true), PopupFrame::SystemBorder { small_corners: true });
     }
 }

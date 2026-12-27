@@ -612,7 +612,18 @@ pub fn style_popup(window: &Window, cx: &mut App, dark: bool, small_corners: boo
         use rf_ui::winapi::{PopupFrame, popup_frame};
         match popup_frame(rf_win::osver::build(), small_corners) {
             PopupFrame::Unchanged => {}
-            PopupFrame::SystemBorder => rf_win::window::set_border_color(hwnd, 0xFFFF_FFFF),
+            PopupFrame::SystemBorder { small_corners } => {
+                rf_win::window::set_border_color(hwnd, 0xFFFF_FFFF);
+                let handle = window.window_handle();
+                // Strip GPUI's invisible caption border outside the GPUI update so the DWM shadow area stays click-through.
+                cx.spawn(async move |cx| {
+                    if handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok() == Some(hwnd) {
+                        if let Err(e) = rf_win::window::fit_popup_frame_dwm(hwnd, small_corners) {
+                            log::warn!("popup frame: {e}");
+                        }
+                    }
+                }).detach();
+            }
             PopupFrame::Fit { radius_dip } => {
                 let handle = window.window_handle();
                 // A frame change can call back into GPUI. Only fit the same, still open popup.

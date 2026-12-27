@@ -985,9 +985,21 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     // (only with no submenu beside it and not for a passive menu: the resize brings the window to the front. App-drawn glass is made
     // for the size its window has.)
     if have.len() == 1 && wanted.len() == 1 && !passive && !surface.glass() && grows_in_place(&have[0].1, &wanted[0]) {
-        // (`set_bounds` takes the whole window as it was made; `resize` would add the frame's pixels to it)
+        // (`set_bounds` takes the whole window as it was made; `resize` would add the frame's pixels to it. Once the popup's
+        // invisible caption frame has been stripped to `WS_POPUP`, `resize` matches the client size while `set_bounds` would
+        // subtract DWM's 1 px visible border thickness from the zero frame insets.)
         let bounds = wanted[0].bounds;
-        if have[0].0.update(cx, |_, window, _| window.set_bounds(bounds, None)).is_ok() {
+        if have[0].0.update(cx, |_, window, _| {
+            #[cfg(windows)]
+            let fitted = rf_win::dock::panel::frame_insets(crate::look::window::hwnd_of(window)) == [0; 4];
+            #[cfg(not(windows))]
+            let fitted = false;
+            if fitted {
+                window.resize(bounds.size);
+            } else {
+                window.set_bounds(bounds, None);
+            }
+        }).is_ok() {
             have[0].1 = wanted[0].clone();
         }
     }
