@@ -138,7 +138,8 @@ pub fn parse_guid(text: &str) -> Option<GUID> {
         s
     };
     let b = s.as_bytes();
-    if b.len() != 36 || b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
+    // (cut by bytes below: a letter of more than one, in a broken registration, would end the program)
+    if !s.is_ascii() || b.len() != 36 || b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
         return None;
     }
     let data1 = u32::from_str_radix(&s[0..8], 16).ok()?;
@@ -546,6 +547,9 @@ mod tests {
         assert_eq!(parse_guid("  {a33fb695-b731-4a85-aabe-656397d0e88d}  "), Some(expected));
         assert_eq!(parse_guid("{A33FB695-B731-4A85-AABE-656397D0E88D"), None);
         assert_eq!(parse_guid("not-a-guid"), None);
+        // 36 bytes with a letter of two bytes across a place the text is cut at: refused, not a panic
+        assert_eq!(parse_guid("a33fb69ü-731-4a85-aabe-656397d0e88d"), None);
+        assert_eq!(parse_guid("a33fb695-b731-4a85-aabe-ş56397d0e8d"), None);
         assert_eq!(parse_guid(""), None);
     }
 

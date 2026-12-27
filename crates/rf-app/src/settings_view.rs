@@ -118,6 +118,10 @@ struct Ui {
     /// The settings the search last folded ([`ranked_kept`]): kept while the pages give the same settings in the same language, so
     /// that a redraw while results are shown (a hover, a refresh) only compares the query with them.
     searched: Option<Searched>,
+    /// Cached result of [`collect`] keyed by `(lang, settings::changes(), addons::CHANGES)` so search/filter renders avoid
+    /// rebuilding all settings pages on every hover, scroll, or keystroke.
+    /// Kept for [`COLLECTED_FOR`] at most: a few rows come from elsewhere (the terminal's profiles, the key bindings).
+    collected_cache: Option<((Lang, u64, u64), std::time::Instant, Vec<Found>)>,
     /// The title of the row a `--settings=…#id` link named ([`open_link`]), marked at the next draw: the mark needs the window, which
     /// the link, coming from another process or the command line, does not have.
     link: Option<String>,
@@ -169,7 +173,7 @@ fn ui(cx: &mut App) -> &mut Ui {
         let last = cx.try_global::<Settings>().map(|s| s.settings_page.clone()).unwrap_or_default();
         let at = nav::place_from_arg(&last).place.filter(|p| p.sub.is_some_and(nav::on_this_system)).unwrap_or(Place::sub(Sub::Overview));
         let focus_search = at.sub == Some(Sub::Overview);
-        cx.set_global(Ui { at, trail: Vec::new(), query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, link: None, focus_search, filter: None, filter_page: None, open_cats: HashSet::from([at.cat]) });
+        cx.set_global(Ui { at, trail: Vec::new(), query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, collected_cache: None, link: None, focus_search, filter: None, filter_page: None, open_cats: HashSet::from([at.cat]) });
     }
     cx.global_mut::<Ui>()
 }
@@ -653,6 +657,27 @@ fn no_results(p: &Palette, s: &Settings, all: &[Found], query: &str) -> Vec<AnyE
     rows
 }
 
+/// Cached [`collect`]: rebuilds all settings pages only when the language, settings, or installed add-ons changed.
+fn collect_cached(p: &Palette, s: &Settings, cx: &mut App) -> Vec<Found> {
+    let key = (crate::i18n::active(), crate::settings::changes(), crate::addons::CHANGES.load(std::sync::atomic::Ordering::Relaxed));
+    if let Some((cached_key, at, cached)) = &ui(cx).collected_cache
+        && *cached_key == key
+        && at.elapsed() < COLLECTED_FOR
+    {
+        return cached.clone();
+    }
+    let all = collect(p, s, cx);
+    ui(cx).collected_cache = Some((key, std::time::Instant::now(), all.clone()));
+    all
+}
+
+const COLLECTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Something a page looked up in the background arrived (which add-ons are installed): the search lists the rows again.
+pub(crate) fn pages_changed(cx: &mut App) {
+    ui(cx).collected_cache = None;
+}
+
 /// Every setting of every page: the pages are built once with the builders noting their texts.
 fn collect(p: &Palette, s: &Settings, cx: &mut App) -> Vec<Found> {
     COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
@@ -768,6 +793,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::General => general(p, s, cx),
         Page::Appearance => appearance(p, s, cx),
         Page::Dock => {
+            let s = &*crate::dock_page::as_the_dock_is(s);
             let size = crate::dock::size_slider::control(p, s, cx);
             let side = crate::dock::side_card::card(p, s, cx);
             let opacity = crate::dock_page::opacity_slider(p, s, cx);
@@ -1954,7 +1980,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // results, no "no setting matches", and no category dimmed from the first key pressed
     let searchable = crate::settings_search::is_searchable(&query);
     let results = (!page_shown && (searchable || filter.is_some())).then(|| {
-        let all = collect(p, &s, cx);
+        let all = collect_cached(p, &s, cx);
         let found = if searchable { ranked_kept(&all, &query, cx) } else { kept(&all).into_iter().enumerate().map(|(i, f)| (f, crate::settings_search::Hit::listed(i))).collect() };
         let found = match filter {
             Some(f) => {
@@ -5478,7 +5504,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push((ag(AppearanceGroup::Preview), card(p, L::PanelRight, t!("Önizleme paneli"), Some("Alt+P"), sw("preview", p, s.preview_open, |s, v| s.preview_open = v))));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
-        L::PanelBottom,
+        if s.preview_position == rf_core::previewpane::PreviewPos::Right { L::PanelRight } else { L::PanelBottom },
         t!("Önizleme paneli yeri"),
         Some(t!("Sağda: dosya listesinin yanında. Altta: listenin altında, tüm genişlikte; yüksekliği üst kenarından sürükleyerek ayarlanır")),
         dropdown(
@@ -6653,7 +6679,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 Kid::of(sub(
                     &pp,
                     t!("Seslerin dalga biçimi"),
-                    Some(t!("Izgarada, ses dosyalarının kutucuğunda. Çalma açıkken dalga biçimi boyunca ilerleyerek seste ileri geri gidebilirsiniz.")),
+                    Some(t!("Izgarada ses dosyalarının kutucuğunda, önizleme bölmesinde oynatıcının çubuğunda. Çalma açıkken dalga biçimi boyunca ilerleyerek seste ileri geri gidebilirsiniz.")),
                     // (two switches as one choice, as the videos' play mark above)
                     dropdown(
                         "sound-waves",
@@ -6869,7 +6895,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(key_card(
         p,
         s,
-        L::TrashOff,
+        L::Trash,
         t!("Silinenleri Geri Dönüşüm Kutusu'na taşı"),
         Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
         sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
@@ -7729,12 +7755,24 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // Shortcuts everywhere: the keys that work outside rustyfiles' windows (the keys whose home is another page, Alt+Space and the
     // like, are linked at its end: `settings_related`)
     part_at(v.len(), Sub::ShortcutsGlobal);
-    let clip = card(
+    // (the pins' switch does something only with the history on: its child, dimmed while it is off)
+    let clip = toggle_expander(
+        "clipboard-history",
         p,
         L::ClipboardPaste,
         t!("Win+V ile rustyfiles pano geçmişini aç"),
         Some(t!("Dosya Gezgini'nin yanında Win+V'yi yalnızca bu anahtar alır; Windows kabuğuyken “Windows tuşu rustyfiles Başlat'ını açsın” da gerekir. rustyfiles çalışırken işe yarar.")),
-        sw("clipboard-history", p, s.shell_clip_panel, |s, v| s.shell_clip_panel = v),
+        s.shell_clip_panel,
+        |s, v| s.shell_clip_panel = v,
+        || {
+            vec![Kid::of(sub(
+                p,
+                t!("Sabitlenenler yeniden başlatınca da kalsın"),
+                Some(t!("Yalnızca sabitledikleriniz, Windows hesabınız için şifrelenerek diske kaydedilir; diğer kopyalar bellekte kalır. Bu ayarı ya da pano geçmişini kapatınca dosya silinir.")),
+                sw("clipboard-keep-pins", p, s.clip_keep_pins, |s, v| s.clip_keep_pins = v),
+            ))]
+        },
+        cx,
     );
     v.push(while_running(p, "clipboard-history-background", s, clip));
     let emoji = toggle_expander(
@@ -8057,7 +8095,7 @@ fn terminal_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     const KNOWN: &[(&str, &str)] = &[("pwsh.exe", "PowerShell 7"), ("powershell.exe", "Windows PowerShell"), ("cmd.exe", "cmd")];
     let wt = rf_win::shell::is_windows_terminal(&s.terminal_path);
     let inalterm = rf_win::shell::is_inalterm(&s.terminal_path);
-    let has_inalterm = crate::addons::installed(crate::ctx_menu::INALTERM).is_some();
+    let has_inalterm = crate::addons_page::installed_on_page(crate::ctx_menu::INALTERM, cx).is_some();
     let profiles = wt_profiles(cx);
     let label = if s.terminal_path.is_empty() {
         t!("Otomatik: Windows Terminal, yoksa PowerShell").to_string()
@@ -8533,7 +8571,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(v.len(), Sub::LookContent);
     v.extend([
-        section(p, t!("İçerik")),
+        section(p, t!("DirectLook'un gösterdikleri")),
         dl(card(
             p,
             L::Image,
@@ -9987,7 +10025,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                     let table = toml::Table::try_from(&s).unwrap_or_default();
                     let text = crate::settings_transfer::export_text(&table, dialogs, &crate::settings_transfer::profile())?;
                     match crate::themes::dir().filter(|_| crate::settings_bundle::is_bundle(&path)) {
-                        Some(root) => crate::settings_bundle::write(&path, &text, &root, &crate::themes::list()),
+                        Some(root) => crate::settings_bundle::write(&path, &text, &root, &crate::themes::read_list(&root)?),
                         None => Ok(std::fs::write(&path, text).map(|_| Vec::new())?),
                     }
                 });
@@ -10152,7 +10190,8 @@ fn program_key_name(key: &str) -> &'static str {
         "ferry_enabled" | "ferry_visibility" | "ferry_auto_accept_trusted" => t!("Ferry"),
         "dock_task_manager_program" => t!("Dock'ta Görev Yöneticisi"),
         "state_api" => t!("Betikler açık klasörleri okuyabilsin"),
-        "pinned" | "startup_pages" | "new_tab_folder" | "folder_aliases" => t!("Başka bir bilgisayardaki klasörler"),
+        k if crate::settings_transfer::FOLDER_KEYS.contains(&k) => t!("Başka bir bilgisayardaki klasörler"),
+        "beta_updates" => t!("Güncelleme kanalı"),
         _ => t!("Kurulu tema"),
     }
 }

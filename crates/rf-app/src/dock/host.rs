@@ -1511,6 +1511,11 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     {
         d.middle = Some(middle);
     }
+    if mon.is_home()
+        && let Some(right) = host_mut(cx).and_then(|h| h.dock(mon)).and_then(|d| d.right.clone())
+    {
+        right.update(cx, |v, cx| v.language_setting_changed(cx));
+    }
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(dock) = host.dock(mon) else { return };
     let visible = !host.prefs.desktop_only && !dock.fullscreen && !dock.tucked;
@@ -3478,11 +3483,12 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
             right.update(cx, |v, cx| v.drives_changed(cx));
         }
     }
-    // the clock's seconds and the network's speed (each island looks at the setting itself and does nothing when it is as before)
+    // the clock's seconds, the network's speed, and the input-language poller (each island looks at the setting itself)
     for right in right_islands(cx) {
         right.update(cx, |v, cx| {
             v.clock_setting_changed(cx);
             v.network_speed_changed(cx);
+            v.language_setting_changed(cx);
         });
     }
     if let Some(left) = host_mut(cx).and_then(|h| h.home().left.clone()) {
@@ -4025,9 +4031,13 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(5)).await;
+            if cx.update(|cx| cx.try_global::<Host>().is_none()) {
+                break;
+            }
+            let stamp = cx.background_executor().spawn(async { file_stamp() }).await;
             let alive = cx.update(|cx| {
                 let Some(host) = cx.try_global::<Host>() else { return false };
-                if file_changed(host.settings_stamp, file_stamp()) {
+                if file_changed(host.settings_stamp, stamp) {
                     reload(cx);
                 }
                 true
