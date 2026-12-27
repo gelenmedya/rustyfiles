@@ -16,22 +16,17 @@ impl Preview {
     /// The pane for a box `size` = (width, height) in logical pixels (its top border is already taken off the height).
     pub(super) fn render_wide(&mut self, path: PathBuf, e: Entry, size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
-        let cat = icons::category(&e);
+        let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        // (the same decisions as the pane at the right: a Windows handler, our player, else the thumbnail or the icon)
-        let real = self.real_of(&path);
-        let pdf = self.own_pdf(real.as_ref(), &e, p.hover, cx);
-        let handler = pdf.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
-        let playable = !handler && self.playable(&path, &e);
+        let PaneMedia { pdf, handler, playable, video_on } = self.pane_media(&path, &e, cat, &p, window, cx);
         let video = matches!(cat, Category::Video);
-        let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
 
         let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
         let has_extra = self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {
             VisualKind::Compact
-        } else if handler || pdf.is_some() || (playable && video) {
+        } else if self.addon.active() || handler.is_some() || pdf.is_some() || (playable && video) {
             VisualKind::Wide
         } else if playable {
             // audio: the player bar stands under the picture and needs a box wide enough for it
@@ -75,9 +70,8 @@ impl Preview {
                 .into_any_element()
         } else if let Some(pages) = pdf {
             div().w(px(vw)).h(px(vh)).flex_shrink_0().child(pages).into_any_element()
-        } else if handler {
+        } else if let Some(hp) = handler {
             let me = cx.entity().downgrade();
-            let hp = real.unwrap_or_else(|| path.clone());
             div()
                 .w(px(vw))
                 .h(px(vh))
@@ -96,7 +90,7 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);
+            let thumb = self.addon.image().or_else(|| self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx));
             let inside: AnyElement = match thumb {
                 Some(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
