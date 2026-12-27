@@ -4497,6 +4497,28 @@ pub const EN: &[(&str, &str)] = &[
     ("Artık kendiliğinden yeniden denenmiyor: yalnızca Yenile yeniden dener.", "It is no longer tried again by itself: only Refresh tries again."),
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
+    ("Hover preview", "Hover preview"),
+    ("Hover preview card", "Hover preview card"),
+    ("Show a floating preview card when hovering over an item, preserving its natural aspect ratio", "Show a floating preview card when hovering over an item, preserving its natural aspect ratio"),
+    ("Hover preview card size", "Hover preview card size"),
+    ("Maximum size of the floating hover preview relative to your screen; file aspect ratio is preserved", "Maximum size of the floating hover preview relative to your screen; file aspect ratio is preserved"),
+    ("40% (Compact)", "40% (Compact)"),
+    ("55% (Medium)", "55% (Medium)"),
+    ("60% (Balanced)", "60% (Balanced)"),
+    ("70% (Large)", "70% (Large)"),
+    ("85% (Extra large)", "85% (Extra large)"),
+    ("Hover preview delay", "Hover preview delay"),
+    ("How long the pointer must rest on an item before the floating preview opens", "How long the pointer must rest on an item before the floating preview opens"),
+    ("150 ms (Instant)", "150 ms (Instant)"),
+    ("250 ms (Fast)", "250 ms (Fast)"),
+    ("350 ms (Balanced)", "350 ms (Balanced)"),
+    ("500 ms (Relaxed)", "500 ms (Relaxed)"),
+    ("800 ms (Slow)", "800 ms (Slow)"),
+    ("Hover preview on desktop", "Hover preview on desktop"),
+    ("Also trigger the floating hover preview card when hovering over desktop icons", "Also trigger the floating hover preview card when hovering over desktop icons"),
+    ("Show folder contents in DirectLook", "Show folder contents in DirectLook"),
+    ("List files and subfolders inside a folder when previewing it with DirectLook", "List files and subfolders inside a folder when previewing it with DirectLook"),
+    ("Empty folder", "Empty folder"),
 ];
 
 
