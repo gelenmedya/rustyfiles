@@ -381,6 +381,7 @@ struct HoverTipHost {
     shown: bool,
     hover_preview_open: bool,
     desktop_owner: bool,
+    in_picker: bool,
     generation: u64,
     contents_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -400,6 +401,7 @@ fn host_g(cx: &mut App) -> &mut HoverTipHost {
             shown: false,
             hover_preview_open: false,
             desktop_owner: false,
+            in_picker: false,
             generation: 0,
             contents_cancel: None,
         });
@@ -408,6 +410,10 @@ fn host_g(cx: &mut App) -> &mut HoverTipHost {
 }
 
 pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
+    hover_with_mode(anchor, false, cx);
+}
+
+pub fn hover_with_mode(anchor: Option<(ItemTipKey, ItemTipData)>, in_picker: bool, cx: &mut App) {
     // (Linux: the card is a window of its own, which a Wayland compositor places where it wants: tiled beside the app, issue 2)
     if cfg!(target_os = "linux") {
         return;
@@ -416,6 +422,7 @@ pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
         Some((key, data)) => {
             let h = host_g(cx);
             h.desktop_owner = false;
+            h.in_picker = in_picker;
             h.anchor = Some((key.clone(), data));
             TipInput::Item(Some(key))
         }
@@ -469,6 +476,7 @@ pub fn hover_desktop_item(owner_hwnd: isize, path: PathBuf, scale: f32, cx: &mut
     {
         let h = host_g(cx);
         h.desktop_owner = true;
+        h.in_picker = false;
         h.anchor = Some((key.clone(), data));
     }
     feed(TipInput::Item(Some(key)), cx);
@@ -560,9 +568,10 @@ pub fn shutdown(cx: &mut App) {
 }
 
 fn feed(input: TipInput<ItemTipKey>, cx: &mut App) {
+    let in_picker = cx.try_global::<HoverTipHost>().is_some_and(|h| h.in_picker);
     let dwell_ms = cx
         .try_global::<crate::settings::Settings>()
-        .filter(|s| s.item_hover_preview)
+        .filter(|s| s.item_hover_preview && !in_picker)
         .map_or(DWELL_MS, |s| s.item_hover_preview_delay_ms.clamp(50, 3000) as u64);
     let host = host_g(cx);
     let now = host.t0.elapsed().as_millis() as u64;
@@ -756,6 +765,7 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         return;
     };
     let desktop_owner = h.desktop_owner;
+    let in_picker = h.in_picker;
     if !desktop_owner && (data.owner_hwnd == 0 || rf_win::dock::foreground_root() != data.owner_hwnd) {
         dismiss(cx);
         return;
@@ -767,7 +777,7 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
     let (hover_preview, size_pct, show_details) = cx
         .try_global::<crate::settings::Settings>()
         .map_or((false, 60, true), |s| (s.item_hover_preview, s.item_hover_preview_size, s.item_hover_details));
-    if hover_preview && let Some(path) = data.path.clone() {
+    if hover_preview && !in_picker && let Some(path) = data.path.clone() {
         if data.entry.is_cloud_placeholder() || (desktop_owner && path_is_cloud_placeholder(&path)) {
             if cx.try_global::<HoverTipHost>().is_some_and(|h| h.hover_preview_open) {
                 host_g(cx).hover_preview_open = false;
