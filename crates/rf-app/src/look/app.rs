@@ -158,7 +158,13 @@ fn handle(msg: Msg, cx: &mut App) {
             super::system::app_source(cx);
             LookManager::compare(a, b, cx);
         }
-        Msg::Hover { path, cursor_x, cursor_y, size_pct } => LookManager::hover(path, cursor_x, cursor_y, size_pct, cx),
+        Msg::Hover { path, cursor_x, cursor_y, size_pct } => {
+            if super::system::allowed(&path, cx) {
+                LookManager::hover(path, cursor_x, cursor_y, size_pct, cx);
+            } else {
+                LookManager::hover_close(cx);
+            }
+        }
         Msg::HoverClose => LookManager::hover_close(cx),
         Msg::Close => LookManager::close(cx),
         Msg::AfterDelete(Some(p)) if super::system::allowed(&p, cx) => LookManager::show_after_delete(p, cx),
