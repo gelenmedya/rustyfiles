@@ -2682,7 +2682,7 @@ fn setup_jobs(dock: &Dock, geo: &Geo, desktop_only: bool) -> Vec<Setup> {
             let pl = geo.placement(p.kind);
             let unit = if p.kind == Kind::Middle { geo.unit } else { geo.side_unit };
             p.glass.borrow_mut().set_shape(pl.glass_in_window());
-            Setup { job: Job { hwnd: p.hwnd, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit, show }
+            Setup { job: Job { hwnd: p.hwnd, window: pl.window, parts: Some(rest_parts(&pl, unit)) }, glass: p.glass.clone(), unit, show: show && !island_hidden(dock, p.kind) }
         })
         .collect()
 }
@@ -2779,13 +2779,17 @@ fn rehost_left(cx: &mut App) {
             glass.borrow_mut().set_shape(pl.glass_in_window());
             // (a dock parked for a full-screen program keeps its new island parked too, and shown past the screens with the
             // others: a window shown for the first time off the screens never needs hiding and showing again — issue 3200)
-            let parked = host_mut(cx).and_then(|h| h.dock_mut(mon)).is_some_and(|d| !d.parked.is_empty());
-            let at = if parked { parked_rect(pl.window, edge) } else { pl.window };
-            setup.push(Setup { job: Job { hwnd: placed.hwnd, window: at, parts: Some(rest_parts(&pl, geo.side_unit)) }, glass: glass.clone(), unit: geo.side_unit, show: show || parked });
-            if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
+            let hwnd = placed.hwnd;
+            let (parked, hidden) = if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
+                let parked = !dock.parked.is_empty();
                 dock.geo = Some(geo);
                 dock.placed.push(placed);
-            }
+                (parked, island_hidden(dock, Kind::Left))
+            } else {
+                (false, false)
+            };
+            let at = if parked { parked_rect(pl.window, edge) } else { pl.window };
+            setup.push(Setup { job: Job { hwnd, window: at, parts: Some(rest_parts(&pl, geo.side_unit)) }, glass: glass.clone(), unit: geo.side_unit, show: (show || parked) && !hidden });
             view.update(cx, |v, cx| v.rehost(glass, cx));
         }
     }
