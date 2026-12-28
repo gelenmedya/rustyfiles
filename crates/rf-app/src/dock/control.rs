@@ -158,8 +158,8 @@ pub struct Keys {
     pub own_calendar: bool,
     pub calendar_weeks: bool,
     pub own_notifications: bool,
-    /// The right island's own buttons: their order and which are hidden. The island draws them from the settings it holds.
-    pub status: [Vec<String>; 2],
+    /// The order and visibility of the right island's buttons and Control Centre choices. A change must reach the running Dock.
+    pub status: [Vec<String>; 4],
     /// The side islands are as tall as the middle one: the running dock lays its islands out again.
     pub side_tall: bool,
     /// The New Year's decorations on the Dock (snow on the islands; `seasonal::dock_decorated`, so that keeping them off the Dock alone
@@ -315,7 +315,7 @@ impl Keys {
             own_calendar: s.dock_own_calendar,
             calendar_weeks: s.dock_calendar_weeks,
             own_notifications: s.dock_own_notifications,
-            status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
+            status: [s.dock_status_order.clone(), s.dock_status_hidden.clone(), s.dock_cc_hidden.clone(), s.dock_cc_addons.clone()],
             side_tall: s.dock_side_tall,
             seasonal: crate::seasonal::dock_decorated(s),
             side_same: s.dock_side_same,
@@ -841,6 +841,8 @@ mod tests {
             // the right island's own buttons (their order, a hidden one) and the side islands' height
             |s| s.dock_status_order = vec!["volume".into(), "network".into()],
             |s| s.dock_status_hidden = vec!["security".into()],
+            |s| s.dock_cc_hidden = vec!["quick".into()],
+            |s| s.dock_cc_addons = vec![crate::quick_share::ID.into()],
             |s| s.dock_network_speed = true,
             |s| s.dock_side_tall = true,
             |s| s.dock_merge_left = true,

@@ -2457,6 +2457,9 @@ pub struct Settings {
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
+    /// Installed add-ons the user chose for the quick row. Unknown IDs never start programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dock_cc_addons: Vec<String>,
     /// The dock's clock opens our own calendar panel (on). Off: the old behaviour, it sends Win+N (Windows' notification centre and calendar).
     pub dock_own_calendar: bool,
     /// Show ISO week numbers beside the rows of the dock's own month grid.
@@ -3490,6 +3493,7 @@ impl Default for Settings {
             dock_volume_right_click_menu: false,
             dock_cc_windows_button: false,
             dock_cc_hidden: Vec::new(),
+            dock_cc_addons: Vec::new(),
             dock_own_calendar: true,
             dock_calendar_weeks: false,
             dock_own_notifications: true,
@@ -4011,6 +4015,18 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// Built-in quick buttons start visible. Each add-on needs an explicit choice (rfquickshare #1).
+    pub fn cc_addon(&self, id: &str) -> bool {
+        self.dock_cc_addons.iter().any(|entry| entry == id)
+    }
+
+    pub fn set_cc_addon(&mut self, id: &str, show: bool) {
+        self.dock_cc_addons.retain(|entry| entry != id);
+        if show {
+            self.dock_cc_addons.push(id.into());
+        }
+    }
+
     /// What a hovered Dock icon does: `dock_magnify`, but in Performance mode a plate where it would grow. That mode turns the Dock's
     /// animations off, so the icons would jump between sizes, and its Settings text promises a Dock that does not move.
     pub fn dock_hover(&self) -> DockMagnify {
@@ -4739,6 +4755,27 @@ mod dialog_auto_jump_tests {
         let s = Settings { dialog_auto_jump: true, ..Default::default() };
         let saved = toml::to_string_pretty(&s).unwrap();
         assert!(Settings::parse_lenient(&saved).unwrap().dialog_auto_jump);
+    }
+}
+
+#[cfg(test)]
+mod cc_addon_tests {
+    use super::Settings;
+
+    #[test]
+    fn quick_buttons_are_opt_in_and_keep_the_other_choices() {
+        let mut s = Settings::parse_lenient("dock_cc_hidden = ['cast']").unwrap();
+        assert!(!s.cc_addon("one"));
+        s.set_cc_addon("one", true);
+        s.set_cc_addon("one", true);
+        s.set_cc_addon("two", true);
+        let mut s = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(s.dock_cc_addons, ["one", "two"]);
+        s.set_cc_addon("one", false);
+        assert!(!s.cc_addon("one") && s.cc_addon("two"));
+        assert_eq!(s.dock_cc_hidden, ["cast"]);
+        s.set_cc_addon("two", false);
+        assert!(!toml::to_string_pretty(&s).unwrap().contains("dock_cc_addons"));
     }
 }
 

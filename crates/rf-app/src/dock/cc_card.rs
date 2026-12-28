@@ -1,6 +1,6 @@
 //! Settings' card for what our control centre shows: one chip for each part of the panel (a tile, a card, the row of quick buttons)
 //! and one for each quick button, lit while that thing is shown; a click hides it or shows it again. The names and the rule for the
-//! list are `cc_model` (`PARTS`, `Quick`, `with_hidden`, tested there); this file only draws them and writes `dock_cc_hidden`.
+//! list are `cc_model` (`PARTS`, `Quick`, `with_hidden`, tested there); add-ons have their own opt-in list (rfquickshare #1).
 //!
 //! WHY (the panel has everything Windows' quick settings and macOS's Control Centre have, and the rest can be hidden): a panel that has everything is too much for whoever wants the volume
 //! and nothing else. Everything is shown until it is hidden here, and what a machine does not have (a battery, a Wi-Fi radio) is
@@ -27,7 +27,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
     let words = Words::current();
     let (accent, border, hover, pressed, secondary) = (p.accent, p.border, p.hover, p.pressed, p.text_secondary);
     let chip = |key: &'static str, label: &'static str| -> AnyElement {
-        let shown = !s.dock_cc_hidden.iter().any(|h| h == key);
+        let shown = if key == crate::quick_share::ID { s.cc_addon(key) } else { !s.dock_cc_hidden.iter().any(|h| h == key) };
         h_flex()
             .id(SharedString::from(format!("dock-cc-part-{key}")))
             .h(px(28.))
@@ -41,9 +41,16 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .text_sm()
             .when(!shown, |d| d.text_color(secondary))
             .child(Icon::new(if shown { L::Check } else { L::EyeOff }).size(icon::SM))
+            .when(key == crate::quick_share::ID, |d| d.child(svg().data(crate::quick_share::GLYPH).size(px(16.)).text_color(if shown { p.text } else { secondary })))
             .child(label)
             .when(live, |d| {
-                d.cursor_pointer().hover(move |d| d.bg(pressed)).on_click(move |_, _, cx| settings::update(cx, move |s| s.dock_cc_hidden = cc_model::with_hidden(&s.dock_cc_hidden, key, shown)))
+                d.cursor_pointer().hover(move |d| d.bg(pressed)).on_click(move |_, _, cx| settings::update(cx, move |s| {
+                    if key == crate::quick_share::ID {
+                        s.set_cc_addon(key, !shown);
+                    } else {
+                        s.dock_cc_hidden = cc_model::with_hidden(&s.dock_cc_hidden, key, shown);
+                    }
+                }))
             })
             .into_any_element()
     };
@@ -51,7 +58,10 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
         v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
-    let quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();
+    let mut quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();
+    if crate::addons_page::has_page(crate::settings_nav::Sub::AddonQuickShare) {
+        quick.push(chip(crate::quick_share::ID, "Quick Share"));
+    }
     let inner = v_flex()
         .child(card_body(p, L::SlidersHorizontal, t!("Denetim merkezinde gösterilenler").into(), Some(desc().into()), None))
         .child(group(t!("Kartlar ve döşemeler"), parts))
