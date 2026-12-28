@@ -474,6 +474,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasörde bu ada sahip başka bir öğe var", "An item with this name already exists in the folder"),
     ("Geçersiz düzenli ifade", "Invalid regular expression"),
     ("pano açılamadı", "couldn't open the clipboard"),
+    ("Pano bu sırada değişti, yapıştırma durduruldu. Öğeler cihazda duruyor.", "The clipboard changed meanwhile, so the paste was stopped. The items are still on the device."),
     ("Git bulunamadı (kurulu değil ya da PATH'te yok)", "Git not found (not installed or not on PATH)"),
     ("git çalıştırılamadı", "couldn't run git"),
     ("Öğeler Geri Dönüşüm Kutusu'nda bulunamadı", "Items were not found in the Recycle Bin"),

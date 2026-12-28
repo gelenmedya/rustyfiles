@@ -105,6 +105,11 @@ pub(crate) fn cloud_clipboard() -> bool {
     { false }
 }
 
+/// Whether Paste has something for a cloud folder: files, or a phone's cut, which is fetched first (issue 5073). No picture or text.
+pub(crate) fn cloud_can_paste() -> bool {
+    cloud_clipboard() || rf_win::clipboard::has_files() || rf_win::clipboard::holds_shell_items()
+}
+
 pub(crate) fn cancel_cloud_cut() -> bool {
     #[cfg(windows)]
     {
@@ -131,12 +136,34 @@ fn cloud_paste() -> Option<(Vec<PathBuf>, Transfer)> {
     { None }
 }
 
-/// Fetches the items cut on a phone and waits until they are on the clipboard as files (`shell_view::pull_cut`).
-async fn fetch_cut(items: Vec<PathBuf>, cx: &mut AsyncApp) {
-    let _ = cx.update(|cx| crate::shell_view::pull_cut(cx, items));
-    while crate::archive_view::copy_pending() {
-        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+/// The items cut on a phone, if the clipboard holds such a cut, as files for a place that takes nothing else (a server, a cloud
+/// account, an archive, a folder of a phone). `Ok(None)`: no such cut. `Err(())`: this paste is over, and the Status Center says why.
+/// It never goes on with what the clipboard holds by then: that can be something else, copied while the phone was read (issue 5073).
+async fn fetched_cut(cx: &mut AsyncApp) -> Result<Option<Vec<PathBuf>>, ()> {
+    let (tx, rx) = oneshot::channel();
+    rf_win::sta::run_clipboard(move |owner| {
+        let _ = tx.send(rf_win::clipboard::take_device_cut(owner));
+    });
+    match rx.await {
+        Ok(Ok(Some(cut))) => cx.update(|cx| crate::shell_view::fetch_cut(cx, cut)).await.map(Some).map_err(|_| ()),
+        Ok(Ok(None)) => Ok(None),
+        Ok(Err(e)) => {
+            cx.update(|cx| paste_stopped(cx, e));
+            Err(())
+        }
+        Err(_) => Err(()),
     }
+}
+
+/// A paste that moved nothing, with the reason, in the Status Center.
+pub(crate) fn paste_stopped(cx: &mut App, why: anyhow::Error) {
+    log::warn!("paste: {why:#}");
+    crate::status_center::start(cx, t!("Yapıştır").to_string(), move |_| Err(why));
+}
+
+/// Whether only real files can go to `dir`: a server, a cloud account or an archive. A phone's cut is moved into any other folder as it is.
+fn takes_files_only(dir: &std::path::Path) -> bool {
+    rf_core::hyperdrive::is_cloud(dir) || rf_win::ftp::is_remote(dir) || crate::archive_view::split(dir).is_some()
 }
 
 const MENU_NEW_TAB: u32 = 1;
@@ -859,17 +886,13 @@ impl FolderView {
             let _ = tx.send(rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("paste: {e:#}")).ok().flatten());
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some((paths, kind))) = rx.await else {
+            let (paths, kind) = match rx.await {
+                Ok(Some(clip)) => clip,
                 // items cut on a phone, for another folder of a phone: fetched first, then sent there (issue 5073)
-                let (tx, rx) = oneshot::channel();
-                rf_win::sta::run_clipboard(move |owner| {
-                    let _ = tx.send(rf_win::clipboard::take_device_cut(owner));
-                });
-                if let Ok(Some(items)) = rx.await {
-                    fetch_cut(items, cx).await;
-                    let _ = this.update(cx, |v, cx| v.paste_into_shell(dest, cx));
-                }
-                return;
+                _ => match fetched_cut(cx).await {
+                    Ok(Some(files)) => (files, Transfer::Move),
+                    _ => return,
+                },
             };
             let cut = paths.clone();
             let _ = cx.update(|cx| {
@@ -1018,38 +1041,40 @@ impl FolderView {
 
     fn paste_now(&mut self, dir: PathBuf, origin: AnyWindowHandle, cx: &mut Context<Self>) {
         // Items cut on a phone go straight into a folder; a server, a cloud account or an archive needs files, fetched first (issue 5073)
-        let folder = !rf_core::hyperdrive::is_cloud(&dir) && !rf_win::ftp::is_remote(&dir) && crate::archive_view::split(&dir).is_none();
-        if folder || !rf_win::clipboard::holds_shell_items() {
-            self.paste_clip(dir, origin, cx);
+        if !takes_files_only(&dir) {
+            self.paste_clip(dir, None, origin, cx);
             return;
         }
-        let (tx, rx) = oneshot::channel();
-        rf_win::sta::run_clipboard(move |owner| {
-            let _ = tx.send(rf_win::clipboard::take_device_cut(owner));
-        });
         cx.spawn(async move |this, cx| {
-            if let Ok(Some(items)) = rx.await {
-                fetch_cut(items, cx).await;
+            if let Ok(files) = fetched_cut(cx).await {
+                let _ = this.update(cx, |v, cx| v.paste_clip(dir, files, origin, cx));
             }
-            let _ = this.update(cx, |v, cx| v.paste_clip(dir, origin, cx));
         })
         .detach();
     }
 
-    fn paste_clip(&mut self, dir: PathBuf, origin: AnyWindowHandle, cx: &mut Context<Self>) {
+    /// `fetched`: the files of a phone's cut (see [`fetched_cut`]), pasted instead of what the clipboard holds.
+    fn paste_clip(&mut self, dir: PathBuf, fetched: Option<Vec<PathBuf>>, origin: AnyWindowHandle, cx: &mut Context<Self>) {
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         let server = rf_win::ftp::is_remote(&dir);
+        let files_only = takes_files_only(&dir);
         rf_win::sta::run_clipboard(move |owner| {
+            if let Some(files) = fetched {
+                let _ = tx.send(Ok(Some((files, Transfer::Move))));
+                return;
+            }
             let private = if server { None } else { cloud_paste() };
             let clip = private.or_else(|| rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("paste: {e:#}")).ok().flatten());
-            // (what a server or an archive gets was fetched by `paste_now`: this takes a phone's cut for a folder only)
-            let _ = tx.send(clip.or_else(|| Some((rf_win::clipboard::take_device_cut(owner)?, Transfer::Move))));
+            let _ = tx.send(match clip {
+                None if !files_only => rf_win::clipboard::take_device_cut(owner).map(|cut| Some((cut?.items, Transfer::Move))),
+                clip => Ok(clip),
+            });
         });
         if rf_core::hyperdrive::is_cloud(&dir) {
             // No shell, text, image or virtual-file fallback for a cloud destination.
             cx.spawn(async move |_, cx| {
-                if let Ok(Some((paths, kind))) = rx.await {
+                if let Ok(Ok(Some((paths, kind)))) = rx.await {
                     let cut = paths.clone();
                     cx.update(|cx| crate::status_center::transfer_paste(cx, origin, kind, paths, dir, move |arrived, _| {
                         if !arrived.is_empty() && !cut.iter().any(|p| rf_core::hyperdrive::is_cloud(p)) {
@@ -1064,7 +1089,7 @@ impl FolderView {
             // FTP or SFTP: upload the clipboard files, folders with all they hold (the panes there are read again when it is over)
             let url = dir.to_string_lossy().into_owned();
             cx.spawn(async move |this, cx| {
-                if let Ok(Some((paths, kind))) = rx.await {
+                if let Ok(Ok(Some((paths, kind)))) = rx.await {
                     // items cut on this same SFTP server: moved there by a rename on the server, nothing goes down and back up
                     if let Some(urls) = crate::shell_view::take_server_cut(&paths, &url) {
                         move_on_server(urls, paths, url, this, cx).await;
@@ -1080,7 +1105,12 @@ impl FolderView {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let clip = rx.await.ok().flatten();
+            let clip = match rx.await {
+                Ok(Ok(clip)) => clip,
+                // (a phone's cut that could not be taken: nothing else of it is pasted either, issue 5073)
+                Ok(Err(e)) => return cx.update(|cx| paste_stopped(cx, e)),
+                Err(_) => return,
+            };
             // No files with paths: files that live only in the program that copied them (a remote desktop session, a tool that
             // carries the clipboard between PCs) are pasted from that program's own data (`rf_win::vfiles`).
             if clip.is_none() && !rf_win::vfiles::clipboard_has() {
@@ -2605,6 +2635,22 @@ pub(crate) fn delete_asks(tc_question: bool, device: bool, permanent: bool, pref
             DeletePref::PermanentOnly => permanent || bin_asks(),
             DeletePref::Never => false,
         }
+}
+
+#[cfg(test)]
+mod phone_cut_tests {
+    /// Issue 5073: a phone's cut is moved into a folder as it is; what only takes files gets them fetched first.
+    #[test]
+    fn a_server_a_cloud_account_and_an_archive_take_files_only() {
+        let only = |p: &str| super::takes_files_only(std::path::Path::new(p));
+        let dir = std::env::temp_dir().join(format!("rf-files-only-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a folder.zip")).unwrap();
+        std::fs::write(dir.join("a.zip"), b"PK").unwrap();
+        assert!(only("ftp://host/dir") && only("sftp://host/dir") && only("rclone:work:dir"));
+        assert!(only(&dir.join("a.zip").to_string_lossy()) && only(&dir.join("a.zip").join("inner").to_string_lossy()));
+        assert!(!only(&dir.to_string_lossy()) && !only(&dir.join("a folder.zip").to_string_lossy()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

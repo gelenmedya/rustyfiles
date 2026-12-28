@@ -317,9 +317,18 @@ pub fn cut_device_items(parsings: &[String]) -> anyhow::Result<()> {
     }
 }
 
-/// Whether the clipboard holds shell items and no files with paths: only then is [`device_cut`] worth asking. Does not wait.
+/// Whether the clipboard holds shell items and no files with paths: only then is [`device_cut`] worth asking. Does not wait, and does
+/// not tell a cut from a copy: the program that put them there would have to be asked, and the toolbar asks this on every frame.
 pub fn holds_shell_items() -> bool {
-    !has_files() && unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() }
+    let seq = sequence();
+    if let Some(cached) = paste_cache_get(seq, CACHE_SHELL_ITEMS_KNOWN, CACHE_SHELL_ITEMS_VAL) {
+        return cached;
+    }
+    let val = !has_files() && unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("Shell IDList Array"))).is_ok() };
+    if seq != 0 && sequence() == seq {
+        paste_cache_set(seq, CACHE_SHELL_ITEMS_KNOWN, CACHE_SHELL_ITEMS_VAL, val);
+    }
+    val
 }
 
 /// The items of a phone (or a camera) that were cut, here or in File Explorer, as their parsing names. `None` for anything else on
@@ -336,23 +345,62 @@ pub fn device_cut() -> Option<Vec<PathBuf>> {
     (!names.is_empty() && names.iter().all(|n| crate::shellfolder::is_device_item(n))).then(|| names.into_iter().map(PathBuf::from).collect())
 }
 
-/// [`device_cut`] for a paste, which takes the cut off the clipboard: a second paste while a long move runs must not move the same
-/// items again.
-pub fn take_device_cut(owner: HWND) -> Option<Vec<PathBuf>> {
-    let items = device_cut()?;
-    if let Err(e) = clear(owner) {
-        log::warn!("clipboard: {e:#}");
-    }
-    Some(items)
+/// A phone's cut that a paste took off the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCut {
+    pub items: Vec<PathBuf>,
+    /// The clipboard's sequence number right after it was emptied: another one later means that something else was copied.
+    pub sequence: u32,
 }
 
-/// Caches `has_files()` and `can_paste()` keyed by `GetClipboardSequenceNumber()` (bypassed when `seq == 0`).
-/// Layout: high 32 bits = clipboard sequence number, low 4 bits = known/value flags.
+/// What a paste says that stopped because something else was copied while it was under way.
+pub fn changed_text() -> &'static str {
+    crate::tr::tr("Pano bu sırada değişti, yapıştırma durduruldu. Öğeler cihazda duruyor.")
+}
+
+/// [`device_cut`] for a paste, which takes the cut off the clipboard: a second paste while a long move runs must not move the same
+/// items again. An error when the cut could not be taken off, or something else was copied just then: nothing may be moved.
+pub fn take_device_cut(owner: HWND) -> anyhow::Result<Option<DeviceCut>> {
+    take_cut(sequence, device_cut, |seq| clear_if_unchanged(owner, seq))
+}
+
+/// Empties the clipboard if its number is still `seq`, and says the new one; `None` when something changed it. Nobody else can write
+/// between the look and the emptying: it is open.
+fn clear_if_unchanged(owner: HWND, seq: u32) -> anyhow::Result<Option<u32>> {
+    let _g = open(owner)?;
+    if sequence() != seq {
+        return Ok(None);
+    }
+    unsafe { EmptyClipboard()? };
+    Ok(Some(sequence()))
+}
+
+/// [`take_device_cut`] itself. `empty` empties the clipboard if its number is still the one given, and says the new one.
+fn take_cut(sequence: impl Fn() -> u32, mut read: impl FnMut() -> Option<Vec<PathBuf>>, mut empty: impl FnMut(u32) -> anyhow::Result<Option<u32>>) -> anyhow::Result<Option<DeviceCut>> {
+    let mut seq = sequence();
+    let Some(items) = read() else { return Ok(None) };
+    // (the number also changes when a program that watches the clipboard has the same cut's data made: then it is tried again)
+    for _ in 0..5 {
+        if let Some(sequence) = empty(seq)? {
+            return Ok(Some(DeviceCut { items, sequence }));
+        }
+        seq = sequence();
+        if read().as_ref() != Some(&items) {
+            break;
+        }
+    }
+    anyhow::bail!(changed_text())
+}
+
+/// Caches `has_files()`, `can_paste()` and `holds_shell_items()` keyed by `GetClipboardSequenceNumber()` (bypassed when `seq == 0`).
+/// Layout: high 32 bits = clipboard sequence number, low 6 bits = known/value flags.
 static PASTE_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const CACHE_HAS_FILES_KNOWN: u64 = 1 << 0;
 const CACHE_HAS_FILES_VAL: u64 = 1 << 1;
 const CACHE_CAN_PASTE_KNOWN: u64 = 1 << 2;
 const CACHE_CAN_PASTE_VAL: u64 = 1 << 3;
+const CACHE_SHELL_ITEMS_KNOWN: u64 = 1 << 4;
+const CACHE_SHELL_ITEMS_VAL: u64 = 1 << 5;
 
 fn paste_cache_get(seq: u32, known_bit: u64, val_bit: u64) -> Option<bool> {
     if seq == 0 {
@@ -389,13 +437,13 @@ pub fn has_files() -> bool {
 }
 
 /// Is there something Paste can bring into a folder: files with paths, or files that live only in another program (a remote
-/// desktop session, a tool that carries the clipboard between PCs: `crate::vfiles`)?
+/// desktop session, a tool that carries the clipboard between PCs: `crate::vfiles`), or a phone's cut items (issue 5073)?
 pub fn can_paste() -> bool {
     let seq = sequence();
     if let Some(cached) = paste_cache_get(seq, CACHE_CAN_PASTE_KNOWN, CACHE_CAN_PASTE_VAL) {
         return cached;
     }
-    let val = has_files() || crate::vfiles::clipboard_has() || has_picture_or_text();
+    let val = has_files() || crate::vfiles::clipboard_has() || holds_shell_items() || has_picture_or_text();
     if seq != 0 && sequence() == seq {
         paste_cache_set(seq, CACHE_CAN_PASTE_KNOWN, CACHE_CAN_PASTE_VAL, val);
     }
@@ -600,6 +648,25 @@ pub fn set_image(owner: HWND, w: u32, h: u32, rgba: &[u8], png: &[u8]) -> anyhow
 #[cfg(test)]
 mod device_cut_tests {
     use super::*;
+
+    /// A clipboard with the cut `items` on it at first: what each read finds, and what each try to empty it gives.
+    fn take(reads: &[Option<&str>], tries: Vec<anyhow::Result<Option<u32>>>) -> anyhow::Result<Option<DeviceCut>> {
+        let mut reads = reads.iter().map(|r| r.map(|p| vec![PathBuf::from(p)]));
+        let mut tries = tries.into_iter();
+        take_cut(|| 7, move || reads.next().expect("read too often"), move |_| tries.next().expect("tried too often"))
+    }
+
+    /// Issue 5073: a paste moves a phone's items only when the cut is off the clipboard, or a second Ctrl+V moved them again.
+    #[test]
+    fn a_cut_that_stays_on_the_clipboard_is_not_moved() {
+        let cut = |sequence| Some(DeviceCut { items: vec![PathBuf::from("a")], sequence });
+        assert_eq!(take(&[None], vec![]).unwrap(), None, "no cut there");
+        assert_eq!(take(&[Some("a")], vec![Ok(Some(8))]).unwrap(), cut(8));
+        assert!(take(&[Some("a")], vec![Err(anyhow::anyhow!("held open"))]).is_err(), "another program holds the clipboard");
+        assert!(take(&[Some("a"), Some("b")], vec![Ok(None)]).is_err(), "another cut came in between");
+        assert!(take(&[Some("a"), None], vec![Ok(None)]).is_err(), "something else was copied in between");
+        assert_eq!(take(&[Some("a"), Some("a")], vec![Ok(None), Ok(Some(9))]).unwrap(), cut(9), "only its data was made meanwhile");
+    }
 
     /// Issue 5073, with a `.zip`, whose items have no path on the disk either, standing in for a phone: the data object of a cut
     /// says that it is one and gives its items back, and the engine moves them from where they are straight into the folder, once.

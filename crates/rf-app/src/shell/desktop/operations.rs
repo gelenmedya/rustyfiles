@@ -271,10 +271,17 @@ impl DesktopView {
         rf_win::sta::run_clipboard(move |owner| {
             let clip = rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("desktop paste: {e:#}")).ok().flatten();
             // (items cut on a phone are moved from there: issue 5073)
-            let _ = tx.send(clip.or_else(|| Some((rf_win::clipboard::take_device_cut(owner)?, rf_win::fileops::Transfer::Move))));
+            let _ = tx.send(match clip {
+                None => rf_win::clipboard::take_device_cut(owner).map(|cut| Some((cut?.items, rf_win::fileops::Transfer::Move))),
+                clip => Ok(clip),
+            });
         });
         cx.spawn(async move |this, cx| {
-            let clip = rx.await.ok().flatten();
+            let clip = match rx.await {
+                Ok(Ok(clip)) => clip,
+                Ok(Err(e)) => return cx.update(|cx| crate::ops::paste_stopped(cx, e)),
+                Err(_) => return,
+            };
             // (no files with paths: another program's virtual files, see `rf_win::vfiles`; and with none of those either, a picture or
             // text becomes a file, as Ctrl+V in a folder does: asked for on Discord, 2026-12-20, a snip pasted onto the desktop)
             if clip.is_none() && !rf_win::vfiles::clipboard_has() {

@@ -698,7 +698,11 @@ pub mod clipboard {
     // (a cut on a phone: Windows' portable devices only)
     pub fn holds_shell_items() -> bool { false }
     pub fn device_cut() -> Option<Vec<PathBuf>> { None }
-    pub fn take_device_cut(_owner: isize) -> Option<Vec<PathBuf>> { None }
+    pub struct DeviceCut {
+        pub items: Vec<PathBuf>,
+        pub sequence: u32,
+    }
+    pub fn take_device_cut(_owner: isize) -> anyhow::Result<Option<DeviceCut>> { Ok(None) }
     pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(files().clone()) }
     pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
     pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
