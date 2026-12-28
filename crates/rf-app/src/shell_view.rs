@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use futures::channel::oneshot;
 use rf_win::shellfolder::ShellChild;
 
 use crate::t;
@@ -16,24 +17,84 @@ pub fn read_only_notice(cx: &mut gpui::App) {
     });
 }
 
-/// Ctrl+C on items of a shell folder: they are copied into a fresh temp folder with the shell's
+/// Ctrl+C or Ctrl+X on items of a shell folder. Items cut on a phone go on the clipboard as they are, nothing is read from the phone,
+/// and the paste moves them from there (issue 5073: they were copied into the temp folder, moved from there, and the originals deleted
+/// afterwards with a question of Windows' own). A copy still fetches the files first: programs that paste files want paths.
+pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
+    if items.is_empty() {
+        return;
+    }
+    if !cut || !items.iter().all(|c| c.fs_path.is_none() && rf_win::shellfolder::is_device_item(&c.parsing)) {
+        drop(pull_items(cx, items, cut, None));
+        return;
+    }
+    let names: Vec<String> = items.iter().map(|c| c.parsing.clone()).collect();
+    let marks: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    crate::cut_marks::cutting(Some(&marks));
+    // (a paste made at once waits until the clipboard has the cut)
+    let pending = crate::archive_view::Pending::begin();
+    let (tx, rx) = oneshot::channel();
+    rf_win::sta::run_clipboard(move |_| {
+        let done = rf_win::clipboard::cut_device_items(&names);
+        if done.is_ok() {
+            crate::cut_marks::written(&marks);
+        }
+        let _ = tx.send(done);
+    });
+    cx.spawn(async move |cx| {
+        let done = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("clipboard")));
+        cx.update(|cx| {
+            if let Err(e) = done {
+                log::warn!("cut on a device, fetching the files first instead: {e:#}");
+                crate::cut_marks::cutting(None);
+                drop(pull_items(cx, items, true, None));
+            }
+            cx.refresh_windows();
+        });
+        drop(pending);
+    })
+    .detach();
+}
+
+/// A phone's cut items (`rf_win::clipboard::take_device_cut`) pasted where only real files can go, a server or an archive: they are
+/// fetched and put on the clipboard as files first, the way a copy is. The answer is those files, for the paste to go on with; when
+/// something else was copied meanwhile, or the fetching failed or was stopped, it never comes and that paste ends there.
+pub fn fetch_cut(cx: &mut gpui::App, cut: rf_win::clipboard::DeviceCut) -> oneshot::Receiver<Vec<PathBuf>> {
+    let items = cut
+        .items
+        .into_iter()
+        .map(|p| {
+            let parsing = p.to_string_lossy().into_owned();
+            let name = rf_win::shellfolder::shown_name(&parsing).unwrap_or_else(|| rf_win::shellfolder::last_segment(&parsing).to_string());
+            ShellChild { name, parsing, is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None }
+        })
+        .collect();
+    pull_items(cx, items, true, Some(cut.sequence))
+}
+
+/// Items of a shell folder as files: they are copied into a fresh temp folder with the shell's
 /// copy engine (Status Center shows it), then those copies go on the clipboard. The clipboard is
 /// emptied at once so a quick paste cannot paste what was there before, and what the user
 /// copies meanwhile is left alone. Items that are real files go on the clipboard as they are.
 ///
 /// `cut`: the copies go on the clipboard to be moved, and once a paste has moved them all away (within an hour, while nothing else
 /// was copied) the items are deleted from the device: a move off a phone (issue 221: a cut was a copy and the files stayed there).
-pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
-    if items.is_empty() {
-        return;
-    }
+///
+/// `taken`: a paste took this cut off the clipboard, which has had that sequence number since (see [`fetch_cut`]). The answer is the
+/// files once they are on the clipboard; it never comes when they did not get there.
+fn pull_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool, taken: Option<u32>) -> oneshot::Receiver<Vec<PathBuf>> {
+    let (ready, files) = oneshot::channel();
     let (tx, rx) = std::sync::mpsc::channel();
-    rf_win::sta::run(move |owner| {
-        if let Err(e) = rf_win::clipboard::clear(owner) {
-            log::warn!("clipboard: {e:#}");
-        }
-        let _ = tx.send(rf_win::clipboard::sequence());
-    });
+    match taken {
+        // (emptied when the cut was taken: emptied again it could lose what was copied since)
+        Some(seq) => _ = tx.send(seq),
+        None => rf_win::sta::run(move |owner| {
+            if let Err(e) = rf_win::clipboard::clear(owner) {
+                log::warn!("clipboard: {e:#}");
+            }
+            let _ = tx.send(rf_win::clipboard::sequence());
+        }),
+    }
     let names = items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
     let title = format!("{} {}", t!("Cihazdan kopyalanıyor:"), names);
     let pending = crate::archive_view::Pending::begin();
@@ -46,6 +107,7 @@ pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
             return Ok(false);
         }
         if rf_win::clipboard::sequence() != seq {
+            anyhow::ensure!(taken.is_none(), rf_win::clipboard::changed_text());
             return Ok(true);
         }
         let kind = if cut { rf_win::fileops::Transfer::Move } else { rf_win::fileops::Transfer::Copy };
@@ -59,6 +121,7 @@ pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
                 rf_win::clipboard::sequence()
             }));
         });
+        let files = real.clone();
         let ours = rx.recv().map_err(|_| anyhow::anyhow!("clipboard"))??;
         if cut {
             // only the device's items (real files were put on the clipboard as they are, and a paste moves those itself)
@@ -73,8 +136,10 @@ pub fn copy_items(cx: &mut gpui::App, items: Vec<ShellChild>, cut: bool) {
                 });
             }
         }
+        let _ = ready.send(files);
         Ok(true)
     });
+    files
 }
 
 impl crate::folder_view::FolderView {

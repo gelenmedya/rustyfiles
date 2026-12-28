@@ -332,8 +332,9 @@ impl DesktopView {
         let (undo, redo) = crate::undo::next_labels();
         let ctx = BgCtx {
             read_only,
-            // (files with paths, or another program's files with none: a remote desktop session's, which `paste` takes too; issue 4141)
-            clipboard_files: rf_win::clipboard::has_files() || rf_win::vfiles::clipboard_has(),
+            // (files with paths, or another program's files with none: a remote desktop session's, which `paste` takes too; issue 4141;
+            // or a phone's cut: issue 5073)
+            clipboard_files: rf_win::clipboard::has_files() || rf_win::vfiles::clipboard_has() || rf_win::clipboard::holds_shell_items(),
             undo: undo.map(str::to_string),
             redo: redo.map(str::to_string),
             has_folder: self.backend.as_ref().and_then(|b| b.target_dir()).is_some(),

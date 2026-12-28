@@ -1447,7 +1447,7 @@ fn transfer_now(
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for (_, dst) in &pairs {
+        for dst in pairs.iter().map(|(_, dst)| dst).chain(t.made.lock().unwrap().iter()) {
             if let Some(first) = dst.strip_prefix(&top).ok().and_then(|rel| rel.components().next()) {
                 let p = top.join(first);
                 if seen.insert(p.clone()) {
@@ -1613,7 +1613,7 @@ pub fn set_names(cx: &mut App, id: u64, paths: &[std::path::PathBuf]) {
     }
     // (only the names the card can show are kept: a 100,000-file copy held all its names, about 6 MB, for as long as its card
     // stayed in the list, and up to 30 finished ones stay)
-    let names: Vec<String> = paths.iter().take(NAMES_SHOWN).map(|p| rf_core::history::display_name(p)).collect();
+    let names: Vec<String> = paths.iter().take(NAMES_SHOWN).map(|p| item_name(p)).collect();
     let total = paths.len();
     let Some(entity) = cx.try_global::<OpsGlobal>().map(|g| g.0.clone()) else { return };
     entity.update(cx, |ops, _| {
@@ -2613,12 +2613,21 @@ pub fn delete(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool) {
     delete_ex(cx, paths, permanent, DeleteHistory::Record)
 }
 
+/// The name of an item a card is about: its file name, also for one on a phone (issue 5073).
+fn item_name(p: &Path) -> String {
+    #[cfg(windows)]
+    if let Some(name) = rf_win::shellfolder::shown_name(&p.to_string_lossy()) {
+        return name;
+    }
+    rf_core::history::display_name(p)
+}
+
 /// What an operation works on, by name: the one item's name, or the first item's name and how many more ("photo1.jpg + 4 more").
 /// The cards said "1 item" or "5 items", which did not tell one running operation from another, nor what had just been deleted
 /// (issue 296). A long name is cut in its middle, so that its beginning and its extension stay.
 fn named(paths: &[std::path::PathBuf]) -> String {
     let Some(first) = paths.first() else { return crate::i18n::items(0) };
-    let name = short_name(&rf_core::history::display_name(first), 44);
+    let name = short_name(&item_name(first), 44);
     match paths.len() - 1 {
         0 => name,
         more => t!("{name} ve {n} öğe daha").replace("{name}", &name).replace("{n}", &more.to_string()),

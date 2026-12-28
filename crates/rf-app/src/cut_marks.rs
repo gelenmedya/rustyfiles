@@ -100,6 +100,8 @@ fn forget(paths: &[PathBuf]) {
 fn empty_if_cut(paths: Vec<PathBuf>) {
     rf_win::sta::run_clipboard(move |owner| {
         let clip = rf_win::clipboard::get_files(owner).map_err(|e| log::warn!("clipboard: {e:#}")).ok().flatten();
+        // (items cut on a phone have no paths there: issue 5073)
+        let clip = clip.or_else(|| Some((rf_win::clipboard::device_cut()?, Transfer::Move)));
         if clip.is_some_and(|(clip, kind)| is_our_cut(&clip, kind, &paths))
             && let Err(e) = rf_win::clipboard::clear(owner)
         {

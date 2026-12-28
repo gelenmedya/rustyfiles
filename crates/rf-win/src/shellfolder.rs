@@ -464,6 +464,82 @@ pub(crate) fn device_of(name: &str) -> Option<&str> {
     (end > own).then(|| &name[..head.len() + 1 + end])
 }
 
+/// Whether `name` is an item of a portable device (a phone, a camera), or the device itself.
+pub fn is_device_item(name: &str) -> bool {
+    device_of(name).is_some()
+}
+
+/// The shell's own data object of the items `parsings` (what File Explorer puts on the clipboard for a phone's files). An item that
+/// was listed is taken by the ID list kept for it, so nothing is asked of the device for each one.
+pub(crate) fn data_object(parsings: &[String]) -> anyhow::Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItemArray, SHCreateShellItemArrayFromIDLists};
+    struct Asked(*mut ITEMIDLIST);
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            unsafe { CoTaskMemFree(Some(self.0 as *const _)) }
+        }
+    }
+    ensure_com();
+    let (mut kept, mut asked) = (Vec::<Vec<u8>>::new(), Vec::<Asked>::new());
+    let mut lists: Vec<*const ITEMIDLIST> = Vec::with_capacity(parsings.len());
+    for name in parsings {
+        let known = ID_LISTS.lock().as_ref().and_then(|l| l.get(name.trim()).map(<[u8]>::to_vec));
+        // (the bytes stay where they are when their Vec moves into `kept`)
+        match known {
+            Some(id) => {
+                lists.push(id.as_ptr() as *const _);
+                kept.push(id);
+            }
+            None => {
+                let id = Asked(id_list(name)?);
+                lists.push(id.0 as *const _);
+                asked.push(id);
+            }
+        }
+    }
+    let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&lists)? };
+    Ok(unsafe { array.BindToHandler(None, &BHID_DataObject)? })
+}
+
+/// The parsing names of the shell items a data object holds. Each item's ID list is kept, so that the engine finds it by that name
+/// (see [`ID_LISTS`]) also when it was listed in another program.
+pub(crate) fn names_in(data: &windows::Win32::System::Com::IDataObject) -> anyhow::Result<Vec<String>> {
+    use windows::Win32::UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject};
+    let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromDataObject(data)? };
+    let mut shown = HashMap::new();
+    let names = (0..unsafe { array.GetCount()? })
+        .map(|i| {
+            let item = unsafe { array.GetItemAt(i)? };
+            let name = display(&item, SIGDN_DESKTOPABSOLUTEPARSING).ok_or_else(|| anyhow::anyhow!("an item without a name"))?;
+            remember(&item, &name);
+            // (the same cut is read more than once: what is known already is not asked again)
+            if shown.len() < SHOWN_NAMES_MAX && is_device_item(&name) && let Some(file) = shown_name(&name).or_else(|| Some(child_of(&item)?.name)) {
+                shown.insert(name.to_lowercase(), file);
+            }
+            Ok(name)
+        })
+        .collect();
+    if !shown.is_empty() {
+        *SHOWN_NAMES.lock() = Some(shown);
+    }
+    names
+}
+
+/// The file names of the phone's items that were last read from a data object, by parsing name in small letters: Windows' own name for
+/// such an item ends in a code (`{4158FF79-0000-…}`), and the Status Center showed that for a cut from a phone (issue 5073).
+static SHOWN_NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// How many of them are kept: a card of the Status Center lists no more.
+const SHOWN_NAMES_MAX: usize = 200;
+
+/// The file name of the phone's item `parsing`, if it was among the items last cut there. Asks nobody, so the interface thread may.
+pub fn shown_name(parsing: &str) -> Option<String> {
+    if !is_device_item(parsing) {
+        return None;
+    }
+    SHOWN_NAMES.lock().as_ref()?.get(&parsing.to_lowercase()).cloned()
+}
+
 /// Whether `s` is a name in the shell's namespace (`::{CLSID}\...`: a phone, This PC's devices) rather than a path on a disk.
 pub(crate) fn is_namespace_name(s: &str) -> bool {
     s.trim_start().starts_with("::")
@@ -668,6 +744,16 @@ mod tests {
         assert_eq!(copied.len(), 1, "{copied:?}");
         assert_eq!(std::fs::read(&copied[0]).unwrap(), b"hello from a shell folder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_phones_item_is_known_by_its_file_name() {
+        let phone = |code: &str| format!(r"{THIS_PC}\\\?\usb#vid_04e8&pid_6860#1#{{6ac27878-a6fa-4155-ba85-f98f491d4f33}}\SID-{{1}}\{code}");
+        *SHOWN_NAMES.lock() = Some(HashMap::from([(phone("{4158ff79-0000}"), "photo.jpg".to_string())].map(|(k, v)| (k.to_lowercase(), v))));
+        assert_eq!(shown_name(&phone("{4158FF79-0000}")).as_deref(), Some("photo.jpg"));
+        assert_eq!(shown_name(&phone("{5158FF79-0000}")), None, "not cut, so not known");
+        assert_eq!(shown_name(r"C:\{4158FF79-0000}"), None, "a file on a disk has its own name");
+        *SHOWN_NAMES.lock() = None;
     }
 
     #[test]

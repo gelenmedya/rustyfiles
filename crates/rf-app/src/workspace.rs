@@ -9722,7 +9722,7 @@ impl Workspace {
         let transfer_sel = has_sel || cloud && sel > 0;
         let movable_sel = transfer_sel && !shares;
         let paste_ok = if cloud {
-            crate::ops::cloud_clipboard() || rf_win::clipboard::has_files()
+            crate::ops::cloud_can_paste()
         } else {
             !shares && (in_folder && crate::ops::cloud_clipboard() || (in_folder || in_shell) && rf_win::clipboard::can_paste())
         };

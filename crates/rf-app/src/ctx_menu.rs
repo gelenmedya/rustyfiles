@@ -253,7 +253,7 @@ impl FolderView {
             if background || self.selected_is_single_dir() {
                 menu.items.push(Item::action(t!("Yapıştır"), icon(L::ClipboardPaste), act(&me, move |v, w, cx| {
                     if background { v.paste(w, cx); } else { v.paste_into_selected(w, cx); }
-                })).enabled(crate::ops::cloud_clipboard() || rf_win::clipboard::has_files()));
+                })).enabled(crate::ops::cloud_can_paste()));
             }
             if background {
                 menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh(cx))));

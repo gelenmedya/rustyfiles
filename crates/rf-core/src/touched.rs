@@ -198,6 +198,17 @@ mod tests {
         assert_eq!(t.remote_dirs(), paths(&[r"\\wsl.localhost\ubuntu\home\me", r"\\wsl$\ubuntu\home\me"]));
     }
 
+    /// Issue 5073: a phone's folder is known by its parsing name, which holds a device path of its own.
+    #[test]
+    fn a_move_off_a_phone_changes_the_phones_folder() {
+        let dcim = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_18d1&pid_4ee1#1#{6ac27878-a6fa-4155-ba85-f98f491d4f33}\SID-{10001}\{DCIM}";
+        let photo = format!(r"{dcim}\{{IMG_1}}");
+        let t = Touched::by_transfer(true, &paths(&[&photo]), Path::new(r"C:\in"), Mapped::default(), unc);
+        assert!(t.changed(Path::new(dcim)).is_some());
+        assert_eq!(t.changed(Path::new(&format!("{dcim}2"))), None);
+        assert!(t.changed(Path::new(r"C:\in")).is_some());
+    }
+
     #[test]
     fn a_change_anywhere_inside_a_folder_is_inside_it_and_nowhere_else() {
         let t = Touched::by_delete(&paths(&[r"C:\top\data\sub\g.bin"]), Mapped::default(), unc);
