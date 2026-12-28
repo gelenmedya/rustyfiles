@@ -534,6 +534,7 @@ pub mod dock {
         #[serde(rename_all = "lowercase")]
         pub enum AppsWhere { #[default] Everywhere, WindowMonitor }
         pub fn monitor_of_window(_hwnd: isize) -> Option<isize> { None }
+        pub fn set_home(_key: &str) {}
     }
     pub mod panel {
         use super::layout::Rect;

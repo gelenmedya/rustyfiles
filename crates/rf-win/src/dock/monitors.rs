@@ -26,13 +26,86 @@ pub struct Display {
     /// The device name (`\\.\DISPLAY2`): what a dock is known by.
     pub name: String,
     pub info: MonitorInfo,
-    /// The primary monitor (its dock is the home dock, which is never in the list of secondary docks).
+    /// The home dock's monitor (which is never in the list of secondary docks): Windows' primary one, or the one chosen in Settings
+    /// ([`set_home`]) while it is connected.
     pub primary: bool,
 }
 
-/// Every monitor now, the primary one first and the others in reading order (left to right, then top to bottom), so that the order of
+/// The monitor chosen for the home dock (setting `dock_main_monitor`).
+struct Home {
+    /// Its device path (`desktop::monitors::MonitorInfo::device_key`: the same after a restart, unlike `\\.\DISPLAY2`). Empty: Windows'
+    /// primary monitor.
+    key: String,
+    /// The monitors `name` was looked up among: the device paths are asked for again only when these change (the dock asks for its
+    /// monitor many times a second).
+    seen: Vec<(isize, String)>,
+    /// The chosen monitor's device name now; `None` while it is not connected.
+    name: Option<String>,
+}
+
+static HOME: std::sync::Mutex<Home> = std::sync::Mutex::new(Home { key: String::new(), seen: Vec::new(), name: None });
+
+/// The monitor the home dock stands on, by its device path; empty for Windows' primary one. Everything that asks for the dock's
+/// monitor ([`displays`], `system::primary_monitor`) follows it.
+pub fn set_home(key: &str) {
+    let mut h = HOME.lock().unwrap_or_else(|p| p.into_inner());
+    if h.key != key {
+        *h = Home { key: key.to_string(), seen: Vec::new(), name: None };
+    }
+}
+
+/// The chosen monitor's device name among these; `None` when none is chosen or it is not connected.
+fn chosen_name(list: &[Display]) -> Option<String> {
+    let mut h = HOME.lock().unwrap_or_else(|p| p.into_inner());
+    if h.key.is_empty() {
+        return None;
+    }
+    if h.seen.len() != list.len() || !h.seen.iter().zip(list).all(|((handle, name), d)| *handle == d.info.handle && *name == d.name) {
+        h.name = crate::desktop::monitors::list().into_iter().find(|m| m.device_key == h.key).map(|m| m.adapter_name);
+        h.seen = list.iter().map(|d| (d.info.handle, d.name.clone())).collect();
+    }
+    h.name.clone()
+}
+
+/// Makes the monitor called `name` the home dock's. A name that is not in the list (unplugged) leaves Windows' primary one, and so
+/// does a list without a primary one, which is a failed read ([`usable`]).
+fn mark_home(list: &mut [Display], name: Option<&str>) {
+    if let Some(name) = name
+        && usable(list)
+        && list.iter().any(|d| d.name == name)
+    {
+        for d in list {
+            d.primary = d.name == name;
+        }
+    }
+}
+
+/// The monitor chosen for the home dock, while it is connected; `None`: the home dock is on Windows' primary monitor. No list is
+/// read when none is chosen.
+pub(super) fn chosen_home() -> Option<MonitorInfo> {
+    if HOME.lock().unwrap_or_else(|p| p.into_inner()).key.is_empty() {
+        return None;
+    }
+    displays().into_iter().find(|d| d.primary).map(|d| d.info)
+}
+
+/// The device name of the home dock's monitor.
+pub fn home_name() -> Option<String> {
+    displays().into_iter().find(|d| d.primary).map(|d| d.name)
+}
+
+/// Every monitor now, the home dock's first ([`Display::primary`]) and the others in reading order (left to right, then top to bottom), so that the order of
 /// the docks does not depend on the order Windows happens to list them in. Empty when they cannot be listed.
 pub fn displays() -> Vec<Display> {
+    let mut v = windows_displays();
+    let name = chosen_name(&v);
+    mark_home(&mut v, name.as_deref());
+    order(&mut v);
+    v
+}
+
+/// [`displays`] with `primary` as Windows has it, whatever monitor the home dock is on.
+pub fn windows_displays() -> Vec<Display> {
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -397,6 +470,27 @@ mod tests {
         assert!(wanted(false, &[primary(), portrait(), third()]).is_empty(), "the switch off: today's single dock");
         assert_eq!(reconcile(&[], &[primary()], true), vec![]);
         assert_eq!(reconcile(&[], &[primary(), portrait()], false), vec![]);
+    }
+
+    #[test]
+    fn the_chosen_monitor_is_the_home_docks_while_it_is_connected() {
+        let mut v = vec![primary(), portrait(), third()];
+        mark_home(&mut v, Some(r"\\.\DISPLAY2"));
+        order(&mut v);
+        assert_eq!(v.iter().map(|d| (d.name.as_str(), d.primary)).collect::<Vec<_>>(), [(r"\\.\DISPLAY2", true), (r"\\.\DISPLAY3", false), (r"\\.\DISPLAY1", false)]);
+        // one dock: none on the others, Windows' primary one included; a dock on every monitor: Windows' primary one gets a secondary one
+        assert!(wanted(false, &v).is_empty());
+        assert_eq!(wanted(true, &v).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), [r"\\.\DISPLAY3", r"\\.\DISPLAY1"]);
+        // none chosen, or the chosen one unplugged: Windows' primary one
+        for name in [None, Some(r"\\.\DISPLAY9")] {
+            let mut v = vec![primary(), portrait()];
+            mark_home(&mut v, name);
+            assert_eq!(v, [primary(), portrait()]);
+        }
+        // a failed read stays one
+        let mut v = vec![portrait()];
+        mark_home(&mut v, Some(r"\\.\DISPLAY2"));
+        assert!(!usable(&v));
     }
 
     #[test]

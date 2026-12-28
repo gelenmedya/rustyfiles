@@ -107,6 +107,8 @@ pub struct Prefs {
     pub size: super::size_pref::DockSizePref,
     /// A dock on every monitor.
     pub all_monitors: bool,
+    /// The home dock's monitor (`dock_main_monitor`; empty: Windows' primary one).
+    pub main_monitor: String,
     /// Which dock shows which running app.
     pub apps_where: crate::settings::DockAppsWhere,
     /// The pinned apps that are not running in the left island (the middle islands sort their items again).
@@ -195,6 +197,7 @@ impl Prefs {
             fahrenheit: s.dock_weather_fahrenheit,
             size: s.dock_size,
             all_monitors: s.dock_all_monitors && !s.desktop_only,
+            main_monitor: s.dock_main_monitor.clone(),
             apps_where: s.dock_apps_where,
             pins_left: s.dock_pins_left,
             pins_main_only: s.dock_pins_main_only,
@@ -3528,6 +3531,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         || host.prefs.other_same != new.other_same
         || host.prefs.other_size != new.other_size;
     let rehost = host.prefs.merge_left != new.merge_left;
+    let home_moves = host.prefs.main_monitor != new.main_monitor;
     rf_win::dock::layout::set_radius(new.radius as f32);
     rf_win::dock::layout::set_edge_gap(new.edge_gap as f32);
     // (before the middle islands give their widths again: `ch.apps`)
@@ -3546,6 +3550,11 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         super::panel::close(cause, cx);
         super::app_menu::close(cause, cx);
         super::island_menu::close(cause, cx);
+    }
+    if home_moves {
+        // (as when Windows' primary monitor changes: the scale, the other monitors' docks and the islands' places; then the band)
+        on_system_event(SystemEvent::LayoutChanged, cx);
+        apply_reserve(cx);
     }
     if ch.position {
         // (the edge changed: the other monitors' docks are refreshed from the displays as they are now and the bands are
@@ -4568,7 +4577,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, main_monitor: String::new(), apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

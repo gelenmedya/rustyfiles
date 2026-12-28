@@ -455,6 +455,7 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
     ("Sürücü alanı sayıyla", "free space disk space storage left remaining space total space how full boş alan disk alanı"),
     ("Boş alanı göster", "free space disk space remaining space boş alan"),
     ("Klasör ağacı", "drives missing drives section this pc tree view collapsible folders chevrons storage sürücüler yok"),
+    ("Ana dock'un ekranı", "which monitor choose dock screen move dock second monitor side monitor display hangi ekran ikinci ekran monitör"),
     ("Dock'u her ekranda göster", "second monitor other screen one monitor only multi monitor multiple displays every screen ikinci ekran çoklu monitör"),
     ("Listeden açılan klasörler yeni sekmede açılsın", "new tab new window open in new window yeni sekme"),
     ("Her klasörde aynı düzen ve sıralama", "column order same columns everywhere global columns every folder same view make default for all folders column width her klasör aynı sütun sırası"),

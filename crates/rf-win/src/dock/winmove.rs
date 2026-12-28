@@ -64,7 +64,8 @@ pub fn numbered(displays: &[Display]) -> Vec<Screen> {
 
 /// The monitors now.
 pub fn screens() -> Vec<Screen> {
-    numbered(&monitors::displays())
+    // (Windows' own primary monitor is marked, not the one the dock is on)
+    numbered(&monitors::windows_displays())
 }
 
 /// The numbers of the monitors a window that is on `on` (a monitor's handle) can be sent to: all the others. None with one monitor.

@@ -271,6 +271,14 @@ impl HideWorld for RealWorld {
         unsafe {
             let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut v as *mut Vec<MonitorGeom> as isize));
         }
+        // (`primary` is the monitor the dock sits on, which can be another one than Windows' primary)
+        if let Some(home) = crate::dock::monitors::home_name()
+            && v.iter().any(|m| m.id == home)
+        {
+            for m in &mut v {
+                m.primary = m.id == home;
+            }
+        }
         v
     }
 

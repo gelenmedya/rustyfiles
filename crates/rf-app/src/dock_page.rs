@@ -107,6 +107,8 @@ pub(crate) enum Control {
     MaximizedBackdrop(fn(&Settings) -> DockMaximizedBackdrop, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockMaximizedBackdrop)),
     /// Which dock shows which running app (a dropdown).
     AppsWhere(fn(&Settings) -> DockAppsWhere, fn(&mut Settings, DockAppsWhere)),
+    /// A connected monitor by its device path, or empty for Windows' primary one (a dropdown).
+    Monitor(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// The left island's search (a dropdown).
     Search(fn(&Settings) -> crate::settings::DockSearch, fn(&mut Settings, crate::settings::DockSearch)),
     City(fn(&Settings) -> &str, fn(&mut Settings, String)),
@@ -269,6 +271,16 @@ fn dock_rows() -> Vec<Entry> {
             t!("Dock'u her ekranda göster"),
             Some(t!("Birden çok ekranınız varsa her ekranın altında bir dock bulunur: Başlat logosu ve arama, uygulamalar, saat ve zil. Hava durumu, tepsi simgeleri, ağ ve ses düğmeleri yalnızca ana ekrandaki dock'ta kalır. Ekran dar kalırsa önce arama alanı düğmeye dönüşür, sonra zil gider. Kapalıyken ya da tek ekranda dock yalnızca ana ekrandadır.")),
             Control::Switch(|s| s.dock_all_monitors, |s, v| s.dock_all_monitors = v),
+        ),
+        e(
+            "dock-main-monitor",
+            "dock_main_monitor",
+            Dock,
+            dock,
+            L::Monitor,
+            t!("Ana dock'un ekranı"),
+            Some(t!("Ana dock'un durduğu ekran; dock yalnızca tek ekrandaysa onun yeri budur. Hava durumu, tepsi simgeleri, ağ ve ses düğmeleri bu ekrandaki dock'tadır. Seçilen ekran bağlı değilken dock Windows'un ana ekranında durur.")),
+            Control::Monitor(|s| s.dock_main_monitor.as_str(), |s, v| s.dock_main_monitor = v),
         ),
         e(
             "dock-apps-where",
@@ -1923,6 +1935,7 @@ fn value_words(e: &Entry, s: &Settings) -> Option<String> {
         Control::Pick(get, _, choices) => label_of(choices(), get(s)),
         Control::PickU16(get, _, choices) => label_of(choices(), get(s)),
         Control::AppsWhere(get, _) => label_of(apps_where_choices(), get(s)),
+        Control::Monitor(get, _) => Some(monitor_label(get(s))),
         Control::Search(get, _) => label_of(search_choices(), get(s)),
         Control::Color(get, _) => Some(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
         Control::LeftWidth(get, _) => Some(left_width_label(get(s))),
@@ -1961,7 +1974,7 @@ fn reset_entry(e: &Entry, s: &mut Settings) {
         Control::PickU16(get, set, _) => set(s, get(&d)),
         Control::AppsWhere(get, set) => set(s, get(&d)),
         Control::Search(get, set) => set(s, get(&d)),
-        Control::City(get, set) | Control::Apps(get, set) | Control::Calendar(get, set) | Control::Color(get, set) | Control::StartIcon(get, set) | Control::Program(get, set) => {
+        Control::City(get, set) | Control::Monitor(get, set) | Control::Apps(get, set) | Control::Calendar(get, set) | Control::Color(get, set) | Control::StartIcon(get, set) | Control::Program(get, set) => {
             set(s, get(&d).to_string())
         }
         Control::LeftWidth(get, set) => set(s, get(&d)),
@@ -2238,6 +2251,24 @@ fn reveal_delay_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Hemen").into()), (15, "150 ms".into()), (30, "300 ms".into()), (50, "500 ms".into())]
 }
 
+/// The monitors the main dock can stand on, by their device paths: Windows' primary one, whichever it is, then the connected ones.
+fn monitor_choices() -> Vec<(String, String)> {
+    let mut v = vec![(String::new(), t!("Windows'un ana ekranı").to_string())];
+    v.extend(rf_win::desktop::monitors::list().into_iter().map(|m| {
+        let n = rf_win::dock::winmove::display_number(&m.adapter_name).map_or(m.adapter_name.clone(), |n| n.to_string());
+        (m.device_key, format!("{} ({} × {})", t!("Ekran {n}").replace("{n}", &n), m.rect.width(), m.rect.height()))
+    }));
+    v
+}
+
+/// The chosen monitor in words. (The monitors are listed only when one is chosen.)
+fn monitor_label(key: &str) -> String {
+    if key.is_empty() {
+        return t!("Windows'un ana ekranı").to_string();
+    }
+    monitor_choices().into_iter().find(|(k, _)| k == key).map_or_else(|| t!("Seçilen ekran bağlı değil").to_string(), |(_, l)| l)
+}
+
 /// The edges the Dock stands at, as the position entry numbers them.
 fn position_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Alt kenar").into()), (1, t!("Üst kenar").into()), (2, t!("Sol kenar").into()), (3, t!("Sağ kenar").into())]
@@ -2327,6 +2358,15 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             dropdown(e.id, p, get(s), choices(), set)
         }
         Control::AppsWhere(get, set) => dropdown(e.id, p, get(s), apps_where_choices(), set),
+        Control::Monitor(get, set) => {
+            let current = get(s).to_string();
+            crate::select_box::select_box(e.id, p, monitor_label(&current), move |_| {
+                monitor_choices()
+                    .into_iter()
+                    .map(|(key, label)| crate::select_box::Choice::new(label, key == current, move |_, cx| settings::update(cx, |s| set(s, key.clone()))))
+                    .collect()
+            })
+        }
         Control::Search(get, set) => dropdown(e.id, p, get(s), search_choices(), set),
         Control::Color(get, set) => color_picker(p, get(s), set),
         Control::City(get, set) => text_editor(
@@ -2532,6 +2572,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::PickU16(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
+        Control::Monitor(get, _) => label(monitor_label(get(s))),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Color(get, _) => label(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
         Control::LeftWidth(get, _) => label(left_width_label(get(s))),
@@ -2790,7 +2831,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
+        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_main_monitor", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city", "dock_weather_colors"]);
@@ -2955,6 +2996,10 @@ mod tests {
             Control::City(get, set) => {
                 assert_ne!(get(s), "Erzincan");
                 set(s, "Erzincan".to_string());
+            }
+            Control::Monitor(get, set) => {
+                assert_ne!(get(s), "side");
+                set(s, "side".to_string());
             }
             Control::Apps(get, set) => {
                 assert_ne!(get(s), "chrome.exe");

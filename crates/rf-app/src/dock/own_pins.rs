@@ -174,11 +174,8 @@ pub fn pin_to_screen(app: DockApp, dock: Option<String>, cx: &mut App) {
         let done = cx
             .background_executor()
             .spawn(async move {
-                let monitors = rf_win::desktop::monitors::list();
-                let screen = monitors.into_iter().find(|m| match &dock {
-                    Some(name) => m.adapter_name == *name,
-                    None => m.primary,
-                });
+                let dock = dock.or_else(rf_win::dock::monitors::home_name);
+                let screen = rf_win::desktop::monitors::list().into_iter().find(|m| Some(&m.adapter_name) == dock.as_ref());
                 match screen {
                     Some(m) => apply_with(|f| f.pin_on(&app, Some(m.device_key), |p| p.exists())),
                     // (the monitor went while the menu was open: nothing is changed)

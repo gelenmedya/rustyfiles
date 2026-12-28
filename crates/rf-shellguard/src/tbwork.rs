@@ -288,8 +288,10 @@ pub fn plan_edge_bands_on(monitors: &[MonitorGeom], bars: &[[i32; 4]], band: Opt
             // The primary monitor's taskbar, parked below the screen when it hides itself (1.0.7 turns Explorer's auto-hide on while
             // the dock hides the taskbar), leaves the whole monitor as the work area: the dock's band is taken back there, with one
             // monitor or several. A parked SECONDARY taskbar is never taken for ours: Explorer parks those while an app is full screen
-            // on another monitor, and taking them made the dock and Explorer fight over that monitor (issue 777).
+            // on another monitor, and taking them made the dock and Explorer fight over that monitor (issue 777). That is still so when
+            // the dock sits on such a monitor: Windows' own primary monitor is the one whose corner is the origin.
             let parked = m.primary
+                && m.rect[0] == 0 && m.rect[1] == 0
                 && near(bar[0], m.rect[0]) && near(bar[2], m.rect[2])
                 && (1..=8).contains(&(m.rect[3] - bar[1]))
                 && bar[3] > m.rect[3] + 1 && bar[3] - bar[1] < (m.rect[3] - m.rect[1]) / 2;

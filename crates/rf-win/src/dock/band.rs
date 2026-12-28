@@ -83,6 +83,8 @@ pub fn in_effect(band: Rect, work: Rect) -> bool {
 pub struct Band {
     registered: bool,
     edge: DockEdge,
+    /// The corner of the monitor the band was last asked for on: another resolution keeps it, another monitor has another one.
+    corner: Option<(i32, i32)>,
     granted: Option<Rect>,
     reasserts: u8,
     /// An announcement arrived and no registration has gone through since. The announcement does not say WHO sent it: Explorer
@@ -141,6 +143,13 @@ impl Band {
             return if self.granted.take().is_some() { Applied::Released } else { Applied::Unchanged };
         };
         let Some((monitor, work)) = view else { return Applied::Unchanged };
+        // the dock went to another monitor: a new registration, so that the one it left gets its room back
+        let corner = Some((monitor.left, monitor.top));
+        if std::mem::replace(&mut self.corner, corner) != corner && self.registered {
+            api.remove();
+            self.registered = false;
+            self.granted = None;
+        }
         if !self.registered {
             if !api.register() {
                 // After an announcement a refusal most likely means "this window is registered already": the broadcast was not from a
@@ -282,6 +291,21 @@ mod tests {
         assert_eq!(f.calls, ["new", "query", "setpos"]);
         assert_eq!(f.work.bottom, 1440 - TASKBAR - BAND, "the work area is 2560x1314 as in the trial's before-picture");
         assert!(b.registered());
+    }
+
+    #[test]
+    fn a_dock_that_goes_to_another_monitor_gives_the_band_back_and_registers_there() {
+        let (mut b, mut f) = (Band::new(), Fake::new());
+        go(&mut b, &mut f, Some(BAND));
+        f.calls.clear();
+        let side = Rect::new(-1440, -710, 0, 1850);
+        assert_eq!(b.apply(&mut f, Some(BAND), Some((side, side))), Applied::Set(Rect::new(-1440, 1850 - TASKBAR - BAND, 0, 1850 - TASKBAR)));
+        assert_eq!(f.calls, ["remove", "new", "query", "setpos"]);
+        // another resolution of the same monitor keeps the registration
+        f.calls.clear();
+        let smaller = Rect::new(-1440, -710, 0, 1210);
+        b.apply(&mut f, Some(BAND), Some((smaller, smaller)));
+        assert!(!f.calls.contains(&"new"), "{:?}", f.calls);
     }
 
     #[test]

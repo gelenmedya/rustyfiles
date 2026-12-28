@@ -65,8 +65,11 @@ fn rect_of(r: windows::Win32::Foundation::RECT) -> Rect {
     Rect::new(r.left, r.top, r.right, r.bottom)
 }
 
-/// The primary monitor now. `None` only when Windows has no monitor to give (a session without a display).
+/// The home dock's monitor now: the one chosen in Settings while it is connected (`monitors::set_home`), else Windows' primary one. `None` only when Windows has no monitor to give (a session without a display).
 pub fn primary_monitor() -> Option<MonitorInfo> {
+    if let Some(m) = super::monitors::chosen_home() {
+        return Some(m);
+    }
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -845,8 +848,9 @@ fn bar_data(hwnd: windows::Win32::Foundation::HWND) -> windows::Win32::UI::Shell
 }
 
 /// The real toolbar calls: messages to Explorer's taskbar window (`SHAppBarMessage`), for this window.
-/// The rectangles of Explorer's taskbars on the secondary monitors (`Shell_SecondaryTrayWnd`), shown or not.
-fn secondary_taskbars() -> Vec<Rect> {
+/// The rectangles of Explorer's taskbars, shown or not: those on the secondary monitors (`Shell_SecondaryTrayWnd`) and its main one,
+/// which can stand on a monitor that is not Windows' primary (measured: its 40 px were cut from the band there).
+fn explorer_taskbars() -> Vec<Rect> {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect};
     use windows::core::w;
@@ -862,6 +866,10 @@ fn secondary_taskbars() -> Vec<Rect> {
             out.push(Rect::new(r.left, r.top, r.right, r.bottom));
         }
         after = Some(h);
+    }
+    let mut r = RECT::default();
+    if explorer_tray().is_some_and(|(h, _)| unsafe { GetWindowRect(HWND(h as *mut _), &mut r) }.is_ok()) {
+        out.push(Rect::new(r.left, r.top, r.right, r.bottom));
     }
     out
 }
@@ -931,9 +939,10 @@ impl AppBarCalls for RealBar {
         // Explorer keeps the room of its taskbar on a SECONDARY monitor out of what it offers there even while that taskbar hides itself
         // (measured: the primary is offered down to its bottom edge, the second monitor 48 px less, its taskbar's height), and the band
         // of the dock there stood a taskbar's height above the monitor's edge. A taskbar that hides itself holds no room: that cut is
-        // given back. Only a cut of exactly the height of that monitor's own taskbar, and only while it hides itself.
-        if self.other && crate::taskbar_autohide::get() == Some(true) {
-            return untrim_autohidden(edge, got, &secondary_taskbars(), self.edge);
+        // given back. Only a cut of exactly the height of that monitor's own taskbar, and only while it hides itself. (The home dock can
+        // stand on such a monitor too; Windows' primary one is the one whose corner is the origin.)
+        if (self.other || (edge.left, edge.top) != (0, 0)) && crate::taskbar_autohide::get() == Some(true) {
+            return untrim_autohidden(edge, got, &explorer_taskbars(), self.edge);
         }
         got
     }
