@@ -11577,11 +11577,25 @@ impl Workspace {
             }
             let loc = Location::Path(f.path.clone());
             let active = network_pin::is_at(&f.path, &cur, &network);
-            let title = labels[i].clone();
+            // a pinned drive looks like its row under Drives: its name, its picture and how full it is (a name the user gave the
+            // pin stays)
+            let drive = self.places.read(cx).drives.iter().find(|d| d.root == f.path).cloned();
+            let renamed = cx.global::<crate::settings::Settings>().pinned_names.iter().any(|(path, _)| *path == f.path);
+            let title = match &drive {
+                Some(d) if !renamed => crate::places::drive_name(d).into(),
+                _ => labels[i].clone(),
+            };
             let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into() };
             let target_path = f.path.clone();
             let recycle_target = f.path.clone();
-            let item = self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+            let item = match &drive {
+                Some(d) => {
+                    let bar = DriveSpace::of(cx.global::<crate::settings::Settings>()).lines(d, p);
+                    let color = if d.no_media { p.text_tertiary } else { p.text_secondary };
+                    self.sidebar_item(("sb-pin", i).into(), places::drive_icon(d), color, title, loc, active, true, bar, p, cx, places::drive_icon_names(d.kind))
+                }
+                None => self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES),
+            };
             // drag a pin onto another to reorder
             head = head.child(
                 div()
