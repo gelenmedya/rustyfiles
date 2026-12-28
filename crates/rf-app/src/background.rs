@@ -193,6 +193,7 @@ pub fn quit_all(cx: &mut App) {
     #[cfg(windows)]
     if crate::hyperdrive::mount::defer(crate::hyperdrive::mount::End::Quit, cx) { return; }
     QUITTING.store(true, Ordering::Relaxed);
+    rf_win::explorer_catch::shutdown();
     if rf_win::engine_guard::shell_present() {
         crate::dock::control::stop_now();
     }
