@@ -1014,6 +1014,14 @@ impl ImageCache {
         if !e.is_dir() {
             return crate::themes::icon_file(false, ext, own_picture);
         }
+        // A folder given its own icon in desktop.ini keeps it: the theme's folder picture stands in for the
+        // plain folder only, as with a freedesktop pack (issue 7304). Until the check lands the theme shows,
+        // and the redraw flips the row to the folder's own picture.
+        if (crate::themes::folder_icon_file(false).is_some() || crate::themes::has_empty_folder_icon())
+            && self.folder_check_async(dir.join(&*e.name), e.modified_ms, e.attrs, cx)
+        {
+            return None;
+        }
         let mut empty = false;
         if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.theme_empty_folder_icon)
             && crate::themes::has_empty_folder_icon()
