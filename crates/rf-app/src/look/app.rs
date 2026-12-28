@@ -139,6 +139,7 @@ pub(super) fn png_save_finished(cx: &mut App) {
 }
 
 fn quit(cx: &mut App) {
+    LookManager::save_active_window_state(cx);
     rf_win::tray::hide();
     cx.quit();
 }
@@ -305,6 +306,7 @@ pub fn main() {
         sync_tray(cx);
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(QuitMode::Explicit);
+        cx.on_app_quit(|cx| cx.background_spawn(async { super::config::flush_last_window() })).detach();
         // A drive that is about to be ejected: a preview of a file on it closes (issue 4225: Windows' event log named directlook.exe
         // beside rustyfiles.exe as holding the disk; the file shown, its folder's watch and the working directory are handles on it).
         // The working directory is left by `rf_win::removal` itself.

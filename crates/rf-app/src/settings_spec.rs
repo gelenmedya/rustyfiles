@@ -1894,6 +1894,7 @@ pub(crate) const LOOK_LABELS: &[(&str, &str)] = &[
     ("look_keys_from_list", "Önizlemenin tuşları listeden de çalışsın"),
     ("look_transition", "Geçiş animasyonu"),
     ("look_show_reload", "Yeniden yükle düğmesi"),
+    ("look_open_size", "Açılışta pencere boyutu"),
     ("look_fit_each_file", "Pencere her dosyaya uysun"),
     ("look_auto_reload", "Dosya değişince yeniden yükle"),
     ("look_image_theme", "Resim zemini"),
@@ -1920,6 +1921,11 @@ pub(crate) fn look_value_words(field: &str, l: &crate::look::config::LookSetting
             LookBackdrop::Acrylic => "Acrylic".to_string(),
             LookBackdrop::Tabbed => t!("Mica (sekmeli)").to_string(),
             LookBackdrop::None => t!("Düz renk").to_string(),
+        },
+        "look_open_size" => match l.look_open_size {
+            crate::look::config::LookOpenSize::Fit => t!("Dosyaya uydur").to_string(),
+            crate::look::config::LookOpenSize::Remember => t!("Son boyutu hatırla").to_string(),
+            crate::look::config::LookOpenSize::Maximized => t!("Her zaman ekranı kapla").to_string(),
         },
         "look_image_theme" => match l.look_image_theme {
             LookImageTheme::Dark => t!("Koyu").to_string(),

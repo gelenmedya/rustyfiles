@@ -34,6 +34,8 @@ pub struct LookManager {
     pinned: Vec<WindowHandle<LookWindow>>,
     /// Küçük resim/simge önbelleği (önizleme pencereleri paylaşır).
     images: Option<Entity<crate::image_cache::ImageCache>>,
+    /// Cached `directlook-window.toml` state (`None` = not loaded yet).
+    last_window: Option<Option<config::LookWindowState>>,
 }
 
 impl Global for LookManager {}
@@ -72,6 +74,39 @@ impl LookManager {
         let i = cx.new(crate::image_cache::ImageCache::new);
         Self::global(cx).images = Some(i.clone());
         i
+    }
+
+    /// Last remembered window size and maximized state (loaded once from `directlook-window.toml`).
+    pub(crate) fn last_window(cx: &mut App) -> Option<config::LookWindowState> {
+        if let Some(cached) = Self::global(cx).last_window {
+            return cached;
+        }
+        let loaded = config::load_last_window();
+        Self::global(cx).last_window = Some(loaded);
+        loaded
+    }
+
+    /// Updates the remembered window state in memory and persists it off the UI thread when `Remember` is active.
+    pub(crate) fn remember_window(state: config::LookWindowState, cx: &mut App) {
+        if cx.try_global::<LookSettings>().is_none_or(|s| s.look_open_size != config::LookOpenSize::Remember) {
+            return;
+        }
+        if Self::last_window(cx) == Some(state) {
+            return;
+        }
+        Self::global(cx).last_window = Some(Some(state));
+        cx.background_executor()
+            .spawn(async move {
+                config::save_last_window(state);
+            })
+            .detach();
+    }
+
+    /// Saves the active preview window's state before `cx.quit()` (e.g. tray Quit while a preview is open).
+    pub(crate) fn save_active_window_state(cx: &mut App) {
+        if let Some(state) = Self::with_active(cx, |v, _, _| (!v.pinned).then_some(v.last_state).flatten()).flatten() {
+            Self::remember_window(state, cx);
+        }
     }
 
     /// Etkin pencere hâlâ açıksa onu günceller; kapanmışsa unutur.
@@ -154,8 +189,12 @@ impl LookManager {
             None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
             None => window::prepare_viewer(&path, cx),
         };
-        let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
-        let r = geometry::first_rect(size, work);
+        let fitted = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
+        let saved = (s.look_open_size == config::LookOpenSize::Remember).then(|| Self::last_window(cx)).flatten();
+        let placement = geometry::initial_placement(s.look_open_size, saved, fitted, work);
+        let r = placement.rect;
+        let bounds = Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) };
+        let window_bounds = if placement.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
         let topmost = opts.topmost || s.look_topmost;
         // imlecin monitörü: GPUI koordinatları o monitörün ölçeğiyle çevirsin (çok monitörlü, farklı DPI)
         let display_id = cx
@@ -168,7 +207,7 @@ impl LookManager {
             .map(|d| d.id());
         let options = gpui::WindowOptions {
             display_id,
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) })),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(gpui::size(px(geometry::MIN_SIZE.0), px(geometry::MIN_SIZE.1))),
             window_background: backdrop(&s),
             focus: s.look_focus_on_open,
@@ -211,7 +250,8 @@ impl LookManager {
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
                 if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
+                    let resize = !placement.from_saved && !placement.maximized;
+                    let _ = h.update(cx, |v, window, cx| v.load_in_background(resize, window, cx));
                 }
             }
             Err(e) => log::error!("look window: {e:#}"),
