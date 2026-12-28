@@ -1295,6 +1295,7 @@ pub mod shellfolder {
     pub fn display_name(_parsing: &str) -> Option<String> { None }
     pub fn parent(_parsing: &str) -> Option<Place> { None }
     pub fn devices() -> Vec<ShellChild> { Vec::new() }
+    pub fn try_devices(_require_complete: bool) -> anyhow::Result<Vec<ShellChild>> { Ok(devices()) }
     /// Linux has one shell folder: Network, the computers that announce themselves (discovery.rs). A computer's `parsing`
     /// is its `smb://` address, which the app connects when it is opened.
     pub fn list(parsing: &str, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {

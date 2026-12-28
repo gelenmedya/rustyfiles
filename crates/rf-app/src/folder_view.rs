@@ -4102,6 +4102,12 @@ impl FolderView {
         self.network_share_password.as_ref().filter(|(root, _)| uri.starts_with(root.as_str())).map(|(_, password)| password.clone())
     }
 
+    /// Only an explicit Refresh can clear missing network devices. Automatic reloads also call refresh (issue 217).
+    pub(crate) fn refresh_by_user(&mut self, cx: &mut Context<Self>) {
+        self.places.update(cx, |p, _| p.refresh_devices());
+        self.refresh(cx);
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // A phone's folder (any shell folder that is listed): read again in the background and merged, the list and its pictures
         // staying on the screen; asks close together are one reading (see `shell_merge`). Read from nothing, every picture was

@@ -856,6 +856,7 @@ pub struct Places {
     /// Devices under This PC that are not drives (MTP phones, cameras): browsed as shell
     /// folders.
     pub devices: Vec<rf_win::shellfolder::ShellChild>,
+    device_refresh: futures::channel::mpsc::Sender<()>,
     /// Whether the Windows Recycle Bin contains items; `None` until the shell has answered.
     pub recycle_full: Option<bool>,
     recycle_icon_hovered: bool,
@@ -896,6 +897,7 @@ impl Places {
         let last = LAST_READ.lock().ok().and_then(|g| g.clone());
         let seeded = last.is_some();
         let (pinned, user_folders, drives, libraries, network, cloud) = last.unwrap_or_default();
+        let (device_refresh, mut requests) = futures::channel::mpsc::channel(0);
         let mut this =
             Self {
                 drives,
@@ -907,6 +909,7 @@ impl Places {
                 libraries,
                 network,
                 devices: Vec::new(),
+                device_refresh,
                 recycle_full: None,
                 recycle_icon_hovered: false,
                 loaded: seeded,
@@ -980,29 +983,32 @@ impl Places {
         // thread, and the list is only replaced when it changed. Not while no window is in front
         // of the user (minimised, or another app active): enumerating This PC loads shell
         // extensions and can touch the drives; the look happens again when one comes back.
-        let mut misses: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+        // One reader handles both the timer and Refresh. A request during a poll starts a fresh read after it (issue 217).
+        let mut misses = Default::default();
+        let mut manual = false;
         cx.spawn(async move |this, cx| loop {
-            if !rf_win::window::app_in_front() {
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                if this.upgrade().is_none() {
+            use futures::{StreamExt, future::{Either, select}};
+            if manual || rf_win::window::app_in_front() {
+                let found = cx.background_spawn(async move { rf_win::shellfolder::try_devices(manual).ok() }).await;
+                let alive = this
+                    .update(cx, |p, cx| {
+                        let found = steady_devices(&p.devices, found, &mut misses, manual);
+                        if p.devices != found {
+                            p.devices = found;
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
                     break;
                 }
-                continue;
             }
-            let found = cx.background_spawn(async move { rf_win::shellfolder::devices() }).await;
-            let alive = this
-                .update(cx, |p, cx| {
-                    let found = steady_devices(&p.devices, found, &mut misses, DEVICE_MISSES);
-                    if p.devices != found {
-                        p.devices = found;
-                        cx.notify();
-                    }
-                })
-                .is_ok();
-            if !alive {
-                break;
-            }
-            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let timer = std::pin::pin!(cx.background_executor().timer(std::time::Duration::from_secs(5)));
+            manual = match select(requests.next(), timer).await {
+                Either::Left((Some(()), _)) => true,
+                Either::Left((None, _)) => break,
+                Either::Right(_) => false,
+            };
         })
         .detach();
         // The drives' free space moves without a drive coming or going (an install, a delete, a download), and nothing else reads
@@ -1183,6 +1189,11 @@ impl Places {
         if prune_recent_paths(&mut self.recent, gone) {
             cx.notify();
         }
+    }
+
+    pub(crate) fn refresh_devices(&mut self) {
+        // The sender has one slot, so repeated clicks can share a pending read.
+        let _ = self.device_refresh.try_send(());
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -2114,30 +2125,43 @@ mod pins_follow_tests {
     }
 }
 
-/// How many looks in a row (5 s apart) a device may be missing from This PC before it leaves the sidebar.
+/// A phone or camera leaves the sidebar after four consecutive misses, five seconds apart.
 const DEVICE_MISSES: u8 = 4;
 
-/// The devices to show after a look at This PC that found `found`: a device that is missing keeps its place until it has been missing
-/// `limit` looks in a row (`misses` counts them). Issue 217: a receiver on the Wi-Fi (Denon AVR-X1800H), a DSL box, are media devices
-/// the shell finds on the network on one look and not on the next, and they came and went in the sidebar every few seconds; Explorer
-/// keeps them. A new device is shown at once.
+/// The shell names a network media device under This PC with a UUID (see shellfolder::device_of).
+fn network_media(parsing: &str) -> bool {
+    let Some((parent, name)) = parsing.split_once('\\') else { return false };
+    parent.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC)
+        && name.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("uuid:"))
+        && name.len() > 5
+        && !name.contains('\\')
+}
+
+/// Wi-Fi receivers can disappear from many consecutive polls. Keep them until the user asks to refresh (issue 217).
 fn steady_devices(
     shown: &[rf_win::shellfolder::ShellChild],
-    found: Vec<rf_win::shellfolder::ShellChild>,
+    found: Option<Vec<rf_win::shellfolder::ShellChild>>,
     misses: &mut std::collections::HashMap<String, u8>,
-    limit: u8,
+    manual: bool,
 ) -> Vec<rf_win::shellfolder::ShellChild> {
-    let mut out = found;
+    // A failed read cannot confirm a removal, even on Refresh.
+    let Some(mut out) = found else { return shown.to_vec() };
     for d in &out {
         misses.remove(&d.parsing);
     }
     for d in shown {
+        if network_media(&d.parsing) {
+            if !manual && !out.iter().any(|f| f.parsing.eq_ignore_ascii_case(&d.parsing)) {
+                out.push(d.clone());
+            }
+            continue;
+        }
         if out.iter().any(|f| f.parsing == d.parsing) {
             continue;
         }
         let n = misses.entry(d.parsing.clone()).or_insert(0);
         *n += 1;
-        if *n < limit {
+        if *n < DEVICE_MISSES {
             out.push(d.clone());
         } else {
             misses.remove(&d.parsing);
@@ -2168,25 +2192,63 @@ mod steady_device_tests {
         ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None }
     }
 
+    fn receiver() -> ShellChild {
+        let mut d = dev("receiver");
+        d.parsing = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\uuid:7d5896dc-d2be-4a2a-919d-0355b639a99d".into();
+        d
+    }
+
     #[test]
-    fn a_device_missing_from_a_look_or_two_stays_and_one_gone_for_good_leaves() {
+    fn only_direct_uuid_children_of_this_pc_are_network_media() {
+        let path = receiver().parsing;
+        assert!(super::network_media(&path.to_ascii_lowercase()));
+        assert!(!super::network_media(&format!(r"{path}\Music")));
+        assert!(!super::network_media(r"::{other}\uuid:1"));
+        assert!(!super::network_media(&format!(r"{}\uuid:", rf_win::shellfolder::THIS_PC)));
+    }
+
+    #[test]
+    fn a_network_receiver_survives_long_gaps_and_returns_only_once() {
         let mut misses = Default::default();
-        let mut shown = steady_devices(&[], vec![dev("phone"), dev("receiver")], &mut misses, 3);
-        assert_eq!(shown.len(), 2);
-        // the receiver is not found twice: still shown
-        for _ in 0..2 {
-            shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
-            assert_eq!(shown.len(), 2);
+        let mut shown = vec![receiver()];
+        for poll in 1..=12 {
+            shown = steady_devices(&shown, Some(Vec::new()), &mut misses, false);
+            assert_eq!(shown, [receiver()], "missing poll {poll}");
         }
-        // found again: its count starts over
-        shown = steady_devices(&shown, vec![dev("phone"), dev("receiver")], &mut misses, 3);
-        for _ in 0..2 {
-            shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
+        let mut back = receiver();
+        back.parsing.make_ascii_uppercase();
+        back.name = "Denon".into();
+        shown = steady_devices(&shown, Some(vec![back.clone()]), &mut misses, false);
+        assert_eq!(shown, [back]);
+    }
+
+    #[test]
+    fn only_a_successful_refresh_can_drop_a_network_receiver() {
+        let mut misses = Default::default();
+        let mut shown = steady_devices(&[receiver()], None, &mut misses, true);
+        assert_eq!(shown, [receiver()]);
+        shown = steady_devices(&shown, Some(vec![]), &mut misses, true);
+        assert!(shown.is_empty());
+        for manual in [false, true] {
+            shown = steady_devices(&shown, Some(vec![receiver()]), &mut misses, manual);
+            assert_eq!(shown, [receiver()]);
         }
-        assert_eq!(shown.len(), 2);
-        // the third look in a row without it: gone
-        shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
-        assert_eq!(shown.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["phone"]);
+    }
+
+    #[test]
+    fn a_usb_phone_expires_after_four_misses_and_a_sighting_resets_the_count() {
+        let mut phone = dev("phone");
+        phone.parsing = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_04e8&pid_6860".into();
+        let mut misses = Default::default();
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            shown = steady_devices(&shown, Some(vec![phone.clone()]), &mut misses, false);
+            for manual in [false, true, false] {
+                shown = steady_devices(&shown, Some(vec![]), &mut misses, manual);
+                assert_eq!(shown, [phone.clone()]);
+            }
+        }
+        assert!(steady_devices(&shown, Some(vec![]), &mut misses, false).is_empty());
     }
 
     #[test]

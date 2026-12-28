@@ -256,7 +256,7 @@ impl FolderView {
                 })).enabled(crate::ops::cloud_clipboard() || rf_win::clipboard::has_files()));
             }
             if background {
-                menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh(cx))));
+                menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh_by_user(cx))));
             }
             fluent_menu::show_context(menu, window.mouse_position(), window, cx);
             return;
@@ -1167,7 +1167,7 @@ impl FolderView {
             v.push(Item::sub(t!("Gruplandır"), icon(L::ListTree), group_menu));
         }
         if mp.refresh {
-            v.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
+            v.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(me, |v, _, cx| v.refresh_by_user(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
         }
         if cx.global::<crate::settings::Settings>().menu.select {
             v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, !self.selected.is_empty(), self.is_compared(), cx)));
@@ -3536,7 +3536,7 @@ impl FolderView {
             }
             menu.items.push(Item::sub(t!("Gruplandır"), icon(L::ListTree), group_menu));
             if mp.refresh {
-                menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
+                menu.items.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(&me, |v, _, cx| v.refresh_by_user(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
             }
             if mp.select {
                 menu.items.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(&me, !self.selected.is_empty(), self.is_compared(), cx)));

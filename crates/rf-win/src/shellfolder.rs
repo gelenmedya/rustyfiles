@@ -219,10 +219,11 @@ fn name_with_extension(display: &str, file_name: &str) -> Option<String> {
     (!ext.is_empty() && !ext.contains(['\\', '/']) && stem == display).then(|| file_name.to_string())
 }
 
-fn child_of(item: &IShellItem) -> Option<ShellChild> {
+fn child_of(item: &IShellItem, require_complete: bool) -> Option<ShellChild> {
     let parsing = display(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
     let mut name = display(item, SIGDN_NORMALDISPLAY).unwrap_or_else(|| parsing.clone());
-    let a = attrs(item, SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM);
+    let mask = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM;
+    let a = if require_complete { unsafe { item.GetAttributes(mask) }.ok()? } else { attrs(item, mask) };
     let is_folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
     let fs_path = a.contains(SFGAO_FILESYSTEM).then(|| display(item, SIGDN_FILESYSPATH)).flatten().map(PathBuf::from);
     // an item with no path on disk (a phone's) may not be found by its name again: its thumbnail finds it this way (issue 2978)
@@ -254,12 +255,22 @@ fn child_of(item: &IShellItem) -> Option<ShellChild> {
     Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms, created_ms })
 }
 
-fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
+/// A normal listing can show the batches read so far. A manual device refresh must distinguish
+/// a failed Next from the successful end of the list (S_FALSE, possibly with a short batch).
+fn has_batch(next: windows::core::Result<()>, got: u32, require_complete: bool) -> anyhow::Result<bool> {
+    if require_complete {
+        next?;
+        return Ok(got != 0);
+    }
+    Ok(next.is_ok() && got != 0)
+}
+
+fn enumerate(item: &IShellItem, per_batch: usize, require_complete: bool, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
     let en: IEnumShellItems = match unsafe { item.BindToHandler(None, &BHID_EnumItems) } {
         Ok(en) => en,
         // A folder from an older shell extension can have no item enumerator at all and answers "no such interface" (0x80004002):
         // a Xunlei (Thunder) device folder did, issue 2210. Explorer lists those through the folder's own IShellFolder, and so do we.
-        Err(e) if needs_folder_enum(e.code()) => return enumerate_folder(item, per_batch, cancel, on_batch),
+        Err(e) if needs_folder_enum(e.code()) => return enumerate_folder(item, per_batch, require_complete, cancel, on_batch),
         Err(e) => return Err(e.into()),
     };
     let mut total = 0;
@@ -271,11 +282,14 @@ fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_
         let mut buf: [Option<IShellItem>; 32] = Default::default();
         let mut got = 0u32;
         // S_FALSE with fewer items than asked = the end
-        let _ = unsafe { en.Next(&mut buf[..per_batch], Some(&mut got)) };
-        if got == 0 {
+        let next = unsafe { en.Next(&mut buf[..per_batch], Some(&mut got)) };
+        if !has_batch(next, got, require_complete)? {
             break;
         }
-        let batch: Vec<ShellChild> = buf.iter().take(got as usize).flatten().filter_map(child_of).collect();
+        let batch: Vec<ShellChild> = buf.iter().take(got as usize).flatten().filter_map(|c| child_of(c, require_complete)).collect();
+        if require_complete && batch.len() != got as usize {
+            anyhow::bail!("incomplete device list");
+        }
         total += batch.len();
         if !batch.is_empty() {
             on_batch(batch);
@@ -294,7 +308,7 @@ fn needs_folder_enum(code: windows::core::HRESULT) -> bool {
 
 /// The older way to list a shell folder: its IShellFolder's EnumObjects, every child turned into an item with
 /// `SHCreateItemWithParent` (so the rest of the listing is the same as for the item enumerator).
-fn enumerate_folder(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
+fn enumerate_folder(item: &IShellItem, per_batch: usize, require_complete: bool, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
     use windows::Win32::UI::Shell::{BHID_SFObject, IEnumIDList, IShellFolder, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS, SHCreateItemWithParent};
     let folder: IShellFolder = unsafe { item.BindToHandler(None, &BHID_SFObject)? };
     let mut en: Option<IEnumIDList> = None;
@@ -311,13 +325,16 @@ fn enumerate_folder(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bo
         }
         let mut pidl = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
         let mut got = 0u32;
-        if unsafe { en.Next(&mut pidl, Some(&mut got)) }.is_err() || got == 0 {
+        let next = unsafe { en.Next(&mut pidl, Some(&mut got)) }.ok();
+        if !has_batch(next, got, require_complete)? {
             break;
         }
         let child: Option<IShellItem> = unsafe { SHCreateItemWithParent(None, &folder, pidl[0]) }.ok();
         unsafe { CoTaskMemFree(Some(pidl[0] as *const _)) };
-        if let Some(c) = child.as_ref().and_then(child_of) {
+        if let Some(c) = child.as_ref().and_then(|c| child_of(c, require_complete)) {
             batch.push(c);
+        } else if require_complete {
+            anyhow::bail!("incomplete device list");
         }
         if batch.len() >= per_batch {
             total += batch.len();
@@ -347,7 +364,7 @@ pub fn list(parsing: &str, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(V
     // Windows' Network folder finds computers one by one, seconds apart: each is handed on as it comes, not 32 at a time (issue 468:
     // "In Windows Explorer, computers appear progressively as they are discovered")
     let per_batch = if parsing.eq_ignore_ascii_case(NETWORK) { 1 } else { 32 };
-    enumerate(&item, per_batch, cancel, on_batch).inspect_err(|e| log::warn!("shell folder: could not list {parsing}: {e:#}"))
+    enumerate(&item, per_batch, false, cancel, on_batch).inspect_err(|e| log::warn!("shell folder: could not list {parsing}: {e:#}"))
 }
 
 /// The children of a folder as one line each (`folder flag \t parsing name \t name`), to keep the last list of a slow folder between
@@ -434,11 +451,17 @@ pub fn browsable(s: &str) -> Option<Place> {
 /// Devices under This PC that are not drives: MTP phones and cameras, Phone Link's mobile
 /// devices. Empty when none is connected (the usual case).
 pub fn devices() -> Vec<ShellChild> {
+    try_devices(false).unwrap_or_default()
+}
+
+/// Only a complete reading of This PC can confirm which devices are gone on Refresh (issue 217).
+/// Regular polls still pick up a phone even if another shell item cannot be read.
+pub fn try_devices(require_complete: bool) -> anyhow::Result<Vec<ShellChild>> {
     let mut out = Vec::new();
-    let Ok(pc) = bind(THIS_PC) else { return out };
-    let _ = enumerate(&pc, 32, &|| false, &mut |b| out.extend(b.into_iter().filter(|c| c.fs_path.is_none() && c.is_folder)));
+    let pc = bind(THIS_PC)?;
+    enumerate(&pc, 32, require_complete, &|| false, &mut |b| out.extend(b.into_iter().filter(|c| c.fs_path.is_none() && c.is_folder)))?;
     out.retain(|c| !is_applet(&c.parsing));
-    out
+    Ok(out)
 }
 
 /// Copies shell items (given by parsing name) into the real folder `dest` with the shell's own
@@ -593,11 +616,20 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_is_not_an_empty_device_list_on_refresh() {
+        use windows::Win32::Foundation::{E_FAIL, S_FALSE};
+        assert!(has_batch(E_FAIL.ok(), 0, true).is_err());
+        assert!(!has_batch(S_FALSE.ok(), 0, true).unwrap());
+        assert!(has_batch(S_FALSE.ok(), 1, true).unwrap());
+        assert!(!has_batch(E_FAIL.ok(), 0, false).unwrap());
+    }
+
+    #[test]
     fn this_pc_children_and_devices_do_not_panic() {
         let mut got = Vec::new();
         list(THIS_PC, &|| false, &mut |b| got.extend(b)).expect("this pc");
         assert!(got.iter().any(|c| c.fs_path.is_some()), "a drive is expected: {got:?}");
-        for d in devices() {
+        for d in try_devices(true).expect("complete device list") {
             assert!(d.fs_path.is_none() && d.is_folder, "{d:?}");
         }
     }
