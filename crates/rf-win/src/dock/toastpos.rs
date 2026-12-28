@@ -22,7 +22,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Whether banners are moved at all. Off while the desktop runs without the Dock (`desktop_only`): there is no dock for a banner
+/// Whether banners are moved at all. Off while the desktop runs without the Dock: there is no dock for a banner
 /// to stand above, and Windows' own placement over its taskbar is left alone.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 

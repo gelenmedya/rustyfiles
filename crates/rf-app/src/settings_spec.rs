@@ -520,7 +520,6 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_switcher_leave_grave", Some(DockAltTab), Top),
     // 1.3 dock/desktop
     p("shell_desktop_cover", Some(DockDesktop), Hero),
-    p("desktop_only", Some(DockDesktop), Top),
     p("desktop_show_icons", Some(DockDesktop), Top),
     p("desktop_corner_radius", Some(DockDesktop), Top),
     p("desktop_live_wallpaper", Some(DockDesktop), Top),
@@ -883,7 +882,9 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("whats_new_seen", None, Bookkeeping),
     p("dock_one_switch", None, Bookkeeping),
     p("dock_bar_before", None, Bookkeeping),
+    p("desktop_own_switch", None, Bookkeeping),
     p("parts_unnamed_in_old_file", None, Bookkeeping),
+    p("desktop_in_old_file", None, Bookkeeping),
     p("window", None, Bookkeeping),
     p("window_display", None, Bookkeeping),
     p("props_size", None, Bookkeeping),

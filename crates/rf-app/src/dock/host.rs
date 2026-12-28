@@ -88,7 +88,7 @@ impl MonId {
 /// The settings the running dock acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
-    /// Desktop only (`desktop_only`): the islands stay hidden and nothing of the Dock runs but the desktop cover.
+    /// Our desktop runs and the Dock does not (`parts::desktop_alone`): the islands stay hidden and nothing of the Dock runs but the desktop cover.
     pub desktop_only: bool,
     /// Keep other windows from going under the dock (the application desktop toolbar).
     pub reserve: bool,
@@ -188,7 +188,7 @@ impl Prefs {
         // (the pop-ups above the icons leave room for the icon's growth: only as much as this setting lets it grow)
         rf_win::dock::preview::set_magnify_peak(s.dock_hover().strength().peak());
         Prefs {
-            desktop_only: s.desktop_only,
+            desktop_only: super::parts::desktop_alone(s),
             reserve: s.dock_reserve,
             maximized_backdrop: if s.dock_unified { crate::settings::DockMaximizedBackdrop::Off } else { s.dock_maximized_backdrop },
             backdrop_always: s.dock_backdrop_always && !s.dock_unified,
@@ -198,7 +198,7 @@ impl Prefs {
             location: s.dock_weather_location,
             fahrenheit: s.dock_weather_fahrenheit,
             size: s.dock_size,
-            all_monitors: s.dock_all_monitors && !s.desktop_only,
+            all_monitors: s.dock_all_monitors && !super::parts::desktop_alone(s),
             apps_where: s.dock_apps_where,
             pins_left: s.dock_pins_left,
             pins_main_only: s.dock_pins_main_only,
@@ -218,7 +218,7 @@ impl Prefs {
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
-            autohide: s.dock_autohide && !s.desktop_only,
+            autohide: s.dock_autohide && !super::parts::desktop_alone(s),
             keep_room: s.dock_autohide_keep_room,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),

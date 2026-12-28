@@ -6,6 +6,10 @@
 //! under the hidden taskbar, without our desktop the dock floated over Explorer's. So the switch is one: the dock with everything it
 //! needs.
 //!
+//! THE DESKTOP IS NOT ONE OF THEM ANY MORE. It needs nothing of the Dock but the process, so it has a switch of its own (Settings ->
+//! Desktop) and runs with the Dock or without it; no switch turns the other off. Before, it came with the Dock, and "Use only the
+//! rustyfiles desktop" on its page kept the Dock away while the Dock's switch said on.
+//!
 //! THE RULE. A part runs when the dock switch is on AND the part's own value is not false ([`runs`]). The own values stay in the
 //! settings file under the names they always had (`shell_desktop_cover`, `shell_hide_taskbar`, `shell_win_key`, `shell_own_switcher`,
 //! `shell_tray_host`, `shell_volume_keys`). Their default is true, so the one switch still brings everything.
@@ -48,30 +52,22 @@ fn hold_on(as_shell: bool, s: &mut Settings) {
     if as_shell {
         s.dock_enabled = true;
         s.shell_desktop_cover = true;
-        // (no Explorer taskbar under the shell: desktop only would leave the session with no Start, tray or taskbar)
-        s.desktop_only = false;
     }
 }
 
-/// Whether the host process is wanted at all: the Dock switch, or desktop only (`desktop_only`, Settings -> Desktop).
+/// Whether the host process is wanted at all: for the Dock or for our desktop (Settings -> Desktop).
 pub fn host_wanted(s: &Settings) -> bool {
-    s.dock_enabled || s.desktop_only
+    s.dock_enabled || s.shell_desktop_cover
 }
 
-/// Whether the Dock itself runs: its switch is on and desktop only is not. Desktop only wins over the Dock switch, so turning it
-/// on takes the islands and the other parts away and turning it off brings the Dock back as the switch says.
-pub fn dock_runs(s: &Settings) -> bool {
-    s.dock_enabled && !s.desktop_only
+/// Whether the host process runs for our desktop alone: no island is on the screen and nothing of the Dock works.
+pub fn desktop_alone(s: &Settings) -> bool {
+    s.shell_desktop_cover && !s.dock_enabled
 }
 
-/// Whether the part runs with these settings. The desktop runs with the Dock (its own value not held off) or on its own under
-/// desktop only, which is itself the ask for our desktop, so the cover's own value does not hold it off there. Every other part
-/// runs only with the Dock.
+/// Whether the part runs with these settings: the desktop for its own switch alone, every other part only with the Dock.
 pub fn runs(s: &Settings, part: Part) -> bool {
-    match part {
-        Part::Desktop => s.desktop_only || (s.dock_enabled && part.own_value(s)),
-        _ => dock_runs(s) && part.own_value(s),
-    }
+    part.own_value(s) && (part == Part::Desktop || s.dock_enabled)
 }
 
 /// [`runs`] for every part, in [`Part::ALL`] order.
@@ -85,10 +81,10 @@ pub fn switch_title() -> &'static str {
     t!("rustyfiles Dock'unu kullan")
 }
 
-/// What the one switch does, one short line each (the Settings search reads it, so the old names are in it: masaüstü, görev çubuğu,
+/// What the one switch does, one short line each (the Settings search reads it, so the old names are in it: görev çubuğu,
 /// tepsi, Windows tuşu, Alt+Tab).
 pub fn switch_description() -> &'static str {
-    t!("Başlat, arama ve denetim merkeziyle ekranın altında üç yüzen ada.\nKendi masaüstümüz (duvar kâğıdı ve simgeler), Explorer'ınkinin üstünde.\nProgramların tepsi simgeleri Dock'ta.\nDock çalıştığı sürece Windows görev çubuğu gizlenir; Dock durunca geri gelir.\nWindows tuşu ve Alt+Tab, Windows'unkini değil rustyfiles'ınkini açar.")
+    t!("Başlat, arama ve denetim merkeziyle ekranın altında üç yüzen ada.\nProgramların tepsi simgeleri Dock'ta.\nDock çalıştığı sürece Windows görev çubuğu gizlenir; Dock durunca geri gelir.\nWindows tuşu ve Alt+Tab, Windows'unkini değil rustyfiles'ınkini açar.")
 }
 
 /// The warning about the keyboard hook, under the switch.
@@ -99,17 +95,6 @@ pub fn keyboard_warning() -> &'static str {
 /// The warning about the taskbar, under the switch.
 pub fn taskbar_warning() -> &'static str {
     t!("Windows'un hiçbir görev çubuğu ayarı değiştirilmez. Görev çubuğu, Dock durunca geri gelir. Dock beklenmedik biçimde ölürse küçük bir yardımcı program (rustyfiles-shellguard.exe) onu bir iki saniye içinde geri getirir; yardımcı çalışmıyorsa görev çubuğu hiç gizlenmez.")
-}
-
-/// The line under the Dock switch while desktop only is on: the switch reads on and nothing appears, so the page says why and
-/// where the switch that brings the Dock back is. None while desktop only is off.
-pub fn desktop_only_note(s: &Settings) -> Option<&'static str> {
-    s.desktop_only.then(|| t!("Yalnızca masaüstü açık: Dock, bu anahtar açık olsa bile çalışmaz. Dock'u geri getirmek için Masaüstü sayfasındaki \"Yalnızca rustyfiles masaüstünü kullan\" anahtarını kapatın."))
-}
-
-/// The line on the Masaüstü page: the desktop comes with the Dock, or on its own under desktop only.
-pub fn desktop_comes_with_the_dock() -> &'static str {
-    t!("Masaüstü Dock'la birlikte gelir: açıp kapatmak için Dock sayfasındaki Dock anahtarı kullanılır. Dock olmadan yalnızca masaüstü için aşağıdaki anahtar açılır.")
 }
 
 // ---------------------------------------------------------------- a part that could not start
@@ -188,15 +173,16 @@ mod tests {
     /// its own desktop, and the Dock's switch on, whatever the file says. Outside the shell nothing changes.
     #[test]
     fn as_the_shell_the_dock_and_its_desktop_run_whatever_the_file_says() {
-        let mut s = Settings { dock_enabled: false, shell_desktop_cover: false, desktop_only: true, ..Default::default() };
+        let mut s = Settings { dock_enabled: false, shell_desktop_cover: false, ..Default::default() };
         hold_on(false, &mut s);
-        assert!(!s.dock_enabled && !s.shell_desktop_cover && s.desktop_only);
+        assert!(!s.dock_enabled && !s.shell_desktop_cover);
         hold_on(true, &mut s);
-        assert!(s.dock_enabled && s.shell_desktop_cover && !s.desktop_only, "as the shell, desktop only would leave no Start, tray or taskbar");
+        assert!(s.dock_enabled && s.shell_desktop_cover);
     }
 
+    /// The Dock and our desktop, each by its own switch.
     fn on() -> Settings {
-        Settings { dock_enabled: true, ..Default::default() }
+        Settings { dock_enabled: true, shell_desktop_cover: true, ..Default::default() }
     }
 
     /// The parts the file holds off (own value false): each shows its switch off under the Dock switch (M28).
@@ -215,7 +201,7 @@ mod tests {
         let d = Settings::default();
         assert!(!d.dock_enabled, "the dock is opt-in");
         for p in Part::ALL {
-            assert!(p.own_value(&d), "{p:?}: the own value defaults to true");
+            assert_eq!(p.own_value(&d), p != Part::Desktop, "{p:?}: the Dock's parts come with it, the desktop is asked for by itself");
             assert!(!runs(&d, p), "{p:?} must not run while the switch is off");
             assert!(runs(&on(), p), "{p:?} runs with the switch");
         }
@@ -224,25 +210,49 @@ mod tests {
     }
 
     #[test]
-    fn desktop_only_runs_the_desktop_alone_whatever_the_dock_switch_says() {
-        // off by default, and the host is not wanted for it alone
-        let d = Settings::default();
-        assert!(!d.desktop_only && !host_wanted(&d) && !dock_runs(&d));
-        // dock off, desktop only on: the desktop runs, nothing else does, and the host is wanted for it
-        let only = Settings { desktop_only: true, ..Default::default() };
-        assert!(host_wanted(&only) && !dock_runs(&only));
-        assert_eq!(run_flags(&only), [true, false, false, false, false, false]);
-        // even with the cover held off: desktop only is itself the ask for our desktop
-        let held = Settings { shell_desktop_cover: false, ..only.clone() };
-        assert!(runs(&held, Part::Desktop));
-        // dock on and desktop only on: desktop only wins, the other parts stop
-        let both = Settings { dock_enabled: true, ..only };
-        assert!(host_wanted(&both) && !dock_runs(&both));
-        assert_eq!(run_flags(&both), [true, false, false, false, false, false]);
-        // and turning desktop only off brings the Dock back as its switch says
-        let back = Settings { desktop_only: false, ..both };
-        assert!(dock_runs(&back));
-        assert_eq!(run_flags(&back), [true; 6]);
+    fn the_desktop_and_the_dock_run_each_for_its_own_switch() {
+        for dock in [false, true] {
+            for desktop in [false, true] {
+                let s = Settings { dock_enabled: dock, shell_desktop_cover: desktop, ..Default::default() };
+                assert_eq!(run_flags(&s), [desktop, dock, dock, dock, dock, dock], "dock {dock}, desktop {desktop}");
+                assert_eq!(host_wanted(&s), dock || desktop);
+                assert_eq!(desktop_alone(&s), desktop && !dock);
+            }
+        }
+    }
+
+    /// Whatever ran before the update runs after it, and the two switches say so.
+    #[test]
+    fn a_file_from_before_the_desktops_own_switch_keeps_what_ran() {
+        let read = |text: &str| {
+            let s = Settings::parse_migrated(text).unwrap();
+            // (and the same again from the file the first save writes)
+            let again = Settings::parse_migrated(&toml::to_string_pretty(&s).unwrap()).unwrap();
+            assert_eq!((again.dock_enabled, again.shell_desktop_cover), (s.dock_enabled, s.shell_desktop_cover), "{text}");
+            assert!(again.desktop_own_switch);
+            (s.dock_enabled, s.shell_desktop_cover)
+        };
+        let marker = "dock_one_switch = true\n";
+        assert_eq!(read(marker), (false, false), "neither");
+        assert_eq!(read(&format!("{marker}dock_enabled = true\n")), (true, true), "the desktop came with the Dock");
+        assert_eq!(read(&format!("{marker}dock_enabled = true\nshell_desktop_cover = false\n")), (true, false), "held off beside the Dock");
+        assert_eq!(read(&format!("{marker}shell_desktop_cover = true\n")), (false, false), "its own value did nothing without the Dock");
+        assert_eq!(read(&format!("{marker}desktop_only = true\n")), (false, true), "the desktop alone");
+        assert_eq!(read(&format!("{marker}desktop_only = true\ndock_enabled = true\nshell_desktop_cover = false\n")), (false, true), "the Dock's switch said on with no Dock");
+        // once read, the old override says nothing any more
+        assert_eq!(read(&format!("{marker}desktop_own_switch = true\ndesktop_only = true\ndock_enabled = true\n")), (true, false));
+    }
+
+    /// A save writes what differs from the file as it was read: the carried-over values have to be among it, with the marker.
+    #[test]
+    fn what_is_carried_over_is_written_with_the_marker() {
+        let text = "dock_one_switch = true\ndesktop_only = true\ndock_enabled = true\n";
+        let before = toml::Table::try_from(Settings::parse_lenient_pub(text).unwrap()).unwrap();
+        let after = toml::Table::try_from(Settings::parse_migrated(text).unwrap()).unwrap();
+        for key in ["dock_enabled", "shell_desktop_cover", "desktop_own_switch"] {
+            assert_ne!(before[key], after[key], "{key}");
+        }
+        assert!(!after.contains_key("desktop_in_old_file"));
     }
 
     #[test]
@@ -252,9 +262,9 @@ mod tests {
             for p in Part::ALL {
                 assert_eq!(runs(&s, p), p != held, "{p:?} with {held:?} held off");
             }
-            // and with the switch off nothing runs whatever the overrides say
+            // and with the switch off nothing of the Dock runs whatever the overrides say
             let off = Settings { dock_enabled: false, ..s };
-            assert!(Part::ALL.iter().all(|&p| !runs(&off, p)));
+            assert!(Part::ALL.iter().all(|&p| p == Part::Desktop || !runs(&off, p)));
         }
         // the order of the flags is the order of the parts (the dock's Keys rely on it)
         let s = with(Part::WinKey, false);
@@ -266,11 +276,12 @@ mod tests {
         let before = serde_json::to_value(Settings::default()).unwrap();
         for p in Part::ALL {
             let mut s = Settings::default();
-            p.set_own_value(&mut s, false);
+            let to = !p.own_value(&s);
+            p.set_own_value(&mut s, to);
             let after = serde_json::to_value(&s).unwrap();
             let changed: Vec<_> = after.as_object().unwrap().iter().filter(|(k, v)| before.get(k.as_str()) != Some(*v)).map(|(k, _)| k.clone()).collect();
             assert_eq!(changed, [p.field()], "{p:?}");
-            assert!(!p.own_value(&s));
+            assert_eq!(p.own_value(&s), to);
         }
         let mut names: Vec<_> = Part::ALL.iter().map(|p| p.field()).collect();
         names.sort_unstable();
@@ -284,7 +295,7 @@ mod tests {
     fn a_file_from_before_the_dock_gets_the_dock_off_and_every_part_ready_for_when_it_is_turned_on() {
         let s = Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap();
         assert!(!s.dock_enabled);
-        assert!(held_off(&s).is_empty());
+        assert_eq!(held_off(&s), [Part::Desktop], "the desktop is asked for by itself");
         assert_eq!(run_flags(&s), [false; 6], "nothing runs without the switch");
     }
 
@@ -323,9 +334,9 @@ mod tests {
         assert_eq!(run_flags(&s), [false; 6]);
         // (the user turning the switch on: the file then has the dock on AND the marker, since the first save wrote it)
         let on = Settings { dock_enabled: true, ..s };
-        assert_eq!(run_flags(&on), [true; 6]);
+        assert_eq!(run_flags(&on), [false, true, true, true, true, true], "the Dock and its parts; the desktop has its own switch");
         let saved = toml::to_string_pretty(&on).unwrap();
-        assert_eq!(run_flags(&Settings::parse_migrated(&saved).unwrap()), [true; 6]);
+        assert_eq!(run_flags(&Settings::parse_migrated(&saved).unwrap()), run_flags(&on));
     }
 
     #[test]
@@ -343,7 +354,7 @@ mod tests {
             .map(|(k, _)| k.as_str())
             .collect();
         changed.sort_unstable();
-        let mut expect: Vec<&str> = Part::ALL.iter().map(|p| p.field()).chain(["dock_one_switch"]).collect();
+        let mut expect: Vec<&str> = Part::ALL.iter().filter(|p| **p != Part::Desktop).map(|p| p.field()).chain(["dock_one_switch", "desktop_own_switch"]).collect();
         expect.sort_unstable();
         assert_eq!(changed, expect);
         // and the file after that save (the old text with those keys put on top) still holds every part off
@@ -409,7 +420,7 @@ mod tests {
     fn the_switch_is_found_by_the_old_names() {
         while_turkish(|| {
             let hay = rf_core::entry::fold_case(&format!("{} {}", switch_title(), switch_description()));
-            for word in ["masaüstü", "görev çubuğu", "tepsi", "Windows tuşu", "Alt+Tab", "Başlat", "arama", "denetim merkezi"] {
+            for word in ["görev çubuğu", "tepsi", "Windows tuşu", "Alt+Tab", "Başlat", "arama", "denetim merkezi"] {
                 assert!(hay.contains(&rf_core::entry::fold_case(word)), "the one switch's texts do not contain `{word}`");
             }
             assert!(switch_description().lines().count() >= 4 && switch_description().lines().all(|l| l.chars().count() < 110), "a few short lines");
@@ -431,7 +442,7 @@ mod tests {
     fn every_text_has_its_english_pair() {
         while_turkish(|| {
             let en: std::collections::HashSet<&str> = crate::i18n_en::EN.iter().map(|(k, _)| *k).collect();
-            for text in [switch_title(), switch_description(), keyboard_warning(), taskbar_warning(), desktop_comes_with_the_dock()] {
+            for text in [switch_title(), switch_description(), keyboard_warning(), taskbar_warning()] {
                 assert!(en.contains(text), "no English for {text}");
             }
             for p in Part::ALL {

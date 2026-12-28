@@ -60,18 +60,18 @@ mod tests {
     #[test]
     fn the_settings_that_are_on_are_named_and_the_experimental_one_is_not_by_default() {
         let on = settings_on(&Settings::default());
-        assert!(!on.contains(&"shell_desktop_cover".to_string()), "off with the dock");
+        assert!(!on.contains(&"shell_desktop_cover".to_string()), "off until asked for");
         assert!(!on.contains(&"dock_enabled".to_string()), "the dock is off by default too");
         assert!(on.contains(&"dock_reserve".to_string()));
-        let all = settings_on(&Settings { dock_enabled: true, ..Default::default() });
-        assert!(all.contains(&"shell_desktop_cover".to_string()) && all.contains(&"dock_enabled".to_string()), "the one switch brings the parts");
+        let all = settings_on(&Settings { dock_enabled: true, shell_desktop_cover: true, ..Default::default() });
+        assert!(all.contains(&"shell_desktop_cover".to_string()) && all.contains(&"dock_enabled".to_string()), "each by its own switch");
         let held = settings_on(&Settings { dock_enabled: true, shell_win_key: false, ..Default::default() });
         assert!(!held.contains(&"shell_win_key".to_string()) && held.contains(&"shell_tray_host".to_string()));
     }
 
     #[test]
     fn the_report_is_json_and_carries_what_was_asked() {
-        let text = report(&["--shell-probe".to_string(), "--mode".to_string(), "shell".to_string()], &Settings { dock_enabled: true, ..Default::default() });
+        let text = report(&["--shell-probe".to_string(), "--mode".to_string(), "shell".to_string()], &Settings { dock_enabled: true, shell_desktop_cover: true, ..Default::default() });
         let j: serde_json::Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(j["requested_mode"], "shell");
         assert!(j["mode"] == "beside" || j["mode"] == "shell");

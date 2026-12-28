@@ -1278,18 +1278,18 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_comes_with_the_dock_switch_unless_its_own_value_holds_it_off() {
+    fn the_desktop_runs_for_its_own_switch_with_the_dock_or_without_it() {
         use crate::dock::parts::{Part, runs};
-        // nothing runs without the one switch, and the own value defaults to true
         assert!(!runs(&Settings::default(), Part::Desktop));
-        assert!(!runs(&Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap(), Part::Desktop), "a file from before the dock: off with the dock");
-        let on = Settings { dock_enabled: true, ..Default::default() };
-        assert!(runs(&on, Part::Desktop));
-        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
-        assert!(runs(&back, Part::Desktop));
-        // a file that says false holds it off, and so does a value that cannot be read
-        assert!(!runs(&Settings::parse_lenient_pub("dock_enabled = true\nshell_desktop_cover = false\n").unwrap(), Part::Desktop));
-        assert!(!runs(&Settings::parse_lenient_pub("dock_enabled = true\nshell_desktop_cover = \"evet\"\n").unwrap(), Part::Desktop));
+        for dock_enabled in [false, true] {
+            assert!(!runs(&Settings { dock_enabled, ..Default::default() }, Part::Desktop));
+            let on = Settings { dock_enabled, shell_desktop_cover: true, ..Default::default() };
+            assert!(runs(&on, Part::Desktop));
+            let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
+            assert!(runs(&back, Part::Desktop));
+        }
+        // a value that cannot be read is off
+        assert!(!runs(&Settings::parse_lenient_pub("shell_desktop_cover = \"evet\"\n").unwrap(), Part::Desktop));
     }
 
     #[test]

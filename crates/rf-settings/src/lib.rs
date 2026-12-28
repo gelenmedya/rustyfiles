@@ -2772,7 +2772,8 @@ pub struct Settings {
     // switch on the page of what it replaces, mirrored under the Dock switch. Files written before the one switch hold `false` here
     // (the old default was written into every saved file): a false is read as "held off", and that part's switch shows it off.
     /// Our desktop (the wallpaper, the icons) is drawn over Explorer's, one window per monitor, while the shell host runs. Explorer's
-    /// desktop stays underneath and is visible again when the host stops.
+    /// desktop stays underneath and is visible again when the host stops. NOT a part of the Dock any more: it runs with the Dock or
+    /// without it, for this value alone (Settings -> Desktop), and is off by default.
     pub shell_desktop_cover: bool,
     /// A tap of the Windows key alone opens rustyfiles' Start panel instead of Windows' (the shell host listens to the keyboard with a
     /// system-wide hook while this or `shell_own_switcher` runs; see `shell/keylayer.rs`).
@@ -2813,6 +2814,12 @@ pub struct Settings {
     /// [`Settings::migrate`] turns into held-off values. Empty for every other file.
     #[serde(skip)]
     pub parts_unnamed_in_old_file: Vec<String>,
+    /// Set once a build whose desktop has a switch of its own has read the file. While the file does not have it, `shell_desktop_cover`
+    /// is a part of the Dock's switch there and `desktop_only` may stand over both (see [`OldDesktop`]).
+    pub desktop_own_switch: bool,
+    /// Not in the file. What a file from before `desktop_own_switch` ran, for [`Settings::migrate`].
+    #[serde(skip)]
+    pub desktop_in_old_file: Option<OldDesktop>,
 
     // ---- Desktop (shell/desktop/; Settings -> "Masaüstü"; experimental, it only matters while the desktop part runs)
     // Each system icon of the desktop (and "show desktop icons" as a whole) follows Windows' own setting by default; "show" and "hide"
@@ -2841,10 +2848,6 @@ pub struct Settings {
     /// A request, taken once: the next time rustyfiles' own desktop starts, it takes the icon positions of Windows' desktop again (as the
     /// first start does) and clears this. Off by itself afterwards; a copy that fails leaves it on for the start after.
     pub desktop_copy_windows: bool,
-    /// Only rustyfiles' desktop, without the Dock (Settings -> Desktop): the desktop cover runs on its own and the Dock's islands
-    /// and other parts do not, whatever `dock_enabled` says. Off by default: the desktop comes with the Dock, as before
-    /// (`dock/parts.rs` is the rule). As the Windows shell it is ignored: there is no Explorer taskbar to fall back on.
-    pub desktop_only: bool,
 
     // ---- Ferry (sending files to rustyfiles on the network's other devices; Settings -> "Ferry"; crates/rf-nearby and ferry.rs)
     /// Ferry runs in the main process (off by default: it listens on a network port, and Windows' firewall may ask about that).
@@ -3582,7 +3585,7 @@ impl Default for Settings {
             dock_open_on_clicked_monitor: false,
             dock_all_desktops: false,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
-            shell_desktop_cover: true,
+            shell_desktop_cover: false,
             shell_win_key: true,
             shell_own_switcher: true,
             shell_tray_host: true,
@@ -3596,6 +3599,8 @@ impl Default for Settings {
             snip_sound: true,
             dock_one_switch: false,
             parts_unnamed_in_old_file: Vec::new(),
+            desktop_own_switch: false,
+            desktop_in_old_file: None,
             desktop_icon_this_pc: Default::default(),
             desktop_icon_user_files: Default::default(),
             desktop_icon_network: Default::default(),
@@ -3608,7 +3613,6 @@ impl Default for Settings {
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
             desktop_copy_windows: false,
-            desktop_only: false,
             ferry_enabled: false,
             ferry_visibility: FerryVisibility::Trusted,
             ferry_name: String::new(),
@@ -4214,6 +4218,16 @@ impl Settings {
             self.dock_one_switch = true;
         }
         self.parts_unnamed_in_old_file.clear();
+        // The desktop's own switch: what ran before the update runs after it, and each switch says what runs. With "Use only the
+        // rustyfiles desktop" on, the Dock's switch could be on with no Dock: it goes off here.
+        if !self.desktop_own_switch {
+            if let Some(old) = self.desktop_in_old_file.take() {
+                self.shell_desktop_cover = old.ran;
+                self.dock_enabled &= !old.alone;
+            }
+            self.desktop_own_switch = true;
+        }
+        self.desktop_in_old_file = None;
         // The New Year's decorations are off for everyone (2026-12-14): whoever had turned them on, from the strip that offered them or
         // from Settings, finds them off once; turned on again in Settings, they stay on.
         if !self.seasonal_reset_done {
@@ -4253,6 +4267,7 @@ impl Settings {
         } else {
             Vec::new()
         };
+        let old_desktop = OldDesktop::of(&table);
         let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
         // A file that is valid as a whole (nearly every file) needs ONE deserialization. The key-by-key loop below costs a full
         // deserialization and two table clones per key (about 170 keys in a real file, twice before the first paint), and is only
@@ -4264,6 +4279,7 @@ impl Settings {
             }
             if let Ok(mut s) = Settings::deserialize(toml::Value::Table(whole)) {
                 s.parts_unnamed_in_old_file = unnamed;
+                s.desktop_in_old_file = old_desktop;
                 return Ok(s);
             }
         }
@@ -4339,6 +4355,7 @@ impl Settings {
         }
         let mut s = Settings::deserialize(toml::Value::Table(base)).unwrap_or_default();
         s.parts_unnamed_in_old_file = unnamed;
+        s.desktop_in_old_file = old_desktop;
         Ok(s)
     }
 
@@ -4472,6 +4489,28 @@ pub const FLIGHT_DEFAULT_SINCE_MS: i64 = 1_797_698_965_000;
 /// copies never stamp a first start and are left alone.
 pub fn flight_off_is_old_default(first_start_ms: i64) -> bool {
     first_start_ms > 0 && first_start_ms < FLIGHT_DEFAULT_SINCE_MS
+}
+
+/// What rustyfiles' desktop did under a settings file from before it had a switch of its own (`Settings::desktop_own_switch`): then it
+/// came with the Dock's switch unless its own value held it off, or alone, for `desktop_only`, which kept the Dock away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OldDesktop {
+    ran: bool,
+    alone: bool,
+}
+
+impl OldDesktop {
+    /// `None` for a file that has the switch.
+    fn of(file: &toml::Table) -> Option<OldDesktop> {
+        if file.contains_key("desktop_own_switch") {
+            return None;
+        }
+        let on = |key: &str| matches!(file.get(key), Some(toml::Value::Boolean(true)));
+        // (not named: on, the default it had, in a file the one switch's build has read; held off in an older one, as every part)
+        let own = if file.contains_key("shell_desktop_cover") { on("shell_desktop_cover") } else { on("dock_one_switch") };
+        let alone = on("desktop_only");
+        Some(OldDesktop { ran: alone || (on("dock_enabled") && own), alone })
+    }
 }
 
 /// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.

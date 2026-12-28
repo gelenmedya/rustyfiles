@@ -6,8 +6,7 @@
 //! system icons (This PC, the user's folder, Network, Recycle Bin, Control Panel): follow Windows (the default: exactly what Windows'
 //! own setting says), show, or hide. Windows' settings are only read, never written; the choices are this app's own.
 //!
-//! THE DESKTOP HAS NO SWITCH OF ITS OWN. It comes with the dock (the one switch on the Dock page, `dock/parts.rs`): a dock over
-//! Explorer's desktop is two desktops. The page says so in one line.
+//! THE DESKTOP'S SWITCH IS THE FIRST ROW. It runs with the Dock or without it (`dock/parts.rs`), and neither switch moves the other.
 //!
 //! WHAT IS NOT, AND WHY: the icon size and spacing, "align to grid", auto arrange and the sort. They are the desktop's layout (`desktop-layout.json`),
 //! which the process that draws the desktop owns and writes; this page lives in the main app, and a second writer of that file would
@@ -114,29 +113,19 @@ pub(crate) fn entries() -> Vec<Entry> {
         Entry { id, field, section, icon, title, desc, kind, control }
     }
     vec![
-        // The one part of the Dock that has a switch of its own (issue 26: a third-party desktop organizer on Windows 10 conflicts with
-        // our desktop replacement). It writes the part's own value (`dock/parts.rs`) as it is: on draws our desktop. (It was "Use
-        // Windows' own desktop", on for ours off, the only switch that read backwards; with "Live wallpaper apps" beside it people
-        // read both the wrong way round, D1709, design 2.3.)
+        // Our desktop, with the Dock or without it (`dock/parts.rs`; issue 26: a third-party desktop organizer on Windows 10 conflicts
+        // with our desktop replacement, so it can be off beside the Dock too). On draws our desktop. (It was "Use Windows' own
+        // desktop", on for ours off, the only switch that read backwards; with "Live wallpaper apps" beside it people read both the
+        // wrong way round, D1709, design 2.3.)
         e(
             "desktop-keep-windows",
             "shell_desktop_cover",
             General,
             L::Monitor,
-            t!("rustyfiles masaüstü (duvar kâğıdı ve simgeler)"),
-            t!("Dock çalışırken rustyfiles kendi masaüstünü çizer. Kapalıyken Windows'un masaüstü, simgeleri ve masaüstünü düzenleyen başka programlar olduğu gibi kalır ve bu sayfadaki diğer seçimler bir şey yapmaz."),
+            t!("rustyfiles masaüstünü kullan"),
+            t!("Duvar kâğıdını ve simgeleri rustyfiles çizer; Dock açık olsa da olmasa da çalışır. Kapalıyken Windows'un masaüstü, simgeleri ve masaüstünü düzenleyen başka programlar olduğu gibi kalır ve bu sayfadaki diğer seçimler bir şey yapmaz."),
             None,
             Control::Switch(|s| s.shell_desktop_cover, |s, v| s.shell_desktop_cover = v),
-        ),
-        e(
-            "desktop-only",
-            "desktop_only",
-            General,
-            L::LayoutGrid,
-            t!("Yalnızca rustyfiles masaüstünü kullan"),
-            t!("Duvar kâğıdını ve simgeleri rustyfiles çizer, Dock çalışmaz. Görev çubuğu, Başlat, Windows tuşu ve Alt+Tab Windows'un kalır."),
-            None,
-            Control::Switch(|s| s.desktop_only, |s, v| s.desktop_only = v),
         ),
         e(
             "desktop-show-icons",
@@ -250,7 +239,7 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 /// The page: the intro, the lines that say whose is whose, then the sections.
 pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
-    let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
+    let mut out: Vec<AnyElement> = vec![text(intro()), text(whose_line()), text(layout_line())];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {
@@ -303,7 +292,7 @@ mod tests {
     }
 
     /// The `desktop_*` fields the settings struct has, read from its source, so a setting added later without a place on the page fails
-    /// here. (The desktop's on/off is the dock's one switch; `shell_desktop_cover`, the part's own value, is this page's first entry.)
+    /// here. (`shell_desktop_cover`, the desktop's switch, is this page's first entry.)
     fn struct_fields() -> HashSet<String> {
         include_str!("../../rf-settings/src/lib.rs")
             .lines()
@@ -311,7 +300,8 @@ mod tests {
                 let rest = l.trim_start().strip_prefix("pub ")?;
                 let name = rest.split(':').next()?.trim();
                 // (and the desktop part's own value, which is this page's first entry)
-                let ours = name.starts_with("desktop_") || name == "shell_desktop_cover";
+                // (`desktop_own_switch` and `desktop_in_old_file` carry an old file over, `Settings::migrate`: never shown)
+                let ours = (name.starts_with("desktop_") && !["desktop_own_switch", "desktop_in_old_file"].contains(&name)) || name == "shell_desktop_cover";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
             .collect()
@@ -346,7 +336,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_only", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -405,8 +395,6 @@ mod tests {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
-                // (the desktop's own switch reads its value as it is since M24: on, our desktop comes with the dock)
-                Control::Switch(get, _) if e.field == "shell_desktop_cover" => assert!(get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: off until asked for", e.field),
             }
         }
@@ -429,27 +417,23 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // Five switches: desktop shortcut arrows, "rustyfiles desktop", desktop only, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+    fn the_desktop_has_a_switch_of_its_own_and_every_other_choice_is_a_dropdown() {
+        // Four switches: desktop shortcut arrows, the rustyfiles desktop, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_only", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
-        // the desktop runs with the dock and stops with it
-        let on = Settings { dock_enabled: true, ..Default::default() };
-        assert!(parts::runs(&on, parts::Part::Desktop));
-        assert!(!parts::runs(&Settings { dock_enabled: false, ..on.clone() }, parts::Part::Desktop));
-        // the switch OFF keeps Windows' desktop: our desktop does not run though the dock does, and the other parts are untouched
+        // the desktop runs with the Dock and without it, and its switch moves nothing else
         let Control::Switch(get, set) = switches[0].control else { unreachable!() };
-        assert!(get(&on), "on with the Dock by default");
-        let mut kept = on.clone();
-        set(&mut kept, false);
-        assert!(!get(&kept) && !kept.shell_desktop_cover);
-        assert!(!parts::runs(&kept, parts::Part::Desktop));
-        for p in [parts::Part::Taskbar, parts::Part::WinKey, parts::Part::Switcher, parts::Part::TrayHost] {
-            assert!(parts::runs(&kept, p), "{p:?}");
+        for dock_enabled in [false, true] {
+            let mut s = Settings { dock_enabled, ..Default::default() };
+            assert!(!get(&s) && !parts::runs(&s, parts::Part::Desktop), "off until asked for");
+            set(&mut s, true);
+            assert!(get(&s) && parts::runs(&s, parts::Part::Desktop));
+            assert_eq!(s.dock_enabled, dock_enabled);
+            for p in [parts::Part::Taskbar, parts::Part::WinKey, parts::Part::Switcher, parts::Part::TrayHost] {
+                assert_eq!(parts::runs(&s, p), dock_enabled, "{p:?}");
+            }
         }
-        set(&mut kept, true);
-        assert!(parts::runs(&kept, parts::Part::Desktop), "and on again brings our desktop back");
     }
 
     #[test]
@@ -464,7 +448,7 @@ mod tests {
             for sec in Section::ALL {
                 assert!(has(sec.title()), "{sec:?}");
             }
-            for text in [intro(), whose_line(), layout_line(), kept_line(), parts::desktop_comes_with_the_dock()] {
+            for text in [intro(), whose_line(), layout_line(), kept_line()] {
                 assert!(has(text), "{text}");
             }
             for (_, l) in choice_labels() {
@@ -481,15 +465,6 @@ mod tests {
                 assert!(layout_line().contains(word), "{word}");
             }
             assert!(whose_line().contains("hiçbir zaman değiştirilmez"));
-        });
-    }
-
-    #[test]
-    fn the_page_says_the_desktop_comes_with_the_dock_and_where_its_switch_is() {
-        while_turkish(|| {
-            let line = parts::desktop_comes_with_the_dock();
-            assert!(line.contains("Dock'la birlikte gelir") && line.contains("Dock sayfasındaki Dock anahtarı") && line.contains("yalnızca masaüstü"), "{line}");
-            assert!(!line.contains("sayfanın başındaki"), "the Dock switch is not at the top of THIS page: {line}");
         });
     }
 

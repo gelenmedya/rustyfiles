@@ -909,7 +909,7 @@ fn apply(cx: &mut App, role: Role) {
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
     let search_tap = search_tap_wanted(role, s, dock_enabled);
     // (desktop only: there is no Dock to show the volume, so Windows' pop-up stays)
-    let volume = volume_keys_wanted(role, s.dock_hide_volume_popup && !s.desktop_only, dock_enabled, mode);
+    let volume = volume_keys_wanted(role, s.dock_hide_volume_popup && !crate::dock::parts::desktop_alone(s), dock_enabled, mode);
     let combos = role == Role::Dock && combos_wanted(win, mode);
     let emoji = s.emoji_panel;
     let history = clip_panel_takes(View::Clipboard, s.shell_clip_panel, win, mode);

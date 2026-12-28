@@ -1865,9 +1865,6 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
                 d.child(reason_line(p, why))
             }
         })
-        .when(e.field == "dock_enabled" && parts::desktop_only_note(s).is_some(), |d| {
-            d.child(note_line(p, parts::desktop_only_note(s).unwrap(), false))
-        })
         .when(shell_holds_dock && e.field == "dock_enabled", |d| {
             d.child(note_line(p, t!("rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın."), false))
         })
@@ -2007,8 +2004,8 @@ fn left_width_label(width: f32) -> String {
 }
 
 /// The fields of what the Dock takes over, in the design's order (1.3.1): Windows' taskbar, the Windows key, Alt+Tab, the tray
-/// icons, the volume keys, the desktop. Each has its home on the page of what it replaces (`Part::field`).
-pub(crate) const TAKES_OVER: [&str; 6] = ["shell_hide_taskbar", "shell_win_key", "shell_own_switcher", "shell_tray_host", "shell_volume_keys", "shell_desktop_cover"];
+/// icons, the volume keys. (Not the desktop: it does not need the Dock.) Each has its home on the page of what it replaces (`Part::field`).
+pub(crate) const TAKES_OVER: [&str; 5] = ["shell_hide_taskbar", "shell_win_key", "shell_own_switcher", "shell_tray_host", "shell_volume_keys"];
 
 /// "What the Dock takes over" under the one switch (design 1.3.1, decided 6.1, M28): a mirror of each part's switch, written through
 /// the home's own setter, with a chevron to its home. One of the three places a setting may be drawn twice (design 1.0, 6.10); the
@@ -2020,17 +2017,7 @@ fn takes_over(p: &Palette, s: &Settings, shell_holds_dock: bool) -> Vec<AnyEleme
         .filter_map(|(i, &field)| {
             let (sub, title) = crate::settings_view::row_of_id(field)?;
             let title = title?;
-            let control = if field == "shell_desktop_cover" {
-                // (the desktop's home is the Desktop page's hero; it needs the Dock like the rest, and the shell holds it on)
-                let (on, set) = crate::desktop_page::switch_of(s, field)?;
-                if s.dock_enabled && !shell_holds_dock {
-                    crate::settings_view::switch("dock-takes-desktop", p, on, move |_, cx| settings::update(cx, |s| set(s, !on)))
-                } else {
-                    dimmed(div().child(inert_switch("dock-takes-desktop", p, on)), RowState::Inert).into_any_element()
-                }
-            } else {
-                mirror(p, s, field)?.0
-            };
+            let control = mirror(p, s, field)?.0;
             Some(
                 h_flex()
                     .min_h(px(48.))
@@ -2679,8 +2666,10 @@ mod tests {
             let f = p.field();
             let homes = dock.iter().filter(|x| **x == f).count() + desktop.iter().filter(|x| **x == f).count();
             assert_eq!(homes, 1, "{p:?} has {homes} homes");
-            assert_eq!(super::TAKES_OVER.iter().filter(|x| **x == f).count(), 1, "{p:?} is mirrored once under the Dock switch");
-            assert!(p.own_value(&d), "{p:?}: on by default");
+            // (the desktop does not need the Dock: its switch is on its own page only, and off until asked for)
+            let with_dock = p != Part::Desktop;
+            assert_eq!(super::TAKES_OVER.iter().filter(|x| **x == f).count(), usize::from(with_dock), "{p:?} is mirrored once under the Dock switch");
+            assert_eq!(p.own_value(&d), with_dock, "{p:?}");
             let want = match p {
                 Part::Taskbar => Page::Dock,
                 Part::WinKey => Page::DockStart,
@@ -2691,12 +2680,12 @@ mod tests {
             assert_eq!(place_of(f).and_then(|pl| pl.page), Some(want), "{p:?} is not on the page of what it replaces");
             // (the home's switch writes the part's own value and nothing else)
             let Some((on, _, set)) = super::switch_of(&Settings { dock_enabled: true, ..d.clone() }, f).or_else(|| crate::desktop_page::switch_of(&d, f).map(|(on, set)| (on, true, set))) else { panic!("{p:?} has no switch") };
-            assert!(on);
-            let mut s = Settings { dock_enabled: true, ..Default::default() };
+            assert_eq!(on, with_dock);
+            let mut s = Settings { dock_enabled: true, shell_desktop_cover: true, ..Default::default() };
             set(&mut s, false);
             assert!(!p.own_value(&s) && !parts::runs(&s, p) && s.dock_enabled, "{p:?}");
         }
-        assert_eq!(super::TAKES_OVER.len(), Part::ALL.len());
+        assert_eq!(super::TAKES_OVER.len(), Part::ALL.len() - 1);
         // the Alt+Tab page's hero is its part: its rows need it, and Turn on brings it back
         let off = Settings { dock_enabled: true, shell_own_switcher: false, ..Default::default() };
         for e in entries().iter().filter(|e| e.section == Section::AltTab && e.field != "shell_own_switcher") {
@@ -2897,7 +2886,7 @@ mod tests {
         assert!(!get("dock_enabled"), "experimental: off until asked for");
         assert!(get("dock_reserve"));
         // the parts come with the dock: their own values default to true (and nothing runs while the dock is off)
-        assert!(Part::ALL.iter().all(|p| p.own_value(&d)));
+        assert!(Part::ALL.iter().all(|&p| p.own_value(&d) == (p != Part::Desktop)));
     }
 
     #[test]
@@ -3222,7 +3211,7 @@ mod tests {
         while_turkish(|| {
             let desc = entries().into_iter().find(|e| e.field == "dock_enabled").unwrap().desc.unwrap();
             assert!(desc.lines().count() >= 4);
-            for word in ["Başlat", "arama", "denetim merkezi", "masaüstü", "tepsi simgeleri", "görev çubuğu", "Windows tuşu", "Alt+Tab"] {
+            for word in ["Başlat", "arama", "denetim merkezi", "tepsi simgeleri", "görev çubuğu", "Windows tuşu", "Alt+Tab"] {
                 assert!(desc.contains(word), "the description lacks `{word}`");
             }
         });

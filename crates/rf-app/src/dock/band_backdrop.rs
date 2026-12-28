@@ -316,7 +316,7 @@ pub(super) fn on_settings(cx: &mut App) {
     let want_on = cx
         .try_global::<crate::settings::Settings>()
         .is_some_and(|s| {
-            !s.desktop_only
+            !super::parts::desktop_alone(s)
                 && ((!s.dock_unified && s.dock_maximized_backdrop.is_on())
                     || (s.dock_unified && !s.dock_opaque && !s.dock_performance && !remote_plain && crate::settings::glass_available()))
         });

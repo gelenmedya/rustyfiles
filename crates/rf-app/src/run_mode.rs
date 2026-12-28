@@ -108,7 +108,7 @@ pub fn can_choose(to: Mode, now: &Facts, copy_can_go_away: bool) -> bool {
 
 /// The facts of the plain settings (the rest live in Windows' registry and are read by the card).
 pub fn facts(s: &crate::settings::Settings, default_fm: bool, start_with_windows: bool, shell: Option<bool>) -> Facts {
-    Facts { default_fm, catch_explorer: s.catch_explorer_windows, background: s.run_in_background, start_with_windows, dock: s.dock_enabled && !s.desktop_only, shell }
+    Facts { default_fm, catch_explorer: s.catch_explorer_windows, background: s.run_in_background, start_with_windows, dock: s.dock_enabled, shell }
 }
 
 /// The plain settings of a plan put into `s` (the registry's part is the card's).
@@ -121,10 +121,8 @@ pub fn apply_settings(s: &mut crate::settings::Settings, plan: &Plan) {
     }
     if let Some(v) = plan.dock {
         s.dock_enabled = v;
-        if v {
-            // (a mode with the Dock was chosen: the desktop alone would keep it away)
-            s.desktop_only = false;
-        }
+        // (the modes with the Dock say that our desktop comes too, the others that Windows' stays)
+        s.shell_desktop_cover = v;
     }
 }
 

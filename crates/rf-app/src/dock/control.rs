@@ -258,7 +258,7 @@ pub struct Keys {
     /// Alt+Tab, the tray host, the volume keys. The dock starts or stops each of them when it reads the file, so the reload must not wait for its 5 s
     /// look at the file's date. These are the RESULT of the one switch and each part's own value, so the one switch moves all five.
     pub shell: [bool; 6],
-    /// Desktop only (`desktop_only`): the islands go away or come back when it changes, so the reload must not wait.
+    /// Our desktop runs and the Dock does not (`parts::desktop_alone`): the islands go away or come back when it changes, so the reload must not wait.
     pub desktop_only: bool,
     /// The islands' corner radius: the running dock lays its islands out again.
     pub corner_radius: u8,
@@ -373,7 +373,7 @@ impl Keys {
             pins_main_only: s.dock_pins_main_only,
             all_desktops: s.dock_all_desktops,
             shell: super::parts::run_flags(s),
-            desktop_only: s.desktop_only,
+            desktop_only: super::parts::desktop_alone(s),
             corner_radius: s.dock_corner_radius,
             edge_gap: s.dock_edge_gap,
             icon_gap: s.dock_icon_gap,
@@ -915,13 +915,13 @@ mod tests {
     #[test]
     fn the_dock_reads_the_file_again_when_what_runs_changes_and_not_otherwise() {
         use super::super::parts::Part;
-        let base = Settings { dock_enabled: true, ..Default::default() };
+        let base = Settings { dock_enabled: true, shell_desktop_cover: true, ..Default::default() };
         let mut told = Some(Keys::of(&base));
         assert!(!needs_reload(&mut told, Keys::of(&base)));
-        // the switch moves all six at once
+        // the switch moves the Dock's five at once and leaves the desktop
         let mut told = Some(Keys::of(&base));
         assert!(needs_reload(&mut told, Keys::of(&Settings { dock_enabled: false, ..base.clone() })));
-        assert_eq!(Keys::of(&Settings { dock_enabled: false, ..base.clone() }).shell, [false; 6]);
+        assert_eq!(Keys::of(&Settings { dock_enabled: false, ..base.clone() }).shell, [true, false, false, false, false, false]);
         assert_eq!(Keys::of(&base).shell, [true; 6]);
         // each part's own value moves its own flag while the switch is on
         for (i, p) in Part::ALL.into_iter().enumerate() {
@@ -932,6 +932,9 @@ mod tests {
             let mut want = [true; 6];
             want[i] = false;
             assert_eq!(Keys::of(&s).shell, want);
+            if p == Part::Desktop {
+                continue; // (it runs without the Dock too)
+            }
             // with the switch off the override changes nothing that runs: no reload
             let off = Settings { dock_enabled: false, ..Default::default() };
             let mut off_held = off.clone();
