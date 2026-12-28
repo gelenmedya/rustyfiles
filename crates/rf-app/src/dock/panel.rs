@@ -643,6 +643,7 @@ fn panel_palette(dark: bool) -> crate::theme::Palette {
 
 fn open_panel(id: PanelId, cx: &mut App) {
     super::sys_menu::close(CloseCause::ForegroundLost, cx);
+    super::desktops_popup::close(CloseCause::ForegroundLost, cx);
     // the dock whose island asked is the one the panel sits above: everything below asks about THAT monitor
     let want = panel(cx).map_or(MonId::HOME, |p| p.want_mon);
     host::force_active(want, cx);
@@ -1196,6 +1197,7 @@ pub fn shutdown(cx: &mut App) {
     super::app_menu::shutdown(cx);
     super::island_menu::shutdown(cx);
     super::sys_menu::shutdown(cx);
+    super::desktops_popup::shutdown(cx);
     super::hover_preview::shutdown(cx);
     super::tray_tip::shutdown(cx);
     super::tray_strip::shutdown(cx);
@@ -1237,6 +1239,7 @@ pub fn only_panels_left(cx: &App) -> bool {
     mine.extend(super::app_menu::window_ids(cx));
     mine.extend(super::island_menu::window_ids(cx));
     mine.extend(super::sys_menu::window_ids(cx));
+    mine.extend(super::desktops_popup::window_ids(cx));
     mine.extend(super::hover_preview::window_ids(cx));
     mine.extend(super::tray_tip::window_ids(cx));
     mine.extend(super::lang_hint::window_ids(cx));

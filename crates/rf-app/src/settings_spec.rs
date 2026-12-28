@@ -442,6 +442,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_win_search", Some(DockStart), Child),
     p("dock_search", Some(DockStart), Top),
     p("dock_search_hypersearch", Some(DockStart), Child),
+    p("dock_virtual_desktops", Some(DockStart), Top),
     p("dock_weather_city", Some(DockStart), Top),
     p("dock_weather_location", Some(DockStart), Child),
     p("dock_weather_fahrenheit", Some(DockStart), Child),
