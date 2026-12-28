@@ -321,28 +321,33 @@ impl CopyBatch {
 
     // Workers prepare at most one group ahead. Only the coordinator may give
     // a file its final name, update progress or record an undo pair.
-    fn copy(&self, plan: &[(PathBuf, PathBuf)], run: &mut Run) -> bool {
+    fn copy(self, plan: &[(PathBuf, PathBuf)], run: &mut Run,
+            mut flush: impl FnMut(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<bool> {
         use rayon::prelude::*;
         let temp = self.folder.as_ref().map_or(&self.dir, |f| &f.handle);
         // Amortize the volume flush on exFAT. At 256 KiB per file even its
         // larger group holds at most 32 MiB of unpublished data.
         let size = if self.folder.is_some() { EXFAT_BATCH_SIZE } else { BATCH_SIZE };
-        for group in plan.chunks(size) {
+        let mut last = None;
+        let mut cancelled = false;
+        'groups: for group in plan.chunks(size) {
             if run.cancelled() {
-                return false;
+                cancelled = true;
+                break;
             }
             let staged: Vec<_> = self.pool.install(|| group.par_iter()
                 .map(|(src, _)| Staged::prepare(src, temp, self.folder.is_some())).collect());
             // exFAT has no anonymous files. Flush the group on the destination
             // volume before publishing any of its names. The directory was
             // opened before the writes so delayed errors reach this call.
-            if self.folder.is_some() && let Err(e) = sync_volume(&self.dir) {
+            if self.folder.is_some() && let Err(e) = flush(&self.dir) {
                 for (src, _) in group { run.fail(src, &e); }
-                return true;
+                break;
             }
             for ((src, dst), result) in group.iter().zip(staged) {
                 if run.cancelled() {
-                    return false;
+                    cancelled = true;
+                    break 'groups;
                 }
                 let mut target = dst.clone();
                 let published = result.and_then(|mut file| {
@@ -360,14 +365,30 @@ impl CopyBatch {
                 match published {
                     Ok(bytes) => {
                         run.tracker.results.lock().unwrap().push((src.clone(), target));
-                        run.add_bytes(bytes);
-                        run.step(src);
+                        if self.folder.is_some() && run.done_items + 1 == run.total_items {
+                            last = Some((src, bytes));
+                        } else {
+                            run.add_bytes(bytes);
+                            run.step(src);
+                        }
                     }
                     Err(e) => run.fail(src, &e),
                 }
             }
         }
-        true
+        // The group flush covers the temporary names. On exFAT an unplug could
+        // bring back the last group under those names (issue 5636). Flush the
+        // renames and staging folder removal before reporting completion.
+        if let Some(folder) = self.folder {
+            drop(folder);
+            flush(&self.dir)?;
+            self.dir.sync_all()?;
+        }
+        if let Some((src, bytes)) = last {
+            run.add_bytes(bytes);
+            run.step(src);
+        }
+        Ok(!cancelled)
     }
 }
 
@@ -972,8 +993,10 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
     tracker.bytes.set(0, totals.bytes);
     (tracker.on_progress)(totals.items.max(1), 0, None);
     if batch && let Some(copies) = CopyBatch::open(dest_dir) {
-        if !copies.copy(&plan, &mut run) {
-            return Ok(false);
+        match copies.copy(&plan, &mut run, sync_volume) {
+            Ok(false) => return Ok(false),
+            Err(e) => run.fail(dest_dir, &e),
+            Ok(true) => {}
         }
         plan.clear();
     }
@@ -1366,6 +1389,49 @@ mod tests {
         assert_eq!(std::fs::read_dir(out).unwrap().count(), 3);
         assert!(items.iter().all(|p| p.is_file()));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_named_batch_flushes_final_names_before_reporting_completion() {
+        for fail in [false, true] {
+            let d = scratch("batch-final-flush");
+            let out = d.join("out");
+            std::fs::create_dir(&out).unwrap();
+            let plan = [(d.join("a"), out.join("a")), (d.join("b"), out.join("b"))];
+            for (src, _) in &plan { std::fs::write(src, b"x").unwrap(); }
+            let batch = CopyBatch {
+                dir: std::fs::File::open(&out).unwrap(),
+                folder: Some(StageFolder::open(&out).unwrap()),
+                pool: rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap(),
+            };
+            let t = tracker();
+            let mut run = Run { tracker: &t, done_items: 0, total_items: 2, done_bytes: 0, total_bytes: 2, last_report: None, errors: Vec::new() };
+            let mut calls = 0;
+            let result = batch.copy(&plan, &mut run, |_| {
+                calls += 1;
+                if calls == 1 {
+                    assert!(plan.iter().all(|(_, dst)| !dst.exists()));
+                } else {
+                    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+                    assert!(plan.iter().all(|(_, dst)| dst.is_file()));
+                    assert_eq!(t.bytes.get(), (1, 2));
+                    if fail { return Err(std::io::Error::from_raw_os_error(libc::EIO)); }
+                }
+                Ok(())
+            });
+            assert_eq!(calls, 2);
+            if fail {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+                assert_eq!(run.done_items, 1);
+            } else {
+                assert!(result.unwrap());
+                assert_eq!(run.done_items, 2);
+                assert_eq!(t.bytes.get(), (2, 2));
+            }
+            assert_eq!(*t.results.lock().unwrap(), plan);
+            assert!(plan.iter().all(|(src, _)| src.is_file()));
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
