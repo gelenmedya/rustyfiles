@@ -4239,6 +4239,7 @@ dependencies = [
  "jxl-oxide-common",
  "jxl-render",
  "jxl-threadpool",
+ "moxcms",
  "tracing",
 ]
 
@@ -6867,6 +6868,7 @@ dependencies = [
  "encoding_rs",
  "fast_image_resize",
  "image",
+ "jxl-oxide",
  "kamadak-exif",
  "log",
  "md-5 0.10.6",
