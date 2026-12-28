@@ -259,16 +259,55 @@ fn deferred_data_object(
     resolved: Arc<std::sync::OnceLock<Result<Vec<PathBuf>, String>>>,
     own: OwnWindow,
 ) -> IDataObject {
-    let preferred_fmt = unsafe {
-        windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect")) as u16
-    };
     DeferredDrop {
         ready: Mutex::new(Some(ready)),
         resolved,
-        preferred_fmt,
-        own,
+        preferred_fmt: preferred_drop_format(),
+        own: Some(own),
+        xstudio: Vec::new(),
     }
     .into()
+}
+
+fn preferred_drop_format() -> u16 {
+    unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect")) as u16 }
+}
+
+// The list already knows every frame. Asking the shell to parse each of hundreds of names before starting
+// the drag can outlast the mouse press (#3130). Offer the same Unicode file list as an extracted archive.
+fn sequence_data_object(items: Vec<PathBuf>, xstudio: Vec<PathBuf>) -> IDataObject {
+    DeferredDrop {
+        ready: Mutex::new(None),
+        resolved: Arc::new(std::sync::OnceLock::from(Ok(items))),
+        preferred_fmt: preferred_drop_format(),
+        own: None,
+        xstudio,
+    }
+    .into()
+}
+
+// The target can change after DragEnter. Check when the data is requested, using the same
+// hit test as front_to_drop_target. Unknown targets always get real files (#3130).
+fn over_xstudio() -> bool {
+    let mut at = POINT::default();
+    let mut pid = 0;
+    unsafe {
+        if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at).is_err() { return false; }
+        let hwnd = top_window_at(at);
+        if hwnd.is_invalid() { return false; }
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() { return false; }
+    }
+    crate::tasklist::process_exe_path(pid).is_some_and(|exe| {
+        exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("xstudio.exe"))
+    })
+}
+
+pub fn drag_sequence(owner: HWND, ui_thread: u32, items: &[PathBuf], xstudio: Vec<PathBuf>) -> anyhow::Result<DROPEFFECT> {
+    mark_copy_only(items, DRAG_LIMIT);
+    let r = drag_data(owner, ui_thread, sequence_data_object(items.to_vec(), xstudio), DROPEFFECT_COPY | DROPEFFECT_LINK);
+    mark_copy_only(items, AFTER_DRAG);
+    r
 }
 
 #[windows::core::implement(windows::Win32::System::Com::IDataObject)]
@@ -276,14 +315,16 @@ struct DeferredDrop {
     ready: Mutex<Option<std::thread::JoinHandle<anyhow::Result<Vec<PathBuf>>>>>,
     resolved: Arc<std::sync::OnceLock<Result<Vec<PathBuf>, String>>>,
     preferred_fmt: u16,
-    own: OwnWindow,
+    own: Option<OwnWindow>,
+    xstudio: Vec<PathBuf>,
 }
 
 impl DeferredDrop {
     /// The members, when one of our own windows asks while the files are still being extracted.
     fn members_for_own_window(&self) -> Option<&[PathBuf]> {
+        let own = self.own.as_ref()?;
         let running = self.ready.lock().is_ok_and(|r| r.as_ref().is_some_and(|h| !h.is_finished()));
-        (running && self.own.asks()).then(|| self.own.give())
+        (running && own.asks()).then(|| own.give())
     }
 
     fn paths(&self) -> Result<&[PathBuf], &str> {
@@ -366,6 +407,9 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
             return hglobal_medium(&DROPEFFECT_COPY.0.to_le_bytes());
         }
         if f.cfFormat == CF_HDROP.0 {
+            if !self.xstudio.is_empty() && over_xstudio() {
+                return hglobal_medium(&hdrop_bytes(&self.xstudio));
+            }
             if let Some(members) = self.members_for_own_window() {
                 return hglobal_medium(&hdrop_bytes(members));
             }
@@ -479,7 +523,8 @@ const DRAG_LIMIT: Duration = Duration::from_secs(600);
 const AFTER_DRAG: Duration = Duration::from_secs(5);
 
 /// Paths of drags that must never be moved, each with the time its mark ends.
-static COPY_ONLY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+// A linear scan per frame makes both starting and accepting a long sequence quadratic (#3130).
+static COPY_ONLY: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Instant>>> = std::sync::LazyLock::new(Default::default);
 
 fn key(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
@@ -489,18 +534,16 @@ fn key(p: &Path) -> String {
 pub fn mark_copy_only(items: &[PathBuf], for_how_long: Duration) {
     let now = Instant::now();
     let Ok(mut marks) = COPY_ONLY.lock() else { return };
-    marks.retain(|(_, until)| *until > now);
+    marks.retain(|_, until| *until > now);
     for p in items {
-        let k = key(p);
-        marks.retain(|(m, _)| *m != k);
-        marks.push((k, now + for_how_long));
+        marks.insert(key(p), now + for_how_long);
     }
 }
 
 /// Whether every one of `sources` belongs to a copy-only drag that is going on or has just ended at `now`.
 fn copy_only_at(sources: &[PathBuf], now: Instant) -> bool {
     let Ok(marks) = COPY_ONLY.lock() else { return false };
-    !sources.is_empty() && sources.iter().all(|s| marks.iter().any(|(m, until)| *until > now && *m == key(s)))
+    !sources.is_empty() && sources.iter().all(|s| marks.get(&key(s)).is_some_and(|until| *until > now))
 }
 
 fn drag_out_allowing(owner: HWND, ui_thread: u32, items: &[PathBuf], allowed: DROPEFFECT) -> anyhow::Result<DROPEFFECT> {
@@ -1293,32 +1336,45 @@ mod tests {
         unsafe { OleUninitialize() };
     }
 
+    fn files(obj: &IDataObject) -> Vec<PathBuf> {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        unsafe {
+            let mut medium = obj.GetData(&fmt).unwrap();
+            let drop = HDROP(medium.u.hGlobal.0);
+            let out = (0..DragQueryFileW(drop, u32::MAX, None))
+                .map(|i| {
+                    let mut buf = [0u16; 260];
+                    let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                    PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+                })
+                .collect();
+            ReleaseStgMedium(&mut medium);
+            out
+        }
+    }
+    #[test]
+    fn sequence_drop_lists_the_exact_unicode_paths_in_order() {
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+        unsafe { OleInitialize(None) }.unwrap();
+        let paths: Vec<_> = (1001..=1351).filter(|n| *n != 1012)
+            .map(|n| PathBuf::from(format!(r"C:\render folder\雪.{n}.exr"))).collect();
+        let data = sequence_data_object(paths.clone(), Vec::new());
+        assert_eq!(files(&data), paths);
+        assert_eq!(files(&data), paths, "a player may ask again on drop");
+        drop(data);
+        unsafe { OleUninitialize() };
+    }
+
     /// Issue 5819: the window's thread is answered at once while the files are extracted (it froze until they were), and gets the
     /// extracted ones once they are there. The object lives on the drag's thread, as in a real drag.
     #[test]
     fn our_own_window_does_not_wait_for_the_extraction() {
         use std::sync::mpsc;
-        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-        use windows::Win32::System::Ole::{CF_HDROP, OleInitialize, OleUninitialize, ReleaseStgMedium};
-        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
         use windows::core::AgileReference;
-
-        fn files(obj: &IDataObject) -> Vec<PathBuf> {
-            let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-            unsafe {
-                let mut medium = obj.GetData(&fmt).unwrap();
-                let drop = HDROP(medium.u.hGlobal.0);
-                let out = (0..DragQueryFileW(drop, u32::MAX, None))
-                    .map(|i| {
-                        let mut buf = [0u16; 260];
-                        let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-                        PathBuf::from(String::from_utf16_lossy(&buf[..len]))
-                    })
-                    .collect();
-                ReleaseStgMedium(&mut medium);
-                out
-            }
-        }
 
         let members = vec![PathBuf::from(r"C:\rf-5819\big.zip\film.mkv")];
         let copies = vec![PathBuf::from(r"C:\rf-5819-temp\film.mkv")];

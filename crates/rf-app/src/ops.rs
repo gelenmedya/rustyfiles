@@ -691,7 +691,6 @@ impl FolderView {
         });
     }
 
-    /// Ctrl+Shift+C: plain paths, one per line (Ctrl+Alt+C: with quotes, see `copy_path_with`).
     /// "Kullanan programlar": which programs hold the selected items open (Windows' Restart Manager, see `rf_win::lockers`), told in a
     /// notice. The usual reason a delete or a move says another program uses a file; asked here, the program is named (a Discord
     /// request, 2026-11-28).
@@ -728,18 +727,25 @@ impl FolderView {
         }
     }
 
+    /// Ctrl+Shift+C: plain paths, one per line (Ctrl+Alt+C: with quotes, see `copy_path_with`).
     pub fn copy_path(&mut self, cx: &mut Context<Self>) {
         self.copy_path_with(false, cx)
     }
 
     pub fn copy_path_with(&mut self, quoted: bool, cx: &mut Context<Self>) {
-        let paths = self.selection_paths();
-        let q = |s: String| if quoted { format!("\"{s}\"") } else { s };
-        let text = if paths.is_empty() {
-            self.current_dir().map(|d| q(d.to_string_lossy().into_owned())).unwrap_or_default()
+        let mut paths = self.selection_paths();
+        if paths.is_empty() {
+            paths.extend(self.current_dir());
         } else {
-            paths.iter().map(|p| q(p.display().to_string())).collect::<Vec<_>>().join("\r\n")
-        };
+            for path in &mut paths {
+                if let Some(g) = crate::sequence_rows::Group::at(&self.sequences, path) {
+                    *path = g.copy_path(path);
+                }
+            }
+        }
+        let text = paths.iter().map(|path| {
+            if quoted { format!("\"{}\"", path.display()) } else { path.display().to_string() }
+        }).collect::<Vec<_>>().join("\r\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -2160,7 +2166,7 @@ impl FolderView {
                 return;
             }
         }
-        drag_paths_out(items);
+        drag_selection(items, &self.sequences);
     }
 }
 
@@ -2340,6 +2346,33 @@ fn drag_large_archive_items_out(items: Vec<PathBuf>) {
 
 /// An OLE drag of `items` out of the window (the selection, or a recent item of the Home page).
 pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
+    drag_paths(items, None);
+}
+
+// Rotate rows before expanding so the grabbed sequence is first and each run stays in frame order (#3130).
+fn drag_items(mut items: Vec<PathBuf>, groups: &crate::sequence_rows::Groups) -> (Vec<PathBuf>, Option<Vec<PathBuf>>) {
+    if groups.is_empty() { return (items, None); }
+    let mut paths = Vec::new();
+    for path in &mut items {
+        if let Some(group) = crate::sequence_rows::Group::at(groups, path) {
+            paths.extend(group.paths(path));
+            path.set_file_name(&group.xstudio_name);
+        } else {
+            paths.push(path.clone());
+        }
+    }
+    // Every group contains at least two frames.
+    let grouped = paths.len() > items.len();
+    (paths, grouped.then_some(items))
+}
+
+pub(crate) fn drag_selection(items: Vec<PathBuf>, groups: &crate::sequence_rows::Groups) {
+    let (paths, xstudio) = drag_items(items, groups);
+    // An ordinary same-drive drop would move even the frames the user cannot see.
+    drag_paths(paths, xstudio);
+}
+
+fn drag_paths(items: Vec<PathBuf>, xstudio: Option<Vec<PathBuf>>) {
     {
         if items.is_empty() {
             return;
@@ -2354,7 +2387,18 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
         let ui_thread = 0u32;
         rf_win::dnd::drag_asked();
         rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
+            #[cfg(windows)]
+            let result = match xstudio {
+                Some(rows) => rf_win::dnd::drag_sequence(owner, ui_thread, &items, rows),
+                None => rf_win::dnd::drag_out(owner, ui_thread, &items),
+            };
+            #[cfg(not(windows))]
+            let result = if xstudio.is_some() {
+                rf_win::dnd::drag_out_copy_only(owner, ui_thread, &items)
+            } else {
+                rf_win::dnd::drag_out(owner, ui_thread, &items)
+            };
+            if let Err(e) = result {
                 log::warn!("drag: {e:#}");
             }
         });
@@ -2704,6 +2748,24 @@ mod tests {
 
     // not `super::*`: gpui's `test` macro would shadow the built-in one
     use super::{Flattened, fileops, flatten, pasted_stem, reflatten, unflatten};
+
+    #[test]
+    fn sequence_drag_starts_with_the_grabbed_row_and_skips_missing_frames() {
+        use rf_core::{Entry, entry::EntryKind::File};
+        let entries = ["a.03.exr", "b.1002.png", "a.01.exr", "b.1001.png", "note.txt"]
+            .map(|name| Entry::new(name, File, 0, 0, 0, 0));
+        let mut visible = vec![0, 2, 1, 3, 4];
+        let groups = crate::sequence_rows::collapse(&entries, &mut visible);
+        let dir = PathBuf::from("render folder");
+        let selected: Vec<_> = visible.iter().map(|&i| dir.join(&*entries[i as usize].name)).collect();
+        let grabbed = dir.join("b.1001.png");
+        let (paths, rows) = super::drag_items(super::from_grabbed(selected, Some(&grabbed)), &groups);
+        assert_eq!(rows.unwrap(), ["b.1001-1002####.png", "note.txt", "a.01,03##.exr"].map(|n| dir.join(n)));
+        assert_eq!(paths, ["b.1001.png", "b.1002.png", "note.txt", "a.01.exr", "a.03.exr"].map(|n| dir.join(n)));
+        let plain = vec![dir.join("note.txt")];
+        assert_eq!(super::drag_items(plain.clone(), &groups), (plain, None));
+        assert_eq!(super::drag_items(paths.clone(), &Default::default()), (paths, None));
+    }
 
     #[test]
     fn copied_names_keep_selection_order_and_omit_the_parent_paths() {

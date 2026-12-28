@@ -148,6 +148,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Diğer panele taşı", "Shift+F6", L::MoveRight, MoveToOtherPane),
         cmd!("Geri al", "Ctrl+Z", L::Undo2, Undo),
         cmd!("Yolu kopyala", "Ctrl+Shift+C", L::Link, CopyPath),
+        cmd!("Tırnak içinde kopyala", "Ctrl+Alt+C", L::ClipboardCopy, CopyPathQuoted),
         cmd!("Adı kopyala", "", L::ClipboardCopy, CopyName),
         cmd!("Adı uzantısız kopyala", "", L::TextCursorInput, CopyNameWithoutExtension),
         cmd!("Birlikte aç…", "", L::AppWindow, OpenWith),
@@ -162,7 +163,6 @@ fn shortcut_commands() -> impl Iterator<Item = Cmd> {
         cmd!("Komut paleti", "F1", L::Command, ToggleCommandPalette),
         cmd!("DirectLook'ta aç", "Ctrl+Enter", L::Eye, OpenInDirectLook),
         cmd!("Yinele", "Ctrl+Y", L::Redo2, Redo),
-        cmd!("Tırnak içinde kopyala", "Ctrl+Alt+C", L::ClipboardCopy, CopyPathQuoted),
         cmd!("Araç çubuğu", "Ctrl+Shift+B", L::PanelTop, ToggleToolbar),
     ])
 }

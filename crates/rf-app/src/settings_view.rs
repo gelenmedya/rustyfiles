@@ -6669,6 +6669,9 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kısayolların simgesinin köşesindeki küçük ok, klasörlerde ve masaüstünde çizilmez")),
         sw("hide-shortcut-arrows", p, s.hide_shortcut_arrows, |s, v| s.hide_shortcut_arrows = v),
     ));
+    v.push(card(p, L::Image, t!("Görüntü dizilerini grupla"),
+        Some(t!("Yolu kopyala kare aralıklarını içerir. Sürükleme tüm kareleri kapsar. Diğer dosya işlemleri yalnızca ilk kareye uygulanır.")),
+        sw("group-sequences", p, s.group_sequences, |s, v| s.group_sequences = v)));
     let placeholder_choices = || {
         vec![
             (PlaceholderIconsPref::Off, t!("Kapalı").into()),

@@ -111,6 +111,7 @@ mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
+mod sequence_rows;
 mod image_cache;
 mod flip_tiles;
 mod projects;

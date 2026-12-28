@@ -1917,6 +1917,7 @@ pub struct Settings {
     /// hidden items shown too. Off by default (issue 3794: a security program's decoy files, which Explorer never gets to see).
     pub hide_names: bool,
     pub hide_name_list: String,
+    pub group_sequences: bool,
     pub show_thumbnails: bool,
     /// With thumbnails on, the List layout shows them too; off, its small rows keep the file type's icon while Tiles and Cards
     /// still show pictures (where an icon says more than a 16 px picture).
@@ -3213,6 +3214,7 @@ impl Default for Settings {
             show_dot_files: true,
             hide_names: false,
             hide_name_list: String::new(),
+            group_sequences: false,
             show_thumbnails: true,
             list_thumbnails: true,
             hide_folder_thumbnails: false,

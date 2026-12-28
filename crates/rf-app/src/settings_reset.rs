@@ -265,6 +265,16 @@ mod tests {
         assert_eq!(changed, ["dock_hyperisland", "vertical_tabs"]);
     }
 
+    #[test]
+    fn only_the_files_display_page_resets_sequence_grouping() {
+        let mut s = Settings::default();
+        s.group_sequences = true;
+        reset_fields(&mut s, Sub::FilesLayout);
+        assert!(s.group_sequences);
+        reset_fields(&mut s, Sub::FilesView);
+        assert!(!s.group_sequences);
+    }
+
     /// A reset puts a page's fields back and leaves the rest: a field of another page, and the language, stay.
     #[test]
     fn a_pages_reset_puts_its_fields_back_and_keeps_the_rest() {
