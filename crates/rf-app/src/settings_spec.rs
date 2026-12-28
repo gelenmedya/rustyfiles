@@ -705,6 +705,10 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dual_pane_tab_titles", Some(DualPane), Top),
     p("dual_pane_tab_card", Some(DualPane), Top),
     p("dual_pane_split", Some(DualPane), State),
+    p("side_pane", Some(DualPane), Top),
+    p("side_pane_open", Some(DualPane), State),
+    p("side_pane_folder", Some(DualPane), State),
+    p("side_pane_split", Some(DualPane), State),
     // 1.6 contextmenu
     p("menu", Some(ContextMenu), Top),
     p("menu_show_all", Some(ContextMenu), Top),
@@ -1362,6 +1366,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dual_pane_tab_card", "Sekmenin üzerine gelince öbür bölmenin klasörü", Shown::Switch),
     ("dual_pane_tab_titles", "Sekme başlığında iki klasör", Shown::Switch),
     ("dual_pane_vertical", "Bölmeler", Shown::Name),
+    ("side_pane", "İkinci bölme yan bölme olarak kalsın", Shown::Switch),
     ("reveal_single_pane", "\"Klasörde göster\" istekleri tek bölmede açılsın", Shown::Switch),
     ("alternating_rows", "Dönüşümlü satır renkleri", Shown::Switch),
     ("grid_lines", "Kılavuz çizgileri", Shown::Name),

@@ -175,9 +175,10 @@ impl Workspace {
         }
     }
 
-    /// Whether tab `i` can have two panes: Settings and the Open / Save window stay single, as in `toggle_dual_pane`.
+    /// Whether tab `i` can have two panes: Settings and the Open / Save window stay single, as in `toggle_dual_pane`. With the side pane
+    /// on no tab can: that is the window's one second pane, open or closed, and a tab let go of on it must not take its place.
     fn can_split(&self, i: usize, cx: &App) -> bool {
-        self.tabs.get(i).is_some_and(|t| dual_pane_allowed(self.picker.is_some(), matches!(t.left.read(cx).location(), Location::Settings)))
+        !self.side_pane_on(cx) && self.tabs.get(i).is_some_and(|t| dual_pane_allowed(self.picker.is_some(), matches!(t.left.read(cx).location(), Location::Settings)))
     }
 
     /// Whether tab `i` can become a pane of another tab: one that has two panes itself cannot.

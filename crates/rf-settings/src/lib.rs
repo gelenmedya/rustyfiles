@@ -1682,6 +1682,15 @@ pub struct Settings {
     /// The share of the tab the first pane takes (the left one, or the upper one when stacked): the divider between the two panes is
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
+    /// The second pane is one slim pane for the whole window that stays put with its folder while the tabs change, instead of a second
+    /// view of the tab it was opened in. Off by default.
+    pub side_pane: bool,
+    /// The side pane was open when it was last switched: a new window opens with it.
+    pub side_pane_open: bool,
+    /// The folder the side pane shows, written as a session's tab is. None until it was open once.
+    pub side_pane_folder: Option<String>,
+    /// `dual_pane_split` for the side pane, which has a size of its own: the share the tab's own pane takes.
+    pub side_pane_split: f32,
     pub menu: MenuPrefs,
     /// The conversion dialogs' kept rows, by family and format ("picture:JPEG"): see `convert_defaults`.
     pub convert_defaults: std::collections::BTreeMap<String, Vec<usize>>,
@@ -3117,6 +3126,10 @@ impl Default for Settings {
             dual_pane_tab_titles: false,
             dual_pane_tab_card: false,
             dual_pane_split: 0.5,
+            side_pane: false,
+            side_pane_open: false,
+            side_pane_folder: None,
+            side_pane_split: 0.7,
             menu: MenuPrefs::default(),
             convert_defaults: Default::default(),
             smooth_scroll: true,

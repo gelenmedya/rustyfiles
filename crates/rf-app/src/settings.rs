@@ -1896,6 +1896,18 @@ dock_own_notifications = 3
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_tab_card);
     }
 
+    /// The side pane is a new way of dual pane: off until the user turns it on, slim, and it leaves the ordinary divider alone.
+    #[test]
+    fn the_side_pane_defaults_off_and_keeps_its_own_size_and_folder() {
+        let older = Settings::parse_lenient("dual_pane_split = 0.4\n").unwrap();
+        assert!(!older.side_pane && !older.side_pane_open && older.side_pane_folder.is_none());
+        assert_eq!((older.dual_pane_split, older.side_pane_split), (0.4, 0.7));
+        let custom = Settings { side_pane: true, side_pane_open: true, side_pane_folder: Some(r"D:\Sorted".into()), side_pane_split: 0.8, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap();
+        assert!(back.side_pane && back.side_pane_open);
+        assert_eq!((back.side_pane_folder.as_deref(), back.side_pane_split, back.dual_pane_split), (Some(r"D:\Sorted"), 0.8, 0.5));
+    }
+
     #[test]
     fn glass_availability_only_depends_on_the_no_backdrop_override() {
         assert!(super::glass_available_for(false));

@@ -82,7 +82,7 @@ fn fill_new(root: &Path, dir: &Path) {
 /// What a new portable copy does not take over from the installed copy's settings (discussion 1208: its first start opened the
 /// installed copy's tabs, at its window's place, and looked like the same program). Nor the Dock: with it on, the portable copy
 /// started a second Dock beside the installed copy's (seen 2026-12-06); it can still be switched on in the portable copy.
-const NOT_INHERITED: &[&str] = &["session_tabs", "session_panes", "session_active", "window", "dock_enabled"];
+const NOT_INHERITED: &[&str] = &["session_tabs", "session_panes", "session_active", "side_pane_open", "side_pane_folder", "window", "dock_enabled"];
 
 /// Takes [`NOT_INHERITED`] out of a settings file; leaves the file as it is when it cannot be read as TOML.
 fn strip_inherited(settings: &Path) {

@@ -3529,6 +3529,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır", "A dual-pane tab shows both panes' folders in its title, left pane first; the focused pane's part is highlighted"),
     ("Sekmenin üzerine gelince öbür bölmenin klasörü", "The other pane's folder when pointing at the tab"),
     ("İşaretçi çift bölmeli bir sekmenin üzerindeyken, başlıkta görünmeyen bölmenin klasörü sekmenin altında açılan bir kartta yazar", "Hover over a dual-pane tab to see a card with the folder of the pane that isn't in the title"),
+    ("İkinci bölme yan bölme olarak kalsın", "Keep the second pane as a side pane"),
+    ("İkinci bölme dar açılır ve sekmeler değişse de klasörüyle yerinde kalır; kapatılıp yeniden açılınca kaldığı yerden sürer", "The second pane opens slim and stays put with its folder while tabs change; closed and opened again, it is as you left it"),
     ("Bu sürücü BitLocker ile kilitli. Kilidini açmak için Windows'un parola penceresi açıldı.", "This drive is locked by BitLocker. Windows' password window opened to unlock it."),
     ("Git durumunu göster", "Show Git status"),
     ("Depoların içinde dosyaların Git durumu, adın yanındaki işaret ve commit sütunları; kapalıyken liste için Git hiç çalıştırılmaz", "Files' Git status inside repositories, the mark after a name and the commit columns; when off, Git is never run for the list"),

@@ -3554,6 +3554,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.dual_pane_vertical = v,
         ),
     ));
+    v.push(card(
+        p,
+        L::PanelRight,
+        t!("İkinci bölme yan bölme olarak kalsın"),
+        Some(t!("İkinci bölme dar açılır ve sekmeler değişse de klasörüyle yerinde kalır; kapatılıp yeniden açılınca kaldığı yerden sürer")),
+        sw("side-pane", p, s.side_pane, |s, v| s.side_pane = v),
+    ));
 
     // Right-click menu (design 1.6, M23): groups by what a person wants to change. The rows stood in the order they were added,
     // two of them in the Tabs part above and Flatten under Advanced, and "Hidden commands" read as ours (FAQ #9)

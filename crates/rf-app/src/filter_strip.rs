@@ -261,8 +261,7 @@ impl Workspace {
 
     /// The strip closed: every tab shows all its files again.
     pub(super) fn clear_choices(&mut self, cx: &mut Context<Self>) {
-        let views: Vec<_> = self.tabs.iter().flat_map(|t| [Some(t.left.clone()), t.right.clone()]).flatten().collect();
-        for view in views {
+        for view in self.all_views() {
             view.update(cx, |v, cx| {
                 v.choices = Choices::default();
                 v.picks_made_for = None;

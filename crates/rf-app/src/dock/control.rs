@@ -771,6 +771,12 @@ mod tests {
     /// animations setting must make the dock read the file again, or it would hold the old look until its next look at the file's date.
     #[test]
     fn the_look_the_growth_and_the_animations_are_the_docks_to_follow() {
+        // The list below holds a whole `Settings` for every change at once: in a debug build that is as much as the 2 MB a test
+        // thread has, and the four side pane settings overflowed it.
+        std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(every_change_the_dock_follows_is_told).unwrap().join().unwrap();
+    }
+
+    fn every_change_the_dock_follows_is_told() {
         let base = Settings::default();
         let k = Keys::of(&base);
         let mut told = Some(k.clone());
