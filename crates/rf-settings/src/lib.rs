@@ -2780,6 +2780,11 @@ pub struct Settings {
     pub desktop_icon_control_panel: rf_core::desktop::virtuals::IconChoice,
     /// "Show desktop icons" as a whole: follow Windows, always show, or hide every icon (files included).
     pub desktop_show_icons: rf_core::desktop::virtuals::IconChoice,
+    /// The desktop's icons hide by themselves after `desktop_icons_autohide_secs` without use, and a click on the desktop brings them
+    /// back (off): icons that never move burn into an OLED screen.
+    pub desktop_icons_autohide: bool,
+    /// ... how long without use, in seconds (read through [`Settings::desktop_icons_autohide_after`]).
+    pub desktop_icons_autohide_secs: u16,
     /// The desktop's wallpaper is drawn with rounded corners of this radius (logical px; 0, the default: square, as it always was).
     /// All four corners of every monitor, black behind them (`rf_core::desktop::corners` for the bottom pixel row). An experiment
     /// to go with the dock's round islands.
@@ -3542,6 +3547,8 @@ impl Default for Settings {
             desktop_icon_recycle_bin: Default::default(),
             desktop_icon_control_panel: Default::default(),
             desktop_show_icons: Default::default(),
+            desktop_icons_autohide: false,
+            desktop_icons_autohide_secs: 10,
             desktop_corner_radius: 0,
             desktop_live_wallpaper: false,
             desktop_hide_arrows: false,
@@ -3906,6 +3913,14 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// The longest time without use before the desktop's icons hide, in seconds.
+    pub const DESKTOP_ICONS_AUTOHIDE_MAX: u16 = 3600;
+
+    /// `desktop_icons_autohide_secs` within its range, whatever the file says.
+    pub fn desktop_icons_autohide_after(&self) -> u16 {
+        self.desktop_icons_autohide_secs.clamp(1, Self::DESKTOP_ICONS_AUTOHIDE_MAX)
+    }
+
     /// What a hovered Dock icon does: `dock_magnify`, but in Performance mode a plate where it would grow. That mode turns the Dock's
     /// animations off, so the icons would jump between sizes, and its Settings text promises a Dock that does not move.
     pub fn dock_hover(&self) -> DockMagnify {

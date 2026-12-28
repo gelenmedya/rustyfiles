@@ -116,6 +116,8 @@ impl DesktopView {
                     this.show_item_menu(window, cx);
                 }
             }))
+            // (captured: the shortcuts above count as use of the icons too)
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.wake_icons(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
     }
 
@@ -182,6 +184,7 @@ impl DesktopView {
 
     /// Ctrl + wheel steps through the icon sizes (up = larger).
     pub(super) fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.wake_icons(cx);
         if !ev.modifiers.control {
             return;
         }
@@ -212,6 +215,7 @@ impl DesktopView {
 
     pub(super) fn on_tile_down(&mut self, id: &ItemId, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.wake_icons(cx);
         // (what the slow second click needs to know, read before this press changes it)
         let on_label = std::mem::take(&mut self.label_hit);
         let slow = SlowClick {
@@ -300,6 +304,7 @@ impl DesktopView {
 
     pub(super) fn on_tile_right(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.wake_icons(cx);
         self.slow_click = None;
         self.label_hit = false;
         self.press = None;
@@ -320,6 +325,7 @@ impl DesktopView {
     }
 
     pub(super) fn on_background_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake_icons(cx);
         // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
         // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
         // every 120 ms, misses a short click
@@ -347,6 +353,7 @@ impl DesktopView {
     }
 
     pub(super) fn on_background_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake_icons(cx);
         // The press did not activate the cover (see activation.rs). There is no marquee or drag to wait for with this button: as in
         // Explorer the desktop comes forward with its menu, so the menu and what it starts (Paste, New) act here and not in the
         // program that had the keyboard.
@@ -375,6 +382,7 @@ impl DesktopView {
 
     /// The window-level mouse move: the rubber band grows, a press becomes a drag, a drag follows the pointer.
     pub(super) fn on_pointer_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_icons(cx);
         let pt = self.map.to_canvas(f32::from(ev.position.x), f32::from(ev.position.y));
         let left = ev.pressed_button == Some(MouseButton::Left);
         if !left {
@@ -592,6 +600,7 @@ impl DesktopView {
     // ---------- files dropped in from other programs ----------
 
     pub(super) fn on_external_move(&mut self, ev: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
+        self.wake_icons(cx);
         let pt = self.map.to_canvas(f32::from(ev.event.position.x), f32::from(ev.event.position.y));
         self.ext_hover = Some(pt);
         if let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) {

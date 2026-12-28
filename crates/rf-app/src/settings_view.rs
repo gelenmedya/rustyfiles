@@ -812,7 +812,10 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
             crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
         }
-        Page::Desktop => crate::desktop_page::page(p, s),
+        Page::Desktop => {
+            let hide_after = crate::desktop_page::hide_after_control(p, s, cx);
+            crate::desktop_page::page(p, s, Some(hide_after))
+        }
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
@@ -10896,7 +10899,7 @@ mod desktop_page_tests {
     fn noted_on_the_desktop_page(s: &Settings, p: &Palette) -> Vec<Found> {
         COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
         COLLECT_AT.with(|a| a.set((Sub::Desktop, None)));
-        let _ = crate::desktop_page::page(p, s);
+        let _ = crate::desktop_page::page(p, s, None);
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
     }
 

@@ -364,6 +364,9 @@ pub struct DesktopView {
     save_task: Option<Task<()>>,
     /// The falling snow's frame timer (`seasonal`), running only while its switch and the season hold.
     snow_task: Option<Task<()>>,
+    /// The icons hiding by themselves (`icon_hide`), and its clock, running only while the setting is on and the icons are shown.
+    pub(super) icon_hide: super::icon_hide::IconHide,
+    pub(super) icon_task: Option<Task<()>>,
     /// Whether a full-screen program covered this monitor at the last look, and when that look was (the snow pauses).
     snow_covered: bool,
     snow_checked: Option<Instant>,
@@ -529,6 +532,8 @@ impl DesktopView {
             ops_failure: 0,
             save_task: None,
             snow_task: None,
+            icon_hide: super::icon_hide::IconHide::new(Instant::now()),
+            icon_task: None,
             snow_covered: false,
             snow_checked: None,
             load_note: None,
@@ -1341,7 +1346,7 @@ impl DesktopView {
     /// that a press on an icon activates the window and a press on empty space does not (see `rf_core::desktop::cover::activation`).
     fn tell_window_where_the_icons_are(&mut self) {
         let Some(hwnd) = self.cover.filter(|h| *h != 0) else { return };
-        let hits: Vec<Rect> = self.placed.iter().map(|p| p.hit).collect();
+        let hits: Vec<Rect> = if self.icon_hide.away() { Vec::new() } else { self.placed.iter().map(|p| p.hit).collect() };
         if hits != self.hot_sent {
             rf_win::desktop::cover::set_hot_regions(hwnd, &hits);
             self.hot_sent = hits;
@@ -1471,6 +1476,11 @@ impl Render for DesktopView {
             (settings.show_extensions, settings.show_thumbnails, settings.thumbnails_for(true), f32::from(settings.desktop_corner_radius))
         };
         self.sync_snow(cx);
+        self.sync_icon_hide(cx);
+        let (icons_opacity, icons_fading) = self.icon_hide.opacity(Instant::now(), crate::settings::animations());
+        if icons_fading {
+            window.request_animation_frame();
+        }
         let live_wallpaper = self.cover.is_some() && self.live_active;
         if live_wallpaper {
             self.drop_wallpaper(cx);
@@ -1522,7 +1532,8 @@ impl Render for DesktopView {
         // (the landing box's place for this frame: x, y, width, height in the window, and its colour)
         let mut land_at: Option<(f32, f32, f32, f32, Hsla)> = None;
         let align = self.store.get().align_to_grid;
-        if let Some(frame) = &frame {
+        // (icons that hid themselves are not drawn, so a press where one was is a press on the empty desktop: it brings them back)
+        if let Some(frame) = frame.as_ref().filter(|_| icons_opacity > 0.0) {
             let dragging: BTreeSet<ItemId> = self.drag.as_ref().map(|d| d.ids.iter().cloned().collect()).unwrap_or_default();
             // (an item is lit only when dropping on it would hand it the files; files dragged in from other programs light the tile they
             // are over through GPUI's own drag-over style, which clears itself when they leave)
@@ -1672,8 +1683,13 @@ impl Render for DesktopView {
             .children(behind)
             .children(wallpaper)
             .children(snow)
-            .children(tiles)
-            .children(front)
+            .map(|d| {
+                if icons_fading {
+                    d.child(div().absolute().left(px(0.)).top(px(0.)).size_full().opacity(icons_opacity).children(tiles).children(front))
+                } else {
+                    d.children(tiles).children(front)
+                }
+            })
             .children(outline)
             .children(ghosts)
             .children(band)

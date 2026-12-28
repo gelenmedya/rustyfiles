@@ -513,6 +513,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("shell_desktop_cover", Some(DockDesktop), Hero),
     p("desktop_only", Some(DockDesktop), Top),
     p("desktop_show_icons", Some(DockDesktop), Top),
+    p("desktop_icons_autohide", Some(DockDesktop), Top),
+    p("desktop_icons_autohide_secs", Some(DockDesktop), Top),
     p("desktop_corner_radius", Some(DockDesktop), Top),
     p("desktop_live_wallpaper", Some(DockDesktop), Top),
     p("desktop_hide_arrows", Some(DockDesktop), Top),

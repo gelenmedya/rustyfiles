@@ -19,7 +19,7 @@ use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 
 use crate::dock::parts::{self, Part};
 use crate::settings::Settings;
-use crate::settings_view::{card_body, dropdown, section, shell};
+use crate::settings_view::{SliderSpec, button, card_body, dropdown, hg_focus, section, shell, slider_dragged, slider_for};
 use crate::t;
 use crate::theme::Palette;
 
@@ -50,6 +50,8 @@ pub(crate) enum Control {
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
+    /// A time in seconds: [`hide_after_control`].
+    Seconds(#[cfg_attr(not(test), allow(dead_code))] fn(&Settings) -> u16, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, u16)),
 }
 
 /// The radii the wallpaper's corners can have (0: square).
@@ -147,6 +149,26 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("\"Gizle\", dosyalar dahil bütün simgeleri saklar. Masaüstüne sağ tıklayınca açılan menüde de aynı anahtar vardır; ikisinden biri gizlediyse simgeler gizlidir."),
             None,
             Control::Choice(|s| s.desktop_show_icons, |s, v| s.desktop_show_icons = v),
+        ),
+        e(
+            "desktop-icons-autohide",
+            "desktop_icons_autohide",
+            General,
+            L::EyeOff,
+            t!("Kullanılmayan simgeleri gizle"),
+            t!("Masaüstü bir süre kullanılmayınca simgeler yavaşça kaybolur, masaüstüne tıklayınca geri gelir. OLED ekranlarda yanma izine karşı işe yarar."),
+            None,
+            Control::Switch(|s| s.desktop_icons_autohide, |s, v| s.desktop_icons_autohide = v),
+        ),
+        e(
+            "desktop-icons-autohide-secs",
+            "desktop_icons_autohide_secs",
+            General,
+            L::Timer,
+            t!("Simgelerin gizlenme süresi"),
+            t!("Masaüstüne ne kadar dokunulmayınca simgelerin gizleneceği. Kaydırıcıyı sürükleyin ya da süreye tıklayıp saniyeyi yazın."),
+            None,
+            Control::Seconds(|s| s.desktop_icons_autohide_after(), |s, v| s.desktop_icons_autohide_secs = v),
         ),
         e(
             "desktop-corner-radius",
@@ -247,14 +269,69 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 
 // ---------------------------------------------------------------- the page
 
-/// The page: the intro, the lines that say whose is whose, then the sections.
-pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+/// The slider's positions are the seconds 1..=60; a longer time is typed.
+const HIDE_SLIDER_MAX: u16 = 60;
+/// Slider ID (0..=4 are HyperGlass, 5..=8 the Dock's, 7..=9 the pointer blur's, 10..=13 the snow's, 14 the selection's).
+const HIDE_SLIDER_ID: usize = 19;
+
+/// The slider's position for a time: the last one for every time it does not reach.
+fn hide_position(secs: u16) -> u8 {
+    (secs.clamp(1, HIDE_SLIDER_MAX) - 1) as u8
+}
+
+/// A typed time in seconds, or what is wrong with it.
+fn hide_answer(text: &str) -> Result<u16, String> {
+    let text = text.trim();
+    text.parse::<u16>().ok().filter(|v| (1..=Settings::DESKTOP_ICONS_AUTOHIDE_MAX).contains(v)).ok_or_else(|| t!("1 ile 3600 arasında bir tam sayı yazın.").to_string())
+}
+
+/// How long before the icons hide: a slider, and the time itself, which opens a box to type another. Built by the caller of [`page`]
+/// (it needs the app's focus handles).
+pub(crate) fn hide_after_control(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    let secs = s.desktop_icons_autohide_after();
+    let spec = SliderSpec {
+        id: HIDE_SLIDER_ID,
+        max: hide_position(HIDE_SLIDER_MAX),
+        big: 5,
+        get: std::rc::Rc::new(|cx| hide_position(cx.global::<Settings>().desktop_icons_autohide_after())),
+        apply: std::rc::Rc::new(|pos, cx| {
+            // (compared as positions: a press on the end of the slider does not cut a longer typed time)
+            if hide_position(cx.global::<Settings>().desktop_icons_autohide_after()) != pos {
+                crate::settings::update_live(cx, move |s| s.desktop_icons_autohide_secs = u16::from(pos) + 1);
+            }
+        }),
+        release: Some(std::rc::Rc::new(|cx| crate::settings::update(cx, |_| {}))),
+    };
+    let slider = slider_for(spec, p, hide_position(secs), hg_focus(cx, HIDE_SLIDER_ID), slider_dragged(cx, HIDE_SLIDER_ID));
+    let typed = button("desktop-icons-autohide-type", p, format!("{secs} s"), move |window, cx| {
+        crate::prompt::show(
+            t!("Simgeler kaç saniye sonra gizlensin"),
+            Some(t!("1 ile 3600 arasında bir tam sayı yazın.").to_string()),
+            Some((secs.to_string(), "10".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
+                    let v = hide_answer(&text.unwrap_or_default())?;
+                    crate::settings::update(cx, move |s| s.desktop_icons_autohide_secs = v);
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    });
+    rf_ui::h_flex().gap_3().items_center().child(slider).child(typed).into_any_element()
+}
+
+/// The page: the intro, the lines that say whose is whose, then the sections. `hide_after` is [`hide_after_control`].
+pub(crate) fn page(p: &Palette, s: &Settings, mut hide_after: Option<AnyElement>) -> Vec<AnyElement> {
     let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
     let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {
-            out.push(row(p, s, &e));
+            let own = if matches!(e.control, Control::Seconds(..)) { hide_after.take() } else { None };
+            out.push(row(p, s, &e, own));
         }
         if sec == Section::Icons && !parts::runs(s, Part::Desktop) {
             out.push(div().pt_1().text_xs().text_color(p.text_secondary).child(kept_line()).into_any_element());
@@ -271,12 +348,13 @@ pub(crate) fn switch_of(s: &Settings, field: &str) -> Option<(bool, fn(&mut Sett
     Some((get(s), set))
 }
 
-fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
+fn row(p: &Palette, s: &Settings, e: &Entry, own: Option<AnyElement>) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
+        Control::Seconds(..) => own.unwrap_or_else(|| div().into_any_element()),
     };
     // (the card notes its title and description for the Settings search)
     shell(p).child(card_body(p, e.icon, e.title.into(), Some(e.desc.into()), Some(control))).into_any_element()
@@ -346,7 +424,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_only", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_only", "desktop_show_icons", "desktop_icons_autohide", "desktop_icons_autohide_secs", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -383,6 +461,7 @@ mod tests {
             match e.control {
                 Control::Choice(_, set) => set(&mut s, IconChoice::Hide),
                 Control::Radius(_, set) => set(&mut s, 12),
+                Control::Seconds(_, set) => set(&mut s, 25),
                 Control::Switch(get, set) => {
                     let now = get(&s);
                     set(&mut s, !now)
@@ -405,6 +484,7 @@ mod tests {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
+                Control::Seconds(get, _) => assert_eq!(get(&d), 10, "{}", e.field),
                 // (the desktop's own switch reads its value as it is since M24: on, our desktop comes with the dock)
                 Control::Switch(get, _) if e.field == "shell_desktop_cover" => assert!(get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: off until asked for", e.field),
@@ -430,9 +510,9 @@ mod tests {
 
     #[test]
     fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // Five switches: desktop shortcut arrows, "rustyfiles desktop", desktop only, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+        // Six switches: the icons hiding by themselves, desktop shortcut arrows, "rustyfiles desktop", desktop only, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_only", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_only", "desktop_icons_autohide", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_copy_windows"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
         // the desktop runs with the dock and stops with it
         let on = Settings { dock_enabled: true, ..Default::default() };
@@ -491,6 +571,17 @@ mod tests {
             assert!(line.contains("Dock'la birlikte gelir") && line.contains("Dock sayfasındaki Dock anahtarı") && line.contains("yalnızca masaüstü"), "{line}");
             assert!(!line.contains("sayfanın başındaki"), "the Dock switch is not at the top of THIS page: {line}");
         });
+    }
+
+    #[test]
+    fn the_time_before_the_icons_hide_is_dragged_or_typed() {
+        use super::{hide_answer, hide_position};
+        assert_eq!((hide_position(1), hide_position(60)), (0, 59));
+        assert_eq!(hide_position(900), 59, "a longer typed time stands at the end");
+        assert_eq!(hide_answer(" 90 "), Ok(90));
+        for wrong in ["", "0", "3601", "-5", "2.5", "ten"] {
+            assert!(hide_answer(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
