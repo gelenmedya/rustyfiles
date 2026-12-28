@@ -5731,6 +5731,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     #[cfg(windows)]
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::Image,
+        t!("Yan önizlemede RAW için XMP ayarlarını göster"),
+        Some(t!("Varsa eşleşen Adobe Bridge önizlemesini kullanır. Aksi halde pozlama, kontrast, doygunluk ve canlılığı yaklaşık olarak uygular.")),
+        sw("preview-xmp", p, s.preview_xmp, |s, v| s.preview_xmp = v),
+    )));
+    #[cfg(windows)]
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::Images,
         t!("Sonraki JPEG fotoğrafı önceden yükle"),
         Some(t!("Önizleme panelinde fotoğraflara göz atarken ilerlediğiniz yöndeki komşu JPEG'i önceden hazırlar")),

@@ -113,6 +113,8 @@ pub struct Preview {
     draft_task: Option<(u32, Task<()>)>,
     /// Keep a picture briefly between files of one kind, until the target is refreshed.
     last_thumb: Option<(std::sync::Arc<RenderImage>, u32)>,
+    bridge_selection: u64,
+    warmed_bridge: Option<(PathBuf, u64, std::time::Instant)>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
     archive_copy: Option<(PathBuf, PathBuf)>,
     _archive_task: Option<Task<()>>,
@@ -128,6 +130,14 @@ pub struct Preview {
     play_wait: Option<(bool, isize)>,
     changed_at: std::time::Instant,
     _hold_task: Option<Task<()>>,
+    #[cfg(windows)]
+    edit_listing: Option<(u64, u64)>,
+    #[cfg(windows)]
+    edit_task: Option<(u32, Task<()>)>,
+    #[cfg(windows)]
+    edit: Option<EditedPicture>,
+    #[cfg(windows)]
+    show_camera_preview: bool,
     _autoplay_task: Option<Task<()>>,
     /// Debounced settings write after the picture's height in the right pane is dragged (issue 1133).
     _picture_save: Option<Task<()>>,
@@ -443,6 +453,24 @@ enum TargetDecision {
     New,
 }
 
+fn bridge_selection(target: Option<(&Path, &Entry)>, warmed: Option<(PathBuf, u64, std::time::Instant)>) -> u64 {
+    #[cfg(windows)]
+    if let Some((path, entry)) = target
+        && !entry.is_dir() && !entry.is_cloud_placeholder() && rf_win::thumbs::may_use_bridge_preview(path)
+    {
+        // Reuse only the immediately preceding prefetch, and never after a long pause.
+        if let Some((next, id, started)) = warmed && next == path && started.elapsed() < std::time::Duration::from_secs(2) {
+            return id;
+        }
+        // The render can change without changing the source's listing entry.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        return NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(windows))]
+    let _ = (target, warmed);
+    0
+}
+
 /// Whether the pane keeps, refreshes or reloads for `next` beside the entry it already shows.
 fn target_decision(shown: &Option<(PathBuf, Entry)>, next: &Option<(PathBuf, Entry)>) -> TargetDecision {
     match (shown, next) {
@@ -454,6 +482,60 @@ fn target_decision(shown: &Option<(PathBuf, Entry)>, next: &Option<(PathBuf, Ent
         }
         (None, None) => TargetDecision::Same,
         _ => TargetDecision::New,
+    }
+}
+
+// Saving a sidecar leaves the RAW path, size and timestamp unchanged.
+// Reload its property task too, or the old rating can outlive the picture.
+#[cfg(windows)]
+fn edit_decision(decision: TargetDecision, changed: bool, target: &Option<(PathBuf, Entry)>) -> TargetDecision {
+    if changed && target.as_ref().is_some_and(|(_, e)| !e.is_dir() && !e.link && !e.is_cloud_placeholder() && rf_convert::is_camera_raw(&e.ext)) {
+        TargetDecision::New
+    } else {
+        decision
+    }
+}
+
+#[cfg(windows)]
+struct EditedPicture {
+    edited: std::sync::Arc<RenderImage>,
+    original: Option<std::sync::Arc<RenderImage>>,
+    source: rf_win::thumbs::EditSource,
+}
+
+#[cfg(windows)]
+impl EditedPicture {
+    fn shown(&self, show_camera_preview: bool) -> std::sync::Arc<RenderImage> {
+        if show_camera_preview && let Some(original) = &self.original {
+            return original.clone();
+        }
+        self.edited.clone()
+    }
+}
+
+#[cfg(all(windows, test))]
+#[::core::prelude::v1::test]
+fn edited_preview_switches_only_between_available_pictures() {
+    use rf_win::thumbs::EditSource;
+    use std::sync::Arc;
+    let image = |channel| Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_pixel(1, 1, image::Rgba([channel, 0, 0, 255])))]));
+    let edited = image(255);
+    let original = image(0);
+    let mut picture = EditedPicture { edited: edited.clone(), original: Some(original.clone()), source: EditSource::Bridge };
+    assert!(Arc::ptr_eq(&picture.shown(false), &edited));
+    assert!(Arc::ptr_eq(&picture.shown(true), &original));
+    picture.original = None;
+    assert!(Arc::ptr_eq(&picture.shown(true), &edited));
+}
+
+#[cfg(all(windows, test))]
+#[::core::prelude::v1::test]
+fn a_sidecar_save_refreshes_an_unchanged_raw_only() {
+    for (name, expected) in [("a.nef", TargetDecision::New), ("a.jpg", TargetDecision::Same)] {
+        let target = Some((PathBuf::from(name), Entry::new(name, rf_core::EntryKind::File, 100, 42, 42, 0)));
+        let same = target_decision(&target, &target);
+        assert_eq!(edit_decision(same, false, &target), TargetDecision::Same);
+        assert_eq!(edit_decision(same, true, &target), expected);
     }
 }
 
@@ -507,6 +589,8 @@ impl Preview {
             #[cfg(windows)]
             draft_task: None,
             last_thumb: None,
+            bridge_selection: 0,
+            warmed_bridge: None,
             archive_copy: None,
             _archive_task: None,
             in_archive: false,
@@ -516,6 +600,14 @@ impl Preview {
             play_wait: None,
             changed_at: std::time::Instant::now(),
             _hold_task: None,
+            #[cfg(windows)]
+            edit_listing: None,
+            #[cfg(windows)]
+            edit_task: None,
+            #[cfg(windows)]
+            edit: None,
+            #[cfg(windows)]
+            show_camera_preview: false,
             _autoplay_task: None,
             _picture_save: None,
             wide: None,
@@ -569,14 +661,18 @@ impl Preview {
         // On key repeat let the draft run, but keep the urgent workers free
         // for the photo the user stops on. Never postpone a cached revisit.
         #[cfg(windows)]
-        let defer = local_jpeg && self.settle_jpeg.is_some() && !self.images.read(cx).pane_photo_cached(dir, e, want);
+        let defer = local_jpeg && self.settle_jpeg.is_some() && !self.images.read(cx).pane_photo_cached(dir, e, want, self.bridge_selection);
         #[cfg(windows)]
         let wants = wants && !defer;
         if wants {
             self.trace.asked(want, true, self.last_thumb.is_some());
         }
         // (the pane's picture is what the user waits for: it is not made behind the list's own tiles)
-        let thumb = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, cx)) } else { None };
+        let thumb = if wants {
+            self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, self.bridge_selection, cx))
+        } else {
+            None
+        };
         match thumb {
             Some(im) => {
                 #[cfg(windows)]
@@ -600,8 +696,12 @@ impl Preview {
                             return;
                         }
                         let _ = this.update(cx, |pv, cx| {
-                            if cx.global::<crate::settings::Settings>().preview_prefetch_jpeg && !pv.images.read(cx).pane_photo_cached(&directory, &next, want) {
-                                pv.images.update(cx, |cache, cx| { let _ = cache.pane_picture(&directory, &next, want, cx); });
+                            if !cx.global::<crate::settings::Settings>().preview_prefetch_jpeg { return; }
+                            let path = directory.join(&*next.name);
+                            let id = bridge_selection(Some((&path, &next)), None);
+                            if id != 0 { pv.warmed_bridge = Some((path, id, std::time::Instant::now())); }
+                            if !pv.images.read(cx).pane_photo_cached(&directory, &next, want, id) {
+                                pv.images.update(cx, |cache, cx| { let _ = cache.pane_picture(&directory, &next, want, id, cx); });
                             }
                         });
                     }));
@@ -1488,6 +1588,7 @@ impl Preview {
             self.warm = None;
             self.adjacent = None;
             self.power_watch = None;
+            self.warmed_bridge = None;
         }
         #[cfg(windows)]
         let next = if enabled && matches!(target_decision(&self.target, &target), TargetDecision::New) {
@@ -1502,6 +1603,12 @@ impl Preview {
                 if backward { before } else { after }
             })
         } else { None };
+        #[cfg(windows)]
+        {
+            let listing = (_folder.entity_id().as_u64(), _folder.read(cx).raw_edit_revision);
+            self.set_folder_target(target, listing, cx);
+        }
+        #[cfg(not(windows))]
         self.set_target(target, cx);
         #[cfg(windows)]
         if next.is_some() { self.adjacent = next; }
@@ -1510,6 +1617,17 @@ impl Preview {
     /// Called by the workspace whenever the focused item may have changed.
     pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
         let decision = target_decision(&self.target, &target);
+        self.apply_target(target, decision, cx);
+    }
+
+    #[cfg(windows)]
+    fn set_folder_target(&mut self, target: Option<(PathBuf, Entry)>, listing: (u64, u64), cx: &mut Context<Self>) {
+        let changed = self.edit_listing.replace(listing) != Some(listing);
+        let decision = edit_decision(target_decision(&self.target, &target), changed && !self.in_archive, &target);
+        self.apply_target(target, decision, cx);
+    }
+
+    fn apply_target(&mut self, target: Option<(PathBuf, Entry)>, decision: TargetDecision, cx: &mut Context<Self>) {
         if let Some(path) = measured_again(std::mem::take(&mut self.refreshed), decision, &self.folder_size) {
             self.size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             self.start_folder_size(path, cx);
@@ -1546,6 +1664,11 @@ impl Preview {
         }
         #[cfg(windows)]
         {
+            if self.target.as_ref().map(|(path, _)| path) != target.as_ref().map(|(path, _)| path) {
+                self.show_camera_preview = false;
+            }
+            self.edit_task = None;
+            self.edit = None;
             self.draft_task = None;
             self.free_draft(cx);
             self.adjacent = None;
@@ -1564,6 +1687,7 @@ impl Preview {
             }));
         }
         self.target = target;
+        self.bridge_selection = bridge_selection(self.target.as_ref().map(|(path, e)| (path.as_path(), e)), self.warmed_bridge.take());
         self.changed_at = std::time::Instant::now();
         if let Some((_, e)) = &self.target {
             self.trace.selected(&e.ext, e.size);
@@ -2069,6 +2193,94 @@ impl Preview {
         cx.notify();
     }
 
+    // Keep edited pixels out of the normal cache: editing just the sidecar
+    // leaves the RAW timestamp unchanged. Dropping the task cancels delivery.
+    #[cfg(windows)]
+    fn request_edit(&mut self, path: &Path, size: u32, cx: &mut Context<Self>) {
+        if self.edit_task.as_ref().is_some_and(|(asked, _)| *asked == size) {
+            return;
+        }
+        let path = path.to_owned();
+        self.edit_task = Some((size, cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            let result = cx.background_spawn(async move {
+                let preview = rf_win::thumbs::edited_raw_pair(&path, size)?;
+                Some(EditedPicture {
+                    edited: crate::image_cache::to_render_image(&preview.image)?,
+                    original: preview.original.as_ref().and_then(crate::image_cache::to_render_image),
+                    source: preview.source,
+                })
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.edit = result;
+                cx.notify();
+            });
+        })));
+    }
+
+    fn pane_thumbnail(&mut self, path: &Path, dir: &Path, entry: &Entry, size: u32, cx: &mut Context<Self>) -> (Option<std::sync::Arc<RenderImage>>, Option<&'static str>) {
+        #[cfg(windows)]
+        {
+            let show_edits = cx.global::<crate::settings::Settings>().preview_xmp && !self.in_archive
+                && !entry.is_dir() && !entry.link && !entry.is_cloud_placeholder() && rf_convert::is_camera_raw(&entry.ext);
+            if show_edits {
+                self.request_edit(path, size, cx);
+                if let Some(picture) = &self.edit {
+                    use rf_win::thumbs::EditSource;
+                    let label = if self.show_camera_preview && picture.original.is_some() {
+                        t!("Kamera önizlemesi · Gömülü JPEG")
+                    } else {
+                        match picture.source {
+                            EditSource::Bridge => t!("Adobe Bridge önbelleği"),
+                            EditSource::Embedded => t!("Yaklaşık XMP · Gömülü JPEG"),
+                            EditSource::Windows => t!("Yaklaşık XMP · Windows"),
+                        }
+                    };
+                    return (Some(picture.shown(self.show_camera_preview)), Some(label));
+                }
+                let thumb = self.thumb_or_hold(dir, entry, size, cx);
+                let label = thumb.is_some().then(|| t!("Standart önizleme · XMP uygulanmadı"));
+                return (thumb, label);
+            }
+            self.edit_task = None;
+            self.edit = None;
+            self.show_camera_preview = false;
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        (self.thumb_or_hold(dir, entry, size, cx), None)
+    }
+
+    fn edit_toggle(&self, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        #[cfg(windows)]
+        if self.edit.as_ref().is_some_and(|picture| picture.original.is_some()) {
+            let label = if self.show_camera_preview { t!("Düzenlenmiş önizlemeyi göster") } else { t!("Kamera önizlemesini göster") };
+            return Some(div()
+                .id("raw-edit-toggle")
+                .absolute().top_1().right_1().px_2().py_1()
+                .max_w_full().truncate()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.content_bg).hover(|s| s.bg(p.pressed))
+                .text_color(p.text).text_xs().cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.edit.as_ref().is_some_and(|picture| picture.original.is_some()) {
+                        this.show_camera_preview = !this.show_camera_preview;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element());
+        }
+        #[cfg(not(windows))]
+        let _ = (p, cx);
+        None
+    }
+
+    fn edit_label(p: &Palette, text: &'static str) -> impl IntoElement {
+        div().absolute().bottom_1().left_1().max_w_full().truncate()
+            .px_1().bg(p.content_bg).text_color(p.text_secondary).text_xs().child(text)
+    }
+
     /// The pane as it is for one item (what `render` shows under the bar of a pair).
     fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
@@ -2159,7 +2371,7 @@ impl Preview {
                 };
                 pane_picture_px(logical * window.scale_factor())
             };
-            let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            let (thumb, label) = self.pane_thumbnail(&path, &dir, &e, want, cx);
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
@@ -2186,7 +2398,10 @@ impl Preview {
                 .justify_center()
                 .rounded(theme::RADIUS)
                 .bg(p.hover)
+                .relative()
                 .child(visual)
+                .when_some(label, |d, text| d.child(Self::edit_label(&p, text)))
+                .when_some(self.edit_toggle(&p, cx), |d, toggle| d.child(toggle))
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
@@ -2796,6 +3011,30 @@ mod tests {
         for e in [file("lib.dll"), file("notes.txt"), Entry::new("setup.exe", EntryKind::Dir, 0, 0, 0, 0x10)] {
             assert!(!has_picture_to_ask(&e), "{}", e.name);
             assert_eq!(pane_ask_px(&e, 384), 384, "{}", e.name);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn jpeg_prefetch_reuses_only_the_next_matching_bridge_selection() {
+        use rf_core::{Entry, EntryKind, attrs};
+        use std::time::{Duration, Instant};
+        let dir = Path::new(r"C:\photos");
+        for name in ["a.jpg", "a.JPEG"] {
+            let path = dir.join(name);
+            let local = Entry::new(name, EntryKind::File, 4096, 0, 0, 0);
+            let target = Some((path.as_path(), &local));
+            let id = super::bridge_selection(target, None);
+            assert_eq!(id != 0, rf_win::thumbs::may_use_bridge_preview(&path));
+            let mut warmed = Some((path.clone(), id, Instant::now()));
+            assert_eq!(super::bridge_selection(target, warmed.take()), id);
+            if id != 0 {
+                assert_ne!(super::bridge_selection(target, warmed.take()), id);
+                assert_ne!(super::bridge_selection(target, Some((dir.join("b.jpg"), id, Instant::now()))), id);
+                assert_ne!(super::bridge_selection(target, Some((path.clone(), id, Instant::now() - Duration::from_secs(3)))), id);
+            }
+            let cloud = Entry::new(name, EntryKind::File, 4096, 0, 0, attrs::RECALL_ON_DATA_ACCESS);
+            assert_eq!(super::bridge_selection(Some((&path, &cloud)), Some((path.clone(), id, Instant::now()))), 0);
         }
     }
 

@@ -2094,6 +2094,8 @@ pub struct Settings {
     /// With two files selected (or one in each pane of a split tab) the preview pane offers to show their diff (issue 1915). Off:
     /// the bar would come up for any two files, most of which are not two versions of one file.
     pub preview_compare: bool,
+    /// Show a labelled, read-only XMP rendition in the side preview.
+    pub preview_xmp: bool,
     /// While browsing JPEGs in the preview pane, prepare the adjacent photo in the browsing direction (PR 6369).
     pub preview_prefetch_jpeg: bool,
     /// The preview pane draws PDF files itself, with the pages of DirectLook, instead of through the preview handler of the installed
@@ -3322,6 +3324,7 @@ impl Default for Settings {
             folder_sizes_button: false,
             preview_folder_size_on_request: false,
             preview_compare: false,
+            preview_xmp: false,
             preview_prefetch_jpeg: false,
             preview_pdf_own: cfg!(target_os = "linux"),
             folder_sizes_on_network: true,
