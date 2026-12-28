@@ -1012,6 +1012,14 @@ pub(crate) fn entered(cx: &mut App) {
     ui(cx).trail.clear();
 }
 
+/// Whether clicking a category row folds it instead of opening its first page (issue 6084):
+/// a multi-page category that is already unfolded in the full navigation tree folds back on
+/// a second click, except while search results are shown (where picking a category clears the
+/// search and navigates to it).
+fn cat_click_should_fold(has_pages: bool, strip: bool, unfolded: bool, searching: bool) -> bool {
+    has_pages && !strip && unfolded && !searching
+}
+
 /// The address `--settings=` takes for a sub-page: its page's in the new layout (design 4.13), else its old pair.
 fn address_of(sub: Sub) -> String {
     crate::settings_spec::Page::ALL
@@ -2130,7 +2138,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     }
     let count = rows.len();
     for (k, entry) in rows.into_iter().enumerate() {
-        let (row, place, tip) = match entry {
+        let (row, place, tip, cat_meta) = match entry {
             NavRow::Cat(i, cat, icon, label) => {
                 let open = cat == at.cat;
                 let has_pages = nav::subs(cat).len() > 1;
@@ -2186,7 +2194,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                             )
                         })
                     });
-                (row, Place::cat(cat), strip.then_some(label))
+                (row, Place::cat(cat), strip.then_some(label), Some((cat, has_pages, unfolded)))
             }
             NavRow::Page(info) => {
                 let sub = info.sub;
@@ -2202,7 +2210,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if at.sub == Some(sub) { p.text } else { p.text_secondary }).child(crate::i18n::t(info.shown_name())))
                             .when(experimental_sub(sub), |d| d.child(experimental_pill(p))),
                     );
-                (row, Place::sub(sub), None)
+                (row, Place::sub(sub), None, None)
             }
         };
         nav = nav.child(
@@ -2219,6 +2227,14 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 .on_click({
                     let search = search.clone();
                     move |_, window, cx| {
+                        let searching = ui(cx).result_for.is_some() || !ui(cx).query_now.is_empty();
+                        if let Some((cat, has_pages, unfolded)) = cat_meta {
+                            if cat_click_should_fold(has_pages, strip, unfolded, searching) {
+                                ui(cx).open_cats.remove(&cat);
+                                window.refresh();
+                                return;
+                            }
+                        }
                         open_place(place, cx);
                         ui(cx).result_for = None;
                         // (a page picked by hand ends the search)
@@ -11753,5 +11769,14 @@ mod no_value_hides_tests {
         for part in parts_of(fn_body(VIEW, "general"), "TwinPane") {
             assert_eq!(value_hidden_rows(part), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn clicking_an_unfolded_category_row_folds_it_outside_search() {
+        assert!(super::cat_click_should_fold(true, false, true, false));
+        assert!(!super::cat_click_should_fold(true, false, false, false));
+        assert!(!super::cat_click_should_fold(false, false, true, false));
+        assert!(!super::cat_click_should_fold(true, true, true, false));
+        assert!(!super::cat_click_should_fold(true, false, true, true));
     }
 }
