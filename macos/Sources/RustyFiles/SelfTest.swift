@@ -762,7 +762,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { finish(root) } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { droidbridgeHost(root) { finish(root) } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2046,6 +2046,50 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { poll() } }
         }
         poll()
+    }
+
+    private static func droidbridgeHost(_ root: URL, then done: @escaping () -> Void) {
+        guard ProcessInfo.processInfo.environment["RF_ADDONS_MANIFEST"] != nil else {
+            return done()
+        }
+        Task.detached(priority: .userInitiated) {
+            var checks: [(Bool, String)] = []
+            do {
+                let list = try Addons.list()
+                let entry = list.first(where: { $0.id == DroidBridge.id })
+                checks.append((entry != nil, "RF_ADDONS_MANIFEST resolves droidbridge entry"))
+                if let entry {
+                    try Addons.install(entry) { _, _ in }
+                    let appURL = Addons.app(DroidBridge.id)
+                    let progURL = Addons.program(DroidBridge.id)
+                    checks.append((appURL?.lastPathComponent == "DroidBridge.app" && progURL != nil, "Addons.install unpacks DroidBridge.app and records executable"))
+                    let rpc = try DroidBridge.connect()
+                    let verData = try rpc.callRaw("db.getVersion")
+                    let ver = try JSONSerialization.jsonObject(with: verData) as? [String: Any]
+                    checks.append(((ver?["version"] as? String) == entry.version, "DroidBridge daemon responds to authenticated db.getVersion"))
+                    let stateData = try rpc.callRaw("db.getState")
+                    let state = try JSONSerialization.jsonObject(with: stateData) as? [String: Any]
+                    checks.append(((state?["version"] as? String) == entry.version && state?["devices"] != nil, "DroidBridge daemon responds to authenticated db.getState"))
+                    _ = try rpc.call("db.listDevices", as: [DroidBridge.Device].self)
+                    checks.append((true, "DroidBridge daemon responds to authenticated db.listDevices"))
+                }
+            } catch {
+                checks.append((false, "DroidBridge host install/RPC threw: \(error.localizedDescription)"))
+            }
+            await MainActor.run {
+                for (ok, msg) in checks { check(ok, msg) }
+                let deep = DroidBridge.tabURL(deviceId: "dev-1", path: "/Internal shared storage/DCIM")
+                let parsed = DroidBridge.parseURL(deep)
+                let tab = BrowserTab(url: deep)
+                check(parsed?.deviceId == "dev-1" && parsed?.path == "/Internal shared storage/DCIM", "DroidBridge.parseURL extracts device and path")
+                check(tab.isPage && tab.droidBridgeTarget?.deviceId == "dev-1", "BrowserTab recognizes DroidBridge URL as host page")
+                check(SidebarView.norm(deep) == DroidBridge.tabURL(deviceId: "dev-1"), "SidebarView.norm maps subfolders onto the device row")
+                DroidBridge.shutdownIfRunning()
+                Addons.remove(DroidBridge.id)
+                check(!DroidBridge.isInstalled, "Addons.remove uninstalls DroidBridge cleanly")
+                done()
+            }
+        }
     }
 
     private static func pump(until ready: () -> Bool, seconds: TimeInterval = 4) {

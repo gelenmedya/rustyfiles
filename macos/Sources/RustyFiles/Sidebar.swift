@@ -6,7 +6,7 @@ import AppKit
 /// background of its own: the window's glass shows.
 @MainActor
 final class SidebarView: FlippedView {
-    enum Kind { case home, place, pinned, cloud, drive, connect, tag, tree, downloads, trash, settings, header }
+    enum Kind { case home, place, pinned, cloud, drive, connect, tag, tree, downloads, droidbridge, trash, settings, header }
 
     struct Item {
         let kind: Kind
@@ -179,6 +179,7 @@ final class SidebarView: FlippedView {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(refreshEjectIndicators), name: Self.ejectStateChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: .rfPinsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: .rfDroidBridgeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
         watchCloudStorage()
@@ -288,6 +289,11 @@ final class SidebarView: FlippedView {
             }
         }
         defer { needsLayout = true }
+        if DroidBridge.isInstalled {
+            for dev in DroidBridge.devices {
+                items.append(Item(kind: .droidbridge, title: dev.name, icon: "usb", url: DroidBridge.tabURL(deviceId: dev.id)))
+            }
+        }
         // HyperDownload's page, once the add-on is installed (above Trash, as on Windows)
         if HyperDownload.isInstalled {
             items.append(Item(kind: .downloads, title: "HyperDownload", icon: "download", url: BrowserTab.downloadsURL))
@@ -349,6 +355,7 @@ final class SidebarView: FlippedView {
     /// while the app runs, so remember it.
     private static var normCache: [String: URL] = [:]
     static func norm(_ u: URL) -> URL {
+        if let t = DroidBridge.parseURL(u) { return DroidBridge.tabURL(deviceId: t.deviceId) }
         guard u.isFileURL else { return u }
         if let cached = normCache[u.path] { return cached }
         let standardized = u.standardizedFileURL

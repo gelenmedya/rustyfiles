@@ -68,8 +68,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private var diskView: DiskUsageView?
     /// HyperDownload's page.
     private var downloadsView: DownloadsPageView?
-    /// A page of the app's own (Settings, Home, Disk usage, HyperDownload) fills the card.
-    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView, downloadsView].contains { $0.map { !$0.isHidden } ?? false } }
+    /// DroidBridge's Android storage browser page.
+    private var droidBridgeView: DroidBridgePageView?
+    /// A page of the app's own (Settings, Home, Disk usage, HyperDownload, DroidBridge) fills the card.
+    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView, downloadsView, droidBridgeView].contains { $0.map { !$0.isHidden } ?? false } }
     private let message = NSTextField(wrappingLabelWithString: "")
     /// A search with nothing found yet: a turning wheel under "Searching…" in the empty list.
     private let searchSpinner: NSProgressIndicator = {
@@ -785,6 +787,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         homeView?.isHidden = true
         diskView?.isHidden = true
         downloadsView?.isHidden = true
+        droidBridgeView?.isHidden = true
         let v = settingsView ?? SettingsView()
         if settingsView == nil {
             settingsView = v
@@ -808,6 +811,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         settingsView?.isHidden = true
         diskView?.isHidden = true
         downloadsView?.isHidden = true
+        droidBridgeView?.isHidden = true
         let v = homeView ?? HomeView()
         if homeView == nil {
             homeView = v
@@ -837,6 +841,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         settingsView?.isHidden = true
         homeView?.isHidden = true
         diskView?.isHidden = true
+        droidBridgeView?.isHidden = true
         let v = downloadsView ?? DownloadsPageView()
         if downloadsView == nil {
             downloadsView = v
@@ -850,6 +855,41 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         selectionChanged()
     }
 
+    /// DroidBridge's Android MTP storage browser fills the card.
+    func showDroidBridge(_ target: DroidBridge.Target) {
+        setLoadingHold(false)
+        selectFirstIn = nil
+        displayedFolder = nil
+        url = nil
+        archive = nil
+        settingsView?.isHidden = true
+        homeView?.isHidden = true
+        diskView?.isHidden = true
+        downloadsView?.isHidden = true
+        let v = droidBridgeView ?? DroidBridgePageView()
+        if droidBridgeView == nil {
+            droidBridgeView = v
+            v.onNavigate = { [weak self] t in
+                self?.onOpenFolder?(DroidBridge.tabURL(deviceId: t.deviceId, path: t.path))
+            }
+            v.onSelectionChanged = { [weak self] in self?.updateCommands() }
+            card.addSubview(v)
+        }
+        v.frame = card.bounds
+        v.isHidden = false
+        v.show(target)
+        hideBrowserViews()
+        hideSidePanes()
+        selectionChanged()
+        updateCommands()
+    }
+
+    var activeDroidBridgeView: DroidBridgePageView? {
+        droidBridgeView.flatMap { $0.isHidden ? nil : $0 }
+    }
+
+    func reloadDroidBridge() { droidBridgeView?.reload() }
+
     /// The disk usage page for `root` fills the card; returns the walk (the tab keeps it).
     func showDiskUsage(_ root: URL, scan: DiskScan?, onRescan: @escaping (DiskScan) -> Void) -> DiskScan {
         setLoadingHold(false)
@@ -860,6 +900,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         settingsView?.isHidden = true
         homeView?.isHidden = true
         downloadsView?.isHidden = true
+        droidBridgeView?.isHidden = true
         let v = diskView ?? DiskUsageView()
         if diskView == nil {
             diskView = v
@@ -882,7 +923,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onDiskUsage: ((URL) -> Void)?
 
     private func hideSettings() {
-        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?, downloadsView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
+        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?, downloadsView as NSView?, droidBridgeView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
         guard !pages.isEmpty else { return }
         pages.forEach { $0.isHidden = true }
         commandBar.isHidden = false
@@ -1258,6 +1299,25 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func updateCommands() {
+        if let dbv = activeDroidBridgeView {
+            let selCount = dbv.selectedEntries.count
+            commandBar.cut.isEnabled = selCount > 0 && dbv.canDeleteSelection
+            commandBar.copy.isEnabled = selCount > 0
+            commandBar.rename.isEnabled = dbv.canRenameSelection
+            commandBar.share.isEnabled = false
+            commandBar.delete.isEnabled = dbv.canDeleteSelection
+            commandBar.paste.isEnabled = dbv.canPasteHere
+            commandBar.trashMode = false
+            commandBar.new.isEnabled = dbv.canCreateFolderHere
+            commandBar.ferry.isEnabled = false
+            commandBar.airdrop.isEnabled = false
+            commandBar.properties.isEnabled = selCount == 1
+            commandBar.preview.isEnabled = false
+            commandBar.selectAll.isEnabled = true
+            commandBar.selectNone.isEnabled = selCount > 0
+            commandBar.invertSelection.isEnabled = false
+            return
+        }
         let any = !selectedRows.isEmpty && folder != nil
         // an archive is read only here: what is in it can be opened, copied and extracted
         let writable = folder != nil && (archive == nil || archiveEditable)
@@ -1406,11 +1466,19 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: file operations
 
     func cutItems() {
+        if let dbv = activeDroidBridgeView {
+            dbv.cutSelection()
+            return
+        }
         Clipboard.put(selectedURLs, cut: true)
         updateCommands()
     }
 
     func copyItems() {
+        if let dbv = activeDroidBridgeView {
+            dbv.copySelection()
+            return
+        }
         if let archive {
             return extractSelected(from: archive) { urls in Clipboard.put(urls, cut: false) }
         }
@@ -1473,12 +1541,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     /// Pastes here, or into `target` (a folder that was right-clicked).
     func pasteItems(into target: URL? = nil, forceMove: Bool = false) {
+        if let dbv = activeDroidBridgeView, target == nil {
+            dbv.pasteHere(forceMove: forceMove)
+            return
+        }
         guard let dest = target ?? url else { return }
         if archive != nil {
             guard !forceMove else { return }
             // into the archive: a copy of the files on the clipboard (a cut stays where it is)
             let pb = NSPasteboard.general
             if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] { addToArchive(urls) }
+            return
+        }
+        if DroidBridge.hasClipboardItems {
+            DroidBridge.pasteAndroidClipboard(intoLocalDir: dest, forceMove: forceMove, window: card.window) { [weak self] in
+                self?.onRefresh?()
+            }
             return
         }
         guard let (urls, move) = Clipboard.take() else {
@@ -1519,10 +1597,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
     }
 
-    /// Something to paste: files, or text or a picture to make a file of.
+    /// Something to paste: files (local or DroidBridge), or text or a picture to make a file of.
     static var canPaste: Bool {
         let pb = NSPasteboard.general
-        return Clipboard.hasFiles || pb.availableType(from: [.string, .png, .tiff]) != nil
+        return Clipboard.hasFiles || DroidBridge.hasClipboardItems || pb.availableType(from: [.string, .png, .tiff]) != nil
     }
 
     /// File › Duplicate (⌘D): a copy of each selected item beside it, "name - Copy".
@@ -1539,6 +1617,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func newFolder() {
+        if let dbv = activeDroidBridgeView {
+            dbv.createFolder()
+            return
+        }
         guard let url else { return }
         run { try FileOps.newFolder(in: url) } done: { [weak self] made in
             FileUndo.shared.record(.trash([made]), title: String(localized: "New Folder"))
@@ -1547,6 +1629,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func trashSelected() {
+        if let dbv = activeDroidBridgeView {
+            dbv.deleteSelected()
+            return
+        }
         if archive != nil { return deleteFromArchive() }
         let urls = selectedURLs
         guard !urls.isEmpty else { return }
@@ -1737,6 +1823,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func beginRename() {
+        if let dbv = activeDroidBridgeView {
+            dbv.beginRenameSelected()
+            return
+        }
         // several items: the bulk rename (bulk_rename.rs), as F2 does on Windows
         if selectedRows.count > 1, archive == nil { return bulkRename() }
         if archive != nil, !archiveEditable { return }
@@ -2196,7 +2286,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         b.quick([
             ("scissors", String(localized: "Cut (⌘X)"), true, { [weak self] in self?.cutItems() }),
             ("copy", String(localized: "Copy (⌘C)"), true, { [weak self] in self?.copyItems() }),
-            ("clipboard-paste", String(localized: "Paste (⌘V)"), Clipboard.hasFiles, { [weak self] in self?.pasteItems(into: singleDir ? urls.first : nil) }),
+            ("clipboard-paste", String(localized: "Paste (⌘V)"), Clipboard.hasFiles || DroidBridge.hasClipboardItems, { [weak self] in self?.pasteItems(into: singleDir ? urls.first : nil) }),
             ("text-cursor-input", String(localized: "Rename (F2)"), items.count >= 1 && archive == nil, { [weak self] in self?.beginRename() }),
             ("share-2", String(localized: "Share"), true, { [weak self] in self?.shareSelected() }),
             ("trash", String(localized: "Move to Trash (⌘⌫)"), true, { [weak self] in self?.trashSelected() }),
@@ -2395,7 +2485,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return b.done()
         }
         b.quick([
-            ("clipboard-paste", String(localized: "Paste (⌘V)"), Clipboard.hasFiles && folder != nil && !isGathered, { [weak self] in self?.pasteItems() }),
+            ("clipboard-paste", String(localized: "Paste (⌘V)"), (Clipboard.hasFiles || DroidBridge.hasClipboardItems) && folder != nil && !isGathered, { [weak self] in self?.pasteItems() }),
             ("wrench", String(localized: "Properties (⌘I)"), url != nil, { [weak self] in if let u = self?.url { PropertiesWindow.show([u]) } }),
         ])
         b.sub(String(localized: "Layout"), "layout-grid") { m in

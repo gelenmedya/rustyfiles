@@ -80,11 +80,18 @@ enum AddonsPage {
             }
             buttons.append((String(localized: "Source"), { if let u = URL(string: info.source) { NSWorkspace.shared.open(u) } }))
             let state = have.map { String(localized: "Version \($0.version) installed") } ?? String(localized: "Not installed")
+            let extra: String
+            if info.id == HyperDownload.id {
+                extra = " · " + String(localized: "Downloads with many connections, resumes where it stopped, torrents and magnet links. \"Download from a link…\" in a folder's menu.")
+            } else if info.id == DroidBridge.id {
+                extra = " · " + String(localized: "Browse Android phone storage and transfer files over USB using MTP.")
+            } else {
+                extra = ""
+            }
             rows.append(.card(
                 title: info.name,
-                detail: "\(state) · \(info.license)" + (info.id == HyperDownload.id
-                    ? " · " + String(localized: "Downloads with many connections, resumes where it stopped, torrents and magnet links. \"Download from a link…\" in a folder's menu.") : ""),
-                icon: "download", control: .buttons(buttons)))
+                detail: "\(state) · \(info.license)\(extra)",
+                icon: info.id == DroidBridge.id ? "usb" : "download", control: .buttons(buttons)))
         }
         // HyperDownload's downloads (the Windows app's Downloads page, in short)
         let history = DownloadsHistory.all

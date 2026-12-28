@@ -138,6 +138,7 @@ enum Addons {
         try record.write(to: dir.appendingPathComponent("installed.json"), options: .atomic)
         // HyperDownload: its host settings and the browsers' manifests point at the new program
         if info.id == HyperDownload.id { HyperDownload.registerBrowserHost() }
+        if info.id == DroidBridge.id { Task { @MainActor in DroidBridge.startMonitor() } }
         // older versions go once the new one is in use
         for old in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where old != info.version && old != "installed.json" {
             try? fm.removeItem(at: dir.appendingPathComponent(old))
@@ -146,6 +147,7 @@ enum Addons {
 
     static func remove(_ id: String) {
         if id == HyperDownload.id { HyperDownload.unregisterBrowserHost() }
+        if id == DroidBridge.id { Task { @MainActor in DroidBridge.stopMonitor() } }
         try? FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
     }
 

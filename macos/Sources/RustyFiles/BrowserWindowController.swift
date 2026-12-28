@@ -69,8 +69,9 @@ final class BrowserTab {
     var isHome: Bool { url == Self.homeURL }
     var isDownloads: Bool { url == Self.downloadsURL }
     var isRecents: Bool { url == Self.recentsURL }
+    var droidBridgeTarget: DroidBridge.Target? { DroidBridge.parseURL(url) }
     /// A page of the app's own rather than a folder.
-    var isPage: Bool { isSettings || isHome || isDownloads || diskRoot != nil }
+    var isPage: Bool { isSettings || isHome || isDownloads || diskRoot != nil || droidBridgeTarget != nil }
     /// A tag's results (rustyfiles:tag/<name>): the files that have it, from anywhere.
     var tagName: String? { TagStore.name(of: url) }
     /// A Finder smart folder shown here (rustyfiles:smart/<file>).
@@ -113,6 +114,10 @@ final class BrowserTab {
         if isSettings { return TabInfo(title: String(localized: "Settings"), icon: "settings") }
         if isHome { return TabInfo(title: String(localized: "Home"), icon: "house") }
         if isDownloads { return TabInfo(title: "HyperDownload", icon: "download") }
+        if let db = droidBridgeTarget {
+            let name = DroidBridge.devices.first(where: { $0.id == db.deviceId })?.name ?? String(localized: "Android")
+            return TabInfo(title: name, icon: "usb")
+        }
         if isRecents { return TabInfo(title: String(localized: "Recents"), icon: "clock") }
         if let tag = tagName { return TabInfo(title: tag, icon: "tag") }
         if let s = smartFolder { return TabInfo(title: s.deletingPathExtension().lastPathComponent, icon: "folder-search") }
@@ -725,6 +730,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             l.showHome()
         } else if t.isDownloads {
             l.showDownloads()
+        } else if let db = t.droidBridgeTarget {
+            l.showDroidBridge(db)
         } else if let root = t.diskRoot {
             t.disk = l.showDiskUsage(root, scan: t.disk) { [weak t] scan in t?.disk = scan }
         } else if let folder = t.folder {
@@ -1567,13 +1574,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if dual && AppSettings.dualPanePaths { root.needsLayout = true }
         navBar.back.isEnabled = !tab.back.isEmpty
         navBar.forward.isEnabled = !tab.forward.isEmpty
-        navBar.up.isEnabled = !tab.isHome && (tab.isSettings || tab.isDownloads || tab.isRecents || tab.tagName != nil || tab.smartFolder != nil || tab.searchSpec != nil || tab.diskRoot != nil || tab.url.path != "/")
+        navBar.up.isEnabled = !tab.isHome && (tab.isSettings || tab.isDownloads || tab.isRecents || tab.droidBridgeTarget != nil || tab.tagName != nil || tab.smartFolder != nil || tab.searchSpec != nil || tab.diskRoot != nil || tab.url.path != "/")
         if tab.isSettings {
             navBar.omnibar.breadcrumb.segments = [BreadcrumbView.Segment(title: String(localized: "Settings"), url: BrowserTab.settingsURL)]
         } else if tab.isHome {
             navBar.omnibar.breadcrumb.segments = [BreadcrumbView.Segment(title: String(localized: "Home"), url: BrowserTab.homeURL)]
         } else if tab.isDownloads {
             navBar.omnibar.breadcrumb.segments = [BreadcrumbView.Segment(title: "HyperDownload", url: BrowserTab.downloadsURL)]
+        } else if let db = tab.droidBridgeTarget {
+            let devName = DroidBridge.devices.first(where: { $0.id == db.deviceId })?.name ?? String(localized: "Android")
+            var segs = [BreadcrumbView.Segment(title: devName, url: DroidBridge.tabURL(deviceId: db.deviceId))]
+            if let p = db.path, !p.isEmpty {
+                var acc = ""
+                for part in p.split(separator: "/").map(String.init) {
+                    acc += "/" + part
+                    segs.append(BreadcrumbView.Segment(title: part, url: DroidBridge.tabURL(deviceId: db.deviceId, path: acc)))
+                }
+            }
+            navBar.omnibar.breadcrumb.segments = segs
         } else if tab.isRecents {
             navBar.omnibar.breadcrumb.segments = [BreadcrumbView.Segment(title: String(localized: "Recents"), url: BrowserTab.recentsURL)]
         } else if let tag = tab.tagName {
@@ -1663,6 +1681,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     func goUp(_ sender: Any?, alwaysSelecting: Bool) {
         // Settings goes up to Home, as on Windows
         if tab.isSettings || tab.isDownloads { return goHome(sender) }
+        if let db = tab.droidBridgeTarget {
+            if let p = db.path, let slash = p.lastIndex(of: "/"), slash > p.startIndex {
+                return navigate(to: DroidBridge.tabURL(deviceId: db.deviceId, path: String(p[..<slash])))
+            }
+            return goHome(sender)
+        }
         if tab.isHome { return }
         if tab.isRecents || tab.tagName != nil { return goHome(sender) }
         if let s = tab.smartFolder { return navigate(to: s.deletingLastPathComponent(), selecting: s.lastPathComponent) }
@@ -1691,9 +1715,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     @objc func refresh(_ sender: Any?) {
         if tab.isHome { return list.reloadHome() }
+        if tab.droidBridgeTarget != nil { return list.reloadDroidBridge() }
         reload()
     }
-    @objc func openSelection(_ sender: Any?) { list.openSelected() }
+    @objc func openSelection(_ sender: Any?) {
+        if let dbv = list.activeDroidBridgeView {
+            dbv.openSelection()
+            return
+        }
+        list.openSelected()
+    }
     @objc func showPackageContents(_ sender: Any?) {
         if let url = list.selectedPackageURL { navigate(to: url) }
     }
@@ -1804,7 +1835,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func showGallery(_ sender: Any?) { list.setViewMode(.gallery) }
 
     /// Properties of the selection, or of the folder shown when nothing is selected (⌘I).
-    @objc func showProperties(_ sender: Any?) { list.showProperties() }
+    @objc func showProperties(_ sender: Any?) {
+        if let dbv = list.activeDroidBridgeView {
+            dbv.showInfoSelected()
+            return
+        }
+        list.showProperties()
+    }
     @objc func makeAlias(_ sender: Any?) { list.makeAliasSelected() }
     @objc func ejectCurrentVolume(_ sender: Any?) { if let vol = ejectableVolume() { eject(vol) } }
 
@@ -1830,6 +1867,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let dbv = list.activeDroidBridgeView {
+            let hasSel = !dbv.selectedEntries.isEmpty
+            switch item.action {
+            case #selector(goBack(_:)): return !tab.back.isEmpty
+            case #selector(goForward(_:)): return !tab.forward.isEmpty
+            case #selector(goUp(_:)): return dbv.hasActiveDirectory
+            case #selector(openSelection(_:)): return dbv.selectedEntries.count == 1
+            case #selector(BrowserWindowController.copy(_:) as (BrowserWindowController) -> (Any?) -> Void): return hasSel
+            case #selector(cut(_:)), #selector(moveToTrash(_:)): return hasSel && dbv.canDeleteSelection
+            case #selector(rename(_:)): return dbv.canRenameSelection
+            case #selector(paste(_:)), #selector(moveItemsHere(_:)): return dbv.canPasteHere
+            case #selector(newFolder(_:)): return dbv.canCreateFolderHere
+            case #selector(showProperties(_:)): return dbv.selectedEntries.count == 1
+            default: break
+            }
+        }
         let selected = !list.selectedNames.isEmpty
         switch item.action {
         case #selector(goBack(_:)): return !tab.back.isEmpty

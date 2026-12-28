@@ -16,8 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Support.countStart()
         StateAPI.apply()
         AppIcon.apply()
-        // HyperDownload's browser host follows the installed program (and a browser installed since)
-        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil { DispatchQueue.global(qos: .utility).async { HyperDownload.registerBrowserHost() } }
+        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil {
+            DispatchQueue.global(qos: .utility).async {
+                HyperDownload.registerBrowserHost()
+                DroidBridge.registerHost()
+            }
+            if DroidBridge.isInstalled { DroidBridge.startMonitor() }
+        }
         GlobalHotKey.apply()
         Shortcuts.installMouseMonitor()
         MountWatcher.start()
@@ -208,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         saveSession()
         FerryService.shared.stop()
+        DroidBridge.shutdownIfRunning()
     }
 
     // MARK: sessions (General › When rustyfiles starts)

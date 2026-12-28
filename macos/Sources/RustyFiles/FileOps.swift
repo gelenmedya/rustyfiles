@@ -192,18 +192,27 @@ enum Clipboard {
         NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
     }
 
-    /// The files to paste and whether they move. A cut is used up by its paste.
-    static func take() -> ([URL], Bool)? {
+    static func peek() -> ([URL], Bool)? {
         let pb = NSPasteboard.general
         guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else {
             return nil
         }
-        let move = cutChangeCount == pb.changeCount
-        if move {
+        return (urls, cutChangeCount == pb.changeCount)
+    }
+
+    static func consumeCut() {
+        let pb = NSPasteboard.general
+        if cutChangeCount == pb.changeCount {
             cutChangeCount = nil
             pb.clearContents()
             setCut([])
         }
+    }
+
+    /// The files to paste and whether they move. A cut is used up by its paste.
+    static func take() -> ([URL], Bool)? {
+        guard let (urls, move) = peek() else { return nil }
+        if move { consumeCut() }
         return (urls, move)
     }
 }
