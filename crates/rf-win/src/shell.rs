@@ -184,7 +184,7 @@ pub fn records_recent(path: &Path) -> bool {
 const RUN_DIALOG_CLSID: &str = "{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
 
 /// Whether `raw` names Windows' shell Run dialog (as a `shell:::` URI, a `::` parsing name, or its bare CLSID).
-pub(crate) fn is_run_dialog_clsid(raw: &str) -> bool {
+pub fn is_run_dialog_clsid(raw: &str) -> bool {
     let s = raw.trim().trim_matches('"').to_ascii_lowercase();
     let s = s.strip_prefix("shell:").unwrap_or(&s);
     let s = s.strip_prefix("::").unwrap_or(s);

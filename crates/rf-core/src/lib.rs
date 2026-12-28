@@ -25,6 +25,7 @@ pub mod hyperdrive;
 pub mod launchguard;
 pub mod propcols;
 pub mod rename;
+pub mod rundlg;
 pub mod shelf;
 pub mod sort;
 pub mod sortkeys;

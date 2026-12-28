@@ -2614,6 +2614,10 @@ pub struct Settings {
     /// The clipboard history's pinned entries are also kept in an encrypted file, so they are there after a restart (discussion 5037).
     /// Off by default: the history is in memory only.
     pub clip_keep_pins: bool,
+    /// Win+R opens rustyfiles' custom Run dialog (both in Shell mode and beside Explorer). Off by default.
+    pub shell_run_dialog: bool,
+    /// Scale percentage for the custom Run dialog (`70..=150`, default `100`).
+    pub shell_run_dialog_size: u8,
     /// The tray icons of the right island stand closer together (18 px a cell instead of 24; off). Issue 34.
     pub dock_tray_compact: bool,
     /// The tray icons in two rows at their usual size (off). Issue 34: compact was too small on a wide screen.
@@ -3481,6 +3485,8 @@ impl Default for Settings {
             dock_win_search: false,
             shell_clip_panel: false,
             clip_keep_pins: false,
+            shell_run_dialog: false,
+            shell_run_dialog_size: rf_core::rundlg::DEFAULT_SIZE_PERCENT,
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_chevron_left: false,

@@ -305,7 +305,7 @@ impl KeyLayer {
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
-        } else if (win_key || self.shared.win_e_on() || self.shared.emoji_on() || self.shared.history_on()) && !stale && !self.shared.remote_in_front() {
+        } else if (win_key || self.shared.win_e_on() || self.shared.win_r_on() || self.shared.emoji_on() || self.shared.history_on()) && !stale && !self.shared.remote_in_front() {
             let shell_combos = win_key && self.shared.combos_on();
             // A permission for one key must never enable the other, Win+Tab or Win+Space.
             use crate::shellhost::input_panel::View;
@@ -348,6 +348,7 @@ impl KeyLayer {
                             && !matches!(c, super::machine::Combo::Search | super::machine::Combo::ControlCentre | super::machine::Combo::Notifications)
 )
                         || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
+                        || (c == super::machine::Combo::Run && self.shared.win_r_on())
                         || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                         || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
                         || (win_key && self.shared.panel_on(c)) =>
@@ -2929,5 +2930,27 @@ mod tests {
         r.feed.push_raw(VK_V, 0x2F, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::InputPanel(View::Clipboard))]);
+    }
+
+    #[test]
+    fn win_r_alone_is_taken_beside_explorer_without_taking_win_tap() {
+        use crate::winkey::Combo;
+        let mut r = rig();
+        r.shared.set_wanted(false, false);
+        r.shared.set_combos(false);
+        r.shared.set_win_r(true);
+        // Clean Windows key tap is still left to Windows.
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert!(r.posted().is_empty(), "Win tap stays Windows'");
+        assert_eq!(r.mask.sent(), 0);
+        // Win+R is swallowed, masked, and posted; repeats and release are swallowed too.
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_R, 0x13, 0, true));
+        assert!(r.feed.push_raw(VK_R, 0x13, 0, true), "auto-repeat swallowed");
+        assert!(r.feed.push_raw(VK_R, 0x13, 0, false), "release swallowed");
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Run)]);
+        assert_eq!(r.mask.sent(), 1);
     }
 }

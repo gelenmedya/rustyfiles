@@ -640,6 +640,24 @@ mod tests {
         assert!(!back.shell_clip_panel);
     }
 
+    #[test]
+    fn shell_run_dialog_is_off_by_default() {
+        assert!(!Settings::default().shell_run_dialog);
+        assert_eq!(Settings::default().shell_run_dialog_size, 100);
+        let old = Settings::parse_lenient("").unwrap();
+        assert!(!old.shell_run_dialog, "a file from before the switch reads it as off");
+        assert_eq!(old.shell_run_dialog_size, 100);
+        let mut s = Settings::default();
+        s.shell_run_dialog = true;
+        s.shell_run_dialog_size = 125;
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.shell_run_dialog);
+        assert_eq!(back.shell_run_dialog_size, 125);
+        s.shell_run_dialog = false;
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.shell_run_dialog);
+    }
+
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
     #[test]
     fn an_ftp_pin_survives_a_save_and_a_load() {

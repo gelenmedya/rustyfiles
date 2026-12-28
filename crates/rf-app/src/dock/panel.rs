@@ -1196,6 +1196,7 @@ pub fn shutdown(cx: &mut App) {
     super::app_menu::shutdown(cx);
     super::island_menu::shutdown(cx);
     super::sys_menu::shutdown(cx);
+    crate::run_dialog::shutdown(cx);
     super::hover_preview::shutdown(cx);
     super::tray_tip::shutdown(cx);
     super::tray_strip::shutdown(cx);

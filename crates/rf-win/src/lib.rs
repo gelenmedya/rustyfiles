@@ -96,6 +96,7 @@ pub mod neighbours;
 pub mod openrules;
 pub mod openwith;
 pub mod ownfolder;
+pub mod rundlg;
 pub mod picker_uia;
 pub mod taskbar_autohide;
 pub mod taskbar_hide;

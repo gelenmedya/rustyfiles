@@ -524,6 +524,10 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_run_dialog(&mut self) -> bool {
+        if self.cx.try_global::<Settings>().is_some_and(|s| s.shell_run_dialog) {
+            crate::run_dialog::toggle(self.cx);
+            return true;
+        }
         rf_win::shell::open_run_dialog()
     }
 
@@ -689,6 +693,12 @@ pub fn win_e_wanted(role: Role, default_fm: bool, dock_enabled: bool) -> bool {
     default_fm && (role == Role::Dock || !dock_enabled)
 }
 
+/// Whether this process takes Win+R for our custom Run dialog: the setting is on, and (in the file manager's process) no dock
+/// runs, so that one process takes it and never both. Works both in Shell mode and beside Explorer.
+pub fn win_r_wanted(role: Role, setting: bool, dock_enabled: bool) -> bool {
+    setting && (role == Role::Dock || !dock_enabled)
+}
+
 /// Whether this process takes Ctrl+Shift+Esc for HyperTask: the setting is on, the add-on is installed, and (in the file manager's
 /// process) no dock runs, so that one process takes it and never both. Needs no Windows key or Alt+Tab switch.
 pub fn task_manager_wanted(role: Role, setting: bool, installed: bool, dock_enabled: bool) -> bool {
@@ -739,8 +749,9 @@ fn should_probe_dock(
     hypertask_ready: bool,
     emoji_panel: bool,
     shell_clip_panel: bool,
+    shell_run_dialog: bool,
 ) -> bool {
-    role == Role::Main && dock_enabled && (default_fm || hypertask_ready || emoji_panel || shell_clip_panel)
+    role == Role::Main && dock_enabled && (default_fm || hypertask_ready || emoji_panel || shell_clip_panel || shell_run_dialog)
 }
 
 /// Whether the primary file manager needs to inspect the shell window owner: only when an input panel shortcut is enabled and
@@ -755,6 +766,7 @@ struct ProbeFlags {
     hypertask_key: bool,
     emoji_panel: bool,
     shell_clip_panel: bool,
+    shell_run_dialog: bool,
 }
 
 impl ProbeFlags {
@@ -764,6 +776,7 @@ impl ProbeFlags {
             hypertask_key: s.hypertask_key,
             emoji_panel: s.emoji_panel,
             shell_clip_panel: s.shell_clip_panel,
+            shell_run_dialog: s.shell_run_dialog,
         }
     }
 }
@@ -824,6 +837,7 @@ pub fn watch(cx: &mut App, role: Role) {
                     hypertask,
                     flags.emoji_panel,
                     flags.shell_clip_panel,
+                    flags.shell_run_dialog,
                 ) || crate::dock::control::is_running();
                 let mode = should_probe_mode(
                     role,
@@ -904,6 +918,7 @@ fn apply(cx: &mut App, role: Role) {
     let mode = if role == Role::Dock { super::live::current() } else { probes.mode };
     let dock_enabled = dock_in_charge(role, crate::dock::parts::host_wanted(s), probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
+    let win_r = win_r_wanted(role, s.shell_run_dialog, dock_enabled);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
     let search_tap = search_tap_wanted(role, s, dock_enabled);
     // (desktop only: there is no Dock to show the volume, so Windows' pop-up stays)
@@ -917,7 +932,7 @@ fn apply(cx: &mut App, role: Role) {
         cx.set_global(PanelOwner { _claim: claim });
     }
     let owner = cx.has_global::<PanelOwner>();
-    if !win && !alt && !win_e && !task_manager && !search_tap && !volume && !owner {
+    if !win && !alt && !win_e && !win_r && !task_manager && !search_tap && !volume && !owner {
         stop_because(cx, "no shortcuts wanted");
         if role == Role::Dock { note_hook(win, alt, true); }
         return;
@@ -945,6 +960,7 @@ fn apply(cx: &mut App, role: Role) {
     let Some(shared) = &host.shared else { return };
     shared.set_combos(combos);
     shared.set_win_e(win_e && host.installed);
+    shared.set_win_r(win_r && host.installed);
     shared.set_emoji(emoji && host.installed);
     if !history || !host.installed { shared.set_history(false); }
     shared.set_task_manager(task_manager && host.installed);
@@ -966,9 +982,13 @@ fn apply(cx: &mut App, role: Role) {
             line = line.replace("Win+E, Win+D", "Win+D");
             line = if win || alt { format!("{line}; Win+E opens rustyfiles (the default file manager)") } else { "keys: ready - Win+E opens rustyfiles (the default file manager)".to_string() };
         }
+        if win_r {
+            line = line.replace(", Win+R,", ",");
+            line = if win || alt || win_e { format!("{line}; Win+R opens rustyfiles Run") } else { "keys: ready - Win+R opens rustyfiles Run".to_string() };
+        }
         if task_manager {
             // (Ctrl+Shift+Esc needs no other switch: the line says it, whatever else is on)
-            line = if win || alt || win_e { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
+            line = if win || alt || win_e || win_r { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
         }
         if emoji || history {
             let routes = match (emoji, history) {
@@ -1050,6 +1070,7 @@ fn stop_because(cx: &mut App, why: &str) {
     if let Some(shared) = &host.shared {
         shared.set_wanted(false, false);
         shared.set_win_e(false);
+        shared.set_win_r(false);
         shared.set_task_manager(false);
         shared.set_volume(false);
     }
@@ -1163,15 +1184,21 @@ mod win_e_tests {
         assert!(should_probe_hypertask(true));
 
         // Dock pipe ping never runs in the Dock itself or when the Dock is disabled.
-        assert!(!should_probe_dock(Role::Dock, true, true, true, true, true));
-        assert!(!should_probe_dock(Role::Main, false, true, true, true, true));
+        assert!(!should_probe_dock(Role::Dock, true, true, true, true, true, true));
+        assert!(!should_probe_dock(Role::Main, false, true, true, true, true, true));
 
         // In Main with Dock enabled, ping only if at least one feature could fall back to Main.
-        assert!(!should_probe_dock(Role::Main, true, false, false, false, false), "all fallback features off: skip pipe ping");
-        assert!(should_probe_dock(Role::Main, true, true, false, false, false), "default_fm needs Win+E failover");
-        assert!(should_probe_dock(Role::Main, true, false, true, false, false), "installed HyperTask needs Ctrl+Shift+Esc failover");
-        assert!(should_probe_dock(Role::Main, true, false, false, true, false), "emoji_panel needs Win+. failover");
-        assert!(should_probe_dock(Role::Main, true, false, false, false, true), "shell_clip_panel needs Win+V failover");
+        assert!(!should_probe_dock(Role::Main, true, false, false, false, false, false), "all fallback features off: skip pipe ping");
+        assert!(should_probe_dock(Role::Main, true, true, false, false, false, false), "default_fm needs Win+E failover");
+        assert!(should_probe_dock(Role::Main, true, false, true, false, false, false), "installed HyperTask needs Ctrl+Shift+Esc failover");
+        assert!(should_probe_dock(Role::Main, true, false, false, true, false, false), "emoji_panel needs Win+. failover");
+        assert!(should_probe_dock(Role::Main, true, false, false, false, true, false), "shell_clip_panel needs Win+V failover");
+        assert!(should_probe_dock(Role::Main, true, false, false, false, false, true), "shell_run_dialog needs Win+R failover");
+
+        // Win+R is owned by one process only: Dock when enabled, otherwise Main.
+        assert!(!super::win_r_wanted(Role::Dock, false, true) && !super::win_r_wanted(Role::Main, false, false));
+        assert!(super::win_r_wanted(Role::Dock, true, true) && !super::win_r_wanted(Role::Main, true, true));
+        assert!(super::win_r_wanted(Role::Main, true, false));
 
         // Shell mode probe in Main only runs when an input panel is enabled and the Dock is not in charge.
         assert!(!should_probe_mode(Role::Dock, false, true, true));

@@ -611,6 +611,13 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Open(file) => {
+                if rf_win::shell::is_run_dialog_clsid(file)
+                    && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.shell_run_dialog)
+                {
+                    self.finish_chosen(cx);
+                    cx.defer(crate::run_dialog::open);
+                    return;
+                }
                 Self::open_in_shell(PathBuf::from(file));
                 self.finish_chosen(cx);
             }

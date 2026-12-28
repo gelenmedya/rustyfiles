@@ -7846,6 +7846,57 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         cx,
     );
     v.push(while_running(p, "clipboard-history-background", s, clip));
+    const RUN_SIZE_SLIDER_ID: usize = 15;
+    let run_size_focus = hg_focus(cx, RUN_SIZE_SLIDER_ID);
+    let run_size_dragging = slider_dragged(cx, RUN_SIZE_SLIDER_ID);
+    let run_size_pct = rf_core::rundlg::clamp_size_percent(s.shell_run_dialog_size);
+    let run_dlg = toggle_expander(
+        "shell-run-dialog",
+        p,
+        L::Terminal,
+        t!("Win+R ile rustyfiles Çalıştır penceresini aç"),
+        Some(t!("Dosya Gezgini'nin yanında da Windows kabuğundayken de çalışır. Windows'un Çalıştır geçmişini kullanır; Ctrl+Shift+Enter yönetici olarak çalıştırır.")),
+        s.shell_run_dialog,
+        |s, v| s.shell_run_dialog = v,
+        move || {
+            let row = sub(
+                p,
+                t!("Çalıştır penceresinin boyutu"),
+                Some(t!("Pencereyi %70 ile %150 arasında ölçeklendirir (varsayılan %100).")),
+                {
+                    let spec = SliderSpec {
+                        id: RUN_SIZE_SLIDER_ID,
+                        max: rf_core::rundlg::SIZE_SLIDER_MAX,
+                        big: 4,
+                        get: std::rc::Rc::new(|cx| rf_core::rundlg::size_to_position(cx.global::<Settings>().shell_run_dialog_size)),
+                        apply: std::rc::Rc::new(|pos, cx| {
+                            let pct = rf_core::rundlg::size_from_position(pos);
+                            if cx.global::<Settings>().shell_run_dialog_size != pct {
+                                settings::update_live(cx, move |s| s.shell_run_dialog_size = pct);
+                            }
+                        }),
+                        release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
+                    };
+                    let slider = slider_for(spec, p, rf_core::rundlg::size_to_position(run_size_pct), run_size_focus, run_size_dragging);
+                    let pct_label = if crate::i18n::is_tr() { format!("%{run_size_pct}") } else { format!("{run_size_pct}%") };
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(slider)
+                        .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(pct_label))
+                        .child(button("run-dialog-size-reset", p, t!("Sıfırla"), |_, cx| {
+                            if cx.global::<Settings>().shell_run_dialog_size != rf_core::rundlg::DEFAULT_SIZE_PERCENT {
+                                settings::update(cx, |s| s.shell_run_dialog_size = rf_core::rundlg::DEFAULT_SIZE_PERCENT);
+                            }
+                        }))
+                        .into_any_element()
+                },
+            );
+            vec![Kid::of(row)]
+        },
+        cx,
+    );
+    v.push(while_running(p, "shell-run-dialog-background", s, run_dlg));
     let emoji = toggle_expander(
         "emoji-panel",
         p,
@@ -11452,6 +11503,7 @@ mod placement_tests {
         let on = |func: &str, title: &str| sub_in_source(func, title);
         // (design 1.9, M20: the keys that work everywhere on a page of their own, a key of the file list with the keys)
         assert_eq!(on("actions", "Win+V ile rustyfiles pano geçmişini aç").as_deref(), Some("ShortcutsGlobal"));
+        assert_eq!(on("actions", "Win+R ile rustyfiles Çalıştır penceresini aç").as_deref(), Some("ShortcutsGlobal"));
         assert_eq!(on("actions", "Win+. ile rustyfiles emoji panelini aç").as_deref(), Some("ShortcutsGlobal"));
         assert_eq!(on("actions", "Backspace ile üst klasöre git"), None, "a key of the file list stays on Shortcuts in rustyfiles");
         // Discord, Dugl: the context menu's switches are with the context menu now, not among the tabs

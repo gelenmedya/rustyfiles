@@ -201,6 +201,8 @@ pub struct KeyService<F: KeyFeed> {
     combos: bool,
     /// Win+E alone is wanted (see `set_win_e`).
     win_e: bool,
+    /// Win+R alone is wanted (see `set_win_r`).
+    win_r: bool,
     emoji: bool,
     /// Win+1 .. Win+9 are wanted (see `set_digits`).
     digits: bool,
@@ -252,6 +254,7 @@ impl<F: KeyFeed> KeyService<F> {
             gave_up_at: None,
             combos: false,
             win_e: false,
+            win_r: false,
             emoji: false,
             digits: false,
             search: false,
@@ -295,7 +298,7 @@ impl<F: KeyFeed> KeyService<F> {
     /// removes everything when both are off. An error is a hook that could not be installed; the service keeps trying at its beats
     /// (within the limits above) as long as a setting is on.
     pub fn set_wanted(&mut self, win_key: bool, own_switcher: bool) -> anyhow::Result<()> {
-        if !win_key && !own_switcher && !self.win_e && !self.emoji && !self.task_manager {
+        if !win_key && !own_switcher && !self.win_e && !self.win_r && !self.emoji && !self.task_manager {
             self.stop_because("both settings are off");
             return Ok(());
         }
@@ -322,6 +325,7 @@ impl<F: KeyFeed> KeyService<F> {
             shared.set_wanted(win_key, own_switcher);
             shared.set_combos(self.combos);
             shared.set_win_e(self.win_e);
+            shared.set_win_r(self.win_r);
             shared.set_emoji(self.emoji);
             shared.set_digits(self.digits);
             shared.set_search(self.search);

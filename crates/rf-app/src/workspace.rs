@@ -2821,6 +2821,10 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
         crate::quick_search::toggle(cx);
         return RouteStep::Done(true);
     }
+    if msg.trim() == crate::run_dialog::LAUNCH_ARG {
+        crate::run_dialog::toggle(cx);
+        return RouteStep::Done(true);
+    }
     // a download the browser handed to HyperDownload: a card of the Status Center
     if let Some(gid) = msg.trim().strip_prefix(crate::hyperdownload::FOLLOW_PREFIX) {
         crate::hyperdownload::follow(gid.to_string(), cx);

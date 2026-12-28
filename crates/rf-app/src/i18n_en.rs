@@ -1,6 +1,12 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Win+R ile rustyfiles Çalıştır penceresini aç", "Open the rustyfiles Run dialog with Win+R"),
+    ("Dosya Gezgini'nin yanında da Windows kabuğundayken de çalışır. Windows'un Çalıştır geçmişini kullanır; Ctrl+Shift+Enter yönetici olarak çalıştırır.", "Works both alongside File Explorer and in shell mode. Uses Windows' Run history; Ctrl+Shift+Enter runs as administrator."),
+    ("Çalıştır penceresinin boyutu", "Run dialog size"),
+    ("Pencereyi %70 ile %150 arasında ölçeklendirir (varsayılan %100).", "Scales the dialog between 70% and 150% (default 100%)."),
+    ("Program, klasör, belge veya adres…", "Program, folder, document, or address…"),
+    ("'{cmd}' bulunamadı. Adı doğru yazdığınızdan emin olup yeniden deneyin.", "Could not find '{cmd}'. Make sure you typed the name correctly, and then try again."),
     ("Win+. ile rustyfiles emoji panelini aç", "Open the rustyfiles emoji panel with Win+."),
     ("rustyfiles çalışırken Dosya Gezgini ile birlikte de kullanabilirsiniz. Pano geçmişini açmaz.", "Works while rustyfiles is running, including alongside File Explorer. Does not turn on clipboard history."),
     ("Emoji ekledikten sonra paneli açık tut", "Keep the emoji panel open after inserting"),
