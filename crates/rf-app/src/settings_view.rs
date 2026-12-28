@@ -2870,6 +2870,110 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
     if s.quick_search_bar {
         cards.push(card(p, L::Move, t!("Çubuğun yeri"), Some(t!("Çubuğu simgesinden sürükleyin; simgeye çift tıklamak onu kendi yerine döndürür")), bar_place));
     }
+    let pp = *p;
+    let aliases = s.quick_search_aliases.clone();
+    cards.push(toggle_expander(
+        "qs-extensions",
+        p,
+        L::Sparkles,
+        t!("Eklentiler ve takma adlar"),
+        Some(t!("Everything (ev), komut çalıştırma (>), açık pencereler (<), sistem komutları (sys), işlem sonlandırma (kill), gelişmiş hesap/dönüştürücü (=) ve özel web aramaları (g, yt, gh, w)")),
+        s.quick_search_extensions,
+        |s, v| s.quick_search_extensions = v,
+        move || {
+            let mut rows: Vec<Kid> = Vec::new();
+            let shown_alias = |a: &str| if a.trim().is_empty() { t!("Devre dışı").to_string() } else { format!("{} …", a.trim()) };
+            let edit_alias = |id: &'static str, title: &'static str, current: String, set: fn(&mut rf_core::cmdpal::ExtensionAliases, String)| {
+                let shown = shown_alias(&current);
+                let cur = current.clone();
+                Kid::of(sub(
+                    &pp,
+                    title,
+                    Some(&shown),
+                    button(id, &pp, t!("Düzenle…"), move |window, cx| {
+                        let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                            let val = text.unwrap_or_default().trim().to_string();
+                            settings::update(cx, move |s| set(&mut s.quick_search_aliases, val));
+                            Ok(())
+                        });
+                        crate::prompt::show(
+                            title,
+                            Some(t!("Ön ek takma adını yazın (boş bırakmak bu eklentiyi kapatır).").to_string()),
+                            Some((cur.clone(), t!("Takma ad").to_string())),
+                            vec![ok, crate::prompt::Button::cancel()],
+                            window,
+                            cx,
+                        );
+                    }),
+                ))
+            };
+            rows.push(edit_alias("qs-alias-ev", t!("Everything arama takma adı"), aliases.everything.clone(), |a, v| a.everything = v));
+            rows.push(edit_alias("qs-alias-shell", t!("Komut çalıştırma takma adı"), aliases.shell.clone(), |a, v| a.shell = v));
+            rows.push(edit_alias("qs-alias-win", t!("Açık pencereler takma adı"), aliases.windows.clone(), |a, v| a.windows = v));
+            rows.push(edit_alias("qs-alias-sys", t!("Sistem komutları takma adı"), aliases.system.clone(), |a, v| a.system = v));
+            rows.push(edit_alias("qs-alias-kill", t!("İşlem sonlandırma takma adı"), aliases.processes.clone(), |a, v| a.processes = v));
+            rows.push(edit_alias("qs-alias-calc", t!("Hesap ve dönüştürücü takma adı"), aliases.calc.clone(), |a, v| a.calc = v));
+
+            for (i, w) in aliases.web.iter().enumerate() {
+                let key = w.alias.clone();
+                let label = format!("{} — {}", w.alias, w.name);
+                let url = w.url.clone();
+                rows.push(Kid::of(sub(
+                    &pp,
+                    &label,
+                    Some(&url),
+                    button(("qs-web-rm", i), &pp, t!("Kaldır"), move |_, cx| {
+                        let key = key.clone();
+                        settings::update(cx, move |s| s.quick_search_aliases.web.retain(|x| !x.alias.eq_ignore_ascii_case(&key)));
+                    }),
+                )));
+            }
+
+            rows.push(Kid::of(sub(
+                &pp,
+                t!("Web arama takma adı ekle"),
+                Some(t!("Biçim: takma_ad | Ad | https://örnek.com/ara?q={q}")),
+                button("qs-web-add", &pp, t!("Ekle…"), move |window, cx| {
+                    let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
+                        let raw = text.unwrap_or_default();
+                        let parts: Vec<&str> = raw.split('|').map(str::trim).collect();
+                        if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() || parts[2].is_empty() {
+                            return Err(t!("Biçim: takma_ad | Ad | https://örnek.com/ara?q={q}").to_string());
+                        }
+                        let entry = rf_core::cmdpal::WebAlias {
+                            alias: parts[0].to_string(),
+                            name: parts[1].to_string(),
+                            url: parts[2].to_string(),
+                        };
+                        settings::update(cx, move |s| {
+                            s.quick_search_aliases.web.retain(|x| !x.alias.eq_ignore_ascii_case(&entry.alias));
+                            s.quick_search_aliases.web.push(entry);
+                        });
+                        Ok(())
+                    });
+                    crate::prompt::show(
+                        t!("Web arama takma adı ekle"),
+                        Some(t!("Arama metni için {q} yer tutucusunu kullanın.").to_string()),
+                        Some((String::new(), "r | Reddit | https://www.reddit.com/search/?q={q}".to_string())),
+                        vec![ok, crate::prompt::Button::cancel()],
+                        window,
+                        cx,
+                    );
+                }),
+            )));
+
+            rows.push(Kid::of(sub(
+                &pp,
+                t!("Varsayılan takma adları geri yükle"),
+                None,
+                button("qs-alias-reset", &pp, t!("Sıfırla"), |_, cx| {
+                    settings::update(cx, |s| *s.quick_search_aliases = rf_core::cmdpal::ExtensionAliases::default());
+                }),
+            )));
+            rows
+        },
+        cx,
+    ));
     cards
 }
 

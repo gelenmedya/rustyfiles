@@ -49,7 +49,20 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
             rows.extend([Properties, More]);
         }
         Target::Url { .. } | Target::Web { .. } => rows.push(CopyLink),
-        Target::App { .. } | Target::Setting { .. } | Target::Calc { .. } | Target::RecycleBin => {}
+        Target::ShellCmd { .. } => {
+            #[cfg(windows)]
+            rows.push(Admin);
+        }
+        Target::Window { .. } => rows.push(Location),
+        Target::Process { exe: Some(_), .. } => rows.push(Location),
+        Target::Info { .. } => rows.clear(),
+        Target::App { .. }
+        | Target::Setting { .. }
+        | Target::Calc { .. }
+        | Target::RecycleBin
+        | Target::Extension { .. }
+        | Target::Process { exe: None, .. }
+        | Target::SystemCmd { .. } => {}
     }
     if recent {
         rows.push(Forget);
@@ -64,9 +77,15 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
             Target::Calc { .. } => (t!("Panoya kopyala"), L::Copy, "Enter"),
             Target::Web { .. } => (t!("Webde ara"), L::Search, "Enter"),
             Target::Url { .. } => (t!("Tarayıcıda aç"), L::Globe, "Enter"),
+            Target::ShellCmd { .. } | Target::SystemCmd { .. } => (t!("Çalıştır"), L::Terminal, "Enter"),
+            Target::Window { .. } => (t!("Pencereye geç"), L::AppWindow, "Enter"),
+            Target::Process { .. } => (t!("İşlemi sonlandır"), L::X, "Enter"),
             _ => (t!("Aç"), L::SquareArrowOutUpRight, "Enter"),
         },
-        Location => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
+        Location => match target {
+            Target::Window { .. } => (t!("Pencereyi kapat"), L::X, "Ctrl+Enter"),
+            _ => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
+        },
         Preview => (t!("Hızlı Bakış"), L::Eye, "Shift+Enter"),
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
@@ -161,6 +180,9 @@ impl QuickSearch {
             }
             (CopyPath, Target::Path { path, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string())),
             (Terminal, Target::Path { path, dir: true }) => crate::ctx_menu::open_terminal(path.clone()),
+            (Admin, Target::ShellCmd { command }) => {
+                cmdpal::run_shell_command(command.clone(), true, cx);
+            }
             (Admin, Target::Path { path, dir: false }) => {
                 let p = path.clone();
                 launch(move || {

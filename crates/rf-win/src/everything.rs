@@ -363,6 +363,35 @@ fn build_search_expr(pattern: &str, dirs_only: bool) -> (String, u32) {
     }
 }
 
+/// One hit returned by [`search_raw`], preserving Everything's native query operators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EverythingHit {
+    pub path: PathBuf,
+    pub dir: bool,
+    pub size: Option<u64>,
+}
+
+/// Runs a raw Everything search query (`ev ...` in HyperSearch), passing native Everything 1.4/1.5a
+/// operators (`ext:`, `size:`, `dm:`, `folder:`, `regex:`, wildcards, quotes) directly to Everything.
+/// Returns `Err` when Everything is not running or does not answer.
+pub fn search_raw(pattern: &str, max: usize) -> anyhow::Result<Vec<EverythingHit>> {
+    if !available() {
+        anyhow::bail!("Everything is not running");
+    }
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() || max == 0 {
+        return Ok(Vec::new());
+    }
+    let cap = max.min(100) as u32;
+    let flags = MATCHDIACRITICS | if trimmed.contains(['\\', '/']) { MATCHPATH } else { 0 };
+    let found = query_with(trimmed, REQUEST_FULL_PATH_AND_NAME | REQUEST_SIZE, flags, cap, SORT_NAME_ASCENDING)?;
+    Ok(found
+        .into_iter()
+        .filter(|f| !f.name.is_empty())
+        .map(|f| EverythingHit { path: PathBuf::from(f.name), dir: f.dir, size: f.size })
+        .collect())
+}
+
 /// Searches Everything for files and folders matching `pattern` (blocking: call off the UI thread).
 /// Multi-word queries match earlier words against the parent path and the last word against the name,
 /// falling back to full-path matching if the reverse order yields no hits.

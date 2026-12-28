@@ -646,6 +646,20 @@ mod tests {
         assert!(!back.shell_clip_panel);
     }
 
+    #[test]
+    fn quick_search_extensions_is_off_by_default_and_aliases_roundtrip() {
+        assert!(!Settings::default().quick_search_extensions);
+        let old = Settings::parse_lenient("").unwrap();
+        assert!(!old.quick_search_extensions);
+        assert_eq!(old.quick_search_aliases.everything, "ev");
+        let mut s = Settings::default();
+        s.quick_search_extensions = true;
+        s.quick_search_aliases.everything = "f".into();
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.quick_search_extensions);
+        assert_eq!(back.quick_search_aliases.everything, "f");
+    }
+
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
     #[test]
     fn an_ftp_pin_survives_a_save_and_a_load() {

@@ -119,6 +119,12 @@ pub(super) fn kind_of(entry: &Entry) -> Kind {
             Target::RecycleBin => Kind::Folder,
             Target::Setting { .. } => Kind::Setting,
             Target::Calc { .. } => Kind::Answer,
+            Target::Extension { .. }
+            | Target::ShellCmd { .. }
+            | Target::Window { .. }
+            | Target::Process { .. }
+            | Target::SystemCmd { .. }
+            | Target::Info { .. } => Kind::Answer,
         },
     }
 }
@@ -431,6 +437,12 @@ impl StartView {
                 // (the sum under its answer: "Copy to clipboard" is the action below)
                 Target::Calc { .. } => (item.title.clone().into(), glyph(L::Copy), Some(self.query.trim().to_string())),
                 Target::Setting { .. } => (item.title.clone().into(), glyph(L::Settings), (!item.detail.is_empty()).then(|| item.detail.clone())),
+                Target::Extension { .. }
+                | Target::ShellCmd { .. }
+                | Target::Window { .. }
+                | Target::Process { .. }
+                | Target::SystemCmd { .. }
+                | Target::Info { .. } => (item.title.clone().into(), glyph(L::Terminal), (!item.detail.is_empty()).then(|| item.detail.clone())),
             },
         }
     }

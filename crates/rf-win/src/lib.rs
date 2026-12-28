@@ -113,6 +113,7 @@ pub mod plm;
 pub mod desktop_colour;
 pub mod statepipe;
 pub mod compat;
+pub mod cmdpal;
 pub mod folder_custom;
 pub mod fp_guard;
 pub mod fileactions;

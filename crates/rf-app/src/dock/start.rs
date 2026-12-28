@@ -1343,6 +1343,15 @@ impl StartView {
                         super::actions::run_rustyfiles(vec!["shell:RecycleBinFolder".to_string()]);
                         self.finish(cx);
                     }
+                    (
+                        Target::Extension { .. }
+                        | Target::ShellCmd { .. }
+                        | Target::Window { .. }
+                        | Target::Process { .. }
+                        | Target::SystemCmd { .. }
+                        | Target::Info { .. },
+                        _,
+                    ) => {}
                 }
                 quick_search::remember_for(&self.query, &item);
             }
@@ -2045,6 +2054,12 @@ impl StartView {
                         Target::Setting { .. } => Icon::new(L::Settings).size(icon::XL).text_color(secondary).into_any_element(),
                         Target::Calc { .. } => Icon::new(L::Copy).size(icon::XL).text_color(secondary).into_any_element(),
                         Target::RecycleBin => Icon::new(L::Trash).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::Extension { .. } => Icon::new(L::Sparkles).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::ShellCmd { .. } => Icon::new(L::Terminal).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::Window { .. } => Icon::new(L::AppWindow).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::Process { .. } => Icon::new(L::Activity).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::SystemCmd { .. } => Icon::new(L::Zap).size(icon::XL).text_color(secondary).into_any_element(),
+                        Target::Info { .. } => Icon::new(L::Info).size(icon::XL).text_color(secondary).into_any_element(),
                     };
                     (title, item.detail.clone(), icon)
                 }

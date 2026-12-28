@@ -2363,6 +2363,11 @@ pub struct Settings {
     pub quick_search_allow_fullscreen: bool,
     /// How far (right, down, logical px) the user has moved that bar from its own place; `None`: not moved.
     pub quick_search_bar_moved: Option<[f32; 2]>,
+    /// PowerToys Command Palette-style extensions & prefix aliases inside HyperSearch (Everything, Shell, Window Walker,
+    /// System commands, Kill Process, Extended Calculator/Unit converter, Web aliases). Off by default.
+    pub quick_search_extensions: bool,
+    /// Customizable prefix aliases for HyperSearch extensions (`ev`, `>`, `<`, `sys`, `kill`, `=`, and custom web aliases).
+    pub quick_search_aliases: Box<rf_core::cmdpal::ExtensionAliases>,
     /// The command palette (Ctrl+Shift+P) lists past folders among the commands once something is typed (`folder_history`). Off:
     /// commands only; Ctrl+P still searches past folders.
     pub palette_folder_history: bool,
@@ -3445,6 +3450,8 @@ impl Default for Settings {
             quick_search_bar: false,
             quick_search_allow_fullscreen: false,
             quick_search_bar_moved: None,
+            quick_search_extensions: false,
+            quick_search_aliases: Box::new(rf_core::cmdpal::ExtensionAliases::default()),
             palette_folder_history: true,
             tab_focus_cycle: false,
             tab_switches_panes: false,

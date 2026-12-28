@@ -27,6 +27,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 mod bar_look;
+mod cmdpal;
 mod result_menu;
 
 /// The shortcut editor records into the quick-search hotkey under this name (keymap_editor).
@@ -592,8 +593,18 @@ pub(crate) fn remember_for(query: &str, item: &Item) {
 }
 
 pub(crate) fn remember(item: &Item) {
-    // a typed web search or calculation is not something to offer again (and stays off the disk)
-    if matches!(item.target, Target::Web { .. } | Target::Calc { .. }) {
+    // a typed web search, calculation or ephemeral command-palette item is not saved to disk
+    if matches!(
+        item.target,
+        Target::Web { .. }
+            | Target::Calc { .. }
+            | Target::Extension { .. }
+            | Target::ShellCmd { .. }
+            | Target::Window { .. }
+            | Target::Process { .. }
+            | Target::SystemCmd { .. }
+            | Target::Info { .. }
+    ) {
         return;
     }
     let key = item.target.key();
@@ -756,7 +767,17 @@ pub(crate) fn best_is_a_file(query: &str) -> bool {
 /// Keeps the choice of `target` for the typed `query` (not a web search, not without a query). The use count is another matter
 /// ([`remember`]).
 pub(crate) fn remember_pick(query: &str, target: &Target) {
-    if matches!(target, Target::Web { .. } | Target::Calc { .. }) {
+    if matches!(
+        target,
+        Target::Web { .. }
+            | Target::Calc { .. }
+            | Target::Extension { .. }
+            | Target::ShellCmd { .. }
+            | Target::Window { .. }
+            | Target::Process { .. }
+            | Target::SystemCmd { .. }
+            | Target::Info { .. }
+    ) {
         return;
     }
     let key = target.key();
@@ -923,6 +944,18 @@ pub enum Target {
     /// The Recycle Bin (issue 3208): none of the search's sources stands for it, so it is offered
     /// by its own name and opens in rustyfiles.
     RecycleBin,
+    /// Browsable Command Palette extension entry: choosing it inserts its alias prefix and keeps HyperSearch open.
+    Extension { prefix: String, label: String },
+    /// Shell / Run command (`> `): executes via Windows shell (`Ctrl+Shift+Enter` as administrator).
+    ShellCmd { command: String },
+    /// Open desktop window (`< `): Enter brings to front, Ctrl+Enter closes gracefully.
+    Window { hwnd: isize, pid: u32, title: String, app: String, exe: Option<PathBuf> },
+    /// Running process (`kill `): Enter terminates, Ctrl+Enter opens its executable location.
+    Process { pid: u32, name: String, exe: Option<PathBuf>, memory_mb: u32 },
+    /// System / power command (`sys `): Lock, Sleep, Restart, Shut down, Empty Recycle Bin, Dark/Light mode.
+    SystemCmd { action: rf_core::cmdpal::SystemAction },
+    /// Non-actionable informational / empty-state row inside an extension.
+    Info { message: String },
 }
 
 impl Target {
@@ -935,6 +968,12 @@ impl Target {
             Target::Setting { launch, name } => format!("setting:{launch}:{}", name.to_lowercase()),
             Target::Calc { result } => format!("calc:{result}"),
             Target::RecycleBin => "recycle-bin".to_string(),
+            Target::Extension { prefix, .. } => format!("ext:{prefix}"),
+            Target::ShellCmd { command } => format!("shell:{command}"),
+            Target::Window { hwnd, .. } => format!("win:{hwnd}"),
+            Target::Process { pid, .. } => format!("proc:{pid}"),
+            Target::SystemCmd { action } => format!("sys:{action:?}"),
+            Target::Info { message } => format!("info:{message}"),
         }
     }
 }
@@ -946,6 +985,12 @@ pub enum Section {
     Calc,
     /// The one item the picks speak for most for this query (`merge_with`): first, whatever its kind.
     Best,
+    Extensions,
+    Everything,
+    Shell,
+    Windows,
+    Processes,
+    System,
     Apps,
     /// Windows' settings and tools: before the files, as Windows' own search has them (seven files named like the query would push
     /// the page the user wants out of sight).
@@ -1144,6 +1189,34 @@ fn near_paths(query: &str) -> Vec<Item> {
     near.sort();
     near.truncate(MAX_NEAR_PATHS);
     near.into_iter().map(|(file, _, path)| path_item(path, !file)).collect()
+}
+
+/// Searches every source, routing through Command Palette extension aliases when enabled.
+#[allow(clippy::too_many_arguments)]
+fn search_with_extensions(
+    query: &str,
+    engine: WebSearch,
+    with_bookmarks: bool,
+    index_on: bool,
+    show_recent: bool,
+    extensions_on: bool,
+    aliases: &rf_core::cmdpal::ExtensionAliases,
+    exclude_hwnd: isize,
+) -> Found {
+    if extensions_on {
+        if let Some(active) = rf_core::cmdpal::match_alias(query, aliases) {
+            return cmdpal::search_active(&active, exclude_hwnd);
+        }
+    }
+    let mut found = search(query, engine, with_bookmarks, index_on, show_recent);
+    if extensions_on && !query.trim().is_empty() {
+        let exts = cmdpal::browsable_items(query, aliases);
+        if !exts.is_empty() {
+            let at = found.items.iter().position(|i| i.section == Section::Web).unwrap_or(found.items.len());
+            found.items.splice(at..at, exts);
+        }
+    }
+    found
 }
 
 /// Searches every source for `query` (blocks: run off the UI thread).
@@ -1642,6 +1715,8 @@ pub struct QuickSearch {
     /// for them (it would open the previous query's result).
     items_generation: u64,
     pending: Option<How>,
+    /// Prefix to insert into the search field on the next frame (after choosing a browsable extension).
+    pending_prefix: Option<String>,
     menu_requested: bool,
     /// The window's tallest size (from its top to the screen's bottom): the list scrolls past it.
     max_h: f32,
@@ -1744,6 +1819,7 @@ impl QuickSearch {
             generation: 0,
             items_generation: 0,
             pending: None,
+            pending_prefix: None,
             menu_requested: false,
             max_h,
             scroll: ScrollHandle::new(),
@@ -1823,8 +1899,18 @@ impl QuickSearch {
         let generation = self.generation;
         let query = self.input.read(cx).value().to_string();
         let s = cx.global::<Settings>();
-        let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
-        let work = cx.background_spawn(async move { search(&query, engine, with_bookmarks, index_on, show_recent) });
+        let (engine, with_bookmarks, index_on, show_recent, extensions_on, aliases) = (
+            s.web_search,
+            s.quick_search_bookmarks,
+            s.name_index,
+            s.quick_search_recent,
+            s.quick_search_extensions,
+            (*s.quick_search_aliases).clone(),
+        );
+        let exclude_hwnd = self.hwnd;
+        let work = cx.background_spawn(async move {
+            search_with_extensions(&query, engine, with_bookmarks, index_on, show_recent, extensions_on, &aliases, exclude_hwnd)
+        });
         self._search = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -1991,6 +2077,54 @@ impl QuickSearch {
                 let msg = "shell:RecycleBinFolder".to_string();
                 cx.defer(move |cx| crate::workspace::route_ipc(msg, cx));
             }
+            (Target::Extension { prefix, .. }, _) => {
+                self.pending_prefix = Some(prefix.clone());
+                cx.notify();
+                return;
+            }
+            (Target::Info { .. }, _) => return,
+            (Target::ShellCmd { command }, how) => {
+                cmdpal::run_shell_command(command.clone(), how == How::Admin, cx);
+            }
+            (Target::Window { hwnd, .. }, How::ShowInFolder) => {
+                let h = *hwnd;
+                #[cfg(windows)]
+                cx.spawn(async move |this, cx| {
+                    let _ = cx.background_executor().spawn(async move { rf_win::cmdpal::close_window(h) }).await;
+                    cx.background_executor().timer(Duration::from_millis(160)).await;
+                    let _ = this.update(cx, |me, cx| me.run_search(cx));
+                })
+                .detach();
+                return;
+            }
+            (Target::Window { hwnd, .. }, _) => {
+                let h = *hwnd;
+                #[cfg(windows)]
+                launch(move || {
+                    let _ = rf_win::cmdpal::focus_window(h);
+                });
+            }
+            (Target::Process { exe: Some(path), .. }, How::ShowInFolder) => {
+                let msg = format!("{}{}", crate::workspace::SELECT_HERE_PREFIX, path.display());
+                cx.defer(move |cx| crate::workspace::route_ipc(msg, cx));
+            }
+            (Target::Process { pid, .. }, _) => {
+                let p = *pid;
+                #[cfg(windows)]
+                cx.spawn(async move |this, cx| {
+                    let res = cx.background_executor().spawn(async move { rf_win::cmdpal::kill_process(p) }).await;
+                    if let Err(e) = res {
+                        log::warn!("quick search: kill process {p}: {e}");
+                    }
+                    cx.background_executor().timer(Duration::from_millis(140)).await;
+                    let _ = this.update(cx, |me, cx| me.run_search(cx));
+                })
+                .detach();
+                return;
+            }
+            (Target::SystemCmd { action }, _) => {
+                cmdpal::run_system_action(*action, cx);
+            }
         }
         // (an answer has nothing to preview: every way of choosing it copies and closes)
         if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. }) {
@@ -2119,7 +2253,7 @@ impl How {
 #[cfg(windows)]
 fn runs_as_admin(target: &Target) -> bool {
     match target {
-        Target::App { .. } => true,
+        Target::App { .. } | Target::ShellCmd { .. } => true,
         Target::Path { path, dir: false } => path.extension().and_then(|e| e.to_str()).is_some_and(|e| rf_win::dock::startpane::is_program_ext(&e.to_ascii_lowercase())),
         _ => false,
     }
@@ -2239,6 +2373,12 @@ pub(crate) fn section_title(s: Section) -> &'static str {
     match s {
         Section::Recent => t!("Son kullanılanlar"),
         Section::Best => t!("En iyi eşleşme"),
+        Section::Extensions => t!("Eklentiler"),
+        Section::Everything => "Everything",
+        Section::Shell => t!("Komut çalıştır"),
+        Section::Windows => t!("Açık pencereler"),
+        Section::Processes => t!("İşlemler"),
+        Section::System => t!("Sistem komutları"),
         Section::Apps => t!("Uygulamalar"),
         Section::Files => t!("Dosyalar ve klasörler"),
         Section::Settings => t!("Ayarlar"),
@@ -2266,10 +2406,16 @@ impl QuickSearch {
                     false => c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx),
                 })
             }
+            Target::Window { .. } | Target::Process { .. } => cmdpal::target_exe(&item.target).and_then(|path| {
+                let name = file_name(path);
+                let e = rf_core::Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0);
+                let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                self.images.update(cx, |c, cx| c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx))
+            }),
             _ => None,
         };
         let fallback = match &item.target {
-            Target::App { .. } => L::AppWindow,
+            Target::App { .. } | Target::Window { .. } => L::AppWindow,
             Target::Path { dir: true, .. } => L::Folder,
             Target::Path { .. } => L::File,
             Target::Url { .. } => L::Globe,
@@ -2277,6 +2423,11 @@ impl QuickSearch {
             Target::Setting { .. } => L::Settings,
             Target::Calc { .. } => L::Copy,
             Target::RecycleBin => L::Trash,
+            Target::Extension { .. } => L::Sparkles,
+            Target::ShellCmd { .. } => L::Terminal,
+            Target::Process { .. } => L::Activity,
+            Target::SystemCmd { action } => cmdpal::system_action_icon(*action),
+            Target::Info { .. } => L::Info,
         };
         let bar = self.bar;
         div()
@@ -2344,9 +2495,23 @@ fn hypersearch_logo() -> Option<AnyElement> {
 
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(prefix) = self.pending_prefix.take() {
+            self.input.update(cx, |s, cx| {
+                s.set_value(prefix, window, cx);
+                s.focus(window, cx);
+            });
+            self.run_search(cx);
+        }
         let p = Palette::for_window(window);
         let bar = self.bar;
         let query = self.input.read(cx).value().to_string();
+        let active_chip = {
+            let s = cx.global::<Settings>();
+            s.quick_search_extensions
+                .then(|| rf_core::cmdpal::match_alias(&query, &s.quick_search_aliases))
+                .flatten()
+                .map(|a| cmdpal::chip_face(&a.kind))
+        };
         let n = self.items.len();
         // (the bar: room above an answer, which has no title over it)
         let mut list = v_flex().px_2().when(list_has_foot(bar, n, self.index_building), |d| d.pb_2()).when(bar && self.items.first().is_some_and(|i| i.section == Section::Calc), |d| d.pt_2());
@@ -2396,10 +2561,17 @@ impl Render for QuickSearch {
                 _ => item.title.clone().into(),
             };
             let hint = if sel && bar {
-                "\u{21b5}"
+                match &item.target {
+                    Target::Info { .. } => "",
+                    _ => "\u{21b5}",
+                }
             } else if sel {
                 match &item.target {
                     Target::Path { .. } => t!("Ctrl+Enter: klasörde göster"),
+                    Target::ShellCmd { .. } => t!("Ctrl+Shift+Enter: yönetici"),
+                    Target::Window { .. } => t!("Ctrl+Enter: kapat"),
+                    Target::Process { .. } => t!("Enter: sonlandır"),
+                    Target::Info { .. } => "",
                     _ => "Enter",
                 }
             } else {
@@ -2689,6 +2861,32 @@ impl Render for QuickSearch {
                                             if ev.click_count >= 2 { this.move_home(window, cx) } else { window.start_window_move() }
                                         }),
                                     ))
+                                })
+                                .when_some(active_chip, |d, (chip_label, chip_icon)| {
+                                    d.child(
+                                        h_flex()
+                                            .id("qs-ext-chip")
+                                            .flex_shrink_0()
+                                            .h(px(24.))
+                                            .px_2()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .rounded(px(6.))
+                                            .bg(p.accent.opacity(0.16))
+                                            .border_1()
+                                            .border_color(p.accent.opacity(0.35))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.accent.opacity(0.24)))
+                                            .child(Icon::new(chip_icon).size(px(13.)).text_color(p.accent))
+                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(chip_label))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.input.update(cx, |s, cx| {
+                                                    s.set_value("", window, cx);
+                                                    s.focus(window, cx);
+                                                });
+                                                this.run_search(cx);
+                                            })),
+                                    )
                                 })
                                 .child(div().flex_1().map(|d| if bar { d.ml(px(-10.)).text_size(px(16.)) } else { d.text_lg() }).child(crate::text_menu::input(&self.input).appearance(false)))
                                 .when(!bar, |d| d.children(hypersearch_logo()))
