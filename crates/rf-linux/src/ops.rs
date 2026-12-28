@@ -227,14 +227,41 @@ impl<'a> Staged<'a> {
             part.name = None;
             return Ok(self.bytes);
         }
-        // SAFETY: both descriptors and the two C strings live across this call.
-        // linkat atomically installs a fully written inode, failing on any existing name.
-        if unsafe { libc::linkat(self.file.as_raw_fd(), c"".as_ptr(), dir.as_raw_fd(),
-            name.as_ptr(), libc::AT_EMPTY_PATH) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        link_anonymous(&self.file, dir, &name)?;
         Ok(self.bytes)
     }
+}
+
+// Set once linkat(AT_EMPTY_PATH) has been refused. Before Linux 6.10 it needs
+// CAP_DAC_READ_SEARCH, which an ordinary user does not have, and it then fails
+// with ENOENT for every file. Remember that and go through /proc from then on.
+static EMPTY_PATH_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Give a fully written O_TMPFILE its name. Both ways fail on an existing name,
+// so nothing is ever replaced.
+fn link_anonymous(file: &std::fs::File, dir: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if !EMPTY_PATH_REFUSED.load(Ordering::Relaxed) {
+        // SAFETY: both descriptors and both C strings live across this call.
+        if unsafe { libc::linkat(file.as_raw_fd(), c"".as_ptr(), dir.as_raw_fd(),
+            name.as_ptr(), libc::AT_EMPTY_PATH) } == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::EPERM)) {
+            return Err(e);
+        }
+        EMPTY_PATH_REFUSED.store(true, Ordering::Relaxed);
+    }
+    // The way open(2) documents for unprivileged callers: link the descriptor's
+    // /proc entry and follow it to the anonymous inode.
+    let proc = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    // SAFETY: both C strings and the directory descriptor live across this call.
+    if unsafe { libc::linkat(libc::AT_FDCWD, proc.as_ptr(), dir.as_raw_fd(),
+        name.as_ptr(), libc::AT_SYMLINK_FOLLOW) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 // Keep the temporary names out of a growing exFAT destination. At most one
@@ -2192,6 +2219,27 @@ mod tests {
             "expected a mid-file progress report with partial bytes: {chunk_reports:?}"
         );
         assert_eq!(chunk_reports.last().map(|(total, done, _, b)| (*total, *done, *b)), Some((1, 1, (size, size))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_anonymous_file_gets_its_name_through_proc_too() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("rf-linux-ops-proc-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let Ok(mut f) = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(&d) else {
+            let _ = std::fs::remove_dir_all(&d);
+            return; // this filesystem has no O_TMPFILE; nothing to check here
+        };
+        f.write_all(b"payload").unwrap();
+        let dir = std::fs::File::open(&d).unwrap();
+        EMPTY_PATH_REFUSED.store(true, Ordering::Relaxed);
+        link_anonymous(&f, &dir, c"named").unwrap();
+        assert_eq!(std::fs::read(d.join("named")).unwrap(), b"payload");
+        // an existing name is never replaced
+        assert_eq!(link_anonymous(&f, &dir, c"named").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        EMPTY_PATH_REFUSED.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
