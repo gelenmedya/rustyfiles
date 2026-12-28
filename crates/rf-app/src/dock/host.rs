@@ -162,6 +162,7 @@ pub struct Prefs {
     /// The islands' corner radius (logical px).
     pub radius: u8,
     pub edge_gap: u8,
+    pub side_margin: u8,
     /// The gap between the middle island's icons (logical px, issue 3197): the middle islands give their widths again.
     pub icon_gap: u8,
     /// How much the middle island icons grow under the pointer. Kept here so a change redraws them at once (issue 2431).
@@ -234,6 +235,7 @@ impl Prefs {
             popup_no_glass: app_theme && s.backdrop != crate::settings::BackdropPref::Glass,
             radius: s.dock_corner_radius,
             edge_gap: s.dock_edge_gap,
+            side_margin: s.dock_side_margin,
             icon_gap: s.dock_icon_gap,
             magnify: s.dock_hover(),
             // (what is not a colour, as a hand-edited "white", is the look's own colour)
@@ -348,7 +350,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.all_desktops != new.all_desktops || old.window_titles != new.window_titles || old.icon_gap != new.icon_gap,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.low != new.low || old.one_bar() != new.one_bar(),
+        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.side_margin != new.side_margin || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.low != new.low || old.one_bar() != new.one_bar(),
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
@@ -3656,6 +3658,8 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     host.settings_stamp = stamp;
     let ch = changes(&host.prefs, &new);
     let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
+    // (the islands move along the edge: a menu standing at an icon looks at the other axis only and would stay behind)
+    let side_moved = host.prefs.side_margin != new.side_margin;
     // (no island watches the app's theme: the dock is drawn again when it follows the theme or just stopped)
     // (nor is the other monitors' size part of the home environment, whose change is what redraws the views)
     let repaint = host.prefs.app_theme
@@ -3669,6 +3673,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let rehost = host.prefs.merge_left != new.merge_left;
     rf_win::dock::layout::set_radius(new.radius as f32);
     rf_win::dock::layout::set_edge_gap(new.edge_gap as f32);
+    rf_win::dock::layout::set_side_margin(new.side_margin as f32);
     // (before the middle islands give their widths again: `ch.apps`)
     rf_win::dock::layout::set_icon_gap(new.icon_gap as f32);
     super::thin::set_window_titles(new.window_titles);
@@ -3679,7 +3684,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     host.prefs = new.clone();
     let left = host.home().left.clone();
     crate::settings::apply_window_theme(cx);
-    if popup_changed {
+    if popup_changed || side_moved {
         // (an open panel keeps the surface it opened with: it opens again with the new one)
         let cause = rf_win::dock::panel::CloseCause::LayoutChanged;
         super::panel::close(cause, cx);
@@ -4711,7 +4716,16 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, side_margin: 12, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+    }
+
+    #[test]
+    fn a_new_side_margin_places_the_islands_again_and_leaves_the_size_and_the_band() {
+        let old = prefs(true, "");
+        let new = Prefs { side_margin: 0, ..old.clone() };
+        let ch = changes(&old, &new);
+        assert!(ch.side);
+        assert!(!ch.size && !ch.side_size && !ch.reserve);
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

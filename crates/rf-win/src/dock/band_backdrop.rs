@@ -1420,4 +1420,22 @@ mod tests {
         assert_eq!(blur_under_weights([0.0, 1360.0, f32::INFINITY, 1440.0], 0.8, Some(lg), Some(rg), DockEdge::Bottom), (0.0, 0.8, 0.0));
         assert_eq!(blur_under_weights([2480.0, f32::NEG_INFINITY, 2560.0, 1440.0], 0.8, Some(lg), Some(rg), DockEdge::Right), (0.0, 0.8, 0.0));
     }
+
+    #[test]
+    fn pill_wipe_clips_flush_side_islands_on_every_edge() {
+        let band = Rect::new(0, 0, 1920, 1080);
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+            let (lg, mw, rg) = match edge {
+                DockEdge::Bottom => (Rect::new(0, 1032, 300, 1080), Rect::new(660, 1008, 1260, 1080), Rect::new(1620, 1032, 1920, 1080)),
+                DockEdge::Top => (Rect::new(0, 0, 300, 48), Rect::new(660, 0, 1260, 72), Rect::new(1620, 0, 1920, 48)),
+                DockEdge::Left => (Rect::new(0, 0, 48, 200), Rect::new(0, 340, 72, 740), Rect::new(0, 880, 48, 1080)),
+                DockEdge::Right => (Rect::new(1872, 0, 1920, 200), Rect::new(1848, 340, 1920, 740), Rect::new(1872, 880, 1920, 1080)),
+            };
+            let full = [band.left as f32, band.top as f32, band.right as f32, band.bottom as f32];
+            let (l, m, r) = pill_wipe_effects(true, full, 24.0, Some((lg, lg)), Some(mw), Some((rg, rg)), edge);
+            assert_eq!(l.clip_rect, Some([0.0; 4]), "{edge:?} left");
+            assert_eq!(m.clip_rect, Some([0.0; 4]), "{edge:?} middle");
+            assert_eq!(r.clip_rect, Some([0.0; 4]), "{edge:?} right");
+        }
+    }
 }

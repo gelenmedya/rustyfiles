@@ -17,7 +17,9 @@
 //! * WHICH MONITOR A PANEL OPENS ON ([`panel_target`], [`panel_request`]): the monitor whose island was pressed; for the Windows
 //!   key, the monitor that has the pointer; one panel at a time over all monitors.
 
-use super::layout::{MARGIN_SIDE, MIN_GAP, Rect};
+#[cfg(test)]
+use super::layout::MARGIN_SIDE;
+use super::layout::{MIN_GAP, Rect, margin_side};
 use super::system::MonitorInfo;
 
 /// A monitor as the list of docks sees it.
@@ -248,7 +250,7 @@ pub fn content(primary: bool, w: &Wants) -> Content {
     if primary {
         return Content::HOME;
     }
-    let others = 2.0 * MARGIN_SIDE + 2.0 * MIN_GAP;
+    let others = 2.0 * margin_side() + 2.0 * MIN_GAP;
     // The order of giving way is the field, then the bell, then the middle island: the middle island is not asked to squeeze while
     // either of the others can still give room, so it is measured at its full width.
     let need_middle = w.middle;

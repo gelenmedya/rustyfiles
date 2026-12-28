@@ -83,8 +83,23 @@ static EDGE_GAP_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 pub fn margin_bottom() -> f32 { f32::from_bits(EDGE_GAP_BITS.load(std::sync::atomic::Ordering::Relaxed)) }
 /// Sets that distance (logical px, 0 to 16).
 pub fn set_edge_gap(g: f32) { EDGE_GAP_BITS.store(g.clamp(0.0, 16.0).to_bits(), std::sync::atomic::Ordering::Relaxed); }
-/// Distance of the left and the right island from the work area's left and right edge, logical px.
+/// Distance of the left and the right island from the work area's left and right edge when nothing else is chosen, logical px.
 pub const MARGIN_SIDE: f32 = 12.0;
+/// The least and the most distance Settings > Dock > "Side margins" can choose, logical px (issue 6674).
+pub const SIDE_MARGIN_RANGE: (f32, f32) = (0.0, 32.0);
+static SIDE_MARGIN_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4140_0000); // 12.0
+/// The chosen distance of the outer islands from the screen's two ends along the Dock's edge, logical px (issue 6674):
+/// `MARGIN_SIDE` unless chosen. At 0 both outer islands sit flush with the screen edges. The dock's size does not depend on it
+/// (`size_live::fit_to_width` counts `MARGIN_SIDE`): on a narrow screen a wider margin gives way instead ([`side_inset`]).
+pub fn margin_side() -> f32 { f32::from_bits(SIDE_MARGIN_BITS.load(std::sync::atomic::Ordering::Relaxed)) }
+/// Sets that distance (logical px, kept inside [`SIDE_MARGIN_RANGE`]).
+pub fn set_side_margin(m: f32) { SIDE_MARGIN_BITS.store(m.clamp(SIDE_MARGIN_RANGE.0, SIDE_MARGIN_RANGE.1).to_bits(), std::sync::atomic::Ordering::Relaxed); }
+/// The side margin in device px where the islands leave `spare` px for the two ends together. What a chosen margin has above
+/// `MARGIN_SIDE` gives way when there is less than that: the side islands are never squeezed, so they would meet.
+fn side_inset(side_margin: f32, scale: f32, spare: i32) -> i32 {
+    let own = px(side_margin.min(MARGIN_SIDE), scale);
+    px(side_margin, scale).min((spare / 2).max(own))
+}
 /// The least gap kept between two neighbouring islands, logical px (the middle island gives way when the screen is too narrow).
 pub const MIN_GAP: f32 = 8.0;
 /// The middle island (the dock).
@@ -193,7 +208,7 @@ pub struct Islands {
 }
 
 /// The rectangles for a work area. All three bottoms are `MARGIN_BOTTOM` above the work area's bottom; the left island sits
-/// `MARGIN_SIDE` from the work area's left edge, the right one the same from the right edge, the middle one is centred on the work
+/// [`margin_side`] from the work area's left edge, the right one the same from the right edge, the middle one is centred on the work
 /// area. When the three do not fit (a narrow screen, a long search field) the middle one is squeezed (its width shrinks and it is
 /// shifted off the centre as far as needed) so that `MIN_GAP` stays between neighbours; the side ones are never squeezed. The
 /// middle island's width is never negative.
@@ -211,11 +226,15 @@ pub fn side_height(tall: bool) -> f32 {
 /// [`islands`] with side islands `side_height` units high (see [`side_height`]). Nothing else moves: the bottoms stay on one line, the
 /// widths and the gaps are the same, so a taller side island only reaches higher.
 pub fn islands_with(work: Rect, scale: f32, widths: Widths, side_height: f32) -> Islands {
+    islands_with_side(work, scale, widths, side_height, margin_side())
+}
+
+fn islands_with_side(work: Rect, scale: f32, widths: Widths, side_height: f32, side_margin: f32) -> Islands {
     let bottom = work.bottom - px(margin_bottom(), scale);
     let (lw, mw, rw) = (px(widths.left, scale).max(0), px(widths.middle, scale).max(0), px(widths.right, scale).max(0));
     let (sh, mh) = (px(side_height, scale), px(MIDDLE_HEIGHT, scale));
-    let side = px(MARGIN_SIDE, scale);
     let gap = px(MIN_GAP, scale);
+    let side = side_inset(side_margin, scale, work.width() - lw - rw - 2 * gap - mw.min(mh));
 
     let left = Rect::from_xywh(work.left + side, bottom - sh, lw, sh);
     let right = Rect::from_xywh(work.right - side - rw, bottom - sh, rw, sh);
@@ -230,14 +249,16 @@ pub fn islands_with(work: Rect, scale: f32, widths: Widths, side_height: f32) ->
     Islands { left, middle, right }
 }
 
-fn islands_sized_cross(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, side_base: f32, apps_left: bool, left_centred: Option<f32>, merge_left: bool) -> Islands {
+fn islands_sized_cross(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, side_base: f32, apps_left: bool, left_centred: Option<f32>, merge_left: bool, side_margin: f32) -> Islands {
     let bottom = work.bottom - px(margin_bottom(), scale);
     let (lw, mw, rw) = (px(widths.left, side_scale).max(0), px(widths.middle, scale).max(0), px(widths.right, side_scale).max(0));
     let mh = px(MIDDLE_HEIGHT, scale);
     let own_sh = px(side_base, side_scale);
     let sh = if side_tall { own_sh.max(mh) } else { own_sh };
-    let side = px(MARGIN_SIDE, scale);
     let gap = px(MIN_GAP, scale);
+    // (the shared island of the two-island layout has a neighbour at one end only)
+    let sides = if merge_left { rw + gap } else { lw + rw + 2 * gap };
+    let side = side_inset(side_margin, scale, work.width() - sides - mw.min(mh));
 
     // In the two-island layout the leading row uses the app island's scale and needs no separate gap (issue 1939).
     let left = Rect::from_xywh(work.left + side, bottom - sh, if merge_left { 0 } else { lw }, if merge_left { 0 } else { sh });
@@ -288,7 +309,7 @@ fn islands_sized_cross(work: Rect, scale: f32, side_scale: f32, widths: Widths, 
 /// (`px(MIDDLE_HEIGHT, scale)`) while never shrinking below their own scaled height (`px(SIDE_HEIGHT, side_scale)`). When
 /// `side_scale == scale`, this matches [`islands_with`] pixel for pixel.
 pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool) -> Islands {
-    islands_sized_cross(work, scale, side_scale, widths, side_tall, SIDE_HEIGHT, false, None, false)
+    islands_sized_cross(work, scale, side_scale, widths, side_tall, SIDE_HEIGHT, false, None, false, margin_side())
 }
 
 /// Place the three islands along an edge. Widths are lengths along that edge.
@@ -350,12 +371,16 @@ pub fn two_islands_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widt
 }
 
 fn sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>, merge_left: bool) -> Islands {
+    sized_on_edge_with_side(work, scale, side_scale, widths, side_tall, edge, apps_left, left_centred, merge_left, margin_side())
+}
+
+fn sized_on_edge_with_side(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>, merge_left: bool, side_margin: f32) -> Islands {
     let side_base = if edge.is_vertical() && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
     let at_least_middle = side_tall && !edge.is_vertical();
     let flat = !edge.is_vertical();
-    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && flat, left_centred.filter(|_| flat), merge_left);
+    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && flat, left_centred.filter(|_| flat), merge_left, side_margin);
     Islands {
         left: edge_axes_back(layout.left, edge),
         middle: edge_axes_back(layout.middle, edge),
@@ -380,13 +405,17 @@ pub fn joined(islands: Islands, edge: DockEdge) -> Islands {
 
 /// Like [`joined`], then centres the combined `[left, middle, right]` pill along `area` (clamped inside the outer margins).
 pub fn joined_centred(islands: Islands, area: Rect, scale: f32, edge: DockEdge) -> Islands {
+    joined_centred_with_side(islands, area, scale, edge, margin_side())
+}
+
+fn joined_centred_with_side(islands: Islands, area: Rect, scale: f32, edge: DockEdge, side_margin: f32) -> Islands {
     let j = joined(islands, edge);
     let a = edge_axes(area, edge);
     let l = edge_axes(j.left, edge);
     let m = edge_axes(j.middle, edge);
     let r = edge_axes(j.right, edge);
     let total = l.width() + m.width() + r.width();
-    let side = px(MARGIN_SIDE, scale);
+    let side = side_inset(side_margin, scale, a.width() - total);
     let min_x = a.left + side;
     let max_x = (a.right - side - total).max(min_x);
     let start = (a.left + (a.width() - total) / 2).clamp(min_x, max_x);
@@ -1136,5 +1165,114 @@ mod tests {
         assert!(sec.left.left >= secondary.left && sec.right.right <= secondary.right);
         assert!(sec.left.right + px(MIN_GAP, 0.85) <= sec.middle.left);
         assert!(sec.middle.right + px(MIN_GAP, 0.85) <= sec.right.left);
+    }
+
+    #[test]
+    fn side_margin_moves_outer_islands_on_every_edge_and_stays_inside_monitor() {
+        assert_eq!(margin_side(), MARGIN_SIDE);
+        assert!((SIDE_MARGIN_RANGE.0..=SIDE_MARGIN_RANGE.1).contains(&MARGIN_SIDE));
+
+        // (room for every margin on the short edges too: what a tight one does is the next test)
+        let areas = [Rect::new(0, 0, 1920, 1200), Rect::new(-1920, 0, 0, 1200)];
+        for work in areas {
+            for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+                for scale in [1.0, 1.25, 1.5] {
+                    // Default side margin matches the existing public functions pixel for pixel.
+                    let default_i = islands_on_edge(work, scale, W, SIDE_HEIGHT, edge);
+                    let explicit_12 = sized_on_edge_with_side(work, scale, scale, W, false, edge, false, None, false, 12.0);
+                    assert_eq!(explicit_12, default_i, "{work:?} {edge:?} {scale}");
+
+                    for margin in [0.0, 4.0, 12.0, 32.0] {
+                        let i = sized_on_edge_with_side(work, scale, scale, W, false, edge, false, None, false, margin);
+                        let a = edge_axes(work, edge);
+                        let l = edge_axes(i.left, edge);
+                        let m = edge_axes(i.middle, edge);
+                        let r = edge_axes(i.right, edge);
+                        let side_px = px(margin, scale);
+                        assert_eq!(l.left, a.left + side_px, "{work:?} {edge:?} {scale} {margin}");
+                        assert_eq!(r.right, a.right - side_px, "{work:?} {edge:?} {scale} {margin}");
+                        assert!(l.right + px(MIN_GAP, scale) <= m.left);
+                        assert!(m.right + px(MIN_GAP, scale) <= r.left);
+                        assert!(work.covers(&i.left) && work.covers(&i.middle) && work.covers(&i.right));
+
+                        let p = placements_on_edge(&i, work, scale, false, edge);
+                        for pl in [p.left, p.middle, p.right] {
+                            assert!(work.covers(&pl.window), "{edge:?} {scale} {margin}: {pl:?}");
+                            assert!(pl.margins().iter().all(|&v| v >= 0), "{edge:?} {scale} {margin}: {:?}", pl.margins());
+                            let [gx, gy, gw, gh] = pl.glass_in_window();
+                            let parts = super::super::hit::parts([gx, gy, gw, gh], radius(), &[], pl.window.width(), pl.window.height());
+                            assert!(!parts.is_empty());
+                        }
+                    }
+
+                    // Merged left layout honours side margin at 0 and 32.
+                    for margin in [0.0, 32.0] {
+                        let merged = sized_on_edge_with_side(work, scale, scale, W, false, edge, false, None, true, margin);
+                        let a = edge_axes(work, edge);
+                        let m = edge_axes(merged.middle, edge);
+                        let r = edge_axes(merged.right, edge);
+                        let side_px = px(margin, scale);
+                        assert_eq!(r.right, a.right - side_px, "merged {edge:?} {scale} {margin}");
+                        assert!(m.left >= a.left + side_px, "merged {edge:?} {scale} {margin}");
+                        assert!(m.right + px(MIN_GAP, scale) <= r.left, "merged {edge:?} {scale} {margin}");
+                        assert!(growth_room_on_edge(&merged, scale, edge) >= 0);
+                        // On a narrow edge, or when apps sit on the left, the merged island starts at the side margin.
+                        let merged_left = sized_on_edge_with_side(work, scale, scale, W, false, edge, true, None, true, margin);
+                        let ml = edge_axes(merged_left.middle, edge);
+                        if !edge.is_vertical() {
+                            assert_eq!(ml.left, a.left + side_px, "merged apps_left {edge:?} {scale} {margin}");
+                        }
+                    }
+                }
+            }
+        }
+
+        // Narrow screen with large side margin squeezes only the middle island without overlap.
+        let narrow = Rect::new(0, 0, 1000, 700);
+        let sq = islands_with_side(narrow, 1.0, W, SIDE_HEIGHT, 32.0);
+        assert_eq!(sq.left.left, 32);
+        assert_eq!(sq.right.right, 968);
+        assert_eq!(sq.middle.left, 32 + 330 + 8);
+        assert_eq!(sq.middle.right, 968 - 280 - 8);
+        assert!(sq.middle.width() >= 0);
+
+        // One island (Start is part of the middle one there, as the host lays it out): centred, and never past the side margin.
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+            let work = if edge.is_vertical() { Rect::new(0, 0, 800, 1200) } else { Rect::new(0, 0, 1200, 800) };
+            for (margin, ends) in [(0.0, 4), (32.0, 36)] {
+                let i = sized_on_edge_with_side(work, 1.0, 1.0, W, true, edge, false, None, true, margin);
+                let c = joined_centred_with_side(i, work, 1.0, edge, margin);
+                // (the left island is empty there: the pill begins with the middle one)
+                let (a, m, r) = (edge_axes(work, edge), edge_axes(c.middle, edge), edge_axes(c.right, edge));
+                assert_eq!((m.left - a.left, m.right, a.right - r.right), (ends, r.left, ends), "{edge:?} {margin}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_side_margin_gives_way_before_the_side_islands_meet() {
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+            let work = |len: i32| if edge.is_vertical() { Rect::new(0, 0, 720, len) } else { Rect::new(0, 0, len, 720) };
+            let lay = |len: i32, scale: f32, w: Widths, margin: f32| sized_on_edge_with_side(work(len), scale, scale, w, false, edge, false, None, false, margin);
+
+            // Side islands that only just fit at the dock's own margin (launchers beside a search field, a full tray): 32 is 12 there.
+            for right in [472.0, 448.0] {
+                let w = Widths { left: 500.0, middle: 600.0, right };
+                let i = lay(1280, 1.25, w, 32.0);
+                assert_eq!(i, lay(1280, 1.25, w, MARGIN_SIDE), "{edge:?} {right}");
+                assert!(edge_axes(i.left, edge).right < edge_axes(i.right, edge).left, "{edge:?} {right}");
+            }
+
+            // Room for a part of it: both ends give the same, and an icon's room is left in the middle.
+            let i = lay(1000, 1.0, Widths { left: 330.0, middle: 600.0, right: 540.0 }, 32.0);
+            let (a, l, m, r) = (edge_axes(work(1000), edge), edge_axes(i.left, edge), edge_axes(i.middle, edge), edge_axes(i.right, edge));
+            assert_eq!((l.left - a.left, a.right - r.right, m.width()), (21, 21, 72), "{edge:?}");
+
+            // The dock's own margin and less are taken as they are, however narrow the screen.
+            for margin in [0.0, 4.0, 12.0] {
+                let l = edge_axes(lay(600, 1.0, W, margin).left, edge);
+                assert_eq!(l.left - edge_axes(work(600), edge).left, margin as i32, "{edge:?} {margin}");
+            }
+        }
     }
 }

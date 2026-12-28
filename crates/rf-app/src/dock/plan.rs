@@ -220,8 +220,8 @@ fn width_without_logo(search: rf_win::dock::monitors::Search) -> f32 {
 /// right island's width, the middle island's width and the left island's width WITH the line. When the answer is no (a narrow display,
 /// a big dock size, many icons) the weather is the picture and the temperature, as before, and the icons keep their size.
 pub fn condition_line_fits(display_units: f32, right_units: f32, middle_units: f32, left_units_with_line: f32) -> bool {
-    use rf_win::dock::layout::{MARGIN_SIDE, MIN_GAP};
-    let others = 2.0 * MARGIN_SIDE + 2.0 * MIN_GAP + right_units + left_units_with_line;
+    use rf_win::dock::layout::{margin_side, MIN_GAP};
+    let others = 2.0 * margin_side() + 2.0 * MIN_GAP + right_units + left_units_with_line;
     display_units - others >= middle_units.max(MIN_MIDDLE_ROOM)
 }
 

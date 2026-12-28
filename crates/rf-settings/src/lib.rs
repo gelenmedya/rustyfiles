@@ -2633,6 +2633,9 @@ pub struct Settings {
     /// The distance of the islands from the edge the dock stands at, in logical px (0 to 16; issue 4359). 4 is the dock's own;
     /// 0 stands flush with the screen edge.
     pub dock_edge_gap: u8,
+    /// The distance of the outer islands from the screen's two ends along the Dock's edge, in logical px (0 to 32; issue 6674).
+    /// 12 is the dock's own (`MARGIN_SIDE`); 0 sits flush with the screen edges.
+    pub dock_side_margin: u8,
     /// The gap between two icons of the middle island in logical px (issue 3197). 10 is the dock's own, so nothing changes for
     /// anyone who does not choose another.
     pub dock_icon_gap: u8,
@@ -3540,6 +3543,7 @@ impl Default for Settings {
             dock_lock_icons: false,
             dock_corner_radius: 24,
             dock_edge_gap: 4,
+            dock_side_margin: 12,
             dock_icon_gap: 10,
             dock_preview_size: 100,
             dock_preview_open_ms: 80,

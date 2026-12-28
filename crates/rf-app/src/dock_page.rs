@@ -261,6 +261,16 @@ fn dock_rows() -> Vec<Entry> {
             Control::Pick(|s| s.dock_edge_gap, |s, v| s.dock_edge_gap = v, edge_gap_choices),
         ),
         e(
+            "dock-side-margin",
+            "dock_side_margin",
+            Dock,
+            dock,
+            L::MoveHorizontal,
+            t!("Yan kenar boşluğu"),
+            Some(t!("Dıştaki adaların ekranın iki ucundan uzaklığı. 0'da adalar ekranın uçlarına bitişik durabilir.")),
+            Control::Pick(|s| s.dock_side_margin, |s, v| s.dock_side_margin = v, side_margin_choices),
+        ),
+        e(
             "dock-all-monitors",
             "dock_all_monitors",
             Dock,
@@ -2294,6 +2304,18 @@ fn edge_gap_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Kenara bitişik").into()), (2, "2 px".into()), (4, t!("Varsayılan").into()), (8, "8 px".into()), (12, "12 px".into()), (16, "16 px".into())]
 }
 
+fn side_margin_choices() -> Vec<(u8, String)> {
+    vec![
+        (0, t!("Kenara bitişik").into()),
+        (4, "4 px".into()),
+        (8, "8 px".into()),
+        (12, format!("12 px ({})", t!("Varsayılan"))),
+        (16, "16 px".into()),
+        (24, "24 px".into()),
+        (32, "32 px".into()),
+    ]
+}
+
 /// The gap between the dock's icons (issue 3197): 10 is the dock's own.
 fn icon_gap_choices() -> Vec<(u8, String)> {
     vec![(4, t!("Dar").into()), (10, t!("Varsayılan").into()), (16, t!("Geniş").into()), (24, t!("Çok geniş").into())]
@@ -2819,7 +2841,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
+        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_side_margin", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city", "dock_weather_colors"]);

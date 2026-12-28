@@ -523,8 +523,10 @@ pub mod dock {
         }
         pub fn set_radius(_r: f32) {}
         pub fn set_edge_gap(_g: f32) {}
+        pub fn set_side_margin(_m: f32) {}
         pub fn set_icon_gap(_g: f32) {}
         pub fn margin_bottom() -> f32 { 4.0 }
+        pub fn margin_side() -> f32 { 12.0 }
     }
     pub mod magnify {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

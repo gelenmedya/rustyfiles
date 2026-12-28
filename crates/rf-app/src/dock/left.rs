@@ -119,8 +119,8 @@ struct ResizeDrag {
 
 /// Maximum non-overlapping left-island length (dock units) that keeps `MIN_GAP` beside the middle and right islands.
 fn max_left_width(display_units: f32, right_units: f32, middle_units: f32, min_width: f32) -> f32 {
-    use rf_win::dock::layout::{MARGIN_SIDE, MIN_GAP};
-    let reserved = 2.0 * MARGIN_SIDE + 2.0 * MIN_GAP + right_units + middle_units;
+    use rf_win::dock::layout::{margin_side, MIN_GAP};
+    let reserved = 2.0 * margin_side() + 2.0 * MIN_GAP + right_units + middle_units;
     (display_units - reserved).max(min_width)
 }
 

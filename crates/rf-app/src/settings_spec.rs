@@ -392,6 +392,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_side_tall", Some(Dock), Top),
     p("dock_position", Some(Dock), Top),
     p("dock_edge_gap", Some(Dock), Top),
+    p("dock_side_margin", Some(Dock), Top),
     p("dock_all_monitors", Some(Dock), Top),
     p("dock_apps_where", Some(Dock), Child),
     p("dock_pins_main_only", Some(Dock), Child),

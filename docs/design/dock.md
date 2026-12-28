@@ -209,8 +209,9 @@ pointer pushed to the screen's edge without aiming lands in that room: a right c
 under an island. So the setting has one more window of the same kind per dock (`gaps::under`): along the edge from the first
 island's glass to the last one's, across it from where the glass ends to the edge of the area the islands were placed in. That is
 the monitor's edge while the dock has hidden Windows' taskbar, and the taskbar's top while the taskbar is there, so the strip never
-lies on the taskbar. It stops at the outer islands: the 12 px beside them and the screen's corners (Start, Show desktop) are as
-before. A right click in the strip under an icon opens the Dock's menu, not the icon's.
+lies on the taskbar. It stops at the outer islands: the side margins beside them (12 px unless Settings says otherwise)
+and the screen's corners (Start, Show desktop) are as before. A right click in the strip under an icon opens the Dock's menu, not
+the icon's.
 
 A DRAG GOES THROUGH. A file dragged over a gap or the strip lands on what is behind it, as with the setting off: the desktop when
 nothing else is there. A drag finds its target by the window under the pointer and these windows are no drop targets, so while a
