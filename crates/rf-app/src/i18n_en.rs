@@ -1,6 +1,9 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Eksik kareler", "Missing frames"),
+    ("Görüntü dizilerini grupla", "Group image sequences"),
+    ("Yolu kopyala kare aralıklarını içerir. Sürükleme tüm kareleri kapsar. Diğer dosya işlemleri yalnızca ilk kareye uygulanır.", "Copy path includes frame ranges. Dragging includes all frames. Other file actions apply to the first frame only."),
     ("Win+. ile rustyfiles emoji panelini aç", "Open the rustyfiles emoji panel with Win+."),
     ("rustyfiles çalışırken Dosya Gezgini ile birlikte de kullanabilirsiniz. Pano geçmişini açmaz.", "Works while rustyfiles is running, including alongside File Explorer. Does not turn on clipboard history."),
     ("Emoji ekledikten sonra paneli açık tut", "Keep the emoji panel open after inserting"),

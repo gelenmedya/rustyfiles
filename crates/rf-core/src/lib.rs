@@ -7,6 +7,7 @@ pub mod elf;
 pub mod entry;
 pub mod filediff;
 pub mod format;
+pub mod frames;
 pub mod history;
 pub mod hotkey;
 pub mod media_duration;
