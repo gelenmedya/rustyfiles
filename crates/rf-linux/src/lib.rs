@@ -37,6 +37,7 @@ pub mod platform;
 pub mod propcols;
 pub mod recent;
 pub mod search;
+pub mod servicemenus;
 mod stubs;
 pub mod thumbnails;
 
