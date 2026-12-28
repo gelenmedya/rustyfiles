@@ -784,6 +784,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("cursor_blur_speed", Some(HyperMouse), Child),
     p("cursor_blur_hide", Some(HyperMouse), Child),
     p("cursor_shake", Some(HyperMouse), Top),
+    p("cursor_shake_ease", Some(HyperMouse), Child),
     // 1.10 Add-on store
     p("addons_auto_update", Some(AddonStore), Top),
     p("addons_in_start", Some(AddonStore), Top),
@@ -1495,6 +1496,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("cursor_blur_speed", "Başlangıç hızı", Shown::Name),
     ("cursor_blur_hide", "Hızlıyken gerçek imleci gizle", Shown::Switch),
     ("cursor_shake", "Sallayınca imleci büyüt", Shown::Switch),
+    ("cursor_shake_ease", "Sallama hassasiyeti", Shown::Name),
     ("quick_search", "HyperSearch: tek kısayolla her şeyi ara", Shown::Switch),
     ("quick_search_bar", "Çubuk görünümü", Shown::Switch),
     ("quick_search_allow_fullscreen", "Tam ekran uygulamaların üzerinde aç", Shown::Switch),

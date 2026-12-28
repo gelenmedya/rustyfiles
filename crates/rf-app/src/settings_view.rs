@@ -3735,13 +3735,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // HyperMouse: the pointer's motion blur and shake to find, both drawn by the `--cursor-blur` helper (cursor_blur)
     part_at(v.len(), Sub::HyperMouse);
     v.push(cursor_blur_card(p, s, cx));
-    v.push(card(
-        p,
-        L::ScanEye,
-        t!("Sallayınca imleci büyüt"),
-        Some(t!("Mac'teki gibi: fareyi hızlıca sağa sola sallayınca imleç büyür, kaybolduğunda kolayca bulunur; durunca eski boyutuna döner.")),
-        sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v),
-    ));
+    v.push(cursor_shake_card(p, s, cx));
     // the season's decorations (seasonal.rs): the switch is always here; what it says follows the season an update turned on
     part_at(v.len(), Sub::GeneralSeasonal);
     v.push(card(
@@ -4817,6 +4811,47 @@ impl BlurKnob {
             BlurKnob::Speed => v.to_string(),
         }
     }
+}
+
+/// "Shake the pointer to make it bigger": the switch, and while it is on its sensitivity (steps reach the helper as the blur's do).
+fn cursor_shake_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    const SLIDER_ID: usize = 20;
+    let title = t!("Sallayınca imleci büyüt");
+    let desc = t!("Mac'teki gibi: fareyi hızlıca sağa sola sallayınca imleç büyür, kaybolduğunda kolayca bulunur; durunca eski boyutuna döner.");
+    let ease = t!("Sallama hassasiyeti");
+    let ease_desc = t!("Yüksek değerde küçük ve yavaş bir sallama da yeter; düşük değerde daha geniş ve hızlı sallamak gerekir.");
+    let toggle = sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v);
+    if !s.cursor_shake {
+        // (noted for the search while its row is not drawn, as the blur's sliders)
+        if collecting() {
+            note_setting(ease, Some(ease_desc));
+        }
+        return card(p, L::ScanEye, title, Some(desc), toggle);
+    }
+    let value = s.cursor_shake_ease.min(100);
+    let spec = SliderSpec {
+        id: SLIDER_ID,
+        max: 100,
+        big: 10,
+        get: std::rc::Rc::new(|cx| cx.global::<Settings>().cursor_shake_ease.min(100)),
+        apply: std::rc::Rc::new(|v, cx| {
+            if cx.global::<Settings>().cursor_shake_ease != v {
+                settings::update_live(cx, move |s| s.cursor_shake_ease = v.min(100));
+            }
+        }),
+        release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
+    };
+    let control = h_flex()
+        .gap_3()
+        .items_center()
+        .child(slider_for(spec, p, value, hg_focus(cx, SLIDER_ID), slider_dragged(cx, SLIDER_ID)))
+        .child(div().w(px(40.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(crate::i18n::pct(f32::from(value))))
+        .into_any_element();
+    shell(p)
+        .child(card_body(p, L::ScanEye, title.into(), Some(desc.into()), Some(toggle)))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(v_flex().py_1().child(sub(p, ease, Some(ease_desc), control)))
+        .into_any_element()
 }
 
 /// "Pointer motion blur": the switch, and while it is on its three sliders (see cursor_blur). With the Dock off this process owns the

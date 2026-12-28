@@ -51,13 +51,14 @@ fn owner(s: &Settings) -> bool {
 pub fn params(s: &Settings) -> Params {
     Params::parse(
         &format!(
-            "opacity={} length={} minspeed={} hide={} blur={} shake={}",
+            "opacity={} length={} minspeed={} hide={} blur={} shake={} shakeease={}",
             s.cursor_blur_opacity,
             s.cursor_blur_length,
             s.cursor_blur_speed,
             u8::from(s.cursor_blur_hide),
             u8::from(s.cursor_blur),
-            u8::from(s.cursor_shake)
+            u8::from(s.cursor_shake),
+            s.cursor_shake_ease
         ),
         Params::default(),
     )
@@ -237,9 +238,10 @@ mod tests {
         s.cursor_blur_opacity = 250;
         s.cursor_blur_length = 120;
         s.cursor_blur_speed = 40;
-        assert_eq!(params(&s).line(), "opacity=100 length=120 minspeed=40 hide=1 hidespeed=30 blur=0 shake=0");
+        assert_eq!(params(&s).line(), "opacity=100 length=120 minspeed=40 hide=1 hidespeed=30 blur=0 shake=0 shakeease=50");
         s.cursor_shake = true;
-        assert!(params(&s).shake && !params(&s).blur);
+        s.cursor_shake_ease = 80;
+        assert!(params(&s).shake && params(&s).shake_ease == 80 && !params(&s).blur);
         s.cursor_blur_hide = false;
         assert!(!params(&s).hide);
     }

@@ -51,14 +51,19 @@ pub struct Params {
     pub blur: bool,
     /// Shake to find: the pointer grows while the mouse is shaken, as on a Mac (see [`Shake`]; the user, 2026-12-13: "it gets lost").
     pub shake: bool,
+    /// How easily a shake is noticed, percent (0-100); see [`Shake::step`].
+    pub shake_ease: u8,
 }
+
+/// The shake's sensitivity as shipped, the middle of its slider.
+pub const SHAKE_EASE: u8 = 50;
 
 impl Default for Params {
     /// The Windhawk mod's defaults, the look the user picked: 50 %, 25 ms, about 29 cm/s, and the real pointer hidden above 30 cm/s.
     /// A short trail of dense copies reads as blur, a long one of fading copies as other pointers following. (35 % was tried, at the
     /// user's word; with the pointer hidden they wanted it "as visible as the mod's", 2026-12-13.)
     fn default() -> Self {
-        Params { opacity: 50, length: 25, min_speed: 29, hide: true, hide_speed: 30, blur: true, shake: false }
+        Params { opacity: 50, length: 25, min_speed: 29, hide: true, hide_speed: 30, blur: true, shake: false, shake_ease: SHAKE_EASE }
     }
 }
 
@@ -66,14 +71,15 @@ impl Params {
     /// The line the parent writes on the helper's stdin (without the newline).
     pub fn line(&self) -> String {
         format!(
-            "opacity={} length={} minspeed={} hide={} hidespeed={} blur={} shake={}",
+            "opacity={} length={} minspeed={} hide={} hidespeed={} blur={} shake={} shakeease={}",
             self.opacity,
             self.length,
             self.min_speed,
             u8::from(self.hide),
             self.hide_speed,
             u8::from(self.blur),
-            u8::from(self.shake)
+            u8::from(self.shake),
+            self.shake_ease
         )
     }
 
@@ -93,6 +99,7 @@ impl Params {
                 "hidespeed" => p.hide_speed = n.clamp(10, 120),
                 "blur" => p.blur = n != 0,
                 "shake" => p.shake = n != 0,
+                "shakeease" => p.shake_ease = n.min(100),
                 _ => {}
             }
         }
@@ -107,6 +114,7 @@ impl Params {
             | (u64::from(self.hide_speed) << 32)
             | (u64::from(self.blur) << 40)
             | (u64::from(self.shake) << 41)
+            | (u64::from(self.shake_ease) << 48)
     }
 
     fn unpack(v: u64) -> Params {
@@ -118,6 +126,7 @@ impl Params {
             hide_speed: (v >> 32) as u8,
             blur: (v >> 40) & 1 != 0,
             shake: (v >> 41) & 1 != 0,
+            shake_ease: (v >> 48) as u8,
         }
     }
 }
@@ -331,70 +340,65 @@ pub struct BoxRect {
     pub h: i32,
 }
 
-/// Shake to find, as on a Mac: the mouse shaken back and forth, quickly, a few times. A turn of the pointer counts when the leg before it
-/// was at least 80 px (at 100 %) and took at most `LEG_TIME`; six turns on one axis within `WINDOW` is a shake: a second of shaking, not
-/// a quick wiggle (three turns of 40 px, then four of 60 px, set it off too early, the user said twice on 2026-12-13). A fast fling goes one
-/// way and has no turns; moving to and fro while working has slower or shorter legs.
+/// Shake to find, as on a Mac: the mouse shaken back and forth, quickly, a few times. What tells a shake from other movement is how far
+/// the pointer went within the last `WINDOW` against the size of the area it stayed in: a fling covers its area once, moving to a target
+/// and back twice, a shake many times over. Lengths and speeds are measured in the screen's shorter side, so the same movement across the
+/// picture counts the same at every resolution and display scale. (It was six turns of at least 80 px before: a couple of millimetres of
+/// hand movement with a 1600 DPI mouse, so quick small moves set it off.)
+#[derive(Default)]
 pub struct Shake {
-    last: Option<(f32, f32)>,
     /// Seconds since the detector started (only differences of it are used).
     clock: f32,
-    /// Per axis: the way the pointer goes now (-1, 0, 1), how far it has gone that way, and since when.
-    dir: [i8; 2],
-    leg: [f32; 2],
-    leg_start: [f32; 2],
-    /// Per axis: when the counted turns were, within `WINDOW`.
-    turns: [Vec<f32>; 2],
-}
-
-impl Default for Shake {
-    fn default() -> Self {
-        Shake { last: None, clock: 0.0, dir: [0; 2], leg: [0.0; 2], leg_start: [0.0; 2], turns: [Vec::with_capacity(16), Vec::with_capacity(16)] }
-    }
+    /// Where the pointer was and when, within `WINDOW`, the oldest first; only the places it moved to.
+    path: std::collections::VecDeque<(f32, f32, f32)>,
 }
 
 impl Shake {
-    const WINDOW: f32 = 1.2;
-    const LEG_TIME: f32 = 0.3;
-    const TURNS: usize = 6;
+    const WINDOW: f32 = 0.8;
+    /// At the middle sensitivity: the area must be this wide, the path this many times as long as the area, ...
+    const AREA: f32 = 0.12;
+    const TIMES: f32 = 4.5;
+    /// ... and the pointer this fast for the weakest and for the strongest shake (screen sides a second).
+    const SPEED: (f32, f32) = (1.2, 4.5);
+    /// How strong the weakest shake is.
+    const WEAKEST: f32 = 0.2;
 
     pub fn reset(&mut self) {
-        self.last = None;
-        self.dir = [0; 2];
-        self.leg = [0.0; 2];
-        self.turns.iter_mut().for_each(Vec::clear);
+        self.path.clear();
     }
 
-    /// One frame: the pointer is at `pos`, `dt` seconds after the last, on a monitor of `dpi`. Whether it is being shaken.
-    pub fn step(&mut self, pos: (i32, i32), dt: f32, dpi: u32) -> bool {
+    /// One frame: the pointer is at `pos`, `dt` seconds after the last, on a monitor whose shorter side is `side` px. How hard it is being
+    /// shaken: 0 for not at all, up to 1. `ease` is the sensitivity (0-100, 50 as shipped): each 25 more halve the area a shake needs, and
+    /// lower the speed and the number of turns less than that.
+    pub fn step(&mut self, pos: (i32, i32), dt: f32, side: i32, ease: u8) -> f32 {
         self.clock += dt.max(0.0);
         let p = (pos.0 as f32, pos.1 as f32);
-        let min_leg = 80.0 * dpi.max(1) as f32 / 96.0;
-        if let Some(l) = self.last {
-            let d = [p.0 - l.0, p.1 - l.1];
-            for a in 0..2 {
-                if d[a].abs() < 0.5 {
-                    continue;
-                }
-                let way: i8 = if d[a] > 0.0 { 1 } else { -1 };
-                if self.dir[a] == way {
-                    self.leg[a] += d[a].abs();
-                } else {
-                    if self.dir[a] != 0 && self.leg[a] >= min_leg && self.clock - self.leg_start[a] <= Self::LEG_TIME {
-                        self.turns[a].push(self.clock);
-                    }
-                    self.dir[a] = way;
-                    self.leg[a] = d[a].abs();
-                    self.leg_start[a] = self.clock;
-                }
-            }
+        if self.path.back().is_none_or(|&(_, x, y)| (x, y) != p) {
+            self.path.push_back((self.clock, p.0, p.1));
         }
-        self.last = Some(p);
         let since = self.clock - Self::WINDOW;
-        for t in &mut self.turns {
-            t.retain(|&at| at >= since);
+        while self.path.front().is_some_and(|&(at, _, _)| at < since) {
+            self.path.pop_front();
         }
-        self.turns.iter().any(|t| t.len() >= Self::TURNS)
+        let Some(&(_, x, y)) = self.path.front() else { return 0.0 };
+        let (mut l, mut t, mut r, mut b, mut went, mut last) = (x, y, x, y, 0.0f32, (x, y));
+        for &(_, x, y) in &self.path {
+            (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+            went += (x - last.0).hypot(y - last.1);
+            last = (x, y);
+        }
+        let side = side.max(1) as f32;
+        let area = (r - l).hypot(b - t) / side;
+        let went = went / side;
+        let harder = 2f32.powf((f32::from(SHAKE_EASE) - f32::from(ease.min(100))) / 25.0);
+        let slowest = Self::SPEED.0 * harder.sqrt();
+        let fastest = Self::SPEED.1 * harder.sqrt();
+        let speed = went / Self::WINDOW;
+        if area < Self::AREA * harder || went < Self::TIMES * harder.powf(0.25) * area || speed < slowest {
+            return 0.0;
+        }
+        let u = ((speed - slowest) / (fastest - slowest)).min(1.0);
+        Self::WEAKEST + (1.0 - Self::WEAKEST) * u
     }
 }
 
@@ -462,62 +466,61 @@ impl Shapes {
     }
 }
 
-/// How many times its size the pointer grows to while shaken.
+/// How many times its size the pointer grows to while shaken hard.
 pub const SHAKE_SCALE: f32 = 3.5;
 
-/// The pointer's size while it is shaken, on a spring (the user asked for one, 2026-12-13): it springs up past [`SHAKE_SCALE`] and settles
-/// there while the shaking goes on and for `HOLD` after, then springs back, dipping a little under its size before it settles.
+/// The pointer's size while it is shaken, as on a Mac: it grows for as long as the shaking goes on, further the harder it is, so a short
+/// wiggle hardly shows; it stays for `HOLD` after and then shrinks back. The size follows on a spring without a swing, so it never jumps.
+#[derive(Default)]
 pub struct Grow {
-    scale: f32,
-    /// How fast the scale changes now, a second.
+    /// How far grown the pointer should be: 0 its own size, 1 `SHAKE_SCALE`.
+    level: f32,
+    /// How far it is, and how fast that changes, a second.
+    at: f32,
     speed: f32,
-    /// Where the spring pulls: `SHAKE_SCALE` or 1.
-    target: f32,
     calm: f32,
-}
-
-impl Default for Grow {
-    fn default() -> Self {
-        Grow { scale: 1.0, speed: 0.0, target: 1.0, calm: 0.0 }
-    }
 }
 
 impl Grow {
     const HOLD: f32 = 0.35;
-    /// The spring: stiffness, and damping at 0.6 of critical (2 * 0.6 * sqrt(STIFF)), so it goes about a tenth past the target once and
-    /// settles in a quarter of a second; less damping wobbled, more lost the spring.
-    const STIFF: f32 = 260.0;
-    const DAMP: f32 = 19.3;
+    /// Seconds from its own size to the full one while shaken, and back.
+    const RISE: f32 = 0.45;
+    const FALL: f32 = 0.25;
+    /// The spring: stiffness, and damping at critical (2 * sqrt(STIFF)): as quick as it can be without going past.
+    const STIFF: f32 = 400.0;
+    const DAMP: f32 = 40.0;
 
-    pub fn step(&mut self, dt: f32, shaking: bool) -> f32 {
+    /// One frame of `dt` seconds, shaken `strength` hard (0-1): how many times its own size the pointer is now.
+    pub fn step(&mut self, dt: f32, strength: f32) -> f32 {
         let dt = dt.clamp(0.0, 0.1);
-        if shaking {
+        if strength > 0.0 {
             self.calm = 0.0;
-            self.target = SHAKE_SCALE;
+            // (a shake that weakens shrinks the pointer slowly)
+            self.level = if self.level < strength { (self.level + dt / Self::RISE).min(strength) } else { (self.level - dt / Self::RISE / 2.0).max(strength) };
         } else {
             self.calm += dt;
             if self.calm > Self::HOLD {
-                self.target = 1.0;
+                self.level = (self.level - dt / Self::FALL).max(0.0);
             }
         }
         // in steps of at most 4 ms, so a slow frame does not make the spring jump
         let n = (dt / 0.004).ceil().max(1.0) as usize;
         let h = dt / n as f32;
         for _ in 0..n {
-            let pull = Self::STIFF * (self.target - self.scale) - Self::DAMP * self.speed;
+            let pull = Self::STIFF * (self.level - self.at) - Self::DAMP * self.speed;
             self.speed += pull * h;
-            self.scale += self.speed * h;
+            self.at = (self.at + self.speed * h).max(0.0);
         }
-        if self.target == 1.0 && (self.scale - 1.0).abs() < 0.003 && self.speed.abs() < 0.05 {
-            self.scale = 1.0;
+        if self.level == 0.0 && self.at < 0.002 {
+            self.at = 0.0;
             self.speed = 0.0;
         }
-        self.scale
+        1.0 + (SHAKE_SCALE - 1.0) * self.at
     }
 
-    /// Not at rest at its own size: grown, growing, or springing back.
+    /// Not at rest at its own size: grown, growing, or shrinking back.
     pub fn active(&self) -> bool {
-        self.target > 1.0 || self.scale != 1.0 || self.speed != 0.0
+        self.level > 0.0 || self.at > 0.0
     }
 }
 
@@ -528,7 +531,8 @@ pub fn picture_factor(loaded_w: i32, own_w: i32) -> f32 {
     loaded_w as f32 / own_w.max(1) as f32
 }
 
-/// `src` scaled by `f` into `out` (bilinear; premultiplied pixels stay premultiplied), the hotspot with it. `out`'s buffer is reused.
+/// `src` scaled by `f` into `out` (premultiplied pixels stay premultiplied), the hotspot with it: bilinear when it grows, and when it
+/// shrinks each pixel is the average of all it covers, so a big picture drawn small has no jagged edge. `out`'s buffer is reused.
 pub fn resample(src: &CursorImage, f: f32, out: &mut CursorImage) {
     let f = f.max(0.01);
     let (w, h) = (((src.w as f32 * f).round() as usize).max(1), ((src.h as f32 * f).round() as usize).max(1));
@@ -541,25 +545,126 @@ pub fn resample(src: &CursorImage, f: f32, out: &mut CursorImage) {
     if src.w == 0 || src.h == 0 {
         return;
     }
-    let at = |i: f32, n: usize| {
-        let v = ((i + 0.5) / f - 0.5).clamp(0.0, (n - 1) as f32);
-        let i0 = v.floor() as usize;
-        (i0, (i0 + 1).min(n - 1), v - i0 as f32)
+    // the pixels of the source an output pixel is made of, and how much of each
+    let reach = (1.0 / f).max(1.0);
+    let parts = |n: usize, m: usize| -> Vec<Vec<(usize, f32)>> {
+        (0..n)
+            .map(|i| {
+                let c = (i as f32 + 0.5) / f - 0.5;
+                let mut v: Vec<(usize, f32)> = Vec::new();
+                for j in (c - reach).ceil() as i32..=(c + reach).floor() as i32 {
+                    let a = 1.0 - (j as f32 - c).abs() / reach;
+                    if a > 0.0 {
+                        v.push((j.clamp(0, m as i32 - 1) as usize, a));
+                    }
+                }
+                let sum: f32 = v.iter().map(|p| p.1).sum();
+                v.iter_mut().for_each(|p| p.1 /= sum);
+                v
+            })
+            .collect()
     };
-    let mix = |a: u32, b: u32, t: f32| -> [f32; 4] {
-        let c = |px: u32, s: u32| ((px >> s) & 0xFF) as f32;
-        [24, 16, 8, 0].map(|s| c(a, s) * (1.0 - t) + c(b, s) * t)
-    };
-    for y in 0..h {
-        let (y0, y1, ty) = at(y as f32, src.h);
-        for x in 0..w {
-            let (x0, x1, tx) = at(x as f32, src.w);
-            let top = mix(src.px[y0 * src.w + x0], src.px[y0 * src.w + x1], tx);
-            let bottom = mix(src.px[y1 * src.w + x0], src.px[y1 * src.w + x1], tx);
-            let v: [u32; 4] = std::array::from_fn(|i| (top[i] * (1.0 - ty) + bottom[i] * ty).round().clamp(0.0, 255.0) as u32);
-            out.px[y * w + x] = (v[0] << 24) | (v[1] << 16) | (v[2] << 8) | v[3];
+    let (cols, rows) = (parts(w, src.w), parts(h, src.h));
+    // across first, then down
+    let mut wide = vec![[0f32; 4]; w * src.h];
+    for y in 0..src.h {
+        for (x, col) in cols.iter().enumerate() {
+            let o = &mut wide[y * w + x];
+            for &(j, a) in col {
+                let px = src.px[y * src.w + j].to_be_bytes();
+                (0..4).for_each(|c| o[c] += f32::from(px[c]) * a);
+            }
         }
     }
+    for (y, row) in rows.iter().enumerate() {
+        for x in 0..w {
+            let mut o = [0f32; 4];
+            for &(j, a) in row {
+                let px = &wide[j * w + x];
+                (0..4).for_each(|c| o[c] += px[c] * a);
+            }
+            out.px[y * w + x] = u32::from_be_bytes(o.map(|v| v.round().clamp(0.0, 255.0) as u8));
+        }
+    }
+}
+
+/// `src` drawn `f` times as large with its edges kept sharp, for a pointer that has no large picture (many pointer themes hold only the
+/// 32 px one, which plain scaling turns to a blur). A smooth enlargement knows where an edge runs but spreads it over a whole pixel of the
+/// source; here each value is pushed to the darker or the lighter side of its surroundings, so the edge is about one pixel wide again.
+/// Where the surroundings hardly differ (a soft shadow, a gradient) nothing is pushed, or it would get steps.
+pub fn enlarge(src: &CursorImage, f: f32) -> CursorImage {
+    let f = f.max(1.0);
+    // (one pixel of the source more on each side: the outer edge needs room to fall off)
+    let pad = f.ceil() as i32;
+    let (w, h) = ((src.w as f32 * f).round() as i32 + 2 * pad, (src.h as f32 * f).round() as i32 + 2 * pad);
+    let at = |x: i32, y: i32| -> [f32; 4] {
+        if x < 0 || y < 0 || x >= src.w as i32 || y >= src.h as i32 {
+            return [0.0; 4];
+        }
+        src.px[y as usize * src.w + x as usize].to_be_bytes().map(|v| f32::from(v) / 255.0)
+    };
+    // Mitchell and Netravali's cubic: round shapes without rings beside the edges
+    let cubic = |d: f32| {
+        let d = d.abs();
+        if d < 1.0 { (7.0 * d * d * d - 12.0 * d * d + 16.0 / 3.0) / 6.0 } else if d < 2.0 { (-7.0 / 3.0 * d * d * d + 12.0 * d * d - 20.0 * d + 32.0 / 3.0) / 6.0 } else { 0.0 }
+    };
+    let push = |v: f32, lo: f32, hi: f32| {
+        let range = hi - lo;
+        if range < 0.01 {
+            return v.clamp(lo, hi);
+        }
+        let u = ((range - 0.2) / 0.4).clamp(0.0, 1.0);
+        let steep = 1.0 + (f / 1.2 - 1.0).max(0.0) * u * u * (3.0 - 2.0 * u);
+        lo + range * (((v - lo) / range - 0.5) * steep + 0.5).clamp(0.0, 1.0)
+    };
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for oy in 0..h {
+        let sy = ((oy - pad) as f32 + 0.5) / f - 0.5;
+        for ox in 0..w {
+            let sx = ((ox - pad) as f32 + 0.5) / f - 0.5;
+            let (x0, y0) = (sx.floor() as i32, sy.floor() as i32);
+            // the sums for the opacity and for the colour (premultiplied), and the darkest and lightest of each around
+            let mut sum = [0f32; 4];
+            let (mut lo, mut hi) = ([1f32; 4], [0f32; 4]);
+            for y in y0 - 1..=y0 + 2 {
+                for x in x0 - 1..=x0 + 2 {
+                    let s = at(x, y);
+                    let k = cubic(sx - x as f32) * cubic(sy - y as f32);
+                    (0..4).for_each(|c| sum[c] += s[c] * k);
+                    (lo[0], hi[0]) = (lo[0].min(s[0]), hi[0].max(s[0]));
+                    // (a nearly clear pixel's own colour is not to be trusted)
+                    if s[0] > 0.3 {
+                        for c in 1..4 {
+                            let v = (s[c] / s[0]).min(1.0);
+                            (lo[c], hi[c]) = (lo[c].min(v), hi[c].max(v));
+                        }
+                    }
+                }
+            }
+            let a = push(sum[0], lo[0], hi[0]);
+            let mut o = [a, 0.0, 0.0, 0.0];
+            if sum[0] > 0.004 {
+                for c in 1..4 {
+                    let v = (sum[c] / sum[0]).clamp(0.0, 1.0);
+                    o[c] = a * if lo[c] <= hi[c] { push(v, lo[c], hi[c]) } else { v };
+                }
+            }
+            px.push(u32::from_be_bytes(o.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)));
+        }
+    }
+    let hot = |v: i32| ((v as f32 + 0.5) * f - 0.5).round() as i32 + pad;
+    CursorImage { w: w as usize, h: h as usize, hot_x: hot(src.hot_x), hot_y: hot(src.hot_y), px }.cropped()
+}
+
+/// The width of the largest picture in a pointer file (`.cur`, or an animated `.ani`'s first frame); `None` for a file that is neither.
+pub fn largest_picture(file: &[u8]) -> Option<i32> {
+    let cur = if file.starts_with(b"RIFF") { &file[file.windows(4).position(|w| w == b"icon")? + 8..] } else { file };
+    if cur.get(..2)? != [0, 0] || !matches!(cur.get(2..4)?, [1 | 2, 0]) {
+        return None;
+    }
+    let n = usize::from(u16::from_le_bytes([*cur.get(4)?, *cur.get(5)?]));
+    // (a width of 0 stands for 256)
+    (0..n).filter_map(|i| cur.get(6 + 16 * i)).map(|&w| if w == 0 { 256 } else { i32::from(w) }).max()
 }
 
 /// The pointer's picture, premultiplied BGRA (`0xAARRGGBB`), with its hotspot.
@@ -1015,7 +1120,7 @@ mod win {
                     let pos = (ci.ptScreenPos.x, ci.ptScreenPos.y);
                     let dpi = monitor_dpi(ci.ptScreenPos);
                     let fast = self.trail.step(pos, dt, threshold_px_per_s(f32::from(p.min_speed), dpi), p.length);
-                    let shaking = p.shake && self.shake.step(pos, dt, dpi);
+                    let shaking = if p.shake { self.shake.step(pos, dt, monitor_side(ci.ptScreenPos), p.shake_ease) } else { 0.0 };
                     let scale = self.grow.step(dt, shaking);
                     if self.grow.active() {
                         // Shaken: the real pointer hidden and drawn big in its place, until it has shrunk back. The big picture is taken
@@ -1182,6 +1287,13 @@ mod win {
         x
     }
 
+    /// The shorter side of the monitor at `pt`, in the pointer's pixels.
+    fn monitor_side(pt: POINT) -> i32 {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let r = unsafe { GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool().then_some(mi.rcMonitor);
+        r.map_or(1080, |r| (r.right - r.left).min(r.bottom - r.top))
+    }
+
     /// No trail now: a full-screen game or video, a presentation (Windows' own answer), or a program that covers its monitor and has
     /// hidden or caught the pointer (a borderless game, which Windows does not report as full screen).
     fn paused() -> bool {
@@ -1336,6 +1448,10 @@ mod win {
         (32672, "Person"),
     ];
 
+    fn is_standard(cursor: HCURSOR) -> bool {
+        SCHEME.iter().any(|(id, _)| unsafe { LoadCursorW(None, PCWSTR(usize::from(*id) as *const u16)) }.is_ok_and(|c| c == cursor))
+    }
+
     /// The file the user's scheme has for `cursor`, when it is one of Windows' standard pointers (the shared handle every program
     /// gets for it) and the scheme names a file for it.
     fn scheme_file(cursor: HCURSOR) -> Option<String> {
@@ -1346,12 +1462,18 @@ mod win {
     /// The shaken pointer's picture at its full grown size, and how many times the pointer's own size it is. Windows has no vector
     /// pointers, but a pointer file holds several sizes (the Windows scheme's: 32 to 128 px), so the file of the user's scheme is loaded
     /// again at the grown size: the 128 px image drawn down to 112 is sharp where the 32 px one scaled up was soft (the user asked for
-    /// it "vector", 2026-12-13). A pointer of a program's own, or one with no file, is drawn four times its size by Windows instead.
+    /// it "vector", 2026-12-13). A file with only smaller pictures, and a pointer of a program's own, is enlarged here with its edges
+    /// kept sharp ([`enlarge`]); a standard pointer with no file is drawn four times its size by Windows.
     fn big_picture(cursor: HCURSOR) -> Option<(CursorImage, f32)> {
         let seen = |img: &CursorImage| img.px.iter().any(|&px| px >> 24 != 0);
         let (w, _, _, _) = icon_info(cursor)?;
         let size = ((w as f32 * SHAKE_SCALE).round() as i32).clamp(1, 256);
-        if let Some(path) = scheme_file(cursor) {
+        let standard = is_standard(cursor);
+        let file = scheme_file(cursor);
+        if let Some(path) = file {
+            let largest = std::fs::read(&path).ok().and_then(|f| largest_picture(&f)).unwrap_or(size);
+            // (asked for a size it does not hold, Windows would stretch the small picture, softly: the picture as it is, then)
+            let size = size.min(largest);
             let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
             if let Ok(h) = unsafe { LoadImageW(None, PCWSTR(wide.as_ptr()), IMAGE_CURSOR, size, size, LR_LOADFROMFILE) } {
                 let big = HCURSOR(h.0);
@@ -1361,9 +1483,16 @@ mod win {
                     let _ = DestroyCursor(big);
                 }
                 if let Some((img, _)) = got.filter(|(img, _)| seen(img)) {
-                    return Some((img, picture_factor(loaded, w)));
+                    let k = picture_factor(loaded, w);
+                    if k < SHAKE_SCALE {
+                        return Some((enlarge(&img, SHAKE_SCALE / k), SHAKE_SCALE));
+                    }
+                    return Some((img, k));
                 }
             }
+        }
+        if !standard {
+            return capture_at(cursor, 1).filter(|(img, _)| seen(img)).map(|(img, _)| (enlarge(&img, SHAKE_SCALE), SHAKE_SCALE));
         }
         capture_at(cursor, 4).filter(|(img, _)| seen(img)).map(|(img, k)| (img, k as f32))
     }
@@ -1421,8 +1550,8 @@ mod tests {
 
     #[test]
     fn params_line_round_trips() {
-        let p = Params { opacity: 70, length: 140, min_speed: 40, hide: false, hide_speed: 50, blur: true, shake: true };
-        assert_eq!(p.line(), "opacity=70 length=140 minspeed=40 hide=0 hidespeed=50 blur=1 shake=1");
+        let p = Params { opacity: 70, length: 140, min_speed: 40, hide: false, hide_speed: 50, blur: true, shake: true, shake_ease: 70 };
+        assert_eq!(p.line(), "opacity=70 length=140 minspeed=40 hide=0 hidespeed=50 blur=1 shake=1 shakeease=70");
         assert_eq!(Params::parse(&p.line(), Params::default()), p);
     }
 
@@ -1439,7 +1568,7 @@ mod tests {
 
     #[test]
     fn params_pack_round_trips() {
-        let p = Params { opacity: 100, length: 32, min_speed: 200, hide: true, hide_speed: 120, blur: false, shake: true };
+        let p = Params { opacity: 100, length: 32, min_speed: 200, hide: true, hide_speed: 120, blur: false, shake: true, shake_ease: 100 };
         assert_eq!(Params::unpack(p.pack()), p);
     }
 
@@ -1611,66 +1740,120 @@ mod tests {
         assert_eq!(flips, 0);
     }
 
-    #[test]
-    fn a_quick_shake_is_found_and_a_fling_or_slow_wander_is_not() {
-        // 100 px legs, 50 ms each, back and forth: a shake by the sixth turn
+    /// The strongest shake seen over `secs` of moving to and fro: `leg` screen sides long, `rate` legs a second, on a screen of `side` px.
+    fn shaken(side: i32, leg: f32, rate: f32, secs: f32, ease: u8) -> f32 {
         let mut s = Shake::default();
-        let mut found = None;
-        for f in 0..60 {
-            let leg = (f / 5) as i32;
-            let into = (f % 5) as i32 * 20;
-            let x = if leg % 2 == 0 { into } else { 100 - into };
-            if s.step((x, 0), 0.01, 96) && found.is_none() {
-                found = Some(f);
-            }
-        }
-        assert!(found.is_some_and(|f| f < 40), "{found:?}");
-        // the same stopped after four turns (a quick wiggle): not a shake
-        let mut s = Shake::default();
-        assert!((0..25).all(|f| {
-            let (leg, into) = ((f / 5) as i32, (f % 5) as i32 * 20);
-            !s.step((if leg % 2 == 0 { into } else { 100 - into }, 0), 0.01, 96)
-        }));
-        // the same with 45 px legs, which set it off before: not a shake now
-        let mut s = Shake::default();
-        assert!((0..40).all(|f| {
-            let (leg, into) = ((f / 5) as i32, (f % 5) as i32 * 9);
-            !s.step((if leg % 2 == 0 { into } else { 45 - into }, 0), 0.01, 96)
-        }));
-        // one long fling: no turns
-        let mut s = Shake::default();
-        assert!((0..60).all(|f| !s.step((f * 30, 0), 0.01, 96)));
-        // to and fro slowly (60 px legs of 0.5 s): turns, but slow legs
-        let mut s = Shake::default();
-        assert!((0..400).all(|f| {
-            let leg = f / 50;
-            let into = (f % 50) * 60 / 50;
-            !s.step((if leg % 2 == 0 { into } else { 60 - into }, 0), 0.01, 96)
-        }));
-        // short wiggles (10 px): not a shake
-        let mut s = Shake::default();
-        assert!((0..100).all(|f| !s.step((if (f / 2) % 2 == 0 { (f % 2) * 5 } else { 10 - (f % 2) * 5 }, 0), 0.01, 96)));
+        (0..(secs * 120.0) as i32)
+            .map(|f| {
+                let legs = f as f32 / 120.0 * rate;
+                let into = if legs as i32 % 2 == 0 { legs.fract() } else { 1.0 - legs.fract() };
+                s.step(((into * leg * side as f32).round() as i32, 0), 1.0 / 120.0, side, ease)
+            })
+            .fold(0.0, f32::max)
     }
 
     #[test]
-    fn the_pointer_springs_up_holds_and_springs_back() {
+    fn a_shake_is_found_and_other_movement_is_not() {
+        assert!(shaken(1440, 0.35, 9.0, 1.0, 50) > 0.5);
+        // harder is stronger
+        assert!(shaken(1440, 0.6, 9.0, 1.0, 50) > shaken(1440, 0.3, 8.0, 1.0, 50));
+        // small quick wiggles: what 80 px legs, which set it off before, are on a 1440 px screen
+        assert_eq!(shaken(1440, 80.0 / 1440.0, 10.0, 2.0, 50), 0.0);
+        // to a target and back, and once more
+        assert_eq!(shaken(1440, 0.5, 5.0, 0.6, 50), 0.0);
+        // to and fro at a working pace
+        assert_eq!(shaken(1440, 0.4, 3.0, 5.0, 50), 0.0);
+        // one long fling
+        let mut s = Shake::default();
+        assert!((0..60).all(|f| s.step((f * 40, 0), 0.01, 1440, 100) == 0.0));
+        // the pointer at rest
+        assert!((0..60).all(|_| s.step((2400, 0), 0.05, 1440, 100) == 0.0));
+    }
+
+    #[test]
+    fn a_shake_counts_the_same_at_every_resolution() {
+        for (leg, rate) in [(0.35, 9.0), (0.2, 9.0), (0.1, 9.0), (0.4, 3.0)] {
+            let at = [768, 1080, 1440, 2160, 4320].map(|side| shaken(side, leg, rate, 1.0, 50));
+            assert!(at.iter().all(|v| (v - at[0]).abs() < 0.02), "{leg} {rate}: {at:?}");
+        }
+    }
+
+    #[test]
+    fn the_sensitivity_moves_what_counts_as_a_shake() {
+        // a small shake: only for a sensitive setting; a big one: for all of them
+        assert_eq!(shaken(1440, 0.08, 10.0, 1.0, 50), 0.0);
+        assert!(shaken(1440, 0.08, 10.0, 1.0, 100) > 0.0);
+        assert_eq!(shaken(1440, 0.3, 9.0, 1.0, 0), 0.0);
+        assert!([0, 25, 50, 75, 100].iter().all(|&e| shaken(1440, 0.6, 10.0, 1.0, e) > 0.0));
+    }
+
+    #[test]
+    fn the_pointer_grows_with_the_shaking_holds_and_shrinks_back() {
         let mut g = Grow::default();
         assert!(!g.active());
-        // springs up past the size, then settles on it
-        let peak = (0..50).map(|_| g.step(0.01, true)).fold(0.0, f32::max);
-        assert!(peak > SHAKE_SCALE + 0.1 && peak < SHAKE_SCALE + 0.5, "{peak}");
-        assert!((g.step(0.01, true) - SHAKE_SCALE).abs() < 0.02);
+        // a tenth of a second of shaking hardly shows; it never jumps, and never goes past the full size
+        let mut last = 1.0;
+        for i in 0..100 {
+            let v = g.step(0.01, 1.0);
+            assert!(v >= last - 0.001 && v - last < 0.15 && v < SHAKE_SCALE + 0.01, "{i}: {last} {v}");
+            assert!(i > 10 || v < 1.6, "{v}");
+            last = v;
+        }
+        assert!((last - SHAKE_SCALE).abs() < 0.03, "{last}");
         // held a moment after the shaking
-        assert!((g.step(0.2, false) - SHAKE_SCALE).abs() < 0.02);
-        // springs back, dipping under its size, and comes to rest at it
-        let low = (0..150).map(|_| g.step(0.01, false)).fold(f32::MAX, f32::min);
-        assert!(low < 0.95 && low > 0.6, "{low}");
-        assert_eq!(g.step(0.01, false), 1.0);
+        assert!((g.step(0.1, 0.0) - SHAKE_SCALE).abs() < 0.03);
+        // shrinks back, not under its own size, and comes to rest at it
+        let low = (0..150).map(|_| g.step(0.01, 0.0)).fold(f32::MAX, f32::min);
+        assert_eq!(low, 1.0);
         assert!(!g.active());
+        // a weak shake grows it less
+        let mut g = Grow::default();
+        let v = (0..200).map(|_| g.step(0.01, 0.4)).fold(0.0, f32::max);
+        assert!((v - 2.0).abs() < 0.03, "{v}");
         // a slow frame does not throw it off
         let mut g = Grow::default();
-        let v = g.step(0.1, true);
-        assert!(v.is_finite() && v > 1.0 && v < SHAKE_SCALE + 1.0, "{v}");
+        let v = g.step(0.1, 1.0);
+        assert!(v > 1.0 && v < SHAKE_SCALE, "{v}");
+    }
+
+    #[test]
+    fn an_enlarged_picture_keeps_its_edges() {
+        // a white square with a black border, 3.5 times as large: hardly a pixel between black, white and clear
+        let mut src = img(12, 12, 0xFF00_0000);
+        for y in 3..9 {
+            src.px[y * 12 + 3..y * 12 + 9].fill(0xFFFF_FFFF);
+        }
+        (src.hot_x, src.hot_y) = (0, 0);
+        let big = enlarge(&src, 3.5);
+        assert!((41..=44).contains(&big.w) && big.w == big.h, "{} {}", big.w, big.h);
+        assert!((0..=2).contains(&big.hot_x) && big.hot_x == big.hot_y, "{}", big.hot_x);
+        let row = &big.px[big.h / 2 * big.w..][..big.w];
+        let between = row.iter().filter(|&&p| p >> 24 > 20 && p >> 24 < 235 || p >> 24 >= 235 && (p & 0xFF) > 20 && (p & 0xFF) < 235).count();
+        assert!(between <= 8, "{between}");
+        assert_eq!((row[5], row[big.w / 2]), (0xFF00_0000, 0xFFFF_FFFF));
+        // premultiplied: no colour above its opacity
+        assert!(big.px.iter().all(|&p| p.to_be_bytes()[1..].iter().all(|&c| c <= p.to_be_bytes()[0])));
+        // a soft shadow stays soft
+        let mut soft = img(12, 12, 0);
+        (0..144).for_each(|i| soft.px[i] = (i as u32 % 12 * 5) << 24);
+        let big = enlarge(&soft, 4.0);
+        let row = &big.px[big.h / 2 * big.w..][..big.w - 8];
+        assert!(row.windows(2).all(|p| (p[0] >> 24).abs_diff(p[1] >> 24) <= 4));
+    }
+
+    #[test]
+    fn the_largest_picture_of_a_pointer_file_is_found() {
+        let cur = |sizes: &[u8]| {
+            let mut f = vec![0, 0, 2, 0, sizes.len() as u8, 0];
+            sizes.iter().for_each(|&w| f.extend([w, w, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+            f
+        };
+        assert_eq!(largest_picture(&cur(&[32])), Some(32));
+        assert_eq!(largest_picture(&cur(&[32, 128, 48])), Some(128));
+        assert_eq!(largest_picture(&cur(&[32, 0])), Some(256));
+        let ani = [b"RIFF\x00\x00\x00\x00ACONLIST\x00\x00\x00\x00framicon\x00\x00\x00\x00".as_slice(), &cur(&[64])].concat();
+        assert_eq!(largest_picture(&ani), Some(64));
+        assert_eq!((largest_picture(b""), largest_picture(b"RIFF"), largest_picture(b"not a pointer"), largest_picture(b"icon")), (None, None, None, None));
     }
 
     #[test]
