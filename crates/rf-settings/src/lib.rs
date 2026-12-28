@@ -2724,6 +2724,9 @@ pub struct Settings {
     pub dock_clock_hide_date: bool,
     /// Hide the notification bell on the Dock's right island (off; issue 8332).
     pub dock_hide_bell: bool,
+    /// Windows' additional clocks (at most two, with the user's own names and time zones) stand beside the Dock's clock (off; issue 7240).
+    /// They are Windows' own setting, which the Dock's calendar shows too, so there is no second list of time zones to keep.
+    pub dock_other_clocks: bool,
     /// The battery button shows the percentage under its symbol, and both take a colour when it runs low or charges (off). A user
     /// on Discord, 2026-12-05: "I forget to charge my laptop because the icon remains white and with no battery level".
     pub dock_battery_level: bool,
@@ -3774,6 +3777,7 @@ impl Default for Settings {
             dock_clock_seconds: false,
             dock_clock_hide_date: false,
             dock_hide_bell: false,
+            dock_other_clocks: false,
             dock_battery_level: false,
             dock_battery_block: false,
             dock_network_speed: false,

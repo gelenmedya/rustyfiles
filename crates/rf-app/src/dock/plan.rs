@@ -270,6 +270,16 @@ pub fn clock_width(lines: &ClockLines) -> f32 {
     widest * CLOCK_CHAR + CLOCK_PAD
 }
 
+/// Between an additional clock and the next one, and the Dock's own (issue 7240).
+pub const OTHER_CLOCK_GAP: f32 = 12.0;
+/// An additional clock is never wider than this: its name is the user's own text, and a long one ends in dots.
+const OTHER_CLOCK_MAX: f32 = 96.0;
+
+/// How wide an additional clock is, whose lines are `text` wide as they are drawn (`None`: not measured yet).
+pub fn other_clock_width(lines: &ClockLines, text: Option<f32>) -> f32 {
+    text.unwrap_or_else(|| clock_chars(&lines.time).max(clock_chars(&lines.date)) * CLOCK_CHAR).ceil().min(OTHER_CLOCK_MAX)
+}
+
 /// How many clock characters `text` takes. A Chinese, Japanese or Korean character is drawn a whole em wide, about as wide as the
 /// text is tall, where a digit is a little over half that: it counts as [`WIDE_CHAR`] digits. Issue 4019: a Chinese date
 /// ("2026/12/19 周六") was measured as thirteen digits, so its weekday did not fit and its last character wrapped under the clock.
@@ -404,6 +414,11 @@ pub fn vertical_height(lines: &ClockLines, room: f32) -> f32 {
         .iter()
         .map(|l| (if l.time { CLOCK_TIME_LINE } else { CLOCK_DATE_LINE }) * scale)
         .sum()
+}
+
+/// The height of the vertical clock block with the additional clocks above the Dock's own (issue 7240).
+pub fn vertical_height_with(others: &[ClockLines], lines: &ClockLines, room: f32) -> f32 {
+    others.iter().map(|o| vertical_height(o, room) + OTHER_CLOCK_GAP).sum::<f32>() + vertical_height(lines, room)
 }
 
 /// The width the vertical clock's text may take inside a side island `side_height` units thick: the thickness minus the island's
@@ -1094,6 +1109,21 @@ mod tests {
         // where even the floor cannot rejoin anything (an unseparated pattern), the pack is as it was
         let plain = ClockLines { time: "140507".into(), date: "20261112".into() };
         assert_eq!(vertical_lines(&plain, 24.0).len(), 2);
+    }
+
+    /// Issue 7240: an additional clock takes its text's width up to a limit, and its lines and a gap in a vertical Dock.
+    #[test]
+    fn additional_clocks_take_their_own_room() {
+        let own = ClockLines { time: "18:00".into(), date: "12.11.2026".into() };
+        let london = ClockLines { time: "10:00".into(), date: "LON".into() };
+        let long = ClockLines { date: "The office on the other side of the world".into(), ..london.clone() };
+        assert_eq!(other_clock_width(&london, Some(33.2)), 34.0);
+        assert_eq!(other_clock_width(&london, None), 5.0 * CLOCK_CHAR);
+        assert_eq!(other_clock_width(&long, None), OTHER_CLOCK_MAX);
+        let room = vertical_room(48.0);
+        assert_eq!(vertical_height_with(&[], &own, room), vertical_height(&own, room));
+        let both = vertical_height_with(&[london.clone(), london.clone()], &own, room);
+        assert!((both - vertical_height(&own, room) - 2.0 * (vertical_height(&london, room) + OTHER_CLOCK_GAP)).abs() < 0.01);
     }
 
     /// A clock without its date is the time's lines alone, on the right edge too, and keeps the width it had with the date (the
