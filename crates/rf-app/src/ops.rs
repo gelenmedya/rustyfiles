@@ -2524,9 +2524,17 @@ impl FolderView {
         .detach();
     }
 
-    /// Windows' own chooser for the selected file. An item inside an archive is extracted
-    /// first so the chooser is given a real file (issue 2995).
+    /// Windows' own chooser for the selected file (and the native GPUI chooser on Linux).
+    /// An item inside an archive is extracted first so the chooser is given a real file (issue 2995).
     pub fn open_with(&self, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        {
+            let paths = self.selection_paths();
+            if !paths.is_empty() {
+                crate::open_with_dialog::open(paths, cx);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(p) = self.selection_paths().into_iter().next() {
             crate::archive_view::with_real_items(cx, vec![p], move |real| {
                 if let Some(p) = real.into_iter().next() {

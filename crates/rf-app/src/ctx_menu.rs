@@ -3202,6 +3202,18 @@ fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: V
         }
         None => {}
     }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = others;
+        let dlg_items = items.clone();
+        if !rows.is_empty() {
+            rows.push(Item::Separator);
+        }
+        rows.push(Item::action(t!("Başka bir uygulama seç"), icon(L::LayoutGrid), move |_, cx| {
+            crate::open_with_dialog::open(dlg_items.clone(), cx);
+        }));
+    }
+    #[cfg(not(target_os = "linux"))]
     if let (false, Some(ext)) = (others.is_empty(), ext.as_ref()) {
         let rows_of_others: Vec<Item> = others.iter().map(|app| open_with_row(app, ext.clone(), items.clone(), cx)).collect();
         rows.push(Item::sub(t!("Başka bir uygulama seç"), icon(L::LayoutGrid), rows_of_others));

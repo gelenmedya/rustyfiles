@@ -126,6 +126,8 @@ mod video_thumb_helper;
 #[cfg(windows)]
 mod installer;
 mod open_rules_page;
+#[cfg(target_os = "linux")]
+pub(crate) mod open_with_dialog;
 mod ops;
 mod multi_rename;
 mod organizer;
