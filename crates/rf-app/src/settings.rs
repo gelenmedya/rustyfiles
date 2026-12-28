@@ -27,9 +27,11 @@ impl SettingsExt for Settings {
         rf_core::history::HOME_AS_THIS_PC.store(self.home_as_this_pc, Ordering::Relaxed);
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::layout::set_edge_gap(self.dock_edge_gap as f32);
+        rf_win::dock::layout::set_icon_gap(self.dock_icon_gap as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, &self.index_let_in, self.index_hard_drives, &self.index_drives, &self.index_clouds);
+        crate::folder_history::set_excluded(&self.history_excluded);
         crate::i18n::set(self.language);
         crate::i18n::set_layout(self.layout_direction, self.language);
         crate::aliases::set(self.folder_aliases.clone());
@@ -70,10 +72,11 @@ impl SettingsExt for Settings {
         WINDOWS_PLACEHOLDER_ICONS.store(self.windows_placeholder_icons.as_u8(), Ordering::Relaxed);
         SOLID_CLEARTYPE.store(self.solid_cleartype, Ordering::Relaxed);
         EXPLORER_METRICS.store(self.windows_file_explorer_theme && self.explorer_metrics, Ordering::Relaxed);
-        COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
+        COMPACT_MENUS.store(self.compact_menus, Ordering::Relaxed);
+        HEATMAP_DATE.store(u8::from(self.heatmap_date == HeatDate::Modified), Ordering::Relaxed);
         self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
-        DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
+        DOCK_ON_SIDE.store(self.dock_position.is_vertical(), Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
@@ -289,6 +292,12 @@ pub(crate) fn refresh_interface_font(cx: &mut App) -> SharedString {
     family
 }
 
+/// Effective font family for the dock islands and panels: follows the app's `font`, trimmed (`None` when unset or blank, or when the
+/// Dock is to keep Windows' own).
+pub fn effective_dock_font(s: &Settings) -> Option<String> {
+    s.font.as_deref().map(str::trim).filter(|f| !f.is_empty() && !s.dock_windows_font).map(str::to_string)
+}
+
 /// Rasterize the common pack icons before the next paint. A new pack (or a new light/dark variant)
 /// would otherwise make the first folder render parse every SVG on the UI thread.
 pub fn prewarm_icon_pack(cx: &mut App) {
@@ -359,14 +368,13 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack || s.theme_folder != old.theme_folder;
     let theme_changed = s.theme != old.theme;
-    std::thread::spawn(move || {
-        s.save();
+    s.save_in_background(move |s| {
         // after the save, or DirectLook reads the old value (two tray icons once background mode was turned on)
         if directlook_reload {
             crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
         }
         // after the save: the dock process reads the file when it is told to reload
-        crate::dock::control::sync_process(&s);
+        crate::dock::control::sync_process(s);
     });
     // (Ferry follows its settings: started, stopped, started anew, or shown to others differently)
     crate::ferry::apply(cx);
@@ -408,10 +416,9 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         if SERIAL.load(Ordering::Relaxed) == mine {
             cx.update(|cx| {
                 let snapshot = cx.global::<Settings>().clone();
-                std::thread::spawn(move || {
-                    snapshot.save();
+                snapshot.save_in_background(|snapshot| {
                     // the running dock takes the look from the file: tell it, or it hears of a slider only at its next look at the file
-                    crate::dock::control::sync_process(&snapshot);
+                    crate::dock::control::sync_process(snapshot);
                 });
             });
         }
@@ -613,6 +620,14 @@ mod tests {
     }
 
     #[test]
+    fn clip_keep_pins_is_off_by_default_also_with_the_history_on() {
+        assert!(!Settings::default().clip_keep_pins);
+        assert!(!Settings::parse_lenient("shell_clip_panel = true\n").unwrap().clip_keep_pins);
+        let custom = Settings { clip_keep_pins: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().clip_keep_pins);
+    }
+
+    #[test]
     fn shell_clip_panel_is_off_by_default() {
         assert!(!Settings::default().shell_clip_panel);
         assert!(!Settings::parse_lenient("").unwrap().shell_clip_panel, "a file from before the switch reads it as off");
@@ -805,6 +820,21 @@ mod tests {
         assert!(only_bin.dock_hide_recycle_bin && !only_bin.dock_hide_downloads);
         let only_dl = Settings::parse_migrated("dock_hide_downloads = true\n").unwrap();
         assert!(!only_dl.dock_hide_recycle_bin && only_dl.dock_hide_downloads);
+    }
+
+    /// Issue 4976: the devices got a switch of their own; an update shows them to nobody who had hidden them with the drives.
+    #[test]
+    fn devices_hidden_with_the_drives_stay_hidden_once() {
+        let mut s = Settings::parse_migrated("sidebar_hidden = [\"drives\", \"cloud\"]\n").unwrap();
+        assert_eq!(s.sidebar_hidden, ["drives", "cloud", "devices"]);
+        // shown again in Settings: they stay shown after a restart, with the drives still hidden
+        s.sidebar_hidden.retain(|h| h != "devices");
+        let back = Settings::parse_migrated(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.sidebar_hidden, ["drives", "cloud"]);
+        // nothing is hidden where the drives were not, or twice
+        assert!(Settings::parse_migrated("").unwrap().sidebar_hidden.is_empty());
+        assert_eq!(Settings::parse_migrated("sidebar_hidden = [\"network\"]\n").unwrap().sidebar_hidden, ["network"]);
+        assert_eq!(Settings::parse_migrated("sidebar_hidden = [\"devices\", \"drives\"]\n").unwrap().sidebar_hidden, ["devices", "drives"]);
     }
 
     #[test]
@@ -1582,8 +1612,19 @@ dock_own_notifications = 3
         assert_eq!(back.dock_start_icon, "custom-start.png");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);
+        // (issue 1996: the two newer edges round-trip the same way, and an unknown value still falls back to the bottom)
+        for pos in [DockPosition::Left, DockPosition::Top] {
+            let s = Settings { dock_position: pos, ..Default::default() };
+            let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+            assert_eq!(back.dock_position, pos);
+            assert_eq!(pos.is_vertical(), pos == DockPosition::Left);
+        }
+        assert_eq!(Settings::parse_lenient("dock_position = \"diagonal\"\n").unwrap().dock_position, DockPosition::Bottom, "a wrong value falls back to the bottom");
         assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
         assert!(!Settings::default().dock_backdrop_always);
+        assert!(!Settings::default().dock_unified);
+        let unified = Settings { dock_unified: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&unified).unwrap()).unwrap().dock_unified);
         assert!(!super::DockMaximizedBackdrop::Off.is_on());
         assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(false, false));
         assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true, false));
@@ -1792,7 +1833,6 @@ dock_own_notifications = 3
         assert!(!parsed.ctrl_9_last_tab);
     }
 
-    /// Total Commander's keys change what F5 and F6 do: off until the user turns them on, and kept once on.
     #[test]
     fn reuse_window_on_launch_default_off_and_round_trips() {
         assert!(!Settings::default().reuse_window_on_launch);
@@ -1801,6 +1841,9 @@ dock_own_notifications = 3
         let custom = Settings { reuse_window_on_launch: true, ..Default::default() };
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().reuse_window_on_launch);
     }
+
+    /// The confirmations are off until the user turns them on, and kept once on.
+    #[test]
     fn tc_confirm_ops_default_off_and_round_trips() {
         assert!(!Settings::default().tc_confirm_ops);
         let older = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
@@ -1906,6 +1949,14 @@ mod hidden_recent_tests {
         assert!(bad != good, "the test file really has a theme line to spoil");
         let slow = Settings::parse_lenient(&bad).unwrap();
         assert!(slow.show_hidden && slow.dismissed_update.as_deref() == Some("9.9.9"));
+    }
+
+    #[test]
+    fn effective_dock_font_trims_and_ignores_blank() {
+        assert_eq!(super::effective_dock_font(&super::Settings::default()), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some("   ".into()), ..Default::default() }), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some(" GoldmanUI ".into()), ..Default::default() }), Some("GoldmanUI".into()));
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some("GoldmanUI".into()), dock_windows_font: true, ..Default::default() }), None);
     }
 
     /// Measurement for the perf review (finding 3): `cargo test -p rf-app --lib settings_parse_timing --release -- --ignored --nocapture`

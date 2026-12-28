@@ -187,7 +187,10 @@ pub mod shell {
 pub mod snip {
     use gpui::*;
     pub fn active(_cx: &App) -> bool { false }
+    pub fn going_on(_cx: &App) -> bool { false }
+    pub fn start(_cx: &mut App) {}
     pub fn is_arg(_arg: Option<&str>) -> bool { false }
+    pub fn hand_over() -> bool { false }
     pub fn run_standalone(cx: &mut App) { cx.quit(); }
     pub fn settings_cards(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
 }
@@ -243,6 +246,7 @@ pub mod dock_page {
     pub(crate) fn switch_of(_s: &Settings, _field: &str) -> Option<(bool, bool, fn(&mut Settings, bool))> { None }
     pub fn while_turkish(_body: impl Fn()) {}
     pub fn switch_on_for_shell(_cx: &mut App) {}
+    pub(crate) fn as_the_dock_is(s: &Settings) -> std::borrow::Cow<'_, Settings> { std::borrow::Cow::Borrowed(s) }
     pub(crate) fn draws_glass(_s: &crate::settings::Settings) -> bool { false }
     pub(crate) fn opacity_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
         div().into_any_element()
@@ -382,7 +386,7 @@ pub mod picker {
     pub(crate) fn pick_address_file(_ws: &mut Workspace, _tab: Entity<FolderView>, _path: PathBuf, _window: &mut Window, _cx: &mut Context<Workspace>) {}
     pub(crate) fn suggest_tab(_s: &PickSession, _window: &mut Window, _cx: &mut App) -> bool { false }
     pub(crate) fn suggest_key(_s: &PickSession, _ev: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Workspace>) -> bool { false }
-    pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
+    pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _strip_w: f32, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
         div().into_any_element()
     }
 }
@@ -448,7 +452,6 @@ pub mod shell_view {
     use std::path::PathBuf;
     pub fn copy_ftp(_cx: &mut gpui::App, _items: Vec<(String, bool)>, _cut: bool) {}
     pub fn copy_items(_cx: &mut gpui::App, _items: Vec<rf_win::shellfolder::ShellChild>, _cut: bool) {}
-    pub fn device_copy_pending() -> bool { false }
     pub fn pull_cut(_cx: &mut gpui::App, _items: Vec<PathBuf>) {}
     // (cutting from a server and pasting there moves on the server; Linux keeps no pending server cut)
     pub fn take_pending_server_cut(_dir_url: &str) -> Option<Vec<String>> { None }

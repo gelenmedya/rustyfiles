@@ -8,13 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::core::BOOL;
-use windows::Win32::System::Com::{CoGetCallerTID, CoTaskMemFree, IDataObject};
+use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
+use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoGetCallerTID, CoTaskMemFree, IDataObject};
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILFindLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
 use windows::core::PCWSTR;
 
 use std::sync::Mutex;
@@ -32,6 +34,7 @@ impl Drop for Pidl {
 }
 
 pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
+    crate::fileops::refuse_look_alike(path)?;
     let w = crate::wide::shell_name(path);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None)? };
@@ -98,6 +101,10 @@ pub fn data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
 }
 
 fn parse_child_pidl(sf: &windows::Win32::UI::Shell::IShellFolder, name: &std::ffi::OsStr) -> Option<Pidl> {
+    // (the folder answers `Studio Inc.` with `Studio Inc`, and the drag would carry that one off: `parse` refuses it by its path)
+    if crate::wide::trailing_dot_or_space(Path::new(name)).is_some() {
+        return None;
+    }
     let w: Vec<u16> = name.to_string_lossy().encode_utf16().chain(Some(0)).collect();
     let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
     unsafe { sf.ParseDisplayName(HWND::default(), None, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()) }.ok()?;
@@ -109,6 +116,40 @@ fn parse_child_pidl(sf: &windows::Win32::UI::Shell::IShellFolder, name: &std::ff
 /// state is attached so this thread can take mouse capture while the button is still down.
 pub fn drag_out(owner: HWND, ui_thread: u32, items: &[PathBuf]) -> anyhow::Result<DROPEFFECT> {
     drag_out_allowing(owner, ui_thread, items, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)
+}
+
+/// [`drag_out`] with a picture of our own (straight BGRA) and the point of it the pointer holds. Without one, or when Windows does not
+/// take it, the drag has Windows' own picture (issue 6418).
+pub fn drag_out_with_picture(owner: HWND, ui_thread: u32, items: &[PathBuf], picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<DROPEFFECT> {
+    let data = data_object(items)?;
+    if let Some((bgra, grab)) = picture
+        && let Err(e) = set_picture(&data, &bgra, grab)
+    {
+        log::warn!("drag: our own picture was not taken: {e:#}");
+    }
+    drag_data(owner, ui_thread, data, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)
+}
+
+/// Puts `bgra` into `data` as the picture of its drag. The pixels go in as they are: Windows multiplies them by their alpha itself.
+fn set_picture(data: &IDataObject, bgra: &crate::thumbs::Bgra, grab: (i32, i32)) -> anyhow::Result<()> {
+    let (w, h) = (bgra.width as i32, bgra.height as i32);
+    anyhow::ensure!(w > 0 && h > 0 && bgra.data.len() == w as usize * h as usize * 4, "no picture");
+    let header = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
+    let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    unsafe {
+        let source: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        // SAFETY: a 32-bit section of w x h holds exactly the bytes checked above
+        std::ptr::copy_nonoverlapping(bgra.data.as_ptr(), bits.cast::<u8>(), bgra.data.len());
+        let image = SHDRAGIMAGE { sizeDragImage: SIZE { cx: w, cy: h }, ptOffset: POINT { x: grab.0, y: grab.1 }, hbmpDragImage: bmp, crColorKey: COLORREF(0xFFFF_FFFF) };
+        let set = source.InitializeFromBitmap(&image, data);
+        // (a picture that was taken belongs to the helper)
+        if set.is_err() {
+            let _ = DeleteObject(bmp.into());
+        }
+        Ok(set?)
+    }
 }
 
 /// [`drag_out`] for files that must not be MOVED by the target: a copy or a link only (the Start panel's recommended files and the
@@ -175,11 +216,42 @@ pub fn drag_out_deferred(
     r
 }
 
+/// [`drag_out_deferred`] for a selection too large to extract before anyone wants it: nothing is extracted during the drag.
+///
+/// Our own windows get `members` and extract them after the drop. Other programs get what Windows' own folder for the archive hands
+/// out, as before. WHY (issue 5153): our windows were given that object too and can read no files from it, and for an archive Windows
+/// cannot open (a RAR in parts) there was no object and so no drag at all.
+pub fn drag_out_large(owner: HWND, ui_thread: u32, members: Vec<PathBuf>) -> anyhow::Result<DROPEFFECT> {
+    let windows = data_object(&members).inspect_err(|e| log::info!("drag: Windows cannot read this archive, only our own windows take the drop: {e:#}")).ok();
+    let gave_members = Arc::new(AtomicBool::new(false));
+    let own = OwnWindow { thread: ui_thread, members: members.clone(), gave_members: gave_members.clone() };
+    let r = drag_data(owner, ui_thread, LargeDrop { own, windows }.into(), DROPEFFECT_COPY | DROPEFFECT_LINK);
+    if gave_members.load(Ordering::Relaxed) {
+        mark_copy_only(&members, AFTER_DRAG);
+    }
+    r
+}
+
 /// What our own windows, all of them on `thread`, are told while the extraction runs.
 struct OwnWindow {
     thread: u32,
     members: Vec<PathBuf>,
     gave_members: Arc<AtomicBool>,
+}
+
+impl OwnWindow {
+    /// Whether the call being served comes from one of our own windows.
+    fn asks(&self) -> bool {
+        // (COM may call the object straight on the asking thread, or on the drag's thread for it)
+        // SAFETY: only reads thread ids: this thread's, and the one the COM call being served came from
+        unsafe { GetCurrentThreadId() == self.thread || CoGetCallerTID().ok() == Some(self.thread) }
+    }
+
+    fn give(&self) -> &[PathBuf] {
+        mark_copy_only(&self.members, DRAG_LIMIT);
+        self.gave_members.store(true, Ordering::Relaxed);
+        &self.members
+    }
 }
 
 fn deferred_data_object(
@@ -211,15 +283,7 @@ impl DeferredDrop {
     /// The members, when one of our own windows asks while the files are still being extracted.
     fn members_for_own_window(&self) -> Option<&[PathBuf]> {
         let running = self.ready.lock().is_ok_and(|r| r.as_ref().is_some_and(|h| !h.is_finished()));
-        // (COM may call this object straight on the asking thread, or on the drag's thread for it)
-        // SAFETY: only reads thread ids: this thread's, and the one the COM call being served came from
-        let own = unsafe { GetCurrentThreadId() == self.own.thread || CoGetCallerTID().ok() == Some(self.own.thread) };
-        if !running || !own {
-            return None;
-        }
-        mark_copy_only(&self.own.members, DRAG_LIMIT);
-        self.own.gave_members.store(true, Ordering::Relaxed);
-        Some(&self.own.members)
+        (running && self.own.asks()).then(|| self.own.give())
     }
 
     fn paths(&self) -> Result<&[PathBuf], &str> {
@@ -352,6 +416,63 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
     }
 }
 
+/// The data of [`drag_out_large`]: `members` for our own windows, everything else from `windows`.
+#[windows::core::implement(windows::Win32::System::Com::IDataObject)]
+struct LargeDrop {
+    own: OwnWindow,
+    windows: Option<IDataObject>,
+}
+
+impl LargeDrop {
+    /// Whether the file list is asked for by one of our own windows.
+    fn for_own_window(&self, f: *const windows::Win32::System::Com::FORMATETC) -> bool {
+        // SAFETY: the caller of GetData and QueryGetData passes a live FORMATETC
+        let f = unsafe { &*f };
+        f.cfFormat == windows::Win32::System::Ole::CF_HDROP.0 && f.tymed & (windows::Win32::System::Com::TYMED_HGLOBAL.0 as u32) != 0 && self.own.asks()
+    }
+}
+
+#[allow(non_snake_case)]
+impl windows::Win32::System::Com::IDataObject_Impl for LargeDrop_Impl {
+    fn GetData(&self, f: *const windows::Win32::System::Com::FORMATETC) -> windows::core::Result<windows::Win32::System::Com::STGMEDIUM> {
+        if self.for_own_window(f) {
+            return hglobal_medium(&hdrop_bytes(self.own.give()));
+        }
+        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::DV_E_FORMATETC)?;
+        unsafe { windows.GetData(f) }
+    }
+    fn GetDataHere(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *mut windows::Win32::System::Com::STGMEDIUM) -> windows::core::Result<()> {
+        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::DV_E_FORMATETC)?;
+        unsafe { windows.GetDataHere(f, m) }
+    }
+    fn QueryGetData(&self, f: *const windows::Win32::System::Com::FORMATETC) -> windows::core::HRESULT {
+        if self.for_own_window(f) {
+            return windows::Win32::Foundation::S_OK;
+        }
+        self.windows.as_ref().map_or(windows::Win32::Foundation::DV_E_FORMATETC, |w| unsafe { w.QueryGetData(f) })
+    }
+    fn GetCanonicalFormatEtc(&self, f: *const windows::Win32::System::Com::FORMATETC, out: *mut windows::Win32::System::Com::FORMATETC) -> windows::core::HRESULT {
+        self.windows.as_ref().map_or(windows::Win32::Foundation::E_NOTIMPL, |w| unsafe { w.GetCanonicalFormatEtc(f, out) })
+    }
+    fn SetData(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *const windows::Win32::System::Com::STGMEDIUM, release: BOOL) -> windows::core::Result<()> {
+        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::E_NOTIMPL)?;
+        unsafe { windows.SetData(f, m, release.as_bool()) }
+    }
+    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<windows::Win32::System::Com::IEnumFORMATETC> {
+        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::E_NOTIMPL)?;
+        unsafe { windows.EnumFormatEtc(direction) }
+    }
+    fn DAdvise(&self, _: *const windows::Win32::System::Com::FORMATETC, _: u32, _: windows::core::Ref<windows::Win32::System::Com::IAdviseSink>) -> windows::core::Result<u32> {
+        Err(windows::Win32::Foundation::OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+        Err(windows::Win32::Foundation::OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn EnumDAdvise(&self) -> windows::core::Result<windows::Win32::System::Com::IEnumSTATDATA> {
+        Err(windows::Win32::Foundation::OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
 /// How long a copy-only drag may last before its paths stop being marked (a drag that never returns must not mark them for good).
 const DRAG_LIMIT: Duration = Duration::from_secs(600);
 /// How long the paths stay marked after the drag's loop has ended.
@@ -404,8 +525,10 @@ pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed:
         buttons_into_key_state();
         let serial = DRAGS.fetch_add(1, Ordering::SeqCst) + 1;
         DRAGGING.store(true, Ordering::SeqCst);
+        let _taskbar_hover = TaskbarHoverGuard::start();
         let began = Instant::now();
         let r = SHDoDragDrop(Some(owner), &data, None, allowed);
+        drop(_taskbar_hover);
         // (a drag that Windows ends at once never showed: it took the button for up, or could not take the mouse)
         let took = began.elapsed().as_millis();
         if took < 60 {
@@ -555,18 +678,143 @@ fn hands_foreground(effect: u32, target_pid: u32, me: u32, class: &str) -> bool 
     effect != 0 && target_pid != 0 && target_pid != me && !SHELL.iter().any(|c| c.eq_ignore_ascii_case(class))
 }
 
-/// Brings the window under the pointer forward after a drop on another program.
+/// Whether a top-level window belongs to the Windows taskbar or its thumbnail preview flyout (issue 5753). Pure.
 ///
-/// WHY. A program that takes a drop usually brings itself forward in its drop handler (`SetForegroundWindow`), but Windows lets only
-/// the process that got the last input do that, and the release that ended the drag went to us: the drag loop holds the mouse. So
-/// the call was refused and the focus stayed in rustyfiles after dropping a file into a player, a browser or an editor. We are the
-/// foreground process while the drag ends, so we may hand the foreground on ourselves. Runs before the drag thread leaves the
-/// window's input, while that is still so.
-fn front_to_drop_target(effect: DROPEFFECT) {
+/// Windows 11 hosts taskbar buttons inside `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` (via XAML Islands) and
+/// hover previews inside `TaskListThumbnailWnd` or XAML popups owned by the taskbar's `explorer.exe` process.
+/// Regular Explorer folder windows (`CabinetWClass`), the desktop (`Progman`/`WorkerW`), and our own windows
+/// (including the experimental tray host) are excluded.
+fn is_taskbar_target_meta(root_class: &str, pid: u32, taskbar_pid: u32, my_pid: u32) -> bool {
+    if pid == 0 || pid == my_pid {
+        return false;
+    }
+    const TASKBAR_CLASSES: [&str; 3] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "TaskListThumbnailWnd"];
+    if TASKBAR_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(root_class)) {
+        return true;
+    }
+    taskbar_pid != 0
+        && pid == taskbar_pid
+        && (root_class.eq_ignore_ascii_case("Xaml_WindowedPopupClass") || root_class.eq_ignore_ascii_case("Windows.UI.Core.CoreWindow"))
+}
+
+/// PID of Explorer's taskbar (`Shell_TrayWnd` not owned by `my_pid`), or 0 if not found.
+fn explorer_taskbar_pid(my_pid: u32) -> u32 {
+    struct Search {
+        my_pid: u32,
+        found: u32,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let s = &mut *(lp.0 as *mut Search);
+            if class_of(hwnd).eq_ignore_ascii_case("Shell_TrayWnd") {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 && pid != s.my_pid {
+                    s.found = pid;
+                    return BOOL(0);
+                }
+            }
+            TRUE
+        }
+    }
+    let mut search = Search { my_pid, found: 0 };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+fn is_taskbar_hwnd(hwnd: HWND, taskbar_pid: u32, my_pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if root.is_invalid() { hwnd } else { root };
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(target, Some(&mut pid));
+    }
+    is_taskbar_target_meta(&class_of(target), pid, taskbar_pid, my_pid)
+}
+
+/// Refreshes `AllowSetForegroundWindow(ASFW_ANY)` while a drag hovers Explorer's taskbar or its thumbnail
+/// preview so Explorer can bring the hovered window forward (issue 5753).
+///
+/// WHY. Keeping `SHDoDragDrop`'s `pDropSource` as `None` preserves Windows Shell's own default drop source
+/// (the native cursors and the "Move to …" / "Copy to …" drop description label next to the drag picture).
+/// A custom `IDropSource` returning `DRAGDROP_S_USEDEFAULTCURSORS` — or even `SetCursor(IDC_ARROW)` + `S_OK`
+/// when `IsShowingLayered` is set — drops that label on Windows 11. Because `AllowSetForegroundWindow` is
+/// per-process and Windows revokes it on each mouse-move input, a short-lived helper thread that re-grants it
+/// every 50 ms only while the cursor rests on a taskbar or thumbnail window keeps the grant alive through
+/// Explorer's hover timer without replacing Shell's drop source or affecting other apps.
+struct TaskbarHoverGuard {
+    stop: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TaskbarHoverGuard {
+    const POLL: Duration = Duration::from_millis(50);
+
+    fn start() -> Self {
+        let stop = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let my_pid = unsafe { GetCurrentProcessId() };
+        let taskbar_pid = explorer_taskbar_pid(my_pid);
+        let signal = stop.clone();
+        let handle = std::thread::Builder::new()
+            .name("rf-drag-taskbar".into())
+            .spawn(move || Self::run(signal, taskbar_pid, my_pid))
+            .ok();
+        Self { stop, handle }
+    }
+
+    fn run(signal: Arc<(Mutex<bool>, std::sync::Condvar)>, taskbar_pid: u32, my_pid: u32) {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, GetCursorPos};
+        let (lock, cvar) = &*signal;
+        let mut stopped = match lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        while !*stopped {
+            let (next, _) = match cvar.wait_timeout(stopped, Self::POLL) {
+                Ok(r) => r,
+                Err(e) => e.into_inner(),
+            };
+            stopped = next;
+            if *stopped {
+                break;
+            }
+            let mut at = POINT::default();
+            if unsafe { GetCursorPos(&mut at) }.is_ok() {
+                let hit = top_window_at(at);
+                if !hit.is_invalid() && is_taskbar_hwnd(hit, taskbar_pid, my_pid) {
+                    unsafe {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TaskbarHoverGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.stop;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Topmost visible, non-cloaked, non-click-through window at screen coordinate `at`, skipping `SysDragImage`.
+fn top_window_at(at: windows::Win32::Foundation::POINT) -> HWND {
     use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, SetForegroundWindow, WS_EX_TRANSPARENT,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, IsIconic, WS_EX_TRANSPARENT};
     struct Hit {
         at: POINT,
         found: HWND,
@@ -592,20 +840,36 @@ fn front_to_drop_target(effect: DROPEFFECT) {
             BOOL(0)
         }
     }
+    let mut hit = Hit { at, found: HWND::default() };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut hit as *mut Hit as isize));
+    }
+    hit.found
+}
+
+/// Brings the window under the pointer forward after a drop on another program.
+///
+/// WHY. A program that takes a drop usually brings itself forward in its drop handler (`SetForegroundWindow`), but Windows lets only
+/// the process that got the last input do that, and the release that ended the drag went to us: the drag loop holds the mouse. So
+/// the call was refused and the focus stayed in rustyfiles after dropping a file into a player, a browser or an editor. We are the
+/// foreground process while the drag ends, so we may hand the foreground on ourselves. Runs before the drag thread leaves the
+/// window's input, while that is still so.
+fn front_to_drop_target(effect: DROPEFFECT) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, SetForegroundWindow};
     unsafe {
         let mut at = POINT::default();
         if GetCursorPos(&mut at).is_err() {
             return;
         }
         // (top-level windows from the front to the back: the first one under the pointer is the one dropped on)
-        let mut hit = Hit { at, found: HWND::default() };
-        let _ = EnumWindows(Some(each), LPARAM(&mut hit as *mut Hit as isize));
-        if hit.found.is_invalid() {
+        let found = top_window_at(at);
+        if found.is_invalid() {
             return;
         }
         let mut pid = 0u32;
-        GetWindowThreadProcessId(hit.found, Some(&mut pid));
-        if !hands_foreground(effect.0, pid, GetCurrentProcessId(), &class_of(hit.found)) {
+        GetWindowThreadProcessId(found, Some(&mut pid));
+        if !hands_foreground(effect.0, pid, GetCurrentProcessId(), &class_of(found)) {
             return;
         }
         let fg = GetForegroundWindow();
@@ -614,7 +878,7 @@ fn front_to_drop_target(effect: DROPEFFECT) {
         if fg_pid == pid {
             return; // it came forward by itself
         }
-        let ok = SetForegroundWindow(hit.found).as_bool();
+        let ok = SetForegroundWindow(found).as_bool();
         // (said once a run: it shows whether the drop target really stays behind on this PC, and whether handing it on works)
         if !SAID_FRONT.swap(true, Ordering::Relaxed) {
             log::warn!("drag: the window dropped on did not come forward by itself; brought forward: {ok} (said once a run)");
@@ -707,6 +971,33 @@ pub fn is_invalid_drop_as(sources: &[PathBuf], dest_dir: &Path, kind: Transfer) 
 mod tests {
     use super::*;
 
+    /// Issue 6418: the picture in the data is ours, at its own size, see-through where it was, and Windows deletes the bitmap itself.
+    #[test]
+    fn a_drag_carries_our_own_picture_at_its_own_size() {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        crate::shell::ensure_com();
+        let dir = std::env::temp_dir().join(format!("rf-dragpic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let data = data_object(std::slice::from_ref(&file)).unwrap();
+        let mut bgra = crate::thumbs::Bgra { width: 40, height: 48, data: [0x1A, 0x6A, 0xFF, 0xFF].repeat(40 * 48) };
+        bgra.data[..4].copy_from_slice(&[0, 0, 0, 0]);
+        set_picture(&data, &bgra, (7, 9)).unwrap();
+        unsafe {
+            let format = FORMATETC { cfFormat: RegisterClipboardFormatW(windows::core::w!("DragImageBits")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut got = data.GetData(&format).unwrap();
+            let p = GlobalLock(got.u.hGlobal) as *const u8;
+            assert_eq!(std::slice::from_raw_parts(p as *const i32, 4), &[40, 48, 7, 9]);
+            let _ = GlobalUnlock(got.u.hGlobal);
+            windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
+        }
+        assert!(set_picture(&data, &crate::thumbs::Bgra { width: 4, height: 4, data: vec![0; 8] }, (0, 0)).is_err(), "too few pixels");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_taken_drop_on_another_program_brings_it_forward() {
         assert!(hands_foreground(DROPEFFECT_COPY.0, 42, 7, "Chrome_WidgetWin_1"));
@@ -716,6 +1007,30 @@ mod tests {
         for shell in ["Progman", "WorkerW", "Shell_TrayWnd", "shell_secondarytraywnd"] {
             assert!(!hands_foreground(DROPEFFECT_COPY.0, 42, 7, shell), "{shell}");
         }
+    }
+
+    #[test]
+    fn taskbar_target_detection_matches_taskbar_and_thumbnails_only() {
+        let (explorer, me, other) = (100, 7, 200);
+        for cls in ["Shell_TrayWnd", "shell_secondarytraywnd", "TaskListThumbnailWnd"] {
+            assert!(is_taskbar_target_meta(cls, explorer, explorer, me), "{cls}");
+            assert!(!is_taskbar_target_meta(cls, me, explorer, me), "own {cls} ignored");
+        }
+        assert!(is_taskbar_target_meta("Xaml_WindowedPopupClass", explorer, explorer, me));
+        assert!(is_taskbar_target_meta("Windows.UI.Core.CoreWindow", explorer, explorer, me));
+        assert!(!is_taskbar_target_meta("Xaml_WindowedPopupClass", other, explorer, me), "non-taskbar XAML popup ignored");
+        assert!(!is_taskbar_target_meta("CabinetWClass", explorer, explorer, me), "Explorer folder window is not taskbar");
+        assert!(!is_taskbar_target_meta("Progman", explorer, explorer, me), "Desktop is not taskbar");
+        assert!(!is_taskbar_target_meta("WorkerW", explorer, explorer, me), "WorkerW is not taskbar");
+        assert!(!is_taskbar_target_meta("Shell_TrayWnd", 0, explorer, me), "zero PID ignored");
+    }
+
+    #[test]
+    fn taskbar_hover_guard_stops_and_joins_promptly() {
+        let began = Instant::now();
+        let guard = TaskbarHoverGuard::start();
+        drop(guard);
+        assert!(began.elapsed() < Duration::from_secs(1), "guard should stop promptly when dropped");
     }
 
     #[test]
@@ -929,6 +1244,53 @@ mod tests {
         assert_eq!(PathBuf::from(String::from_utf16_lossy(&buf[..len])), want[0]);
         unsafe { ReleaseStgMedium(&mut medium) };
         assert!(copy_only_at(&want, Instant::now()), "extracted paths are marked copy-only");
+    }
+
+    /// Issue 5153: of a drag too large to extract first, our own windows get the members. Other programs get what Windows has for the
+    /// archive, and nothing when Windows cannot read it (they must not be promised files that never come).
+    #[test]
+    fn a_large_drag_gives_our_own_windows_the_members() {
+        use windows::Win32::Foundation::S_OK;
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{CF_HDROP, OleInitialize, OleUninitialize, ReleaseStgMedium};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+        let first = |obj: &IDataObject, fmt: &FORMATETC| unsafe {
+            let mut medium = obj.GetData(fmt).unwrap();
+            let mut buf = [0u16; 260];
+            let len = DragQueryFileW(HDROP(medium.u.hGlobal.0), 0, Some(&mut buf)) as usize;
+            ReleaseStgMedium(&mut medium);
+            PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+        };
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let member = PathBuf::from(r"C:\rf-5153\1.part01.rar\film.mkv");
+        let file = std::env::temp_dir().join(format!("rf-5153-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        unsafe { OleInitialize(None) }.unwrap();
+        let me = unsafe { GetCurrentThreadId() };
+        let drop_of = |thread: u32, windows: Option<IDataObject>| -> (IDataObject, Arc<AtomicBool>) {
+            let gave = Arc::new(AtomicBool::new(false));
+            (LargeDrop { own: OwnWindow { thread, members: vec![member.clone()], gave_members: gave.clone() }, windows }.into(), gave)
+        };
+
+        for windows in [None, Some(data_object(std::slice::from_ref(&file)).unwrap())] {
+            let (ours, gave) = drop_of(me, windows);
+            assert_eq!(unsafe { ours.QueryGetData(&fmt) }, S_OK);
+            assert_eq!(first(&ours, &fmt), member);
+            assert!(gave.load(Ordering::Relaxed));
+        }
+        assert!(copy_only_at(std::slice::from_ref(&member), Instant::now()), "an archive's items are never moved out of it");
+
+        let (unreadable, gave) = drop_of(u32::MAX, None);
+        assert_ne!(unsafe { unreadable.QueryGetData(&fmt) }, S_OK);
+        assert!(unsafe { unreadable.GetData(&fmt) }.is_err());
+        let (readable, _) = drop_of(u32::MAX, Some(data_object(std::slice::from_ref(&file)).unwrap()));
+        assert_eq!(first(&readable, &fmt).file_name(), file.file_name());
+        assert!(!gave.load(Ordering::Relaxed));
+
+        drop((unreadable, readable));
+        let _ = std::fs::remove_file(&file);
+        unsafe { OleUninitialize() };
     }
 
     /// Issue 5819: the window's thread is answered at once while the files are extracted (it froze until they were), and gets the

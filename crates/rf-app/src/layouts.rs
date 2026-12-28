@@ -37,6 +37,9 @@ pub struct FolderLayout {
     /// The user turned grouping off in the Photos layout: entering Photos must not put the Month
     /// grouping back on (issue 3848). A file without it reads as false.
     pub photo_group_off: bool,
+    /// Keeps this folder's layout (view, sort, group-by) even when "Use the same layout and
+    /// sorting in all folders" (`sync_layout`) is on.
+    pub pinned: bool,
 }
 
 /// The shape in the file. `sort` is always a key every build knows; `sort_x` names a newer one.
@@ -65,6 +68,8 @@ struct FolderLayoutFile {
     group_property: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     photo_group_off: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
 }
 
 impl From<FolderLayout> for FolderLayoutFile {
@@ -84,6 +89,7 @@ impl From<FolderLayout> for FolderLayoutFile {
             sort_property: l.sort_property,
             group_property: l.group_property,
             photo_group_off: l.photo_group_off,
+            pinned: l.pinned,
         }
     }
 }
@@ -104,6 +110,7 @@ impl From<FolderLayoutFile> for FolderLayout {
             sort_property: f.sort_property,
             group_property: f.group_property,
             photo_group_off: f.photo_group_off,
+            pinned: f.pinned,
         }
     }
 }
@@ -178,6 +185,46 @@ fn key(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches('\\').to_lowercase()
 }
 
+/// What the app remembers of a folder's look (its layout, columns, default for its subfolders and folded groups) goes along when it is
+/// renamed or moved, with that of the folders inside it. `pairs` are the (old, new) paths of one command.
+pub fn follow(cx: &mut App, pairs: &[(std::path::PathBuf, std::path::PathBuf)]) {
+    let pairs: HashMap<String, String> = pairs.iter().map(|(from, to)| (key(from), key(to))).filter(|(from, to)| from != to).collect();
+    if pairs.is_empty() {
+        return;
+    }
+    if rekey(&mut store(cx).map, &pairs) {
+        write_soon(cx);
+    }
+    if rekey(&mut columns_store(cx).map, &pairs) {
+        write_columns_later(cx);
+    }
+    if rekey(&mut defaults_store(cx).map, &pairs) {
+        write_defaults_later(cx);
+    }
+    if rekey(&mut folds_store(cx).map, &pairs) {
+        write_folds_later(cx);
+    }
+}
+
+/// Gives the entries at and under the old keys of `pairs` their new ones, all at once: folders of a batch may take each other's names.
+/// Whether there were any.
+fn rekey<V>(map: &mut HashMap<String, V>, pairs: &HashMap<String, String>) -> bool {
+    let new_key = |k: &str| {
+        let mut at = k;
+        loop {
+            if let Some(to) = pairs.get(at) {
+                return Some(format!("{to}{}", &k[at.len()..]));
+            }
+            at = parent_key(at)?;
+        }
+    };
+    let moves: Vec<(String, String)> = map.keys().filter_map(|k| Some((k.clone(), new_key(k)?))).collect();
+    let moved: Vec<(String, V)> = moves.into_iter().filter_map(|(old, new)| Some((new, map.remove(&old)?))).collect();
+    let any = !moved.is_empty();
+    map.extend(moved);
+    any
+}
+
 fn store(cx: &mut App) -> &mut Layouts {
     if !cx.has_global::<Layouts>() {
         cx.set_global(Layouts::default());
@@ -196,17 +243,34 @@ pub fn get(path: &Path, cx: &mut App) -> Option<FolderLayout> {
     store(cx).map.get(&key(path)).cloned()
 }
 
+pub fn pinned(path: &Path, cx: &mut App) -> Option<FolderLayout> {
+    get(path, cx).filter(|l| l.pinned)
+}
+
+pub fn is_pinned(path: &Path, cx: &mut App) -> bool {
+    pinned(path, cx).is_some()
+}
+
+/// Drops half the remembered layouts when the map hits `MAX`, preferring unpinned entries so
+/// user-pinned folder overrides survive eviction.
+fn evict_half(map: &mut HashMap<String, FolderLayout>) {
+    let mut drop: Vec<String> = map.iter().filter(|(_, v)| !v.pinned).map(|(k, _)| k.clone()).take(MAX / 2).collect();
+    if drop.len() < MAX / 2 {
+        let need = MAX / 2 - drop.len();
+        drop.extend(map.iter().filter(|(_, v)| v.pinned).map(|(k, _)| k.clone()).take(need));
+    }
+    for k in drop {
+        map.remove(&k);
+    }
+}
+
 pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
     let s = store(cx);
     if s.map.get(&key(path)) == Some(&layout) {
         return;
     }
     if s.map.len() >= MAX {
-        // forget an arbitrary half; layouts are a convenience, not data
-        let drop: Vec<String> = s.map.keys().take(MAX / 2).cloned().collect();
-        for k in drop {
-            s.map.remove(&k);
-        }
+        evict_half(&mut s.map);
     }
     s.map.insert(key(path), layout);
     write_soon(cx);
@@ -341,6 +405,11 @@ pub fn set_columns(path: &Path, cols: crate::settings::ColumnPrefs, cx: &mut App
         }
     }
     s.map.insert(key(path), cols);
+    write_columns_later(cx);
+}
+
+fn write_columns_later(cx: &mut App) {
+    let s = columns_store(cx);
     s.dirty_gen += 1;
     let gen_ = s.dirty_gen;
     cx.spawn(async move |cx| {
@@ -480,13 +549,18 @@ fn covering_in(map: &HashMap<String, FolderDefault>, k: &str) -> Option<(String,
         if let Some(v) = map.get(cur) {
             return Some((cur.to_string(), v.clone()));
         }
-        match cur.rfind('\\') {
-            Some(i) if i > 0 => cur = &cur[..i],
-            _ => return None,
-        }
+        cur = parent_key(cur)?;
     }
 }
 
+/// The key of the folder that holds the one of `k`. A path of Linux or macOS is divided by slashes and ends at the root (`/`).
+fn parent_key(k: &str) -> Option<&str> {
+    if !k.starts_with('/') {
+        return k.rfind('\\').filter(|&i| i > 0).map(|i| &k[..i]);
+    }
+    let i = k.rfind('/').filter(|_| k.len() > 1)?;
+    Some(&k[..i.max(1)])
+}
 
 /// The columns of the nearest folder default above `path` that hands columns down, if any
 /// (issue 3590): a nearer default without columns of its own does not stop the walk, since it
@@ -498,18 +572,11 @@ pub fn covering_default_columns(path: &Path, cx: &mut App) -> Option<crate::sett
 /// The columns of the nearest default in `map` above `k` that hands columns down: a nearer
 /// default without columns of its own does not stop the walk (see `covering_default_columns`).
 fn covering_columns_in(map: &HashMap<String, FolderDefault>, k: &str) -> Option<crate::settings::ColumnPrefs> {
-    let mut cur = k.to_string();
+    let mut cur = k;
     loop {
-        match cur.rfind('\\') {
-            Some(i) if i > 0 => {
-                cur.truncate(i);
-                if let Some(d) = map.get(&cur) {
-                    if let Some(c) = &d.columns {
-                        return Some(c.clone());
-                    }
-                }
-            }
-            _ => return None,
+        cur = parent_key(cur)?;
+        if let Some(c) = map.get(cur).and_then(|d| d.columns.as_ref()) {
+            return Some(c.clone());
         }
     }
 }
@@ -564,9 +631,13 @@ fn folds_of(map: &HashMap<String, FoldedGroups>, path: &Path, group: u8) -> Hash
 /// entry.
 pub fn set_folds(path: &Path, group: u8, folded: &HashSet<String>, cx: &mut App) {
     let s = folds_store(cx);
-    if !put_folds(&mut s.map, path, group, folded) {
-        return;
+    if put_folds(&mut s.map, path, group, folded) {
+        write_folds_later(cx);
     }
+}
+
+fn write_folds_later(cx: &mut App) {
+    let s = folds_store(cx);
     s.dirty_gen += 1;
     let gen_ = s.dirty_gen;
     cx.spawn(async move |cx| {
@@ -615,10 +686,10 @@ mod tests {
     use serde::Deserialize;
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
-    use super::{FolderDefault, FolderLayout, WriteJob, apply_order, covering_columns_in, covering_in, default_grid, default_row, folds_of, forget_folders, put_capped, put_folds, write_job, write_jobs};
+    use super::{FolderDefault, FolderLayout, MAX, WriteJob, apply_order, covering_columns_in, covering_in, default_grid, default_row, evict_half, folds_of, forget_folders, put_capped, put_folds, rekey, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
-        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false }
+        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false, pinned: false }
     }
 
     #[test]
@@ -787,6 +858,21 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_default_covers_its_subtree_on_linux() {
+        let default = |sort| FolderDefault { layout: layout(sort), columns: Some(crate::settings::ColumnPrefs::default()) };
+        let mut map = HashMap::from([("/home/me/photos".to_string(), default(SortKey::Size))]);
+        let from = |map: &HashMap<String, FolderDefault>, k: &str| covering_in(map, k).map(|(k, _)| k);
+        assert_eq!(from(&map, "/home/me/photos/2026/may").as_deref(), Some("/home/me/photos"));
+        assert_eq!((from(&map, "/home/me/photos 2"), from(&map, "/home/me"), from(&map, "/")), (None, None, None));
+        assert!(covering_columns_in(&map, "/home/me/photos/2026").is_some());
+        assert!(covering_columns_in(&map, "/home/me/photos").is_none());
+        // the root covers everything that has no nearer one
+        map.insert("/".to_string(), default(SortKey::Name));
+        assert_eq!(from(&map, "/etc").as_deref(), Some("/"));
+        assert_eq!(from(&map, "/home/me/photos/2026").as_deref(), Some("/home/me/photos"));
+    }
+
+    #[test]
     fn a_folder_default_covers_its_subtree_and_only_its_subtree() {
         // (issue 3590) the nearest default covering a folder: its own first, then each ancestor
         let dl = FolderDefault { layout: layout(SortKey::Size), columns: None };
@@ -860,5 +946,51 @@ mod tests {
         let old: FolderLayout = serde_json::from_str(old_file).unwrap();
         assert_eq!(old.sort_property, None);
         assert_eq!(old.group_property, None);
+    }
+
+    #[test]
+    fn pinned_layout_round_trips_and_omits_when_false() {
+        let mut l = layout(SortKey::Modified);
+        l.group = 3;
+        let plain = serde_json::to_string(&l).unwrap();
+        assert!(!plain.contains("pinned"), "{plain}");
+        assert!(!serde_json::from_str::<FolderLayout>(&plain).unwrap().pinned);
+
+        l.pinned = true;
+        let text = serde_json::to_string(&l).unwrap();
+        assert!(text.contains(r#""pinned":true"#), "{text}");
+        let back: FolderLayout = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, l);
+    }
+
+    #[test]
+    fn what_is_remembered_of_a_folder_follows_its_new_name() {
+        let map = |list: &[(&str, u8)]| list.iter().map(|(k, v)| (k.to_string(), *v)).collect::<HashMap<String, u8>>();
+        let pairs = |list: &[(&str, &str)]| list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<HashMap<String, String>>();
+        let mut m = map(&[(r"c:\a", 1), (r"c:\a\in", 2), (r"c:\ab", 3), (r"c:\b", 4), (r"c:\new", 9)]);
+        assert!(rekey(&mut m, &pairs(&[(r"c:\a", r"c:\new")])));
+        assert_eq!(m, map(&[(r"c:\new", 1), (r"c:\new\in", 2), (r"c:\ab", 3), (r"c:\b", 4)]), "what an earlier folder of that name left goes");
+        // two that swap their names
+        assert!(rekey(&mut m, &pairs(&[(r"c:\new", r"c:\b"), (r"c:\b", r"c:\new")])));
+        assert_eq!(m, map(&[(r"c:\b", 1), (r"c:\b\in", 2), (r"c:\ab", 3), (r"c:\new", 4)]));
+        assert!(!rekey(&mut m, &pairs(&[(r"c:\x", r"c:\y")])), "nothing is remembered of it");
+        let mut linux = map(&[("/home/a", 1), ("/home/a/in", 2)]);
+        assert!(rekey(&mut linux, &pairs(&[("/home/a", "/home/b")])));
+        assert_eq!(linux, map(&[("/home/b", 1), ("/home/b/in", 2)]));
+    }
+
+    #[test]
+    fn eviction_prefers_unpinned_layouts() {
+        let mut map = HashMap::new();
+        let mut pinned = layout(SortKey::Modified);
+        pinned.pinned = true;
+        map.insert("c:\\users\\me\\downloads".to_string(), pinned);
+        for i in 0..MAX {
+            map.insert(format!("c:\\tmp\\f{i}"), layout(SortKey::Name));
+        }
+        evict_half(&mut map);
+        assert!(map.contains_key("c:\\users\\me\\downloads"), "pinned folder must survive eviction");
+        assert!(map["c:\\users\\me\\downloads"].pinned);
+        assert_eq!(map.len(), MAX + 1 - MAX / 2);
     }
 }
