@@ -65,7 +65,7 @@ pub fn fetch_cut(cx: &mut gpui::App, cut: rf_win::clipboard::DeviceCut) -> onesh
         .into_iter()
         .map(|p| {
             let parsing = p.to_string_lossy().into_owned();
-            let name = rf_win::shellfolder::last_segment(&parsing).to_string();
+            let name = rf_win::shellfolder::shown_name(&parsing).unwrap_or_else(|| rf_win::shellfolder::last_segment(&parsing).to_string());
             ShellChild { name, parsing, is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None }
         })
         .collect();
