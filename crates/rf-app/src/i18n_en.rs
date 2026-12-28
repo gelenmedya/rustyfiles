@@ -4534,6 +4534,12 @@ pub const EN: &[(&str, &str)] = &[
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
     ("Bağlanmamış", "Not mounted"),
+    // Virtual desktops button and popup on the Dock's left island (#3343)
+    ("Sanal masaüstleri düğmesi", "Virtual desktops button"),
+    ("Sol adada sanal masaüstleri arasında geçiş yapan, yeni masaüstü açan ya da kapatan ve Görev Görünümü'nü açan bir düğme gösterir.", "Show a button on the left island that opens a popup to switch, add, or close virtual desktops and open Task View."),
+    ("Yeni masaüstü", "New desktop"),
+    ("Görev Görünümü", "Task View"),
+    ("Masaüstü {n}", "Desktop {n}"),
 ];
 
 

@@ -86,6 +86,7 @@ pub mod calendar;
 pub mod clock;
 pub mod corners;
 pub mod covered;
+pub mod desktops;
 pub mod dragkeys;
 pub mod empty_spot;
 pub mod fullscreen;

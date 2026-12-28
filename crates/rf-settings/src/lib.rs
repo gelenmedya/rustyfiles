@@ -2606,6 +2606,9 @@ pub struct Settings {
     pub dock_search: DockSearch,
     /// A click on the dock's search field or button opens HyperSearch instead of the Start panel (issue 41). Off by default.
     pub dock_search_hypersearch: bool,
+    /// Show a Virtual Desktops button on the dock's left island that opens a popup to switch, create, or close desktops (#3343).
+    /// Off by default.
+    pub dock_virtual_desktops: bool,
     /// Win+S and Win+Q open the dock's search (as a click on it) instead of Windows' search, while the Windows key opens our Start.
     /// Off by default: with it off the keys are Windows' own, as they always were.
     pub dock_win_search: bool,
@@ -3478,6 +3481,7 @@ impl Default for Settings {
             dock_fullscreen_ignored_apps: String::new(),
             dock_search: DockSearch::Field,
             dock_search_hypersearch: false,
+            dock_virtual_desktops: false,
             dock_win_search: false,
             shell_clip_panel: false,
             clip_keep_pins: false,

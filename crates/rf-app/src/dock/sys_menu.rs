@@ -279,6 +279,7 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
         front
     };
     super::panel::close(CloseCause::Chosen, cx);
+    super::desktops_popup::close(CloseCause::ForegroundLost, cx);
     super::island_menu::close(CloseCause::ForegroundLost, cx);
     super::app_menu::close(CloseCause::ForegroundLost, cx);
 

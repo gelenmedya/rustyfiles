@@ -137,6 +137,8 @@ pub struct Prefs {
     pub status: [Vec<String>; 2],
     /// The left island's search: a field, a button, or none.
     pub search: crate::settings::DockSearch,
+    /// Show the Virtual Desktops button on the left island (`Settings::dock_virtual_desktops`).
+    pub virtual_desktops: bool,
     /// Start is the main screen's only (`Settings::dock_start_main_only`).
     pub start_main_only: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
@@ -213,6 +215,7 @@ impl Prefs {
             other_size: s.dock_other_size,
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
             search: s.dock_search,
+            virtual_desktops: s.dock_virtual_desktops,
             start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide && !s.desktop_only,
             opaque: s.dock_opaque || s.dock_performance,
@@ -343,7 +346,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.one_bar() != new.one_bar(),
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
-        search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
+        search: old.search != new.search || old.virtual_desktops != new.virtual_desktops || old.start_main_only != new.start_main_only || old.position != new.position,
         autohide: old.autohide != new.autohide,
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
@@ -3084,6 +3087,7 @@ fn autohide_step(cx: &mut App) -> bool {
         || super::app_menu::is_open(cx)
         || super::island_menu::is_open(cx)
         || super::sys_menu::is_open(cx)
+        || super::desktops_popup::is_open(cx)
         || super::hover_preview::is_shown(cx);
     let wanting = rf_win::dock::attention::any_wanting();
     let for_windows = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_windows);
@@ -3276,7 +3280,7 @@ fn slide_ends_hidden(sliding: bool, tucked: bool) -> bool {
 /// window preview. Over a full-screen program that keeps the dock up ([`end_peek`], the `Fullscreen` event): the panels were missing
 /// here, and opening the tray or Start over a borderless game took the dock and the panel down at once (issue 4790).
 fn ours_open(cx: &App) -> bool {
-    super::panel::is_open(cx) || super::app_menu::is_open(cx) || super::island_menu::is_open(cx) || super::sys_menu::is_open(cx) || super::hover_preview::is_shown(cx)
+    super::panel::is_open(cx) || super::app_menu::is_open(cx) || super::island_menu::is_open(cx) || super::sys_menu::is_open(cx) || super::desktops_popup::is_open(cx) || super::hover_preview::is_shown(cx)
 }
 
 fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) -> bool {
@@ -3602,7 +3606,11 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if ch.search {
         // every monitor's left island is drawn again and tells its new width
         super::plan::set_search_mode(new.search);
+        super::plan::set_virtual_desktops_button(new.virtual_desktops);
         super::plan::set_start_main_only(new.start_main_only);
+        if !new.virtual_desktops {
+            super::desktops_popup::close(rf_win::dock::panel::CloseCause::LayoutChanged, cx);
+        }
         for island in left_islands(cx) {
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
@@ -3924,6 +3932,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
     // (before the islands are made: their widths depend on it)
     super::plan::set_search_mode(prefs.search);
+    super::plan::set_virtual_desktops_button(prefs.virtual_desktops);
     super::plan::set_start_main_only(prefs.start_main_only);
     let (tx, mut events) = futures::channel::mpsc::unbounded::<SystemEvent>();
     let system = match DockSystem::start(move |e| {
@@ -4567,7 +4576,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), virtual_desktops: false, start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

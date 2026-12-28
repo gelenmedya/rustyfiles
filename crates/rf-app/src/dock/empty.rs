@@ -12,23 +12,41 @@ use rf_win::dock::tray_strip as ts;
 
 use super::plan;
 
-/// The left island's controls: the logo and the search field, centred in the island's height.
+/// The left island's controls: the logo, the search field and (when on) the virtual-desktops button, centred in the island's height.
 pub fn left_controls() -> Vec<Box4> {
-    left_controls_secondary(rf_win::dock::monitors::Search::Field)
+    left_controls_for(true, rf_win::dock::monitors::Search::Field)
 }
 
-/// A secondary monitor's left island's controls: the logo and the search (a field, or a button as big as the logo).
+/// A secondary monitor's left island's controls: the logo (unless `start_main_only`), the search and (when on) the virtual-desktops button.
 pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Box4> {
+    left_controls_for(plan::secondary_logo(plan::shown_search(search)), search)
+}
+
+pub fn left_controls_for(show_logo: bool, search: rf_win::dock::monitors::Search) -> Vec<Box4> {
+    left_controls_with(show_logo, plan::shown_search(search), plan::virtual_desktops_button())
+}
+
+pub fn left_controls_with(show_logo: bool, shown: Option<rf_win::dock::monitors::Search>, desktops_on: bool) -> Vec<Box4> {
     use rf_win::dock::monitors::Search;
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let logo = [plan::SIDE_PAD, y(plan::LOGO), plan::LOGO, plan::LOGO];
-    // (the search as the setting shows it: none when it is hidden, see `plan::shown_search`)
-    let (w, h) = match plan::shown_search(search) {
-        Some(Search::Field) => (plan::SEARCH_W, plan::SEARCH_H),
-        Some(Search::Button) => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
-        None => return vec![logo],
-    };
-    vec![logo, [plan::SIDE_PAD + plan::LOGO + plan::LOGO_GAP, y(h), w, h]]
+    let mut out = Vec::new();
+    let mut x = plan::SIDE_PAD;
+    if show_logo {
+        out.push([x, y(plan::LOGO), plan::LOGO, plan::LOGO]);
+        x += plan::LOGO + plan::LOGO_GAP;
+    }
+    if let Some(s) = shown {
+        let (w, h) = match s {
+            Search::Field => (plan::SEARCH_W, plan::SEARCH_H),
+            Search::Button => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
+        };
+        out.push([x, y(h), w, h]);
+        x += w + plan::LOGO_GAP;
+    }
+    if desktops_on {
+        out.push([x, y(plan::SEARCH_BUTTON), plan::SEARCH_BUTTON, plan::SEARCH_BUTTON]);
+    }
+    out
 }
 
 /// A secondary monitor's right island's controls: the clock and, when there is one, the bell, in the order and at the distances
@@ -439,5 +457,20 @@ mod tests {
         assert!(side_is_empty(w, tall, &c, (x, 12.0)), "above the button in the tall glass");
         assert!(side_is_empty(w, tall, &c, (x, 62.0)), "below it");
         assert!(!side_is_empty(w, tall, &c, (x, 80.0)), "outside the glass is not its empty glass");
+    }
+
+    #[test]
+    fn virtual_desktops_button_adds_a_third_control_and_matches_left_island_widths() {
+        use rf_win::dock::monitors::Search;
+        for shown in [Some(Search::Field), Some(Search::Button), None] {
+            let c = left_controls_with(true, shown, true);
+            let last = c.last().unwrap();
+            assert_eq!(last[0] + last[2] + plan::SIDE_PAD, plan::left_width_with_desktops(shown, true, None, None));
+            assert!(!side_is_empty(last[0] + last[2] + plan::SIDE_PAD, SIDE_HEIGHT, &c, (last[0] + 16.0, 24.0)));
+
+            let no_logo = left_controls_with(false, shown, true);
+            let last_no_logo = no_logo.last().unwrap();
+            assert_eq!(last_no_logo[0] + last_no_logo[2] + plan::SIDE_PAD, plan::width_without_logo_with_desktops(shown, true));
+        }
     }
 }

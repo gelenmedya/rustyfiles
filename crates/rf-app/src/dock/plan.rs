@@ -81,15 +81,25 @@ pub fn left_width_lines(temp: Option<&str>, condition: Option<&str>) -> f32 {
 }
 
 /// The left island's width for a search shown as `search` (none: hidden): the padding, the logo, the search with its gap, the
-/// weather with its gap, the padding.
+/// virtual-desktops button when on, the weather with its gap, the padding.
 pub fn left_width_with(search: Option<rf_win::dock::monitors::Search>, temp: Option<&str>, condition: Option<&str>) -> f32 {
+    left_width_with_desktops(search, virtual_desktops_button(), temp, condition)
+}
+
+pub fn left_width_with_desktops(
+    search: Option<rf_win::dock::monitors::Search>,
+    desktops_on: bool,
+    temp: Option<&str>,
+    condition: Option<&str>,
+) -> f32 {
     use rf_win::dock::monitors::Search;
     let search_part = match search {
         Some(Search::Field) => LOGO_GAP + SEARCH_W,
         Some(Search::Button) => LOGO_GAP + SEARCH_BUTTON,
         None => 0.0,
     };
-    SIDE_PAD + LOGO + search_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
+    let desktops_part = if desktops_on { LOGO_GAP + SEARCH_BUTTON } else { 0.0 };
+    SIDE_PAD + LOGO + search_part + desktops_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
 }
 
 /// The space at the far end of the leading controls. In a shared island the app row already has its own inset (issue 1939).
@@ -107,6 +117,7 @@ pub fn merged_gap() -> f32 {
 
 /// The leading row's length in dock units, both at startup and after its content changes (issue 1939).
 pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, vertical: bool, merged: bool, temp: Option<&str>, condition: Option<&str>) -> f32 {
+    let desktops_on = virtual_desktops_button();
     if merged {
         let shown = shown_search(search);
         let show_logo = vertical || home || secondary_logo(shown);
@@ -117,6 +128,11 @@ pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, ve
             Some(_) => (if show_logo { merged_gap() } else { 0.0 }) + SEARCH_W,
             None => 0.0,
         };
+        let desktops_part = if desktops_on {
+            (if show_logo || shown.is_some() { merged_gap() } else { 0.0 }) + MERGED_ICON
+        } else {
+            0.0
+        };
         let weather_part = if vertical {
             if temp.is_some() { WEATHER_GAP + 36.0 } else { 0.0 }
         } else if home {
@@ -124,11 +140,12 @@ pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, ve
         } else {
             0.0
         };
-        return MERGED_PAD + logo_part + search_part + weather_part;
+        return MERGED_PAD + logo_part + search_part + desktops_part + weather_part;
     }
     let full = if vertical {
         2.0 * SIDE_PAD + LOGO
             + if shown_search(search).is_some() { LOGO_GAP + SEARCH_BUTTON } else { 0.0 }
+            + if desktops_on { LOGO_GAP + SEARCH_BUTTON } else { 0.0 }
             + if temp.is_some() { WEATHER_GAP + 36.0 } else { 0.0 }
     } else if home {
         left_width_with(shown_search(search), temp, condition)
@@ -176,9 +193,10 @@ pub const SEARCH_BUTTON: f32 = LOGO;
 /// the primary monitor's). Dock units.
 pub fn left_width_secondary(search: rf_win::dock::monitors::Search) -> f32 {
     let shown = shown_search(search);
-    match shown {
-        Some(s) if !secondary_logo(shown) => width_without_logo(s),
-        _ => left_width_with(shown, None, None),
+    if !secondary_logo(shown) {
+        width_without_logo_with_desktops(shown, virtual_desktops_button())
+    } else {
+        left_width_with(shown, None, None)
     }
 }
 
@@ -193,6 +211,7 @@ pub fn remembered_width(reported: f32, wanted: f32, taken: bool) -> f32 {
 /// "Start only on the main screen" (`Settings::dock_start_main_only`, issue 907), as the dock process runs it (set from the settings
 /// by the host, like the search's mode).
 static START_MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VIRTUAL_DESKTOPS_BUTTON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_start_main_only(on: bool) {
     START_MAIN_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -202,16 +221,39 @@ pub fn start_main_only() -> bool {
     START_MAIN_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub fn set_virtual_desktops_button(on: bool) {
+    VIRTUAL_DESKTOPS_BUTTON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn virtual_desktops_button() -> bool {
+    VIRTUAL_DESKTOPS_BUTTON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a secondary monitor's left island shows the Start button: not with "Start only on the main screen", unless the island
-/// would hold nothing at all then (its search hidden too).
+/// would hold nothing at all then (its search and virtual-desktops button hidden too).
 pub fn secondary_logo(search: Option<rf_win::dock::monitors::Search>) -> bool {
-    !start_main_only() || search.is_none()
+    !start_main_only() || (search.is_none() && !virtual_desktops_button())
 }
 
 /// A secondary left island with its search and no Start button: the padding, the search, the padding.
 fn width_without_logo(search: rf_win::dock::monitors::Search) -> f32 {
+    width_without_logo_with_desktops(Some(search), virtual_desktops_button())
+}
+
+/// A secondary left island with no Start button: the padding, the search and/or virtual desktops button, the padding.
+pub fn width_without_logo_with_desktops(search: Option<rf_win::dock::monitors::Search>, desktops_on: bool) -> f32 {
     use rf_win::dock::monitors::Search;
-    SIDE_PAD + if search == Search::Field { SEARCH_W } else { SEARCH_BUTTON } + SIDE_PAD
+    let search_w = match search {
+        Some(Search::Field) => SEARCH_W,
+        Some(Search::Button) => SEARCH_BUTTON,
+        None => 0.0,
+    };
+    let desktops_w = match (search.is_some(), desktops_on) {
+        (true, true) => LOGO_GAP + SEARCH_BUTTON,
+        (false, true) => SEARCH_BUTTON,
+        (_, false) => 0.0,
+    };
+    SIDE_PAD + search_w + desktops_w + SIDE_PAD
 }
 
 /// Whether the condition line may be shown on this display: with it, the middle island must still fit, whole, between the left island
@@ -460,7 +502,8 @@ pub fn secondary_lengths(vertical: bool, search: rf_win::dock::monitors::Search,
         return (left_width_secondary(search), right_width_secondary(clock_width, bell));
     }
     let button = if shown_search(search).is_some() { LOGO_GAP + SEARCH_BUTTON } else { 0.0 };
-    (2.0 * SIDE_PAD + LOGO + button, right_width_secondary(CLOCK_H, bell))
+    let desktops = if virtual_desktops_button() { LOGO_GAP + SEARCH_BUTTON } else { 0.0 };
+    (2.0 * SIDE_PAD + LOGO + button + desktops, right_width_secondary(CLOCK_H, bell))
 }
 
 // ---- the middle island

@@ -15,8 +15,14 @@ pub struct KeyStep {
 }
 
 pub const VK_LWIN: u16 = 0x5B;
+pub const VK_TAB: u16 = 0x09;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_RIGHT: u16 = 0x27;
 pub const VK_A: u16 = 0x41;
+pub const VK_D: u16 = 0x44;
 pub const VK_N: u16 = 0x4E;
+pub const VK_F4: u16 = 0x73;
+pub const VK_LCONTROL: u16 = 0xA2;
 
 /// The steps of "hold the Windows key, tap `key`, release the Windows key" (no `key`: the Windows key alone).
 pub fn win_chord(key: Option<u16>) -> Vec<KeyStep> {
@@ -27,6 +33,18 @@ pub fn win_chord(key: Option<u16>) -> Vec<KeyStep> {
     }
     v.push(KeyStep { vk: VK_LWIN, up: true });
     v
+}
+
+/// The steps of "hold Win+Ctrl, tap `key`, release Ctrl then Win": used by Windows' virtual-desktop shortcuts.
+pub fn win_ctrl_chord(key: u16) -> Vec<KeyStep> {
+    vec![
+        KeyStep { vk: VK_LWIN, up: false },
+        KeyStep { vk: VK_LCONTROL, up: false },
+        KeyStep { vk: key, up: false },
+        KeyStep { vk: key, up: true },
+        KeyStep { vk: VK_LCONTROL, up: true },
+        KeyStep { vk: VK_LWIN, up: true },
+    ]
 }
 
 /// Whether every key that goes down comes up again, last pressed first released (the sequence leaves nothing held).
@@ -74,6 +92,12 @@ pub fn notification_center_steps_for_build(build: u32) -> Vec<KeyStep> {
     }
 }
 
+/// Virtual-key codes that carry the extended-key scan prefix (`KEYEVENTF_EXTENDEDKEY`), including the Windows key and the
+/// dedicated arrow keys so Windows never mistakes them for the numeric keypad.
+pub const fn is_extended_vk(vk: u16) -> bool {
+    matches!(vk, VK_LWIN | VK_LEFT | VK_RIGHT)
+}
+
 /// Sends the steps in one `SendInput` call. Whether all of them were accepted (a window of a higher integrity level can block the
 /// input; then nothing was sent).
 pub fn send(steps: &[KeyStep]) -> bool {
@@ -84,8 +108,7 @@ pub fn send(steps: &[KeyStep]) -> bool {
     let inputs: Vec<INPUT> = steps
         .iter()
         .map(|s| {
-            // the Windows keys are "extended" keys
-            let mut flags = if s.vk == VK_LWIN { KEYEVENTF_EXTENDEDKEY.0 } else { 0 };
+            let mut flags = if is_extended_vk(s.vk) { KEYEVENTF_EXTENDEDKEY.0 } else { 0 };
             if s.up {
                 flags |= KEYEVENTF_KEYUP.0;
             }
@@ -113,6 +136,51 @@ pub fn quick_settings() -> bool {
 /// The user clicked the clock or the bell: open the notification centre.
 pub fn notification_center() -> bool {
     send(&notification_center_steps())
+}
+
+/// Windows Task View: Win+Tab.
+pub fn task_view_steps() -> Vec<KeyStep> {
+    win_chord(Some(VK_TAB))
+}
+
+pub fn task_view() -> bool {
+    send(&task_view_steps())
+}
+
+/// Switch to the previous virtual desktop: Win+Ctrl+Left.
+pub fn previous_desktop_steps() -> Vec<KeyStep> {
+    win_ctrl_chord(VK_LEFT)
+}
+
+pub fn previous_desktop() -> bool {
+    send(&previous_desktop_steps())
+}
+
+/// Switch to the next virtual desktop: Win+Ctrl+Right.
+pub fn next_desktop_steps() -> Vec<KeyStep> {
+    win_ctrl_chord(VK_RIGHT)
+}
+
+pub fn next_desktop() -> bool {
+    send(&next_desktop_steps())
+}
+
+/// Create and switch to a new virtual desktop: Win+Ctrl+D.
+pub fn new_desktop_steps() -> Vec<KeyStep> {
+    win_ctrl_chord(VK_D)
+}
+
+pub fn new_desktop() -> bool {
+    send(&new_desktop_steps())
+}
+
+/// Close the active virtual desktop: Win+Ctrl+F4.
+pub fn close_desktop_steps() -> Vec<KeyStep> {
+    win_ctrl_chord(VK_F4)
+}
+
+pub fn close_desktop() -> bool {
+    send(&close_desktop_steps())
 }
 
 #[cfg(test)]
@@ -146,9 +214,37 @@ mod tests {
 
     #[test]
     fn every_sequence_leaves_nothing_held() {
-        for s in [start_menu_steps(), quick_settings_steps(), notification_center_steps(), win_chord(Some(0x41))] {
+        for s in [
+            start_menu_steps(),
+            quick_settings_steps(),
+            notification_center_steps(),
+            task_view_steps(),
+            previous_desktop_steps(),
+            next_desktop_steps(),
+            new_desktop_steps(),
+            close_desktop_steps(),
+            win_chord(Some(0x41)),
+        ] {
             assert!(is_balanced(&s), "{s:?}");
         }
+    }
+
+    #[test]
+    fn virtual_desktop_chords_release_modifiers_in_reverse_and_mark_arrow_keys_extended() {
+        assert_eq!(
+            previous_desktop_steps(),
+            vec![
+                k(VK_LWIN, false),
+                k(VK_LCONTROL, false),
+                k(VK_LEFT, false),
+                k(VK_LEFT, true),
+                k(VK_LCONTROL, true),
+                k(VK_LWIN, true),
+            ]
+        );
+        assert_eq!(task_view_steps(), vec![k(VK_LWIN, false), k(VK_TAB, false), k(VK_TAB, true), k(VK_LWIN, true)]);
+        assert!(is_extended_vk(VK_LWIN) && is_extended_vk(VK_LEFT) && is_extended_vk(VK_RIGHT));
+        assert!(!is_extended_vk(VK_D) && !is_extended_vk(VK_TAB));
     }
 
     #[test]

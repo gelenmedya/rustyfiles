@@ -72,6 +72,7 @@ pub struct LeftIsland {
     shared_sq_icon: f32,
     shared_compact: bool,
     shared_baseline: f32,
+    last_wheel_switch: Option<Instant>,
 }
 
 /// A pressed launcher. `moving`: the pointer has left the place of the press, so it is a drag and no longer a click.
@@ -185,6 +186,7 @@ impl LeftIsland {
             shared_sq_icon: 1.0,
             shared_compact: false,
             shared_baseline: 12.0,
+            last_wheel_switch: None,
         };
         me.sync_hover_grow(cx);
         me.set_weather_source(city, location, cx);
@@ -227,7 +229,7 @@ impl LeftIsland {
         let shown = plan::shown_search(self.search);
         let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
         let button = vertical || shown == Some(Search::Button);
-        let icons = usize::from(show_logo) + usize::from(shown.is_some() && button);
+        let icons = usize::from(show_logo) + usize::from(shown.is_some() && button) + usize::from(plan::virtual_desktops_button());
         icons as f32 * (plan::MERGED_ICON - icon)
     }
 
@@ -256,7 +258,17 @@ impl LeftIsland {
             if button {
                 let f = rf_win::dock::magnify::factor(pointer - (cur + slot_w / 2.0), strength, presence);
                 extra += (f - 1.0) * base_icon;
+                cur += slot_w;
+            } else {
+                cur += plan::SEARCH_W;
             }
+        }
+        if plan::virtual_desktops_button() {
+            if show_logo || shown.is_some() {
+                cur += plan::merged_gap();
+            }
+            let f = rf_win::dock::magnify::factor(pointer - (cur + slot_w / 2.0), strength, presence);
+            extra += (f - 1.0) * base_icon;
         }
         if self.pins_n > 0 {
             let removed = if compact { self.leading_compact_removed(sq_icon, cx) } else { 0.0 };
@@ -618,7 +630,7 @@ impl LeftIsland {
         let vertical = super::host::vertical(cx);
         let point = if vertical { (point.1, point.0) } else { point };
         let controls = if vertical {
-            let mut c = super::empty::left_controls_secondary(Search::Button);
+            let mut c = super::empty::left_controls_for(true, Search::Button);
             let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
             c.extend((0..self.pins_n).map(|i| [start + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
             c
@@ -867,6 +879,7 @@ fn is_left_click(ev: &ClickEvent) -> bool {
 /// What a click on the Start button does on `mon`'s dock: our Start panel opens or closes, or (ours switched off) Windows' Start,
 /// by the Windows key. The screen's bottom-left corner does the same (`corners.rs`).
 pub(super) fn press_start(mon: MonId, cx: &mut App) {
+    super::desktops_popup::close(rf_win::dock::panel::CloseCause::Chosen, cx);
     if own_start(cx) {
         super::panel::toggle_start_on(mon, cx);
     } else {
@@ -1004,8 +1017,16 @@ impl Render for LeftIsland {
             }
         };
         let logo_mag = if show_logo { mag_at(plan::MERGED_PAD + slot_w / 2.0) } else { 1.0 };
-        let search_center = plan::MERGED_PAD + if show_logo { slot_w + plan::merged_gap() } else { 0.0 } + slot_w / 2.0;
-        let search_mag = if shown.is_some() && button { mag_at(search_center) } else { 1.0 };
+        let search_start = plan::MERGED_PAD + if show_logo { slot_w + plan::merged_gap() } else { 0.0 };
+        let search_mag = if shown.is_some() && button { mag_at(search_start + slot_w / 2.0) } else { 1.0 };
+        let desktops_on = plan::virtual_desktops_button();
+        let desktops_start = search_start
+            + match shown {
+                Some(_) if button => slot_w + plan::merged_gap(),
+                Some(_) => plan::SEARCH_W + plan::merged_gap(),
+                None => 0.0,
+            };
+        let desktops_mag = if desktops_on { mag_at(desktops_start + slot_w / 2.0) } else { 1.0 };
         let compact_removed = if compact_thin { self.leading_compact_removed(self.shared_sq_icon, cx) } else { 0.0 };
         let pins_base = if self.pins_n > 0 { self.wanted_length(cx) - compact_removed - pins_extra(self.pins_n) - plan::left_trailing_pad(merged) + PIN_START_GAP } else { 0.0 };
         let logo_size = logo_base * logo_mag;
@@ -1125,6 +1146,7 @@ impl Render for LeftIsland {
                     if !is_left_click(ev) {
                         return;
                     }
+                    super::desktops_popup::close(rf_win::dock::panel::CloseCause::Chosen, cx);
                     // (HyperSearch when the setting says so: issue 41)
                     if own_start(cx) && !cx.global::<crate::settings::Settings>().dock_search_hypersearch {
                         super::panel::toggle_start_on(mon, cx);
@@ -1139,6 +1161,59 @@ impl Render for LeftIsland {
                     me.open_glass_menu(cx);
                 }))
             }));
+
+        let desktops_btn = desktops_on.then(|| {
+            let btn_size = search_btn_base * desktops_mag;
+            let btn_k = k * (btn_size / plan::SEARCH_BUTTON);
+            let popup_open = super::desktops_popup::is_open_on(mon, cx);
+            let has_before = show_logo || shown.is_some();
+            let vd_glass = self.glass.clone();
+            h_flex()
+                .id("dock-virtual-desktops")
+                .flex_shrink_0()
+                .when(!vertical && has_before, |d| d.ml(px((lead_gap + non_compact_pad) * k)))
+                .when(vertical && has_before, |d| d.mt(px((lead_gap + non_compact_pad) * k)))
+                .when(!has_before && non_compact_pad > 0.0 && !vertical, |d| d.ml(px(non_compact_pad * k)))
+                .when(!has_before && non_compact_pad > 0.0 && vertical, |d| d.mt(px(non_compact_pad * k)))
+                .when(non_compact_pad > 0.0 && !vertical, |d| d.mr(px(non_compact_pad * k)))
+                .when(non_compact_pad > 0.0 && vertical, |d| d.mb(px(non_compact_pad * k)))
+                .size(px(btn_size * k))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(if popup_open { pressed } else { pal.field_fill().hsla() })
+                .cursor_pointer()
+                .hover(move |s| s.bg(pressed))
+                .active(move |s| s.bg(plate))
+                .child(Icon::new(L::Layers).size(px(plan::FIELD_ICON * btn_k)).text_color(if popup_open { pal.text().hsla() } else { secondary }))
+                .on_click(move |ev, _, cx| {
+                    if is_left_click(ev) {
+                        super::desktops_popup::toggle(mon, vd_glass.clone(), cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Middle, |_, _, _| {
+                    rf_win::dock::triggers::new_desktop();
+                })
+                .on_scroll(cx.listener(|me, ev: &ScrollEvent, window, _| {
+                    let dy = f32::from(ev.delta.pixel_delta(window.rem_size()).y);
+                    if dy.abs() < 1.0 {
+                        return;
+                    }
+                    if me.last_wheel_switch.is_some_and(|t| t.elapsed() < Duration::from_millis(180)) {
+                        return;
+                    }
+                    me.last_wheel_switch = Some(Instant::now());
+                    if dy > 0.0 {
+                        rf_win::dock::triggers::previous_desktop();
+                    } else {
+                        rf_win::dock::triggers::next_desktop();
+                    }
+                }))
+                .on_mouse_up(MouseButton::Right, cx.listener(|me, _, _, cx| {
+                    cx.stop_propagation();
+                    me.open_glass_menu(cx);
+                }))
+        });
 
         // the picture at the left of the temperature and, when the display has room, the condition in words under it
         let words = if vertical { None } else { self.condition_text() };
@@ -1350,7 +1425,7 @@ impl Render for LeftIsland {
                         DockEdge::Right => d.items_end().pr(foot),
                         DockEdge::Left => d.items_start().pl(foot),
                     }
-                }).when(show_logo, |d| d.child(logo)).children(search).children(weather)
+                }).when(show_logo, |d| d.child(logo)).children(search).children(desktops_btn).children(weather)
                 // (the launchers stand at the right end, also when the island is wider than its content)
                 .when(launchers.is_some(), |d| d.child(div().flex_1().when(!vertical, |s| s.min_w(px(PIN_START_GAP * k))).when(vertical, |s| s.min_h(px(PIN_START_GAP * k)))))
                 .children(launchers))
