@@ -374,6 +374,32 @@ fn reshape_plane(src: &[u8], stride: usize, (w, h): (usize, usize), channels: us
     }
 }
 
+/// An RGBA picture of `w` x `h` pixels (both even) as the NV12 an encoder takes: BT.709, limited range, packed without padding.
+/// `None` when the sizes do not fit.
+pub fn rgba_to_nv12(rgba: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    if w < 2 || h < 2 || w % 2 != 0 || h % 2 != 0 || rgba.len() != w * h * 4 {
+        return None;
+    }
+    let mut out = vec![0u8; w * h * 3 / 2];
+    let (luma, colour) = out.split_at_mut(w * h);
+    // (the shares are in 65536ths; half of one is added so that the shift rounds)
+    for (px, y) in rgba.chunks_exact(4).zip(luma.iter_mut()) {
+        let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+        *y = (16 + ((11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16)) as u8;
+    }
+    // one colour for every four pixels: their mean
+    for (rows, line) in rgba.chunks_exact(w * 8).zip(colour.chunks_exact_mut(w)) {
+        let (top, bottom) = rows.split_at(w * 4);
+        for ((a, b), uv) in top.chunks_exact(8).zip(bottom.chunks_exact(8)).zip(line.chunks_exact_mut(2)) {
+            let sum = |i: usize| a[i] as i32 + a[i + 4] as i32 + b[i] as i32 + b[i + 4] as i32;
+            let (r, g, b) = (sum(0), sum(1), sum(2));
+            uv[0] = (128 + ((-6_596 * r - 22_189 * g + 28_785 * b + 131_072) >> 18)) as u8;
+            uv[1] = (128 + ((28_785 * r - 26_145 * g - 2_640 * b + 131_072) >> 18)) as u8;
+        }
+    }
+    Some(out)
+}
+
 /// The frames a second a GIF of a video `duration_secs` long gets: what was asked for, less when that would pass [`GIF_MAX_FRAMES`]
 /// (never below 1). An unknown length (0) keeps the asked rate.
 pub fn gif_fps(asked: u32, duration_secs: f64) -> f64 {
@@ -532,6 +558,23 @@ pub const CLI_WORDS: &str = "mp4|hevc|av1|m4a|mp3|wav";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_become_the_ones_an_encoder_takes() {
+        let solid = |c: [u8; 3]| {
+            let v = rgba_to_nv12(&[c[0], c[1], c[2], 255].repeat(16), 4, 4).unwrap();
+            assert_eq!(v.len(), 24);
+            assert!(v[..16].iter().all(|y| *y == v[0]) && v[16..].chunks(2).all(|c| c == &v[16..18]));
+            (v[0], v[16], v[17])
+        };
+        // (the values of BT.709's own tables)
+        assert_eq!(solid([0, 0, 0]), (16, 128, 128));
+        assert_eq!(solid([255, 255, 255]), (235, 128, 128));
+        assert_eq!(solid([255, 0, 0]), (63, 102, 240));
+        assert_eq!(solid([0, 0, 255]), (32, 240, 118));
+        assert!(rgba_to_nv12(&[0; 3 * 2 * 4], 3, 2).is_none(), "an odd side");
+        assert!(rgba_to_nv12(&[0; 10], 4, 4).is_none(), "too few pixels");
+    }
 
     #[test]
     fn a_selection_of_videos_is_offered_the_video_targets_and_nothing_else_is() {

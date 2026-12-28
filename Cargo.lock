@@ -6883,6 +6883,7 @@ dependencies = [
  "roxmltree 0.20.0",
  "russh",
  "russh-sftp",
+ "rustdecoder",
  "serde",
  "serde_json",
  "sha1 0.10.7",

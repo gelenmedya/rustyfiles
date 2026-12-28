@@ -20,6 +20,7 @@ pub mod audio;
 pub mod doc;
 mod doc_read;
 mod doc_write;
+pub mod ffmpeg_video;
 pub mod mp3;
 mod mp3_tables;
 pub mod pdf;

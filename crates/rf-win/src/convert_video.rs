@@ -1,6 +1,22 @@
 //! The converter's video work on Windows: Media Foundation (the system's own Source Reader and Sink Writer, with its hardware
 //! encoders when the PC has them) turns a video into MP4 (H.264, HEVC or AV1 with AAC), into its sound alone (M4A, MP3, WAV), into an
-//! animated GIF or into one picture. No outside program is used; WAV, MP3 and GIF files are written by our own code.
+//! animated GIF or into one picture. WAV, MP3 and GIF files are written by our own code.
+//!
+//! WHO READS THE VIDEO, IN ORDER (issue 7133). The next one is asked only when the one before cannot read the video:
+//!
+//! 1. Windows: Media Foundation's decoders, on the processor ([`by_windows`]).
+//! 2. rustyfiles' own decoder, on the graphics card, with Windows' encoders ([`own`]).
+//! 3. The user's `ffmpeg`, when one is on the `PATH`; it does the whole conversion (`rf_convert::ffmpeg_video`, which has the order
+//!    of its encoders). None is shipped or fetched.
+//!
+//! | Target               | 1. Windows | 2. own decoder | 3. ffmpeg |
+//! |----------------------|------------|----------------|-----------|
+//! | MP4 (H.264/HEVC/AV1) | yes        | yes            | yes       |
+//! | GIF                  | yes        | yes            | yes       |
+//! | PNG, JPEG (a frame)  | yes        | yes            | yes       |
+//! | M4A, MP3, WAV        | yes        | no (no picture)| yes       |
+//!
+//! Only a missing decoder ([`NoDecoder`]) moves on from Windows. An encoder that fails or a full disk is said as it is.
 //!
 //! WHERE IT RUNS. [`run`] is called by the helper process (`rustyfiles.exe --convert-video-helper`, see rf-app `convert_video`): a
 //! driver or a decoder that crashes ends that process and the conversion fails, the file manager lives on. The file to write is
@@ -9,13 +25,16 @@
 //! The two entry points of `mfreadwrite.dll` are looked up when first used (as `preview_host` does for `mfplat.dll`): linking them
 //! would make every start of the program load the DLL.
 
+mod own;
+
 use std::ffi::c_void;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Once, OnceLock};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rf_convert::audio::{Mp3Sink, PcmSink};
+use rf_convert::ffmpeg_video::{self, Tools};
 use rf_convert::video::{self, GifWriter, VideoJob, VideoOptions, VideoTarget};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -41,6 +60,18 @@ impl std::fmt::Display for Stopped {
 }
 
 impl std::error::Error for Stopped {}
+
+/// Windows has nothing that reads this video (or its sound): another way may.
+#[derive(Debug)]
+struct NoDecoder(String);
+
+impl std::fmt::Display for NoDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoDecoder {}
 
 static START: Once = Once::new();
 
@@ -200,7 +231,7 @@ fn open(source: &Path) -> Result<(IMFSourceReader, Streams)> {
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         attrs.SetUINT32(&MF_SOURCE_READER_DISABLE_DXVA, 1)?;
     }
-    let reader = create_reader(source, &attrs).with_context(|| format!("Windows cannot open {} as a video", source.display()))?;
+    let reader = create_reader(source, &attrs).map_err(|e| NoDecoder(format!("Windows cannot open {} as a video: {e:#}", source.display())))?;
     let streams = find_streams(&reader);
     Ok((reader, streams))
 }
@@ -214,6 +245,38 @@ fn select_only(reader: &IMFSourceReader, keep: &[u32]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The error for a reader that refused to give the pictures of stream `idx` as asked. Windows says the same (0xC00D36B4) when it has no
+/// decoder for the video and when the decoder is there and the size or the colours are the trouble; `wanted` names the latter. So the
+/// decoder is asked for its pictures as they are: one that cannot give even those is missing. (Whether one is listed is no answer: a
+/// photo plug-in's HEVC decoder is listed and takes no video, issue 7133.)
+fn refused(reader: &IMFSourceReader, idx: u32, wanted: &'static str, why: windows::core::Error) -> anyhow::Error {
+    let plain = || -> Result<()> {
+        unsafe {
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            Ok(reader.SetCurrentMediaType(idx, None, &t)?)
+        }
+    };
+    if plain().is_ok() {
+        return anyhow::Error::new(why).context(wanted);
+    }
+    let subtype = unsafe { reader.GetNativeMediaType(idx, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE)) }.unwrap_or_default();
+    NoDecoder(no_decoder_text(&subtype)).into()
+}
+
+fn no_decoder_text(subtype: &GUID) -> String {
+    // (a video subtype is the codec's four letters and a tail that is always the same)
+    let code: String = subtype.data1.to_le_bytes().iter().map(|&b| b as char).filter(|c| c.is_ascii_graphic()).collect();
+    match code.to_ascii_uppercase().as_str() {
+        "HEVC" | "HEVS" | "H265" | "HVC1" | "HEV1" => {
+            "Windows has no working decoder for HEVC (H.265) video on this PC (the HEVC Video Extensions from the Microsoft Store add one)".into()
+        }
+        "" => "Windows has no working decoder for this video on this PC".into(),
+        name => format!("Windows has no working decoder for {name} video on this PC"),
+    }
 }
 
 /// A video type of `info`'s frame rate. The rate matters on the reader's side too: the Source Reader's video processor makes the
@@ -274,7 +337,7 @@ fn setup_audio(reader: &IMFSourceReader, idx: u32, max_channels: u32) -> Result<
             Err(e) => last = Some(e),
         }
     }
-    Err(anyhow!("the sound of this video cannot be decoded by Windows: {}", last.map(|e| e.message()).unwrap_or_default()))
+    Err(NoDecoder(format!("the sound of this video cannot be decoded by Windows: {}", last.map(|e| e.message()).unwrap_or_default())).into())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -285,13 +348,87 @@ fn setup_audio(reader: &IMFSourceReader, idx: u32, max_channels: u32) -> Result<
 /// file. [`Stopped`] (downcast it) is the end the reporter asked for.
 pub fn run(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     ensure!(job.source != job.dest, "a video cannot be converted onto itself");
+    let why = match by_windows(job, rep) {
+        // (only what Windows cannot read is tried again: an encoder that fails or a full disk is said as it is)
+        Err(e) if e.downcast_ref::<NoDecoder>().is_some() => e,
+        other => return other,
+    };
+    // (for the log: how the file was made in the end)
+    rep.note(&format!("{why:#}; trying another way"));
+    let mut reasons = vec![format!("{why:#}")];
+    let tools = find_ffmpeg();
+    if job.target.has_picture() {
+        match by_own_decoder(job, tools.is_some(), rep) {
+            Err(e) if e.downcast_ref::<Stopped>().is_none() => reasons.push(format!("rustyfiles' own decoder: {e:#}")),
+            other => return other,
+        }
+    }
+    match tools {
+        Some(tools) => match by_ffmpeg(job, &tools, rep) {
+            Err(e) if e.downcast_ref::<Stopped>().is_none() => reasons.push(format!("ffmpeg: {e:#}")),
+            other => return other,
+        },
+        None => reasons.push("ffmpeg, which might read it, is not on this PC".into()),
+    }
+    bail!("{}", reasons.join("; "))
+}
+
+/// Our own decoder with Windows' encoders.
+fn by_own_decoder(job: &VideoJob, ffmpeg: bool, rep: &mut dyn Reporter) -> Result<()> {
+    match job.target {
+        VideoTarget::Gif => gif(own::Pictures::open(&job.source, gif_size(job))?, job, rep),
+        VideoTarget::FramePng | VideoTarget::FrameJpeg => frame(own::Pictures::open(&job.source, frame_size(job))?, job, rep),
+        _ => own::transcode(job, ffmpeg, rep),
+    }
+}
+
+/// The whole conversion by the user's own ffmpeg.
+fn by_ffmpeg(job: &VideoJob, tools: &Tools, rep: &mut dyn Reporter) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    end_children_with_us();
+    let prepare = |cmd: &mut std::process::Command| {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    };
+    let encoders = ffmpeg_video::encoders(job.target, None);
+    ffmpeg_video::run(job, tools, &encoders, &prepare, &mut |done| rep.progress(done)).map_err(|e| if e.downcast_ref::<ffmpeg_video::Stopped>().is_some() { Stopped.into() } else { e })
+}
+
+/// The `ffmpeg.exe` of the `PATH`, and the `ffprobe.exe` beside it. Full paths only: a relative entry would mean the folder the program
+/// happens to be in, which may be one of the user's downloads.
+fn find_ffmpeg() -> Option<Tools> {
+    let ffmpeg = crate::runcmd::search_dirs().into_iter().filter(|d| d.is_absolute()).map(|d| d.join("ffmpeg.exe")).find(|p| p.is_file())?;
+    Some(Tools { ffprobe: ffmpeg.with_file_name("ffprobe.exe"), ffmpeg })
+}
+
+/// From here on, what this process starts ends when it does. The file manager ends the helper to cancel, and ffmpeg must not go on
+/// writing after that. The helper itself is put in the job rather than each ffmpeg: an `ffmpeg.exe` of Chocolatey or Scoop is a small
+/// program that starts the real one, which is then in it from its first moment too.
+fn end_children_with_us() {
+    use windows::Win32::System::JobObjects::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&limits) as u32;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&limits).cast(), size).is_ok() {
+            let _ = AssignProcessToJobObject(job, GetCurrentProcess());
+        }
+        // (the handle is never closed by us: Windows closes it with the process, and that is the moment meant)
+    });
+}
+
+/// Windows' decoders and encoders.
+fn by_windows(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     match job.target {
         VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 => transcode(job, rep),
         VideoTarget::M4a => audio_m4a(job, rep),
         VideoTarget::Mp3 => audio_mp3(job, rep),
         VideoTarget::Wav => audio_wav(job, rep),
-        VideoTarget::Gif => gif(job, rep),
-        VideoTarget::FramePng | VideoTarget::FrameJpeg => frame(job, rep),
+        VideoTarget::Gif => gif(open_frames(&job.source, gif_size(job))?, job, rep),
+        VideoTarget::FramePng | VideoTarget::FrameJpeg => frame(open_frames(&job.source, frame_size(job))?, job, rep),
     }
 }
 
@@ -468,16 +605,13 @@ fn writer_attributes(container: &GUID, hardware: bool) -> Result<IMFAttributes> 
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
-    let hevc = job.target == VideoTarget::Mp4Hevc;
-    let av1 = job.target == VideoTarget::Mp4Av1;
     let (reader, streams) = open(&job.source)?;
-    let vidx = streams.video.ok_or_else(|| anyhow!("this file has no picture"))?;
+    let vidx = streams.video.ok_or_else(|| NoDecoder("Windows finds no picture in this file".into()))?;
     let native = unsafe { reader.GetNativeMediaType(vidx, 0)? };
     let info = real_rate(&job.source, video_info(&native)?);
     let duration = duration_100ns(&reader);
     let (sw, sh) = info.upright();
     let (mut w, mut h) = video::fit_short_side(sw, sh, job.options.short_side);
-    let fps = info.fps();
 
     // the sound: taken along when Windows can decode it, said when not
     let mut audio = None;
@@ -491,7 +625,7 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
         select_only(&reader, &[vidx])?;
     }
     unsafe { reader.SetCurrentMediaType(vidx, None, &video_type(&MFVideoFormat_NV12, w, h, &info)?) }
-        .context("Windows cannot change this video's size and colours for the encoder")?;
+        .map_err(|e| refused(&reader, vidx, "Windows cannot change this video's size and colours for the encoder", e))?;
     // (10-bit video turned or resized by the processor comes without its colour: issue 3479)
     let mut reshape = None;
     if colour_is_lost(&job.source, w, h, &info) {
@@ -500,6 +634,21 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
         reshape = Some(r);
     }
 
+    let (writer, sink_v, sink_a) = mp4_writer(job, w, h, &info, audio.map(|(_, pcm)| pcm), false)?;
+    let mut lanes = vec![Lane { reader_idx: vidx, sink_idx: sink_v, video: true, ended: false, reshape }];
+    if let (Some((aidx, _)), Some(sink_a)) = (audio, sink_a) {
+        lanes.push(Lane { reader_idx: aidx, sink_idx: sink_a, video: false, ended: false, reshape: None });
+    }
+    check(rep, 0.0)?;
+    pump(&reader, &writer, &mut lanes, duration, rep)?;
+    finish(&writer, rep)
+}
+
+/// Begins the job's MP4 with pictures of `w` x `h` handed over as NV12 and, with `audio`, a sound handed over as that PCM. Gives the
+/// writer and its streams for the pictures and the sound. `bt709`: the pictures' colours are known to be that, and the file says so.
+fn mp4_writer(job: &VideoJob, w: u32, h: u32, info: &VideoInfo, audio: Option<Pcm>, bt709: bool) -> Result<(IMFSinkWriter, u32, Option<u32>)> {
+    let hevc = job.target == VideoTarget::Mp4Hevc;
+    let av1 = job.target == VideoTarget::Mp4Av1;
     let writer = create_writer(&job.dest, &writer_attributes(&MFTranscodeContainerType_MPEG4, true)?)?;
     let share = if av1 {
         video::AV1_SHARE
@@ -508,10 +657,19 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     } else {
         1.0
     };
-    let bitrate = video::video_bitrate_share(w, h, fps, job.options.quality, share);
-    let mut lanes = Vec::new();
+    let bitrate = video::video_bitrate_share(w, h, info.fps(), job.options.quality, share);
+    let mut sink_a = None;
     unsafe {
-        let out = video_type(if av1 { &MFVideoFormat_AV1 } else if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, &info)?;
+        let out = video_type(if av1 { &MFVideoFormat_AV1 } else if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, info)?;
+        let input = video_type(&MFVideoFormat_NV12, w, h, info)?;
+        if bt709 {
+            for t in [&out, &input] {
+                t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+                t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+                t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+                t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            }
+        }
         out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
         if !hevc && !av1 {
             // (High profile: what a phone or a TV plays, and what the encoders do best)
@@ -519,19 +677,16 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
         }
         let sink_v = writer.AddStream(&out)?;
         writer
-            .SetInputMediaType(sink_v, &video_type(&MFVideoFormat_NV12, w, h, &info)?, None)
+            .SetInputMediaType(sink_v, &input, None)
             .with_context(|| if av1 { "this PC's AV1 encoder does not take this video" } else if hevc { "this PC's HEVC encoder does not take this video" } else { "Windows' H.264 encoder does not take this video" })?;
-        lanes.push(Lane { reader_idx: vidx, sink_idx: sink_v, video: true, ended: false, reshape: reshape.take() });
-        if let Some((aidx, pcm)) = audio {
-            let sink_a = writer.AddStream(&aac_type(pcm, job.options.quality)?)?;
-            writer.SetInputMediaType(sink_a, &pcm_type(pcm.rate, pcm.channels)?, None).context("Windows' AAC encoder does not take this sound")?;
-            lanes.push(Lane { reader_idx: aidx, sink_idx: sink_a, video: false, ended: false, reshape: None });
+        if let Some(pcm) = audio {
+            let sink = writer.AddStream(&aac_type(pcm, job.options.quality)?)?;
+            writer.SetInputMediaType(sink, &pcm_type(pcm.rate, pcm.channels)?, None).context("Windows' AAC encoder does not take this sound")?;
+            sink_a = Some(sink);
         }
         writer.BeginWriting().context("Windows' encoder would not start")?;
+        Ok((writer, sink_v, sink_a))
     }
-    check(rep, 0.0)?;
-    pump(&reader, &writer, &mut lanes, duration, rep)?;
-    finish(&writer, rep)
 }
 
 /// `info` with the frame rate the pictures really come at, when the file's own statement is far from it (see
@@ -700,6 +855,21 @@ pub fn wav_header(rate: u32, channels: u32, data: u32) -> [u8; 44] {
 // pictures out of the video: one frame, and the animated GIF
 // ---------------------------------------------------------------------------------------------------------------------------------
 
+/// The pictures of a video one after another, whoever decodes them.
+trait Film {
+    /// A decoded picture, not taken apart yet.
+    type Shot;
+    fn size(&self) -> (u32, u32);
+    /// In 100 ns units; 0 when not known.
+    fn duration(&self) -> u64;
+    /// Goes to the last picture at or before `to` that needs no other.
+    fn seek(&mut self, to: i64) -> Result<()>;
+    /// The next picture and its time, `None` at the end.
+    fn next(&mut self) -> Result<Option<(i64, Self::Shot)>>;
+    /// The picture as upright RGBA: `(width, height, pixels)`.
+    fn rgba(&mut self, shot: &Self::Shot) -> Result<(u32, u32, Vec<u8>)>;
+}
+
 /// A reader that gives the video's frames as RGB32 at `w` x `h` (what the Source Reader makes of them), and how to take them apart.
 struct Frames {
     reader: IMFSourceReader,
@@ -715,7 +885,7 @@ struct Frames {
 /// `size` decides the picture's size from the shown size of the video.
 fn open_frames(source: &Path, size: impl Fn(u32, u32) -> (u32, u32)) -> Result<Frames> {
     let (reader, streams) = open(source)?;
-    let vidx = streams.video.ok_or_else(|| anyhow!("this file has no picture"))?;
+    let vidx = streams.video.ok_or_else(|| NoDecoder("Windows finds no picture in this file".into()))?;
     let info = real_rate(source, video_info(&unsafe { reader.GetNativeMediaType(vidx, 0)? })?);
     let duration = duration_100ns(&reader);
     select_only(&reader, &[vidx])?;
@@ -724,7 +894,7 @@ fn open_frames(source: &Path, size: impl Fn(u32, u32) -> (u32, u32)) -> Result<F
     // pictures upright by itself, so the size asked for is the upright one and nothing is turned here or noted again in an MP4.)
     let (w, h) = size(sw, sh);
     unsafe { reader.SetCurrentMediaType(vidx, None, &video_type(&MFVideoFormat_RGB32, w, h, &info)?) }
-        .context("Windows cannot give this video's pictures as colours")?;
+        .map_err(|e| refused(&reader, vidx, "Windows cannot give this video's pictures as colours", e))?;
     let cur = unsafe { reader.GetCurrentMediaType(vidx)? };
     let (width, height) = unpack(unsafe { cur.GetUINT64(&MF_MT_FRAME_SIZE) }.unwrap_or(pack(w, h)));
     // (measured on Windows 11 with a picture that has a clock in its top corner: the reader's RGB32 comes top-down and says no stride;
@@ -733,9 +903,22 @@ fn open_frames(source: &Path, size: impl Fn(u32, u32) -> (u32, u32)) -> Result<F
     Ok(Frames { reader, vidx, info, duration, width, height, bottom_up })
 }
 
-impl Frames {
-    /// The sample's picture as upright RGBA: `(width, height, pixels)`.
-    fn rgba(&self, sample: &IMFSample) -> Result<(u32, u32, Vec<u8>)> {
+impl Film for Frames {
+    type Shot = IMFSample;
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn duration(&self) -> u64 {
+        self.duration
+    }
+
+    fn seek(&mut self, to: i64) -> Result<()> {
+        Ok(unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(to))? })
+    }
+
+    fn rgba(&mut self, sample: &IMFSample) -> Result<(u32, u32, Vec<u8>)> {
         let (w, h) = (self.width as usize, self.height as usize);
         let buf = unsafe { sample.ConvertToContiguousBuffer()? };
         let (mut p, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
@@ -759,8 +942,7 @@ impl Frames {
         Ok((self.width, self.height, pixels))
     }
 
-    /// The next sample of the video: `(time, sample)`, `None` at its end.
-    fn next(&self) -> Result<Option<(i64, IMFSample)>> {
+    fn next(&mut self) -> Result<Option<(i64, IMFSample)>> {
         loop {
             let (mut flags, mut ts) = (0u32, 0i64);
             let mut sample: Option<IMFSample> = None;
@@ -776,21 +958,23 @@ impl Frames {
     }
 }
 
-fn frame(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
+/// The size of a still picture of a video shown at `w` x `h`: the video's own unless a size was asked for (no evening-out for a still).
+fn frame_size(job: &VideoJob) -> impl Fn(u32, u32) -> (u32, u32) + use<> {
     let limit = job.options.short_side;
-    // (the picture keeps the video's own size unless a size was asked for: no evening-out for a still)
-    let frames = open_frames(&job.source, |w, h| match limit {
+    move |w, h| match limit {
         Some(l) if l >= 2 && l < w.min(h) => video::fit_short_side(w, h, limit),
         _ => (w, h),
-    })?;
+    }
+}
+
+fn frame(mut frames: impl Film, job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     check(rep, 0.0)?;
     let target = (job.options.at_secs.max(0.0) * 1e7) as i64;
     // a time past the end gives the last picture
-    let target = if frames.duration > 0 { target.min(frames.duration as i64) } else { target };
+    let target = if frames.duration() > 0 { target.min(frames.duration() as i64) } else { target };
     if target > 0 {
         // (the reader goes to the key picture before the time; the loop below reads on to the time)
-        let pos = PROPVARIANT::from(target);
-        unsafe { frames.reader.SetCurrentPosition(&GUID::zeroed(), &pos)? };
+        frames.seek(target)?;
     }
     let mut last = None;
     let mut found = None;
@@ -817,13 +1001,17 @@ fn frame(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     check(rep, 1.0)
 }
 
-fn gif(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
+fn gif_size(job: &VideoJob) -> impl Fn(u32, u32) -> (u32, u32) + use<> {
     let side = job.options.gif_side;
-    let frames = open_frames(&job.source, |w, h| video::fit_long_side(w, h, side))?;
-    let secs = frames.duration as f64 / 1e7;
+    move |w, h| video::fit_long_side(w, h, side)
+}
+
+fn gif(mut frames: impl Film, job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
+    let duration = frames.duration();
+    let secs = duration as f64 / 1e7;
     let fps = video::gif_fps(job.options.fps, secs);
     let step = 1e7 / fps;
-    let (w, h) = (frames.width, frames.height);
+    let (w, h) = frames.size();
     let file = std::fs::OpenOptions::new().write(true).truncate(true).open(&job.dest)?;
     let mut gif = GifWriter::new(std::io::BufWriter::new(file), w, h)?;
     check(rep, 0.0)?;
@@ -845,8 +1033,8 @@ fn gif(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
         }
         pending = Some((cell, pixels));
         next_cell = cell + 1;
-        if frames.duration > 0 {
-            check(rep, (ts - base) as f64 / frames.duration as f64 * 0.98)?;
+        if duration > 0 {
+            check(rep, (ts - base) as f64 / duration as f64 * 0.98)?;
         }
     }
     if let Some((cell, mut last)) = pending {
@@ -930,6 +1118,22 @@ mod tests {
     fn the_pcs_encoders_are_listed() {
         let e = encoders();
         println!("encoders on this PC: {e:?}");
+    }
+
+    #[test]
+    fn a_missing_decoder_is_named_by_its_codec() {
+        let text = no_decoder_text(&MFVideoFormat_HEVC);
+        assert!(text.contains("HEVC (H.265)") && text.contains("Microsoft Store"), "{text}");
+        assert!(no_decoder_text(&MFVideoFormat_AV1).contains("AV01 video"));
+        assert!(no_decoder_text(&GUID::zeroed()).contains("this video"));
+    }
+
+    /// An error keeps saying that Windows had no decoder, whatever is put in front of it.
+    #[test]
+    fn a_missing_decoder_is_told_from_other_errors() {
+        let e = anyhow::Error::from(NoDecoder("none".into())).context("while converting");
+        assert!(e.downcast_ref::<NoDecoder>().is_some());
+        assert!(anyhow!("a full disk").downcast_ref::<NoDecoder>().is_none());
     }
 
     #[test]
