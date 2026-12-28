@@ -89,6 +89,8 @@ pub struct Preview {
     _visibility_sub: Option<Subscription>,
     /// Quick Look (Space): one big visual and a one-line summary instead of the pane layout.
     large: bool,
+    /// The diff was opened by Space together with the big pane, and goes with it.
+    large_diff: bool,
     /// Quick Look: size of the visual box (measured while painting).
     ql_box: std::cell::Cell<(f32, f32)>,
     /// Archive top level / shortcut target for the current target.
@@ -453,6 +455,7 @@ impl Preview {
             window_hidden: false,
             _visibility_sub: None,
             large: false,
+            large_diff: false,
             ql_box: Default::default(),
             extra: None,
             _extra_task: None,
@@ -485,9 +488,10 @@ impl Preview {
     }
 
     /// The two files selected in the list, or none (issue 1915). A diff that was asked for stays only while the same two are.
-    pub fn set_pair(&mut self, pair: Option<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+    /// `asked`: Space asked for these two, whatever the setting says.
+    pub fn set_pair(&mut self, pair: Option<(PathBuf, PathBuf)>, asked: bool, cx: &mut Context<Self>) {
         // only with the setting on (off by default): the bar would come up for any two files
-        let pair = pair.filter(|_| cx.global::<crate::settings::Settings>().preview_compare);
+        let pair = pair.filter(|_| asked || cx.global::<crate::settings::Settings>().preview_compare);
         if self.pair == pair {
             return;
         }
@@ -505,6 +509,51 @@ impl Preview {
         if let Some(im) = self.draft.take() {
             cx.defer(move |cx| cx.drop_image(im, None));
         }
+    }
+
+    /// The pane is shown big (`preview_big`): the file takes all of it, with its name and one line of facts under it. With a `pair`
+    /// it opens on their diff.
+    pub fn enter_large(&mut self, pair: Option<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+        self.large = true;
+        self.hold_picture(cx);
+        if let Some(pair) = pair {
+            self.set_pair(Some(pair.clone()), true, cx);
+            if self.diff.is_none() {
+                self.start_diff(pair, cx);
+                self.large_diff = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Back to the pane as it was. `stays`: it was open before; if not, nothing goes on playing behind a closed pane.
+    pub fn leave_large(&mut self, stays: bool, cx: &mut Context<Self>) {
+        self.large = false;
+        self.hold_picture(cx);
+        if std::mem::take(&mut self.large_diff) {
+            self.diff = None;
+        }
+        if !stays {
+            self.stop_player();
+        }
+        cx.notify();
+    }
+
+    /// The pane changes its size: the picture it shows stays until the one for the new size is there, instead of the type's icon.
+    fn hold_picture(&mut self, cx: &mut Context<Self>) {
+        self.changed_at = std::time::Instant::now();
+        self._hold_task = self.last_thumb.as_ref().map(|_| cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+    }
+
+    fn start_diff(&mut self, pair: (PathBuf, PathBuf), cx: &mut Context<Self>) {
+        // a song or a video of the file under the cursor stops: the pane no longer shows it
+        self.stop_player();
+        let (left, right) = pair.clone();
+        let view = cx.new(|cx| crate::look::viewers::compare::CompareView::new(left, right, cx));
+        self.diff = Some((pair, view));
     }
 
     /// The thumbnail to draw for `e`, with a short hold between files of one kind.
@@ -634,7 +683,8 @@ impl Preview {
         } else if let Some(text) = text {
             self.hide_host();
             div()
-                .id("ql-text")
+                // (by the file: the next one starts at its top)
+                .id(SharedString::from(format!("ql-text-{}", path.display())))
                 .size_full()
                 .overflow_y_scroll()
                 .p_4()
@@ -648,6 +698,10 @@ impl Preview {
                         .child(code_text(&t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
                 })
                 .into_any_element()
+        } else if let Some((_, x)) = self.extra.as_ref().filter(|(xp, _)| *xp == path) {
+            let inside = render_extra_sized(&p, x, true);
+            self.hide_host();
+            div().size_full().overflow_hidden().child(inside).into_any_element()
         } else {
             self.hide_host();
             let thumb = self.thumb_or_hold(&dir, &e, 1280, cx);
@@ -670,14 +724,16 @@ impl Preview {
                         .justify_center()
                         .child(
                             canvas(
-                                move |bounds, _, cx| {
+                                move |bounds, window, cx| {
                                     let b = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                                    let _ = me.update(cx, |pv, cx| {
-                                        if pv.ql_box.get() != b {
-                                            pv.ql_box.set(b);
-                                            cx.notify();
-                                        }
-                                    });
+                                    if me.upgrade().is_some_and(|pv| pv.read(cx).ql_box.replace(b) != b) {
+                                        // (asked for once the frame is done: a notify while it is drawn is lost, and the first
+                                        // picture stayed blank until something else was drawn)
+                                        let me = me.clone();
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = me.update(cx, |_, cx| cx.notify());
+                                        });
+                                    }
                                 },
                                 |_, _, _, _| {},
                             )
@@ -1948,11 +2004,7 @@ impl Preview {
                     .child(words)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.diff.take().is_none() {
-                            // a song or a video of the file under the cursor stops: the pane no longer shows it
-                            this.stop_player();
-                            let (left, right) = pair.clone();
-                            let view = cx.new(|cx| crate::look::viewers::compare::CompareView::new(left, right, cx));
-                            this.diff = Some((pair.clone(), view));
+                            this.start_diff(pair.clone(), cx);
                         }
                         cx.notify();
                     })),
@@ -1992,7 +2044,7 @@ impl Preview {
                 .into_any_element();
         };
         if self.large {
-            return self.render_large(path, e, window, cx);
+            return div().size_full().p_3().child(self.render_large(path, e, window, cx)).into_any_element();
         }
         if let Some(size) = self.wide {
             return self.render_wide(path, e, size, window, cx);

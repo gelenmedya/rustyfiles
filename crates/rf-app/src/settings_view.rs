@@ -8421,37 +8421,42 @@ fn directlook_on(_: &mut Window, cx: &mut App) {
     crate::look::ipc::send(crate::look::ipc::Msg::Wake, true);
 }
 
-/// What Space opens in the file list, from the two switches as the file list reads them (`workspace.rs`: QuickLook is asked first,
-/// so it wins): DirectLook when neither is on.
+/// What Space opens in the file list, from the switches as the file list reads them (`workspace.rs`: QuickLook is asked first,
+/// so it wins, then Seer, then the preview pane): DirectLook when none is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpaceOpens {
     DirectLook,
+    Pane,
     QuickLook,
     Seer,
 }
 
 impl SpaceOpens {
-    pub(crate) const ALL: [SpaceOpens; 3] = [SpaceOpens::DirectLook, SpaceOpens::QuickLook, SpaceOpens::Seer];
+    pub(crate) const ALL: [SpaceOpens; 4] = [SpaceOpens::DirectLook, SpaceOpens::Pane, SpaceOpens::QuickLook, SpaceOpens::Seer];
 
     pub(crate) fn of(s: &Settings) -> Self {
         if s.space_quicklook {
             SpaceOpens::QuickLook
         } else if s.space_seer {
             SpaceOpens::Seer
+        } else if s.space_pane {
+            SpaceOpens::Pane
         } else {
             SpaceOpens::DirectLook
         }
     }
 
-    /// Writes the choice as the file list expects it: at most one of the two on.
+    /// Writes the choice as the file list expects it: at most one of them on.
     pub(crate) fn write(self, s: &mut Settings) {
         s.space_quicklook = self == SpaceOpens::QuickLook;
         s.space_seer = self == SpaceOpens::Seer;
+        s.space_pane = self == SpaceOpens::Pane;
     }
 
     fn name(self) -> &'static str {
         match self {
             SpaceOpens::DirectLook => "DirectLook",
+            SpaceOpens::Pane => t!("Önizleme paneli"),
             SpaceOpens::QuickLook => "QuickLook",
             SpaceOpens::Seer => "Seer",
         }
@@ -8460,6 +8465,7 @@ impl SpaceOpens {
     fn icon(self) -> L {
         match self {
             SpaceOpens::DirectLook => L::Eye,
+            SpaceOpens::Pane => L::PanelRight,
             SpaceOpens::QuickLook => L::ScanEye,
             SpaceOpens::Seer => L::Search,
         }
@@ -8471,15 +8477,15 @@ mod space_opens_tests {
     use super::SpaceOpens;
     use crate::settings::Settings;
 
-    /// Guard 13 of the design (5.2) for Space opens: each choice writes the two switches as the file list reads them, reading
+    /// Guard 13 of the design (5.2) for Space opens: each choice writes the switches as the file list reads them, reading
     /// them back gives the choice, and the old both-on state reads as QuickLook, which the file list asks first (`workspace.rs`).
     #[test]
-    fn space_opens_reads_and_writes_its_two_switches() {
+    fn space_opens_reads_and_writes_its_switches() {
         for o in SpaceOpens::ALL {
-            let mut s = Settings { space_quicklook: true, space_seer: true, ..Default::default() };
+            let mut s = Settings { space_quicklook: true, space_seer: true, space_pane: true, ..Default::default() };
             o.write(&mut s);
             assert_eq!(SpaceOpens::of(&s), o);
-            assert!(!(s.space_quicklook && s.space_seer));
+            assert!([s.space_quicklook, s.space_seer, s.space_pane].iter().filter(|on| **on).count() <= 1);
         }
         assert_eq!(SpaceOpens::of(&Settings::default()), SpaceOpens::DirectLook);
         assert_eq!(SpaceOpens::of(&Settings { space_quicklook: true, space_seer: true, ..Default::default() }), SpaceOpens::QuickLook);
@@ -8512,8 +8518,9 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             directlook_on(window, cx);
         }),
     )];
-    // QuickLook or Seer instead (asked on Discord): shown with DirectLook off too, as that is how it is meant to be used. One choice
-    // for the two switches that were one choice (design 4.7, M27; inventory-d §1); stored as before, `SpaceOpens`
+    // The preview pane, QuickLook or Seer instead (the last two asked on Discord): shown with DirectLook off too, as that is how it is
+    // meant to be used. One choice for the switches that were one choice (design 4.7, M27; inventory-d §1); stored as before,
+    // `SpaceOpens`
     let opens = SpaceOpens::of(s);
     let space_desc = if s.space_quicklook && s.space_seer {
         t!("Ayar dosyasında iki anahtar da açık: “{x}” geçerli. Bir seçim yapınca düzelir.").replace("{x}", "QuickLook")
@@ -8522,6 +8529,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             SpaceOpens::QuickLook if s.quicklook_path.is_empty() && !crate::quicklook::installed() => t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir."),
             SpaceOpens::QuickLook => t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz."),
             SpaceOpens::Seer => t!("Seer ayrı bir uygulamadır, 1218.io'dan ya da Microsoft Store'dan alınır. Açık bir önizleme seçimi izler."),
+            SpaceOpens::Pane => t!("Boşluk önizleme panelini büyütür, yeniden Boşluk ya da Esc onu eski haline döndürür. DirectLook kapalıyken de çalışır."),
             SpaceOpens::DirectLook => t!("Boşluk seçili dosyayı DirectLook'ta önizler. QuickLook ya da Seer kuruluysa onlar da seçilebilir."),
         })
         .to_string()
@@ -8536,7 +8544,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 SpaceOpens::ALL.iter().map(|o| (*o, o.name().to_string())).collect(),
                 |p, _, o| crate::settings_cards::icon_preview(p, o.icon()),
                 true,
-                vec!["space_quicklook", "space_seer"],
+                vec!["space_quicklook", "space_seer", "space_pane"],
                 |s, v| v.write(s),
             ))
             .into_any_element(),

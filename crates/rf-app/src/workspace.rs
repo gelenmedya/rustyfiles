@@ -27,6 +27,9 @@ pub(crate) mod sidebar_tree;
 // the preview pane under the file list (setting `preview_position` = bottom)
 #[path = "preview_dock.rs"]
 mod preview_dock;
+
+#[path = "preview_big.rs"]
+mod preview_big;
 #[cfg(windows)]
 #[path = "cloud_preview.rs"]
 mod cloud_preview;
@@ -962,6 +965,8 @@ pub struct Workspace {
     preview_no_room: bool,
     /// An explicit request in this window only, until the pane closes or fits again.
     preview_narrow_float: bool,
+    /// Space has the preview pane big for now (`preview_big.rs`). None: the pane is as the settings say.
+    preview_big: Option<preview_big::Big>,
     /// Space: big preview of the focused item over the file list.
     quick_look: Option<Entity<Preview>>,
     /// Panes sent Home because their drive was to be removed: letter, pane, folder and when (issue 5738).
@@ -2413,6 +2418,19 @@ fn look_pair(selection: &[(PathBuf, bool)], inside_archive: impl Fn(&Path) -> bo
     }
 }
 
+/// The two files Space shows side by side, if any.
+fn space_pair(tab: &FolderView, cx: &App) -> Option<(PathBuf, PathBuf)> {
+    // (the upper one on the left; a selection of thousands is not walked for this)
+    let two = if tab.selected.len() == 2 { tab.selection_shown_with_kind() } else { Vec::new() };
+    if let Some(pair) = look_pair(&two, |p| crate::archive_view::split_inside(p).is_some()) {
+        return Some(pair);
+    }
+    // panes compared (Shift+F2) and the item under the cursor marked as not the same: it is shown beside the other pane's
+    // file of the same name (issue 1912). Only when nothing else is selected: a selection of the user's own goes first.
+    let alone = tab.selected.len() <= 1 && tab.selected.iter().all(|ei| tab.cursor_entry() == Some(*ei));
+    alone.then(|| tab.compare_pair_at_cursor(cx)).flatten()
+}
+
 /// Two files selected in one pane, for the preview pane to offer their diff (issue 1915): the pair Space gives DirectLook
 /// (`look_pair`), the upper one first. A selection of more or fewer, a folder, or an item inside an archive gives none.
 fn two_selected_files(tab: &FolderView) -> Option<(PathBuf, PathBuf)> {
@@ -3655,6 +3673,7 @@ impl Workspace {
             moved_off: Vec::new(),
             preview_open: prefs.preview_open,
             preview_no_room: false,
+            preview_big: None,
             preview_narrow_float: false,
             shelf,
             shelf_open: false,
@@ -3900,6 +3919,13 @@ impl Workspace {
     /// Open/Save dialog window: its answer, filter and session (see `picker`).
     /// The preview pane on/off: the saved setting, or only this window when it is a file dialog.
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview_big.is_some() {
+            // the pane on the screen goes: the big one, and the one it would leave behind
+            self.end_big_preview(cx);
+            if !self.preview_open || self.preview_no_room {
+                return;
+            }
+        }
         let (v, float_once) = if self.preview_at_bottom(cx) {
             (!self.preview_open, false)
         } else {
@@ -4495,7 +4521,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            FolderEvent::CloseDirectLook => this.close_direct_look(cx),
+            FolderEvent::CloseDirectLook => this.close_space_preview(cx),
             FolderEvent::Refreshed => {
                 if emitter.entity_id() == this.active_tab().entity_id() {
                     this.preview.update(cx, |pv, _| pv.listing_refreshed());
@@ -5801,13 +5827,18 @@ impl Workspace {
             return;
         }
         let space = k.key == "space" && !k.modifiers.shift;
+        let ends_big = k.key == "escape" && self.preview_big.is_some();
         let moves = matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
-        if !(space || moves) || window.context_stack().iter().any(|c| c.contains("Input")) {
+        if !(space || moves || ends_big) || window.context_stack().iter().any(|c| c.contains("Input")) {
             return;
         }
         cx.stop_propagation();
         let list = self.active_tab().clone();
         window.focus(&list.read(cx).focus.clone(), cx);
+        if ends_big {
+            self.end_big_preview(cx);
+            return;
+        }
         if moves {
             // the key again, now that the list has the keyboard (after this one is done with); a held key repeats in the list
             let key = k.clone();
@@ -5820,7 +5851,8 @@ impl Workspace {
         if ev.is_held {
             return;
         }
-        if list.read(cx).can_preview() || crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+        let open = self.preview_big.is_some() || crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+        if open || list.read(cx).can_preview() {
             self.toggle_quick_look(cx);
         }
     }
@@ -5830,6 +5862,10 @@ impl Workspace {
         use std::sync::atomic::Ordering;
         // (the preview plays the sound itself)
         crate::sound_tiles::stop(cx);
+        // Settings › DirectLook › "Space opens: Preview pane"
+        if self.space_in_pane(cx) {
+            return;
+        }
         #[cfg(windows)]
         if self.active_tab().read(cx).cloud_file().is_some() {
             return self.request_cloud_preview(cloud_preview::Action::Space, cx);
@@ -5859,20 +5895,8 @@ impl Workspace {
         // two files selected: DirectLook shows them side by side
         if !open {
             let tab = self.active_tab().read(cx);
-            // (the upper one on the left; a selection of thousands is not walked for this)
-            let two = if tab.selected.len() == 2 { tab.selection_shown_with_kind() } else { Vec::new() };
-            if let Some((left, right)) = look_pair(&two, |p| crate::archive_view::split_inside(p).is_some()) {
+            if let Some((left, right)) = space_pair(tab, cx) {
                 // the item under the cursor is one of the two: moving off it shows that next item alone, as before
-                *LOOK_FOLLOWED.lock().unwrap() = tab.preview_target().map(|(p, _)| p);
-                crate::look::ipc::send(crate::look::ipc::Msg::Compare(left, right), true);
-                crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
-                cx.notify();
-                return;
-            }
-            // panes compared (Shift+F2) and the item under the cursor marked as not the same: it is shown beside the other pane's
-            // file of the same name (issue 1912). Only when nothing else is selected: a selection of the user's own goes first.
-            let alone = tab.selected.len() <= 1 && tab.selected.iter().all(|ei| tab.cursor_entry() == Some(*ei));
-            if let Some((left, right)) = alone.then(|| tab.compare_pair_at_cursor(cx)).flatten() {
                 *LOOK_FOLLOWED.lock().unwrap() = tab.preview_target().map(|(p, _)| p);
                 crate::look::ipc::send(crate::look::ipc::Msg::Compare(left, right), true);
                 crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
@@ -13315,7 +13339,12 @@ const PREVIEW_MIN: f32 = 220.;
 /// (720 px used to be the end: too narrow to read a whole PDF page, a user asked on Threads, 2026-11-18).
 const PREVIEW_MAX: f32 = 2400.;
 /// The list left in sight beside a floating preview pane, which lies over it.
-const FLOATING_PREVIEW_EDGE: f32 = 40.;
+const FLOATING_PREVIEW_EDGE: f32 = rf_core::previewpane::FLOATING_EDGE;
+
+/// How wide a floating preview pane is drawn over a row `row_w` wide.
+fn floating_preview_width(preview_w: f32, row_w: f32) -> f32 {
+    preview_w.min((row_w - FLOATING_PREVIEW_EDGE).max(PREVIEW_MIN)).min(row_w)
+}
 
 /// How wide the preview pane may be dragged. A floating pane (`floating_row`: the row it floats over) stops where it is drawn, not
 /// where a docked one would, or a click on its edge snapped it back to the docked limit (issue 3408).
@@ -15339,19 +15368,25 @@ impl Render for Workspace {
         let force_normal_preview = narrow_mode == crate::settings::NarrowPreviewMode::Normal
             && normal_narrow_preview_fits(preview_bottom, room_for_preview, main_row_width);
         let has_room = room_for_preview || floating_preview || force_normal_preview;
-        let pane_shown = self.preview_open && self.compact.is_none() && has_room && previewable;
+        let big = self.big_preview_now(previewable, cx);
+        let pane_shown = big || self.preview_open && self.compact.is_none() && has_room && previewable;
+        let big_right = (big && !preview_bottom).then(|| self.big_right(main_row_width, room_for_preview, force_normal_preview, cx));
+        let floating_preview = big_right.map_or(floating_preview, |b| b.floating);
         #[cfg(windows)]
         self.sync_cloud_preview(pane_shown, window.is_window_active(), cx);
         #[cfg(windows)]
         self.sync_device_preview(pane_shown, cx);
-        let right_preview_width = docked_right_preview_width(
-            pane_shown,
-            preview_bottom,
-            floating_preview,
-            force_normal_preview,
-            self.preview_w,
-            main_row_width,
-        );
+        let right_preview_width = match big_right {
+            Some(b) if !b.floating => b.width,
+            _ => docked_right_preview_width(
+                pane_shown,
+                preview_bottom,
+                floating_preview,
+                force_normal_preview,
+                self.preview_w,
+                main_row_width,
+            ),
+        };
         let shelf_w = shelf_width(self.shelf_open, main_row_width, right_preview_width);
         let shelf = shelf_w.map(|width| {
             div()
@@ -15465,10 +15500,10 @@ impl Render for Workspace {
                 let target = self.pane_target(cx);
                 self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
             }
-            let pair = self.preview_pair(cx);
-            self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));
+            let (pair, asked) = self.pane_pair(cx);
+            self.preview.update(cx, |pv, cx| pv.set_pair(pair, asked, cx));
             if floating_preview {
-                let pw = self.preview_w.min((main_row_width - FLOATING_PREVIEW_EDGE).max(PREVIEW_MIN)).min(main_row_width);
+                let pw = big_right.map_or_else(|| floating_preview_width(self.preview_w, main_row_width), |b| b.width);
                 Some(
                     div()
                         .w(px(pw))
@@ -15477,12 +15512,15 @@ impl Render for Workspace {
                         .bottom_0()
                         .right_0()
                         .bg(p.window_bg)
+                        // (over Mica the window's own colour lets the list through, which a picture or a text is not read over)
+                        .when(big, |d| d.bg(Hsla { a: 1., ..p.content_bg }))
                         .shadow_lg()
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.pane_content(&p, cx))
                         .on_key_down(cx.listener(Self::preview_key))
-                        .child(resize_handle("preview-resize", ResizePreview, true, false)),
+                        // (big for a moment only: a drag would write that width to the settings)
+                        .when(!big, |d| d.child(resize_handle("preview-resize", ResizePreview, true, false))),
                 )
             } else {
                 Some(
@@ -15495,13 +15533,14 @@ impl Render for Workspace {
                         .border_color(p.divider)
                         .child(self.pane_content(&p, cx))
                         .on_key_down(cx.listener(Self::preview_key))
-                        .child(resize_handle("preview-resize", ResizePreview, true, gpui::layout_rtl())),
+                        // (big for a moment only: a drag would write that width to the settings)
+                        .when(!big, |d| d.child(resize_handle("preview-resize", ResizePreview, true, gpui::layout_rtl()))),
                 )
             }
         } else {
             None
         };
-        let bottom_pane = self.preview_bottom_pane(preview_dock::BottomFrame { bottom: preview_bottom, shown: pane_shown, stacked: preview_stacked, side_w: content_side_used, viewport_h }, &p, cx);
+        let bottom_pane = self.preview_bottom_pane(preview_dock::BottomFrame { bottom: preview_bottom, shown: pane_shown, stacked: preview_stacked, big, side_w: content_side_used, viewport_h }, &p, cx);
         // the file list's slot, and the row that holds it with the shelf and the preview pane (at the right, or under them)
         let list_slot = div()
             .flex_1()

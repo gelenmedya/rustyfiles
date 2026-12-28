@@ -101,6 +101,49 @@ pub fn height_from_drag(area_bottom: f32, pointer_y: f32, area_h: f32, stacked: 
     stored_height(area_bottom - pointer_y).min(max)
 }
 
+// ---------------------------------------------------------------- the big pane (Space)
+
+/// Space with "Space opens: Preview pane": the pane is drawn bigger for as long as it is looked at. Nothing here is stored, so the
+/// saved width and height are what the pane goes back to. It takes about this share of the row (or of the height, at the bottom).
+const BIG_SHARE: f32 = 0.65;
+const BIG_SHARE_BOTTOM: f32 = 0.7;
+/// The big pane is at least this many times as big as the pane is without it, when there is room.
+const BIG_GROWTH: f32 = 1.25;
+/// What each file list keeps beside, or above, the big pane.
+pub const BIG_LIST_W: f32 = 220.;
+pub const BIG_LIST_H: f32 = 110.;
+/// A big pane at the right narrower than this shows too little: it lies over the list instead of beside it.
+pub const BIG_MIN_W: f32 = 400.;
+/// The strip of the list left in sight beside a pane that lies over it.
+pub const FLOATING_EDGE: f32 = 40.;
+
+/// Where the big pane at the right stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BigRight {
+    pub width: f32,
+    /// Over the list, not beside it: the row is too narrow for both.
+    pub floating: bool,
+}
+
+/// The big pane at the right in a row `row_w` wide, where the pane is `normal_w` wide without it. `lists` is how many file lists stand
+/// side by side in the row (two in a split tab).
+pub fn big_right(row_w: f32, normal_w: f32, lists: usize) -> BigRight {
+    let docked = (row_w * BIG_SHARE).max(normal_w * BIG_GROWTH).min(row_w - BIG_LIST_W * lists as f32);
+    if docked >= BIG_MIN_W && docked >= normal_w {
+        BigRight { width: docked, floating: false }
+    } else {
+        BigRight { width: (row_w - FLOATING_EDGE).max(0.), floating: true }
+    }
+}
+
+/// The height of the big pane at the bottom of an area `area_h` high, where the pane is `normal_h` high without it. In a low window the
+/// lists give up more than `BIG_LIST_H`, as the pane was asked for just now.
+pub fn big_bottom(area_h: f32, normal_h: f32, stacked: bool) -> f32 {
+    let lists = if stacked { 2. } else { 1. };
+    let share = area_h * BIG_SHARE_BOTTOM;
+    share.max(normal_h * BIG_GROWTH).min((area_h - BIG_LIST_H * lists).max(share)).max(0.)
+}
+
 // ---------------------------------------------------------------- the picture at the right
 
 /// The picture at the right of the list: its height, dragged from the line under it (issue 1133). A picture, video or type icon starts
@@ -348,6 +391,45 @@ pub fn property_plan(avail_w: f32, avail_h: f32, count: usize) -> PropPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_big_pane_at_the_right_leaves_the_lists_a_strip_or_lies_over_them() {
+        // a wide window: about two thirds, beside the list
+        let b = big_right(1400., 300., 1);
+        assert!(!b.floating && (b.width - 910.).abs() < 0.01, "{b:?}");
+        // a pane already dragged as wide as the list allows still grows
+        let b = big_right(1400., 1020., 1);
+        assert!(!b.floating && b.width > 1020. && 1400. - b.width >= BIG_LIST_W);
+        // two lists side by side keep their width each
+        assert_eq!(big_right(900., 300., 2), BigRight { width: 460., floating: false });
+        // too narrow for both: over the list, a strip of it in sight
+        assert_eq!(big_right(560., 300., 1), BigRight { width: 520., floating: true });
+        for row in 240..2600 {
+            for lists in [1, 2] {
+                let row = row as f32;
+                let b = big_right(row, 220., lists);
+                assert!(b.width < row && b.width > row * 0.4, "{row} {lists} {b:?}");
+                assert!(b.floating || row - b.width >= BIG_LIST_W * lists as f32 - 0.01, "{row} {lists} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_big_pane_at_the_bottom_grows_and_stays_inside_the_area() {
+        assert_eq!(big_bottom(800., 200., false), 560.);
+        assert_eq!(big_bottom(800., BOTTOM_MAX_H, false), 650.);
+        assert!(big_bottom(900., 540., true) <= 900. - 2. * BIG_LIST_H);
+        for area in 100..1600 {
+            let area = area as f32;
+            for stacked in [false, true] {
+                for saved in [BOTTOM_MIN_H, BOTTOM_DEFAULT_H, BOTTOM_MAX_H] {
+                    let normal = bottom_height(saved, area, 1000., stacked).unwrap_or(0.);
+                    let big = big_bottom(area, normal, stacked);
+                    assert!(big > normal && big < area, "{area} {stacked} {normal} {big}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_position_is_stored_as_a_word_and_unknown_words_mean_right() {

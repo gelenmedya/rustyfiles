@@ -2469,6 +2469,10 @@ pub struct FolderView {
     soft_pending: Option<Vec<Entry>>,
     /// When Space opened Quick Look (a long press closes it again on release).
     space_hold: Option<Instant>,
+    /// Space has the window's preview pane big (`preview_big`): the workspace writes it every frame, for the keys that close it.
+    pub(crate) big_preview: bool,
+    /// The item under the cursor is brought into view once the Grid has its new number of columns (`keep_cursor_in_view`).
+    reveal_on_new_cols: bool,
     /// When the current soft reload (watcher) started (for the live trace).
     soft_started: Instant,
     _watch: Option<rf_win::watch::DirWatch>,
@@ -3006,6 +3010,8 @@ impl FolderView {
             load_serial: 0,
             soft_pending: None,
             space_hold: None,
+            big_preview: false,
+            reveal_on_new_cols: false,
             soft_started: Instant::now(),
             _watch: None,
             _watch_task: None,
@@ -7280,7 +7286,7 @@ impl FolderView {
         if self.renaming.is_some() {
             return false;
         }
-        if self.can_preview() || QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
+        if self.can_preview() || self.space_preview_open() {
             cx.emit(FolderEvent::QuickLook);
             return true;
         }
@@ -9604,6 +9610,19 @@ impl FolderView {
         )
     }
 
+    /// What Space opened is still open: DirectLook, or the preview pane made big.
+    fn space_preview_open(&self) -> bool {
+        self.big_preview || QUICK_LOOK_OPEN.load(Ordering::Relaxed)
+    }
+
+    /// The list is about to change its size around the preview pane (`preview_big`): the item under the cursor stays in sight. The
+    /// Grid's columns change with the width, and with them the line the item is on, so there it is looked for again after that.
+    pub(crate) fn keep_cursor_in_view(&mut self) {
+        let Some(vi) = self.cursor else { return };
+        self.reveal_item(vi);
+        self.reveal_on_new_cols = self.view_mode == ViewMode::Grid;
+    }
+
     /// Space held to peek (QuickLook's "hold to preview"): released after a long press, the
     /// preview it opened closes. A short press keeps toggling as before.
     fn on_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
@@ -9612,7 +9631,7 @@ impl FolderView {
         }
         let Some(pressed) = self.space_hold.take() else { return };
         if pressed.elapsed() >= std::time::Duration::from_millis(400)
-            && QUICK_LOOK_OPEN.load(Ordering::Relaxed)
+            && self.space_preview_open()
             && crate::look::config::LookSettings::load().look_hold_to_close
         {
             cx.emit(FolderEvent::QuickLook);
@@ -9680,8 +9699,8 @@ impl FolderView {
                     return;
                 }
                 // Home keeps its selection in home_selected and has no folder cursor (issue 3024): ask what the preview would show instead.
-                if self.can_preview() || QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
-                    self.space_hold = (!QUICK_LOOK_OPEN.load(Ordering::Relaxed)).then_some(now);
+                if self.can_preview() || self.space_preview_open() {
+                    self.space_hold = (!self.space_preview_open()).then_some(now);
                     cx.emit(FolderEvent::QuickLook);
                     cx.stop_propagation();
                 }
@@ -12683,7 +12702,13 @@ impl FolderView {
                 self.list_tile_w = self.list_cell_width(f32::from(avail), ext, list_chrome(cx) + self.sync_room(), window);
             }
             let cols = self.grid_cols_now();
+            let new_cols = self.grid_cols != cols;
             self.grid_cols = cols;
+            if new_cols && std::mem::take(&mut self.reveal_on_new_cols)
+                && let Some(vi) = self.cursor
+            {
+                self.reveal_item(vi);
+            }
             list_body = true;
             if self.photos() {
                 let layout = self.photo_layout_now();
@@ -16446,7 +16471,8 @@ impl Render for FolderView {
                     cx.notify();
                     return;
                 }
-                if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
+                // (the big preview pane waits: Esc cancels the name being typed first)
+                if QUICK_LOOK_OPEN.load(Ordering::Relaxed) || this.big_preview && this.renaming.is_none() {
                     cx.emit(FolderEvent::CloseDirectLook);
                     return;
                 }

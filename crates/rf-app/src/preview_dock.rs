@@ -45,6 +45,8 @@ pub(super) struct BottomFrame {
     pub shown: bool,
     /// The tab shows two file panes one above the other.
     pub stacked: bool,
+    /// Space has the pane big (`preview_big`).
+    pub big: bool,
     pub side_w: f32,
     pub viewport_h: f32,
 }
@@ -137,7 +139,7 @@ impl Workspace {
     /// The pane's frame for the bottom position, or None. When the position is the right, the pane is told so once, and then nothing
     /// runs here. Called every frame, after `preview_room` said whether the pane is shown at all.
     pub(super) fn preview_bottom_pane(&mut self, f: BottomFrame, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let BottomFrame { bottom, shown, stacked, side_w, viewport_h } = f;
+        let BottomFrame { bottom, shown, stacked, big, side_w, viewport_h } = f;
         if !bottom {
             if self.preview_dock.told_wide {
                 self.preview_dock.told_wide = false;
@@ -149,17 +151,19 @@ impl Workspace {
             return None;
         }
         let area_w = self.viewport_w - side_w - card_side();
-        let h = pp::bottom_layout(area_w, self.preview_dock.area_h(viewport_h), self.preview_dock.height, stacked).pane_h?;
+        let area_h = self.preview_dock.area_h(viewport_h);
+        let normal_h = pp::bottom_layout(area_w, area_h, self.preview_dock.height, stacked).pane_h;
+        let h = if big { pp::big_bottom(area_h, normal_h.unwrap_or(0.), stacked) } else { normal_h? };
         // (not while a name is edited: see Workspace::render's side pane, issue 653)
         let renaming = self.active_tab().read(cx).renaming.is_some();
         let target = self.pane_target(cx);
-        let pair = self.preview_pair(cx);
+        let (pair, asked) = self.pane_pair(cx);
         self.preview_dock.told_wide = true;
         self.preview.update(cx, |pv, cx| {
             if !renaming {
                 pv.set_target(target, cx);
             }
-            pv.set_pair(pair, cx);
+            pv.set_pair(pair, asked, cx);
             // (the top border takes one pixel of the frame)
             pv.set_wide(Some((area_w, h - 1.)), cx);
         });
@@ -173,7 +177,8 @@ impl Workspace {
                 .border_color(p.divider)
                 .child(self.pane_content(p, cx))
                 .on_key_down(cx.listener(Self::preview_key))
-                .child(top_resize_handle("preview-resize-h", ResizePreviewBottom))
+                // (big for a moment only: a drag would write that height to the settings)
+                .when(!big, |d| d.child(top_resize_handle("preview-resize-h", ResizePreviewBottom)))
                 .into_any_element(),
         )
     }

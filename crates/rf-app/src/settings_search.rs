@@ -402,7 +402,7 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
     ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş диспетчер задач горячие клавиши сочетание"),
     ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu размер папок сколько весит папка столбец размер"),
     ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel миниатюры превью картинки изображения фото эскизы"),
-    ("Boşluk şunu açsın", "space spacebar preview quick look quicklook seer boşluk tuşu önizleme пробел предпросмотр быстрый просмотр"),
+    ("Boşluk şunu açsın", "space spacebar preview pane quick look quicklook seer boşluk tuşu önizleme paneli пробел предпросмотр быстрый просмотр"),
     ("Tüm komutları göster", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur old context menu show more options long menu git bash here eski sağ tık контекстное меню правая кнопка нет пунктов отсутствуют команды создать ярлык"),
     ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt disable animations reduce motion performance mode low-end turn off effects animasyonları kapat анимации движение эффекты отключить уменьшить"),
     ("Hızlı dosya işlemleri", "copy move speed slow stuck engine kopyala taşı hız yavaş takılıyor motor копирование перемещение скорость медленно зависло движок"),

@@ -727,6 +727,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("directlook_enabled", Some(DirectLook), Hero),
     p("space_quicklook", Some(DirectLook), Top),
     p("space_seer", Some(DirectLook), Top),
+    p("space_pane", Some(DirectLook), Top),
     p("quicklook_path", Some(DirectLook), Child),
     p("look_pictures_open", Some(DirectLook), Top),
     // 1.8 search/hypersearch

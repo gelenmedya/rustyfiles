@@ -4429,6 +4429,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayar dosyasında iki anahtar da açık: “{x}” geçerli. Bir seçim yapınca düzelir.", "Both switches are on in the settings file: “{x}” applies. Picking a choice sets it right."),
     ("Boşluk şunu açsın", "Space opens"),
     ("Boşluk seçili dosyayı DirectLook'ta önizler. QuickLook ya da Seer kuruluysa onlar da seçilebilir.", "Space previews the selected file in DirectLook. QuickLook or Seer can be picked when installed."),
+    ("Boşluk önizleme panelini büyütür, yeniden Boşluk ya da Esc onu eski haline döndürür. DirectLook kapalıyken de çalışır.", "Space makes the preview pane big, and Space again or Esc puts it back. It works with DirectLook off too."),
     ("Bununla şu da değişti: {list}", "This also changed: {list}"),
     ("Bununla {n} ayar değişti: {list}", "This changed {n} settings: {list}"),
     // the switches of what the Dock takes over (settings redesign, M28)
