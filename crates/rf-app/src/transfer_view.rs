@@ -18,6 +18,7 @@ use rf_core::transfer::{self as xfer, Outcome, Ring, Stage, Strip};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::fastcopy::Resolve;
 
+use crate::op_queue::Waiting;
 use crate::settings::TransferProgress;
 use crate::status_center::{OpPhase, OpView, Ops, RingState};
 use crate::t;
@@ -388,9 +389,17 @@ fn failure_text(v: &OpView) -> String {
 // The status bar's strip
 // ---------------------------------------------------------------------------------------------
 
+/// The operations the strip is about. One that waits has a card of its own wherever the progress shows, and must not take the strip
+/// from the copy it waits for (issue 6774).
+fn strip_views(ops: &Entity<Ops>, window: AnyWindowHandle, cx: &App) -> Vec<OpView> {
+    let mut views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
+    views.retain(|v| v.waiting.is_none());
+    views
+}
+
 /// What the strip would show now (the window shows its status bar for it even on Home).
 pub(crate) fn strip_due(ops: &Entity<Ops>, window: AnyWindowHandle, cx: &App) -> bool {
-    let views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
+    let views = strip_views(ops, window, cx);
     let briefs: Vec<xfer::Brief> = views.iter().map(|v| v.brief).collect();
     xfer::strip_pick(&briefs) != Strip::Nothing
 }
@@ -398,7 +407,7 @@ pub(crate) fn strip_due(ops: &Entity<Ops>, window: AnyWindowHandle, cx: &App) ->
 /// The strip for the newest running operation (or a question, or an unseen failure), `avail`
 /// pixels wide: the middle of the status bar.
 pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
-    let views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
+    let views = strip_views(ops, window, cx);
     let briefs: Vec<xfer::Brief> = views.iter().map(|v| v.brief).collect();
     let (v, others) = match xfer::strip_pick(&briefs) {
         Strip::Nothing => return None,
@@ -545,9 +554,11 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
 const CARD_W: f32 = 340.0;
 
 /// The cards at the bottom right corner of the content, `bottom` pixels above its lower edge
-/// (above the status bar). `None` when no card is due.
-pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
-    let views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
+/// (above the status bar). `None` when no card is due. `only_waiting`: the progress shows elsewhere, only the operations that wait
+/// have a card.
+pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, only_waiting: bool, window: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
+    let mut views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
+    views.retain(|v| !only_waiting || v.waiting.is_some());
     let stages: Vec<(u64, Stage)> = views.iter().map(|v| (v.id, v.stage)).collect();
     let stack = xfer::stack(&stages);
     if stack.shown.is_empty() {
@@ -622,6 +633,30 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::Con
         icon_button(("card-cancel", id), p, L::X, t!("İptal"), move |_, cx| ops.update(cx, |o, cx| o.cancel_op(vid, cx)))
     };
     let green: Hsla = gpui::rgb(0x30D158).into();
+    if let Some(waiting) = &v.waiting {
+        // (closing the card is no answer: the operation stays in the Status Center as it is)
+        let abort = |label: &'static str| {
+            let ops = ops.clone();
+            let vid = v.id;
+            text_button(("card-abort", id), p, label, false, move |_, cx| ops.update(cx, |o, cx| o.cancel_op(vid, cx)))
+        };
+        let (icon, color, text, buttons) = match waiting {
+            Waiting::Queued => (L::Clock, p.accent, crate::op_queue::queued_text().to_string(), vec![abort(t!("İptal"))]),
+            Waiting::Held(text) => {
+                let retry = {
+                    let ops = ops.clone();
+                    let vid = v.id;
+                    // (it is paused: see `op_queue::Wait::hold`)
+                    text_button(("card-retry", id), p, t!("Tekrar dene"), true, move |_, cx| ops.update(cx, |o, cx| o.toggle_pause(vid, cx)))
+                };
+                (L::CircleAlert, asking_color(), text.clone(), vec![retry, abort(t!("İşlemden vazgeç"))])
+            }
+        };
+        return shell
+            .child(h_flex().gap_2().items_center().child(div().flex_1().min_w_0().child(title(icon, color, v.title.clone()))).child(dismiss))
+            .child(div().text_xs().text_color(p.text_secondary).child(text))
+            .child(h_flex().gap_2().items_center().children(buttons));
+    }
     match v.stage {
         Stage::Result(Outcome::Failed) => {
             let details = {

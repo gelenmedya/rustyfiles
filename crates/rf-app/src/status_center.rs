@@ -17,6 +17,7 @@ use rf_core::transfer::{self as xfer, OpStats, Outcome, Pace, Stage};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::fileops::{self, ByteProgress, Tracker, Transfer};
 
+use crate::op_queue::{Kind, Ticket, Wait, Waiting};
 use crate::theme::{self, Palette};
 #[cfg(target_os = "linux")]
 use crate::gpui_platform_windows;
@@ -86,6 +87,8 @@ pub struct OpState {
     open_dest: Option<std::path::PathBuf>,
     /// What the undo stack's top must hold for this operation to be undone from its card: a path it made.
     undo_mark: Option<Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>,
+    /// Whether it waits for another operation, or for the user because another program holds its item (issue 6774).
+    wait: Arc<Wait>,
 }
 
 /// A question from the copy engine. The strip, card, or dialog can answer it.
@@ -134,6 +137,7 @@ impl OpState {
             paste_window: None,
             open_dest: None,
             undo_mark: None,
+            wait: Arc::default(),
         }
     }
 
@@ -225,6 +229,8 @@ enum Ev {
     NoRoom(std::path::PathBuf, u64, u64, std::sync::mpsc::Sender<rf_win::fileops::NoRoom>),
     /// The work is other than the card says (see `Tracker::retitle`).
     Title(String),
+    /// A waiting operation's turn has come: the windows let go of the folders under these items (see `op_queue::Ticket::turn`).
+    Release(Vec<std::path::PathBuf>, std::sync::mpsc::Sender<()>),
     Done(Result<bool, String>),
 }
 
@@ -442,6 +448,11 @@ impl Ops {
 
     fn dismissed(&mut self, id: u64) {
         if let Some(op) = self.ops.iter_mut().find(|o| o.id == id) {
+            // (closing the card of an operation that waits is no answer: it goes on waiting, and a later question or a failure shows)
+            if op.waiting().is_some() {
+                op.wait.close();
+                return;
+            }
             op.dismissed = true;
         }
         if !self.ops.iter().any(|o| matches!(o.phase, OpPhase::Failed(_)) && !o.dismissed) {
@@ -569,12 +580,18 @@ pub(crate) struct OpView {
     pub open_dest: Option<std::path::PathBuf>,
     pub can_undo: bool,
     pub action: Option<ResultAction>,
+    /// It waits for another operation, or for an answer because another program holds its item.
+    pub waiting: Option<Waiting>,
     pub brief: xfer::Brief,
     /// How long it ran, once it has ended.
     pub took_ms: Option<u64>,
 }
 
 impl OpState {
+    fn waiting(&self) -> Option<Waiting> {
+        if self.phase == OpPhase::Running { self.wait.now() } else { None }
+    }
+
     fn view(&self) -> OpView {
         let running = self.phase == OpPhase::Running;
         let paused = running && self.paused.load(Ordering::Relaxed);
@@ -588,7 +605,14 @@ impl OpState {
         let ran_ms = self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_millis() as u64;
         let since_end_ms = self.ended.map_or(0, |e| e.elapsed().as_millis() as u64);
         let question = self.question.as_ref().filter(|q| q.pending()).map(|q| q.count);
-        let stage = xfer::card_stage(&xfer::CardIn { outcome, ran_ms, since_end_ms, asking: question.is_some(), dismissed: self.dismissed });
+        let waiting = self.waiting();
+        let stage = xfer::card_stage(&xfer::CardIn {
+            outcome,
+            ran_ms,
+            since_end_ms,
+            asking: question.is_some() || matches!(waiting, Some(Waiting::Held(_))),
+            dismissed: self.dismissed || (waiting.is_some() && self.wait.is_closed()),
+        });
         let pace = if running && !paused { self.stats.pace(self.secs(), (self.done, self.total), b) } else { Pace::default() };
         let can_undo = self.undo_mark.as_ref().and_then(|m| m.lock().ok().and_then(|g| g.clone())).is_some_and(|p| crate::undo::last_made(&p));
         OpView {
@@ -610,6 +634,7 @@ impl OpState {
             open_dest: self.open_dest.clone(),
             can_undo,
             action: self.action.clone(),
+            waiting,
             brief: xfer::Brief { running, noticed: ran_ms >= xfer::CARD_APPEAR_MS, asking: question.is_some(), failed: matches!(self.phase, OpPhase::Failed(_)), dismissed: self.dismissed },
             took_ms: self.ended.map(|_| ran_ms),
         }
@@ -705,7 +730,18 @@ pub fn start_with_id(
     work: impl FnOnce(Arc<Tracker>) -> anyhow::Result<bool> + Send + 'static,
     on_done: Option<OnDone>,
 ) -> u64 {
-    start_tracked(cx, title, work, on_done, None)
+    start_tracked(cx, title, work, on_done, None, Arc::default())
+}
+
+/// [`start_with_id`] for an operation that may have to wait: `wait` is its [`Ticket`]'s.
+pub(crate) fn start_waiting(
+    cx: &mut App,
+    title: String,
+    work: impl FnOnce(Arc<Tracker>) -> anyhow::Result<bool> + Send + 'static,
+    on_done: Option<OnDone>,
+    wait: Arc<Wait>,
+) -> u64 {
+    start_tracked(cx, title, work, on_done, None, wait)
 }
 
 fn start_tracked(
@@ -714,6 +750,7 @@ fn start_tracked(
     work: impl FnOnce(Arc<Tracker>) -> anyhow::Result<bool> + Send + 'static,
     on_done: Option<OnDone>,
     paste_window: Option<AnyWindowHandle>,
+    wait: Arc<Wait>,
 ) -> u64 {
     let Some(entity) = cx.try_global::<OpsGlobal>().map(|g| g.0.clone()) else { return 0 };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -735,6 +772,7 @@ fn start_tracked(
         let mut op = OpState::new(id, title, cancel.clone(), paused.clone(), bytes.clone());
         op.asking = asking.clone();
         op.paste_window = paste_window;
+        op.wait = wait.clone();
         ops.ops.push(op);
         let tick = ops.began();
         // ring pictures an earlier colour left behind are given back to the toolkit now and then (see `transfer_view::release_retired`)
@@ -782,9 +820,26 @@ fn start_tracked(
         waits.store(false, Ordering::Relaxed);
         answer
     }));
-    let htx = tx.clone();
+    let htx = Arc::new(tx.clone());
     let held_cancel = tracker.cancel.clone();
+    // (weak: `wait` outlives the worker in the operation's record, and a worker that died is noticed by its senders being gone)
+    let ltx = Arc::downgrade(&htx);
+    let _ = wait.release.set(Box::new(move |paths| {
+        let (rtx, rrx) = std::sync::mpsc::channel();
+        if ltx.upgrade().is_some_and(|tx| tx.unbounded_send(Ev::Release(paths, rtx)).is_ok()) {
+            let _ = rrx.recv_timeout(Duration::from_secs(5));
+        }
+    }));
+    let held_paused = tracker.paused.clone();
     tracker.in_use = Some(Box::new(move |items, held| {
+        // it waited for another operation, and the user may be doing something else by now: its card asks, and without an answer it
+        // stays paused (issue 6774)
+        if wait.was_queued() {
+            let redraw = |text| {
+                let _ = htx.unbounded_send(Ev::Progress(0, 0, Some(text)));
+            };
+            return wait.hold(items, &held_cancel, &held_paused, &redraw);
+        }
         let (rtx, rrx) = std::sync::mpsc::channel();
         if htx.unbounded_send(Ev::InUse(items.to_vec(), held, rtx)).is_err() {
             return false;
@@ -844,6 +899,7 @@ fn start_tracked(
             let mut asks = Vec::new();
             let mut helds = Vec::new();
             let mut full = Vec::new();
+            let mut release = Vec::new();
             let _ = entity.update(cx, |ops, cx| {
                 if let Some(op) = ops.ops.iter_mut().find(|o| o.id == id) {
                     for e in evs {
@@ -856,6 +912,7 @@ fn start_tracked(
                                 asks.push((list, reply));
                             }
                             Ev::Title(title) => op.title = title,
+                            Ev::Release(paths, done) => release.push((paths, done)),
                             Ev::InUse(items, held, reply) => {
                                 op.current = Some(t!("Kullanımda").to_string());
                                 helds.push((items, held, reply));
@@ -910,6 +967,10 @@ fn start_tracked(
                 }
                 cx.notify();
             });
+            for (paths, done) in release {
+                cx.update(|cx| crate::workspace::release_paths(&paths, cx));
+                let _ = done.send(());
+            }
             for (items, held, reply) in helds {
                 let Some(w) = cx.update(|cx| asking_window(cx).or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied())) else {
                     let _ = reply.send(false);
@@ -1198,6 +1259,7 @@ fn paste_virtual_as(
             after(list, cx)
         })),
         paste_window,
+        Arc::default(),
     );
 }
 
@@ -1267,12 +1329,22 @@ fn transfer_inner(
     // a move takes the folders away: nothing of ours may hold one under them first (issue 1236; see `delete_ex`)
     if kind == Transfer::Move && !sources.iter().any(|p| rf_core::hyperdrive::is_cloud(p)) {
         cx.defer(move |cx| {
-            crate::workspace::release_paths(&sources, cx);
+            // (one that has to wait does this when its turn comes)
+            if !crate::op_queue::busy(&sources) {
+                crate::workspace::release_paths(&sources, cx);
+            }
             transfer_now(cx, kind, sources, dest, replay, after, paste_window);
         });
         return;
     }
     transfer_now(cx, kind, sources, dest, replay, after, paste_window);
+}
+
+fn ticket_kind(kind: Transfer) -> Kind {
+    match kind {
+        Transfer::Copy => Kind::Copy,
+        Transfer::Move => Kind::Move,
+    }
 }
 
 /// Entries of an archive into the folder `dest`: extracted (only those entries) with progress, then copied into place. WHY
@@ -1287,10 +1359,13 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
         reread(cx);
         cx.refresh_windows();
     });
-    let id = start_with_id(
+    let ticket = Ticket::new(Kind::Copy, &sources, Some(&dest));
+    let wait = ticket.wait.clone();
+    let id = start_waiting(
         cx,
         title,
         move |t| {
+            let Some((sources, dest)) = ticket.turn(&t) else { return Ok(false) };
             let cancel = t.cancel.clone();
             let mut prog = archive_progress(&t);
             let real = match crate::archive_view::extract_items_asking(&sources, &ask, &|| cancel.load(Ordering::Relaxed), &mut prog) {
@@ -1302,6 +1377,7 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
             fileops::transfer_tracked(Transfer::Copy, &real, &dest, t.clone())
         },
         Some(on_done),
+        wait,
     );
     set_route(cx, id, route);
 }
@@ -1347,10 +1423,13 @@ fn transfer_now(
             }
             reread(cx);
         });
+        let ticket = Ticket::new(ticket_kind(kind), &sources, Some(&dest));
+        let wait = ticket.wait.clone();
         let id = start_tracked(
             cx,
             title,
             move |t| {
+                let Some((sources, dest)) = ticket.turn(&t) else { return Ok(false) };
                 noted.note(kind, &sources, &dest);
                 // (names already on the server are asked about first, as a copy on this PC asks: an upload wrote over them, #1716)
                 let there = rf_win::remote::list(&url)?;
@@ -1366,6 +1445,7 @@ fn transfer_now(
             },
             Some(on_done),
             paste_window,
+            wait,
         );
         set_route(cx, id, route);
         return;
@@ -1381,7 +1461,6 @@ fn transfer_now(
     rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
     let arrived = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
     let landed = arrived.clone();
-    let top = dest.clone();
     let (reread, noted) = reread_after();
     // a tag follows its item to where a move takes it (it followed a rename only: Discord, 2026-12-17). What is tagged is looked up
     // here, before the move; where each went is read from the engine's pairs on the worker, and the tags are moved when it is done
@@ -1415,6 +1494,8 @@ fn transfer_now(
     let listed = sources.clone();
     let route = route_of(&sources, &dest);
     let queue_slot = transfer_queue().reserve();
+    let ticket = Ticket::new(ticket_kind(kind), &sources, Some(&dest));
+    let wait = ticket.wait.clone();
     let id = start_tracked(cx, title, move |t| {
         let _queue_slot = queue_slot;
         if queue_one && !_queue_slot.wait_turn(&t.cancel, || {
@@ -1422,6 +1503,9 @@ fn transfer_now(
         }) {
             return Ok(false);
         }
+        // a move waits for what uses its items; a rename that went before may have changed the paths
+        let Some((sources, dest)) = ticket.turn(&t) else { return Ok(false) };
+        let top = dest.clone();
         let _arriving = Arriving::bringing(&dest, &rf_win::wide::long_names(&sources));
         // (a drop names items past 260 characters by their short names: the pane they leave is found by the real ones, issue 4924)
         let mut touched = rf_win::wide::long_names(&sources);
@@ -1469,7 +1553,7 @@ fn transfer_now(
             crate::undo::push(crate::undo::UndoOp::Transferred { kind, pairs });
         }
         r
-    }, Some(on_done), paste_window);
+    }, Some(on_done), paste_window, wait);
     set_extras(cx, id, Some(words), Some(open_dest), record.then_some(mark));
     set_names(cx, id, &listed);
     set_route(cx, id, route);
@@ -1508,18 +1592,21 @@ fn cloud_transfer(
         reread(cx);
         crate::workspace::reread_cloud(&folders, cx);
     });
+    let ticket = Ticket::new(ticket_kind(kind), &sources, Some(&dest));
+    let wait = ticket.wait.clone();
     let id = start_tracked(cx, title, move |t| {
         let _slot = slot;
         if queue_one && !_slot.wait_turn(&t.cancel, || (t.on_progress)(0, 0, Some(t!("Sırada bekliyor…").into()))) {
             return Ok(false);
         }
+        let Some((sources, dest)) = ticket.turn(&t) else { return Ok(false) };
         if !is_cloud(&dest) && dest.is_absolute() {
             noted.note_made(std::slice::from_ref(&dest));
         } else if kind == Transfer::Move && sources.iter().all(|s| s.is_absolute() && !is_cloud(s)) {
             noted.note_delete(&sources);
         }
         transfer::run(generation, kind, &sources, &dest, &t, |p| landed.lock().push(p))
-    }, Some(on_done), paste_window);
+    }, Some(on_done), paste_window, wait);
     mark_cloud(cx, id);
     set_names(cx, id, &listed);
     set_route(cx, id, route);
@@ -1789,31 +1876,44 @@ fn ask_resume(job: rf_win::fastcopy::Interrupted, window: &mut gpui::Window, cx:
         t!("Kaldığı yerden devam edilsin mi? Tamamlanan dosyalar kaynaklarıyla yeniden karşılaştırılır, yarım kalanlar baştan kopyalanır.")
     );
     let (j1, j2) = (job.clone(), job.clone());
+    // it finds its folder and its items only under the names they had: a rename, a move or a delete of them asked for from here on
+    // waits for the answer, and for the resumed copy (issue 6774). "Later" and closing the window let them go
+    let ticket = std::rc::Rc::new(std::cell::RefCell::new(Some(resume_ticket(&job))));
+    let (t1, t2, t3) = (ticket.clone(), ticket.clone(), ticket);
     crate::prompt::show(
         title,
         Some(msg),
         None,
         vec![
             Button::new(t!("Devam et"), Kind::Primary, move |_, _, cx| {
-                resume_job(cx, j1.clone());
+                let ticket = t1.borrow_mut().take().unwrap_or_else(|| resume_ticket(&j1));
+                resume_job(cx, j1.clone(), ticket);
                 offer_resume(cx);
                 Ok(())
             }),
             Button::new(t!("Vazgeç"), Kind::Normal, move |_, _, cx| {
                 // what was copied stays where it is
                 rf_win::fastcopy::discard(&j2.journal);
+                t2.borrow_mut().take();
                 offer_resume(cx);
                 Ok(())
             }),
-            Button::new(t!("Sonra"), Kind::Normal, |_, _, _| Ok(())),
+            Button::new(t!("Sonra"), Kind::Normal, move |_, _, _| {
+                t3.borrow_mut().take();
+                Ok(())
+            }),
         ],
         window,
         cx,
     );
 }
 
-/// Carries a cut-off job on in the Status Center, with its original plan.
-pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
+fn resume_ticket(job: &rf_win::fastcopy::Interrupted) -> Ticket {
+    Ticket::new(ticket_kind(job.kind), &job.sources, Some(&job.dest))
+}
+
+/// Carries a cut-off job on in the Status Center, with its original plan. `ticket` is the place it has held since it was offered.
+fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted, ticket: Ticket) {
     let verb = match job.kind {
         Transfer::Copy => t!("Kopyalanıyor"),
         Transfer::Move => t!("Taşınıyor"),
@@ -1822,11 +1922,15 @@ pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
     let limit = u64::from(cx.global::<crate::settings::Settings>().copy_speed_limit) << 20;
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| reread(cx));
-    start_with(cx, title, move |t| {
+    let wait = ticket.wait.clone();
+    start_waiting(cx, title, move |t| {
+        if ticket.turn(&t).is_none() {
+            return Ok(false);
+        }
         noted.note(job.kind, &job.sources, &job.dest);
         t.limit.store(limit, Ordering::Relaxed);
         rf_win::fastcopy::resume(&job.journal, t)
-    }, Some(on_done));
+    }, Some(on_done), wait);
 }
 
 pub fn archive_progress_pub(t: &Tracker) -> impl FnMut(rf_archive::Progress) + '_ {
@@ -2641,15 +2745,22 @@ pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent:
     // first nothing of ours may hold a folder under these (issue 1236): after the update that asked for the delete, as it updates
     // every window
     cx.defer(move |cx| {
-        crate::workspace::release_paths(&paths, cx);
-        delete_now(cx, paths, permanent, history);
+        // (one that has to wait for a copy or a move does this when its turn comes: issue 6774)
+        let later = crate::op_queue::busy(&paths);
+        if !later {
+            crate::workspace::release_paths(&paths, cx);
+        }
+        delete_now(cx, paths, permanent, history, later);
     });
 }
 
-fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
+fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory, later: bool) {
     let record = matches!(history, DeleteHistory::Record);
-    // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
-    crate::places::pins_drop(cx, &paths);
+    // a pinned folder that is deleted leaves the sidebar (its question was answered before this); one whose delete waits, and may be
+    // aborted, leaves it when it is gone
+    if !later {
+        crate::places::pins_drop(cx, &paths);
+    }
     let title = if permanent {
         format!("{} {}", t!("Kalıcı olarak siliniyor:"), named(&paths))
     } else {
@@ -2664,8 +2775,11 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
     let listed = paths.clone();
     let deleted = paths.clone();
     let (reread, noted) = reread_after();
-    let on_done: OnDone = Box::new(move |_, cx: &mut App| {
+    let on_done: OnDone = Box::new(move |ok, cx: &mut App| {
         reread(cx);
+        if later && ok {
+            crate::places::pins_drop(cx, &deleted);
+        }
         crate::disk_usage::forget_deleted(cx, deleted.clone());
         // what was deleted leaves the tags and Home's recent list (only what is really gone: a part that failed stays)
         crate::workspace::forget_deleted_recent(cx, deleted.clone());
@@ -2674,7 +2788,10 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
             crate::workspace::reload_bins(cx);
         }
     });
-    let id = start_with_id(cx, title, move |t| {
+    let ticket = Ticket::new(Kind::Delete, &paths, None);
+    let wait = ticket.wait.clone();
+    let id = start_waiting(cx, title, move |t| {
+        let Some((paths, _)) = ticket.turn(&t) else { return Ok(false) };
         noted.note_delete(&paths);
         // the preview pane lets go of a file it shows from these first (issue 1134, see `release_paths`)
         rf_win::preview_host::release_paths(&paths, std::time::Duration::from_secs(2));
@@ -2706,7 +2823,7 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
             crate::undo::push(crate::undo::UndoOp::Recycled { pairs });
         }
         r
-    }, Some(on_done));
+    }, Some(on_done), wait);
     if record && !permanent {
         set_extras(cx, id, None, None, Some(mark));
     }
@@ -2933,6 +3050,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
     let frac = fraction_of(op.done, op.total, op.bytes.get());
     let is_paused = op.paused.load(Ordering::Relaxed);
     let running = op.phase == OpPhase::Running;
+    let held = matches!(op.waiting(), Some(Waiting::Held(_)));
     let (ops_e, op_id) = (ops.clone(), op.id);
     let (status, color, icon) = match &op.phase {
         OpPhase::Running if is_paused => (t!("Duraklatıldı").to_string(), p.text_secondary, L::Pause),
@@ -3065,7 +3183,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     .justify_center()
                     .rounded(theme::RADIUS_SM)
                     .text_color(p.text_secondary)
-                    .tooltip(move |_, cx| rf_ui::tooltip::label(if is_paused { t!("Devam et") } else { t!("Duraklat") }, cx))
+                    .tooltip(move |_, cx| rf_ui::tooltip::label(if held { t!("Tekrar dene") } else if is_paused { t!("Devam et") } else { t!("Duraklat") }, cx))
                     .hover(|s| s.bg(p.pressed))
                     .child(Icon::new(if is_paused { L::Play } else { L::Pause }).size(icon::XS))
                     .on_click({
@@ -3085,7 +3203,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                 .rounded(theme::RADIUS_SM)
                 .text_color(p.text_secondary)
                 .tooltip(move |_, cx| {
-                    rf_ui::tooltip::label(if running { t!("İptal") } else { t!("Kapat") }, cx)
+                    rf_ui::tooltip::label(if held { t!("İşlemden vazgeç") } else if running { t!("İptal") } else { t!("Kapat") }, cx)
                 })
                 .hover(|s| s.bg(p.pressed))
                 .child(Icon::new(L::X).size(icon::XS))

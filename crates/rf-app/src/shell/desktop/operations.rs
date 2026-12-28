@@ -638,6 +638,22 @@ impl DesktopView {
             {
                 return;
             }
+            // a copy or a move of ours uses it: the rename waits for it in the Status Center (issue 6774)
+            if crate::op_queue::rename_waits(&from) {
+                let _ = this.update(cx, |v, cx| v.say(crate::op_queue::queued_text(), cx));
+                cx.update(|cx| {
+                    crate::op_queue::rename_later(cx, &from, &new_name, move |from, to, cx| {
+                        let id = |p: &std::path::Path| p.file_name().map(|n| ItemId::user(&n.to_string_lossy()));
+                        let (Some(old_id), Some(new_id)) = (id(from), id(to)) else { return };
+                        let _ = this.update(cx, |v, cx| {
+                            v.store.edit().rename(&old_id, &new_id);
+                            v.sel.renamed(&old_id, &new_id);
+                            cx.notify();
+                        });
+                    })
+                });
+                return;
+            }
             // the shell's rename engine on a thread of its own, as the file list does it (not on a pool thread that other work shares)
             let (f2, n2) = (from.clone(), new_name.clone());
             let (tx, rx) = oneshot::channel::<anyhow::Result<bool>>();

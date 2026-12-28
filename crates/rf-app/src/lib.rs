@@ -126,6 +126,7 @@ mod video_thumb_helper;
 #[cfg(windows)]
 mod installer;
 mod open_rules_page;
+mod op_queue;
 mod ops;
 mod multi_rename;
 mod organizer;

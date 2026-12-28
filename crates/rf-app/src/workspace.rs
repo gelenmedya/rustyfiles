@@ -8987,6 +8987,13 @@ impl Workspace {
                         return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
                     }
                     let (from, me) = (path.clone(), me.clone());
+                    // a copy or a move of ours uses it: the rename waits for it in the Status Center (issue 6774)
+                    if !remote && crate::op_queue::rename_waits(&from) {
+                        crate::op_queue::rename_later(cx, &from, &name, move |from, to, cx| {
+                            let _ = me.update(cx, |ws, cx| ws.place_renamed(from, to, cx));
+                        });
+                        return Ok(());
+                    }
                     let done = cx.background_spawn({
                         let (from, name) = (from.clone(), name.clone());
                         async move {
@@ -14996,8 +15003,12 @@ impl Render for Workspace {
         });
         // (the status bar is the content panel's: the window less the sidebar when it is shown, and the panel's margin)
         let strip_bar_w = (surface == crate::transfer_view::Surface::Strip).then(|| (f32::from(window.viewport_size().width) - content_side_used - 10.0).max(0.0));
-        let cards = (surface == crate::transfer_view::Surface::Card)
-            .then(|| crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, handle, cx))
+        // (one that waits for another operation has its card with any setting: issue 6774)
+        let only_waiting = surface != crate::transfer_view::Surface::Card;
+        let cards = self
+            .picker
+            .is_none()
+            .then(|| crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, only_waiting, handle, cx))
             .flatten();
         let status = self.render_statusbar(&p, strip_bar_w, handle, cx);
         let footer_w = f32::from(window.viewport_size().width) - content_side_used - 10.0;

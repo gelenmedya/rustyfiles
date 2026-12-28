@@ -1695,12 +1695,39 @@ impl FolderView {
                 return true;
             }
         }
-        // still being copied here: the copy would go on under the old name (issue 297)
-        if !new_name.is_empty() && new_name != old && self.parent_of(ei).is_some_and(|d| crate::status_center::still_arriving(&d.join(&old))) {
-            let msg = format!("{old}\n\n{}", crate::t!("Bu öğe hâlâ kopyalanıyor. Kopyalama bitince yeniden adlandırın."));
-            crate::prompt::notice(crate::t!("Yeniden adlandır").to_string(), msg, window, cx);
+        // a copy or a move of ours uses it, or is still making it (issue 297: the copy went on under the old name): the rename waits for
+        // it in the Status Center (issue 6774). The row keeps its name until then
+        let waiting = self.parent_of(ei).map(|d| d.join(&old)).filter(|from| {
+            !new_name.is_empty() && new_name != old && !rf_win::ftp::is_remote(from) && crate::op_queue::rename_waits(from)
+        });
+        if let Some(from) = waiting {
+            let confirm = confirm_extension_change(&old, &new_name, self.entry(ei).is_dir(), window, cx);
+            let quiet = confirm.is_none();
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
+                if let Some(r) = confirm
+                    && !r.await.unwrap_or(false)
+                {
+                    return;
+                }
+                // a name that is taken is said now, not when the copy is over (it is looked at again then)
+                let (src, dst) = (from.clone(), from.with_file_name(&new_name));
+                let clash = cx
+                    .background_spawn(async move { src.to_string_lossy().to_lowercase() != dst.to_string_lossy().to_lowercase() && std::fs::symlink_metadata(&dst).is_ok() })
+                    .await;
+                if clash {
+                    let msg = format!("{}\n\n{}", new_name, crate::t!("Bu adda bir öğe zaten var. Başka bir ad deneyin."));
+                    let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::t!("Yeniden adlandır"), msg, window, cx));
+                    return;
+                }
+                cx.update(|cx| {
+                    // (a pinned folder renamed in the list: its pin follows it)
+                    crate::op_queue::rename_later(cx, &from, &new_name, |from, to, cx| crate::places::pins_follow(cx, from, Some(to)));
+                });
+            })
+            .detach();
             cx.notify();
-            return false;
+            return quiet;
         }
         let mut quiet = true;
         if !new_name.is_empty() && new_name != old {
