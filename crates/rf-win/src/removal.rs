@@ -24,6 +24,7 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -36,12 +37,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_CUSTOMEVENT, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED,
-    DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_HANDLE, DEV_BROADCAST_HANDLE, DEV_BROADCAST_HDR,
-    DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW, GUID_IO_VOLUME_DISMOUNT, GUID_IO_VOLUME_DISMOUNT_FAILED,
-    GUID_IO_VOLUME_LOCK, GUID_IO_VOLUME_LOCK_FAILED, GUID_IO_VOLUME_MOUNT, GUID_IO_VOLUME_UNLOCK, GetMessageW, HDEVNOTIFY, MSG,
-    RegisterClassW, RegisterDeviceNotificationW,
-    SetTimer, TranslateMessage, UnregisterDeviceNotification, WM_DEVICECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_HANDLE, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HANDLE,
+    DEV_BROADCAST_HDR, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW, GUID_IO_VOLUME_DISMOUNT,
+    GUID_IO_VOLUME_DISMOUNT_FAILED, GUID_IO_VOLUME_LOCK, GUID_IO_VOLUME_LOCK_FAILED, GUID_IO_VOLUME_MOUNT,
+    GUID_IO_VOLUME_UNLOCK, GetMessageW, HDEVNOTIFY, MSG, RegisterClassW, RegisterDeviceNotificationW, SetTimer,
+    TranslateMessage, UnregisterDeviceNotification, WM_DEVICECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -73,6 +73,14 @@ struct State {
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static CALLBACK: OnceLock<Mutex<Option<OnQuery>>> = OnceLock::new();
 static STAYED: OnceLock<Box<dyn Fn(char) + Send + Sync>> = OnceLock::new();
+/// Incremented on volume arrival/removal broadcasts and dismounts (including media insert/eject in card readers,
+/// where the drive letter bitmask in `GetLogicalDrives` stays unchanged: issue 1206).
+static DEVICE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic counter bumped when Windows broadcasts a volume or media change.
+pub fn device_epoch() -> u64 {
+    DEVICE_EPOCH.load(Ordering::Relaxed)
+}
 
 /// How long the system's removal request waits for the app; the eject proceeds regardless.
 const APP_WAIT: Duration = Duration::from_secs(3);
@@ -134,40 +142,66 @@ fn system_drive() -> char {
     std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C').to_ascii_uppercase()
 }
 
-/// Registers new volumes, forgets vanished ones.
+/// Registers new volumes, forgets vanished ones. Never holds `state().lock()` across Win32 volume opens,
+/// so a slow drive cannot stall `let_go` or `registered()`.
 fn sync(hwnd: HWND) {
     let mask = unsafe { GetLogicalDrives() };
     let sys = system_drive();
-    let mut st = state().lock();
-    st.released.retain(|l, t| t.elapsed() < RELEASE_GRACE && mask & (1 << (*l as u8 - b'A')) != 0);
-    st.refused.retain(|l| mask & (1 << (*l as u8 - b'A')) != 0);
-    let gone: Vec<char> = st.regs.keys().copied().filter(|l| mask & (1 << (*l as u8 - b'A')) == 0).collect();
-    for l in gone {
-        if let Some(r) = st.regs.remove(&l) {
-            unregister(r);
-        }
+    let (to_unregister, candidates) = {
+        let mut st = state().lock();
+        st.released.retain(|l, t| t.elapsed() < RELEASE_GRACE && mask & (1 << (*l as u8 - b'A')) != 0);
+        st.refused.retain(|l| mask & (1 << (*l as u8 - b'A')) != 0);
+        let gone: Vec<char> = st.regs.keys().copied().filter(|l| mask & (1 << (*l as u8 - b'A')) == 0).collect();
+        let to_unregister: Vec<Reg> = gone.into_iter().filter_map(|l| st.regs.remove(&l)).collect();
+        let candidates: Vec<char> = (0..26u8)
+            .map(|i| (i, (b'A' + i) as char))
+            .filter(|&(i, l)| {
+                mask & (1 << i) != 0
+                    && l != sys
+                    && !st.regs.contains_key(&l)
+                    && !st.released.contains_key(&l)
+                    && !st.refused.contains(&l)
+            })
+            .map(|(_, l)| l)
+            .collect();
+        (to_unregister, candidates)
+    };
+    for r in to_unregister {
+        unregister(r);
     }
-    for i in 0..26u8 {
-        let l = (b'A' + i) as char;
-        if mask & (1 << i) == 0 || l == sys || st.regs.contains_key(&l) || st.released.contains_key(&l) || st.refused.contains(&l) {
-            continue;
-        }
-        match register(hwnd, l) {
-            Ok(Some(r)) => {
-                st.regs.insert(l, r);
+    let opened: Vec<(char, Result<Option<Reg>, ()>)> = candidates.into_iter().map(|l| (l, register(hwnd, l))).collect();
+    let now_mask = unsafe { GetLogicalDrives() };
+    let mut discard = Vec::new();
+    let back: Vec<char> = {
+        let mut st = state().lock();
+        for (l, res) in opened {
+            let still_present = now_mask & (1 << (l as u8 - b'A')) != 0;
+            match res {
+                Ok(Some(r)) => {
+                    if !still_present || st.regs.contains_key(&l) || st.released.contains_key(&l) {
+                        discard.push(r);
+                    } else {
+                        st.regs.insert(l, r);
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    if still_present {
+                        st.refused.insert(l);
+                    }
+                }
             }
-            Ok(None) => {}
-            Err(()) => {
-                st.refused.insert(l);
-            }
         }
+        st.let_go_of.retain(|l| now_mask & (1 << (*l as u8 - b'A')) != 0);
+        let back: Vec<char> = st.let_go_of.iter().copied().filter(|l| st.regs.contains_key(l)).collect();
+        for l in &back {
+            st.let_go_of.remove(l);
+        }
+        back
+    };
+    for r in discard {
+        unregister(r);
     }
-    st.let_go_of.retain(|l| mask & (1 << (*l as u8 - b'A')) != 0);
-    let back: Vec<char> = st.let_go_of.iter().copied().filter(|l| st.regs.contains_key(l)).collect();
-    for l in &back {
-        st.let_go_of.remove(l);
-    }
-    drop(st);
     if let Some(f) = STAYED.get() {
         back.into_iter().for_each(f);
     }
@@ -181,6 +215,11 @@ fn register(hwnd: HWND, letter: char) -> Result<Option<Reg>, ()> {
     // removable, fixed (USB disks report as fixed), optical; not network/RAM/unknown
     let t = unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) };
     if !matches!(t, 2 | 3 | 5) {
+        return Ok(None);
+    }
+    // Skip empty or stalled card-reader slots via the bounded single-flight probe instead of
+    // blocking the `WM_DEVICECHANGE` pump for 60 s in `CreateFileW` every 3 s (issue 1206).
+    if t == 2 && crate::drives::probe_removable(letter).no_media {
         return Ok(None);
     }
     unsafe {
@@ -281,10 +320,21 @@ fn on_device_change(hwnd: HWND, event: u32, lp: LPARAM) -> LRESULT {
             LRESULT(1)
         }
         DBT_DEVICEREMOVECOMPLETE | DBT_DEVICEREMOVEPENDING | DBT_DEVICEARRIVAL => {
+            record_volume_event(lp);
             sync(hwnd);
             LRESULT(1)
         }
         _ => LRESULT(1),
+    }
+}
+
+fn record_volume_event(lp: LPARAM) {
+    let volume_event = lp.0 == 0 || {
+        let hdr = unsafe { &*(lp.0 as *const DEV_BROADCAST_HDR) };
+        hdr.dbch_devicetype == DBT_DEVTYP_VOLUME || hdr.dbch_devicetype == DBT_DEVTYP_HANDLE
+    };
+    if volume_event {
+        DEVICE_EPOCH.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -327,6 +377,9 @@ fn let_go(letter: char) {
         st.released.insert(letter, Instant::now());
         st.let_go_of.insert(letter);
     }
+    // Software eject on a card reader locks/dismounts the volume after we close our notification handle
+    // and may not emit a follow-up `DBT_DEVTYP_VOLUME` broadcast (issue 1206).
+    DEVICE_EPOCH.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(cb) = CALLBACK.get().and_then(|c| c.lock().as_ref().map(|f| f as *const OnQuery)) {
         // SAFETY: the callback is never replaced or dropped once set
@@ -410,5 +463,28 @@ mod tests {
         unsafe { SendMessageW(hwnd, WM_DEVICECHANGE, Some(WPARAM(DBT_DEVICEQUERYREMOVEFAILED as usize)), Some(LPARAM(&mut msg as *mut _ as isize))) };
         assert!(registered().contains(&letter), "watched again after a failed removal");
         assert_eq!(stayed_rx.recv_timeout(Duration::from_secs(1)).unwrap(), letter, "and the app is told it stayed (issue 5738)");
+    }
+
+    /// Volume arrival/removal broadcasts (such as SD card insertion or removal in a card reader)
+    /// bump `device_epoch` even when drive letters do not change; unrelated device types do not.
+    #[test]
+    fn volume_arrival_and_removal_bump_device_epoch() {
+        use windows::Win32::UI::WindowsAndMessaging::DBT_DEVTYP_DEVICEINTERFACE;
+        let before = device_epoch();
+        let mut vol = DEV_BROADCAST_HDR {
+            dbch_size: std::mem::size_of::<DEV_BROADCAST_HDR>() as u32,
+            dbch_devicetype: DBT_DEVTYP_VOLUME,
+            dbch_reserved: 0,
+        };
+        record_volume_event(LPARAM(&mut vol as *mut _ as isize));
+        assert_eq!(device_epoch(), before + 1);
+
+        let mut other = DEV_BROADCAST_HDR {
+            dbch_size: std::mem::size_of::<DEV_BROADCAST_HDR>() as u32,
+            dbch_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+            dbch_reserved: 0,
+        };
+        record_volume_event(LPARAM(&mut other as *mut _ as isize));
+        assert_eq!(device_epoch(), before + 1);
     }
 }
