@@ -2,7 +2,7 @@
 //! exists is asked through `PlanContext::exists`, so the tests can answer from a set.
 //!
 //! What a plan guarantees:
-//! * the first enabled rule that matches a file decides what happens to it;
+//! * the first enabled rule that matches a file decides what happens to it (highlight rules take no part);
 //! * nothing is ever overwritten: a name that is taken (on disk, or by an earlier step of the
 //!   same plan) gets " (2)", " (3)" ... before the extension;
 //! * a file that already is where the rule wants it makes no step;
@@ -240,10 +240,11 @@ fn expand_name(template: &str, f: &FileFact, ctx: &PlanContext) -> Result<String
     Ok(name.to_string())
 }
 
-/// Where the rule wants the file, before any name is made unique.
+/// Where the rule wants the file, before any name is made unique. (A highlight rule leaves it where it is.)
 fn wanted(rule: &Rule, f: &FileFact, ctx: &PlanContext) -> Result<Dest, SkipReason> {
     match &rule.action {
         Action::Recycle => Ok(Dest::Recycle),
+        Action::Highlight { .. } => Ok(Dest::Move(f.path.clone())),
         Action::MoveTo { folder } => Ok(Dest::Move(absolute(folder, &rule.folder).join(&f.name))),
         Action::MoveToTemplate { template } => Ok(Dest::Move(expand_dir(template, rule, f, ctx)?.join(&f.name))),
         Action::Rename { template } => Ok(Dest::Move(f.path.with_file_name(expand_name(template, f, ctx)?))),
@@ -277,7 +278,7 @@ fn dest_root(rule: &Rule) -> Option<PathBuf> {
             }
             (!out.as_os_str().is_empty()).then(|| absolute(&out, &rule.folder))
         }
-        Action::Rename { .. } | Action::Recycle => None,
+        Action::Rename { .. } | Action::Recycle | Action::Highlight { .. } => None,
     }
 }
 
@@ -302,7 +303,7 @@ pub fn plan(rules: &[Rule], facts: &[FileFact], ctx: &PlanContext) -> Plan {
 
     let mut usable: Vec<Usable> = Vec::new();
     for (idx, r) in rules.iter().enumerate() {
-        if !r.enabled {
+        if !r.enabled || r.only_colors() {
             continue;
         }
         if let Err(p) = r.validate() {
@@ -467,6 +468,17 @@ mod tests {
 
     fn ext(list: &[&str]) -> Condition {
         Condition::Extension { list: list.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// Issue 4238: a highlight rule makes no step, and a file it matches still goes where the rules after it want it.
+    #[test]
+    fn a_highlight_rule_never_takes_part_in_a_run() {
+        let mark = rule(1, "renk", vec![ext(&["pdf"])], Action::Highlight { color: 0xFF9F0A });
+        let facts = [file(DL, "a.pdf")];
+        assert_eq!(run_with(std::slice::from_ref(&mark), &facts, &[], None), Plan::default());
+        let go = rule(2, "taşı", vec![ext(&["pdf"])], Action::MoveTo { folder: PathBuf::from(PICS) });
+        let p = run_with(&[mark, go], &facts, &[], None);
+        assert_eq!(p.steps.iter().map(|s| s.rule_id).collect::<Vec<_>>(), [2]);
     }
 
     fn run_with(rules: &[Rule], facts: &[FileFact], existing: &[&str], offset: Option<i32>) -> Plan {

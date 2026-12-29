@@ -131,6 +131,7 @@ pub fn action_words(a: &Action, tr: &dyn Fn(&'static str) -> String, home: Optio
         Action::MoveToTemplate { template } => show_path(Path::new(template), home),
         Action::Rename { template } => tr(T!("yeniden adlandır: {x}")).replace("{x}", template),
         Action::Recycle => tr(T!("Geri Dönüşüm Kutusu'na gönder")),
+        Action::Highlight { .. } => tr(T!("Listede renkle vurgula")),
     }
 }
 

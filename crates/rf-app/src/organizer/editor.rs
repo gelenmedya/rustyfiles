@@ -88,10 +88,11 @@ enum ActKind {
     MoveToTemplate,
     Rename,
     Recycle,
+    Highlight,
 }
 
 impl ActKind {
-    const ALL: [ActKind; 4] = [ActKind::MoveTo, ActKind::MoveToTemplate, ActKind::Rename, ActKind::Recycle];
+    const ALL: [ActKind; 5] = [ActKind::MoveTo, ActKind::MoveToTemplate, ActKind::Rename, ActKind::Recycle, ActKind::Highlight];
 
     fn label(self) -> &'static str {
         match self {
@@ -99,6 +100,7 @@ impl ActKind {
             ActKind::MoveToTemplate => t!("Şablonla oluşturulan klasöre taşı"),
             ActKind::Rename => t!("Şablonla yeniden adlandır"),
             ActKind::Recycle => t!("Geri Dönüşüm Kutusu'na gönder"),
+            ActKind::Highlight => t!("Listede renkle vurgula"),
         }
     }
 
@@ -108,7 +110,13 @@ impl ActKind {
             ActKind::MoveToTemplate => t!("Klasör şablonu, örneğin D:\\Resimler\\{year}\\{month}"),
             ActKind::Rename => t!("Yeni ad şablonu, örneğin {year}-{month}-{day} {name}.{ext}"),
             ActKind::Recycle => "",
+            ActKind::Highlight => "#RRGGBB",
         }
+    }
+
+    /// What the box under the action starts with when the action is chosen.
+    fn start(self) -> String {
+        if self == ActKind::Highlight { rf_win::accent::to_hex(crate::tags::COLORS[1].1) } else { String::new() }
     }
 }
 
@@ -174,6 +182,7 @@ impl EditorView {
             Action::MoveToTemplate { template } => (ActKind::MoveToTemplate, template.clone()),
             Action::Rename { template } => (ActKind::Rename, template.clone()),
             Action::Recycle => (ActKind::Recycle, String::new()),
+            Action::Highlight { color } => (ActKind::Highlight, rf_win::accent::to_hex(*color)),
         };
         let dest = new_input(window, cx, action.placeholder(), &dest_text);
         let mut conds: Vec<CondRow> = rule.conditions.iter().map(|c| Self::row_of(c, window, cx)).collect();
@@ -283,6 +292,20 @@ impl EditorView {
         })
     }
 
+    /// The action as filled in; an error for a colour that is none.
+    fn action_of(&self, dest: String) -> Result<Action, String> {
+        Ok(match self.action {
+            ActKind::MoveTo => Action::MoveTo { folder: PathBuf::from(dest) },
+            ActKind::MoveToTemplate => Action::MoveToTemplate { template: dest },
+            ActKind::Rename => Action::Rename { template: dest },
+            ActKind::Recycle => Action::Recycle,
+            ActKind::Highlight => {
+                let color = rf_win::accent::parse_hex(&dest).ok_or_else(|| t!("Rengi #RRGGBB biçiminde yazın, örneğin #F7630C.").to_string())?;
+                Action::Highlight { color }
+            }
+        })
+    }
+
     /// The rule as filled in, or what is wrong with it.
     fn build(&self, cx: &App) -> Result<Rule, String> {
         let folder = self.folder.clone().ok_or_else(|| crate::i18n::td(RuleProblem::FolderNotAbsolute.text()))?;
@@ -291,12 +314,7 @@ impl EditorView {
             conditions.push(self.condition_of(row, cx)?);
         }
         let dest = self.dest.read(cx).value().trim().to_string();
-        let action = match self.action {
-            ActKind::MoveTo => Action::MoveTo { folder: PathBuf::from(dest) },
-            ActKind::MoveToTemplate => Action::MoveToTemplate { template: dest },
-            ActKind::Rename => Action::Rename { template: dest },
-            ActKind::Recycle => Action::Recycle,
-        };
+        let action = self.action_of(dest)?;
         let rule = Rule {
             id: self.id,
             name: self.name.read(cx).value().trim().to_string(),
@@ -306,9 +324,14 @@ impl EditorView {
             join: self.join,
             conditions,
             action,
-            auto: self.auto,
+            // (a highlight rule never runs)
+            auto: self.auto && self.action != ActKind::Highlight,
         };
         rule.validate().map_err(|p| problem_text(&p))?;
+        // (colours may show anywhere: nothing is moved)
+        if rule.only_colors() {
+            return Ok(rule);
+        }
         if let Some(why) = super::refusal(&self.protected, &rule.folder, rule.subfolders) {
             return Err(crate::i18n::td(why.text()));
         }
@@ -407,6 +430,8 @@ impl EditorView {
         };
         let text = if matches!(rule.action, Action::Recycle) {
             format!("{} → {}", sample.name, t!("Geri Dönüşüm Kutusu"))
+        } else if rule.only_colors() {
+            format!("{} → {}", sample.name, t!("Listede renkle vurgula"))
         } else {
             let exists = |_: &std::path::Path| false;
             let mut ctx = rf_core::organize::PlanContext::new(now, super::classify, &exists, &self.protected);
@@ -434,12 +459,7 @@ impl EditorView {
         if dest.is_empty() && self.action != ActKind::Recycle {
             return None;
         }
-        let action = match self.action {
-            ActKind::MoveTo => Action::MoveTo { folder: PathBuf::from(dest) },
-            ActKind::MoveToTemplate => Action::MoveToTemplate { template: dest },
-            ActKind::Rename => Action::Rename { template: dest },
-            ActKind::Recycle => Action::Recycle,
-        };
+        let action = self.action_of(dest).ok()?;
         Some(Rule { folder, action, ..Rule::default() })
     }
 }
@@ -548,7 +568,7 @@ impl Render for EditorView {
         }
 
         // --- folder
-        let refusal = self.folder.as_ref().and_then(|f| super::refusal(&self.protected, f, self.subfolders));
+        let refusal = self.folder.as_ref().filter(|_| self.action != ActKind::Highlight).and_then(|f| super::refusal(&self.protected, f, self.subfolders));
         let folder_row = h_flex()
             .gap_2()
             .items_center()
@@ -755,7 +775,7 @@ impl Render for EditorView {
                             if v.action != a {
                                 v.action = a;
                                 v.dest.update(cx, |s, cx| {
-                                    s.set_value("", window, cx);
+                                    s.set_value(a.start(), window, cx);
                                     s.set_placeholder(a.placeholder(), window, cx);
                                 });
                             }
@@ -771,6 +791,32 @@ impl Render for EditorView {
                 r = r.child(button("ed-dest-pick", t!("Seç…"), false, &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder(true, cx))));
             }
             r.into_any_element()
+        });
+        // a highlight rule: the tags' colours to click (any other one is typed in the box), and what such a rule never does
+        let colors: Option<AnyElement> = (self.action == ActKind::Highlight).then(|| {
+            let now = rf_win::accent::parse_hex(&self.dest.read(cx).value());
+            let mut r = h_flex().flex_wrap().gap_2().items_center();
+            for (ci, (name, c)) in crate::tags::COLORS.iter().copied().enumerate() {
+                r = r.child(
+                    div()
+                        .id(("ed-color", ci))
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(rgb(c))
+                        .border_2()
+                        .border_color(if now == Some(c) { p.text } else { p.border })
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .tooltip(move |_, cx| rf_ui::tooltip::label(crate::i18n::t(name), cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dest.update(cx, |s, cx| s.set_value(rf_win::accent::to_hex(c), window, cx));
+                            this.error = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            let note = t!("Bu kural dosyaları yalnızca dosya listesinde renklendirir: hiçbir dosyayı taşımaz, yeniden adlandırmaz ya da değiştirmez. Kural açık olduğu sürece görünür.");
+            v_flex().gap_2().child(r).child(div().text_xs().text_color(p.text_secondary).child(note)).into_any_element()
         });
         let vars: Option<AnyElement> = matches!(self.action, ActKind::MoveToTemplate | ActKind::Rename).then(|| {
             let mut r = h_flex().flex_wrap().gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Değişkenler (tıklayınca eklenir):")));
@@ -838,6 +884,7 @@ impl Render for EditorView {
                 .child(label(&p, t!("Ne yapılsın")))
                 .child(h_flex().child(div().min_w(px(280.)).child(action_box)))
                 .children(dest_row)
+                .children(colors)
                 .children(vars)
                 .children(var_help)
                 .children(example.map(|e| {
@@ -862,7 +909,7 @@ impl Render for EditorView {
                 })),
         );
         let master_on = super::state(cx).file.auto_enabled;
-        form = form.child(
+        form = form.when(self.action != ActKind::Highlight, |form| form.child(
             v_flex()
                 .gap_1()
                 .child(checkbox("ed-auto", t!("Dosya geldiğinde kendiliğinden çalıştır").into(), self.auto, &p).on_click(cx.listener(|this, _, _, cx| {
@@ -879,7 +926,7 @@ impl Render for EditorView {
                 .when(self.auto && !master_on, |d| {
                     d.child(div().text_xs().text_color(p.text_secondary).pl(px(24.)).child(t!("Not: Ayarlar'daki otomatik düzenleme şu an kapalı; açılana kadar bu kural yalnızca elle çalışır.")))
                 }),
-        );
+        ));
 
         let header = h_flex()
             .px_6()

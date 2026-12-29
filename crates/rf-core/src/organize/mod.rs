@@ -3,6 +3,7 @@
 //!
 //! * [`rule`]: what a rule is, how its conditions match, the template variables.
 //! * [`plan`]: rules + facts -> a list of steps (move / rename / recycle) that never overwrite.
+//! * [`highlight`]: the rules that only colour files in the list.
 //! * [`safety`]: folders that may not be watched, files that must be left alone.
 //! * [`store`]: the versioned rules file.
 //! * [`summary`]: a rule said in words.
@@ -16,12 +17,14 @@ macro_rules! T {
     };
 }
 
+pub mod highlight;
 pub mod plan;
 pub mod rule;
 pub mod safety;
 pub mod store;
 pub mod summary;
 
+pub use highlight::{Highlighter, color_of as highlight_color};
 pub use plan::{Dest, Plan, PlanContext, SkipReason, Skipped, Step, Unusable, numbered_name, plan, preview_dest};
 pub use rule::{Action, Cmp, Condition, FileFact, FileKind, Join, NameOp, Rule, RuleProblem, TEMPLATE_VARS, TimeField};
 pub use safety::{ProtectedPaths, Refusal, is_partial_download};

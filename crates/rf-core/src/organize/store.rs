@@ -202,6 +202,9 @@ mod tests {
         let mut fourth = sample();
         fourth.action = Action::MoveTo { folder: PathBuf::from(r"D:\Arşiv") };
         f.add(fourth);
+        let mut fifth = sample();
+        fifth.action = Action::Highlight { color: 0xFF9F0A };
+        f.add(fifth);
         assert_eq!((a, b), (1, 2));
         f.save(&path).unwrap();
         let LoadOutcome::Loaded(back) = RulesFile::load(&path) else { panic!("not loaded") };

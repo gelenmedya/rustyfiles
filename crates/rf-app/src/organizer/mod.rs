@@ -40,6 +40,8 @@ pub enum Problem {
 pub struct Organizer {
     pub file: RulesFile,
     pub problem: Option<Problem>,
+    /// Changes whenever the rules do (the file lists' highlight colours are made again then).
+    pub generation: u64,
     /// The file could not be read: rules are not written until the app is restarted.
     blocked: bool,
 }
@@ -75,7 +77,7 @@ pub fn ensure(cx: &mut App) {
         return;
     }
     let (file, problem, blocked) = from_outcome(file_path().map(|p| RulesFile::load(&p)));
-    cx.set_global(Organizer { file, problem, blocked });
+    cx.set_global(Organizer { file, problem, generation: 0, blocked });
 }
 
 /// The app is up: start the watchers of the automatic rules, if any. Called once from the
@@ -114,7 +116,10 @@ pub fn state(cx: &mut App) -> &Organizer {
 /// Changes the rules, saves them in the background and brings the watchers in line.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut RulesFile)) {
     ensure(cx);
-    cx.update_global::<Organizer, _>(|o, _| f(&mut o.file));
+    cx.update_global::<Organizer, _>(|o, _| {
+        f(&mut o.file);
+        o.generation += 1;
+    });
     save(cx);
     auto::sync(cx);
     cx.refresh_windows();
@@ -337,10 +342,11 @@ pub fn starter_rule() -> Rule {
     }
 }
 
-/// The enabled rules of one folder (the rules that decide among themselves, first one wins).
+/// The enabled rules of one folder (the rules that decide among themselves, first one wins). Not the highlight rules: they do nothing
+/// to a file.
 pub fn rules_of_folder(file: &RulesFile, dir: &Path) -> Vec<Rule> {
     let d = norm(dir);
-    file.rules.iter().filter(|r| r.enabled && norm(&r.folder) == d).cloned().collect()
+    file.rules.iter().filter(|r| r.enabled && !r.only_colors() && norm(&r.folder) == d).cloned().collect()
 }
 
 /// Does the folder have rules? (The folder background menu offers "Klasörü düzenle" if so.)
@@ -407,7 +413,7 @@ pub fn organize_folder(dir: PathBuf, window: &mut Window, cx: &mut App) {
         let d = dir.clone();
         // rules that are only switched off are not "no rule": adding another might double one
         let key = norm(&dir);
-        let switched_off = cx.global::<Organizer>().file.rules.iter().any(|r| norm(&r.folder) == key);
+        let switched_off = cx.global::<Organizer>().file.rules.iter().any(|r| !r.only_colors() && norm(&r.folder) == key);
         let (title, body) = if switched_off {
             (t!("Bu klasörün açık kuralı yok"), t!("Ayarlar'dan bu klasörün kurallarından birini açın ya da yeni bir kural ekleyin."))
         } else {

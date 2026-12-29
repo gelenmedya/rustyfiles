@@ -106,6 +106,8 @@ pub enum Action {
     Rename { template: String },
     /// To the Recycle Bin (never a permanent delete).
     Recycle,
+    /// Only a colour (0xRRGGBB) behind the file in the file list (see `highlight`): the file itself is never touched.
+    Highlight { color: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,9 +349,14 @@ impl Rule {
     /// A rule with an "older than N days" condition cannot run by itself: it is the folder
     /// watcher that would judge it, and a file that has just arrived (unpacked from a zip, copied
     /// from another drive, moved in) keeps its old dates, so the rule would take files the user
-    /// has only just put there. Such a rule runs by hand only.
+    /// has only just put there. Such a rule runs by hand only. (A highlight rule never runs at all.)
     pub fn needs_manual_run(&self) -> bool {
-        self.conditions.iter().any(|c| matches!(c, Condition::Age { cmp: Cmp::Greater, .. }))
+        self.only_colors() || self.conditions.iter().any(|c| matches!(c, Condition::Age { cmp: Cmp::Greater, .. }))
+    }
+
+    /// A highlight rule: no run takes it, by hand or by itself.
+    pub fn only_colors(&self) -> bool {
+        matches!(self.action, Action::Highlight { .. })
     }
 
     pub fn validate(&self) -> Result<(), RuleProblem> {
@@ -388,6 +395,7 @@ impl Rule {
                     return Err(RuleProblem::RecycleNeedsCondition);
                 }
             }
+            Action::Highlight { .. } => {}
         }
         Ok(())
     }

@@ -2565,6 +2565,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasöre taşı", "Move to a folder"),
     ("Klasöre kopyala", "Copy to a folder"),
     ("Şablonla oluşturulan klasöre taşı", "Move to a folder made from a template"),
+    ("Listede renkle vurgula", "Highlight in the list"),
+    ("Bu kural dosyaları yalnızca dosya listesinde renklendirir: hiçbir dosyayı taşımaz, yeniden adlandırmaz ya da değiştirmez. Kural açık olduğu sürece görünür.", "This rule only colours files in the file list: it never moves, renames or changes a file. The colour shows while the rule is on."),
     ("Şablonla yeniden adlandır", "Rename with a template"),
     ("Geri Dönüşüm Kutusu'na gönder", "Send to the Recycle Bin"),
     ("Hedef klasör, örneğin D:\\Resimler", "Destination folder, e.g. D:\\Pictures"),
