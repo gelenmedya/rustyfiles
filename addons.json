@@ -1128,6 +1128,32 @@
           "usage": "确保 ffmpeg 和 ffprobe 在 PATH 中，然后安装并打开 KinoPlay 浏览“音乐”“视频”“下载”，或在命令行传入媒体文件路径。通过“配置 → 与 RustyFiles / Windows 关联”注册“打开方式”；卸载时运行 kinoplay.exe --uninstall 移除这些注册表项。"
         }
       }
+    },
+    {
+      "id": "rustdeck",
+      "name": "RustDeck Systems",
+      "version": "0.1.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "justbehrad",
+      "experimental": true,
+      "source": "https://github.com/justbehrad/rustdeck-systems",
+      "files": {
+        "x64": {
+          "url": "https://github.com/justbehrad/rustdeck-systems/releases/download/v0.1.0/rustdeck-0.1.0-x64.zip",
+          "sha256": "6a237030198e3ebcb7b84ecc14a98a35f98fbc263f812be1dbf5a91120a358f8",
+          "size": 1621890
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.1.0/assets/brand/brand.svg",
+      "summary": "Review Windows settings, switch profiles and monitor network traffic.",
+      "description": "Review and apply selected mouse, keyboard, audio, accessibility and desktop settings for your Windows account. Traffic monitoring uses local counters. Optional tests resolve www.microsoft.com, request HTTPS headers from Microsoft or download 5 MB from speed.cloudflare.com. The resolver and test services can see requests and source addresses. Glass processes desktop images locally and may exclude the window from recordings.",
+      "usage": "Choose Open, then All controls or Ctrl+K. Review the draft before applying. Use History to review undo and Preferences to change appearance or remove local data. Removal retains Windows changes, exports and data under %LOCALAPPDATA%\\ControlSurface\\v1.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.1.0/docs/screenshots/mouse-review.png",
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.1.0/docs/screenshots/connection-tests.png",
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.1.0/docs/screenshots/home-fa-light.png"
+      ]
     }
   ]
 }
