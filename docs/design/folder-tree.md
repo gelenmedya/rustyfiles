@@ -54,7 +54,7 @@ After every navigation (the model is told the open folder once per change, not o
 selected, opens the branch down to it, and scrolls the row into view. The rule, which is `NavTree::follow`:
 
 1. Only closed nodes **on the way** to the open folder are opened, one listing at a time (each answer continues the walk); nothing
-   is ever closed by it. Sibling branches stay as they were.
+   is ever closed by it. Sibling branches stay as they were, unless "Diğer dalları kapat" is on (below).
 2. A node the user closed by hand **less than 30 seconds ago** (a chevron click or the Left key) is not opened again, and the walk
    stops there: the closed node then carries a quiet mark ("the open folder is below me") and the view scrolls to it. After 30 s,
    or after the user opens that node by hand, the next navigation opens it again. So a user who tidies a branch away while
@@ -66,6 +66,17 @@ selected, opens the branch down to it, and scrolls the row into view. The rule, 
 6. With the follow setting off nothing is opened, listed or scrolled; the open folder is marked only when its row is already
    there.
 7. Places that are not folders (Home, Settings, tags…) and folders outside every root (network paths, FTP) select nothing.
+
+### "Diğer dalları kapat" (close the other branches)
+
+`sidebar_tree_close_others` (default off, issue 6866), a switch under "Açık klasörü izle" that works only while that one is on. When
+the open folder changes, a change of tabs included, `NavTree::close_others` closes every open node that is not on the way to it, before
+the follow step. The open folder's own node stays as it is; what is open below it closes. A branch opened by hand stays until the next
+folder is opened. These closings don't count as "by hand", so going back opens the branch at once.
+
+The tree stays as it is when the open folder is already shown higher up in the sidebar (a pinned one, a drive), when it is outside
+every root, and on Home. Each pinned folder's own tree (`sidebar_pins_tree`) closes its branches the same way while it is the one that
+shows the open folder. Rows that close above a clicked row move it, so the second click of a double click counts only for that row.
 
 ## Expanded nodes follow the disk
 

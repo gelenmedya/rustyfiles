@@ -2967,6 +2967,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör ağacı", "Folder tree"),
     ("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler", "Adds a Folders section under the sidebar that shows the drives and the user's folder as a tree that opens and closes"),
     ("Açık klasörü izle", "Follow the open folder"),
+    ("Diğer dalları kapat", "Close the other branches"),
+    ("Açık klasörü izle seçeneği açıkken başka bir klasöre geçtiğinizde ona gitmeyen dallar, elle açtıklarınız da, kapanır", "With Follow the open folder on, going to another folder closes the branches that don't lead to it, also those you opened yourself."),
     ("Sabitlenen klasörleri ağaçta göster", "Reveal pinned folders in the tree"),
     ("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır", "With Follow the open folder on, opening a pinned folder selects it in the tree and scrolls it into view."),
     ("Sabitlenen klasörler yerinde açılsın", "Expand pinned folders in place"),

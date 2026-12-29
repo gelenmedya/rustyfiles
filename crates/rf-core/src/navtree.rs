@@ -764,6 +764,46 @@ impl NavTree {
         true
     }
 
+    /// Closes every open folder that is not on the way to `target`, the folder that is open now (`sidebar_tree_close_others`, issue
+    /// 6866). `target` itself stays as it is; what is open below it closes too. Whether anything was closed.
+    ///
+    /// A folder that stands in the tree twice (the profile folder is a root and also lies under its drive) keeps one of its branches:
+    /// the one whose row is selected, else the one [`Self::follow`] opens. A folder outside every root leaves the tree as it is.
+    ///
+    /// Not closed "by the user": the follow rule opens such a branch again as soon as the user goes back to it.
+    pub fn close_others(&mut self, target: &Path) -> bool {
+        let key = norm(target);
+        let root = match self.selected_id().filter(|&s| self.nodes[s as usize].key == key) {
+            Some(mut id) => {
+                while let Some(p) = self.nodes[id as usize].parent {
+                    id = p;
+                }
+                Some(id)
+            }
+            None => self.root_towards(&key),
+        };
+        let Some(root) = root else { return false };
+        let mut keep = HashSet::new();
+        let mut cur = Some(root);
+        while let Some(id) = cur {
+            keep.insert(id);
+            cur = self.nodes[id as usize].children.iter().copied().find(|&c| is_under(&self.nodes[c as usize].key, &key));
+        }
+        let open: Vec<NodeId> =
+            (0..self.nodes.len() as NodeId).filter(|id| self.live(*id) && self.nodes[*id as usize].expanded && !keep.contains(id)).collect();
+        if open.is_empty() {
+            return false;
+        }
+        for id in open {
+            self.collapse_node(id, 0, false);
+            // (the star key's work, still waiting for a listing, would open it again)
+            self.nodes[id as usize].open_below = 0;
+        }
+        self.trim();
+        self.rebuild();
+        true
+    }
+
     /// Whether any folder (a root too) is open (the menu offers "Collapse all folders" then).
     pub fn any_open(&self) -> bool {
         (0..self.nodes.len() as NodeId).any(|id| self.live(id) && self.nodes[id as usize].expanded)
@@ -1070,7 +1110,8 @@ impl NavTree {
     /// folder (Home, Settings, a tag…): nothing is selected.
     ///
     /// The rule: only closed nodes ON THE WAY to the open folder are opened, and nothing is ever
-    /// closed. A node the user closed by hand less than [`COLLAPSE_GRACE_MS`] ago is left closed and the walk stops there (the
+    /// closed (that is [`Self::close_others`], a setting of its own).
+    /// A node the user closed by hand less than [`COLLAPSE_GRACE_MS`] ago is left closed and the walk stops there (the
     /// closed node then carries the mark, see [`Self::marked_row`]); after that time the next navigation opens it again. A
     /// folder that is not in the listing (hidden by the settings, or a name that is not a folder) ends the walk the same way.
     ///
@@ -1115,12 +1156,15 @@ impl NavTree {
         self.selected_key.as_deref() == Some(norm(path).as_str())
     }
 
+    /// The root closest to the folder `key` (the profile folder wins over its drive).
+    fn root_towards(&self, key: &str) -> Option<NodeId> {
+        self.roots.iter().copied().filter(|&r| is_under(&self.nodes[r as usize].key, key)).max_by_key(|&r| self.nodes[r as usize].key.len())
+    }
+
     fn pump(&mut self, now_ms: u64) -> Vec<LoadRequest> {
         let Some(key) = self.reveal.clone() else { return Vec::new() };
         let mut reqs = Vec::new();
-        // the root closest to the target (the profile folder wins over its drive)
-        let best = self.roots.iter().copied().filter(|&r| is_under(&self.nodes[r as usize].key, &key)).max_by_key(|&r| self.nodes[r as usize].key.len());
-        let Some(mut cur) = best else {
+        let Some(mut cur) = self.root_towards(&key) else {
             // roots that have not arrived yet: wait; a target outside every root: nothing to show
             if !self.roots.is_empty() {
                 self.reveal = None;
@@ -1518,6 +1562,59 @@ mod tests {
         assert_eq!(labels(&t).iter().map(|(d, _)| *d).collect::<Vec<_>>(), [0, 0, 0], "only the three roots");
         assert!(!t.any_open());
         assert!(!t.collapse_all(6), "nothing left to close");
+    }
+
+    /// The folders that are open, closed ones above them or not.
+    fn open_folders(t: &NavTree) -> Vec<String> {
+        let mut v: Vec<String> = t.nodes.iter().filter(|n| n.live && n.expanded).map(|n| n.key.clone()).collect();
+        v.sort();
+        v
+    }
+
+    /// Issue 6866: the branch of the folder one leaves closes, one opened by hand too, and it opens again on the way back at once.
+    #[test]
+    fn going_to_another_folder_closes_the_branches_that_do_not_lead_to_it() {
+        let mut t = tree();
+        let go = |t: &mut NavTree, path: &str, now: u64| {
+            t.close_others(Path::new(path));
+            follow_all(t, path, now);
+        };
+        go(&mut t, r"C:\Users\ali\Documents\a", 0);
+        assert_eq!(open_folders(&t), [r"c:\users\ali", r"c:\users\ali\documents"]);
+        let c = id_of(&t, r"C:\");
+        let r = t.toggle(c, 10).remove(0);
+        answer(&mut t, &r, &disk(), 10);
+        assert_eq!(open_folders(&t), [r"c:\", r"c:\users\ali", r"c:\users\ali\documents"], "opened by hand: it stays until the next folder");
+        go(&mut t, r"C:\Windows\System32", 20);
+        assert_eq!(open_folders(&t), [r"c:\", r"c:\windows"]);
+        go(&mut t, r"C:\Users\ali\Documents\b", 30);
+        assert_eq!(open_folders(&t), [r"c:\users\ali", r"c:\users\ali\documents"], "no wait as after a close by hand");
+        assert!(t.marked_row().is_some_and(|(_, own)| own));
+        // up to a folder: it stays open itself, what was open below it closes
+        go(&mut t, r"C:\Users\ali", 40);
+        assert_eq!(open_folders(&t), [r"c:\users\ali"]);
+        assert!(!t.close_others(Path::new(r"C:\Users\ali")), "nothing left to close");
+        assert!(!t.close_others(Path::new(r"\\host\share\x")), "not in the tree: it stays as it is");
+        assert_eq!(open_folders(&t), [r"c:\users\ali"]);
+    }
+
+    /// The profile folder stands in the tree twice; a click on the row under the drive must not close the branch of that very row.
+    #[test]
+    fn the_branch_of_the_selected_row_is_the_one_that_stays() {
+        let mut t = tree();
+        follow_all(&mut t, r"C:\Users\ali\Documents", 0);
+        for path in [r"C:\", r"C:\Users"] {
+            let id = id_of(&t, path);
+            let r = t.toggle(id, 0).remove(0);
+            answer(&mut t, &r, &disk(), 0);
+        }
+        let users = id_of(&t, r"C:\Users");
+        let copy = t.index[&norm(Path::new(r"C:\Users\ali"))].iter().copied().find(|&i| t.nodes[i as usize].parent == Some(users)).unwrap();
+        t.select_node(copy);
+        assert!(t.close_others(Path::new(r"C:\Users\ali")));
+        assert_eq!(open_folders(&t), [r"c:\", r"c:\users"], "the profile root's own branch closed");
+        assert_eq!(t.selected_id(), Some(copy));
+        assert!(t.marked_row().is_some_and(|(_, own)| own));
     }
 
     #[test]

@@ -249,6 +249,8 @@ pub struct SidebarTree {
     home: Option<PathBuf>,
     /// The open folder and the follow setting the model was last told about.
     followed: Option<(Option<PathBuf>, bool)>,
+    /// The open folder the other branches were last closed for (`sidebar_tree_close_others`); `None` while the tree does not do that.
+    closed_for: Option<PathBuf>,
     /// The open place was Home at the last frame (issue 3186: see [`scroll_to_top_for_home`]).
     was_home: bool,
     /// Set when Home has just opened: the sidebar goes back to its top at the next paint, unless the pointer is over it.
@@ -538,6 +540,7 @@ impl SidebarTree {
             pin,
             home: dirs::home_dir(),
             followed: None,
+            closed_for: None,
             was_home: false,
             to_top: false,
             typed: Default::default(),
@@ -610,7 +613,24 @@ impl SidebarTree {
         // on the pinned Desktop unfolded the whole user folder below; `follow_pin` is the switch for those who want it. Issue 7670)
         // Only one tree should expand and scroll for each navigation.
         let follow = s.sidebar_tree_follow && !shown_elsewhere;
+        let closes = follow && s.sidebar_tree_close_others;
         let mut changed = self.model.set_filter(filter);
+        // (before the follow step, which would list the branches again that are about to close)
+        let close_for = cur.filter(|_| closes);
+        if self.closed_for.as_deref() != close_for {
+            self.closed_for = close_for.map(Path::to_path_buf);
+            if let Some(dir) = close_for
+                && self.model.close_others(dir)
+            {
+                changed = true;
+                // a click in the tree itself scrolls nothing, but rows that closed above may have taken the clicked one out of view
+                if self.model.is_marked(dir)
+                    && let Some((row, true)) = self.model.marked_row()
+                {
+                    self.goal = Some(Goal { row, centre: false, tries: 2 });
+                }
+            }
+        }
         let key = (cur.map(Path::to_path_buf), follow);
         if self.followed.as_ref() != Some(&key) {
             self.followed = Some(key);
@@ -762,6 +782,12 @@ impl SidebarTree {
                 cx.emit(TreeEvent::OpenTab(path, ev.modifiers().shift));
             }
         } else {
+            // The first click may have closed branches above, and another row is under the pointer now: the second click of a double
+            // click is not for that one.
+            let s = cx.global::<crate::settings::Settings>();
+            if ev.click_count() > 1 && s.sidebar_tree_follow && s.sidebar_tree_close_others && !self.model.is_marked(&path) {
+                return;
+            }
             self.select(id, path, cx);
         }
         cx.notify();
