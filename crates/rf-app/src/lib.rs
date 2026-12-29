@@ -1654,6 +1654,12 @@ pub fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(rf_win::desktop::shared_delete::helper_main(&rest));
     }
+    // `--create-symlink <link> <target> <replace>...`: the elevated copy that makes symbolic links after Windows' administrator
+    // prompt, and nothing else (see rf_win::symlink)
+    if std::env::args().nth(1).as_deref() == Some(rf_win::symlink::ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rf_win::symlink::helper_main(&rest));
+    }
     // `--dialog-jump <window> <folder>`: takes another program's Open / Save window to a folder and ends (rf_win::dialog_jump::go).
     // Before the wait for an older copy: the window is on the screen and the user looks at it
     #[cfg(windows)]

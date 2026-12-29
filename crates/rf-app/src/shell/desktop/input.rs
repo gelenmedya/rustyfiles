@@ -592,7 +592,7 @@ impl DesktopView {
             }
             DropAction::HandTo { target, accepts } => {
                 let sources = self.paths_of(&d.ids);
-                self.hand_to(&target, accepts, sources, window, cx);
+                self.hand_to(&target, accepts, sources, d.cur, false, window, cx);
             }
             DropAction::Reject(why) => self.reject(why, cx),
             DropAction::TakeIn => {}
@@ -702,15 +702,21 @@ impl DesktopView {
                     self.move_icons(&ids, delta, cx);
                 }
             }
-            DropAction::HandTo { target, accepts } => self.hand_to(&target, accepts, paths, window, cx),
-            DropAction::TakeIn => self.take_in(paths, pt, window, cx),
+            DropAction::HandTo { target, accepts } => {
+                let symlinks = std::mem::take(&mut self.asked_symlinks);
+                self.hand_to(&target, accepts, paths, pt, symlinks, window, cx);
+            }
+            DropAction::TakeIn => {
+                let symlinks = std::mem::take(&mut self.asked_symlinks);
+                self.take_in(paths, pt, symlinks, window, cx);
+            }
             DropAction::Reject(why) => self.reject(why, cx),
         }
         cx.notify();
     }
 
-    /// The menu of a right-button drop (Copy here, Move here, Create shortcuts here, Cancel), where the items were let go. A choice
-    /// carries the drop out as the keys for it would.
+    /// The menu of a right-button drop (Copy here, Move here, Create shortcuts here, Create symbolic links here, Cancel), where
+    /// the items were let go. A choice carries the drop out as the keys for it would.
     fn ask_drop(&mut self, paths: Vec<PathBuf>, over: Option<Over>, pt: (i32, i32), window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{self, Item, Menu, MenuIcon};
         use gpui_platform_windows::dnd_hint;
@@ -721,6 +727,7 @@ impl DesktopView {
             Item::action(label, MenuIcon::Lucide(icon), move |window, cx| {
                 let _ = me.update(cx, |v, cx| {
                     v.asked_keys = Some(keys);
+                    v.asked_symlinks = false;
                     v.drop_external(paths.clone(), over.clone(), pt, window, cx);
                     v.asked_keys = None;
                 });
@@ -734,6 +741,19 @@ impl DesktopView {
         }
         if allowed & dnd_hint::LINK != 0 {
             items.push(row(crate::t!("Kısayolları burada oluştur"), L::Link, (false, false, true)));
+        }
+        {
+            let (me, paths, over) = (me.clone(), paths.clone(), over.clone());
+            let symlink_row = Item::action(crate::t!("Sembolik bağlantıları burada oluştur"), MenuIcon::Lucide(L::Link), move |window, cx| {
+                let _ = me.update(cx, |v, cx| {
+                    v.asked_keys = Some((false, false, false));
+                    v.asked_symlinks = true;
+                    v.drop_external(paths.clone(), over.clone(), pt, window, cx);
+                    v.asked_keys = None;
+                    v.asked_symlinks = false;
+                });
+            });
+            items.push(symlink_row);
         }
         items.push(Item::Separator);
         items.push(Item::action(crate::t!("İptal"), MenuIcon::Lucide(L::X), |_, _| {}));

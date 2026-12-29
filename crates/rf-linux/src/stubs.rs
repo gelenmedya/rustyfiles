@@ -1354,6 +1354,67 @@ pub mod shellhost {
     }
 }
 
+pub mod symlink {
+    use std::path::{Path, PathBuf};
+    pub const ARG: &str = "--create-symlink";
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome { Done, Declined, Failed }
+    pub fn create(link_path: &Path, target: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link_path)
+    }
+    pub fn make(link: &Path, target: &Path, replace: bool) -> std::io::Result<()> {
+        if link == target {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a link cannot take the place of its own target"));
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = link.with_file_name(format!(
+            ".{}.rf-symlink-{}-{serial}",
+            link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            std::process::id()
+        ));
+        create(&temp, target)?;
+        if !replace && std::fs::symlink_metadata(link).is_ok() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the name is taken"));
+        }
+        if replace && let Ok(meta) = std::fs::symlink_metadata(link) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                std::fs::remove_file(link)?;
+            } else {
+                std::fs::remove_dir_all(link)?;
+            }
+        }
+        std::fs::rename(&temp, link)
+    }
+    pub fn is_privilege_missing(_err: &std::io::Error) -> bool { false }
+    pub fn create_elevated(_items: &[(PathBuf, PathBuf, bool)]) -> Outcome { Outcome::Failed }
+    pub fn helper_main(_args: &[String]) -> i32 { 2 }
+
+    #[cfg(test)]
+    mod tests {
+        use super::make;
+
+        #[test]
+        fn a_link_never_replaces_a_name_unless_asked_or_a_folder_for_replace() {
+            let base = std::env::temp_dir().join(format!("rf-symlink-stub-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let target = base.join("target.txt");
+            std::fs::write(&target, b"t").unwrap();
+            let existing = base.join("existing.txt");
+            std::fs::write(&existing, b"e").unwrap();
+            assert!(make(&existing, &target, false).is_err());
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "e", "not replaced without an answer");
+            make(&existing, &target, true).unwrap();
+            assert!(std::fs::symlink_metadata(&existing).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "t");
+            assert!(make(&target, &target, true).is_err(), "a link never takes its own target's place");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+}
+
 pub mod shortcut {
     use std::path::{Path, PathBuf};
     #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -14906,6 +14906,13 @@ fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(Vec<Path
     if allowed & gpui_platform_windows::dnd_hint::LINK != 0 && !rf_win::ftp::is_remote(&dest) {
         items.push(item(t!("Kısayolları burada oluştur"), L::Link, (false, false, true)));
     }
+    if !rf_win::ftp::is_remote(&dest) {
+        let (sources, dest, after) = (sources.clone(), dest.clone(), after.clone());
+        items.push(fluent_menu::Item::action(t!("Sembolik bağlantıları burada oluştur"), MenuIcon::Lucide(L::Link), move |_, cx| {
+            let Some(after) = after.borrow_mut().take() else { return };
+            symlinks_dropped(sources.clone(), dest.clone(), after, cx);
+        }));
+    }
     // A mapped drive may take seconds to answer a directory check.
     let probe = cx.background_spawn(async move {
         let labels = drop_extract_labels(&sources, &dest);
@@ -15071,6 +15078,20 @@ fn window_under_cursor(cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)>
         }
     }
     fallback
+}
+
+/// Makes a symbolic link in `dest` to each of `sources` (issue 7722), taking members out of an archive first.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn symlinks_dropped(sources: Vec<PathBuf>, dest: PathBuf, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static, cx: &mut App) {
+    if crate::archive_view::dropped_from_inside(&sources) {
+        let after: Box<dyn FnOnce(Vec<PathBuf>, &mut App)> = Box::new(after);
+        crate::archive_view::extract_dropped(cx, sources, move |real, cx| symlinks_dropped(real, dest, after, cx));
+        return;
+    }
+    if sources.is_empty() || rf_win::ftp::is_remote(&dest) || !dest.is_dir() {
+        return;
+    }
+    crate::status_center::create_symlinks(cx, sources, dest, after);
 }
 
 /// [`drop_files_then`] with the keys decided: Ctrl copies, Shift moves, Alt (or Ctrl+Shift) makes shortcuts, none: the usual rule.

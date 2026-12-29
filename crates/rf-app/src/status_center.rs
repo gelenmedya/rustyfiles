@@ -1063,6 +1063,146 @@ pub fn transfer_then(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathB
     transfer_inner(cx, kind, sources, dest, None, Some(Box::new(after)), None);
 }
 
+/// Creates a symbolic link in `dest` for each of `sources` (issue 7722), asked about any name that is already there as a
+/// copy asks (replace, skip, keep both), and Windows' administrator prompt when making one needs rights. One Ctrl+Z takes
+/// the links away.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn create_symlinks(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, after: impl FnOnce(Vec<std::path::PathBuf>, &mut App) + 'static) {
+    if sources.is_empty() {
+        return;
+    }
+    let title = format!("{} {} → {}", t!("Sembolik bağlantı oluşturuluyor:"), named(&sources), short(&dest));
+    let arrived = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let landed = arrived.clone();
+    let (reread, noted) = reread_after();
+    let open_dest = dest.clone();
+    let listed = sources.clone();
+    let on_done: OnDone = Box::new(move |_, cx: &mut App| {
+        after(std::mem::take(&mut *arrived.lock().unwrap()), cx);
+        reread(cx);
+        cx.refresh_windows();
+    });
+    let dest_for_work = dest.clone();
+    let id = start_tracked(
+        cx,
+        title,
+        move |t| {
+            noted.note_made(std::slice::from_ref(&dest_for_work));
+            let made = make_symlinks(&sources, &dest_for_work, &t)?;
+            *landed.lock().unwrap() = made;
+            Ok(true)
+        },
+        Some(on_done),
+        None,
+    );
+    set_extras(cx, id, None, Some(open_dest), None);
+    set_names(cx, id, &listed);
+}
+
+/// The worker of [`create_symlinks`]: the links made, or `Ok(false)` when the question was cancelled.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn make_symlinks(sources: &[std::path::PathBuf], dest: &Path, t: &Tracker) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    use rf_win::fastcopy::{Conflict, Resolve};
+    let key = |name: &str| name.to_lowercase();
+    let mut conflicts = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        let Some(name) = src.file_name() else { continue };
+        let dst = dest.join(name);
+        let there = std::fs::symlink_metadata(rf_win::wide::exact(&dst)).ok();
+        if let Some(d) = &there {
+            let sm = std::fs::symlink_metadata(rf_win::wide::exact(src)).ok();
+            let src_dir = std::fs::metadata(rf_win::wide::exact(src)).map(|m| m.is_dir()).unwrap_or(false);
+            conflicts.push((
+                i,
+                Conflict {
+                    src: src.clone(),
+                    dst: dst.clone(),
+                    src_dir,
+                    dst_dir: d.is_dir(),
+                    src_size: sm.as_ref().filter(|m| !m.is_dir()).map_or(0, |m| m.len()),
+                    dst_size: if d.is_dir() { 0 } else { d.len() },
+                    src_time: sm.and_then(|m| m.modified().ok()),
+                    dst_time: d.modified().ok(),
+                },
+            ));
+        }
+    }
+    let answers: std::collections::HashMap<usize, Resolve> = if conflicts.is_empty() {
+        Default::default()
+    } else {
+        let list: Vec<Conflict> = conflicts.iter().map(|(_, c)| c.clone()).collect();
+        let Some(replies) = t.ask.as_ref().and_then(|ask| ask(&list)) else { return Ok(Vec::new()) };
+        conflicts.iter().zip(replies).map(|((i, _), r)| (*i, r)).collect()
+    };
+    let mut made = Vec::new();
+    let mut refused: Vec<(std::path::PathBuf, std::path::PathBuf, bool)> = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    let mut failed = None;
+    for (i, src) in sources.iter().enumerate() {
+        let Some(name) = src.file_name() else { continue };
+        let base = dest.join(name);
+        let is_dir = std::fs::metadata(rf_win::wide::exact(src)).map(|m| m.is_dir()).unwrap_or(false);
+        let taken = |n: &str| used.contains(&key(n)) || std::fs::symlink_metadata(rf_win::wide::exact(&dest.join(n))).is_ok();
+        let free_from = |n: &str| {
+            if taken(n) {
+                rf_core::rename::free_name(n, is_dir, taken).unwrap_or_else(|| n.to_string())
+            } else {
+                n.to_string()
+            }
+        };
+        let name_str = name.to_string_lossy();
+        let (link, replace) = match answers.get(&i) {
+            Some(Resolve::Skip) => continue,
+            Some(Resolve::Replace) if !used.contains(&key(&name_str)) => {
+                // (a file and a folder cannot replace each other; keep both, as a copy does)
+                let mismatched = conflicts.iter().any(|(ci, c)| *ci == i && c.mismatched());
+                if mismatched {
+                    (dest.join(free_from(&name_str)), false)
+                } else {
+                    (base.clone(), true)
+                }
+            }
+            Some(Resolve::Replace) => (dest.join(free_from(&name_str)), false),
+            Some(Resolve::As(n)) if !n.trim().is_empty() && n.trim() == n && n != "." && n != ".." && !n.contains(['/', '\\']) => {
+                (dest.join(free_from(n)), false)
+            }
+            Some(Resolve::KeepBoth | Resolve::As(_)) | None => (dest.join(free_from(&name_str)), false),
+        };
+        used.insert(key(&link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        match rf_win::symlink::make(&link, src, replace) {
+            Ok(()) => made.push(link),
+            Err(e) if rf_win::symlink::is_privilege_missing(&e) => refused.push((link, src.clone(), replace)),
+            Err(e) => {
+                log::warn!("symlink {link:?}: {e:#}");
+                failed.get_or_insert_with(|| anyhow::anyhow!(e.to_string()));
+            }
+        }
+    }
+    if !refused.is_empty() {
+        let before = refused.iter().map(|(l, _, _)| l.clone()).collect::<Vec<_>>();
+        match rf_win::symlink::create_elevated(&refused) {
+            rf_win::symlink::Outcome::Done => {
+                made.extend(before.into_iter().filter(|l| std::fs::symlink_metadata(rf_win::wide::exact(l)).is_ok()));
+            }
+            rf_win::symlink::Outcome::Declined => {
+                if made.is_empty() {
+                    return Err(anyhow::anyhow!(t!("Sembolik bağlantı oluşturulmadı: yönetici izni verilmedi.")));
+                }
+            }
+            rf_win::symlink::Outcome::Failed => {
+                failed.get_or_insert_with(|| anyhow::anyhow!(t!("Sembolik bağlantı oluşturulamadı.")));
+            }
+        }
+    }
+    if !made.is_empty() {
+        crate::undo::push(crate::undo::UndoOp::CreatedAll { paths: made.clone() });
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(made),
+    }
+}
+
 pub(crate) fn transfer_paste(
     cx: &mut App,
     window: AnyWindowHandle,
@@ -4660,6 +4800,42 @@ mod one_per_set_tests {
         // two archives that differ in case are two on Linux
         #[cfg(target_os = "linux")]
         assert_eq!(super::one_per_set(vec![p("/d/A.zip"), p("/d/a.zip")], &set_of), vec![p("/d/A.zip"), p("/d/a.zip")]);
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::make_symlinks;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// Issue 7722: a link to each item, a taken name asked about and kept beside (never over), and Ctrl+Z's record pushed.
+    #[test]
+    fn symbolic_links_are_made_and_kept_beside_a_taken_name() {
+        let dir = std::env::temp_dir().join(format!("rf-mksym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, dest) = (dir.join("src"), dir.join("dest"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let file = src.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(dest.join("a.txt"), b"there").unwrap();
+        let mut t = rf_win::fileops::Tracker::new(Box::new(|_, _, _| {}), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let ask = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = ask.clone();
+        t.ask = Some(Box::new(move |list| {
+            *asked.lock().unwrap() = list.to_vec();
+            Some(vec![rf_win::fastcopy::Resolve::KeepBoth; list.len()])
+        }));
+        let t = Arc::new(t);
+        let made = make_symlinks(std::slice::from_ref(&file), &dest, &t).unwrap();
+        assert_eq!(ask.lock().unwrap().len(), 1, "the taken name was asked about");
+        assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "there", "the existing item stays");
+        assert_eq!(made.len(), 1);
+        assert!(std::fs::symlink_metadata(&made[0]).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&made[0]).unwrap(), "x");
+        let _ = PathBuf::from("");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -329,11 +329,16 @@ impl DesktopView {
 
     /// Files from other programs dropped on an empty place: into the Desktop folder, copied or moved by the usual rules, and standing
     /// next to the point (canvas pixels) they were dropped at.
-    pub(super) fn take_in(&mut self, paths: Vec<PathBuf>, at: (i32, i32), _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_in(&mut self, paths: Vec<PathBuf>, at: (i32, i32), symlinks: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if let Err(why) = policy::add_to_desktop(self.read_only()) {
             return self.refuse(why, cx);
         }
         let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) else { return };
+        if symlinks {
+            let this = cx.entity().downgrade();
+            crate::workspace::symlinks_dropped(paths, dir, move |made, cx| select_arrived(&this, made, Some(at), cx), cx);
+            return;
+        }
         let (ctrl, shift, alt) = self.drop_keys();
         // Alt or Ctrl+Shift, as in Explorer and the file list (issue 862): a shortcut to each item, made here, not the items themselves
         if !paths.is_empty() && crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
@@ -723,7 +728,7 @@ impl DesktopView {
     }
 
     /// Files dropped on an item that takes them: a folder, a program (or shortcut), the Recycle Bin.
-    pub(super) fn hand_to(&mut self, target: &ItemId, accepts: Accepts, sources: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hand_to(&mut self, target: &ItemId, accepts: Accepts, sources: Vec<PathBuf>, at: (i32, i32), symlinks: bool, window: &mut Window, cx: &mut Context<Self>) {
         if sources.is_empty() {
             return;
         }
@@ -731,6 +736,17 @@ impl DesktopView {
             Accepts::Folder => {
                 let (ctrl, shift, alt) = self.drop_keys();
                 let Some((dest, verdict)) = self.drop_target_folder(target, &sources, ctrl, shift) else { return };
+                if symlinks {
+                    let dest_public = self.public_dir().is_some_and(|p| policy::is_under(&dest, &p));
+                    match policy::links_into_folder(self.read_only(), dest_public) {
+                        Ok(()) => {
+                            let this = cx.entity().downgrade();
+                            crate::workspace::symlinks_dropped(sources, dest, move |made, cx| select_arrived(&this, made, Some(at), cx), cx);
+                        }
+                        Err(why) => self.refuse(why, cx),
+                    }
+                    return;
+                }
                 // Alt or Ctrl+Shift (issue 862): a shortcut to each item, made in the folder, where a copy would be allowed (never in
                 // the read-only preview or the Public Desktop); a shortcut beside its own item is made, one in the folder it points at
                 // (or below it) is not
