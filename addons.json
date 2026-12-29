@@ -184,6 +184,11 @@
           "summary": "Windows 任务栏里的轻量电池小组件，显示无线鼠标、键盘、耳机、手柄等设备的电量",
           "description": "BatTray 用原生 Rust + Win32 直接通过 HID、SetupAPI 和 BLE GATT 读取无线设备电量，无需安装 Armoury Crate、Synapse、G HUB、iCUE 等厂商套件。单个 exe 约 1 MB、内存约 2 MB、空闲 CPU 0%，不含 Electron 或 WebView2。支持任务栏嵌入（含 rustyfiles 四边 Dock）、多种图标样式与低电量提醒、设备重命名与自定义 HID 设备，并支持简体中文等界面语言；可选笔记本电池与 UPS，提供 --probe --json 导出供脚本或 OBS/Stream Deck 使用。无遥测，程序未签名。",
           "usage": "安装后点击“打开”即可运行，已连接的无线设备电量直接显示在任务栏，首次启动默认开启随 Windows 启动。左键（或 Ctrl+Alt+B）打开详细电量面板，中键立即刷新，右键打开菜单（刷新、设置、显示设备开关、检查更新、退出）。首次运行若 Windows SmartScreen 提示，选择“更多信息 → 仍要运行”。设置中可调整位置、样式、通知、刷新间隔和语言；在 battray.exe 旁放空 portable.txt 可启用便携模式。"
+        },
+        "ko-KR": {
+          "summary": "무선 마우스, 키보드, 헤드폰, 게임 컨트롤러 등의 배터리 잔량을 Windows 작업 표시줄에 표시하는 가벼운 위젯",
+          "description": "BatTray는 네이티브 Rust와 Win32를 사용하며 HID, SetupAPI 및 BLE GATT를 통해 무선 기기의 배터리 잔량을 직접 읽습니다. Armoury Crate, Synapse, G HUB, iCUE 등의 제조사 소프트웨어를 설치할 필요가 없습니다. 단일 실행 파일의 크기는 약 1MB이며 메모리를 약 2MB 사용하고 유휴 상태의 CPU 사용량은 0%입니다. Electron이나 WebView2가 필요하지 않습니다. 작업 표시줄에 통합할 수 있으며 rustyfiles의 화면 네 방향 Dock도 지원합니다. 여러 아이콘 스타일, 배터리 부족 알림, 기기 이름 변경, 사용자 지정 HID 기기 및 중국어 간체 등의 인터페이스 언어를 지원합니다. 노트북 배터리와 UPS를 선택적으로 표시할 수 있으며 --probe --json 명령으로 스크립트 또는 OBS/Stream Deck에 사용할 데이터를 내보낼 수 있습니다. 원격 분석 데이터를 전송하지 않으며 프로그램은 서명되지 않았습니다.",
+          "usage": "설치 후 열기를 선택하면 연결된 무선 기기의 배터리 잔량이 작업 표시줄에 표시됩니다. 처음 실행하면 Windows 시작 시 자동 실행이 기본적으로 활성화됩니다. 왼쪽 클릭(또는 Ctrl+Alt+B)으로 상세 배터리 패널을 열고, 가운데 클릭으로 즉시 새로 고치며, 오른쪽 클릭으로 메뉴(새로 고침, 설정, 표시할 기기 선택, 업데이트 확인, 종료)를 엽니다. Windows SmartScreen 경고가 표시될 수 있습니다. 설정에서 위치, 스타일, 알림, 새로 고침 간격 및 언어를 조정할 수 있습니다. battray.exe 옆에 빈 portable.txt 파일을 두면 휴대용 모드로 실행됩니다."
         }
       }
     },
@@ -729,6 +734,11 @@
           "summary": "为 Windows 精确式触控板提供三指与四指手势",
           "description": "当 rustyfiles 替代资源管理器时，可显示桌面、还原窗口和切换应用。Glide 在本机处理触控板输入，不通过网络发送任何数据。",
           "usage": "点击“打开”配置手势。从 1.6.1 升级？请点击“更新”，然后再点一次“打开”。今后商店更新后 Glide 会自动切换版本。测试模式会暂停 Glide 动作；Windows 自带手势仍然有效。"
+        },
+        "ko-KR": {
+          "summary": "Windows 정밀 터치패드용 세 손가락 및 네 손가락 제스처",
+          "description": "rustyfiles가 탐색기를 대체할 때 바탕 화면을 표시하고 창을 복원하거나 앱을 전환할 수 있습니다. Glide는 터치패드 입력을 기기에서 처리하며 네트워크를 통해 데이터를 전송하지 않습니다.",
+          "usage": "열기를 선택하여 제스처를 설정하세요. 1.6.1에서 업데이트하는 경우 업데이트를 선택한 다음 열기를 한 번 선택하세요. 이후 스토어에서 업데이트하면 Glide가 자동으로 버전을 전환합니다. 테스트 모드에서는 Glide 동작만 일시 중지되며 Windows 제스처는 계속 작동합니다."
         }
       }
     },
@@ -758,6 +768,11 @@
           "summary": "本地任务工作区，支持空间、项目、清单和看板",
           "description": "Obriva 将空间、项目、清单和看板保存在本地 SQLite 数据库中。运行时跟随 rustyfiles 外观：主题、颜色、强调色、字体、字号、语言和窗口材质。首次启动时会把 %APPDATA%\\TaskFlow 中已有的 TaskFlow 数据复制到 %APPDATA%\\Obriva。不向网络发送任何数据。",
           "usage": "安装后点击“打开”。创建空间、添加项目，并在“清单”与“看板”间切换。右键侧边栏可折叠或移到另一侧。数据保存在 %APPDATA%\\Obriva。"
+        },
+        "ko-KR": {
+          "summary": "공간, 프로젝트, 체크리스트 및 칸반 보드를 갖춘 로컬 작업 공간",
+          "description": "Obriva는 공간, 프로젝트, 체크리스트 및 칸반 보드를 로컬 SQLite 데이터베이스에 저장합니다. 실행 중에는 rustyfiles의 테마, 색상, 강조 색, 글꼴, 텍스트 크기, 언어 및 창 재질을 실시간으로 따릅니다. 처음 실행하면 %APPDATA%\\TaskFlow에 있는 기존 TaskFlow 데이터가 %APPDATA%\\Obriva로 복사됩니다. 네트워크를 통해 데이터를 전송하지 않습니다.",
+          "usage": "설치 후 열기를 선택하세요. 공간을 만들고 프로젝트를 추가한 다음 체크리스트와 칸반 보드 사이를 전환할 수 있습니다. 사이드바를 오른쪽 클릭하면 접거나 반대쪽으로 옮길 수 있습니다. 데이터는 %APPDATA%\\Obriva에 저장됩니다."
         }
       }
     },
@@ -792,6 +807,11 @@
           "summary": "类 PowerToys 的屏幕取色器，适配 rustyfiles",
           "description": "用全局快捷键（默认 Ctrl+Alt+C）拾取屏幕上任意像素，并以 HEX、RGB 或 HSL 复制色值。变暗的全屏遮罩带放大镜跟随光标，不会抢走原应用的焦点。mrpicker 常驻托盘，保留 20 色历史，其设置窗口跟随 rustyfiles 外观与语言。",
           "usage": "按 Ctrl+Alt+C（或左键点击托盘图标、在托盘菜单选“取色”）打开放大镜遮罩，再左键点击复制所取颜色。按 Esc 或右键取消。从托盘菜单打开“设置”可修改快捷键、默认格式、历史记录、开机自启和语言。命令行参数：--pick、--settings、--resident、--quit、--uninstall、--theme <system|light|dark|black>、--lang <代码>。"
+        },
+        "ko-KR": {
+          "summary": "rustyfiles에 어울리는 PowerToys 방식의 화면 색상 선택기",
+          "description": "전역 단축키(기본값 Ctrl+Alt+C)로 화면의 모든 픽셀에서 색상을 추출하고 HEX, RGB 또는 HSL 형식의 값을 복사할 수 있습니다. 화면 전체를 어둡게 덮는 오버레이의 확대경이 마우스 포인터를 따라가며 이전에 사용하던 앱의 입력 포커스를 빼앗지 않습니다. mrpicker는 시스템 트레이에 상주하며 최근 색상 20개를 기록합니다. 설정 창은 rustyfiles의 모양과 언어를 따릅니다.",
+          "usage": "Ctrl+Alt+C를 누르거나 시스템 트레이 아이콘을 왼쪽 클릭하거나 트레이 메뉴에서 색상 선택을 선택하여 확대경 오버레이를 엽니다. 원하는 색상을 왼쪽 클릭하면 복사됩니다. Esc 또는 오른쪽 클릭으로 취소합니다. 트레이 메뉴에서 설정을 열어 단축키, 기본 형식, 기록, 자동 시작 및 언어를 변경할 수 있습니다. 명령줄 옵션: --pick, --settings, --resident, --quit, --uninstall, --theme <system|light|dark|black>, --lang <code>."
         }
       }
     },
@@ -830,6 +850,11 @@
           "summary": "用 Rust 实现的远程桌面连接：Windows 电脑与 SSH 服务器集中管理",
           "description": "RUSTY-RDC 以 Windows 自带远程桌面连接的布局打开 Windows 电脑，并在终端中打开 SSH 服务器、旁边附带其文件。已保存的服务器可设置名称、颜色、徽标和标签。已打开的会话显示在屏幕边缘的停靠栏中，最多可四个并排在一个窗口。支持打开 .rdp 文件。跟随 rustyfiles 的主题、颜色、强调色、字体、字号、语言和窗口材质（含 HyperGlass），并在运行时同步。仅连接到你指定的电脑与网关时才联网，显示连接统计时会向远程桌面发送 ping。无遥测。由 rustyfiles 负责更新，自身不检查更新。独立项目，与 Microsoft 无关，仍在成长中：如遇到无响应的服务器欢迎反馈。",
           "usage": "安装后点击“打开”，输入计算机名或在“服务器”标签保存服务器。“GitHub”标签提供外观与语言选项，若不想用 rustyfiles 风格可在此更换。设置与已保存服务器位于 %APPDATA%\\RustyRDC，已保存密码位于 Windows 凭据管理器。卸载后两者均保留。单独安装的 RUSTY-RDC 也会共用它们。"
+        },
+        "ko-KR": {
+          "summary": "Rust로 구현한 원격 데스크톱 연결: Windows 컴퓨터와 SSH 서버를 한곳에서 관리",
+          "description": "RUSTY-RDC는 Windows의 원격 데스크톱 연결과 유사한 화면으로 Windows 컴퓨터에 접속하고, SSH 서버는 터미널과 나란히 배치한 파일 탐색기로 열어 줍니다. 저장한 서버에 이름, 색상, 로고 및 태그를 지정할 수 있습니다. 열린 세션은 화면 가장자리의 Dock에 표시되며 한 창에서 최대 네 개의 세션을 나란히 배치할 수 있습니다. .rdp 파일을 열 수 있습니다. rustyfiles의 테마, 색상, 강조 색, 글꼴, 텍스트 크기, 언어 및 창 재질(HyperGlass 포함)을 실행 중에 실시간으로 따릅니다. 연결한 컴퓨터와 게이트웨이로만 네트워크를 사용하며 연결 통계를 표시하는 동안에는 원격 데스크톱에 ping을 보냅니다. 원격 분석 데이터를 전송하지 않습니다. rustyfiles가 업데이트하므로 자체적으로 업데이트를 확인하지 않습니다. Microsoft와 관계없는 독립 프로젝트이며 아직 개발 초기 단계입니다. 응답하지 않는 서버가 있으면 알려 주세요.",
+          "usage": "설치 후 열기를 선택한 다음 컴퓨터 이름을 입력하거나 서버 탭에 서버를 저장하세요. rustyfiles와 다른 모양을 원하면 GitHub 탭에서 스타일과 언어를 변경할 수 있습니다. 설정과 저장된 서버 정보는 %APPDATA%\\RustyRDC에, 저장된 암호는 Windows 자격 증명 관리자에 보관됩니다. 제거한 뒤에도 두 정보가 모두 유지되며 별도로 설치한 RUSTY-RDC에서도 공유됩니다."
         }
       }
     },
@@ -864,6 +889,11 @@
           "summary": "轻量原生 Windows 纯文本编辑器，跟随 RustyFiles 外观",
           "description": "rustypad 打开、编辑并保存 UTF-8 纯文本，支持安全的原子保存、外部改动检测、撤销/重做和未保存更改提醒。它是 RustyFiles 的独立社区加载项：默认实时跟随 look.json（浅色、深色和 Black 主题、颜色、强调色、界面字体与字号、语言，以及 Solid、Mica、Mica Alt、Acrylic 或 HyperGlass 窗口材质），单独启动时回退到 Windows 系统外观。HyperGlass 使用 RustyFiles 的 rf-glass 引擎；材质不可用时回退到 Acrylic 或 Solid。rustypad 不联网、无遥测、无广告、无账户、无自更新，不修改注册表或系统；设置与本地恢复快照保存在 %APPDATA%\\rustypad 和 %LOCALAPPDATA%\\rustypad。若更新或卸载过程中进程被结束，本地恢复可保护未保存文本。程序未签名。",
           "usage": "安装后点击“打开”即可开始空白文档。rustypad 也支持打开命令行传入的文件路径。设置位于 %APPDATA%\\rustypad\\settings.json：跟随 RustyFiles（默认）或使用本地浅色/深色/Black 主题；“自动换行”在“视图”菜单中。若保存前进程被结束，未保存文本会保留用于本地恢复。"
+        },
+        "ko-KR": {
+          "summary": "RustyFiles의 모양을 따르는 가벼운 Windows 네이티브 일반 텍스트 편집기",
+          "description": "rustypad는 UTF-8 일반 텍스트 파일을 열고 편집하고 저장합니다. 안전한 원자적 저장, 외부 변경 감지, 실행 취소 및 다시 실행, 저장하지 않은 변경 사항 확인을 지원합니다. RustyFiles의 독립 커뮤니티 확장 프로그램이며 기본적으로 look.json을 실시간으로 따릅니다(밝게, 어둡게 및 검은색 테마, 색상, 강조 색, 인터페이스 글꼴 및 텍스트 크기, 언어, Solid, Mica, Mica Alt, Acrylic 또는 HyperGlass 창 재질). 단독으로 실행하면 Windows 시스템 모양을 사용합니다. HyperGlass는 RustyFiles의 rf-glass 엔진을 사용하며, 해당 재질을 이용할 수 없으면 Acrylic 또는 Solid로 전환합니다. rustypad는 네트워크를 사용하지 않으며 원격 분석, 광고, 계정, 자체 업데이트 기능이 없습니다. 레지스트리나 시스템 설정도 변경하지 않습니다. 설정 및 로컬 복구 스냅샷은 %APPDATA%\\rustypad와 %LOCALAPPDATA%\\rustypad에 보관됩니다. 업데이트나 제거 중 프로세스가 종료되어도 로컬 복구 기능으로 저장하지 않은 텍스트를 보호합니다. 프로그램은 서명되지 않았습니다.",
+          "usage": "설치 후 열기를 선택하면 빈 문서에서 시작합니다. 명령줄에 파일 경로를 지정하여 열 수도 있습니다. %APPDATA%\\rustypad\\settings.json에서 RustyFiles 따르기(기본값) 또는 자체 밝게/어둡게/검은색 테마를 설정할 수 있으며, 자동 줄 바꿈은 보기 메뉴에 있습니다. 저장하기 전에 프로세스가 종료되면 저장하지 않은 텍스트를 로컬에 보관하여 복구할 수 있습니다."
         }
       }
     },
@@ -896,6 +926,11 @@
           "summary": "在 Dock 时钟旁的小胶囊中显示正在播放的内容",
           "description": "位于 Dock 图标与时钟之间的胶囊，显示封面、标题、演奏者，以及上一首、播放/暂停、下一首。悬停可看大封面与进度条，点击可打开播放器。随 Dock 显示与隐藏，仅当程序存在 Windows 媒体会话（Spotify、浏览器、媒体播放器）时出现。以 HyperGlass 绘制，与 Dock 一致，并跟随 Dock 外观及 rustyfiles 的强调色、字体、字号与语言（英语和法语）。仅支持主显示器，Dock 位于底部或顶部时可用。不联网。",
           "usage": "安装后点击“打开”并播放媒体：胶囊会出现在 Dock 时钟旁。右键可选择要跟随的播放器、取消勾选要排除的来源（如浏览器），以及“随 Windows 启动”（默认关闭）和“退出”。"
+        },
+        "ko-KR": {
+          "summary": "Dock의 시계 옆 작은 캡슐에 현재 재생 중인 미디어 표시",
+          "description": "Dock의 아이콘과 시계 사이에 캡슐을 표시합니다. 재생 중인 미디어의 표지, 제목, 아티스트를 보여 주며 이전, 재생/일시 중지 및 다음 버튼을 제공합니다. 마우스 포인터를 올리면 더 큰 표지와 탐색 막대가 표시되며, 클릭하면 플레이어가 열립니다. Dock과 함께 표시되거나 숨겨지고 프로그램에 Windows 미디어 세션(Spotify, 브라우저, 미디어 플레이어 등)이 있을 때만 표시됩니다. Dock과 같은 HyperGlass를 사용하며 Dock의 모양과 rustyfiles의 강조 색, 글꼴, 텍스트 크기 및 언어(영어, 프랑스어)를 따릅니다. Dock이 화면의 위쪽이나 아래쪽에 있을 때 주 모니터에서만 사용할 수 있습니다. 네트워크를 통해 데이터를 전송하지 않습니다.",
+          "usage": "설치 후 열기를 선택하고 미디어를 재생하면 Dock의 시계 옆에 캡슐이 나타납니다. 오른쪽 클릭하면 사용할 플레이어를 선택하거나 제외할 소스(예: 브라우저)의 선택을 해제할 수 있으며 Windows 시작 시 실행(직접 켜기 전에는 꺼짐) 및 종료도 선택할 수 있습니다."
         }
       }
     },
@@ -942,6 +977,11 @@
           "summary": "设备连接时弹出数秒的动画 3D 卡片",
           "description": "连接蓝牙耳机、手柄、U 盘或鼠标时，会出现一张显示数秒的小卡片，带动画 3D 模型、设备名称，以及设备上报时的电量或剩余空间。提供 4 种风格（Premium、Retro、Clay、Hologram）共 15 个模型、6 种背景、自带音效，并可按类型和设备分别设置。跟随 rustyfiles 的主题、强调色、字体、字号、语言和 HyperGlass。用 Rust 编写：待机约 5 MB 内存、零 CPU；所有 3D 相关逻辑在独立进程中运行，随卡片结束。不联网、无需管理员权限。设置位于 %APPDATA%\\rustypop。随 Windows 启动默认关闭。",
           "usage": "点击“打开”：RustyPop 驻留在时钟旁，首次会显示设置。连接设备或点击“查看演示”。点击时钟旁的图标打开设置，右键可暂停或退出。"
+        },
+        "ko-KR": {
+          "summary": "기기를 연결하면 몇 초 동안 나타나는 움직이는 3D 카드",
+          "description": "Bluetooth 이어버드, 게임 컨트롤러, USB 드라이브 또는 마우스를 연결하면 움직이는 3D 모델과 기기 이름, 기기에서 보고하는 경우 배터리 잔량이나 남은 공간을 표시하는 작은 카드가 잠시 나타납니다. 네 가지 스타일(Premium, Retro, Clay, Hologram)의 모델 15개, 배경 6개, 자체 효과음 및 유형별·기기별 설정을 제공합니다. rustyfiles의 테마, 강조 색, 글꼴, 텍스트 크기, 언어 및 HyperGlass를 따릅니다. Rust로 작성되었으며 대기 중 약 5MB의 메모리를 사용하고 CPU를 사용하지 않습니다. 3D 관련 처리는 별도 프로세스에서 실행되고 카드와 함께 종료됩니다. 네트워크를 사용하지 않으며 관리자 권한이 필요하지 않습니다. 설정은 %APPDATA%\\rustypop에 보관됩니다. Windows 시작 시 실행은 직접 켜기 전까지 꺼져 있습니다.",
+          "usage": "열기를 선택하면 RustyPop이 시계 옆에서 대기하며 처음 실행할 때는 설정이 표시됩니다. 기기를 연결하거나 데모 보기를 선택하세요. 시계 옆 아이콘을 클릭하면 설정이 열리며 오른쪽 클릭하면 일시 중지하거나 종료할 수 있습니다."
         }
       }
     },
@@ -982,6 +1022,11 @@
           "summary": "快速 Git 侧边栏，跟随 rustyfiles 当前文件夹：暂存、提交、推送、拉取、分支、历史与差异预览",
           "description": "HyperGit 位于屏幕边缘（顶部、左侧、右侧或浮动气泡），跟踪 rustyfiles 中打开的 Git 仓库。可查看更改、暂存或放弃单个文件、提交、修订、推送、拉取、切换或新建分支、查看提交历史、从旧提交还原单个文件、按住 Diff 预览更改，以及将文件夹发布到新的远程仓库。使用 Git Credential Manager 登录账号，读取仓库时禁用 core.fsmonitor 与 ext-diff/textconv，仅在你显式触发 Git 操作时联网。可选通过 localhost 回环（127.0.0.1，设置中可开关）与 dcIslands 同步实时仓库徽标和通知。实时跟随 rustyfiles 的 look.json（浅色、深色、黑色、颜色、强调色、字体、字号，以及通过 rf-glass 实现的 Solid、Mica、Mica Alt、Acrylic 或 HyperGlass），单独打开时使用独立主题。无遥测、无自更新，由 rustyfiles 负责更新。",
           "usage": "安装后点击“打开”。在 rustyfiles 中打开 Git 文件夹，或从顶栏选择仓库。按 Ctrl+Alt+G 可从任意位置切换显示，Esc 折叠，或拖动胶囊吸附到顶部、左侧、右侧或浮动。按住任意 Diff 按钮左键并滚动可在不移动指针的情况下预览。设置保存在 %APPDATA%\\hypergit\\config.json；可选“随 Windows 启动”会添加 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\HyperGitNative，可通过 --uninstall 移除。"
+        },
+        "ko-KR": {
+          "summary": "rustyfiles의 활성 폴더를 따르는 빠른 Git 소스 관리 사이드바: 스테이징, 커밋, 푸시, 풀, 브랜치, 기록 및 변경 사항 미리 보기",
+          "description": "HyperGit은 화면 가장자리(위쪽, 왼쪽, 오른쪽 또는 떠 있는 말풍선)에 표시되며 rustyfiles에서 열린 Git 저장소를 추적합니다. 변경 사항을 검토하고 파일별로 스테이징하거나 변경 사항을 버릴 수 있으며 커밋, 커밋 수정, 푸시, 풀, 브랜치 전환 및 만들기, 커밋 기록 확인, 이전 커밋의 파일 하나 복원, Diff 버튼을 길게 눌러 변경 사항 미리 보기, 새 원격 저장소에 폴더 게시를 지원합니다. 계정 로그인에는 Git Credential Manager를 사용합니다. 저장소를 읽을 때 core.fsmonitor와 ext-diff/textconv를 비활성화하고 사용자가 명시적으로 Git 작업을 실행할 때만 네트워크를 사용합니다. localhost 루프백(127.0.0.1)을 통해 dcIslands와 저장소 배지 및 알림 토스트를 실시간으로 동기화할 수도 있으며, 설정에서 켜거나 끌 수 있습니다. rustyfiles의 look.json을 실시간으로 따릅니다(밝게, 어둡게, 검은색, 색상, 강조 색, 글꼴, 텍스트 크기 및 rf-glass를 통한 Solid, Mica, Mica Alt, Acrylic 또는 HyperGlass). 단독으로 실행할 때는 자체 테마를 사용합니다. 원격 분석 및 자체 업데이트 기능이 없으며 업데이트는 rustyfiles에서 관리합니다.",
+          "usage": "설치 후 열기를 선택하세요. rustyfiles에서 Git 폴더를 열거나 위쪽 막대에서 저장소를 선택합니다. 어디서든 Ctrl+Alt+G로 표시를 전환하고 Esc로 접을 수 있습니다. 캡슐을 끌어서 위쪽, 왼쪽, 오른쪽 또는 떠 있는 상태로 배치하세요. Diff 버튼을 왼쪽 버튼으로 누른 채 스크롤하면 포인터를 이동하지 않고 미리 볼 수 있습니다. 설정은 %APPDATA%\\hypergit\\config.json에 저장됩니다. 선택 사항인 Windows 시작 시 실행은 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\HyperGitNative를 추가하며 --uninstall로 제거됩니다."
         }
       }
     },
@@ -1020,6 +1065,11 @@
           "summary": "窗口动画：精灵收进 Dock、火焰、碎玻璃等 32 种特效",
           "description": "窗口最小化或关闭时播放动画，恢复或打开时反向播放：包括 macOS 的精灵效果（将窗口吸入 Dock 图标），以及 Simon Schneegans 等开发的 GNOME 扩展 Burn-My-Windows 的 32 种特效（火焰、矩阵、碎玻璃、传送门等）。每种特效都有可调选项与实时预览，并可按应用、对话框或电池状态配置不同方案。设置窗口跟随 rustyfiles 的主题、配色、强调色、字体、字号与语言（英语、法语、中文）；搭配 HyperGlass 时支持亚克力效果。为显示已关闭的窗口，它会记录最近使用的窗口在前台时的画面：画面只留在显存中，从不保存，也不经过网络。需要 Windows 11，Dock 位于屏幕底部。",
           "usage": "安装后点击「打开」即可启用动画并显示设置窗口。开启一种特效后，点击旁边的眼睛图标可预览。「开机启动」位于设置底部，默认关闭，需要时再打开。当 Dock 自带的「最小化飞向 Dock」动画开启时（设置 › Dock），最小化交由它处理。"
+        },
+        "ko-KR": {
+          "summary": "창 애니메이션: Dock으로 날아가는 지니, 불꽃, 깨진 유리 등 32가지 효과",
+          "description": "창을 최소화하거나 닫을 때 애니메이션을 재생하고 복원하거나 열 때는 반대로 재생합니다. 창이 Dock의 해당 아이콘으로 빨려 들어가는 macOS의 지니 효과 또는 Simon Schneegans와 기여자가 만든 GNOME 확장 Burn-My-Windows의 32가지 효과(불꽃, 매트릭스, 깨진 유리, 포털 등)를 사용할 수 있습니다. 각 효과에는 옵션과 미리 보기가 있으며 프로필을 통해 일부 앱, 대화 상자 또는 배터리 사용 중에 다른 효과를 적용할 수 있습니다. 설정 창은 rustyfiles의 테마, 색상, 강조 색, 글꼴, 텍스트 크기 및 언어(영어, 프랑스어)를 따르며 HyperGlass 설정에서는 Acrylic이 적용됩니다. 이미 닫힌 창을 표시하기 위해 최근 사용한 창이 포그라운드에 있을 때 화면을 캡처합니다. 캡처한 이미지는 메모리에만 보관되며 저장되거나 네트워크로 전송되지 않습니다. Windows 11에서 Dock이 화면 아래쪽에 있어야 합니다.",
+          "usage": "설치 후 열기를 선택하면 애니메이션이 적용되고 설정이 표시됩니다. 효과를 켠 다음 옆의 눈 모양 버튼을 눌러 미리 볼 수 있습니다. 설정 아래쪽의 Windows 시작 시 실행은 직접 켜기 전까지 꺼져 있습니다. Dock의 자체 최소화 애니메이션(설정 › Dock)을 켜면 최소화 동작은 Dock이 처리합니다."
         }
       }
     },
@@ -1059,6 +1109,11 @@
           "summary": "查看磁盘空间被什么占用：文件夹树与方块图并排显示",
           "description": "RustyTree 扫描磁盘或文件夹，并在扫描过程中并排显示文件夹树和矩形树图。方块按大小、文件类型或层级着色，提供最大文件、文件类型及重复内容文件列表（整组图像序列或仿真数据算作一项）。筛选器只显示你指定的文件，编号图片合并为一行和一个方块。它还会列出旧版本（如 film_v1、film_v2）、指出不匹配之处，且不自动做任何标记。“空间”可在删除前通过 rustyfiles 预览文件（1.3.3 或更高版本）；若未安装，RustyTree 会询问是否下载便携版仅用于预览。删除仅移入回收站，且需先确认；若回收站无法保留该文件则拒绝删除。可将项目拖到底部栏中收集，确认一次后一起移入回收站；也可在确认后清空回收站。跟随 rustyfiles 的主题、强调色、字体、字号、玻璃效果和语言；242 条文案中有 134 条为机器翻译。无需管理员权限；仅当你选择更快扫描 NTFS 驱动器时才请求管理员权限。仅在你同意下载预览组件时才联网。程序未签名。",
           "usage": "安装后点击“打开”，选择磁盘或文件夹。点击方块可在树中定位文件，双击可只看某个文件夹。设置中可将“用 RustyTree 扫描”加入文件夹和磁盘菜单（默认关闭）；卸载插件时会移除该项。"
+        },
+        "ko-KR": {
+          "summary": "파일과 폴더의 디스크 공간 사용량을 폴더 트리와 타일 지도로 확인",
+          "description": "RustyTree는 드라이브나 폴더를 검색하는 동안 폴더 트리와 트리맵을 나란히 표시합니다. 타일은 크기, 파일 형식 또는 깊이에 따라 색상이 구분되며 가장 큰 파일, 파일 형식 및 내용이 같은 파일 목록을 제공합니다. 이미지 시퀀스나 시뮬레이션 전체를 하나의 항목으로 계산합니다. 필터를 통해 원하는 파일만 표시하고 번호가 매겨진 이미지는 한 행과 한 타일로 묶어 표시합니다. 이전 버전(film_v1, film_v2 등)도 나열하고 일치하지 않는 부분을 알려 주며 자체적으로 어떤 항목도 표시 대상으로 지정하지 않습니다. 삭제하기 전에 Space를 누르면 rustyfiles의 미리 보기(1.3.3 이상)로 파일을 확인할 수 있습니다. rustyfiles가 없으면 RustyTree에서 미리 보기에 사용할 휴대용 버전의 다운로드 여부를 묻습니다. 삭제 시 확인을 거쳐 휴지통으로만 이동하며 휴지통에 보관할 수 없는 파일은 삭제를 거부합니다. 아래쪽 표시줄에 항목을 끌어 모은 후 한 번의 확인으로 모두 휴지통으로 이동할 수 있으며, 휴지통 비우기에도 확인이 필요합니다. rustyfiles의 테마, 강조 색, 글꼴, 텍스트 크기, 유리 효과 및 언어를 따릅니다. 텍스트 242개 중 134개는 기계 번역되었습니다. 관리자 권한이 필요하지 않으며 NTFS 드라이브를 더 빠르게 검색하도록 선택할 때만 관리자 권한을 요청합니다. 휴대용 버전 다운로드에 동의한 경우에만 네트워크를 사용합니다. 프로그램은 서명되지 않았습니다.",
+          "usage": "설치 후 열기를 선택하고 드라이브나 폴더를 선택하세요. 타일을 클릭하면 트리에서 해당 파일을 찾을 수 있고 더블 클릭하면 해당 폴더만 볼 수 있습니다. 설정에서 폴더 및 드라이브 메뉴에 RustyTree로 검색 항목을 추가할 수 있습니다(직접 켜기 전까지 꺼짐). 확장 프로그램을 제거하면 해당 항목도 제거됩니다."
         }
       }
     },
@@ -1093,6 +1148,11 @@
           "summary": "在 rustyfiles Dock 中再加一个胶囊：带歌词的音乐、Discord 通话与无线设备电量",
           "description": "以 Dock 自身的玻璃与高度，立于时钟旁。音乐：封面、标题、上一首、暂停、下一首，开启后可显示同步滚动的歌词。Discord：通话成员、谁在说话、谁被静音，点击即可静音或拒听。电量：每台无线设备的百分比与进度条，插电或断电时有简短提示。另有两项默认关闭的按钮：切换下一个音频输出、全局静音麦克风。各部分可单独关闭并调整顺序。向左端拉动胶囊可缩小，封面变成旋转唱片。提供 12 种主题、自定义 #hex 颜色或 theme.css 文件、封面取色，或 Ripple Island 主题。程序全屏时自动隐藏。仅在以下情况联网：歌词（歌名、歌手、专辑和时长发给 lrclib.net，默认关闭）以及连接 Discord 后（使用你自己的 Discord 应用）。其姊妹作 Ripple Island 的创意与测试来自 IAmSympathy。音乐部分基于 Rover1218 的 PixelPerch（MIT）。",
           "usage": "安装后点击“打开”。胶囊出现在 Dock 时钟旁。右键打开菜单和设置；首次启动的窗口会说明如何连接 Discord。设置位于 %APPDATA%\\Ripple Dock；随 Windows 启动默认关闭。"
+        },
+        "ko-KR": {
+          "summary": "rustyfiles Dock의 또 다른 캡슐: 가사와 음악, Discord 통화 및 무선 기기 배터리",
+          "description": "Dock과 동일한 유리 효과와 높이로 시계 옆에 배치됩니다. 음악: 표지, 제목, 이전, 일시 중지, 다음을 표시하며 선택적으로 가사도 동기화하여 표시합니다. Discord: 통화 중인 사용자, 말하는 사용자와 음소거된 사용자를 확인하고 클릭 한 번으로 음소거하거나 듣기를 차단할 수 있습니다. 배터리: 무선 기기별 백분율과 막대를 표시하며 케이블을 연결하거나 분리할 때 짧은 알림음 두 개와 안내 문구가 나타납니다. 기본적으로 꺼져 있는 버튼 두 개도 제공됩니다. 다음 오디오 출력으로 전환하거나 모든 프로그램의 마이크를 음소거할 수 있습니다. 각 구성 요소를 개별적으로 끄고 순서를 바꿀 수 있습니다. 캡슐의 왼쪽 끝을 끌면 작아지면서 표지가 회전하는 음반으로 바뀝니다. 테마 12개, 사용자 지정 #hex 색상 또는 theme.css 파일, 표지의 색상 또는 Ripple Island 테마를 사용할 수 있습니다. 프로그램이 전체 화면일 때는 숨겨집니다. 네트워크는 가사를 사용할 때(제목, 아티스트, 앨범 및 재생 시간을 lrclib.net에 전송하며 직접 켜기 전까지 꺼짐)와 자체 Discord 앱을 사용해 Discord에 연결했을 때만 이용합니다. 자매 프로젝트인 Ripple Island의 아이디어 및 테스트는 IAmSympathy가 담당했습니다. 음악 기능은 Rover1218의 PixelPerch(MIT)를 기반으로 합니다.",
+          "usage": "설치 후 열기를 선택하면 Dock의 시계 옆에 캡슐이 나타납니다. 마우스 오른쪽 버튼으로 메뉴와 설정을 열 수 있으며 처음 실행할 때 표시되는 창에는 Discord 연결 방법이 안내됩니다. 설정은 %APPDATA%\\Ripple Dock에 저장되며 Windows 시작 시 실행은 기본적으로 꺼져 있습니다."
         }
       }
     },
@@ -1134,6 +1194,11 @@
           "summary": "原生 Rust + GPUI 快速视频与音频播放器，毛玻璃界面（需 PATH 中有 ffmpeg 与 ffprobe）",
           "description": "KinoPlay 是用 Rust 和 GPUI 构建的 Windows 轻量原生媒体播放器。提供带缓存的即时媒体库启动、整齐的响应式网格卡片、按日期/名称/大小排序与分组、全画布视频播放与自动隐藏控件、停靠式迷你播放器，以及 Windows“打开方式”集成。注意：需要系统 PATH 中安装 ffmpeg 与 ffprobe，用于媒体探测、解码和缩略图。",
           "usage": "确保 ffmpeg 和 ffprobe 在 PATH 中，然后安装并打开 KinoPlay 浏览“音乐”“视频”“下载”，或在命令行传入媒体文件路径。通过“配置 → 与 RustyFiles / Windows 关联”注册“打开方式”；卸载时运行 kinoplay.exe --uninstall 移除这些注册表项。"
+        },
+        "ko-KR": {
+          "summary": "흐릿한 유리 효과 인터페이스를 갖춘 빠른 Rust 및 GPUI 네이티브 비디오·오디오 플레이어(PATH에 ffmpeg 및 ffprobe가 필요함)",
+          "description": "KinoPlay는 Rust와 GPUI로 제작된 Windows용 가벼운 네이티브 미디어 플레이어입니다. 새롭게 디자인된 인터페이스는 흐림, 투명, 단색 유리 표면, Editorial Ivory / Dark Room / 자동 테마와 사용자 지정 강조 색 및 배경색, RustyFiles look.json의 실시간 연동, 4열 동영상 격자, 폴더 탐색기, 다음 재생 목록이 떠 있는 혼합 재생 목록, 원형 디스크 음악 플레이어, Ko-fi 후원 대화 상자 및 Windows 연결 프로그램 통합을 지원합니다. 참고: 미디어 정보 확인, 디코딩, 축소판을 사용하려면 시스템 PATH에 ffmpeg와 ffprobe가 설치되어 있어야 합니다.",
+          "usage": "ffmpeg와 ffprobe가 PATH에 있는지 확인하고 KinoPlay를 설치한 후 열어서 음악, 동영상, 폴더 및 재생 목록을 탐색하세요. 또는 명령줄에서 미디어 파일 경로를 지정할 수 있습니다. 기본적으로 RustyFiles의 모양(look.json / --theme / --lang)을 실시간으로 따르며 설정에서 사용자 지정할 수 있습니다. 제거할 때 실행되는 kinoplay.exe --uninstall은 연결 프로그램 레지스트리 항목을 제거합니다."
         }
       }
     },
@@ -1168,6 +1233,11 @@
           "summary": "Medya tuşlarını tercih ettiğiniz oynatıcıya yönlendirin; uygulama ve tarayıcı sekmesi bazlı sesi kontrol edin.",
           "description": "Cueway, Windows medya oynatıcıları ve tekil tarayıcı sekmeleri için net bir öncelik sırası belirlemenizi sağlar; böylece Oynat/Duraklat, Sonraki ve Önceki tuşları her zaman istediğiniz oynatıcıyı kontrol eder. Uygulama ve sekme bazlı ses kaydırıcıları, medya hedefi kilitleme, akıllı ses kısma (başka oynatıcı veya mikrofon aktifken), otomatik duraklatma/devam ettirme, hızlı sistem tepsisi kontrolleri, uygulama bazlı ses çıkış cihazı değiştirme, kulaklık kopma koruması, tam ekran oyun koruması, uyku zamanlayıcısı ve özelleştirilebilir genel kısayollar sunar. Düşük kaynak tüketimi için .NET 10 Native AOT ile derlenmiştir.\n\nGörünüm: rustyfiles'ın look.json dosyasını canlı takip eder (açık, koyu ve saf siyah tema, renk paleti, vurgu rengi, arayüz yazı tipi, metin boyutu, 13 desteklenen dil ve rf-glass üzerinden Mica, Mica Alt, Acrylic, Solid ve HyperGlass pencere materyalleri). HyperGlass efekti yalnızca yerel çizim için pencere arkasındaki ekranı okur; hiçbir ekran görüntüsü saklanmaz veya gönderilmez. Temalar sekmesinde ilk kart olan RustyFiles kartı varsayılan olarak canlı senkronize gelir; dilediğinizde diğer Cueway temalarına veya Theme Studio'ya geçebilir ve Pencere Materyali çubuğundan (Otomatik, Solid, Mica, Mica Alt, Acrylic, HyperGlass) istediğiniz materyali seçebilirsiniz.\n\nAğ: RustyFiles sürümü kendi kendine güncelleme kontrolü yapmaz veya dosya indirmez; güncellemeler tamamen rustyfiles tarafından yönetilir. İsteğe bağlı Cueway Companion tarayıcı eklentisi için yalnızca yerel 127.0.0.1:47621 WebSocket sunucusu (yalnızca eklenti kökenlerine izin vererek) çalıştırır. Harici mağaza bağlantıları yalnızca Ayarlar'da ilgili eklenti düğmesine tıkladığınızda tarayıcınızda açılır.\n\nTarayıcı oturumu taraması: Cueway, Cueway Companion olmadan açık sekmeleri algılamak için açık sekmelerin adreslerini ve başlıklarını içeren yerel Chromium (Sessions) ve Firefox/Gecko (recovery.jsonlz4) oturum dosyalarını okur. Yalnızca desteklenen sitelere ait sekmeler (veya Firefox tabanlı tarayıcılarda aktif ses çalan sekmeler) bellekte tutulur ve hiçbir tarama verisi bilgisayarınızdan dışarı gönderilmez.",
           "usage": "Cueway'i yükleyin ve Aç'a tıklayın. Medya uygulamalarınızda oynatmayı başlatın ve ana pencerede ya da tepsi açılır penceresinde kartları sürükleyerek öncelik sırasını belirleyin. Hızlı kontrol için tepsi simgesine sol tıklayın, ana panel için çift tıklayın veya kilit, uyku zamanlayıcısı ve ayarlar için sağ tıklayın. Tekil tarayıcı sekmesi kontrolü için Ayarlar > Tarayıcı Eklentisi bölümünden isteğe bağlı Cueway Companion eklentisini kurabilirsiniz. Windows başlangıcı varsayılan olarak kapalıdır ve Ayarlar > Sistem ve Başlangıç'tan etkinleştirilebilir. Ayarlar %APPDATA%\\Cueway\\cueway_state.json dosyasında saklanır ve güncellemelerde korunur."
+        },
+        "ko-KR": {
+          "summary": "원하는 플레이어에 미디어 키를 전달하고 앱 또는 브라우저 탭별로 오디오를 제어합니다.",
+          "description": "Cueway에서는 Windows 미디어 플레이어와 개별 브라우저 탭의 우선순위를 직접 지정할 수 있어 재생/일시 정지, 다음, 이전 키가 항상 원하는 플레이어를 제어하도록 할 수 있습니다. 앱별·탭별 음량 슬라이더, 세션 잠금, 스마트 오디오 덕킹(다른 플레이어가 재생 중이거나 마이크를 사용하는 통화 중 음량을 낮춤), 자동 일시 정지 및 재개, 시스템 트레이의 빠른 제어, 앱별 오디오 출력 장치 전환, 헤드폰 연결 해제 보호, 전체 화면 게임 보호, 취침 예약, 사용자 지정 전역 단축키를 제공합니다. 리소스 사용량을 줄이기 위해 .NET 10 Native AOT로 빌드되었습니다.\n\n모양: rustyfiles의 look.json을 실시간으로 따릅니다(밝은 테마, 어두운 테마, 검정 테마, 색상 팔레트, 강조색, 인터페이스 글꼴, 텍스트 크기, 지원되는 13개 언어 중 선택한 언어 및 rf-glass를 통한 Mica, Mica Alt, Acrylic, Solid, HyperGlass 재질). HyperGlass를 사용할 때 유리 레이어는 로컬 렌더링만을 위해 창 뒤의 실시간 화면을 읽으며, 화면 데이터를 저장하거나 전송하지 않습니다. 테마에서 내장 Cueway 사전 설정 또는 테마 스튜디오 팔레트로 전환하고 창 재질을 자동, Solid, Mica, Mica Alt, Acrylic, HyperGlass 중에서 선택하거나 RustyFiles 타일을 클릭해 실시간 동기화로 돌아갈 수 있습니다.\n\n네트워크: RustyFiles 버전은 자체적으로 업데이트를 확인하거나 파일을 다운로드하지 않으며, 업데이트는 오직 rustyfiles에서 관리합니다. 선택 사항인 Cueway Companion 브라우저 확장 프로그램을 위해 루프백 전용 WebSocket 서버를 127.0.0.1:47621에 바인딩하며 브라우저 확장 프로그램의 Origin(출처)만 허용합니다. 설정에서 확장 프로그램 스토어 버튼을 클릭할 때만 외부 링크를 브라우저에서 엽니다.\n\n브라우저 세션 검사: Cueway Companion 없이 열린 탭을 감지하기 위해 Cueway는 열린 탭의 URL과 제목이 포함된 로컬 Chromium(Sessions) 및 Firefox/Gecko(recovery.jsonlz4) 세션 파일을 읽습니다. 지원되는 사이트의 탭(또는 Firefox 계열 브라우저에서 실제로 오디오를 재생 중인 탭)만 메모리에 유지하며, 브라우징 데이터는 컴퓨터 밖으로 전송되지 않습니다.",
+          "usage": "Cueway를 설치한 다음 열기를 클릭하세요. 미디어 앱에서 재생을 시작하고 메인 창에서 우선순위를 재정렬하거나 시스템 트레이 팝업의 카드를 드래그하여 우선순위를 변경하세요. 트레이 아이콘을 왼쪽 클릭하면 빠른 제어 기능을 이용할 수 있고, 두 번 클릭하면 전체 패널이 열리며, 오른쪽 클릭하면 잠금, 취침 예약 및 설정을 이용할 수 있습니다. 개별 브라우저 탭을 제어하려면 설정 > 브라우저 확장 브리지 (개별 탭 제어)에서 선택 사항인 Cueway Companion을 설치할 수 있습니다. Windows 시작 시 자동 실행은 기본적으로 꺼져 있으며 설정 > 시스템 및 시작에서 활성화할 수 있습니다. 설정은 %APPDATA%\\Cueway\\cueway_state.json에 저장되며 업데이트 후에도 유지됩니다."
         }
       }
     },
@@ -1199,7 +1269,14 @@
       "usage": "Install it, then click Open. Pick a section, click any wallpaper to apply it, click \"Your wallpaper\" to restore your original one, or toggle Daily on the active section. Press F5 or R to refresh and Esc to close. Settings and cache are stored in %APPDATA%\\PerchWalls; no Run keys or shell hooks are registered, and --uninstall exits cleanly.",
       "screenshots": [
         "https://raw.githubusercontent.com/lenase0077/perchwalls/v0.1.1/assets/screenshot.png"
-      ]
+      ],
+      "locales": {
+        "ko-KR": {
+          "summary": "매일 바뀌는 9개 범주의 배경 화면, 클릭 한 번으로 복원할 수 있는 백업 및 자동 강조 색(PixelPerch 기반)",
+          "description": "PerchWalls는 Rover1218의 PixelPerch 배경 화면 모듈(MIT 라이선스)을 가벼운 네이티브 rustyfiles 추가 기능(약 0.8 MB)으로 제공합니다. 매일 바뀌는 9개 범주(차분함, 애니, Ghibli, 자연, 우주, 도시, 미니멀, 오늘, 사진)를 둘러보고, 가장 큰 모니터에 맞춰 이미지를 자동으로 자르고, 원래 배경 화면을 백업하여 클릭 한 번으로 복원할 수 있으며, 원하는 경우 매일 자동 변경을 켤 수 있습니다. rustyfiles의 look.json(테마, 색, 강조 색, 글꼴, 텍스트 크기, 13개 언어: en, es, pt-BR, de, fr, tr, ru, ja, ko, vi, hi, zh-Hans, zh-Hant)을 따르며 rf-glass를 통해 HyperGlass와 자동 Mica/Acrylic/Solid 대체 효과를 사용합니다. 탐색하거나 새로 고칠 때만 bing.com, wallhaven.cc(일반 SFW 이미지만), picsum.photos에 네트워크 요청을 보냅니다.",
+          "usage": "설치 후 열기를 누르세요. 범주를 선택하고 배경 화면을 클릭하여 적용하거나, \"내 배경 화면\"를 눌러 원래 배경 화면을 복원하거나, 현재 범주에서 매일를 켜거나 끌 수 있습니다. F5 또는 R로 새로 고침하고 Esc로 닫습니다. 설정과 캐시는 %APPDATA%\\PerchWalls에 저장합니다. Run 레지스트리 키나 셸 후크는 등록하지 않으며 --uninstall로 정상 종료합니다."
+        }
+      }
     },
     {
       "id": "rustyglow",
@@ -1227,7 +1304,14 @@
         "https://raw.githubusercontent.com/alekszbono/rustyglow/v0.2.1/assets/colours.png",
         "https://raw.githubusercontent.com/alekszbono/rustyglow/v0.2.1/assets/library.png",
         "https://raw.githubusercontent.com/alekszbono/rustyglow/v0.2.1/assets/matching.png"
-      ]
+      ],
+      "locales": {
+        "ko-KR": {
+          "summary": "메인보드와 메모리 조명의 색상 및 효과를 설정하고 하드웨어에 저장",
+          "description": "rustyglow는 MSI, ASUS, Gigabyte, ASRock 메인보드의 USB 조명 컨트롤러를 찾아 각 헤더의 색상과 효과를 설정합니다. 컨트롤러에서 지원하는 경우 하드웨어에 설정이 유지되며 창을 닫으면 아무것도 실행되지 않습니다. 사용자 지정 패널에는 36개 프리셋과 직접 만든 프리셋을 사용할 수 있습니다. 스피커에서 재생되는 소리에 반응하는 효과를 포함한 22개 실시간 효과는 rustyglow가 실행 중이어야 합니다. 소리는 측정만 하고 저장하지 않습니다. 최신 MSI 메인보드에서는 테스트를 마쳤으며 다른 제조사의 제품은 실험적 지원입니다. ENE 컨트롤러를 사용하는 DDR4 및 DDR5 메모리의 조명은 서명된 오픈소스 PawnIO 커널 드라이버가 필요합니다. 첫 실행 시 이 드라이버를 제안하고 사용자가 동의한 경우에만 Windows 권한 확인을 거쳐 설치합니다. rustyfiles의 테마, 강조 색, 글꼴, 텍스트 크기, 유리 효과 및 언어(영어, 헝가리어, 튀르키예어)를 따릅니다. 네트워크를 통해 아무것도 전송하지 않습니다. 프로그램에는 코드 서명이 없습니다.",
+          "usage": "설치 후 열기를 누르세요. 왼쪽에서 헤더를 선택한 다음 효과와 색상을 선택하세요. 조명이 즉시 변경되며 Save to hardware(하드웨어에 저장)를 누르면 모양이 유지됩니다. 프리셋과 실시간 효과를 사용하려면 rustyglow 설정에서 Custom Panel(사용자 지정 패널)을 켜세요. 메모리 조명의 색조가 다른 조명과 다르면 Memory(메모리) 페이지에서 맞추세요. 설정은 %APPDATA%\\rustyglow에 저장됩니다. 제거하면 설정, 메모리 도우미, 해당 예약 작업, 로그인 시 실행 항목 및 rustyglow에서 설치한 경우 PawnIO도 삭제됩니다."
+        }
+      }
     },
     {
       "id": "rustytouchpad",
@@ -1260,7 +1344,14 @@
         "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-tuning.png",
         "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-appearance.png",
         "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/hud-volume.png"
-      ]
+      ],
+      "locales": {
+        "ko-KR": {
+          "summary": "rustyfiles용 터치패드 제스처: 두·세·네 손가락 밀기·탭 사용자 지정, 부드러운 볼륨 및 밝기 조절, HUD 테마와 재질",
+          "description": "정밀 터치패드의 원시 HID 보고서에서 직접 제스처를 읽으며 실행기에서 두·세·네 손가락으로 탭, 두 번 탭, 네 방향 밀기(18개 슬롯)를 각각 사용자 지정할 수 있습니다. 각 슬롯에는 바탕 화면 표시, 이전 창, 다음 창, 창 최소화/최대화/닫기, PC 잠금, rustyfiles·탐색기·터미널·설정 열기 또는 화면 캡처, 탭 및 탐색 바로 가기, 편집, 미디어 키, 부드러운 볼륨/밝기 조절 등 약 40개 동작을 지정할 수 있습니다. 조정 슬라이더로 밀기 거리, 조절 단위(1~10%), 탭 시간 및 두·세·네 손가락에 공통 적용되는 두 번 탭 간격을 설정하고 축 반전과 음소거 해제 스위치를 사용할 수 있습니다. HUD 캡슐은 하단 중앙(또는 상단이나 모서리)에 표시되며 rustyfiles look.json의 실시간 모양(테마, 색, 강조 색, 글꼴, 텍스트 크기, 재질), Windows 테마 또는 밝은/어두운/검은 테마를 사용할 수 있습니다. 자동, HyperGlass, Glass, Solid, Mica, Acrylic 재질과 실시간 미리 보기도 지원합니다. 볼륨과 밝기는 동일한 캡슐을 사용합니다. rustyfiles가 셸로 실행되고 HyperIsland가 켜져 있을 때 내장 패널 밝기를 조절하면 rustyfiles 자체 HyperIsland 캡슐을 잠시 숨겨 이 캡슐만 표시합니다. 네트워크를 통해 아무것도 전송하지 않으며 관리자 권한을 요청하지 않습니다.",
+          "usage": "설치 후 열기를 누르거나 알림 영역 아이콘을 클릭하여 실행기를 여세요. Gestures(제스처) 페이지에서 두·세·네 손가락 탭, 두 번 탭, 밀기에 동작을 지정하세요. Tuning(조정)에서 거리, 조절 단위, 탭 시간을 변경하고 Appearance(모양)에서 HUD 테마, 재질, 위치를 선택하세요. General(일반)에서 Windows 시작 시 실행을 켜거나 설정을 초기화할 수 있습니다. 모든 변경 사항은 즉시 적용됩니다. 두 손가락 밀기, 두 손가락 두 번 탭, 네 손가락 두 번 탭은 동작을 지정하기 전까지 아무 동작도 하지 않으므로 기존의 두 손가락 스크롤은 계속 작동합니다. 같은 밀기 동작이 중복 실행되지 않도록 Windows의 세·네 손가락 터치패드 제스처를 '아무 작업 없음'으로 설정하세요. --uninstall은 Windows 시작 시 실행 항목과 추가 기능 자체 설정 및 로그를 제거합니다."
+        }
+      }
     }
   ]
 }
