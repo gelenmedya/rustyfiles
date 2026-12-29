@@ -1,3 +1,5 @@
+> **Historical note.** The Dock now has [six separate switches](../../crates/rf-app/src/dock/parts.rs) under the main switch.
+
 # The dock (experimental)
 
 `rustyfiles.exe --dock` puts three floating "islands" above the bottom of the primary monitor (and, with "Dock'u her ekranda göster", of every other monitor: see "A dock on every monitor"), in the spirit of a taskbar of our
@@ -1285,6 +1287,7 @@ release the icon answers by what the click did (`feedback::answer`, from `model:
 | not running, a start pending | answered, NOT started a second time | one pulse (10 % bigger and back, 240 ms) |
 | running, not in front | bring its last window forward | the same single pulse |
 | in front | minimise | a dip (4 units down and back, 220 ms) |
+| in front with other windows, `dock_click_next_window` on | bring the one used longest ago forward | the same single pulse |
 | a start that failed | | one shake (3 swings dying away, 360 ms), and a red mark under the icon for 1.6 s (all that is left with animations off) |
 
 The starting mark ends when the app's first window is in the task list (`MiddleIsland::apply` looks at it each time the items change),
@@ -1502,7 +1505,7 @@ dock floats over Explorer's).
   before.
 * **Sağ tık menüsünde gösterilenler** / Shown in the right-click menu. One chip for each row of that menu; everything is shown by default
   (`dock_app_menu_hidden`, the names of the hidden rows: `admin`, `location`, `dock_pin`, `start_pin`, `properties`, `monitor`, `fit`,
-  `close`, `end_task`). The app's name always stays, and so do the lines of its jump list. An app whose rows are all hidden keeps them.
+  `end_task`, `close`). The app's name always stays, and so do the lines of its jump list. An app whose rows are all hidden keeps them.
 * **Adalar arasındaki boşlukta Dock menüsü** / Dock menu in the gap between islands. Off by default (`dock_gap_menu`). On: a right
   click between two islands, or between the dock and the edge it stands at, opens the Dock's menu instead of the desktop's (see "A
   right click between the islands").

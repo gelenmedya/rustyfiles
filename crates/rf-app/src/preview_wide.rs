@@ -26,7 +26,9 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
 
-        let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
+        // (the page of an HTML file, not its text beside it)
+        let page = handler && html_page_for(true, &e);
+        let text = self.text.as_ref().filter(|(tp, _)| *tp == path && !page).map(|(_, t)| t.clone());
         let has_extra = self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {
@@ -154,10 +156,9 @@ impl Preview {
                     .flex_shrink_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(full_name.clone())
+                    .map(|d| crate::rtl::cut_name(d, full_name.clone()))
                     .when(cut, |d| d.tooltip(move |_, cx| rf_ui::tooltip::text(&full_name, cx))),
             )
             .child(h_flex().gap(px(pp::PROP_COL_GAP)).items_start().children(columns))
@@ -172,14 +173,17 @@ impl Preview {
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
                     .border_1()
                     .border_color(p.border)
                     .text_xs()
+                    .when(self.shows_downloaded_note(&path), |d| d.child(div().pb_1().child(downloaded_note(&p))))
                     .map(|d| match text {
                         PreviewText::Markdown(doc) => doc.in_pane(d, window),
+                        PreviewText::Office(t) => d.child(office_text("pv-md-office", &t, is_sheet(&e), &p, window, cx)),
                         PreviewText::Plain(t) => d.font_family("Cascadia Mono").text_color(p.text_secondary)
                             .child(code_text(&t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
                     })
@@ -189,7 +193,7 @@ impl Preview {
             self.extra
                 .as_ref()
                 .filter(|(xp, _)| *xp == path)
-                .map(|(_, x)| div().flex_1().min_w_0().h_full().overflow_hidden().child(render_extra_sized(&p, x, true)).into_any_element())
+                .map(|(_, x)| div().flex_1().min_w_0().h_full().overflow_hidden().child(render_extra_sized(&p, x, &self.folder, &self.tree, &path, true, cx)).into_any_element())
         };
 
         // ---- the actions column at the right (wide panes only)

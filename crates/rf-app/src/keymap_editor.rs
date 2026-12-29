@@ -15,7 +15,7 @@ impl Global for KeyCapture {}
 const MODIFIER_KEYS: [&str; 6] = ["control", "shift", "alt", "platform", "function", ""];
 
 /// GPUI keystroke string (`ctrl-shift-k`) from a keystroke, or `None` for a modifier-only press.
-fn keys_of(k: &Keystroke) -> Option<String> {
+pub(crate) fn keys_of(k: &Keystroke) -> Option<String> {
     if MODIFIER_KEYS.contains(&k.key.as_str()) {
         return None;
     }
@@ -55,6 +55,9 @@ pub fn pretty(keys: &str) -> String {
     if is_cleared(keys) {
         return "—".into();
     }
+    if keys == rf_win::hotkey::DOUBLE_CTRL {
+        return "Ctrl, Ctrl".into();
+    }
     // "ctrl--" means Ctrl + minus: keep the trailing '-' as the key
     if let Some(mods) = keys.strip_suffix("--") {
         let head = pretty(mods);
@@ -79,7 +82,9 @@ pub fn pretty(keys: &str) -> String {
 /// Installs the interceptor once at startup.
 pub fn init(cx: &mut App) {
     cx.set_global(KeyCapture::default());
-    cx.intercept_keystrokes(|ev, window, cx| {
+    // when Ctrl was last tapped while HyperSearch's shortcut is recorded
+    let tapped = std::cell::Cell::new(None::<std::time::Instant>);
+    cx.intercept_keystrokes(move |ev, window, cx| {
         let Some((action, started)) = cx.global::<KeyCapture>().0.clone() else { return };
         let quick_search = action == crate::quick_search::CAPTURE_ACTION;
         let usb_stop = action == crate::usb_hotkey::CAPTURE_ACTION;
@@ -102,11 +107,35 @@ pub fn init(cx: &mut App) {
             window.refresh();
             return;
         }
+        if action == crate::quick_search::PREVIEW_CAPTURE {
+            // the keys of the preview in HyperSearch: a setting, used in that window only; Delete or Backspace alone takes them away
+            let clear = matches!(ev.keystroke.key.as_str(), "delete" | "backspace") && !ev.keystroke.modifiers.modified();
+            let Some(keys) = (if clear { Some(String::new()) } else { keys_of(&ev.keystroke).filter(|k| crate::quick_search::preview_can_have(k)) }) else { return };
+            cx.global_mut::<KeyCapture>().0 = None;
+            crate::settings::update(cx, |s| s.quick_search_preview_keys = keys);
+            window.refresh();
+            return;
+        }
         // Delete or Backspace alone: the command keeps no shortcut at all (not for a global hotkey's); one that has none gets the
         // key itself (issue 6080)
         let none = has_no_keys(&action, cx.global::<crate::settings::Settings>().keybindings.keys_of(&action));
         let clear = !quick_search && !usb_stop && !none && matches!(ev.keystroke.key.as_str(), "delete" | "backspace") && !ev.keystroke.modifiers.modified();
-        let Some(keys) = (if clear { Some(cleared_key(&action)) } else { keys_of(&ev.keystroke) }) else { return };
+        // Ctrl twice is a shortcut for HyperSearch alone (Windows' hotkeys take no modifier by itself, and only its one is heard in
+        // another way). More time than when it is used: the keys are being tried out here
+        let taps = tapped.take().filter(|t| *t > started && t.elapsed() < std::time::Duration::from_millis(800));
+        let ctrl = cfg!(windows) && quick_search && ev.keystroke.key == "control";
+        let twice = ctrl && taps.is_some();
+        if ctrl && !twice {
+            tapped.set(Some(std::time::Instant::now()));
+        }
+        let recorded = if clear {
+            Some(cleared_key(&action))
+        } else if twice {
+            Some(rf_win::hotkey::DOUBLE_CTRL.to_string())
+        } else {
+            keys_of(&ev.keystroke)
+        };
+        let Some(keys) = recorded else { return };
         cx.global_mut::<KeyCapture>().0 = None;
         if quick_search {
             // the quick search's global shortcut: a setting, not an action binding
@@ -678,5 +707,6 @@ mod tests {
         assert_eq!(pretty("alt-f4"), "Alt+F4");
         assert_eq!(pretty("ctrl-pageup"), "Ctrl+Pageup");
         assert_eq!(pretty("ctrl--"), "Ctrl+-");
+        assert_eq!(pretty(rf_win::hotkey::DOUBLE_CTRL), "Ctrl, Ctrl");
     }
 }

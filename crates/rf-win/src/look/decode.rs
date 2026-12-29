@@ -105,6 +105,26 @@ fn exif_fields(raw: &[u8], default_orientation: u8) -> (u8, Vec<(String, String)
     (orientation, fields)
 }
 
+/// Whether the bytes are a Targa picture. The format has no signature, so the reader above never knew one and a `.tga` file could not be
+/// opened at all: its header is told by numbers that fit together, or by the footer that newer files have.
+fn is_tga(b: &[u8]) -> bool {
+    if b.ends_with(b"TRUEVISION-XFILE.\0") {
+        return true;
+    }
+    let Some(h) = b.first_chunk::<18>() else { return false };
+    let (kind, side, depth) = (h[2], |i: usize| usize::from(u16::from_le_bytes([h[i], h[i + 1]])), h[16]);
+    let (mapped, map) = (matches!(kind, 1 | 9), side(5) * usize::from(h[7]).div_ceil(8));
+    let pixels = side(12) * side(14);
+    let whole = 18 + usize::from(h[0]) + map + pixels * usize::from(depth).div_ceil(8);
+    matches!(kind, 1..=3 | 9..=11)
+        && h[1] == u8::from(mapped)
+        && mapped == (map > 0)
+        && if matches!(kind, 2 | 10) { matches!(depth, 15 | 16 | 24 | 32) } else { matches!(depth, 8 | 16) }
+        && h[17] & 0xc0 == 0
+        && pixels > 0
+        && (kind > 3 || b.len() >= whole)
+}
+
 /// The sRGB byte of a linear light value. Below 0 and "not a number" are black, 1 and above (a lamp, the sky) are white.
 ///
 /// WHY a table: a 4K frame has 25 million samples and `powf` takes several times as long as reading the file. The table is indexed by
@@ -131,22 +151,58 @@ fn srgb_byte(v: f32) -> u8 {
     }
 }
 
+/// The byte of an alpha from 0 to 1, the same as `(a * 255.).round()` gives.
+///
+/// WHY not `round`: in the C runtime we build in it is a slow call, and a 4K picture has 8 million alphas.
+fn alpha_byte(a: f32) -> u8 {
+    // (half itself would take the number just below a half up)
+    const HALF: f32 = 0.5f32.next_down();
+    (a.clamp(0., 1.) * 255. + HALF) as u8
+}
+
 /// OpenEXR and Radiance pictures keep light as it is (linear), the screen wants sRGB: put on it unchanged, a render looks far too
 /// dark. An EXR's colours are also already multiplied by its alpha, which our pictures are not.
 fn linear_to_srgb(img: DynamicImage) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
-    let mut put = |r: f32, g: f32, b: f32, a: f32| {
-        out.extend_from_slice(&[srgb_byte(r), srgb_byte(g), srgb_byte(b), (a.clamp(0., 1.) * 255.).round() as u8]);
+    let mut put = |r: f32, g: f32, b: f32, a: u8| {
+        out.extend_from_slice(&[srgb_byte(r), srgb_byte(g), srgb_byte(b), a]);
     };
     match &img {
-        DynamicImage::ImageRgb32F(img) => img.pixels().for_each(|p| put(p[0], p[1], p[2], 1.)),
+        DynamicImage::ImageRgb32F(img) => img.pixels().for_each(|p| put(p[0], p[1], p[2], 255)),
         DynamicImage::ImageRgba32F(img) => img.pixels().for_each(|p| {
-            let k = if p[3] > 0. && p[3] < 1. { 1. / p[3] } else { 1. };
-            put(p[0] * k, p[1] * k, p[2] * k, p[3]);
+            // (a glow or a flame has colour where its alpha is little or nothing: it adds light and covers nothing. Our pictures can
+            // only cover, so it covers as much as it shines)
+            let a = p[3].max(p[0]).max(p[1]).max(p[2]).clamp(0., 1.);
+            let k = if a > 0. { 1. / a } else { 1. };
+            put(p[0] * k, p[1] * k, p[2] * k, alpha_byte(a));
         }),
         _ => return img.into_rgba8(),
     }
+    RgbaImage::from_raw(w, h, out).expect("four bytes were written for every pixel")
+}
+
+/// The picture as RGBA, eight bits a channel. `image` has no direct way from grey to colour: it turns every channel into a float,
+/// rounds it and turns it back, which took longer than the decoding itself (a grey 8192 x 8192 JPEG: 411 ms after 124 ms of
+/// decoding). The bytes are the same.
+fn rgba8(img: DynamicImage) -> RgbaImage {
+    fn spread<const N: usize, T: Copy>(from: &[T], pixel: impl Fn(&[T; N]) -> [u8; 4]) -> Vec<u8> {
+        let from = from.as_chunks::<N>().0;
+        let mut out = vec![255; from.len() * 4];
+        for (to, from) in out.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            *to = pixel(from);
+        }
+        out
+    }
+    let high = |v: u16| ((u32::from(v) + 128) / 257) as u8;
+    let (w, h) = (img.width(), img.height());
+    let out = match &img {
+        DynamicImage::ImageLuma8(i) => spread(i.as_raw(), |&[g]| [g, g, g, 255]),
+        DynamicImage::ImageLumaA8(i) => spread(i.as_raw(), |&[g, a]| [g, g, g, a]),
+        DynamicImage::ImageLuma16(i) => spread(i.as_raw(), |&[g]| [high(g), high(g), high(g), 255]),
+        DynamicImage::ImageLumaA16(i) => spread(i.as_raw(), |&[g, a]| [high(g), high(g), high(g), high(a)]),
+        _ => return img.into_rgba8(),
+    };
     RgbaImage::from_raw(w, h, out).expect("four bytes were written for every pixel")
 }
 
@@ -249,10 +305,16 @@ fn with_image_crate_frames(
 ) -> anyhow::Result<Decoded> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(decode_limits());
+    if reader.format().is_none() && is_tga(bytes) {
+        reader.set_format(image::ImageFormat::Tga);
+    }
     let format = reader.format().ok_or_else(|| anyhow!("unknown format"))?;
     if animate && let Some(frames) = animated(bytes, format, max_side) {
         let (width, height) = (frames[0].0.width, frames[0].0.height);
         return Ok(Decoded { source: DecodedSource::Image, frames, orientation: 1, exif: Vec::new(), width, height });
+    }
+    if format == image::ImageFormat::OpenExr {
+        super::exr_strips::check(bytes)?;
     }
     let mut dec = reader.into_decoder()?;
     let (orientation, exif) = dec.exif_metadata().ok().flatten().map(|r| exif_fields(&r, default_orientation)).unwrap_or((default_orientation, Vec::new()));
@@ -268,7 +330,12 @@ fn with_image_crate_frames(
     let img = orient(DynamicImage::from_decoder(dec)?, orientation);
     let (width, height) = (img.width(), img.height());
     let linear = matches!(format, image::ImageFormat::OpenExr | image::ImageFormat::Hdr);
-    let mut fitted = resize(if linear { linear_to_srgb(img) } else { img.into_rgba8() }, max_side);
+    let mut whole = if linear { linear_to_srgb(img) } else { rgba8(img) };
+    // Some programs write a TGA with a fourth byte that they leave at 0: a picture nobody could see is not what they meant.
+    if format == image::ImageFormat::Tga && whole.pixels().all(|p| p[3] == 0) {
+        whole.pixels_mut().for_each(|p| p[3] = 255);
+    }
+    let mut fitted = resize(whole, max_side);
     if let Some(profile) = profile {
         // Only transform the fitted pixels. A broken profile still leaves a usable picture.
         let (w, h) = fitted.dimensions();
@@ -340,6 +407,24 @@ fn svg_sized(bytes: &[u8], max_side: u32, exact: bool) -> anyhow::Result<Decoded
     Ok(Decoded { source: DecodedSource::Image, frames: vec![(Bgra { width: pw, height: ph, data }, 0)], orientation: 1, exif: Vec::new(), width: w.round() as u32, height: h.round() as u32 })
 }
 
+/// A TIFF for viewing, through Windows' codec, as in the preview pane; `None` for every other file, and for a TIFF Windows does not
+/// read. WHY not the image crate first, as for other pictures: it leaves the color profile and the orientation to its caller, and its
+/// TIFF reader (tiff 0.11.3) turns a picture with an alpha channel of its own, stored with a predictor, into colored stripes.
+fn tiff(path: &Path, max_side: u32) -> Option<Decoded> {
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if reader.format() != Some(image::ImageFormat::Tiff) {
+        return None;
+    }
+    // (a kind the image crate does not know, as Lab, is shown as Windows gives it)
+    let transparent = reader.into_decoder().map_or(true, |header| header.color_type().has_alpha());
+    let (mut picture, (width, height)) = crate::pane_picture::decode_sized(path, max_side).ok()?;
+    if !transparent {
+        // Windows takes an alpha channel of its own (a selection saved in Photoshop) for transparency.
+        picture.data.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    }
+    Some(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(picture, 0)], orientation: 1, exif: Vec::new(), width, height })
+}
+
 /// Windows Imaging Component: kurulu codec'ler (HEIC, AVIF, JXL, JPEG XR, kamera RAW…).
 fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     use windows::Win32::Foundation::GENERIC_READ;
@@ -368,6 +453,34 @@ fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
         conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
         Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(Bgra { width: nw, height: nh, data }, 0)], orientation: 1, exif: Vec::new(), width: fw, height: fh })
     }
+}
+
+/// Why a JPEG XL picture cannot be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JxlProblem {
+    /// Windows has no JPEG XL codec that works: it comes from the Microsoft Store.
+    NoCodec,
+    /// Not a JPEG XL picture, a damaged one, or a file that cannot be opened.
+    Unreadable,
+}
+
+/// A JPEG XL picture through Windows' codec alone, its longest side at most `max_side`: never the shell's small thumbnail in its place.
+pub fn decode_jxl(path: &Path, max_side: u32) -> Result<Bgra, JxlProblem> {
+    let failed = match wic(path, max_side) {
+        Ok(d) => return d.frames.into_iter().next().map(|(b, _)| b).ok_or(JxlProblem::Unreadable),
+        Err(e) => e,
+    };
+    log::warn!("jpeg xl: {}: {failed:#}", path.display());
+    let whole_header = std::fs::File::open(path).ok().and_then(|f| jxl_size(&mut std::io::BufReader::new(f))).is_some();
+    Err(jxl_problem(failed.downcast_ref::<windows::core::Error>().map(|e| e.code()), whole_header))
+}
+
+/// Windows lists a JPEG XL decoder that does not start until its extension is installed; a Windows without it finds none for the file.
+/// It finds none for a file that is no JPEG XL picture either, so the file's own header has the last word.
+fn jxl_problem(code: Option<windows::core::HRESULT>, whole_header: bool) -> JxlProblem {
+    use windows::Win32::Foundation::{WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND};
+    let no_decoder = code.is_some_and(|c| c == WINCODEC_ERR_COMPONENTINITIALIZEFAILURE || c == WINCODEC_ERR_COMPONENTNOTFOUND);
+    if no_decoder && whole_header { JxlProblem::NoCodec } else { JxlProblem::Unreadable }
 }
 
 /// Kamera RAW dosyasının içine gömülü en büyük JPEG önizleme.
@@ -637,7 +750,11 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
         if let Ok(r) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
             if let Ok(mut d) = r.into_decoder() {
                 let (w, h) = d.dimensions();
-                let o = d.exif_metadata().ok().flatten().map_or(1, |raw| exif_fields(&raw, 1).0);
+                // (a TIFF has no EXIF block here; its orientation is one of its own tags)
+                let o = match d.exif_metadata().ok().flatten() {
+                    Some(raw) => exif_fields(&raw, 1).0,
+                    None => d.orientation().map_or(1, |o| o.to_exif()),
+                };
                 return Some(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
             }
         }
@@ -672,7 +789,13 @@ pub(crate) fn web_picture_size(path: &Path) -> Option<(u32, u32)> {
 /// A JPEG XL picture's size as shown (width, height): from the codestream's SizeHeader and the orientation in its ImageMetadata
 /// (ISO/IEC 18181-1), in a bare codestream or inside the box container (`jxlc`, or the first `jxlp`). None for anything else.
 fn jxl_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
+    jxl_header(r).map(|(size, _)| size)
+}
+
+pub(crate) fn jxl_header<R: Read + Seek>(r: &mut R) -> Option<((u32, u32), Option<(u8, bool)>)> {
     let mut sig = [0u8; 12];
+    let mut b = [0u8; 48];
+    let mut limit = b.len();
     r.read_exact(&mut sig[..2]).ok()?;
     let start = if sig[..2] == [0xff, 0x0a] {
         0
@@ -695,21 +818,24 @@ fn jxl_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
                 size = u64::from_be_bytes(l);
                 head = 16;
             }
-            match &h[4..8] {
-                b"jxlc" => found = Some(at + head),
-                b"jxlp" => found = Some(at + head + 4),
-                _ => {}
-            }
-            if found.is_some() || size < head {
+            if matches!(&h[4..8], b"jxlc" | b"jxlp") {
+                if &h[4..8] == b"jxlp" {
+                    let mut index = [0; 4];
+                    r.read_exact(&mut index).ok()?;
+                    if u32::from_be_bytes(index) & 0x7fff_ffff != 0 { return None; }
+                    head += 4;
+                }
+                if size != 0 { limit = size.checked_sub(head)?.min(limit as u64) as usize; }
+                found = Some(at.checked_add(head)?);
                 break;
             }
-            at += size;
+            if size < head { return None; }
+            at = at.checked_add(size)?;
         }
         found?
     };
-    let mut b = [0u8; 24];
     r.seek(SeekFrom::Start(start)).ok()?;
-    let n = r.read(&mut b).ok()?;
+    let n = r.read(&mut b[..limit]).ok()?;
     if n < 4 || b[..2] != [0xff, 0x0a] {
         return None;
     }
@@ -742,11 +868,51 @@ fn jxl_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
         }
     };
     // ImageMetadata: all_default, then extra_fields, then the orientation (1-8) if there are extra fields
-    let orientation = match bits(1) {
-        Some(0) if bits(1) == Some(1) => bits(3).map_or(1, |o| o + 1),
-        _ => 1,
+    let default = bits(1);
+    let extra = default == Some(0) && bits(1) == Some(1);
+    let orientation = if extra { bits(3).unwrap_or(0) + 1 } else { 1 };
+    let size = if orientation > 4 { (h, w) } else { (w, h) };
+    let depth = match default {
+        Some(1) => Some((8, false)),
+        Some(0) => jxl_sample_bits(&mut bits, extra),
+        _ => None,
     };
-    Some(if orientation > 4 { (h, w) } else { (w, h) })
+    Some((size, depth))
+}
+
+fn jxl_sample_bits(mut bits: impl FnMut(usize) -> Option<u32>, extra: bool) -> Option<(u8, bool)> {
+    // Skip optional intrinsic size, preview and animation before BitDepth.
+    if extra {
+        for preview in [false, true] {
+            if bits(1)? == 0 { continue; }
+            let small = bits(1)? != 0;
+            for axis in 0..2 {
+                if axis == 1 && bits(3)? != 0 { break; }
+                let width = match (preview, small) {
+                    (false, true) => 5,
+                    (false, false) => [9, 13, 18, 30][bits(2)? as usize],
+                    (true, true) => [0, 0, 5, 9][bits(2)? as usize],
+                    (true, false) => [6, 8, 10, 12][bits(2)? as usize],
+                };
+                bits(width)?;
+            }
+        }
+        if bits(1)? != 0 {
+            for widths in [[0, 0, 10, 30], [0, 0, 8, 10], [0, 3, 16, 32]] {
+                let width = widths[bits(2)? as usize];
+                bits(width)?;
+            }
+            bits(1)?;
+        }
+    }
+    let float = bits(1)? != 0;
+    let code = bits(2)? as usize;
+    let depth = if code == 3 { 1 + bits(6)? } else if float { [32, 16, 24][code] } else { [8, 10, 12][code] };
+    if float {
+        let exp = bits(4)? + 1;
+        if !(2..=8).contains(&exp) || !(2..=23).contains(&depth.checked_sub(exp + 1)?) { return None; }
+    } else if depth > 31 { return None; }
+    Some((depth as u8, float))
 }
 
 /// Resmi tam çözünürlükte (en uzun kenar en çok `max_side`) çözer; sırayla dener.
@@ -826,6 +992,31 @@ fn orient_raw_wic(mut decoded: Decoded, orientation: u8, preview_size: Option<(u
     Ok(decoded)
 }
 
+/// One frame per side. Use the pane's orientation and colour handling for ordinary photos.
+/// Large TIFFs can go straight through WIC without reading the entire file into a buffer.
+pub fn comparison_picture(path: &Path, size: u32) -> Option<Bgra> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !is_raw(&ext) {
+        if crate::pane_picture::handles(path) {
+            return crate::pane_picture::decode(path, size).ok();
+        }
+        return own_picture_thumbnail(path, size);
+    }
+
+    // Prefer the camera preview. If unavailable, try the installed codec without
+    // buffering the whole RAW or mistaking a shell icon for a photograph.
+    if ext == "cr3" {
+        if let Some(b) = crate::embedded_thumb::thumbnail(path, size) {
+            return Some(b);
+        }
+    } else if let Some(d) = decode_raw_preview(path, size) {
+        return d.frames.into_iter().next().map(|(b, _)| b);
+    }
+    let orientation = raw_container_orientation(path).unwrap_or(1);
+    let d = orient_raw_wic(wic(path, size).ok()?, orientation, None).ok()?;
+    d.frames.into_iter().next().map(|(b, _)| b)
+}
+
 /// A picture's thumbnail from our own decoders alone, its longer side at most `size`, turned upright: for when the shell gives none.
 ///
 /// Bounded on purpose (a private security report, 2026-12-15): this runs for every row of a folder nobody clicked in, so a file is
@@ -834,9 +1025,36 @@ pub(crate) fn own_picture_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     if std::fs::metadata(path).ok()?.len() > OWN_THUMBNAIL_MAX_FILE {
         return None;
     }
+    // (upright and in its own colours, which the image crate leaves out for a TIFF)
+    if crate::thumbs::is_tiff(path) && let Some(d) = tiff(path, size) {
+        return d.frames.into_iter().next().map(|(b, _)| b);
+    }
     let bytes = std::fs::read(path).ok()?;
     let decoded = with_image_crate_frames(&bytes, size, 1, shrink, false, false).or_else(|_| wic(path, size)).ok()?;
     decoded.frames.into_iter().next().map(|(b, _)| b)
+}
+
+/// The same from a picture's bytes, such as the cover inside a video.
+pub(crate) fn picture_of_bytes(bytes: &[u8], size: u32) -> Option<Bgra> {
+    let decoded = with_image_crate_frames(bytes, size, 1, shrink, false, false).ok()?;
+    decoded.frames.into_iter().next().map(|(b, _)| b)
+}
+
+/// Windows' thumbnail of a TIFF, turned as the file's orientation says. Only the file's header is read.
+pub(crate) fn tiff_upright(path: &Path, picture: Bgra) -> Bgra {
+    let Some(orientation @ 2..=8) = raw_container_orientation(path) else { return picture };
+    // (should a Windows turn it itself: a picture that stands where the file's lies is upright already)
+    if orientation >= 5
+        && image::image_dimensions(path).is_ok_and(|(w, h)| w != h && w.cmp(&h) == picture.height.cmp(&picture.width))
+    {
+        return picture;
+    }
+    let Bgra { width, height, data } = picture;
+    // (the channels' order does not matter for turning)
+    let Some(image) = RgbaImage::from_raw(width, height, data) else { return Bgra { width: 0, height: 0, data: Vec::new() } };
+    let image = orient(DynamicImage::ImageRgba8(image), orientation).into_rgba8();
+    let (width, height) = image.dimensions();
+    Bgra { width, height, data: image.into_raw() }
 }
 
 /// The largest picture file our own decoders make a thumbnail of (a 100-megapixel JPEG or a layered TIFF fits; beyond it the row
@@ -874,6 +1092,10 @@ fn decode_full_with_orientation(
         {
             return Ok(decoded);
         }
+    }
+    // (never for the converter, which gets the picture's own samples)
+    if shell_fallback.is_some() && matches!(ext.as_str(), "tif" | "tiff") && let Some(d) = tiff(path, max_side) {
+        return Ok(d);
     }
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
     if ext == "svg" || ext == "svgz" {
@@ -917,6 +1139,44 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    /// Every grey there is, with its alpha running the other way: the direct way gives the bytes `image` gives.
+    #[test]
+    fn grey_pictures_become_the_colours_image_makes_of_them() {
+        use image::DynamicImage;
+        let g8: Vec<u8> = (0..=255).collect();
+        let g16: Vec<u16> = (0..=65535).collect();
+        let la8 = g8.iter().flat_map(|&g| [g, 255 - g]).collect();
+        let la16 = g16.iter().flat_map(|&g| [g, 65535 - g]).collect();
+        for img in [
+            DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(16, 16, g8).unwrap()),
+            DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(16, 16, la8).unwrap()),
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(256, 256, g16).unwrap()),
+            DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(256, 256, la16).unwrap()),
+        ] {
+            let kind = img.color();
+            assert!(super::rgba8(img.clone()) == img.into_rgba8(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_jpeg_xl_codec_is_told_from_a_damaged_file() {
+        use super::{JxlProblem::*, jxl_problem};
+        use windows::Win32::Foundation::{E_FAIL, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE as NOT_STARTED, WINCODEC_ERR_COMPONENTNOTFOUND as NOT_FOUND};
+        for code in [NOT_STARTED, NOT_FOUND] {
+            assert_eq!(jxl_problem(Some(code), true), NoCodec);
+            assert_eq!(jxl_problem(Some(code), false), Unreadable, "no JPEG XL picture: a codec would not help");
+        }
+        assert_eq!(jxl_problem(Some(E_FAIL), true), Unreadable, "the codec is there and gave up on the file");
+        assert_eq!(jxl_problem(None, true), Unreadable);
+        // through Windows, with or without the codec
+        let file = std::env::temp_dir().join(format!("rf-broken-{}.jxl", std::process::id()));
+        std::fs::write(&file, b"not a picture").unwrap();
+        let read = super::decode_jxl(&file, 256).err();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read, Some(Unreadable));
+        assert_eq!(super::decode_jxl(&file, 256).err(), Some(Unreadable), "a file that is gone");
+    }
+
     /// 54 bytes that ask for 65,535 x 2,147,483,647 pixels: an error, where the program ended before.
     #[test]
     fn a_header_that_asks_for_terabytes_is_an_error() {
@@ -970,6 +1230,10 @@ mod tests {
     /// JPEG XL codec (the picture then came from a thumbnail handler and the window stayed at 800 × 600).
     #[test]
     fn a_jpeg_xl_header_gives_the_picture_size() {
+        let rgb16 = [0xff, 0x0a, 0xc2, 0xa9, 0xa8, 0xfa, 0xe3, 0x27, 0x21, 0x93, 0x0b, 0x01];
+        assert_eq!(super::jxl_header(&mut std::io::Cursor::new(rgb16)), Some(((8150, 5433), Some((16, false)))));
+        assert_eq!(super::jxl_header(&mut std::io::Cursor::new(&rgb16[..7])), Some(((8150, 5433), None)));
+        assert_eq!(super::jxl_header(&mut std::io::Cursor::new([0xff, 0x0a, 0xff, 0x03])), Some(((512, 256), Some((8, false)))));
         use super::jxl_size;
         use std::io::Cursor;
         // bare codestreams made by our own encoder (rf-jxl): 1234 × 567, 64 × 64
@@ -1232,6 +1496,177 @@ mod tests {
         assert!(unconverted.frames[0].0.data[2].abs_diff(128) <= 1);
     }
 
+    /// An 8-bit RGB TIFF of `w` by 2 pixels, with `extra` tags (number, type, values), ordered by the tag's number.
+    fn tiff_file(w: u16, samples: u16, pixels: &[u8], extra: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+        let short = |v: u16| v.to_le_bytes().to_vec();
+        let mut tags = vec![
+            (256, 3, short(w)),
+            (257, 3, short(2)),
+            (258, 3, short(8).repeat(samples as usize)),
+            (259, 3, short(1)),
+            (262, 3, short(2)),
+            (273, 4, 8u32.to_le_bytes().to_vec()),
+            (277, 3, short(samples)),
+            (278, 3, short(2)),
+            (279, 4, (pixels.len() as u32).to_le_bytes().to_vec()),
+        ];
+        tags.retain(|t| extra.iter().all(|e| e.0 != t.0));
+        tags.extend(extra.iter().cloned());
+        tags.sort_by_key(|t| t.0);
+        let mut data = pixels.to_vec();
+        let mut entries = Vec::new();
+        for (tag, kind, value) in tags {
+            let size = match kind {
+                3 => 2,
+                4 => 4,
+                _ => 1,
+            };
+            entries.extend(tag.to_le_bytes().into_iter().chain(kind.to_le_bytes()).chain((value.len() as u32 / size).to_le_bytes()));
+            if value.len() <= 4 {
+                entries.extend(value.iter().copied().chain([0; 4]).take(4));
+            } else {
+                data.resize(data.len().next_multiple_of(2), 0);
+                entries.extend((8 + data.len() as u32).to_le_bytes());
+                data.extend(value);
+            }
+        }
+        data.resize(data.len().next_multiple_of(2), 0);
+        let mut file = b"II\x2a\0".to_vec();
+        file.extend((8 + data.len() as u32).to_le_bytes());
+        file.extend(data);
+        file.extend((entries.len() as u16 / 12).to_le_bytes());
+        file.extend(entries);
+        file.extend([0; 4]);
+        file
+    }
+
+    /// DirectLook shows a TIFF as the preview pane does; the converter goes on getting the pixels as they are in the file.
+    #[test]
+    fn a_tiff_is_shown_upright_in_its_own_colours() {
+        let dir = std::env::temp_dir().join(format!("rf-look-tiff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.tif");
+        let rgb = |d: &Decoded| d.frames[0].0.data.chunks_exact(4).map(|p| [p[2], p[1], p[0], p[3]]).collect::<Vec<_>>();
+        let pixels: Vec<u8> = (0..18).map(|v| v * 10).collect();
+        let px = |i: u8| [i * 30, i * 30 + 10, i * 30 + 20, 255];
+
+        // orientation 6: a quarter turn to the right
+        std::fs::write(&path, tiff_file(3, 3, &pixels, &[(274, 3, vec![6, 0])])).unwrap();
+        let shown = decode_full(&path, 64).unwrap();
+        assert_eq!((shown.width, shown.height, dimensions(&path)), (2, 3, Some((2, 3))));
+        assert_eq!(rgb(&shown), [3, 0, 4, 1, 5, 2].map(px));
+        let whole = decode_whole(&path).unwrap();
+        assert_eq!((whole.width, whole.height), (3, 2));
+        assert_eq!(rgb(&whole), [0, 1, 2, 3, 4, 5].map(px));
+
+        // a linear profile: half the light is 188
+        let png = png::Decoder::new(Cursor::new(include_bytes!("../../tests/data/linear16.png"))).read_info().unwrap();
+        let profile = png.info().icc_profile.as_ref().unwrap().to_vec();
+        std::fs::write(&path, tiff_file(3, 3, &[128; 18], &[(34675, 7, profile.clone())])).unwrap();
+        assert!(rgb(&decode_full(&path, 64).unwrap()).iter().all(|p| p[0].abs_diff(188) <= 2 && p[3] == 255));
+        assert!(rgb(&decode_whole(&path).unwrap()).iter().all(|p| *p == [128, 128, 128, 255]));
+
+        // floating point numbers (339: 3) are linear light, unless a profile gives them a curve: here gamma 2, half is 0.25 of the light
+        let mut curved = profile.clone();
+        [464, 480, 496].map(|at| curved[at] = 2);
+        let (single, half) = (0.5f32.to_le_bytes().repeat(18), 0x3800u16.to_le_bytes().repeat(18));
+        for (pixels, bits, profile, gray) in
+            [(&single, 32, None, 188), (&single, 32, Some(&profile), 188), (&single, 32, Some(&curved), 137), (&half, 16, Some(&profile), 188)]
+        {
+            let mut tags = vec![(258, 3, [bits, 0].repeat(3)), (339, 3, [3, 0].repeat(3))];
+            tags.extend(profile.map(|p| (34675, 7, p.clone())));
+            std::fs::write(&path, tiff_file(3, 3, pixels, &tags)).unwrap();
+            let shown = rgb(&decode_full(&path, 64).unwrap());
+            assert!(shown.iter().all(|p| p[0].abs_diff(gray) <= 2 && p[3] == 255), "{bits} bits, {gray}: {shown:?}");
+        }
+
+        // a small file that says it is 1,000,000 x 300 (every row is the same four bytes, 32773: packed runs): memory is set aside for
+        // the size on the screen, not for that one (4 GB in floats)
+        let long = |v: u32| v.to_le_bytes().to_vec();
+        let tags = [
+            (256, 4, long(1_000_000)), (257, 4, long(300)), (258, 3, [32, 0].repeat(3)), (259, 3, 32773u16.to_le_bytes().to_vec()),
+            (273, 4, long(8).repeat(300)), (278, 4, long(1)), (279, 4, long(4).repeat(300)), (339, 3, [3, 0].repeat(3)), (34675, 7, curved),
+        ];
+        std::fs::write(&path, tiff_file(3, 3, &[0x81, 0, 0x81, 0], &tags)).unwrap();
+        let shown = crate::pane_picture::decode(&path, 1024).unwrap();
+        assert_eq!((shown.width, shown.height), (1024, 1));
+
+        // an alpha channel of its own (338: 0), each pixel stored as the difference from the one before it (317: 2)
+        let mut rows = Vec::new();
+        for row in pixels.chunks(9) {
+            let row: Vec<u8> = row.chunks(3).enumerate().flat_map(|(i, p)| [p[0], p[1], p[2], 90 * i as u8]).collect();
+            rows.extend((0..12).map(|i| if i < 4 { row[i] } else { row[i].wrapping_sub(row[i - 4]) }));
+        }
+        // (deflate, in one block that is only stored)
+        let (a, b) = rows.iter().fold((1u32, 0u32), |(a, b), v| ((a + u32::from(*v)) % 65521, (b + a + u32::from(*v)) % 65521));
+        let mut stored = vec![0x78, 1, 1, 24, 0, !24, 0xff];
+        stored.extend(rows);
+        stored.extend((b << 16 | a).to_be_bytes());
+        let tags = [(259, 3, vec![8, 0]), (317, 3, vec![2, 0]), (338, 3, vec![0, 0])];
+        std::fs::write(&path, tiff_file(3, 4, &stored, &tags)).unwrap();
+        assert_eq!(rgb(&decode_full(&path, 64).unwrap()), [0, 1, 2, 3, 4, 5].map(px));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A TIFF's thumbnail stands upright, whether Windows makes it or our own reader.
+    #[test]
+    fn a_tiffs_thumbnail_is_upright() {
+        let dir = std::env::temp_dir().join(format!("rf-tiff-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 96 x 64, its left half red and its right half blue
+        let pixels = [[220, 20, 20].repeat(48), [20, 20, 220].repeat(48)].concat().repeat(64);
+        // (red as the thumbnail has it: blue, green, red)
+        let red = |b: &Bgra, x: u32, y: u32| b.data[((y * b.width + x) * 4 + 2) as usize] > 128;
+        let corners = |b: &Bgra| {
+            let (r, d) = (b.width - 8, b.height - 8);
+            [(8, 8), (r, 8), (8, d), (r, d)].map(|(x, y)| red(b, x, y))
+        };
+        for (orientation, stands, upright) in [
+            (1u8, false, [true, false, true, false]),
+            (3, false, [false, true, false, true]),
+            (6, true, [true, true, false, false]),
+            (8, true, [false, false, true, true]),
+        ] {
+            let path = dir.join(format!("o{orientation}.tif"));
+            let tags = [(257, 3, vec![64, 0]), (278, 3, vec![64, 0]), (274, 3, vec![orientation, 0])];
+            std::fs::write(&path, tiff_file(96, 3, &pixels, &tags)).unwrap();
+            let windows = crate::thumbs::get_image(&path, 64, crate::thumbs::Kind::ThumbnailOnly).unwrap();
+            for b in [windows, own_picture_thumbnail(&path, 64).unwrap()] {
+                assert_eq!((b.height > b.width, corners(&b)), (stands, upright), "orientation {orientation}: {} x {}", b.width, b.height);
+                // one that already stands is not turned again
+                if stands {
+                    let again = tiff_upright(&path, b);
+                    assert_eq!((again.height > again.width, corners(&again)), (true, upright));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tga_without_a_signature_is_known_by_its_header() {
+        let picture = image::RgbImage::from_fn(5, 3, |x, y| image::Rgb([x as u8 * 40, y as u8 * 80, 7]));
+        let mut plain = Vec::new();
+        image::codecs::tga::TgaEncoder::new(&mut plain).disable_rle().encode(&picture, 5, 3, image::ColorType::Rgb8.into()).unwrap();
+        let mut packed = Vec::new();
+        image::codecs::tga::TgaEncoder::new(&mut packed).encode(&picture, 5, 3, image::ColorType::Rgb8.into()).unwrap();
+        for tga in [&plain, &packed] {
+            let b = &with_image_crate(tga, 64).unwrap().frames[0].0;
+            assert_eq!((b.width, b.height, &b.data[8..12]), (5, 3, &[7, 0, 80, 255][..]));
+        }
+        // a fourth byte that says nothing: the picture is there; one that says something is kept
+        for (fourth, shown) in [([0, 0], [255, 255]), ([0, 90], [0, 90])] {
+            let mut tga = [[0, 0, 2].as_slice(), &[0; 9], &[2, 0, 1, 0, 32, 0x28]].concat();
+            tga.extend([7, 0, 80, fourth[0], 7, 0, 80, fourth[1]]);
+            let b = &with_image_crate(&tga, 64).unwrap().frames[0].0;
+            assert_eq!([b.data[3], b.data[7]], shown);
+        }
+        assert!(!is_tga(&plain[..40]), "cut short");
+        // a cursor file begins like one
+        assert!(!is_tga(&[0, 0, 2, 0, 1, 0, 32, 32, 0, 0, 0, 0, 0, 0, 0xa8, 0x10, 0, 0, 22, 0, 0, 0]));
+        assert!(!is_tga(b"") && !is_tga(&[0; 64]) && !is_tga(b"#this is a text and no picture at all"));
+    }
+
     #[test]
     fn the_linear_table_matches_the_srgb_curve() {
         for i in 0..=100_000u32 {
@@ -1243,13 +1678,28 @@ mod tests {
     }
 
     #[test]
+    fn an_alpha_becomes_the_nearest_byte() {
+        let round = |a: f32| (a.clamp(0., 1.) * 255.).round() as u8;
+        // the numbers around every border between two bytes, where the rounding decides
+        for i in 0..255u32 {
+            let border = ((i as f32 + 0.5) / 255.).to_bits();
+            for a in (border - 8..=border + 8).map(f32::from_bits) {
+                assert_eq!(alpha_byte(a), round(a), "{a:?}");
+            }
+        }
+        let odd = [-0., -1., f32::MIN_POSITIVE, 1f32.next_down(), 1., 1f32.next_up(), 40., f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        assert_eq!(odd.map(alpha_byte), odd.map(round));
+        assert_eq!(odd.map(alpha_byte), [0, 0, 0, 255, 255, 255, 255, 255, 0, 0]);
+    }
+
+    #[test]
     fn an_exr_and_an_hdr_are_shown_in_the_screens_colours() {
         let mut exr = Cursor::new(Vec::new());
-        // half grey; the same grey half covered (an EXR's colours are multiplied by its alpha); a lamp; nothing at all
-        let pixels = vec![0.5, 0.5, 0.5, 1., 0.25, 0.25, 0.25, 0.5, 9., 1., 0., 1., 0., 0., 0., 0.];
-        image::Rgba32FImage::from_raw(4, 1, pixels).unwrap().write_to(&mut exr, image::ImageFormat::OpenExr).unwrap();
+        // half grey; the same grey half covered (an EXR's colours are multiplied by its alpha); a lamp; nothing at all; a glow
+        let pixels = vec![0.5, 0.5, 0.5, 1., 0.25, 0.25, 0.25, 0.5, 9., 1., 0., 1., 0., 0., 0., 0., 0.5, 0.25, 0., 0.];
+        image::Rgba32FImage::from_raw(5, 1, pixels).unwrap().write_to(&mut exr, image::ImageFormat::OpenExr).unwrap();
         let all = with_image_crate(exr.get_ref(), 64).unwrap();
-        assert_eq!(all.frames[0].0.data, [188, 188, 188, 255, 188, 188, 188, 128, 0, 255, 255, 255, 0, 0, 0, 0]);
+        assert_eq!(all.frames[0].0.data, [188, 188, 188, 255, 188, 188, 188, 128, 0, 255, 255, 255, 0, 0, 0, 0, 0, 188, 255, 128]);
         // the converter writes 8 bits a colour too, so it gets the same picture
         let whole = with_image_crate_oriented(exr.get_ref(), u32::MAX, 1, shrink).unwrap();
         assert_eq!(whole.frames[0].0.data, all.frames[0].0.data);

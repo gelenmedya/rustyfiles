@@ -67,6 +67,10 @@ pub(super) struct Band {
     pub cur: (i32, i32),
     pub base: BTreeSet<ItemId>,
     pub additive: bool,
+    /// True when this background press was a plain click (not closing a menu, ending a rename, or clearing an active desktop selection).
+    pub can_toggle_desktop: bool,
+    /// Set once the pointer has dragged out a marquee so dragging back to the start does not trigger a click.
+    pub moved: bool,
 }
 
 /// The rubber band after the button comes up: the rectangle it had, fading out instead of vanishing at once. The look follows
@@ -314,8 +318,8 @@ pub struct DesktopView {
     /// The released rubber band, fading out (`None` at rest: no timer, no frames asked for).
     pub(super) band_fade: Option<BandFade>,
     pub(super) drag: Option<Drag>,
-    /// The dragged icons as last drawn: the picture, its left upper corner on the canvas and its side (see `drag_picture`).
-    pub(super) drag_icons: Vec<(Arc<RenderImage>, (i32, i32), u32)>,
+    /// The dragged icons as last drawn (see `drag_picture`).
+    pub(super) drag_icons: Vec<super::drag_picture::Shown>,
     /// Where the dragged icon would land, as the one box that glides there (`None`: no such box now).
     pub(super) landing: Option<Landing>,
     pub(super) ext_hover: Option<(i32, i32)>,
@@ -348,6 +352,9 @@ pub struct DesktopView {
     /// Cover mode: a live wallpaper app is actively drawing behind this monitor's cover window, so
     /// this view leaves its background transparent instead of drawing the static wallpaper.
     live_active: bool,
+    /// Cover mode: opacity (`0.0..=1.0`) mirrored from `SHELLDLL_DefView`'s layered alpha while a
+    /// live wallpaper app draws behind the desktop (`1.0` otherwise).
+    icon_opacity: f32,
     // misc
     wrap: HashMap<WrapKey, Wrapped>,
     /// Painted last and tested first, without changing the grid order used for keyboard navigation.
@@ -520,6 +527,7 @@ impl DesktopView {
             wall_busy: false,
             wall_gen: 0,
             live_active: false,
+            icon_opacity: 1.0,
             wrap: HashMap::new(),
             expanded: None,
             label_layout: HashMap::new(),
@@ -609,6 +617,17 @@ impl DesktopView {
         if active {
             self.drop_wallpaper(cx);
         }
+        cx.notify();
+    }
+
+    /// Cover mode: sets the desktop icons' opacity (`0.0..=1.0`), mirrored from `SHELLDLL_DefView`
+    /// while a live wallpaper app is active (`1.0` otherwise).
+    pub fn set_icon_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        if self.icon_opacity == opacity {
+            return;
+        }
+        self.icon_opacity = opacity;
         cx.notify();
     }
 
@@ -1209,7 +1228,21 @@ impl DesktopView {
 
         let image = self.icon_for(it, frame, cx);
         if let (true, Some(im)) = (ghost, &image) {
-            self.drag_icons.push((im.clone(), (bounds.rect.left + icon_x as i32, bounds.rect.top + icon_y as i32), frame.icon_px));
+            // (a one-line name may stand out on both sides, as `one_line_w` lets it)
+            let out = 2 * (tl.text_pad + tl.margin);
+            let name = super::drag_picture::Name {
+                lines: lines.as_ref().map(|l| l.lines.iter().cloned().collect()).unwrap_or_default(),
+                family: frame.family.clone(),
+                font: tl.font,
+                at: (bounds.rect.left + tl.text_pad as i32 - out as i32, bounds.rect.top + bounds.label_y as i32),
+                line: (tl.text_w() + 2 * out, tl.line_h),
+            };
+            self.drag_icons.push(super::drag_picture::Shown {
+                image: im.clone(),
+                at: (bounds.rect.left + icon_x as i32, bounds.rect.top + icon_y as i32),
+                side: frame.icon_px,
+                name,
+            });
         }
         let visual: AnyElement = match image {
             Some(im) => img(im).size(px(icon_l)).object_fit(ObjectFit::Contain).into_any_element(),
@@ -1286,6 +1319,12 @@ impl DesktopView {
         let sel_bg = Hsla { a: label_shadow::SELECTION_ALPHA, ..p.accent };
         // (an item that was cut is faded until it is pasted, as in the file list and on Explorer's desktop)
         let dimmed = it.dimmed || (crate::cut_marks::any() && self.path_of(&it.id).is_some_and(|path| crate::cut_marks::is_cut(&path)));
+        let base_opacity = if dimmed || look != Look::Normal {
+            match look { Look::Ghost => 0.6, Look::Faded => 0.35, Look::Normal => 0.6 }
+        } else {
+            1.0
+        };
+        let tile_opacity = base_opacity * self.icon_opacity;
         let mut el = div()
             .id(("dtile", ix + if ghost { 100_000 } else { 0 }))
             .absolute()
@@ -1296,12 +1335,12 @@ impl DesktopView {
             .rounded(radius)
             .border_1()
             .border_color(transparent_black())
-            .when(dimmed || look != Look::Normal, |d| d.opacity(match look { Look::Ghost => 0.6, Look::Faded => 0.35, Look::Normal => 0.6 }))
+            .when(tile_opacity < 1.0, |d| d.opacity(tile_opacity))
             // (no accent bar at the left edge here: that is the file list's mark; on the desktop a selected icon has the quiet fill
             // and outline only, as on Explorer's desktop)
             .when(selected, |d| d.bg(sel_bg).border_color(p.selection_border))
             .when(drop_target, |d| d.bg(Hsla { a: 0.45, ..p.accent }).border_color(p.accent))
-            .when(!selected && !ghost && !drop_target, |d| d.hover(|s| s.bg(white(0.10))))
+            .when(!selected && !ghost && !drop_target && tile_opacity > 0.0, |d| d.hover(|s| s.bg(white(0.10))))
             .child(div().absolute().left(px(self.map.len(icon_x as f32))).top(px(self.map.len(icon_y as f32))).size(px(icon_l)).flex().items_center().justify_center().child(visual))
             .children(badge)
             .child(label);
@@ -1421,7 +1460,7 @@ impl DesktopView {
         }
         let other = self.on_other_display();
         if other > 0 {
-            bar = bar.child(piece(t!("Diğer ekranda {n} öğe var").replace("{n}", &other.to_string()), p.text_secondary));
+            bar = bar.child(piece(crate::organizer::plural(other, t!("Diğer ekranda 1 öğe var"), t!("Diğer ekranda {n} öğe var")), p.text_secondary));
         }
         let n = self.sel.selected.len();
         bar.child(div().flex_1()).child(div().flex_shrink_0().child(if n > 0 { crate::i18n::items_selected(n) } else { crate::i18n::items(self.placed.len()) }))

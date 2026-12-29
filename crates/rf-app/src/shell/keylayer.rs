@@ -70,6 +70,29 @@ fn tap_opens_search(s: &Settings) -> bool {
     s.quick_search && s.quick_search_win_key
 }
 
+/// What a tap of the Windows key opens.
+#[derive(Debug, PartialEq, Eq)]
+enum Tap {
+    Search,
+    Start,
+    Windows,
+}
+
+/// HyperSearch when the tap is set to open it (`search`), but not over a full-screen program (issue 4248). The tap went back to
+/// Windows there, whose own Start then came up over the game, also for those who use ours (`own_start`) and with rustyfiles as the
+/// shell (issues 7541 and 7569): it opens our Start, and the next tap closes that one again.
+fn tap_target(search: bool, own_start: bool, full_screen: impl FnOnce() -> bool, start_open: impl FnOnce() -> bool) -> Tap {
+    if !search || (own_start && start_open()) {
+        Tap::Start
+    } else if !full_screen() {
+        Tap::Search
+    } else if own_start {
+        Tap::Start
+    } else {
+        Tap::Windows
+    }
+}
+
 /// Whether Win+1 .. Win+0 open the dock's apps: the dock stands in for the taskbar, unless they are left to other programs.
 pub fn digits_wanted(role: Role, win_key: bool, dock_enabled: bool, leave: bool) -> bool {
     role == Role::Dock && win_key && dock_enabled && !leave
@@ -86,7 +109,7 @@ pub fn combos_wanted(win_key: bool, mode: Option<ShellMode>) -> bool {
 /// When the hook does see the chord it swallows the key, and Windows never matches the hotkey, so the two never both answer. Windows
 /// 11 gave E, D, R, S and N on 2026-12-27; A, I, X and Tab were held already with no Explorer running (error 1409). Those stay as
 /// they are, and are asked for all the same: another Windows may have them free.
-fn backup_chords(shell: bool, search: bool, control_centre: bool, notifications: bool) -> Vec<(u32, Combo)> {
+fn backup_chords(shell: bool, search: bool, control_centre: bool, notifications: bool, digits: bool) -> Vec<(u32, Combo)> {
     use rf_win::winkey::machine as m;
     if !shell {
         return Vec::new();
@@ -95,6 +118,8 @@ fn backup_chords(shell: bool, search: bool, control_centre: bool, notifications:
     v.extend(search.then_some((m::VK_S, Combo::Search)));
     v.extend(control_centre.then_some((m::VK_A, Combo::ControlCentre)));
     v.extend(notifications.then_some((m::VK_N, Combo::Notifications)));
+    // Win+1 .. Win+9 and Win+0, the tenth (the keys '0' to '9')
+    v.extend((0..10u8).filter(|_| digits).map(|n| (0x30 + (u32::from(n) + 1) % 10, Combo::App(n))));
     v
 }
 
@@ -113,7 +138,7 @@ fn hold_backup_chords(chords: &[(u32, Combo)], cx: &mut App) {
         });
         cx.spawn(async move |cx| {
             while let Some(vk) = rx.next().await {
-                let Some((_, combo)) = backup_chords(true, true, true, true).into_iter().find(|c| c.0 == vk) else { continue };
+                let Some((_, combo)) = backup_chords(true, true, true, true, true).into_iter().find(|c| c.0 == vk) else { continue };
                 log::info!("keys: a registered hotkey answered (the keyboard hook did not see the chord)");
                 cx.update(|cx| on_posted(Posted::WinCombo(combo), cx));
             }
@@ -444,16 +469,21 @@ struct GpuiActions<'a> {
 
 impl Actions for GpuiActions<'_> {
     fn toggle_start(&mut self) -> bool {
-        let done = if self.cx.try_global::<Settings>().is_some_and(tap_opens_search) {
-            // (HyperSearch stays closed over a full-screen program, issue 4248: the tap is given back to Windows there)
-            if rf_win::dock::fullscreen::foreground_is_fullscreen() {
-                return false;
+        let (search, own_start) = self.cx.try_global::<Settings>().map_or((false, true), |s| (tap_opens_search(s), s.dock_enabled && s.dock_own_start));
+        let done = match tap_target(search, own_start, || rf_win::dock::fullscreen::foreground_is_fullscreen(), || crate::dock::start_open(self.cx)) {
+            Tap::Search => {
+                self.open_quick_search();
+                true
             }
-            self.open_quick_search();
-            true
-        } else {
-            crate::dock::toggle_start(self.cx)
+            Tap::Start => crate::dock::toggle_start(self.cx),
+            Tap::Windows => false,
         };
+        // Windows' own Start is asked for then (see `handle`): without this line the log showed only the warning below, which blamed
+        // the mask key for a Start that may have been asked for (issue 7541).
+        if !done {
+            log::warn!("start: our panel could not be opened (full-screen program: {})", rf_win::dock::fullscreen::foreground_is_fullscreen());
+            return false;
+        }
         // Whether the mask key kept Windows' own Start shut cannot be seen from the hook: only from what is in front a moment later
         // (`rf_win::winkey::mask`: "whether that holds on this Windows build is the first thing the live test looks at"). One line
         // for each tap that was taken; another window's title is written only when it is Windows' Start.
@@ -816,6 +846,10 @@ pub fn watch(cx: &mut App, role: Role) {
             let flags = cx.update(|cx| cx.try_global::<Settings>().map(ProbeFlags::from_settings).unwrap_or_default());
             let now = cx.background_executor().spawn(async move {
                 let default_fm = rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES);
+                // (Win+E's twin on the taskbar, which an Explorer that was started again takes back: issue 7365. Not from a test copy)
+                if default_fm && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && rf_win::default_fm::take_taskbar_icon() {
+                    log::info!("default file manager: the File Explorer icon on Windows' taskbar opens rustyfiles");
+                }
                 let hypertask = should_probe_hypertask(flags.hypertask_key) && crate::addons::program("hypertask").is_some();
                 let dock_answers = !should_probe_dock(
                     role,
@@ -940,7 +974,7 @@ fn apply(cx: &mut App, role: Role) {
     let leave_digits = cx.try_global::<Settings>().is_some_and(|s| s.dock_leave_digits);
     let answers = cx.global::<KeysHost>().shared.is_some() && !cx.global::<KeysHost>().log_only;
     let dock_shell = combos && dock_enabled && answers;
-    hold_backup_chords(&backup_chords(dock_shell, win_search, own_cc, own_notes), cx);
+    hold_backup_chords(&backup_chords(dock_shell, win_search, own_cc, own_notes, digits_wanted(role, win, dock_enabled, leave_digits)), cx);
     let host = cx.global_mut::<KeysHost>();
     let Some(shared) = &host.shared else { return };
     shared.set_combos(combos);
@@ -1462,6 +1496,19 @@ mod tests {
     }
 
     #[test]
+    fn over_a_full_screen_program_the_tap_for_hypersearch_opens_our_start() {
+        use super::{Tap, tap_target};
+        let to = |search, own, full, open| tap_target(search, own, || full, || open);
+        assert_eq!(to(true, true, false, false), Tap::Search);
+        assert_eq!(to(true, true, true, false), Tap::Start, "not Windows' own over the game");
+        assert_eq!(to(true, true, false, true), Tap::Start, "that Start is closed by the next tap");
+        assert_eq!(to(true, false, true, false), Tap::Windows, "our Start is off");
+        assert_eq!(to(true, false, false, false), Tap::Search);
+        assert_eq!(to(false, true, true, false), Tap::Start);
+        assert_eq!(to(false, false, false, false), Tap::Start, "as before: what `toggle_start` says");
+    }
+
+    #[test]
     fn a_tap_toggles_the_start_panel_and_says_so() {
         let mut f = Fake { start_works: true, ..Default::default() };
         handle(Posted::StartTap, false, &shared(), &mut f);
@@ -1620,12 +1667,13 @@ mod tests {
     fn the_registered_chords_are_held_only_as_the_shell_and_only_for_what_we_answer() {
         use super::backup_chords;
         use rf_win::winkey::Combo;
-        assert!(backup_chords(false, true, true, true).is_empty(), "beside Explorer they are Explorer's");
+        assert!(backup_chords(false, true, true, true, true).is_empty(), "beside Explorer they are Explorer's");
         let has = |v: &[(u32, Combo)], c| v.iter().any(|x| x.1 == c);
-        let some = backup_chords(true, false, true, false);
+        let some = backup_chords(true, false, true, false, false);
         assert!(has(&some, Combo::ControlCentre) && has(&some, Combo::Explorer));
-        assert!(!has(&some, Combo::Notifications) && !has(&some, Combo::Search));
-        let all = backup_chords(true, true, true, true);
+        assert!(!has(&some, Combo::Notifications) && !has(&some, Combo::Search) && !has(&some, Combo::App(0)));
+        let all = backup_chords(true, true, true, true, true);
+        assert!(all.contains(&(0x31, Combo::App(0))) && all.contains(&(0x39, Combo::App(8))) && all.contains(&(0x30, Combo::App(9))), "Win+0 is the tenth app");
         let mut keys: Vec<u32> = all.iter().map(|c| c.0).collect();
         keys.sort();
         keys.dedup();

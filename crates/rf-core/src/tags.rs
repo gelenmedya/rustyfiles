@@ -15,7 +15,7 @@ pub struct TagDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Tagged {
-    /// Original-case path (keys are lower-cased for case-insensitive lookup).
+    /// The path as it is written (the keys are lower case, except for a Linux disk: see `navtree::norm`).
     pub path: PathBuf,
     pub tags: Vec<u32>,
 }
@@ -24,7 +24,7 @@ pub struct Tagged {
 #[serde(default)]
 pub struct TagStore {
     pub defs: Vec<TagDef>,
-    /// Key: lower-cased absolute path.
+    /// Key: the absolute path as `navtree::norm` writes it.
     pub items: BTreeMap<String, Tagged>,
     pub next_id: u32,
     /// Set when `load` could not read an existing file (such as a lock or permission error)
@@ -86,6 +86,24 @@ impl TagStore {
     pub fn recolor(&mut self, id: u32, color: u32) {
         if let Some(d) = self.defs.iter_mut().find(|d| d.id == id) {
             d.color = color;
+        }
+    }
+
+    /// The place tag `id` gets when it is moved one up (`up`) or down in the list. `None`: it stands at that end already, or is gone.
+    fn place_beside(&self, id: u32, up: bool) -> Option<(usize, usize)> {
+        let at = self.defs.iter().position(|d| d.id == id)?;
+        let to = if up { at.checked_sub(1)? } else { at + 1 };
+        (to < self.defs.len()).then_some((at, to))
+    }
+
+    pub fn can_shift(&self, id: u32, up: bool) -> bool {
+        self.place_beside(id, up).is_some()
+    }
+
+    /// Moves a tag one place in the list. Its order is the one of the sidebar, of the menus and of sorting by tag.
+    pub fn shift(&mut self, id: u32, up: bool) {
+        if let Some((at, to)) = self.place_beside(id, up) {
+            self.defs.swap(at, to);
         }
     }
 
@@ -390,6 +408,42 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tagging "Notes.txt" tagged "notes.txt" beside it too, which is another file on Linux.
+    #[test]
+    fn a_tag_moves_one_place_and_stops_at_the_ends() {
+        let mut s = TagStore::default();
+        s.defs.clear();
+        let ids: Vec<u32> = ["a", "b", "c"].iter().map(|n| s.add(n, 1)).collect();
+        let order = |s: &TagStore| s.defs.iter().map(|d| d.name.clone()).collect::<String>();
+        assert!(!s.can_shift(ids[0], true) && s.can_shift(ids[0], false) && !s.can_shift(ids[2], false));
+        s.shift(ids[2], true);
+        assert_eq!(order(&s), "acb");
+        s.shift(ids[2], true);
+        s.shift(ids[2], true);
+        assert_eq!(order(&s), "cab", "at the top it stays");
+        s.shift(ids[1], false);
+        s.shift(99, true);
+        assert_eq!(order(&s), "cab", "at the end too, and an unknown tag moves nothing");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn files_that_differ_in_case_have_their_own_tags_on_linux() {
+        let (big, small) = (PathBuf::from("/home/ali/Notes.txt"), PathBuf::from("/home/ali/notes.txt"));
+        let mut t = TagStore::default();
+        t.toggle(&[big.clone()], 1);
+        assert_eq!((t.tags_of(&big), t.tags_of(&small)), (&[1][..], &[][..]));
+        t.toggle(&[small.clone()], 2);
+        assert_eq!(t.tagged_in(Path::new("/home/ali/")).count(), 2);
+        t.moved(&small, Path::new("/home/ali/old/notes.txt"));
+        assert_eq!((t.tags_of(&big), t.tags_of(Path::new("/home/ali/old/notes.txt"))), (&[1][..], &[2][..]));
+        // a file written before, with its keys in lower case, is read the same
+        let old = TagStore { items: BTreeMap::from([("\\home\\ali\\notes.txt".to_string(), Tagged { path: big.clone(), tags: vec![1] })]), ..Default::default() };
+        let mut old: TagStore = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        old.rekey();
+        assert_eq!((old.tags_of(&big), old.tags_of(&small)), (&[1][..], &[][..]));
+    }
 
     #[test]
     #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
