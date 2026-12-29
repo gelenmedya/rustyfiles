@@ -8,6 +8,8 @@ use crate::clip_panel::{self as clip, Edit, Status, ROW_H, Row};
 
 /// The search box and the space under it.
 const SEARCH_ROW: f32 = 36.;
+/// How much of the hover's shade every other row gets: enough to tell rows apart, and well under what the pointer draws.
+const STRIPE: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stop { List, Pin, Delete, Clear, Action }
@@ -426,8 +428,12 @@ impl Panel {
             let (pin, hint) = if row.pinned { (L::PinOff, t!("Sabitlemeyi kaldır")) } else { (L::Pin, t!("Sabitle")) };
             let lines = c.lines;
             let wraps = lines > 1 && matches!(row.shown, clip::Preview::Text(_));
-            h_flex().id(("clip-row", id as usize)).w_full().min_h(px(ROW_H)).py(px(4.)).px(space::SM).gap(space::XS)
-                .items_center().rounded(radius::MEDIUM).cursor_pointer()
+            // (from the top: the type's icon stays at a row's top left however many lines the row has; the padding and the 28 px boxes
+            // keep a row of one line looking centred)
+            h_flex().id(("clip-row", id as usize)).w_full().min_h(px(ROW_H)).py(px(8.)).px(space::SM).gap(space::XS)
+                .items_start().rounded(radius::MEDIUM).cursor_pointer()
+                // every other row is shaded, so that rows of several lines do not run into each other
+                .when(i % 2 == 1 && !selected, |d| d.bg(p.hover.opacity(STRIPE)))
                 .when(selected, |d| d.bg(p.selection))
                 .when(selected && focused(Stop::List), |d| d.border_2().border_color(p.accent))
                 .hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.pressed))
@@ -439,15 +445,16 @@ impl Panel {
                 }))
                 .child(match row.thumb.clone() {
                     // a picture shows itself, at the row's height (its size stays in the label)
-                    Some(t) => img(t).flex_none().w(px(64.)).h(px(36.)).object_fit(ObjectFit::Contain).rounded(radius::SMALL).into_any_element(),
+                    Some(t) => img(t).flex_none().my(px(-4.)).w(px(64.)).h(px(36.)).object_fit(ObjectFit::Contain).rounded(radius::SMALL).into_any_element(),
                     // (a copied file's picture comes a moment after its row: its room is kept, or the name would jump aside)
-                    None if matches!(row.shown, clip::Preview::File(_) | clip::Preview::Files(..)) => h_flex().flex_none().w(px(64.)).justify_center()
+                    None if matches!(row.shown, clip::Preview::File(_) | clip::Preview::Files(..)) => h_flex().flex_none().w(px(64.)).h(px(28.)).justify_center()
                         .child(Icon::new(icon).size(icon::MD).text_color(p.text_secondary)).into_any_element(),
-                    None => Icon::new(icon).size(icon::MD).text_color(p.text_secondary).into_any_element(),
+                    None => div().flex_none().h(px(28.)).flex().items_center()
+                        .child(Icon::new(icon).size(icon::MD).text_color(p.text_secondary)).into_any_element(),
                 })
-                .child(div().flex_1().min_w_0()
+                .child(div().flex_1().min_w_0().py(px(4.)).child(div()
                     .map(|d| if wraps { d.overflow_hidden().line_clamp(lines).text_ellipsis() } else { d.truncate() })
-                    .child(label))
+                    .child(label)))
                 .child(small("clip-pin", pin, hint, Stop::Pin, Edit::Pin(id), cx))
                 .child(small("clip-delete", L::X, t!("Sil"), Stop::Delete, Edit::Delete(id), cx))
                 .on_click(cx.listener(move |_, _, _, cx| cx.defer(move |cx| host::choose(generation, Tab::Clipboard, host::Choice::Clipboard(id), cx))))
