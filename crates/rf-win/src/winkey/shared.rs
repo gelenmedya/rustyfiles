@@ -121,6 +121,8 @@ pub struct Shared {
     /// The low 48 bits hold the panel deadline in ms (zero when closed). The high 16 bits
     /// distinguish an emoji session from the clipboard list, whose lease the heartbeat renews.
     clip_until: AtomicU64,
+    /// While the clipboard panel is open without the keyboard, typed characters are taken for its search box.
+    type_to_search: std::sync::atomic::AtomicBool,
     /// Ctrl+Shift+Esc is ours: it opens the HyperTask add-on instead of Windows' Task Manager (a setting, off unless asked for).
     task_manager_on: AtomicBool,
     /// The volume keys are ours beside Explorer, so that its volume pop-up does not come up (a setting, off unless asked for).
@@ -183,6 +185,7 @@ impl Shared {
             snip_left: AtomicBool::new(false),
             win_v_left: AtomicBool::new(false),
             clip_until: AtomicU64::new(0),
+            type_to_search: Default::default(),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
             remote: AtomicBool::new(false),
@@ -448,6 +451,14 @@ impl Shared {
         let tag = (u64::from(session) << 48) | ((mode as u64) << 46);
         let until = self.clock.now_ms().saturating_add(CLIP_LEASE_MS);
         self.clip_until.store(if session == 0 { 0 } else { tag | until }, Ordering::Release);
+    }
+
+    pub fn set_type_to_search(&self, on: bool) {
+        self.type_to_search.store(on, Ordering::Release);
+    }
+
+    pub(super) fn type_to_search(&self) -> bool {
+        self.type_to_search.load(Ordering::Acquire)
     }
 
     pub fn renew_emoji(&self, session: u16) -> bool {

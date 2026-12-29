@@ -598,6 +598,20 @@ impl KeyLayer {
             }
             let altgr = self.held.ralt && !self.held.lalt && k.mods.ctrl();
             let plain = !k.mods.ctrl() && no_alt;
+            // The clipboard panel that starts its search on typing: a character is taken and kept, and the interface takes the
+            // keyboard and types it again into the box (so an input method composes it there). Not Backspace or Insert.
+            if session != 0 && mode == PanelMode::Clipboard && self.shared.type_to_search() && plain && k.vk != 0x08 && k.vk != 0x2d
+                && !log_only && !stale && !k.late && k.down && !self.shared.standing_down() && !self.win.any_down()
+                && (held == 0 || held == session)
+            {
+                let key = EmojiKey::Text { vk: k.vk as u8, scan: k.scan as u16, extended: k.flags & 1 != 0,
+                    shift: k.mods.shift(), altgr: false, caps: self.locks[0], num: self.locks[1] };
+                if self.shared.try_post(Posted::EmojiKey { key, session }) {
+                    *slot = session;
+                    return Some(true);
+                }
+                return Some(held != 0);
+            }
             if session != 0 && mode == PanelMode::Search && !log_only && !stale && !k.late && k.down && !self.shared.standing_down()
                 && !self.win.any_down() && (held == 0 || held == session)
             {
@@ -1749,6 +1763,22 @@ mod tests {
             assert!(!r.key(vk, 0, false, false));
         }
         assert_eq!(r.shared.emoji_session(), 2, "none of them closed the panel");
+    }
+
+    #[test]
+    fn typing_is_kept_for_the_clipboard_search_only_when_asked_to() {
+        use super::PanelMode;
+        let mut r = rig_with(false, false, false);
+        r.shared.set_panel_session(1, PanelMode::Clipboard);
+        r.shared.set_type_to_search(true);
+        assert!(r.key(A, 0x1e, true, false), "the letter is kept from the program underneath");
+        assert!(r.key(A, 0x1e, false, false), "and so is its release");
+        assert!(matches!(r.posted().as_slice(), [Posted::EmojiKey { key: EmojiKey::Text { vk: 0x41, scan: 0x1e, .. }, session: 1 }]));
+        assert_eq!(r.shared.emoji_session(), 1, "the panel stays");
+        // off: the letter is the program's, and the panel closes as before
+        r.shared.set_type_to_search(false);
+        assert!(!r.key(A, 0x1e, true, false));
+        assert_eq!(r.shared.emoji_session(), 0);
     }
 
     #[test]

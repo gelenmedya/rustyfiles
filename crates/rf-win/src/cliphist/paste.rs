@@ -152,6 +152,61 @@ impl Env for SystemEnv<'_> {
     }
 }
 
+/// A key as it was taken from the keyboard: virtual key, scan code, extended, Shift held.
+pub type Typed = (u8, u16, bool, bool);
+
+/// The presses and releases that type `keys` again: (virtual key, scan code, extended, release). Shift goes around a key that was
+/// typed with it, unless it is still held. Pure.
+fn strokes(keys: &[Typed], shift_held: bool) -> Vec<(u16, u16, bool, bool)> {
+    let mut out = Vec::new();
+    for &(vk, scan, extended, shift) in keys {
+        let wrap = shift && !shift_held;
+        if wrap {
+            out.push((0x10, 0x2a, false, false));
+        }
+        out.push((u16::from(vk), scan, extended, false));
+        out.push((u16::from(vk), scan, extended, true));
+        if wrap {
+            out.push((0x10, 0x2a, false, true));
+        }
+    }
+    out
+}
+
+/// Types `keys` into the window that has the keyboard now (injected, so the keyboard layer lets them pass).
+pub fn type_again(keys: &[Typed]) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY, VK_SHIFT,
+    };
+    let shift_held = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } as u16 & 0x8000 != 0;
+    let inputs: Vec<INPUT> = strokes(keys, shift_held)
+        .into_iter()
+        .map(|(vk, scan, extended, up)| {
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+        })
+        .collect();
+    inputs.is_empty() || unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == inputs.len() as u32 }
+}
+
+#[cfg(test)]
+mod type_again_tests {
+    #[test]
+    fn a_shifted_key_gets_its_own_shift_unless_one_is_held() {
+        let keys = [(0x41, 0x1e, false, true), (0x42, 0x30, false, false)];
+        assert_eq!(super::strokes(&keys, false), [(0x10, 0x2a, false, false), (0x41, 0x1e, false, false), (0x41, 0x1e, false, true),
+            (0x10, 0x2a, false, true), (0x42, 0x30, false, false), (0x42, 0x30, false, true)]);
+        assert_eq!(super::strokes(&keys, true).len(), 4);
+    }
+}
+
 /// The most pixels a pasted picture may have (the same bound `clipboard::dib_to_rgba` puts on a bitmap).
 const MAX_PIXELS: u64 = 1 << 28;
 

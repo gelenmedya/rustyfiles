@@ -18,10 +18,12 @@ use super::history::worker::History;
 use super::view::Panel;
 use super::tabs::Tab;
 use crate::clip_panel;
-use crate::settings::Settings;
+use crate::settings::{ClipSearchStart, Settings};
 use crate::shell::keylayer;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// How long the search box is given to take the keyboard before the waiting keys are typed into it.
+const TYPE_AFTER_MS: u64 = 40;
 
 struct Session {
     generation: u64,
@@ -44,6 +46,10 @@ struct Session {
     refused: bool,
     /// The search box was clicked, so it takes the keyboard also where opening the history does not.
     asked: bool,
+    /// Keys typed at the history while the panel had no keyboard, to be typed again once its search box has it.
+    typed: Vec<paste::Typed>,
+    /// They are on their way: a timer waits for the box to have the keyboard.
+    typing: bool,
 }
 
 impl Global for Session {}
@@ -138,7 +144,7 @@ pub(crate) fn toggle(view: View, ours: bool, shared: Arc<Shared>, cx: &mut App) 
     let target = rf_win::window::foreground();
     let (input, mut keys) = mpsc::channel(rf_win::winkey::queue::CAPACITY);
     cx.set_global(Session { generation, target, shared, shown: None, input, pending_edits: 0,
-        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code(), popup: 0, focused: false, refused: false, asked: false });
+        origin: view, tab, route: next_route(), emoji_ready: false, waiting_for_emoji: false, language: rf_i18n::active().code(), popup: 0, focused: false, refused: false, asked: false, typed: Vec::new(), typing: false });
     if target == 0 {
         fallback(generation, target, cx);
         return;
@@ -250,6 +256,7 @@ pub(super) fn switch(generation: u64, tab: Tab, keyboard: bool, cx: &mut App) ->
     s.route = route;
     s.tab = tab;
     s.asked = false;
+    s.typed.clear();
     // (called from the view's own update, so the window is touched after it)
     cx.defer(move |cx| sync_focus(generation, cx));
     true
@@ -271,8 +278,10 @@ pub(super) fn take_keyboard(generation: u64, cx: &mut App) {
 fn sync_focus(generation: u64, cx: &mut App) {
     if !current(generation, cx) { return; }
     let s = cx.global::<Session>();
-    let want = s.tab == Tab::Clipboard && clip_panel::status(cx) == clip_panel::Status::Ready
-        && (s.asked || cx.try_global::<crate::settings::Settings>().is_some_and(|set| set.clip_search_focus));
+    let history = s.tab == Tab::Clipboard && clip_panel::status(cx) == clip_panel::Status::Ready;
+    let start = cx.try_global::<crate::settings::Settings>().map_or_else(Default::default, |set| set.clip_search_start);
+    let want = history && (s.asked || start == ClipSearchStart::Open);
+    s.shared.set_type_to_search(history && !s.refused && start == ClipSearchStart::Typing);
     if s.shown.is_none() || want == s.focused || want && (s.refused || !valid(s, cx)) { return; }
     let (hwnd, tab, route, shared) = (s.popup, s.tab, s.route, s.shared.clone());
     if want {
@@ -282,16 +291,48 @@ fn sync_focus(generation: u64, cx: &mut App) {
         if rf_win::window::foreground() != hwnd {
             // The list still works from the keyboard hook, without the search box.
             give_back(cx);
-            cx.global_mut::<Session>().refused = true;
+            let s = cx.global_mut::<Session>();
+            s.refused = true;
+            s.shared.set_type_to_search(false);
+            // (what was typed is not lost: it goes to the program it was typed over)
+            let typed = std::mem::take(&mut s.typed);
+            paste::type_again(&typed);
             return;
         }
-        shared.set_panel_session(route, PanelMode::Focused);
+        // (with keys waiting to be typed again, the layer keeps taking new ones until they are, so their order holds)
+        if cx.global::<Session>().typed.is_empty() {
+            shared.set_panel_session(route, PanelMode::Focused);
+        } else {
+            type_soon(generation, cx);
+        }
     } else {
         give_back(cx);
         shared.set_panel_session(route, tab.mode());
     }
     let handle = cx.global::<Popup>().handle;
     let _ = handle.update(cx, |v, window, cx| v.keyboard(want, window, cx));
+}
+
+/// Types the waiting keys into the search box a moment after the panel got the keyboard: the box is focused when the window has
+/// handled that.
+fn type_soon(generation: u64, cx: &mut App) {
+    if std::mem::replace(&mut cx.global_mut::<Session>().typing, true) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(TYPE_AFTER_MS)).await;
+        cx.update(|cx| {
+            if !current(generation, cx) { return; }
+            let s = cx.global_mut::<Session>();
+            s.typing = false;
+            let typed = std::mem::take(&mut s.typed);
+            // (only into our own window: the user may have gone elsewhere in that moment)
+            if s.focused && rf_win::window::foreground() == s.popup {
+                paste::type_again(&typed);
+                s.shared.set_panel_session(s.route, PanelMode::Focused);
+            }
+        });
+    }).detach();
 }
 
 /// Returns the keyboard to the program the panel was opened over, unless the user already went elsewhere.
@@ -517,6 +558,17 @@ pub(crate) fn key(key: EmojiKey, session: u16, cx: &mut App) {
     }
     let s = cx.global_mut::<Session>();
     s.waiting_for_emoji = false;
+    // Typed at the history: the search box's, not the emoji search's.
+    if s.tab == Tab::Clipboard && let EmojiKey::Text { vk, scan, extended, shift, .. } = key {
+        s.typed.push((vk, scan, extended, shift));
+        let (generation, focused) = (s.generation, s.focused);
+        if focused {
+            type_soon(generation, cx);
+        } else {
+            take_keyboard(generation, cx);
+        }
+        return;
+    }
     if s.input.try_send((session, key)).is_err() {
         cancel(cx);
     } else if edits(key) {

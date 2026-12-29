@@ -224,7 +224,7 @@ pub struct Keys {
     pub clip_keep_history: bool,
     pub clip_max_entries: u16,
     pub clip_row_lines: u8,
-    pub clip_search_focus: bool,
+    pub clip_search_start: crate::settings::ClipSearchStart,
     pub own_control_centre: bool,
     /// A click on the volume symbol opens the control centre with its mixer open: read from the settings at the click.
     pub volume_mixer: bool,
@@ -451,7 +451,7 @@ impl Keys {
             clip_keep_history: s.clip_keep_history,
             clip_max_entries: s.clip_max_entries,
             clip_row_lines: s.clip_row_lines,
-            clip_search_focus: s.clip_search_focus,
+            clip_search_start: s.clip_search_start,
             own_control_centre: s.dock_own_control_centre,
             volume_mixer: s.dock_volume_mixer,
             own_calendar: s.dock_own_calendar,

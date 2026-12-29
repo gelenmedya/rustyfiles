@@ -25,7 +25,7 @@ use crate::fluent_menu::{self, Menu};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, InactiveTabStyle, PlaceholderIconsPref,
+    self, AnimPref, BackdropPref, ClipSearchStart, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, InactiveTabStyle, PlaceholderIconsPref,
     LayoutDirection, ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
@@ -8373,9 +8373,13 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sw("clipboard-keep-history", p, s.clip_keep_history, |s, v| s.clip_keep_history = v),
             )), Kid::of(sub(
                 p,
-                t!("Pano geçmişi açılınca arama kutusuna yazılabilsin"),
-                Some(t!("Panel klavyeyi alır; odağı kaybedince kapanan yeniden adlandırma kutusu veya açılır liste kapanabilir. Kapalıyken arama kutusuna tıklayın.")),
-                sw("clipboard-search-focus", p, s.clip_search_focus, |s, v| s.clip_search_focus = v),
+                t!("Pano geçmişinde arama nasıl başlasın"),
+                Some(t!("Panel klavyeyi alınca, odağı kaybedince kapanan yeniden adlandırma kutusu veya açılır liste kapanabilir. “Yazınca” seçiliyken klavye yalnızca yazmaya başlayınca alınır; yazdıklarınız alttaki programa değil arama kutusuna gider.")),
+                dropdown("clipboard-search-start", p, s.clip_search_start, [
+                    (ClipSearchStart::Click, t!("Kutuya tıklayınca")),
+                    (ClipSearchStart::Typing, t!("Yazınca")),
+                    (ClipSearchStart::Open, t!("Panel açılınca")),
+                ].map(|(v, name)| (v, name.to_string())).to_vec(), |s, v| s.clip_search_start = v),
             )), Kid::of(sub(
                 p,
                 t!("Pano geçmişinde tutulacak öğe sayısı"),
