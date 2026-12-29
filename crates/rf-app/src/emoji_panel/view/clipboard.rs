@@ -371,7 +371,8 @@ impl Panel {
                 Status::Ready if c.revision != 0 => (t!("Henüz kopyalanan bir şey yok"), t!("Metin, dosya veya resim kopyalamak için Ctrl+C’ye basın.")),
                 _ => (t!("Pano geçmişi yükleniyor…"), ""),
             };
-            return body.items_center().justify_center().gap(space::SM).px(space::MD).text_center()
+            // (centred in the room under the search box: the box stays where it is with nothing to list)
+            let empty = v_flex().w_full().flex_1().min_h_0().items_center().justify_center().gap(space::SM).px(space::MD).text_center()
                 .when(pages.layout.height > 300., |d| d.child(Icon::new(L::ClipboardPaste).size(px(26.)).text_color(p.text_secondary)))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_color(p.text_secondary).child(hint))
@@ -379,8 +380,8 @@ impl Panel {
                     .rounded(radius::MEDIUM).flex().items_center().cursor_pointer().bg(p.selection)
                     .when(focused(Stop::Action), |d| d.border_2().border_color(p.accent))
                     .hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.pressed)).child(action)
-                    .on_click(cx.listener(|v, _, _, cx| v.clip_action(cx)))))
-                .into_any_element();
+                    .on_click(cx.listener(|v, _, _, cx| v.clip_action(cx)))));
+            return body.child(empty).into_any_element();
         }
         let clear = div().id("clip-clear").h(px(TITLE)).px(space::SM).rounded(radius::SMALL).flex().items_center().cursor_pointer()
             .when(focused(Stop::Clear), |d| d.border_2().border_color(p.accent))
