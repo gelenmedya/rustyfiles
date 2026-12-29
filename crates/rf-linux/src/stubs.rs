@@ -837,8 +837,6 @@ pub mod jumplists {}
 
 pub mod keys {
     pub fn shift_down() -> bool { false }
-    pub fn ctrl_down() -> bool { false }
-    pub fn alt_down() -> bool { false }
     pub fn left_button_down() -> bool { false }
     pub fn let_go_of_stale_modifiers() -> bool { false }
     pub fn shifted_char(_vk: u16) -> Option<String> { None }
@@ -1872,7 +1870,6 @@ pub mod convert_video {
     pub use crate::ffmpeg_video::{Reporter, Stopped, available, run};
     pub fn encoders() -> rf_convert::Encoders { rf_convert::Encoders::default() }
     pub fn encoders_cached() -> rf_convert::Encoders { rf_convert::Encoders::default() }
-    pub fn default_options() -> rf_convert::VideoOptions { rf_convert::VideoOptions::default() }
 }
 
 pub mod thumb_disk {

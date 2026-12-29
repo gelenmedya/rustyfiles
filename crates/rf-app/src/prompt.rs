@@ -383,7 +383,8 @@ fn show_windowed(parts: Parts, restore: Option<FocusHandle>, owner_hwnd: isize, 
     let dark = Palette::for_window(window).dark;
     // Automatic keeps the dialog's glass. A chosen menu material takes precedence (issue 3660). A window without glass that asks this
     // way only because it is partly off the screen keeps the plain card its dialogs are at any other place (issue 7494).
-    let glass = topmost || (crate::settings::glass_available() && crate::glass::shown(owner_hwnd));
+    // One asked from the desktop is on glass when the desktop's menus are, and not with "No glass" chosen (issue 7733).
+    let glass = (topmost && crate::fluent_menu::desktop_has_glass()) || (crate::settings::glass_available() && crate::glass::shown(owner_hwnd));
     let surface = theme::popup(cx, glass, !glass);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),

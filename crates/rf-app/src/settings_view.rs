@@ -4090,7 +4090,7 @@ fn seasonal_snow_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let defaults = Settings::default();
     for knob in SnowKnob::ALL {
         let (lo, hi, step) = knob.range();
-        let default = SliderDefault { at: ((knob.get(&defaults) - lo) / step) as u8, words: knob.shown(knob.get(&defaults)) };
+        let default = SliderDefault { at: ((knob.get(&defaults) - lo) / step) as u8, words: knob.shown(knob.get(&defaults)), back: None };
         let value = knob.get(s);
         let spec = SliderSpec {
             id: knob.id(),
@@ -4760,7 +4760,7 @@ fn slider(which: Hg, p: &Palette, value: u8, default: u8, focus: FocusHandle, dr
         }),
         release: None,
     };
-    slider_with_default(spec, Some(SliderDefault { at: default, words: default.to_string() }), p, value, focus, dragging)
+    slider_with_default(spec, Some(SliderDefault { at: default, words: default.to_string(), back: None }), p, value, focus, dragging)
 }
 
 /// What a slider is bound to: the positions 0..=`max` it offers, how to read the current one and what to do for each step. The
@@ -4789,16 +4789,14 @@ pub(crate) type SliderEnd = std::rc::Rc<dyn Fn(&mut App)>;
 pub(crate) struct SliderDefault {
     pub at: u8,
     pub words: String,
+    /// What a double click does when the default is more than that position: the Dock's opacity goes back to "not set", which follows
+    /// the solid background, and not to the number it shows now. `None`: the slider goes to `at`.
+    pub back: Option<SliderEnd>,
 }
 
-/// The slider of a [`SliderSpec`], with its box and thumb as the HyperGlass sliders have them.
-pub(crate) fn slider_for(spec: SliderSpec, p: &Palette, value: u8, focus: FocusHandle, dragging: bool) -> AnyElement {
-    slider_with_default(spec, None, p, value, focus, dragging)
-}
-
-/// [`slider_for`] that knows its default: a small mark on the track shows where it is, the tip says it, and a double click puts it
-/// back, as a double click on the island's edge or a column's edge gives back their usual width. WHY: a slider that had been moved
-/// said nowhere what it was before.
+/// The slider of a [`SliderSpec`], with its box and thumb as the HyperGlass sliders have them. It knows its default: a small mark on the
+/// track shows where it is, the tip says it, and a double click puts it back, as a double click on the island's edge or a column's edge
+/// gives back their usual width. WHY: a slider that had been moved said nowhere what it was before.
 pub(crate) fn slider_with_default(spec: SliderSpec, default: Option<SliderDefault>, p: &Palette, value: u8, focus: FocusHandle, dragging: bool) -> AnyElement {
     let id = spec.id;
     let max = spec.max.max(1);
@@ -4874,6 +4872,7 @@ pub(crate) fn slider_with_default(spec: SliderSpec, default: Option<SliderDefaul
         )
     };
     let default_at = default.as_ref().map(|d| d.at.min(max));
+    let back = default.as_ref().and_then(|d| d.back.clone());
     let root = root
         .when_some(default, |d, default| {
             let tip: SharedString = t!("Varsayılan: {x}. Çift tıklayınca geri gelir.").replace("{x}", &default.words).into();
@@ -4886,7 +4885,10 @@ pub(crate) fn slider_with_default(spec: SliderSpec, default: Option<SliderDefaul
             let under = slider_position_at(f32::from(e.position.x), f32::from(b.left()), f32::from(b.size.width), thumb_w, max);
             let (to, put_back) = slider_press(under, e.click_count, default_at);
             SLIDER_PUT_BACK.store(put_back, std::sync::atomic::Ordering::Relaxed);
-            apply_down(to, cx);
+            match &back {
+                Some(back) if put_back => back(cx),
+                _ => apply_down(to, cx),
+            }
             cx.stop_propagation();
         })
         .on_drag(SliderDrag(id), |_, _, _, cx| cx.new(|_| SliderGhost))
@@ -4943,7 +4945,7 @@ pub(crate) fn slider_with_default(spec: SliderSpec, default: Option<SliderDefaul
     .into_any_element()
 }
 
-/// A non-interactive visual-only slider (same track & thumb as [`slider_for`], dimmed and frozen so it cannot be dragged or focused).
+/// A non-interactive visual-only slider (same track & thumb as [`slider_with_default`], dimmed and frozen so it cannot be dragged or focused).
 #[cfg(windows)]
 pub(crate) fn slider_frozen(p: &Palette, value: u8, max: u8) -> AnyElement {
     let frac = if max == 0 { 0.0 } else { (value.min(max) as f32) / (max as f32) };
@@ -5148,7 +5150,7 @@ fn cursor_blur_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let defaults = Settings::default();
     for knob in BlurKnob::ALL {
         let (lo, hi) = knob.range();
-        let default = SliderDefault { at: knob.get(&defaults) - lo, words: knob.shown(knob.get(&defaults)) };
+        let default = SliderDefault { at: knob.get(&defaults) - lo, words: knob.shown(knob.get(&defaults)), back: None };
         let value = knob.get(s);
         let spec = SliderSpec {
             id: knob.id(),
@@ -5202,7 +5204,7 @@ fn selection_fade_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
     };
     let default = crate::settings::selection_fade_ms(&Settings::default());
-    let default = SliderDefault { at: (default / 25) as u8, words: format!("{default} ms") };
+    let default = SliderDefault { at: (default / 25) as u8, words: format!("{default} ms"), back: None };
     let control = h_flex()
         .gap_3()
         .items_center()

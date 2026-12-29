@@ -273,6 +273,8 @@ pub struct MiddleIsland {
     /// The task list as the last refresh saw it, with the window in front: what the island is rebuilt from at once when a drop changes
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
+    /// Which of those apps was started by which pin, for pins that start the same program (issue 7732).
+    claims: rf_win::dock::pinargs::Claims,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
     last_shape: Option<(model::HiddenPlaces, bool, String, bool, bool, String)>,
     /// The keys of every running app, on whichever monitor (this island may show only its own monitor's): what the recent apps
@@ -407,6 +409,7 @@ impl MiddleIsland {
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
             last_groups: Vec::new(),
+            claims: Vec::new(),
             last_shape: None,
             running_everywhere: Vec::new(),
             last_foreground: 0,
@@ -489,15 +492,16 @@ impl MiddleIsland {
             loop {
                 // which apps this monitor's dock shows (every app, unless apps are shown where their windows are: then only the windows
                 // on this monitor count, and the question is asked here, off the UI thread, of each window)
-                let (rule, this_monitor, shared, recent) = this
+                let (rule, this_monitor, shared, recent, pins) = this
                     .update(cx, |me, cx| {
                         let (rule, monitor) = host::apps_rule(me.mon, cx);
-                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps))
+                        let pins: Vec<PinnedApp> = me.left_own.iter().chain(&me.pins).cloned().collect();
+                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps), pins)
                     })
-                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false));
+                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false, Vec::new()));
                 // the windows of a packaged app are given their process's package id first, so they meet the app's pin; the listing is the
                 // docks' one (`task_feed.rs`), this island only applies its own monitor's rule to it
-                let (groups, everywhere) = cx
+                let (groups, everywhere, claims) = cx
                     .background_executor()
                     .spawn(async move {
                         let groups = super::task_feed::running_groups(shared);
@@ -509,12 +513,14 @@ impl MiddleIsland {
                         } else {
                             Vec::new()
                         };
-                        (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere)
+                        let claims = rf_win::dock::pinargs::claims(&pins, &groups);
+                        (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere, claims)
                     })
                     .await;
                 let foreground = rf_win::dock::foreground_root();
                 let again = this.update(cx, |me, cx| {
                     me.running_everywhere = everywhere;
+                    me.claims = claims;
                     me.apply(groups, foreground, cx);
                     let again = me.dirty;
                     me.dirty = false;
@@ -562,8 +568,8 @@ impl MiddleIsland {
         // is left out before the merge, so a window of its app there is a running app like any other and not the pin. `self.pins`
         // stays the whole list: a drop is told in that list's places (`reorder::pin_places`).
         let (_, elsewhere) = self.screen_pins(cx);
-        let pins = pins_here(&self.pins, &elsewhere);
-        let left_own = pins_here(&self.left_own, &elsewhere);
+        let pins = rf_win::dock::pinargs::with_ids(pins_here(&self.pins, &elsewhere), &self.claims);
+        let left_own = rf_win::dock::pinargs::with_ids(pins_here(&self.left_own, &elsewhere), &self.claims);
         let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&pins, groups, foreground), Vec::new())
@@ -1972,7 +1978,7 @@ fn item_icons(item: &DockItem) -> Option<Vec<IconSource>> {
     match item {
         DockItem::App(a) => Some(a.icon_chain()),
         // (the program it starts, and Windows' own while that has no icon to give; issue 6649)
-        DockItem::Place(p @ Place::TaskManager) => Some(crate::settings::task_manager_program().map(IconSource::File).into_iter().chain([p.icon_source()]).collect()),
+        DockItem::Place(p @ Place::TaskManager) => Some(super::actions::task_manager_icon().map(IconSource::File).into_iter().chain([p.icon_source()]).collect()),
         DockItem::Place(p) => Some(vec![p.icon_source()]),
         DockItem::Separator => None,
     }

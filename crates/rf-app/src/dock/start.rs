@@ -520,7 +520,7 @@ impl StartView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
+            if ev.changes_search() {
                 this.on_query_changed(cx);
             }
         })];

@@ -300,6 +300,16 @@ pub fn set_cloaked(hwnd: isize, cloaked: bool) {
     }
 }
 
+/// Has a window of this thread drawn now, inside this call, so not while the app is borrowed. WHY: Windows hands out `WM_PAINT` last of
+/// all and to the topmost waiting window first, so a window low in the pile waits for as long as one above it wants every frame.
+pub fn draw_now(hwnd: isize) {
+    use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+    // (no window means the whole screen to Windows)
+    if hwnd != 0 {
+        let _ = unsafe { RedrawWindow(Some(HWND(hwnd as *mut _)), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+    }
+}
+
 /// Shows a panel that has something new to show at `r`, cloaked, and has it drawn at once, so that what it showed last time never comes
 /// up: a hidden window is not drawn. The caller waits for [`wait_until_composed`] and takes the cloak off ([`set_cloaked`]). A
 /// click-through panel (`WS_EX_TRANSPARENT`) is not one while it draws. WHY: Windows sends such a window no `WM_PAINT`, not even for

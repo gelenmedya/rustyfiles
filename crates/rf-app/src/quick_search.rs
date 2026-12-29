@@ -1803,6 +1803,8 @@ pub struct QuickSearch {
     /// The search `items` came from: Enter pressed before the newest results arrive waits
     /// for them (it would open the previous query's result).
     items_generation: u64,
+    /// The text of the last search.
+    searched: Option<SharedString>,
     pending: Option<How>,
     menu_requested: bool,
     /// The window's tallest size (from its top to the screen's bottom): the list scrolls past it.
@@ -1847,11 +1849,15 @@ impl QuickSearch {
     #[allow(clippy::too_many_arguments)]
     fn new(images: Entity<ImageCache>, ready: Option<Vec<Item>>, max_h: f32, glassy: bool, bar: bool, asked: Point<Pixels>, here: Option<commands::Here>, outside: Option<(TargetKind, isize)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Uygulama, dosya ya da web'de ara")));
-        let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
+        let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
+            if ev.changes_search() {
                 // typed into while it still opens: the card is there at once, so that the letters are seen
                 this.opening = None;
-                this.run_search(cx);
+                // (an arrow key ends a composed syllable that was searched for already: a second search would put the selection back
+                // on the first row, issue 7824)
+                if this.searched.as_ref() != Some(&input.read(cx).value()) {
+                    this.run_search(cx);
+                }
             }
         })];
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -1909,6 +1915,7 @@ impl QuickSearch {
             selected: 0,
             generation: 0,
             items_generation: 0,
+            searched: None,
             pending: None,
             menu_requested: false,
             max_h,
@@ -2010,7 +2017,8 @@ impl QuickSearch {
         self.menu_requested = false;
         self.drag_press = None;
         let generation = self.generation;
-        let query = self.input.read(cx).value().to_string();
+        let query = self.input.read(cx).value();
+        self.searched = Some(query.clone());
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
         let (commands_on, here) = (s.quick_search_commands, self.here.clone());

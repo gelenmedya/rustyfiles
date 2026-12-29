@@ -1183,6 +1183,40 @@ fn location_fit_width(widest: f32) -> u16 {
     (widest + 16. + 12.).round().clamp(70., 1000.) as u16
 }
 
+/// The text style of the list's rows, for measuring a text in a mouse press or a command: `window.text_style()` is GPUI's default
+/// outside of a draw, not the font the window is drawn with.
+fn list_text_style(window: &Window, cx: &App) -> gpui::TextStyle {
+    gpui::TextStyle { font_family: cx.global::<rf_ui::Theme>().font_family.clone(), ..window.text_style() }
+}
+
+/// The marks a Details row draws after the name, inside the Name column.
+#[derive(Default)]
+struct NameMarks {
+    lock: bool,
+    tags: usize,
+    git: bool,
+    compare: bool,
+    sync: bool,
+}
+
+impl NameMarks {
+    /// The room they take, each with the cell's `gap` before it, so that a column fitted to its names does not cut a marked one. Pure.
+    fn room(&self, rem: f32, gap: f32) -> f32 {
+        [
+            self.lock.then_some(12.),
+            (self.tags > 0).then(|| self.tags as f32 * 8. + (self.tags - 1) as f32 * rem * 0.125),
+            // (the letter in the small text, no wider than that text is high)
+            self.git.then_some(rem * 0.75 + rem * 0.5),
+            self.compare.then_some(13. + rem * 0.25),
+            self.sync.then_some(14. + rem * 0.5),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|w| w + gap)
+        .sum()
+    }
+}
+
 /// Drag payload of a details-header column edge: the view it belongs to. Every view hears a drag's moves, and the other pane
 /// must not follow them.
 #[derive(Clone)]
@@ -8627,15 +8661,20 @@ impl FolderView {
         let name_color = crate::themes::name_colors(cx.global::<crate::settings::Settings>().file_type_colors, p.dark).and_then(|c| c.of(e));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
         let renaming_here = rename_input.is_some();
+        // how far the Grid's rename box reaches past the name: its own border and padding (issue 4741)
+        let inset = if matches!(rename_input, Some(RenameInput::Multi(_))) { rf_ui::tokens::input::NAME_PAD_X + rf_ui::tokens::BORDER } else { px(0.) };
         let label: AnyElement = match rename_input {
             // Auto-growing multi-line rename box in Grid Tiles (issue 1700): floats over the bottom of the tile
             // (and any row below) without shifting neighbouring tiles.
             Some(RenameInput::Multi(inp)) => {
+                // centered like the label, and wider than it by the inset, so that the name wraps where the label did and stays where
+                // it was (issue 4741)
                 let box_el = rename_frame(p.card_bg, p.accent)
+                    .text_center()
                     .absolute()
-                    .top(px(-2.))
-                    .left_0()
-                    .right_0()
+                    .top(-rf_ui::tokens::BORDER)
+                    .left(-inset)
+                    .right(-inset)
                     .occlude()
                     .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         let k = &ev.keystroke;
@@ -8769,13 +8808,14 @@ impl FolderView {
                 return label;
             }
             // (the name's own width, so that the marks and the name are centred together under the picture)
-            // (while renaming the box has no width of its own so the wrapper takes the room the marks leave: issue 7248)
+            // (while renaming the box has no width of its own so the wrapper takes the room the marks leave: issue 7248; the marks
+            // step aside by the inset, or the box covers part of them)
             h_flex()
                 .w_full()
                 .justify_center()
                 .items_start()
-                .children(mark.map(|m| m.mt(px(1.))))
-                .children(sync.map(|m| m.mt(px(1.)).px_0p5()))
+                .children(mark.map(|m| m.mt(px(1.)).relative().right(inset)))
+                .children(sync.map(|m| m.mt(px(1.)).px_0p5().relative().right(inset)))
                 .child(div().flex_shrink_1().min_w_0().when(renaming_here, |d| d.flex_1()).child(label))
                 .into_any_element()
         };
@@ -10256,6 +10296,18 @@ impl FolderView {
                 .collect();
         }
         self.selection_paths()
+    }
+
+    /// What the F5 / F6 question lists for `paths` (from [`Self::transfer_sources`]): the names the file list shows. A phone's items
+    /// are named by their shell names, as their paths end in shell ids.
+    pub fn transfer_names(&self, paths: &[PathBuf]) -> Vec<String> {
+        if matches!(self.location(), Location::Shell { .. }) {
+            let items: Vec<rf_win::shellfolder::ShellChild> = self.acted_on().into_iter().filter_map(|i| self.shell_items.get(i as usize).cloned()).collect();
+            if items.len() == paths.len() {
+                return crate::tc_confirm::shell_item_names(&items);
+            }
+        }
+        crate::tc_confirm::item_names(paths)
     }
 
     /// The marked items' paths only (what the script interface tells: no item under the cursor stands in for them).
@@ -12475,19 +12527,38 @@ impl FolderView {
         if cx.global::<crate::settings::Settings>().name_column_fills {
             return;
         }
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
+        let style = list_text_style(window, cx);
+        let size = crate::settings::list_text_px(window);
+        let rem = f32::from(window.rem_size());
+        let s = cx.global::<crate::settings::Settings>();
+        let ext = ExtDisplay::from_settings(s);
+        // the cell's padding, its gap, and the checkbox, as the row sets them
+        let (pad, gap) = if s.windows_file_explorer_theme { (22. + rem * 0.5, rem * 0.375) } else { (rem, rem * 0.5) };
+        let checkbox = if s.show_checkboxes { 16. + gap } else { 0. };
         // (the longest names by their letters: measuring every one of 100 000 would hold the frame)
-        let mut names: Vec<&str> = self.visible.iter().filter_map(|&i| self.entries.get(i as usize)).map(|e| e.name.as_ref()).collect();
-        names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
-        let widest = names
+        let mut longest: Vec<u32> = self.visible.iter().copied().filter(|&i| (i as usize) < self.entries.len()).collect();
+        longest.sort_by_cached_key(|&i| std::cmp::Reverse(self.entries[i as usize].shown().chars().count()));
+        let cols = self.visible_cols(cx);
+        let compared = self.compare_marks(cx);
+        let widest = longest
             .iter()
             .take(400)
-            .map(|n| f32::from(window.text_system().layout_line(*n, size, &[style.to_run(n.len())], None).width))
+            .map(|&i| {
+                let e = &self.entries[i as usize];
+                let name = self.row_label(e, ext, self.renamed.as_ref());
+                let text = f32::from(window.text_system().layout_line(&name, size, &[style.to_run(name.len())], None).width);
+                let marks = NameMarks {
+                    lock: e.attrs & rf_core::attrs::ENCRYPTED != 0,
+                    tags: if cols.tags { 0 } else { self.path_of(i).map_or(0, |p| cx.global::<crate::tags::Tags>().0.tags_of(&p).len()) },
+                    git: !cols.git && self.git.as_ref().is_some_and(|g| self.parent_of(i).is_some_and(|d| rf_win::git::state_for_child(g, d, &e.name).is_some())),
+                    compare: compared.as_ref().is_some_and(|m| self.compare_mark_of(m, i).is_some()),
+                    sync: !cols.sync && sync_width(e) > 0.,
+                };
+                text + marks.room(rem, gap)
+            })
             .fold(0., f32::max);
-        let checkbox = if cx.global::<crate::settings::Settings>().show_checkboxes { 24. } else { 0. };
-        // the icon + gap 8 + the cell's padding 16, and a little air
-        let want = (widest + f32::from(icons::row_icon_side(self.row_h())) + 8. + 16. + checkbox + 12.).round();
+        // the icon and the name have a gap after them each, and a little air
+        let want = (widest + f32::from(icons::row_icon_side(self.row_h())) + 2. * gap + pad + checkbox + 4.).round();
         let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
         let w = want.clamp(120., most.max(120.));
         self.name_live = None;
@@ -12501,8 +12572,8 @@ impl FolderView {
     fn fit_location_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.col_drag = None;
         self.location_live = None;
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
+        let style = list_text_style(window, cx);
+        let size = crate::settings::list_text_px(window);
         // (the longest paths by their letters: measuring every one of 100 000 would hold the frame, as in `fit_name_col`)
         let mut paths: Vec<String> = self.visible.iter().filter_map(|&i| self.parent_of(i)).map(|d| d.to_string_lossy().into_owned()).collect();
         // the header word itself must stay whole when every path shown is short
@@ -15719,6 +15790,16 @@ mod tile_tests {
         let filtered = compute_view(&entries, &filter, by_mod, rf_core::SortThen::NONE, GroupBy::None, None);
         let names: Vec<&str> = filtered.visible.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, ["IMG_0001.jpg", "IMG_0002.jpg"]);
+    }
+
+    #[test]
+    fn a_fitted_name_column_has_room_for_the_marks_after_the_name() {
+        use super::NameMarks;
+        assert_eq!(NameMarks::default().room(16., 8.), 0.);
+        // three dots of 8 px with 2 px between them, and the gap after the name
+        assert_eq!(NameMarks { tags: 3, ..Default::default() }.room(16., 8.), 36.);
+        // every mark brings its own gap
+        assert_eq!(NameMarks { lock: true, git: true, ..Default::default() }.room(16., 8.), 20. + 28.);
     }
 
     #[test]

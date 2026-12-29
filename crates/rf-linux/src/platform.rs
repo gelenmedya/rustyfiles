@@ -1701,7 +1701,6 @@ pub mod fastdelete {
     pub fn delete_without_shell(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
         crate::ops::delete_permanent(paths, &tracker)
     }
-    pub fn remove_verified(_files: &[PathBuf], _dirs: &[PathBuf]) -> bool { false }
     pub fn threads_for(_paths: &[PathBuf]) -> usize { 1 }
 }
 
@@ -5941,6 +5940,11 @@ pub mod recycle {
 pub mod rotate {
     // Turning pictures 90 degrees is rotate_image.rs's.
     pub use crate::rotate_image::{can_rotate, next_orientation, rotate};
+
+    /// Whether to ask again a little later: only Windows keeps a picture that another program reads from being replaced.
+    pub fn is_busy(_: &anyhow::Error) -> bool {
+        false
+    }
 }
 
 pub mod runcmd {
@@ -6727,6 +6731,10 @@ pub mod single_instance {
     }
 
     pub struct InstanceGuard;
+    impl InstanceGuard {
+        /// Whether this process holds the single-instance slot (rf-win's fallback beside a copy that does not answer is not made here).
+        pub fn is_owner(&self) -> bool { true }
+    }
     pub struct Presence;
 
     pub fn session_id() -> u32 { 0 }

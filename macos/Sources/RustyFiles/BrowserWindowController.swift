@@ -696,6 +696,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.right = r
             rightActive = true
             root.needsLayout = true
+            // shown now, not at the next layout: a search shown again takes the keyboard at once, and AppKit gives the
+            // keyboard of a hidden list to the other pane, which then was the active one
+            rightList.card.isHidden = false
             load(r)
             updateChrome()
             refreshTabs()
@@ -1881,11 +1884,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func makeAlias(_ sender: Any?) { list.makeAliasSelected() }
     @objc func ejectCurrentVolume(_ sender: Any?) { if let vol = ejectableVolume() { eject(vol) } }
 
-    private func ejectableVolume() -> URL? {
-        guard let url = list.url, url.isFileURL,
-            let v = try? url.resourceValues(forKeys: [.volumeURLKey, .volumeIsEjectableKey, .volumeIsRemovableKey]),
-            (v.volumeIsEjectable == true || v.volumeIsRemovable == true),
-            let vol = v.allValues[.volumeURLKey] as? URL, vol.path != "/"
+    /// The volume ⌘E ejects: the one selected (in /Volumes), else the one the folder shown is on; what the
+    /// sidebar has an eject button for, so network drives too.
+    func ejectableVolume() -> URL? {
+        let selected = list.selectedURLs
+        let isVolume = selected.count == 1 && (try? selected[0].resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true
+        guard let url = isVolume ? selected[0] : list.url, url.isFileURL,
+            let vol = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.allValues[.volumeURLKey] as? URL, vol.path != "/",
+            SidebarView.isEjectable(vol)
         else { return nil }
         return vol
     }

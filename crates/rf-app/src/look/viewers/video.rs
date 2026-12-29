@@ -597,7 +597,13 @@ impl MediaView {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let r = job.await;
             // the viewer may be gone by now: the window then goes down with `r`
-            let _ = this.update(cx, |v, cx| v.rd_opened(r, cx));
+            let _ = this.update(cx, |v, cx| {
+                #[cfg(windows)]
+                if let Ok(rd) = &r {
+                    rd.stay_above(owner);
+                }
+                v.rd_opened(r, cx);
+            });
         }));
     }
 

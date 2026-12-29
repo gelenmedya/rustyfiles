@@ -1368,7 +1368,35 @@ enum SelfTest {
             check([big, there, named].map(bytes) == [-1, -1, size], "redos asked for while an undo runs are done after it, in their order")
             um.removeAllActions()
             _ = hdiutil(["detach", "-force", volume.path])
-            done()
+            ejectSelected(root, then: done)
+        }
+    }
+
+    /// ⌘E ejects the disk selected in the list, not only the one the folder shown is on.
+    private static func ejectSelected(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("eject"), volume = dir.appendingPathComponent("disk"), image = root.appendingPathComponent("eject.dmg")
+        try? FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
+        guard hdiutil(["create", "-size", "8m", "-fs", "ExFAT", "-volname", "RFEJECT", image.path]),
+              hdiutil(["attach", "-nobrowse", "-mountpoint", volume.path, image.path]) else {
+            check(false, "a test disk image mounts")
+            return done()
+        }
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        func later(_ next: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated(next) } }
+        later {
+            check(wc.ejectableVolume() == nil, "a folder on the startup disk has nothing to eject")
+            wc.list.selectAllItems()
+            check(wc.ejectableVolume()?.lastPathComponent == "disk", "⌘E ejects the disk selected (got \(wc.ejectableVolume()?.path ?? "-"))")
+            wc.navigate(to: volume)
+            later {
+                check(wc.ejectableVolume()?.lastPathComponent == "disk", "⌘E ejects the disk of the folder shown")
+                wc.close()
+                // (the window's watch lets go of the disk first)
+                later {
+                    _ = hdiutil(["detach", volume.path])
+                    done()
+                }
+            }
         }
     }
 

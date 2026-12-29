@@ -38,8 +38,6 @@ pub mod gpui_platform_windows {
         pub fn set_mode(_m: RendererMode) {}
         pub fn set_auto_policy(_on: bool) {}
         pub fn switch_count() -> u64 { 0 }
-        pub fn using_cpu() -> bool { false }
-        pub fn gpu_name() -> Option<String> { None }
         pub fn current_backend_label() -> &'static str { "GPU" }
         pub fn load_snapshot() -> LoadSnapshot { LoadSnapshot::default() }
         pub fn watch_load(_on: bool) {}
@@ -458,7 +456,6 @@ pub mod shell_view {
     // (cutting from a server and pasting there moves on the server; Linux keeps no pending server cut)
     pub fn take_pending_server_cut(_dir_url: &str) -> Option<Vec<String>> { None }
     pub fn read_only_notice(_cx: &mut gpui::App) {}
-    pub fn sftp_read_only_notice(_cx: &mut gpui::App) {}
     pub fn take_server_cut(_pasted: &[PathBuf], _dir_url: &str) -> Option<Vec<String>> { None }
 
     impl crate::folder_view::FolderView {
@@ -597,6 +594,7 @@ pub mod cursor_blur {
     pub fn params(_s: &crate::settings::Settings) -> rf_win::cursor_blur::Params {
         rf_win::cursor_blur::Params::default()
     }
+    pub fn take_over(_s: &crate::settings::Settings) {}
     pub fn sync(_s: &crate::settings::Settings) {}
 }
 

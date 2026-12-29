@@ -183,6 +183,12 @@ pub fn task_manager_file_name() -> String {
     }
 }
 
+/// The program whose icon the Task Manager place shows before Windows' own: the chosen one, or HyperTask's when that is what the
+/// place opens. It kept Windows' icon until HyperTask was running (Discord, 2026-12-29).
+pub fn task_manager_icon() -> Option<std::path::PathBuf> {
+    crate::settings::task_manager_program().or_else(|| crate::settings::dock_hypertask().then(|| crate::addons::program(HYPERTASK_ADDON)).flatten())
+}
+
 /// How HyperTask is started: its program, with the language rustyfiles shows and its light/dark/black choice, so the
 /// add-on's window matches from its first frame. Both are plain codes ("ru-RU", "dark"), never with a space or a quote.
 fn addon_launch(path: std::path::PathBuf, lang: &str, theme: crate::settings::ThemePref) -> Launch {

@@ -778,7 +778,7 @@ impl SlowClick {
 
 /// Whether a desktop item opens on one click under the single-click setting (issue 5013): the same choices as the file
 /// list's `hand_cursor`, so "Home only" leaves the desktop on double click. Pure.
-fn opens_on_single_click(pref: crate::settings::ClickPref, is_dir: bool) -> bool {
+pub(super) fn opens_on_single_click(pref: crate::settings::ClickPref, is_dir: bool) -> bool {
     match pref {
         crate::settings::ClickPref::Never | crate::settings::ClickPref::Home => false,
         crate::settings::ClickPref::Folders => is_dir,

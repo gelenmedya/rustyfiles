@@ -32,7 +32,6 @@ pub fn status() -> Vec<(PathBuf, State, usize, usize)> {
 }
 
 pub fn local_roots(_hard_drives: bool) -> Vec<PathBuf> { Vec::new() }
-pub fn network_roots() -> Vec<PathBuf> { Vec::new() }
 pub fn roots_for_letters(_letters: &[String]) -> Vec<PathBuf> { Vec::new() }
 pub fn entries_so_far() -> Vec<(PathBuf, usize)> { Vec::new() }
 pub fn release_drive(_letter: char) -> usize { 0 }
