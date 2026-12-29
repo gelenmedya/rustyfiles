@@ -616,6 +616,7 @@ rustyfiles मुफ़्त है और मुफ़्त ही रहे�
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## आभार (Acknowledgements)
 

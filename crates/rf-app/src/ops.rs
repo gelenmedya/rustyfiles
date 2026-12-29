@@ -327,7 +327,7 @@ pub(crate) async fn ask_no_room(folder: PathBuf, need: u64, free: u64, handle: A
     }
 }
 
-/// The "in use" window's layout: a big lock, the item with its icon, name and folder, and the programs that hold it. For a folder
+/// The "in use" window's layout: a lock by the title, the item with its icon, name and folder, and the programs that hold it. For a folder
 /// (or several items) each held file is a row with its path relative to the folder and the programs holding that file; programs
 /// Windows only names for the folder as a whole stay program rows (Discussion 3029). A single file is the item itself: its rows
 /// are the program rows as before.

@@ -88,6 +88,7 @@ pub mod corners;
 pub mod covered;
 pub mod dragkeys;
 pub mod empty_spot;
+pub mod fade;
 pub mod fullscreen;
 pub mod gaps;
 pub mod ghost;

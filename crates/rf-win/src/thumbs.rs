@@ -1525,7 +1525,10 @@ const LANE_THREADS: usize = 2;
 /// read, is the shell's.
 fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
     // (not a cloud placeholder: decoding it would download it; `get_image` asks for its picture without reading it)
-    if matches!(kind, Kind::Thumbnail) && crate::pane_picture::handles(path) && !is_online_only_path(path) {
+    // The shell's cached JPEG XL thumbnail can lose the frame's ICC profile (#4858).
+    // Try the optional Windows codec here only, leaving list thumbnails and Compare alone.
+    let jxl = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"));
+    if matches!(kind, Kind::Thumbnail) && (crate::pane_picture::handles(path) || jxl) && !is_online_only_path(path) {
         if let Ok(b) = crate::pane_picture::decode(path, size) {
             return Some(b);
         }
@@ -2143,6 +2146,28 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pane_converts_the_jxl_frame_profile_when_the_codec_is_installed() {
+        use crate::look::decode::{JxlProblem, decode_jxl};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/linear8.jxl");
+        assert!(super::urgent_image(&path, 8, super::Kind::Icon).is_none());
+        if matches!(decode_jxl(&path, 8), Err(JxlProblem::NoCodec)) {
+            // The urgent lane will try the shell instead.
+            assert!(super::urgent_image(&path, 8, super::Kind::Thumbnail).is_none());
+            return;
+        }
+        // Lossless 8 x 8 RGB (128, 64, 32) with the linear profile from linear16.png.
+        assert_eq!(crate::pane_picture::source_colour(&path).as_deref(), Some("Linear test RGB (ICC)"));
+        for size in [8, 4] {
+            let picture = super::urgent_image(&path, size, super::Kind::Thumbnail).unwrap();
+            assert_eq!((picture.width, picture.height), (size, size));
+            for pixel in picture.data.chunks_exact(4) {
+                assert!(pixel[2].abs_diff(188) <= 2 && pixel[1].abs_diff(137) <= 2 && pixel[0].abs_diff(99) <= 2, "{pixel:?}");
+                assert_eq!(pixel[3], 255);
+            }
+        }
+    }
+
     /// Issue 4116: a folder's preview can be made anew when the copy Windows keeps is no preview.
     #[test]
     fn a_folders_preview_can_be_made_anew() {

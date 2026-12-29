@@ -448,7 +448,8 @@ impl<F: KeyFeed> KeyService<F> {
         let failures = shared.mask_failures();
         if failures > self.mask_failures_logged {
             self.mask_failures_logged = failures;
-            log::warn!("keys: the system did not take the mask key {failures} time(s); Windows' own Start may open as well");
+            let (sent, error) = super::mask::last_refusal();
+            log::warn!("keys: the system did not take the mask key {failures} time(s) (the last time it took {sent} event(s), error {error}); Windows' own Start may open as well");
         }
         if self.gave_up {
             let waited = now.saturating_sub(self.gave_up_at.unwrap_or(now));

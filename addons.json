@@ -1193,6 +1193,40 @@
           "usage": "ffmpeg와 ffprobe가 PATH에 있는지 확인하고 KinoPlay를 설치한 다음 열어서 음악, 비디오 및 다운로드 폴더를 탐색하세요. 또는 명령줄에 미디어 파일 경로를 지정할 수 있습니다. Configuracion(설정) › Asociar con RustyFiles / Windows(RustyFiles / Windows와 연결)에서 연결 프로그램을 등록하세요. 제거할 때 실행되는 kinoplay.exe --uninstall은 이러한 레지스트리 항목을 제거합니다."
         }
       }
+    },
+    {
+      "id": "cueway",
+      "name": "Cueway",
+      "version": "1.7.8",
+      "license": "MIT",
+      "by": "community",
+      "author": "mr-glemsi",
+      "experimental": true,
+      "source": "https://github.com/mr-glemsi/Cueway",
+      "files": {
+        "x64": {
+          "url": "https://github.com/mr-glemsi/Cueway/releases/download/v1.7.8/cueway-1.7.8-x64.zip",
+          "sha256": "8f319a4e180685258f43d5f48f50399d2e96ab6804a747f53f51bb414920b1f9",
+          "size": 4510573
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/mr-glemsi/Cueway/v1.7.8/packaging/rustyfiles/cueway-256.png",
+      "summary": "Route media keys to your preferred player and control audio per app or browser tab.",
+      "description": "Cueway lets you set an explicit priority order for Windows media players and individual browser tabs so Play/Pause, Next, and Previous always control the player you expect. It includes per-application and per-tab volume sliders, session locking, smart audio ducking (for competing players or active microphone calls), auto-pause and resume, quick system tray controls, audio output device switching per app, headphone disconnect guard, fullscreen game guard, sleep timer, and customizable global hotkeys. Built with .NET 10 Native AOT for low resource usage.\n\nAppearance: Follows rustyfiles' look.json live (light, dark, and black themes, palette colors, accent, interface font, text size, language across 13 supported locales, and Mica, Mica Alt, Acrylic, Solid, and HyperGlass materials via rf-glass). For HyperGlass, the glass layer reads the live screen behind the window solely for local rendering and never stores or transmits screen data. You can switch to any built-in Cueway preset or Theme Studio palette in Themes (and pick Auto, Solid, Mica, Mica Alt, Acrylic, or HyperGlass window materials) or click the RustyFiles tile to return to live sync.\n\nNetwork: The RustyFiles edition never checks for updates or downloads files on its own—updates are managed exclusively by rustyfiles. It binds a loopback-only WebSocket server on 127.0.0.1:47621 (accepting only browser extension origins) for the optional Cueway Companion browser extension. External browser links are opened only when you click an extension store button in Settings.\n\nBrowser session scanning: To detect open tabs without Cueway Companion, Cueway reads local Chromium (Sessions) and Firefox/Gecko (recovery.jsonlz4) session files, which contain the URLs and titles of open tabs. Only tabs from supported sites (or tabs actively playing audio in Firefox-based browsers) are retained in memory, and no browsing data leaves your computer.",
+      "usage": "Install Cueway, then click Open. Start playback in your media apps and reorder their priority in the main window or by dragging cards in the system tray flyout. Left-click the tray icon for quick controls, double-click to open the full panel, or right-click for lock, sleep timer, and settings. For individual browser tab control, optionally install Cueway Companion from Settings > Browser Extension. Windows startup is off by default and can be enabled in Settings > System & Startup. Settings are stored in %APPDATA%\\Cueway\\cueway_state.json and preserved across updates.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/mr-glemsi/Cueway/v1.7.8/Assets/preview.png",
+        "https://raw.githubusercontent.com/mr-glemsi/Cueway/v1.7.8/Assets/preview-apps.png",
+        "https://raw.githubusercontent.com/mr-glemsi/Cueway/v1.7.8/Assets/preview-themes.png"
+      ],
+      "locales": {
+        "tr": {
+          "summary": "Medya tuşlarını tercih ettiğiniz oynatıcıya yönlendirin; uygulama ve tarayıcı sekmesi bazlı sesi kontrol edin.",
+          "description": "Cueway, Windows medya oynatıcıları ve tekil tarayıcı sekmeleri için net bir öncelik sırası belirlemenizi sağlar; böylece Oynat/Duraklat, Sonraki ve Önceki tuşları her zaman istediğiniz oynatıcıyı kontrol eder. Uygulama ve sekme bazlı ses kaydırıcıları, medya hedefi kilitleme, akıllı ses kısma (başka oynatıcı veya mikrofon aktifken), otomatik duraklatma/devam ettirme, hızlı sistem tepsisi kontrolleri, uygulama bazlı ses çıkış cihazı değiştirme, kulaklık kopma koruması, tam ekran oyun koruması, uyku zamanlayıcısı ve özelleştirilebilir genel kısayollar sunar. Düşük kaynak tüketimi için .NET 10 Native AOT ile derlenmiştir.\n\nGörünüm: rustyfiles'ın look.json dosyasını canlı takip eder (açık, koyu ve saf siyah tema, renk paleti, vurgu rengi, arayüz yazı tipi, metin boyutu, 13 desteklenen dil ve rf-glass üzerinden Mica, Mica Alt, Acrylic, Solid ve HyperGlass pencere materyalleri). HyperGlass efekti yalnızca yerel çizim için pencere arkasındaki ekranı okur; hiçbir ekran görüntüsü saklanmaz veya gönderilmez. Temalar sekmesinde ilk kart olan RustyFiles kartı varsayılan olarak canlı senkronize gelir; dilediğinizde diğer Cueway temalarına veya Theme Studio'ya geçebilir ve Pencere Materyali çubuğundan (Otomatik, Solid, Mica, Mica Alt, Acrylic, HyperGlass) istediğiniz materyali seçebilirsiniz.\n\nAğ: RustyFiles sürümü kendi kendine güncelleme kontrolü yapmaz veya dosya indirmez; güncellemeler tamamen rustyfiles tarafından yönetilir. İsteğe bağlı Cueway Companion tarayıcı eklentisi için yalnızca yerel 127.0.0.1:47621 WebSocket sunucusu (yalnızca eklenti kökenlerine izin vererek) çalıştırır. Harici mağaza bağlantıları yalnızca Ayarlar'da ilgili eklenti düğmesine tıkladığınızda tarayıcınızda açılır.\n\nTarayıcı oturumu taraması: Cueway, Cueway Companion olmadan açık sekmeleri algılamak için açık sekmelerin adreslerini ve başlıklarını içeren yerel Chromium (Sessions) ve Firefox/Gecko (recovery.jsonlz4) oturum dosyalarını okur. Yalnızca desteklenen sitelere ait sekmeler (veya Firefox tabanlı tarayıcılarda aktif ses çalan sekmeler) bellekte tutulur ve hiçbir tarama verisi bilgisayarınızdan dışarı gönderilmez.",
+          "usage": "Cueway'i yükleyin ve Aç'a tıklayın. Medya uygulamalarınızda oynatmayı başlatın ve ana pencerede ya da tepsi açılır penceresinde kartları sürükleyerek öncelik sırasını belirleyin. Hızlı kontrol için tepsi simgesine sol tıklayın, ana panel için çift tıklayın veya kilit, uyku zamanlayıcısı ve ayarlar için sağ tıklayın. Tekil tarayıcı sekmesi kontrolü için Ayarlar > Tarayıcı Eklentisi bölümünden isteğe bağlı Cueway Companion eklentisini kurabilirsiniz. Windows başlangıcı varsayılan olarak kapalıdır ve Ayarlar > Sistem ve Başlangıç'tan etkinleştirilebilir. Ayarlar %APPDATA%\\Cueway\\cueway_state.json dosyasında saklanır ve güncellemelerde korunur."
+        }
+      }
     }
   ]
 }

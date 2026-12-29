@@ -26,7 +26,9 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
 
-        let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
+        // (the page of an HTML file, not its text beside it)
+        let page = handler && html_page_for(true, &e);
+        let text = self.text.as_ref().filter(|(tp, _)| *tp == path && !page).map(|(_, t)| t.clone());
         let has_extra = self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {

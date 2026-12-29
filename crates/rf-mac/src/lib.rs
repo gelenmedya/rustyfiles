@@ -21,6 +21,7 @@ mod archive;
 mod ferry;
 mod search;
 mod rename;
+mod clones;
 mod diskusage;
 mod updates;
 mod namequery;
@@ -394,13 +395,18 @@ pub fn set_english(on: bool) {
 #[uniffi::export]
 pub fn set_format_words(language: String, now: String, minute: String, hour: String, day: String) {
     use rf_core::format::Relative;
-    static WORDS: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
-    if WORDS.set([now, minute, hour, day]).is_err() {
+    static WORDS: std::sync::OnceLock<([String; 4], String)> = std::sync::OnceLock::new();
+    if WORDS.set(([now, minute, hour, day], language.clone())).is_err() {
         return;
     }
-    // (one template for each unit is all the app hands over, so the number changes nothing here)
-    rf_core::format::set_relative_words(|kind, _n| {
-        let w = WORDS.get().expect("set above");
+    // (one template for each unit is all the app hands over: "1 day ago" comes from rf-core, as on Windows)
+    rf_core::format::set_relative_words(|kind, n| {
+        let (w, language) = WORDS.get().expect("set above");
+        if kind == Relative::Day
+            && let Some(words) = rf_core::format::few_days_ago(language, n)
+        {
+            return words;
+        }
         match kind {
             Relative::Now => &w[0],
             Relative::Minute => &w[1],
@@ -434,7 +440,8 @@ pub fn format_date(ms: i64) -> String {
 /// Total size in bytes of the files under `path` ("Calculate size"). Links are not followed
 /// and unreadable folders count as empty. Blocks on the disk: call it off the main thread.
 /// How big a folder is: its files' sizes, or what they take on the disk (`on_disk`: allocated
-/// blocks). The walk stays on the folder's own disk and does not follow links, so a folder
+/// blocks, those that clones and hard links share only once: `clones`).
+/// The walk stays on the folder's own disk and does not follow links, so a folder
 /// that holds other volumes (/Volumes, a Time Machine disk) or a network share is not walked
 /// through them (issue 324: the root of Macintosh HD took every core and tens of GB), nor into
 /// folders still in the cloud. Two sizes at a time, on a pool of two threads, each walk in
@@ -476,6 +483,8 @@ pub fn folder_size_with(path: String, on_disk: bool) -> u64 {
         .entry(dev)
         .or_insert_with(|| Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("rf-size-{i}")).build().expect("size pool")))
         .clone();
+    let on_disk = on_disk.then(clones::Seen::default);
+    let on_disk = on_disk.as_ref();
     // the folder's own files here; its folders on the pool, each walked by size_walk
     let mut total = 0u64;
     let mut dirs = Vec::new();
@@ -497,7 +506,7 @@ enum SizeEntry {
 
 /// One entry of a size walk: a file's size, a folder to go into, or nothing (a link, another
 /// disk, a folder whose listing is still in the cloud).
-fn size_entry(entry: &fs::DirEntry, dev: u64, on_disk: bool) -> SizeEntry {
+fn size_entry(entry: &fs::DirEntry, dev: u64, on_disk: Option<&clones::Seen>) -> SizeEntry {
     use std::os::macos::fs::MetadataExt as _;
     use std::os::unix::fs::MetadataExt;
     // iCloud Drive, a File Provider (Dropbox, Mountain Duck…): reading such a folder makes
@@ -512,7 +521,7 @@ fn size_entry(entry: &fs::DirEntry, dev: u64, on_disk: bool) -> SizeEntry {
         // on the folder's own disk only (issue 324)
         if m.dev() == dev && m.st_flags() & SF_DATALESS == 0 { SizeEntry::Dir(entry.path()) } else { SizeEntry::Skip }
     } else if ft.is_file() {
-        SizeEntry::File(if on_disk { m.blocks() * 512 } else { m.len() })
+        SizeEntry::File(on_disk.map_or(m.len(), |seen| seen.size_on_disk(&entry.path(), &m)))
     } else {
         SizeEntry::Skip
     }
@@ -520,8 +529,8 @@ fn size_entry(entry: &fs::DirEntry, dev: u64, on_disk: bool) -> SizeEntry {
 
 /// Depth first, one open listing per level and nothing else kept: the memory stays the same
 /// whatever the folder holds (issue 429; the walk before read each folder whole, several at
-/// a time).
-fn size_walk(dir: &Path, dev: u64, on_disk: bool) -> u64 {
+/// a time). Only the size on disk keeps a number for each file that shares its blocks.
+fn size_walk(dir: &Path, dev: u64, on_disk: Option<&clones::Seen>) -> u64 {
     let mut total = 0u64;
     let mut stack: Vec<fs::ReadDir> = fs::read_dir(dir).into_iter().collect();
     while let Some(top) = stack.last_mut() {
@@ -587,6 +596,30 @@ mod folder_size_tests {
         std::os::unix::fs::symlink(&d, d.join("a/b/loop")).unwrap();
         assert_eq!(super::folder_size(d.display().to_string()), 1500);
         assert!(super::folder_size_with(d.display().to_string(), true) >= 1500);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clones_and_hard_links_take_their_blocks_once() {
+        use std::os::unix::fs::MetadataExt;
+        let d = std::env::temp_dir().join(format!("rf-mac-size-clones-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        std::fs::write(d.join("a/one"), vec![1u8; 200_000]).unwrap();
+        let size = |on_disk| super::folder_size_with(d.display().to_string(), on_disk);
+        let single = std::fs::metadata(d.join("a/one")).unwrap().blocks() * 512;
+        assert_eq!(size(true), single);
+        // cp -c clones (the temporary folder is on APFS)
+        assert!(std::process::Command::new("/bin/cp").arg("-c").arg(d.join("a/one")).arg(d.join("b/clone")).status().unwrap().success());
+        assert_eq!(size(true), single);
+        assert_eq!(size(false), 400_000);
+        std::fs::remove_file(d.join("b/clone")).unwrap();
+        std::fs::hard_link(d.join("a/one"), d.join("b/link")).unwrap();
+        assert_eq!(size(true), single);
+        // the same bytes written again are blocks of their own
+        std::fs::write(d.join("b/copy"), vec![1u8; 200_000]).unwrap();
+        assert_eq!(size(true), 2 * single);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

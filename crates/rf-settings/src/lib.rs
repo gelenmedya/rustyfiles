@@ -869,6 +869,16 @@ pub enum ExtractTaken {
     KeepBoth,
 }
 
+/// Whose drawings the icons of the interface are (not those of files and folders, which are [`IconThemePref`]'s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceIcons {
+    /// As it always was.
+    #[default]
+    Lucide,
+    Hugeicons,
+}
+
 /// Which answer of a copy's "already exists" question is the highlighted one in the operation's card (issue 4492: Keep both was the
 /// only one, and a click on it out of habit left an update that was meant to replace the old files undone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1020,6 +1030,8 @@ pub struct MenuPrefs {
     pub group_by: bool,
     /// Show "Show disk usage", there and in a folder's own menu.
     pub disk_usage: bool,
+    /// Show "Scan with RustyTree" under it, while that add-on is installed.
+    pub rustytree: bool,
     /// Offer Adobe Bridge on a file and in an open folder when installed.
     pub open_in_bridge: bool,
     /// Show "Copy name" there and in an item's menu. It went with `copy_path` before it had a switch and still does, so whoever
@@ -1067,6 +1079,7 @@ impl Default for MenuPrefs {
             sort: true,
             group_by: true,
             disk_usage: true,
+            rustytree: true,
             open_in_bridge: false,
             copy_name: true,
         }
@@ -1784,6 +1797,9 @@ pub struct Settings {
     /// A split tab has no shared address bar: over each pane stands the whole address row, with the pane's own buttons, address and
     /// search. Off.
     pub dual_pane_own_address: bool,
+    /// A split tab has no shared command bar: each pane has one over its list that works on that pane, so Copy in one and Paste in the
+    /// other need no click between them (issue 909, discussion 7178). Off.
+    pub dual_pane_own_toolbar: bool,
     /// The share of the tab the first pane takes (the left one, or the upper one when stacked): the divider between the two panes is
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
@@ -1802,6 +1818,8 @@ pub struct Settings {
     pub icon_theme: IconThemePref,
     /// Folder name of a freedesktop pack under `%APPDATA%\rustyfiles\icon-themes` (empty = none).
     pub icon_theme_pack: String,
+    /// The icons of the interface itself: buttons, menus, Settings.
+    pub interface_icons: InterfaceIcons,
     pub animations: AnimPref,
     /// How long the desktop selection rectangle fades after the button comes up, in ms (0 = gone at once).
     /// The default is KDE Kirigami's short duration, as Plasma's rubber band uses.
@@ -2098,6 +2116,8 @@ pub struct Settings {
     /// In the rename box Down and Up apply the name and edit the next or the previous item's, as Tab and Shift+Tab always do
     /// (issue 5137). Off by default.
     pub rename_arrows: bool,
+    /// Keep the insertion point when moving between names with Up and Down. Tab still selects the stem.
+    pub rename_keep_caret: bool,
     pub select_on_hover: bool,
     /// Each tab as wide as its name (within the usual limits) instead of all tabs equally wide. Issue 119.
     pub tabs_fit_names: bool,
@@ -2222,6 +2242,10 @@ pub struct Settings {
     /// Office's own preview (which starts Word or Excel in the background, and takes seconds). A file downloaded from the internet
     /// is always read here, as Office refuses to show it.
     pub preview_office_reader: OfficeReader,
+    /// HTML files are shown as the page they make, in the preview pane and in DirectLook, by the preview handler Windows has for them
+    /// (issue 6544). Off: their text, as before. The one of Windows draws with the engine of Internet Explorer and leaves out pictures
+    /// and scripts; one from another program may run scripts and load things from the web, so nobody gets this without asking for it.
+    pub preview_html_page: bool,
     /// Folder sizes also on network drives and shares (a discussion of 2026-11-30: off keeps the network quiet while local folders
     /// are measured). Only counts while `calculate_folder_sizes` is on.
     pub folder_sizes_on_network: bool,
@@ -2339,6 +2363,8 @@ pub struct Settings {
     pub sidebar_tree: bool,
     /// The tree opens the branch to the open folder, marks it and scrolls it into view after every navigation.
     pub sidebar_tree_follow: bool,
+    /// Following a pinned folder reveals it under Folders instead of selecting the shortcut (issue 7670).
+    pub sidebar_tree_follow_pins: bool,
     /// The pinned folders always show, without their heading, and each has an arrow that opens its subfolders in place. Off by default.
     pub sidebar_pins_tree: bool,
     /// Text typed into the address field that names no place that exists is tried as a program (`cmd`, `wt`, `"C:\Tools\x.exe" /s`) and
@@ -2784,6 +2810,8 @@ pub struct Settings {
     pub dock_search_hypersearch: bool,
     /// Remember and show recent local searches in the Dock's Start panel (opt-in).
     pub dock_search_history: bool,
+    /// Give the Dock search button its own view of recent apps, searches and additions.
+    pub dock_search_home: bool,
     /// Win+S and Win+Q open the dock's search (as a click on it) instead of Windows' search, while the Windows key opens our Start.
     /// Off by default: with it off the keys are Windows' own, as they always were.
     pub dock_win_search: bool,
@@ -2827,6 +2855,8 @@ pub struct Settings {
     pub dock_preview_controls: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
+    /// A click on the icon of the app in front brings up the next of its windows instead of minimising the one in front (off).
+    pub dock_click_next_window: bool,
     /// A middle click on a running app's icon in the middle island ends the app's task, as the app menu's "End task" row does,
     /// instead of opening another instance (off; issue 4209). A pinned app that is not running still opens another instance.
     pub dock_middle_click_end_task: bool,
@@ -2967,6 +2997,8 @@ pub struct Settings {
     pub desktop_live_wallpaper: bool,
     /// Hide desktop badges without changing the folder view preference.
     pub desktop_hide_arrows: bool,
+    /// Clicking empty space on the desktop toggles Show Desktop (macOS-style: click wallpaper to reveal desktop, click again to restore).
+    pub desktop_click_show_desktop: bool,
     /// `desktop_live_wallpaper` was turned on by itself once, because Wallpaper Engine or Lively was seen running (`shell::cover`), or
     /// that was looked at and the user had it on already. Never again after that: turned off later, it is the user's choice.
     pub live_wallpaper_offered: bool,
@@ -3305,6 +3337,7 @@ impl Default for Settings {
             dual_pane_tab_card: false,
             dual_pane_status: false,
             dual_pane_own_address: false,
+            dual_pane_own_toolbar: false,
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             convert_defaults: Default::default(),
@@ -3312,6 +3345,7 @@ impl Default for Settings {
             show_scrollbar: true,
             scrollbar_always: false,
             icon_theme: IconThemePref::Windows,
+            interface_icons: InterfaceIcons::Lucide,
             icon_theme_pack: String::new(),
             animations: AnimPref::System,
             selection_fade_ms: default_selection_fade_ms(),
@@ -3434,6 +3468,7 @@ impl Default for Settings {
             same_name_number: SameNameNumber::Spaced,
             rename_new_item: true,
             rename_arrows: false,
+            rename_keep_caret: false,
             select_on_hover: false,
             tabs_fit_names: false,
             inactive_tab_style: InactiveTabStyle::Off,
@@ -3492,6 +3527,7 @@ impl Default for Settings {
             preview_prefetch_jpeg: false,
             preview_pdf_own: cfg!(target_os = "linux"),
             preview_office_reader: OfficeReader::Downloaded,
+            preview_html_page: false,
             folder_sizes_on_network: true,
             folder_sizes_everything: false,
             duplicates_min_mb: 1,
@@ -3535,6 +3571,7 @@ impl Default for Settings {
             sidebar_network_drives_apart: false,
             sidebar_tree: false,
             sidebar_tree_follow: true,
+            sidebar_tree_follow_pins: false,
             sidebar_pins_tree: false,
             address_commands: true,
             address_real_names: false,
@@ -3698,6 +3735,7 @@ impl Default for Settings {
             dock_search: DockSearch::Field,
             dock_search_hypersearch: false,
             dock_search_history: false,
+            dock_search_home: false,
             dock_win_search: false,
             shell_clip_panel: false,
             clip_keep_pins: false,
@@ -3715,6 +3753,7 @@ impl Default for Settings {
             dock_hyperisland_hide_music_fullscreen: false,
             dock_preview_controls: false,
             dock_preview_middle_close: false,
+            dock_click_next_window: false,
             dock_middle_click_end_task: false,
             dock_middle_click_close: false,
             dock_app_menu: true,
@@ -3765,6 +3804,7 @@ impl Default for Settings {
             desktop_corner_radius: 0,
             desktop_live_wallpaper: false,
             desktop_hide_arrows: false,
+            desktop_click_show_desktop: false,
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
             desktop_copy_windows: false,
@@ -4776,6 +4816,16 @@ mod layout_direction_tests {
 }
 
 #[cfg(test)]
+#[test]
+fn following_pinned_folders_is_opt_in() {
+    let mut s = Settings::parse_lenient("sidebar_tree = true\nsidebar_tree_follow = true").unwrap();
+    assert!(!s.sidebar_tree_follow_pins);
+    s.sidebar_tree_follow_pins = true;
+    let saved = toml::to_string_pretty(&s).unwrap();
+    assert!(Settings::parse_lenient(&saved).unwrap().sidebar_tree_follow_pins);
+}
+
+#[cfg(test)]
 mod inactive_tab_style_tests {
     use super::{InactiveTabStyle, Settings};
 
@@ -4858,6 +4908,12 @@ mod preview_pdf_tests {
         let off: Settings = toml::from_str("preview_pdf_own = false").unwrap();
         assert!(!off.preview_pdf_own);
     }
+
+    #[test]
+    fn an_html_file_is_shown_as_a_page_only_when_asked_for() {
+        assert!(!toml::from_str::<Settings>("").unwrap().preview_html_page, "nor in a file written before the setting");
+        assert!(toml::from_str::<Settings>("preview_html_page = true").unwrap().preview_html_page);
+    }
 }
 
 #[cfg(test)]
@@ -4873,6 +4929,20 @@ mod dialog_auto_jump_tests {
         assert!(Settings::parse_lenient(&saved).unwrap().dialog_auto_jump);
         assert!(s.dialog_open_tabs && Settings::parse_lenient("").unwrap().dialog_open_tabs, "as it was before the switch (issue 7446)");
         assert!(!Settings::parse_lenient("dialog_open_tabs = false").unwrap().dialog_open_tabs);
+    }
+}
+
+#[cfg(test)]
+mod rename_caret_tests {
+    use super::Settings;
+
+    #[test]
+    fn existing_arrow_users_keep_stem_selection_until_they_opt_in() {
+        let mut s = Settings::parse_lenient("rename_arrows = true").unwrap();
+        assert!(s.rename_arrows && !s.rename_keep_caret);
+        s.rename_keep_caret = true;
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.rename_arrows && back.rename_keep_caret);
     }
 }
 

@@ -47,6 +47,7 @@ pub struct LeftIsland {
     reported: f32,
     /// The Start button's states and motion (`start_button.rs`), and the clock its events are timed on.
     button: StartButton,
+    search_button: StartButton,
     t0: Instant,
     /// How many launchers stand at the island's right end: the pinned apps that are not running, with `Settings::dock_pins_left` (this
     /// dock's middle island holds them and tells this one, `MiddleIsland::set_left_pins`).
@@ -169,6 +170,7 @@ impl LeftIsland {
             weather_gen: 0,
             reported: if mon.is_home() { plan::left_width(None) } else { plan::left_width_secondary(content.search) },
             button: StartButton::new(),
+            search_button: StartButton::new(),
             t0: Instant::now(),
             pins_n: 0,
             custom_width: if mon.is_home() { cx.try_global::<crate::settings::Settings>().map_or(0.0, |s| s.dock_left_width.max(0.0)) } else { 0.0 },
@@ -550,13 +552,22 @@ impl LeftIsland {
         cx.notify();
     }
 
-    /// The Start panel opened or closed (told by `panel.rs`): the logo keeps its plate while it is open, and plays one press and release
-    /// when it was opened by the keyboard or the search field.
-    pub fn panel_changed(&mut self, open: bool, cx: &mut Context<Self>) {
+    pub fn panel_changed(&mut self, open: bool, search: bool, cx: &mut Context<Self>) {
         let (now, animate) = (self.now_ms(), crate::settings::animations());
-        self.button.set_speed(super::plan::animation_speed(cx.try_global::<crate::settings::Settings>()));
-        self.button.panel_changed(open, now, animate);
+        let speed = super::plan::animation_speed(cx.try_global::<crate::settings::Settings>());
+        self.button.set_speed(speed);
+        self.search_button.set_speed(speed);
+        start_button::panel_buttons(&mut self.button, &mut self.search_button, open, search, now, animate);
         cx.notify();
+    }
+
+    /// The grown panel takes over drawing the field, using the same animation clock as this island.
+    pub(super) fn search_scale(&self, window: &mut Window) -> f32 {
+        let now = self.now_ms();
+        if self.search_button.moving(now) {
+            window.request_animation_frame();
+        }
+        self.search_button.frames(now)[0].scale
     }
 
     /// Opens the dock's glass context menu anchored at the current cursor X position.
@@ -855,6 +866,12 @@ fn pointer_probe(me: Entity<LeftIsland>, bounds: Bounds<Pixels>, window: &mut Wi
     });
 }
 
+/// Keep the slot fixed while the magnifier moves so the text and adjacent buttons stay put.
+pub(super) fn search_icon(size: f32, scale: f32, color: Hsla) -> Div {
+    div().size(px(size)).flex_shrink_0().flex().items_center().justify_center()
+        .child(div().flex_shrink_0().size(px(size * scale)).child(Icon::new(L::Search).size(px(size * scale)).text_color(color)))
+}
+
 /// Whether a click is a primary activation (a left mouse click, a key, or a touch that was not held): GPUI's `on_click`
 /// delivers non-left mouse clicks too, so controls that also handle a right click must ignore them (issue 3470).
 pub(super) fn is_left_click(ev: &ClickEvent) -> bool {
@@ -1113,7 +1130,7 @@ impl Render for LeftIsland {
                     })
             })
             .when(!field_hidden, |d| d.cursor_pointer().hover(move |s| s.bg(pressed)).active(move |s| s.bg(plate)))
-            .child(Icon::new(L::Search).size(px(plan::FIELD_ICON * search_k)).text_color(secondary))
+            .child(search_icon(plan::FIELD_ICON * search_k, self.search_scale(window), secondary))
             // what is being typed in the panel above is shown here too; the panel's own field takes the keys (this window is never
             // activated, so it cannot)
             .when(!button, |d| {
@@ -1129,7 +1146,7 @@ impl Render for LeftIsland {
                     }
                     // (HyperSearch when the setting says so: issue 41)
                     if own_start(cx) && !cx.global::<crate::settings::Settings>().dock_search_hypersearch {
-                        super::panel::toggle_start_on(mon, cx);
+                        super::panel::toggle_search_on(mon, cx);
                     } else {
                         super::actions::open_quick_search();
                     }
@@ -1264,7 +1281,7 @@ impl Render for LeftIsland {
                                 if let Some(mid) = super::host::middle_island_on(me.mon, cx) {
                                     mid.read(cx).target_for_click(&mut app, cx);
                                 }
-                                super::actions::click_app_reporting(&app, rf_win::dock::foreground_root(), super::open_here::wish(me.mon, &app, cx), |_| {})
+                                super::actions::click_app_reporting(&app, super::actions::click_action(&app, cx), super::open_here::wish(me.mon, &app, cx), |_| {})
                             }))
                             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, window, cx| {
                                 if ev.modifiers.shift {

@@ -193,6 +193,11 @@ fn handler_before_saved_picture(ext: &str) -> bool {
     matches!(ext, "ai" | "eps" | "epsf" | "gcode" | "gco" | "bgcode")
 }
 
+/// Whether the pane shows this file as the page it makes (issue 6544), not as its text.
+fn html_page_for(on: bool, e: &Entry) -> bool {
+    on && (e.ext.eq_ignore_ascii_case("html") || e.ext.eq_ignore_ascii_case("htm"))
+}
+
 /// How long the previous picture may stand in for one that is still loading.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -1792,7 +1797,12 @@ impl Preview {
     /// Whether `path` should go to a Windows preview handler (Office, PDF, video, fonts…):
     /// everything we don't preview ourselves, when a handler is registered.
     fn wants_handler(&mut self, path: &Path, e: &Entry, cx: &mut Context<Self>) -> bool {
-        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image) || is_text_like(e) {
+        // HTML is text-like, but the built-in text/code preview would show its source.
+        // Let a registered system preview handler render the page instead, where the user turned that on.
+        let html = html_page_for(cx.global::<crate::settings::Settings>().preview_html_page, e);
+        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image)
+            || (is_text_like(e) && !html)
+        {
             return false;
         }
         // An Office file downloaded from the internet: its handler refuses it, so it gets its text instead (`internet`). While that
@@ -2803,11 +2813,13 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
+        // (an HTML file's text is read whatever is shown of it: it must not take the place of the page, issue 6544)
+        let has_text = !(handler && html_page_for(true, &e)) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
         // Without the file details under it the picture takes the pane's whole height, as Explorer's preview pane does (asked on the
         // rustyfiles Discord: "full half of the screen view would make it work like Windows"); a text or an archive's list below
         // keeps the fixed sizes.
         let fill = !cx.global::<crate::settings::Settings>().preview_details
-            && !self.text.as_ref().is_some_and(|(tp, _)| *tp == path)
+            && !has_text
             && !self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
         let picture_default = if handler || pdf.is_some() { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
@@ -2868,7 +2880,7 @@ impl Preview {
             let has_text = matches!(peek_text, Some(PreviewText::Plain(_)));
             let peek_ready = peek.as_ref().is_some_and(|(p, _)| self.peek_ready.as_ref().is_some_and(|q| q == p));
             let peek_cat = peek.as_ref().filter(|(_, pe)| !pe.is_dir()).map(|(pp, pe)| self.effective_category(pp, pe));
-            let thumb = if has_text || !peek_ready {
+            let thumb = if has_text || (peek.is_some() && !peek_ready) {
                 None
             } else if let Some((pp, pe)) = peek.as_ref().filter(|(_, pe)| !pe.is_dir()) {
                 if pe.is_cloud_placeholder() {
@@ -2958,7 +2970,7 @@ impl Preview {
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
         // (as is an Office file's text read by rustyfiles: in the place of the page its handler would have drawn)
         let read_by_us = self.read_by_us(&path);
-        let text_only = !playable && (!icons::has_thumbnail(&e) || read_by_us) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let text_only = !playable && (!icons::has_thumbnail(&e) || read_by_us) && has_text;
         // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
         // fills the pane (no file details) there is no line: it already takes the pane's whole height.
         let resizable_picture = !fill && !text_only;
@@ -2992,8 +3004,8 @@ impl Preview {
                     .child(crate::rtl::display_text(&e.name)),
             );
 
-        if let Some((tp, text)) = &self.text {
-            if *tp == path {
+        if let Some((_, text)) = &self.text {
+            if has_text {
                 // an Office file read here can be 16 sheets of 500 rows: its box shows a bar for how far down one is
                 let sheet = read_by_us && is_sheet(&e);
                 let down = (read_by_us && !sheet).then(|| window.use_keyed_state("preview-text-scroll", cx, |_, _| ScrollHandle::default()).read(cx).clone());
@@ -3400,6 +3412,14 @@ mod tests {
         assert!(!super::own_pdf_for(true, &entry("a.docx")));
         let cloud = rf_core::Entry { attrs: 0x0040_0000, ..entry("a.pdf") };
         assert!(cloud.is_cloud_placeholder() && !super::own_pdf_for(true, &cloud));
+    }
+
+    #[test]
+    fn an_html_file_is_a_page_only_with_the_setting() {
+        let entry = |name: &str| rf_core::Entry::new(name, rf_core::EntryKind::File, 4096, 0, 0, 0);
+        assert!(super::html_page_for(true, &entry("a.html")) && super::html_page_for(true, &entry("A.HTM")));
+        assert!(!super::html_page_for(false, &entry("a.html")));
+        assert!(!super::html_page_for(true, &entry("a.md")));
     }
 
     /// Issue 4163: the pane lists what the file list would show of the folder, folders first.

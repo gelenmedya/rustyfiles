@@ -316,6 +316,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yalnızca indirilenler", "Only downloaded files"),
     ("Excel dosyaları", "Excel files"),
     ("Tüm Office dosyaları", "All Office files"),
+    ("HTML dosyalarını sayfa olarak göster", "Show HTML files as pages"),
+    ("Önizleme panelinde ve DirectLook'ta metin yerine, Windows'un bu dosyalar için kullandığı önizlemeyle. Windows'un kendi önizlemesi eskidir: resimleri ve betikleri atlar, yeni sayfalar farklı görünebilir. Başka bir programın önizlemesi, dosya seçilince betik çalıştırabilir ve internetten içerik yükleyebilir.", "In the preview pane and DirectLook, with the preview Windows uses for these files instead of their text. Windows' own one is old: it leaves out pictures and scripts, and newer pages can look different. One from another program can run scripts and load things from the internet as soon as a file is selected."),
     ("İki dosya seçiliyken (ya da bölünmüş sekmenin her panelinde birer dosya) önizleme farklarını göstermeyi önerir", "With two files selected (or one in each pane of a split tab), the preview offers to show their differences"),
     ("2 dosya seçili", "2 files selected"),
     ("Karşılaştır", "Compare"),
@@ -1775,6 +1777,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Varsayılan profil", "Default profile"),
     ("Özel…", "Custom…"),
     ("Windows Terminal bağımsız değişkenleri", "Windows Terminal arguments"),
+    ("Komut…", "Command…"),
+    ("Terminal komutu", "Terminal command"),
+    ("{folder}, açılacak klasördür. Boş bırakırsanız otomatik seçim kullanılır.", "{folder} is the folder to open. Leave empty to use automatic selection."),
+    ("Tırnak işareti kapatılmamış.", "Unclosed quote."),
+    ("Terminal bulunamadı", "No terminal found"),
     ("{folder}, açılacak klasördür. Sekmeleri ve bölmeleri \";\" ile ayırın. Boş bırakırsanız varsayılan profil kullanılır.", "{folder} is the folder to open. Separate tabs and panes with \";\". Leave empty to use the default profile."),
     ("{folder} yalnızca çalıştırılacak programdan önce, -d ya da --startingDirectory değeri olarak kullanılabilir. O program klasör için . kullanabilir.", "{folder} can only be the value of -d or --startingDirectory, before any program to run. That program can use . for the folder."),
     ("Ayarları dışa aktar", "Export settings"),
@@ -2048,6 +2055,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Son aramaları göster", "Show recent searches"),
     ("Başlat'ta yerel bir sonuç açtığınız son 10 aramayı saklar ve kutu boşken gösterir. Kapatınca liste gizlenir ve yeni aramalar kaydedilmez.", "Remember the last 10 searches that opened a local result in Start and show them when the search box is empty. Turning this off hides the list and stops saving searches."),
     ("Son aramalar", "Recent searches"),
+    ("Başlat ve aramayı ayır", "Separate Start and Search"),
+    ("Başlat düğmesi sabitlenenleri, arama düğmesi son kullanılan uygulamaları, son aramaları ve yeni eklenen kısayolları gösterir. HyperSearch önceliklidir.", "Keep pins on Start. Open Search to see recent apps, search history and newly added shortcuts. HyperSearch takes priority."),
+    ("Başlat veya aramadan açtığınız uygulamalar burada görünür.", "Apps you open from Start or Search will appear here."),
     ("Win+S ve Win+Q Dock'un aramasını açsın", "Win+S and Win+Q open the Dock's search"),
     ("Pano geçmişi", "Clipboard history"),
     ("Kendi pano geçmişi (deneysel)", "Own clipboard history (experimental)"),
@@ -2167,6 +2177,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Bir resme çift tıklamak ya da Enter onu sistemin fotoğraf görüntüleyicisi yerine önizleme penceresinde gösterir; oklarla klasördeki resimler arasında gezilir.", "A double click or Enter on a picture shows it in the preview window instead of the system's photo viewer; its arrows then step through the folder."),
     ("Disk kullanımı", "Disk usage"),
     ("Disk kullanımını göster", "Show disk usage"),
+    ("RustyTree ile tara", "Scan with RustyTree"),
     ("Disk kullanımı hesaplanıyor…", "Working out disk usage…"),
     ("Sekmeyi kapatmak taramayı durdurur", "Closing the tab stops the scan"),
     ("Diskteki boyut", "Size on disk"),
@@ -2998,6 +3009,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Uygulamanın araç çubuğunu veya Windows medya denetimlerini gösterir. Araç çubuğu için sistem tepsisi açık olmalıdır. Uygulamayı yeniden başlatmanız gerekebilir.", "Show the app’s toolbar or Windows media controls. App toolbars require the tray host. You may need to restart the app."),
     ("Önizlemede orta tıkla pencereyi kapat", "Middle click closes a window in the preview"),
     ("Pencere önizlemesinde bir pencerenin üzerine farenin orta tuşuyla (tekerlek) tıklamak, Windows görev çubuğundaki gibi o pencereyi kapatmasını ister.", "A middle click (the wheel) on a window in the preview asks that window to close, as on the Windows taskbar."),
+    ("Tıklayınca uygulamanın sıradaki penceresine geç", "Click an icon to go to the app's next window"),
+    ("Öndeki uygulamanın birden fazla penceresi varsa simgesine her tıklama sıradaki pencereyi öne getirir. Kapalıyken öndeki pencere simge durumuna küçültülür.", "When the app in front has more than one window, each click on its icon brings up the next one. When off, a click minimizes the window in front."),
     ("Simgeye orta tıkla görevi sonlandır", "Middle click an icon to end its task"),
     ("Açıkken orta adada çalışan bir uygulamanın simgesine farenin orta tuşuyla (tekerlek) tıklamak, uygulama menüsündeki \"Görevi sonlandır\" gibi o uygulamanın görevini sormadan sonlandırır; kaydedilmemiş çalışma kaybolur. Uygulama çalışmıyorsa yeni bir örnek açılır. Bunu açmak \"Dock simgesine orta tıklayınca uygulama kapansın\" anahtarını kapatır.", "When on, a middle click (the wheel) on a running app's icon in the middle island ends that app's task without asking, as \"End task\" in the app menu does; unsaved work is lost. If the app is not running, another instance opens. Turning this on turns off \"Middle click on a dock icon closes the app\"."),
     ("Dock simgesine orta tıklayınca uygulama kapansın", "Middle click on a dock icon closes the app"),
@@ -3038,6 +3051,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör ağacı", "Folder tree"),
     ("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler", "Adds a Folders section under the sidebar that shows the drives and the user's folder as a tree that opens and closes"),
     ("Açık klasörü izle", "Follow the open folder"),
+    ("Sabitlenen klasörleri ağaçta göster", "Reveal pinned folders in the tree"),
+    ("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır", "With Follow the open folder on, opening a pinned folder selects it in the tree and scrolls it into view."),
     ("Sabitlenen klasörler yerinde açılsın", "Expand pinned folders in place"),
     ("Sabitlenenler başlığı kalkar ve klasörler hep görünür; her birinin yanındaki ok alt klasörlerini yerinde açar", "The Pinned heading goes away and its folders always show; the arrow beside each one opens its subfolders in place"),
     ("Gezindikçe ağaç, açık klasöre giden dalı açar, klasörü seçili gösterir ve görünür yere kaydırır", "As you browse, the tree opens the branch to the open folder, marks it selected and scrolls it into view"),
@@ -3668,6 +3683,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Çift bölmede her bölmenin durum bilgisi", "Each pane's status in dual pane"),
     ("Her bölmenin altında kendi klasör ve dosya sayısı ile seçimi yazar; durum çubuğu yalnızca etkin bölmeninkini göstermez", "Each pane has its number of folders and files and its selection under it, instead of only the active pane's in the status bar"),
     ("Çift bölmede adres çubuğu", "Address bar in dual pane"),
+    ("Çift bölmede araç çubuğu", "Toolbar in dual pane"),
+    ("Yeni, Kes, Kopyala, Yapıştır ve öbür düğmeler: iki bölme için tek bir ortak çubuk ya da her bölmenin üstünde yalnızca o bölmede çalışan kendi çubuğu.", "New, Cut, Copy, Paste and the other buttons: one bar shared by the two panes, or one over each pane that works on that pane only."),
     ("İki bölme için ortak", "One for both panes"),
     ("Her bölmenin kendi çubuğu", "One on each pane"),
     ("Her bölmenin kendi adres çubuğu varken kullanılmaz.", "Not used while each pane has its own address bar."),
@@ -4385,6 +4402,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeni bir dosya ya da klasör oluşturulunca adı seçili olarak hemen düzenlemeye açılır. Kapalıyken yeni öğe yalnızca seçilir.", "After creating a new file or folder, open its name for editing at once with the name selected. Off: the new item is only selected."),
     // ↑ and ↓ in the rename box (issue 5137)
     ("Ad düzenlenirken ↑ ve ↓ komşu öğenin adına geçer", "↑ and ↓ go to the next name while renaming"),
+    ("↑ ve ↓ ile adlar arasında geçerken imlecin yerini koru", "Keep the caret position when moving between names with ↑ and ↓"),
+    ("Metin seçiliyse ilk basışta ↑ seçimin başına, ↓ sonuna gider. Sondan saymak için Ctrl tuşunu basılı tutun.", "With text selected, ↑ first moves to its start and ↓ to its end. Hold Ctrl to count from the end."),
     ("↓ yazılan adı uygular ve alttaki öğenin adını düzenlemeye açar, ↑ üsttekinin adını. Öğelerin alt alta durduğu görünümlerde çalışır. Sekme tuşu bunu her zaman yapar.", "↓ applies the typed name and edits the name of the item below, ↑ the one above. Works in the views that list items one below another. Tab always does this."),
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
@@ -4691,6 +4710,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Kapalıyken pencerede yalnızca başladığı sekme olur.", "When off, the window has only the tab it starts in."),
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
     ("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless a folder is pinned for the app. Pre-filled file names in Save dialogs are preserved."),
+    // The interface's icon set
+    ("Arayüz simgeleri", "Interface icons"),
+    ("Düğmelerde, menülerde ve ayarlarda kullanılan çizimler. Dosya ve klasör simgeleri değişmez.", "The drawings used in buttons, menus and Settings. File and folder icons stay as they are."),
+    ("Lucide (varsayılan)", "Lucide (default)"),
     // The steps under the switch for Windows' own Open / Save windows, shown when asked for
     ("rustyfiles'ta, ihtiyacınız olan klasörü açın.", "Open the folder you need in rustyfiles."),
     ("Başka bir programda, örneğin Not Defteri'nde, Dosya › Aç ya da Farklı kaydet'i seçin.", "In another program, for example Notepad, choose File › Open or Save as."),
@@ -4720,6 +4743,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.", "Colorize the left island's weather icon (sun, moon, rain, snow) and temperature readout by condition and temperature."),
     // Custom left-island width (Settings > Dock > Start and search)
     ("Sol ada genişliği", "Left island width"),
+    ("Varsayılan: {x}. Çift tıklayınca geri gelir.", "Default: {x}. Double-click to put it back."),
     ("Sol adanın sağ kenarını sürükleyerek ayarlanan genişlik; kenara çift tıklamak ya da buradan sıfırlamak otomatik genişliğe döndürür.", "Width set by dragging the left island's edge; double-clicking the edge or resetting here returns to automatic width."),
     // a folder that could not be watched (notices.rs, issue 6346)
     ("“{name}” kendiliğinden yenilenmiyor: sistemin klasör izleme sınırına ({setting}) ulaşıldı.", "“{name}” does not refresh by itself: the system's limit for watching folders ({setting}) is reached."),
@@ -4738,6 +4762,9 @@ pub const EN: &[(&str, &str)] = &[
     ("{drive} yanıt vermiyor. Hiçbir şey değiştirilmedi. Biraz sonra yeniden deneyin.", "{drive} does not answer. Nothing was changed. Try again in a moment."),
     // Undo of a copy or a move whose item was replaced by something else meanwhile (undo.rs)
     ("Aynı adla artık başka bir öğe var. Ona dokunulmadı: {items}", "Something else is there now under the same name. It was left alone: {items}"),
+    // Click empty wallpaper to toggle Show Desktop (desktop_page.rs)
+    ("Boş masaüstüne tıklayınca masaüstünü göster", "Click wallpaper to reveal desktop"),
+    ("Masaüstünün boş bir yerine tek tıklamak açık pencereleri gizler; tekrar tıklamak pencereleri geri getirir.", "Clicking empty space on the desktop hides open windows; clicking again restores them."),
 ];
 
 

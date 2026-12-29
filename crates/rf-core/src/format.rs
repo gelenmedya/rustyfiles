@@ -159,6 +159,43 @@ pub enum Relative {
     Day,
 }
 
+/// The template of "1 day ago" (and, where the word changes again, of the next few days) in a language whose one template for days, a plural,
+/// is wrong with that number: "il y a 1 jours", "vor 1 Tagen". By the language's code, the Windows app's ("fr-FR") or the Mac's ("fr");
+/// `None`: the language's own template is right. The words are the CLDR's, the order that of the language's template. The relative
+/// times count at most 6 days, and their minutes and hours are abbreviations, which do not change. Pure.
+pub fn few_days_ago(code: &str, n: i64) -> Option<&'static str> {
+    Some(match (code, n) {
+        ("af", 1) => "{n} dag gelede",
+        ("be-BY" | "be", 1) => "{n} дзень таму",
+        ("be-BY" | "be", 2..=4) => "{n} дні таму",
+        ("bg", 1) => "преди {n} ден",
+        ("ca", 1) => "fa {n} dia",
+        ("cs-CZ" | "cs", 1) => "{n} den zpět",
+        ("cs-CZ" | "cs", 2..=4) => "{n} dny zpět",
+        ("da", 1) => "{n} dag siden",
+        ("de-DE" | "de", 1) => "vor {n} Tag",
+        ("el", 1) => "πριν από {n} ημέρα",
+        ("es-ES" | "es" | "es-419", 1) => "hace {n} día",
+        ("fi-FI" | "fi", 1) => "{n} päivä sitten",
+        ("fr-FR" | "fr", 1) => "il y a {n} jour",
+        ("hr-HR" | "hr", 1) => "prije {n} dan",
+        ("it-IT" | "it", 1) => "{n} giorno fa",
+        ("lt-LT" | "lt", 1) => "{n} dieną atgal",
+        ("lt-LT" | "lt", 2..=6) => "{n} dienas atgal",
+        ("nb-NO" | "nb", 1) => "{n} dag siden",
+        ("nl-NL" | "nl", 1) => "{n} dag geleden",
+        ("pl-PL" | "pl", 1) => "{n} dzień temu",
+        ("pt-BR" | "pt-PT", 1) => "{n} dia atrás",
+        ("ro-RO" | "ro", 1) => "{n} zi în urmă",
+        ("sk-SK" | "sk", 1) => "pred {n} dňom",
+        ("sr-Cyrl" | "sr", 1) => "{n} дан раније",
+        ("sv-SE" | "sv", 1) => "{n} dag sedan",
+        ("uk-UA" | "uk", 1) => "{n} день тому",
+        ("uk-UA" | "uk", 2..=4) => "{n} дні тому",
+        _ => return None,
+    })
+}
+
 /// The words for a language nothing was handed over for: English, or Turkish when `set_english` was not called.
 fn english_relative(kind: Relative) -> &'static str {
     match kind {

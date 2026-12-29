@@ -492,7 +492,7 @@ pub fn move_out_of_the_app_folder() -> Vec<String> {
     }
     if !moved.is_empty() {
         log::info!("add-ons: moved out of rustyfiles' own folder to {}: {}", new.display(), moved.join(", "));
-        CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        changed();
     }
     moved
 }
@@ -1146,7 +1146,7 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     {
         log::warn!("add-on {}: its browser extension was not brought up to {}: {e}", info.id, info.version);
     }
-    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    changed();
     if let (Some(from), Some(to)) = (old_name, link_name(&info.id)) {
         rename_entries(&from, &to);
     }
@@ -1168,8 +1168,15 @@ pub fn remove(id: &str) -> Result<(), String> {
         // (with no settings file yet the shortcuts still go: a removed add-on leaves none behind)
         sync_entry(id, &name, crate::settings::Settings::load_readonly().is_none_or(|s| s.addons_in_start));
     }
-    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    changed();
     r
+}
+
+/// An add-on came, went or moved. Called where that was done, off the interface thread: RustyTree's row in the menus is looked at
+/// again here, because a menu that opens must not ask the disk.
+fn changed() {
+    crate::ctx_menu::find_rustytree();
+    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Bumped when an add-on was installed, updated or removed: what shows an add-on's place (the sidebar's HyperDownload row) looks again.

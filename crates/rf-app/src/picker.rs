@@ -1141,6 +1141,16 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
         *s.last_selection.borrow_mut() = wanted;
         return;
     }
+    // A shortcut filtered out after its target was read must not come back through the suggested name as a typed file.
+    if s.req.mode == Mode::Open && wanted.len() < s.last_selection.borrow().len()
+        && s.last_selection.borrow().iter().any(|p| ws.active_view().read(cx).hides_picker_link(p))
+    {
+        let previous = s.last_selection.replace(wanted.clone());
+        if s.name.read(cx).value().as_str() == names_text(&previous) {
+            s.name.update(cx, |st, cx| st.set_value(names_text(&wanted), window, cx));
+        }
+        return;
+    }
     if wanted.is_empty() || *s.last_selection.borrow() == wanted {
         return;
     }
@@ -1242,9 +1252,9 @@ pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<W
         let text = s.name.read(cx).value().trim().to_string();
         if let Some(link) = typed_shortcut(dir.as_deref(), &text).filter(|l| l.is_file()) {
             cx.spawn_in(window, async move |ws, cx| {
-                let folder = cx.background_executor().spawn(async move { crate::folder_view::shortcut_folder(&link) }).await;
+                let folder = cx.background_executor().spawn(async move { crate::folder_view::picker_shortcut_location(&link) }).await;
                 let _ = ws.update_in(cx, |ws, window, cx| match folder {
-                    Some(to) => open_typed_folder(ws, &s, to, window, cx),
+                    Some(to) => open_typed_location(ws, &s, to, window, cx),
                     None => accept_as_typed(ws, window, cx),
                 });
             })
@@ -1277,7 +1287,11 @@ fn select_name(name: &Entity<InputState>, window: &mut Window, cx: &mut App) {
 
 /// Goes to a folder named in the name box.
 fn open_typed_folder(ws: &mut Workspace, s: &PickSession, to: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) {
-    ws.active_view().update(cx, |v, cx| v.navigate(Location::Path(to), cx));
+    open_typed_location(ws, s, Location::Path(to), window, cx);
+}
+
+fn open_typed_location(ws: &mut Workspace, s: &PickSession, to: Location, window: &mut Window, cx: &mut Context<Workspace>) {
+    ws.active_view().update(cx, |v, cx| v.navigate(to, cx));
     let name = name_after_folder(&s.req, s.filter_ix.get());
     let back = !name.is_empty();
     s.name.update(cx, |st, cx| st.set_value(name, window, cx));

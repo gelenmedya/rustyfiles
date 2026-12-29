@@ -1445,7 +1445,7 @@ impl RightIsland {
 /// `dock_scroll_volume_overall`, the wheel over a dock icon both turn the system by this one rule (issue 3604).
 pub(super) fn turn_system_volume(notches: i32, step: u8) -> Option<(f32, bool)> {
     let now = rf_win::sysstatus::audio::snapshot().filter(|s| s.available)?;
-    let after = volume_after_notches(now.volume, notches, step);
+    let after = rf_win::sysstatus::audio::step_towards(now.volume, volume_after_notches(now.volume, notches, step), now.steps);
     let unmute = wheel_unmutes(now.muted, notches, after);
     // (the user's own change: HyperIsland shows it, as it does for the volume keys)
     super::hyperisland::sources::note_user_change();
@@ -1825,6 +1825,18 @@ mod tests {
 
     #[test]
     fn a_wheel_notch_over_the_volume_symbol_is_two_percent() {
+        // a device with few positions: the wheel gets from one end to the other, whatever the step
+        for steps in [2_u32, 5, 16, 33, 51, 65, 101] {
+            for step in [1_u8, 2, 5] {
+                for (notch, end) in [(-1, 0.0_f32), (1, 1.0)] {
+                    let mut v = 1.0 - end;
+                    for _ in 0..110 {
+                        v = rf_win::sysstatus::audio::step_towards(v, super::volume_after_notches(v, notch, step), steps);
+                    }
+                    assert_eq!(v, end, "{steps} positions, {step} % a notch");
+                }
+            }
+        }
         assert_eq!(super::volume_after_notches(0.40, 1, 2), 0.42);
         assert_eq!(super::volume_after_notches(0.40, -3, 2), 0.34);
         assert_eq!(super::volume_after_notches(0.99, 2, 2), 1.0);

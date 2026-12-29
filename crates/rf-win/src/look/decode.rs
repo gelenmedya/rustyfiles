@@ -182,6 +182,30 @@ fn linear_to_srgb(img: DynamicImage) -> RgbaImage {
     RgbaImage::from_raw(w, h, out).expect("four bytes were written for every pixel")
 }
 
+/// The picture as RGBA, eight bits a channel. `image` has no direct way from grey to colour: it turns every channel into a float,
+/// rounds it and turns it back, which took longer than the decoding itself (a grey 8192 x 8192 JPEG: 411 ms after 124 ms of
+/// decoding). The bytes are the same.
+fn rgba8(img: DynamicImage) -> RgbaImage {
+    fn spread<const N: usize, T: Copy>(from: &[T], pixel: impl Fn(&[T; N]) -> [u8; 4]) -> Vec<u8> {
+        let from = from.as_chunks::<N>().0;
+        let mut out = vec![255; from.len() * 4];
+        for (to, from) in out.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            *to = pixel(from);
+        }
+        out
+    }
+    let high = |v: u16| ((u32::from(v) + 128) / 257) as u8;
+    let (w, h) = (img.width(), img.height());
+    let out = match &img {
+        DynamicImage::ImageLuma8(i) => spread(i.as_raw(), |&[g]| [g, g, g, 255]),
+        DynamicImage::ImageLumaA8(i) => spread(i.as_raw(), |&[g, a]| [g, g, g, a]),
+        DynamicImage::ImageLuma16(i) => spread(i.as_raw(), |&[g]| [high(g), high(g), high(g), 255]),
+        DynamicImage::ImageLumaA16(i) => spread(i.as_raw(), |&[g, a]| [high(g), high(g), high(g), high(a)]),
+        _ => return img.into_rgba8(),
+    };
+    RgbaImage::from_raw(w, h, out).expect("four bytes were written for every pixel")
+}
+
 fn orient(img: DynamicImage, o: u8) -> DynamicImage {
     match o {
         2 => img.fliph(),
@@ -306,7 +330,7 @@ fn with_image_crate_frames(
     let img = orient(DynamicImage::from_decoder(dec)?, orientation);
     let (width, height) = (img.width(), img.height());
     let linear = matches!(format, image::ImageFormat::OpenExr | image::ImageFormat::Hdr);
-    let mut whole = if linear { linear_to_srgb(img) } else { img.into_rgba8() };
+    let mut whole = if linear { linear_to_srgb(img) } else { rgba8(img) };
     // Some programs write a TGA with a fourth byte that they leave at 0: a picture nobody could see is not what they meant.
     if format == image::ImageFormat::Tga && whole.pixels().all(|p| p[3] == 0) {
         whole.pixels_mut().for_each(|p| p[3] = 255);
@@ -1115,6 +1139,25 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    /// Every grey there is, with its alpha running the other way: the direct way gives the bytes `image` gives.
+    #[test]
+    fn grey_pictures_become_the_colours_image_makes_of_them() {
+        use image::DynamicImage;
+        let g8: Vec<u8> = (0..=255).collect();
+        let g16: Vec<u16> = (0..=65535).collect();
+        let la8 = g8.iter().flat_map(|&g| [g, 255 - g]).collect();
+        let la16 = g16.iter().flat_map(|&g| [g, 65535 - g]).collect();
+        for img in [
+            DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(16, 16, g8).unwrap()),
+            DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(16, 16, la8).unwrap()),
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_raw(256, 256, g16).unwrap()),
+            DynamicImage::ImageLumaA16(image::ImageBuffer::from_raw(256, 256, la16).unwrap()),
+        ] {
+            let kind = img.color();
+            assert!(super::rgba8(img.clone()) == img.into_rgba8(), "{kind:?}");
+        }
+    }
+
     #[test]
     fn a_missing_jpeg_xl_codec_is_told_from_a_damaged_file() {
         use super::{JxlProblem::*, jxl_problem};

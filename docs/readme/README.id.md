@@ -702,6 +702,7 @@ rustyfiles gratis dan akan tetap gratis. Orang-orang ini mendukung pengerjaannya
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Ucapan terima kasih
 

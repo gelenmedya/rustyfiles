@@ -271,7 +271,7 @@ enum SettingsContent {
         case .sidebar:
             let a = appearancePool()
             return a.filter { if case .sidebarSectionOrder = $0 { true } else { false } }
-                + pick(a, ["Compact sidebar", "Sidebar text size", "Show drive space in numbers", "Hidden places", "Follow the open folder"])
+                + pick(a, ["Compact sidebar", "Sidebar text size", "Show drive space in numbers", "Hidden places", "Follow the open folder", "Show pinned folders in the tree"])
         case .home:
             return pick(after(appearancePool(), String(localized: "Home sections")), titles: AppSettings.HomeSection.allCases.map(\.title))
         case .tabs:
@@ -297,7 +297,7 @@ enum SettingsContent {
                 "Folders in the command palette", "Folder history", "Search subfolders while typing", "Search external disks too",
             ])
         case .delete:
-            return pick(filesPool(), ["Ask before deleting", "Rename with a slow second click", "Warn when an extension changes"])
+            return pick(filesPool(), ["Ask before deleting", "Rename with a slow second click", "Keep the caret when renaming with arrows", "Warn when an extension changes"])
         case .copy:
             return pick(advancedRows(), ["Dragging and dropping", "Drag with the right button", "Check copies", "Copy speed limit"])
         case .archives:
@@ -646,6 +646,9 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Rename with a slow second click"), detail: String(localized: "A click on the name of the item already selected starts renaming it, as in Finder."), icon: "text-cursor-input",
                 control: .toggle(get: { AppSettings.slowClickRename }, set: { AppSettings.slowClickRename = $0 })),
+            .card(
+                title: String(localized: "Keep the caret when renaming with arrows"), detail: String(localized: "In Details, use Up and Down to rename adjacent files. Hold Option to count from the end of the name."), icon: "keyboard",
+                control: .toggle(get: { AppSettings.renameKeepCaret }, set: { AppSettings.renameKeepCaret = $0 })),
             .card(
                 title: String(localized: "Typing in a folder"), detail: String(localized: "What is typed in the search box filters this folder; Enter searches the subfolders too."), icon: "keyboard",
                 control: .choice(

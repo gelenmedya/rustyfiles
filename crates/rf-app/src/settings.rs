@@ -75,6 +75,10 @@ impl SettingsExt for Settings {
         BACKDROP_KIND.store(match self.backdrop { BackdropPref::Mica => 0, BackdropPref::MicaAlt => 1, BackdropPref::Acrylic => 2, BackdropPref::Solid => 3, BackdropPref::Glass => 4 }, Ordering::Relaxed);
         HOME_RECENT_OWN_MENU.store(self.menu.home_recent_own_menu, Ordering::Relaxed);
         WINDOWS_PLACEHOLDER_ICONS.store(self.windows_placeholder_icons.as_u8(), Ordering::Relaxed);
+        rf_ui::set_icon_set(match self.interface_icons {
+            InterfaceIcons::Lucide => rf_ui::IconSet::Lucide,
+            InterfaceIcons::Hugeicons => rf_ui::IconSet::Hugeicons,
+        });
         SOLID_CLEARTYPE.store(self.solid_cleartype, Ordering::Relaxed);
         EXPLORER_METRICS.store(self.windows_file_explorer_theme && self.explorer_metrics, Ordering::Relaxed);
         COMPACT_MENUS.store(self.compact_menus, Ordering::Relaxed);
@@ -364,7 +368,8 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let directlook_reload = window_changed
         || s.run_in_background != old.run_in_background
         || s.hide_tray_icon != old.hide_tray_icon
-        || s.middle_drag_scroll != old.middle_drag_scroll;
+        || s.middle_drag_scroll != old.middle_drag_scroll
+        || s.preview_html_page != old.preview_html_page;
     // the dialog DLL reads its per-app list from a file of its own (issue 371; the built-in switch-offs of issue 3325 ride along)
     if s.dialog_windows_apps != old.dialog_windows_apps || s.dialog_windows_off != old.dialog_windows_off {
         crate::picker::mirror_windows_apps(s.dialog_windows_apps.clone(), s.dialog_windows_off.clone());
@@ -1076,7 +1081,7 @@ show_hidden = true").unwrap();
         assert!(prefs.show_hidden, "Show hidden items should be visible by default");
         // issue 5203: a settings file from before these switches shows the rows as it did
         let old: MenuPrefs = toml::from_str("refresh = false").unwrap();
-        assert!(!old.refresh && old.layout && old.sort && old.group_by && old.disk_usage && old.copy_name);
+        assert!(!old.refresh && old.layout && old.sort && old.group_by && old.disk_usage && old.rustytree && old.copy_name);
         assert!(!prefs.open_in_background_tab, "Open in new tab in background is off by default: \"Open in new tab\" stays a side button");
     }
 
@@ -1882,6 +1887,14 @@ dock_own_notifications = 3
         assert!(!Settings::default().dual_pane_own_address);
         let custom = Settings { dual_pane_own_address: true, ..Default::default() };
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_own_address);
+    }
+
+    /// The shared command bar is there until the user takes it away.
+    #[test]
+    fn dual_pane_own_toolbar_defaults_off_and_round_trips() {
+        assert!(!Settings::default().dual_pane_own_toolbar);
+        let custom = Settings { dual_pane_own_toolbar: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_own_toolbar);
     }
 
     /// The panes' own Back and Up buttons are a new way of the strip: off until the user turns them on, and kept once on.

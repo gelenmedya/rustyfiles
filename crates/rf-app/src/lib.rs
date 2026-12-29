@@ -27,6 +27,7 @@ mod torrent_choice;
 mod state_api;
 mod convert_audio;
 mod convert_cli;
+mod copy_cli;
 mod convert_defaults;
 mod convert_ring;
 mod convert_table;
@@ -1720,6 +1721,11 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
     }
+    // `copy <items...> --to <folder>`: our copy engine from a terminal or a script, no window (see copy_cli)
+    if std::env::args().nth(1).as_deref() == Some(copy_cli::ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(copy_cli::run(&rest));
+    }
     // `convert <files...> --to <format>`: the converter from a terminal or a script, no window (see convert_cli)
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
@@ -2426,6 +2432,8 @@ pub fn main() {
             cx.set_quit_mode(QuitMode::Explicit);
             return;
         }
+        // (every process with a file window looks, not only the first one: its menus have the row as well)
+        cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {

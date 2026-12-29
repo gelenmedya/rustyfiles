@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 import os
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
@@ -27,6 +28,14 @@ enum SelfTest {
         try? Data(repeating: 7, count: 3_000_000).write(to: a.appendingPathComponent("big.bin"))
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
+
+        do {
+            let pin = SidebarView.Item(kind: .pinned, title: "Pin", icon: "folder", url: root)
+            let row = SidebarView.Item(kind: .tree, title: "Tree", icon: "folder", url: root)
+            check(SidebarListView.pinnedTreeIndex([pin, row], target: root, followTree: true) == 1, "prefer tree over pin")
+            check(SidebarListView.pinnedTreeIndex([pin, row], target: root, followTree: false) == nil, "keep pin when follow is off")
+            check(SidebarListView.pinnedTreeIndex([pin], target: root, followTree: true) == nil, "pin fallback")
+        }
 
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder
         check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
@@ -1572,7 +1581,7 @@ enum SelfTest {
                 MainActor.assumeIsolated {
                     check(w.window == nil, "a closed window goes from memory")
                     check(w.left == nil && w.right == nil, "a closed window's two panes go from memory")
-                    archiveWork(root, then: done)
+                    archiveWork(root) { staysAwake(then: done) }
                 }
             }
         }
@@ -1631,6 +1640,49 @@ enum SelfTest {
             var failed = false
             if case .failed = card?.state { failed = true }
             check(failed && said != nil, "an archive that can't be read says so (\(said ?? "none"))")
+            StatusCenter.shared.clearFinished()
+            done()
+        }
+    }
+
+    /// The Mac is kept from idle sleep while an operation works, and only then (asked of macOS, not of the app).
+    private static func staysAwake(then done: @escaping () -> Void) {
+        func held() -> Bool {
+            var all: Unmanaged<CFDictionary>?
+            guard IOPMCopyAssertionsByProcess(&all) == kIOReturnSuccess, let byProcess = all?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+            return (byProcess[NSNumber(value: getpid())] ?? []).contains { ($0["AssertName"] as? String)?.contains("rustyfiles is working") == true }
+        }
+        func becomes(_ on: Bool) async -> Bool {
+            let end = Date().addingTimeInterval(3)
+            while held() != on, Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
+            return held() == on
+        }
+        Task { @MainActor in
+            let card = StatusCenter.shared.add(title: "awake", folder: nil, cancel: nil)
+            card.pause = { _ in }
+            try? await Task.sleep(for: .milliseconds(300))
+            check(!held(), "an operation with nothing measured yet lets the Mac sleep")
+            card.update(done: 1, total: 10)
+            var ok = await becomes(true)
+            check(ok, "one that works keeps the Mac awake")
+            card.setPaused(true)
+            ok = await becomes(false)
+            check(ok, "a paused one lets it sleep")
+            card.setPaused(false)
+            ok = await becomes(true)
+            check(ok, "resumed it keeps it awake again")
+            // what the add-on says of a download, as its loop passes it on
+            for (what, status) in [("paused in the add-on", ["status": "paused"]),
+                                   ("that has finished and only seeds", ["status": "active", "hdSeeding": true])] as [(String, [String: Any])] {
+                card.setResting(HyperDownload.rests(status))
+                let slept = await becomes(false)
+                card.setResting(HyperDownload.rests(["status": "active", "hdSeeding": false]))
+                let woke = await becomes(true)
+                check(slept && woke && !card.isPaused, "a download \(what) lets it sleep, one that goes on does not (\(slept), \(woke))")
+            }
+            card.succeed()
+            ok = await becomes(false)
+            check(ok, "one that has ended lets it sleep")
             StatusCenter.shared.clearFinished()
             done()
         }
@@ -2754,8 +2806,76 @@ enum SelfTest {
         }
     }
 
+    private static func renameCaret(_ root: URL, then finish: @escaping () -> Void) {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "renameKeepCaret")
+        defaults.set(false, forKey: "renameKeepCaret")
+        let restore = withoutGroups()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = "01_Report.csv", next = "02_QA.csv"
+        for file in [original, next] { fm.createFile(atPath: root.appendingPathComponent(file).path, contents: Data(file.utf8)) }
+        let (list, window) = dropList(root, .details)
+        func end() { window.orderOut(nil); restore(); defaults.set(previous, forKey: "renameKeepCaret"); finish() }
+        guard let folder = list.folder else { check(false, "test folder"); return end() }
+        list.sortKey = .name
+        list.ascending = true
+        list.show(folder, at: root, selecting: [original])
+        list.beginRename()
+        func arrow(_ down: Bool) {
+            guard let editor = window.firstResponder as? NSTextView, let field = list.nameField(list.selectedRows.first ?? 0, make: false) else {
+                check(false, "field editor available"); return
+            }
+            let action = down ? #selector(NSResponder.moveDown(_:)) : #selector(NSResponder.moveUp(_:))
+            _ = list.control(field, textView: editor, doCommandBy: action)
+        }
+        func caret(_ at: Int) -> Bool {
+            (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: at, length: 0)
+        }
+        if let editor = window.firstResponder as? NSTextView, let field = list.nameField(list.selectedRows.first ?? 0, make: false) {
+            check(!list.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))), "leave arrows to the editor when disabled")
+        }
+        defaults.set(true, forKey: "renameKeepCaret")
+        arrow(false)
+        check(caret(0) && list.selectedNames == [original], "Up collapses the selection")
+        (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: 3, length: 0))
+        arrow(true)
+        check(caret(3) && list.selectedNames == [next], "Down preserves caret")
+        arrow(true)
+        check(caret(3) && list.selectedNames == [next], "last row does not wrap")
+        arrow(false)
+        check(caret(3) && list.selectedNames == [original], "Up preserves caret")
+        let fromEnd = FileListController.RenamePosition(original, utf16: 7, directory: false, fromEnd: true)
+        check(fromEnd.offset(in: next, directory: false) == 3, "count from the end of the stem")
+        let unicode = FileListController.RenamePosition("👩‍💻한.csv", utf16: 5, directory: false, fromEnd: false)
+        check(unicode.offset(in: "가나.txt", directory: false) == 1, "composed characters")
+        list.onReload = { [weak list] names, rename in
+            guard let list, let current = try? Folder.open(path: root.path, column: .name, ascending: true, foldersFirst: true, showHidden: false) else { return }
+            list.show(current, at: root, selecting: names)
+            list.focus()
+            if rename { list.beginRename() }
+        }
+        (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: 0, length: 2))
+        (window.firstResponder as? NSTextView)?.insertText("99", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(caret(2), "caret after typing")
+        arrow(true)
+        // (not `pump`: the rename's end comes over the main queue, which does not run again inside the block this test runs in)
+        func wait(_ tries: Int) {
+            if (list.isRenaming && list.selectedNames == [next]) || tries == 0 {
+                check(caret(2) && list.selectedNames == [next] && fm.fileExists(atPath: root.appendingPathComponent("99_Report.csv").path),
+                      "renaming and re-sorting keeps the intended next file")
+                return end()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { wait(tries - 1) } }
+        }
+        wait(60)
+    }
+
     /// The rows change while a name is being edited: the file now in that row got the name.
     private static func renameTarget(_ root: URL, then done: @escaping () -> Void) {
+        renameCaret(root.appendingPathComponent("rename-caret")) { renameTargetRest(root, then: done) }
+    }
+    private static func renameTargetRest(_ root: URL, then done: @escaping () -> Void) {
         let dir = root.appendingPathComponent("rename-target"), fm = FileManager.default, grouped = withoutGroups()
         func names() -> [String] { ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() }
         /// `files`, with "mine.md" typed as the new name of `file` and not yet confirmed.

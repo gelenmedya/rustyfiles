@@ -545,6 +545,7 @@ rustyfiles 免費，並將一直免費。以下使用者透過 [GitHub Sponsors]
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 致謝
 

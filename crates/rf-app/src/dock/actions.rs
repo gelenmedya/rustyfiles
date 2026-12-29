@@ -219,9 +219,15 @@ fn catch_explorer_on() -> bool {
     crate::settings::CATCH_EXPLORER_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A click on an app: start, bring forward or minimise, as `rf_win::dock::model::click_action` decides.
-pub fn click_app(app: &DockApp, foreground: isize) {
-    let action = rf_win::dock::model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground));
+/// What a click on `app` does now, as `rf_win::dock::model::click_action` decides.
+pub fn click_action(app: &DockApp, cx: &gpui::App) -> ClickAction {
+    let foreground = rf_win::dock::foreground_among(&app.windows);
+    let next_window = cx.global::<crate::settings::Settings>().dock_click_next_window;
+    rf_win::dock::model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground), next_window)
+}
+
+/// A click on an app: `action` is [`click_action`]'s.
+pub fn click_app(app: &DockApp, action: ClickAction) {
     let cursor = rf_win::window::cursor_pos().unwrap_or((0, 0));
     if action == ClickAction::Start {
         rf_win::look::win::allow_any_foreground();
@@ -233,8 +239,7 @@ pub fn click_app(app: &DockApp, foreground: isize) {
 /// [`click_app`] that says how it went: `done` is called from the worker thread when the action is over, with `None` when it worked and
 /// with the sentence for the user (`shellless::start_failure_text`, the one the Start panel shows) when it failed. The dock's icon shakes
 /// on it. `here` is the clicked dock's screen when a started app's window is to open there (`open_here::wish`).
-pub fn click_app_reporting(app: &DockApp, foreground: isize, here: Option<super::open_here::Wish>, done: impl FnOnce(Option<String>) + Send + 'static) {
-    let action = rf_win::dock::model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground));
+pub fn click_app_reporting(app: &DockApp, action: ClickAction, here: Option<super::open_here::Wish>, done: impl FnOnce(Option<String>) + Send + 'static) {
     let cursor = rf_win::window::cursor_pos().unwrap_or((0, 0));
     if action == ClickAction::Start {
         rf_win::look::win::allow_any_foreground();

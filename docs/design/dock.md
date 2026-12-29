@@ -1287,6 +1287,7 @@ release the icon answers by what the click did (`feedback::answer`, from `model:
 | not running, a start pending | answered, NOT started a second time | one pulse (10 % bigger and back, 240 ms) |
 | running, not in front | bring its last window forward | the same single pulse |
 | in front | minimise | a dip (4 units down and back, 220 ms) |
+| in front with other windows, `dock_click_next_window` on | bring the one used longest ago forward | the same single pulse |
 | a start that failed | | one shake (3 swings dying away, 360 ms), and a red mark under the icon for 1.6 s (all that is left with animations off) |
 
 The starting mark ends when the app's first window is in the task list (`MiddleIsland::apply` looks at it each time the items change),

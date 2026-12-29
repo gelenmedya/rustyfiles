@@ -1251,6 +1251,15 @@ fn still_installed(id: &str, installed: &[rf_win::apps::App]) -> bool {
     installed.is_empty() || installed.iter().any(|a| a.id.eq_ignore_ascii_case(id))
 }
 
+/// IDs and last use only. The Dock resolves these against its current list of installed apps.
+#[cfg(windows)]
+pub(crate) fn recent_app_ids() -> Vec<(u64, String)> {
+    with_usage(|m| m.values().filter_map(|u| match &u.target {
+        Target::App { id, .. } => Some((u.last, id.clone())),
+        _ => None,
+    }).collect())
+}
+
 /// What was opened most lately, for an empty query.
 pub(crate) fn recent() -> Vec<Item> {
     let used: HashMap<String, Use> = with_usage(|m| m.clone());

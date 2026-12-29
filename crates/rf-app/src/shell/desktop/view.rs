@@ -67,6 +67,10 @@ pub(super) struct Band {
     pub cur: (i32, i32),
     pub base: BTreeSet<ItemId>,
     pub additive: bool,
+    /// True when this background press was a plain click (not closing a menu, ending a rename, or clearing an active desktop selection).
+    pub can_toggle_desktop: bool,
+    /// Set once the pointer has dragged out a marquee so dragging back to the start does not trigger a click.
+    pub moved: bool,
 }
 
 /// The rubber band after the button comes up: the rectangle it had, fading out instead of vanishing at once. The look follows
