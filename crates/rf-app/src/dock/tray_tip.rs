@@ -260,7 +260,10 @@ fn show_now(key: IconKey, started: Instant, cx: &mut App) {
         .unwrap_or_else(|| (rules::MAX_TEXT_W, anchor.text.lines().count().max(4)));
     let size = rules::size(width, lines);
     let edge = host::dock_edge(cx);
-    let rect = if edge != DockEdge::Bottom && let Some(glass) = host::current_glass_rect_on(host::MonId::HOME, host::Kind::Right, cx).filter(|g| g.covers(&anchor.rect)) {
+    let holding = [host::Kind::Right, host::Kind::Left, host::Kind::Middle]
+        .into_iter()
+        .find_map(|kind| host::current_glass_rect_on(host::MonId::HOME, kind, cx).filter(|g| g.covers(&anchor.rect)));
+    let rect = if edge != DockEdge::Bottom && let Some(glass) = holding {
         let (x, y) = ((anchor.rect.left + anchor.rect.right) / 2, (anchor.rect.top + anchor.rect.bottom) / 2);
         let dock = host::side_size_on(host::MonId::HOME, cx);
         match edge {
