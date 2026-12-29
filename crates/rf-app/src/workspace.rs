@@ -1125,6 +1125,9 @@ pub struct Workspace {
     /// The pointer is on the rail, and where it has been resting: the full sidebar opens only once it rests there (the Dock's rule,
     /// `rf_win::dock::thin::Intent`), not for a pointer passing over the rail on its way to the list.
     rail_hovering: bool,
+    /// Whether a file drag is over the collapsed rail (`[0]`) or the expanded peek (`[1]`), so
+    /// leaving or ending the drag closes only a peek the drag opened or held (issue 1491).
+    rail_drag_over: [bool; 2],
     rail_intent: rf_win::dock::thin::Intent,
     preview_w: f32,
     /// The width of the row the preview pane floats over, when the last frame floated it (issue 3408).
@@ -3695,6 +3698,7 @@ impl Workspace {
                     if this.sidebar_rail != s.sidebar_rail {
                         this.sidebar_rail = s.sidebar_rail;
                         this.rail_peek = [false; 2];
+                        this.rail_drag_over = [false; 2];
                         this.rail_peek_open = false;
                         this.rail_peek_closing = false;
                     }
@@ -3869,6 +3873,7 @@ impl Workspace {
             rail_peek_closing: false,
             rail_peek_serial: 0,
             rail_hovering: false,
+            rail_drag_over: [false; 2],
             rail_intent: rf_win::dock::thin::Intent::default(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
             floating_preview_row: None,
@@ -14042,6 +14047,30 @@ impl Workspace {
         }
     }
 
+    /// A pointer or file drag that stops dead on the rail sends no more moves, so look at it a
+    /// few times a second while it stays there and the peek is not out yet (issue 1491).
+    fn poll_rail_intent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                let go_on = this
+                    .update_in(cx, |this, window, cx| {
+                        let drag_over = this.rail_drag_over[0] && cx.has_active_drag();
+                        if !this.sidebar_rail || this.rail_stays(cx) || (!this.rail_hovering && !drag_over) || this.rail_peek[0] {
+                            return false;
+                        }
+                        this.rail_intent_look(window.mouse_position(), window, cx);
+                        !this.rail_peek[0]
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The full sidebar comes out over the content.
     fn open_rail_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.rail_peek[1] {
@@ -14066,6 +14095,26 @@ impl Workspace {
 
 fn rail_peek_width(full: f32, shown: f32) -> f32 {
     (RAIL_W + (full - RAIL_W) * shown).max(RAIL_W)
+}
+
+/// What a file drag move over the collapsed rail should do with the floating peek (issue 1491).
+/// `on_drag_move` runs in capture phase for every listener, so `inside` is checked here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailDragAction {
+    Leave,
+    TrackIntent,
+    KeepOpen,
+}
+
+fn rail_drag_action(sidebar_rail: bool, opens_on_hover: bool, inside: bool, already_open: bool) -> RailDragAction {
+    if !sidebar_rail || !opens_on_hover || !inside {
+        return RailDragAction::Leave;
+    }
+    if already_open {
+        RailDragAction::KeepOpen
+    } else {
+        RailDragAction::TrackIntent
+    }
 }
 
 /// How far into its row an icon `icon` px wide starts in the sidebar that comes out of the rail, so that its middle stays where the
@@ -15780,6 +15829,16 @@ impl Render for Workspace {
             crate::glass::clear_lens(self.glass_hwnd, crate::glass::SLOT_SETTINGS, false);
         }
         self.assign_settings_lens(plan.settings_owner, cx);
+        // Drop, cancel, or leaving the window clears the active drag without a final move, so release
+        // any peek slot the drag opened or held (issue 1491).
+        if !cx.has_active_drag() || !self.sidebar_rail || self.rail_stays(cx) {
+            for i in 0..2 {
+                if self.rail_drag_over[i] {
+                    self.rail_drag_over[i] = false;
+                    self.rail_peek[i] = false;
+                }
+            }
+        }
         // The full sidebar over the content, while the pointer is on the rail or on it. It comes out of the rail on a SPRING and goes
         // back in quickly: until then it was there, or not, from one frame to the next.
         let peek_wanted = show_sidebar && self.sidebar_rail && (self.rail_peek[0] || self.rail_peek[1]);
@@ -15840,8 +15899,30 @@ impl Render for Workspace {
                 // the splitter's cursor and a marquee showed through it)
                 .occlude()
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    // Hover is suppressed during a drag, so leave a drag-held peek alone (issue 1491).
+                    if !*h && this.rail_drag_over[1] {
+                        return;
+                    }
                     this.rail_peek[1] = *h;
                     cx.notify();
+                }))
+                // Keep the peek open while a file drag moves onto the expanded folder names, and close
+                // it when the drag leaves the open panel (never reopen one that is already closing, issue 1491).
+                .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let inside = this.sidebar_rail && !this.rail_stays(cx) && this.rail_peek_open && ev.bounds.contains(&ev.event.position);
+                    if inside {
+                        this.rail_drag_over[1] = true;
+                        if !this.rail_peek[1] {
+                            this.rail_peek[1] = true;
+                            cx.notify();
+                        }
+                    } else if this.rail_drag_over[1] {
+                        this.rail_drag_over[1] = false;
+                        if this.rail_peek[1] {
+                            this.rail_peek[1] = false;
+                            cx.notify();
+                        }
+                    }
                 }))
                 .child(div().h_full().w(px(full_w)).when(rtl, |d| d.ml(px(-1.))).flex_shrink_0().child(full))
                 // the rail's own handle lies under this panel while it is out: the panel's edge sizes the sidebar too, so a rail made by
@@ -16785,7 +16866,7 @@ impl Render for Workspace {
                             this.rail_hovering = *h;
                             this.rail_intent.outside();
                             if !*h {
-                                if this.rail_peek[0] {
+                                if !this.rail_drag_over[0] && this.rail_peek[0] {
                                     this.rail_peek[0] = false;
                                     cx.notify();
                                 }
@@ -16795,30 +16876,45 @@ impl Render for Workspace {
                                 return;
                             }
                             this.rail_intent_look(window.mouse_position(), window, cx);
-                            // (a pointer that stops dead sends no more moves: it is looked at a few times a second while it is on the
-                            // rail and the sidebar is not out yet)
-                            cx.spawn_in(window, async move |this, cx| {
-                                loop {
-                                    cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
-                                    let go_on = this
-                                        .update_in(cx, |this, window, cx| {
-                                            if !this.sidebar_rail || !this.rail_hovering || this.rail_peek[0] {
-                                                return false;
-                                            }
-                                            this.rail_intent_look(window.mouse_position(), window, cx);
-                                            !this.rail_peek[0]
-                                        })
-                                        .unwrap_or(false);
-                                    if !go_on {
-                                        break;
-                                    }
-                                }
-                            })
-                            .detach();
+                            this.poll_rail_intent(window, cx);
                         }))
                         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                             if this.sidebar_rail && this.rail_hovering && !this.rail_peek[0] && !this.rail_stays(cx) {
                                 this.rail_intent_look(ev.position, window, cx);
+                            }
+                        }))
+                        // GPUI suppresses hover while a drag is active, so a file drag over the rail never
+                        // triggered on_hover (issue 1491). Follow the same rest rule for ExternalPaths only;
+                        // tab, resize, and pin drags use other payload types and never hit this listener.
+                        .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, window, cx| {
+                            let inside = ev.bounds.contains(&ev.event.position);
+                            match rail_drag_action(this.sidebar_rail, !this.rail_stays(cx), inside, this.rail_peek[0]) {
+                                RailDragAction::Leave => {
+                                    if this.rail_drag_over[0] {
+                                        this.rail_drag_over[0] = false;
+                                        if this.rail_peek[0] {
+                                            this.rail_peek[0] = false;
+                                            cx.notify();
+                                        }
+                                        if !this.rail_hovering {
+                                            this.rail_intent.outside();
+                                        }
+                                    }
+                                }
+                                RailDragAction::TrackIntent => {
+                                    let entered = !this.rail_drag_over[0];
+                                    this.rail_drag_over[0] = true;
+                                    if entered {
+                                        this.rail_intent.outside();
+                                    }
+                                    this.rail_intent_look(ev.event.position, window, cx);
+                                    if entered && !this.rail_peek[0] {
+                                        this.poll_rail_intent(window, cx);
+                                    }
+                                }
+                                RailDragAction::KeepOpen => {
+                                    this.rail_drag_over[0] = true;
+                                }
                             }
                         }))
                         // drawn after the list and the preview, so it lies over them
@@ -17675,7 +17771,7 @@ mod launch_tests {
 
 #[cfg(test)]
 mod rail_peek_tests {
-    use super::{RAIL_ICON, RAIL_W, from_rail_edge, rail_peek_bg_color, rail_peek_color_matches, rail_peek_icon_pad, rail_peek_overlap, rail_peek_width};
+    use super::{RAIL_ICON, RAIL_W, RailDragAction, from_rail_edge, rail_drag_action, rail_peek_bg_color, rail_peek_color_matches, rail_peek_icon_pad, rail_peek_overlap, rail_peek_width};
     use gpui::{Hsla, Styled as _, div, px};
 
     /// The sidebar that comes out of the rail: from the rail's own width to the full one, a little past it while the spring swings,
@@ -17754,6 +17850,20 @@ mod rail_peek_tests {
         assert_eq!((ltr.style().inset.left, ltr.style().inset.right), (Some(px(12.).into()), None));
         let mut rtl = from_rail_edge(div(), 12., true);
         assert_eq!((rtl.style().inset.left, rtl.style().inset.right), (None, Some(px(12.).into())));
+    }
+
+    /// Issue 1491: a file drag over the collapsed rail tracks the same rest rule as hover and keeps the
+    /// peek open once out; drags outside the rail, on a wide sidebar, or when hover-open is off clear it.
+    #[test]
+    fn rail_drag_tracks_intent_only_on_an_expanding_rail() {
+        assert_eq!(rail_drag_action(true, true, true, false), RailDragAction::TrackIntent);
+        assert_eq!(rail_drag_action(true, true, true, true), RailDragAction::KeepOpen);
+        assert_eq!(rail_drag_action(true, true, false, false), RailDragAction::Leave);
+        assert_eq!(rail_drag_action(true, true, false, true), RailDragAction::Leave);
+        assert_eq!(rail_drag_action(true, false, true, false), RailDragAction::Leave);
+        assert_eq!(rail_drag_action(true, false, true, true), RailDragAction::Leave);
+        assert_eq!(rail_drag_action(false, true, true, false), RailDragAction::Leave);
+        assert_eq!(rail_drag_action(false, true, true, true), RailDragAction::Leave);
     }
 }
 
