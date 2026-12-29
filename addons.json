@@ -1128,6 +1128,39 @@
           "usage": "确保 ffmpeg 和 ffprobe 在 PATH 中，然后安装并打开 KinoPlay 浏览“音乐”“视频”“下载”，或在命令行传入媒体文件路径。通过“配置 → 与 RustyFiles / Windows 关联”注册“打开方式”；卸载时运行 kinoplay.exe --uninstall 移除这些注册表项。"
         }
       }
+    },
+    {
+      "id": "rustybatt",
+      "name": "RustyBatt",
+      "version": "1.0.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "ixyren",
+      "experimental": true,
+      "source": "https://github.com/ixyren/rustybatt",
+      "files": {
+        "x64": {
+          "url": "https://github.com/ixyren/rustybatt/releases/download/v1.0.0/rustybatt-1.0.0-x64.zip",
+          "sha256": "2555f988f8d04e91fea9d16454c4310faf32c854a64fba7f707d0997e357f42c",
+          "size": 1199813
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/ixyren/rustybatt/v1.0.0/assets/rustybatt-256.png",
+      "summary": "Native Rust wireless peripheral battery monitor for the rustyfiles Dock with real GPU HyperGlass, custom toast alerts, and zero telemetry.",
+      "description": "RustyBatt monitors wireless mice, keyboards, headsets, earbuds, and gamepads (HID, SetupAPI, BLE, XInput, Logitech HID++ 2.0, Razer, Sony DualSense/DS4, GameSir, CompX, SONiX, SteelSeries, Corsair, HyperX, ASUS ROG, plus an offline usb-ids database). It embeds seamlessly into the rustyfiles Dock (four tray styles, white dot for peripherals that do not report battery, dimmed disconnected entries), renders real Direct3D 11 + DirectComposition HyperGlass with 5 live sliders, and follows look.json live. 100% local: zero network requests, zero telemetry, no self-updater. Registers HKCU\\Software\\Classes\\AppUserModelId\\RustyBatt.WirelessBattery so silent WinRT notifications appear in rustyfiles' Notification Center; autostart (HKCU\\...\\Run\\RustyBatt) is opt-in and off by default. Settings stay in %APPDATA%\\RustyBatt\\config.toml and history in %LOCALAPPDATA%\\RustyBatt\\history.json. Unsigned binary (UI in Spanish).",
+      "usage": "Click Open to launch RustyBatt beside your rustyfiles Dock tray (left-click toggles the device flyout; right-click or the gear icon opens Settings). Hover a toast notification to pause its timer indefinitely. Choose Theme: Auto to follow look.json automatically, or HyperGlass to tune the 5 live glass sliders (Frost, Refraction, Tint, Saturation, Surface). Autostart is opt-in from Settings. Removing runs rustybatt.exe --uninstall to stop the app cleanly and delete its Run, Uninstall, and AUMID registry entries.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/ixyren/rustybatt/v1.0.0/docs/screenshots/flyout_hyperglass.png",
+        "https://raw.githubusercontent.com/ixyren/rustybatt/v1.0.0/docs/screenshots/dock_styles.png"
+      ],
+      "locales": {
+        "es": {
+          "summary": "Monitor nativo en Rust de batería para periféricos inalámbricos en el Dock de rustyfiles con HyperGlass GPU real, alertas personalizadas y cero telemetría.",
+          "description": "RustyBatt monitorea ratones, teclados, auriculares, earbuds y mandos inalámbricos (HID, SetupAPI, BLE, XInput, Logitech HID++ 2.0, Razer, Sony DualSense/DS4, GameSir, CompX, SONiX, SteelSeries, Corsair, HyperX, ASUS ROG y base offline usb-ids). Se integra directamente en el Dock de rustyfiles (4 estilos, indicador blanco para dispositivos sin reporte y estado atenuado para desconectados), renderiza HyperGlass real con Direct3D 11 + DirectComposition y 5 sliders en vivo, y sigue look.json en tiempo real. 100% local: sin red, sin telemetría ni auto-actualizador. Registra su AUMID para notificaciones silenciosas en rustyfiles; el autoarranque es opcional.",
+          "usage": "Pulsa Abrir para iniciar RustyBatt junto a la bandeja de tu Dock (clic izquierdo abre el panel; clic derecho o engranaje abre Ajustes). Pasa el ratón por una notificación para pausarla indefinidamente. Elige Tema: Auto para seguir look.json o HyperGlass para ajustar los 5 sliders en vivo. Al desinstalar se ejecuta rustybatt.exe --uninstall para cerrar la app y limpiar las claves de registro."
+        }
+      }
     }
   ]
 }
