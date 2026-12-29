@@ -2342,7 +2342,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             ("wrench", String(localized: "Properties (⌘I)"), true, { PropertiesWindow.show(urls) }),
         ])
 
-        b.add(String(localized: "Open"), "square-arrow-out-up-right", key: "\r", mods: []) { [weak self] in self?.openSelected() }
+        // (the keys that open: Return, or the menu bar's when Return renames)
+        let opens = AppSettings.returnRenames ? MainMenu.opens : nil
+        b.add(String(localized: "Open"), "square-arrow-out-up-right", key: AppSettings.returnRenames ? opens?.keyEquivalent ?? "" : "\r", mods: opens?.keyEquivalentModifierMask ?? []) { [weak self] in self?.openSelected() }
         if let u = selectedPackageURL {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
         }
@@ -2967,8 +2969,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: keys (shared by the table and the grid)
 
-    /// Space toggles Quick Look, Enter opens, F2 renames, Backspace goes back and ⌘⌫ / Delete
-    /// moves to the Trash, as in the Windows app (on a Mac keyboard). False: not ours.
+    /// Space toggles Quick Look, Enter opens (or renames: Settings › Return renames), F2 renames, Backspace
+    /// goes back and ⌘⌫ / Delete moves to the Trash, as in the Windows app (on a Mac keyboard). False: not ours.
     func handleKey(_ event: NSEvent) -> Bool {
         if card.blocksFileInteraction {
             if event.charactersIgnoringModifiers == "\u{7f}", event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty { onBack?() }
@@ -2979,6 +2981,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let chars = event.charactersIgnoringModifiers ?? ""
         switch (chars, mods) {
         case (" ", []): toggleQuickLook()
+        // (inside an archive Return opens, whatever the setting)
+        case ("\r", []) where AppSettings.returnRenames && archive == nil, ("\u{3}", []) where AppSettings.returnRenames && archive == nil:
+            if selectedRows.count == 1 { beginRename() }
         case ("\r", []), ("\u{3}", []): openSelected()
         case (String(Character(UnicodeScalar(NSF2FunctionKey)!)), _): beginRename()
         case ("\u{7f}", []): onBack?()

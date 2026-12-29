@@ -2941,7 +2941,68 @@ enum SelfTest {
             window.orderOut(nil)
         }
         grouped()
-        done()
+        returnRenames(root, then: done)
+    }
+
+    /// Return opens the selected item; with Settings › Return renames it starts a rename, and ⌘O opens.
+    private static func returnRenames(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("return"), d = UserDefaults.standard, was = d.object(forKey: "returnRenames")
+        try? FileManager.default.createDirectory(at: dir.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            MainActor.assumeIsolated {
+                var opened = 0
+                wc.list.onOpenFolder = { _ in opened += 1 }
+                @MainActor func pressReturn() {
+                    wc.list.selectAllItems()
+                    guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0,
+                                                   context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else { return }
+                    _ = wc.list.handleKey(e)
+                }
+                d.removeObject(forKey: "returnRenames")
+                pressReturn()
+                check(opened == 1 && !wc.list.isRenaming, "Return opens unless the setting says otherwise")
+                d.set(true, forKey: "returnRenames")
+                pressReturn()
+                check(opened == 1 && wc.list.isRenaming && (wc.window?.firstResponder as? NSTextView)?.string == "sub", "Return renames when the setting is on")
+                (wc.window?.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                @MainActor func commandO() -> [NSMenuItem] {
+                    Shortcuts.allItems(MainMenu.make(install: false)).filter { $0.keyEquivalent == "o" && $0.keyEquivalentModifierMask == .command }
+                }
+                check(commandO().map(\.action) == [#selector(BrowserWindowController.openSelection(_:))] && commandO()[0].allowsKeyEquivalentWhenHidden, "⌘O opens the selected item")
+                // what the right click menu and the setting's text say opens the item
+                @MainActor func told() -> (menu: String, text: String) {
+                    wc.list.selectAllItems()
+                    let open = wc.list.contextMenu().items.first { $0.title == String(localized: "Open") }
+                    var text = ""
+                    for case .card(let title, let detail, _, _) in SettingsContent.filesPool() where title == String(localized: "Return renames") { text = detail ?? "" }
+                    return (open.map(CommandPalette.shortcut) ?? "no Open", text)
+                }
+                let mine = Shortcuts.overrides, newTab = #selector(BrowserWindowController.newTab(_:)), open = #selector(BrowserWindowController.openSelection(_:))
+                let cmd = NSEvent.ModifierFlags.command.rawValue, none = Shortcuts.Combo(key: "", mods: 0)
+                Shortcuts.overrides = [:]
+                var said = told()
+                check(said.menu == "⌘O" && said.text.contains("⌘O"), "the right click menu and the setting say ⌘O opens (\(said))")
+                Shortcuts.overrides = [NSStringFromSelector(open): .init(key: "j", mods: cmd)]
+                let moved = Shortcuts.allItems(MainMenu.make(install: false)).contains { $0.action == open && $0.keyEquivalent == "j" }
+                check(moved && commandO().map(\.action) == [open], "⌘O still opens when Open has another shortcut")
+                Shortcuts.overrides = [NSStringFromSelector(open): none]
+                check(commandO().map(\.action) == [open], "⌘O still opens when Open's shortcut is cleared")
+                Shortcuts.overrides = [NSStringFromSelector(newTab): .init(key: "o", mods: cmd)]
+                check(commandO().map(\.action) == [newTab], "⌘O given to another command in Settings stays with it")
+                said = told()
+                check(said.menu == "⌘↓" && said.text.contains("⌘↓") && !said.text.contains("⌘O"), "with ⌘O given away they say ⌘↓ opens (\(said))")
+                Shortcuts.overrides = [NSStringFromSelector(newTab): .init(key: "o", mods: cmd), NSStringFromSelector(open): none]
+                said = told()
+                check(said.menu.isEmpty && !said.text.isEmpty && !said.text.contains("⌘"), "with no keys left that open they name none (\(said))")
+                d.removeObject(forKey: "returnRenames")
+                check(told().menu == "↩", "the right click menu says Return opens unless the setting says otherwise")
+                Shortcuts.overrides = mine
+                d.set(was, forKey: "returnRenames")
+                wc.close()
+                done()
+            }
+        }
     }
 
     /// A name that is refused kept showing in the list, as if the item had it.
