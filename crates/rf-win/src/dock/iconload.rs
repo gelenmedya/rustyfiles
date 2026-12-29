@@ -634,8 +634,8 @@ pub struct PackageAssets {
     pub files: Vec<(PathBuf, AssetVariant)>,
 }
 
-/// The logo files of the application `aumid` names (`Family!AppId`): found through the installed package's manifest. `None` when the
-/// package, its manifest or its folder cannot be read.
+/// The logo files of the application `aumid` names (`Family!AppId`) for the theme Windows' taskbar has now ([`iconpick::logo_files`]):
+/// found through the installed package's manifest. `None` when the package, its manifest or its folder cannot be read.
 pub fn package_assets(aumid: &str) -> Option<PackageAssets> {
     let (family, app_id) = aumid.split_once('!')?;
     let dir = package_dir(family)?;
@@ -643,13 +643,9 @@ pub fn package_assets(aumid: &str) -> Option<PackageAssets> {
     let logo = iconpick::manifest_logo(&xml, app_id)?;
     let (folder, stem, ext) = iconpick::split_logo_path(&logo.relative)?;
     let assets = if folder.is_empty() { dir.clone() } else { dir.join(folder.replace('/', "\\")) };
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(&assets).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(v) = iconpick::parse_asset(&name, &stem, &ext, logo.base_px) {
-            files.push((entry.path(), v));
-        }
-    }
+    let names = std::fs::read_dir(&assets).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let files = iconpick::logo_files(names, &stem, &ext, logo.base_px, !crate::accent::system_is_dark());
+    let files: Vec<_> = files.into_iter().map(|(name, v)| (assets.join(name), v)).collect();
     (!files.is_empty()).then_some(PackageAssets { dir, assets, files })
 }
 

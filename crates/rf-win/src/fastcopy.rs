@@ -1914,14 +1914,17 @@ fn check(kind: Transfer, pairs: &[(PathBuf, PathBuf)], mode: Verify, tracker: &T
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
+                // A folder can be on a different volume from its drive letter. Check each folder once per worker.
+                let mut exfat = HashMap::new();
                 loop {
                     if tracker.stopped() {
                         return;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some((a, b)) = pairs.get(i) else { return };
+                    let is_exfat = || *exfat.entry(b.parent()).or_insert_with(|| on_exfat(b));
                     let same = match mode {
-                        Verify::Quick if same_meta(kind, a, b) => true,
+                        Verify::Quick if same_meta_on(kind, a, b, is_exfat) => true,
                         // (a drive that gives the copy a date of its own, such as a cloud drive: then the bytes decide, or a move
                         // there would keep every source)
                         Verify::Quick => {
@@ -1949,19 +1952,35 @@ fn check(kind: Transfer, pairs: &[(PathBuf, PathBuf)], mode: Verify, tracker: &T
     bad.into_inner().unwrap()
 }
 
-/// Copies allow for a drive rounding dates to two seconds. Before deleting a move's original,
-/// even a difference of one second can be an edit, so let the bytes decide as for other dates.
-/// (exFAT keeps a date to 10 ms: without that much slack a move to a stick read every file on it once more)
+/// If Windows can't identify the volume, compare the contents before removing the original.
+fn on_exfat(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let Ok(file) = std::fs::OpenOptions::new().access_mode(0).share_mode(7).open(exact(path)) else { return false };
+    let mut fs = [0u16; 261];
+    unsafe { GetVolumeInformationByHandleW(HANDLE(file.as_raw_handle()), None, None, None, None, Some(&mut fs)) }.is_ok()
+        && crate::wide::from_wide(&fs).eq_ignore_ascii_case("exFAT")
+}
+
 fn same_meta(kind: Transfer, a: &Path, b: &Path) -> bool {
+    same_meta_on(kind, a, b, || on_exfat(b))
+}
+
+/// exFAT rounds modification times to 10 ms. On other volumes even a smaller difference
+/// can mean someone edited the file (#7400).
+fn same_meta_on(kind: Transfer, a: &Path, b: &Path, exfat: impl FnOnce() -> bool) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(exact(a)), std::fs::metadata(exact(b))) else { return false };
     if ma.len() != mb.len() {
         return false;
     }
     match (ma.modified(), mb.modified()) {
-        (Ok(x), Ok(y)) => {
-            let slack = if kind == Transfer::Move { Duration::from_millis(10) } else { Duration::from_secs(2) };
-            x.duration_since(y).or_else(|_| y.duration_since(x)).is_ok_and(|d| d <= slack)
-        }
+        (Ok(x), Ok(y)) if x == y => true,
+        (Ok(x), Ok(y)) => x.duration_since(y).or_else(|_| y.duration_since(x)).is_ok_and(|d| match kind {
+            Transfer::Copy => d <= Duration::from_secs(2),
+            Transfer::Move => d <= Duration::from_millis(10) && exfat(),
+        }),
         _ => false,
     }
 }
@@ -3116,6 +3135,31 @@ mod tests {
                 crate::fileops::rename_no_replace(&to.join("Clients").join(p.file_name().unwrap()), p).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn moves_allow_for_ten_milliseconds_of_rounding_only_on_exfat() {
+        let base = base("move-rounded");
+        let (src, dst) = (base.join("source"), base.join("copy"));
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |path: &Path, bytes: &[u8], ms| {
+            std::fs::write(path, bytes).unwrap();
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(time + Duration::from_millis(ms)).unwrap();
+        };
+        write(&dst, b"old!", 0);
+        write(&src, b"old!", 0);
+        assert!(same_meta_on(Transfer::Move, &src, &dst, || panic!("Equal dates need no volume check")));
+        for ms in [1, 10] {
+            write(&src, b"new!", ms);
+            assert!(!same_meta_on(Transfer::Move, &src, &dst, || false));
+            assert!(!same_meta_on(Transfer::Move, &dst, &src, || false));
+            assert!(same_meta_on(Transfer::Copy, &src, &dst, || panic!("A copy needs no volume check")));
+            write(&src, b"old!", ms);
+            assert!(same_meta_on(Transfer::Move, &src, &dst, || true));
+        }
+        write(&src, b"old!", 11);
+        assert!(!same_meta_on(Transfer::Move, &src, &dst, || panic!("An 11 ms difference always needs a comparison")));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

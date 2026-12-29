@@ -707,6 +707,7 @@ rustyfiles는 무료이며 앞으로도 무료입니다. 다음 분들이 [GitHu
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 감사의 말
 

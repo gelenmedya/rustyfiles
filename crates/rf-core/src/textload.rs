@@ -32,6 +32,10 @@ fn utf8_valid_prefix(b: &[u8]) -> bool {
 
 /// Kodlama ve BOM uzunluğu.
 pub fn detect(head: &[u8]) -> (&'static Encoding, usize) {
+    detect_with_hint(head, *LOCALE_TLD.read())
+}
+
+fn detect_with_hint(head: &[u8], hint: Option<&[u8]>) -> (&'static Encoding, usize) {
     if let Some((enc, bom)) = Encoding::for_bom(head) {
         return (enc, bom);
     }
@@ -50,7 +54,7 @@ pub fn detect(head: &[u8]) -> (&'static Encoding, usize) {
     if utf8_valid_prefix(head) {
         return (UTF_8, 0);
     }
-    (guess(head), 0)
+    (guess(head, hint), 0)
 }
 
 /// Whether a whole file is in an old code page although only its last letters are no UTF-8 ("araç", whose "ç" looks like a letter
@@ -60,20 +64,21 @@ fn old_end(bytes: &[u8]) -> bool {
 }
 
 /// The old code page `bytes` are most likely in.
-fn guess(bytes: &[u8]) -> &'static Encoding {
+fn guess(bytes: &[u8], hint: Option<&[u8]>) -> &'static Encoding {
     let mut d = chardetng::EncodingDetector::new();
     d.feed(bytes, true);
-    d.guess(*LOCALE_TLD.read(), true)
+    d.guess(hint, true)
 }
 
 /// Baytları tanınan kodlamayla çözer.
 pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
     let head = &bytes[..bytes.len().min(SNIFF)];
-    let (mut enc, bom) = detect(head);
+    let hint = *LOCALE_TLD.read();
+    let (mut enc, bom) = detect_with_hint(head, hint);
     // A beginning in plain English letters is right in every code page, so it says nothing about the letters further on: an old log
     // or subtitle whose first "ş" came late showed a � for each of them.
     if head.len() < bytes.len() && head.is_ascii() && enc == UTF_8 && std::str::from_utf8(bytes).is_err() || head.len() == bytes.len() && old_end(bytes) {
-        enc = guess(bytes);
+        enc = guess(bytes, hint);
     }
     let (s, _) = enc.decode_without_bom_handling(&bytes[bom..]);
     (s.into_owned(), enc.name())
@@ -88,6 +93,7 @@ pub struct TextFile {
     /// Lines read lately (a list asks for the same rows every frame while it scrolls).
     cache: Mutex<std::collections::HashMap<usize, String>>,
     enc: &'static Encoding,
+    hint: Option<&'static [u8]>,
     /// The old code page, where the letters that tell it came only after the beginning [`detect`] looks at.
     late: OnceLock<&'static Encoding>,
     /// Everything indexed so far is plain English letters, which are the same in every code page.
@@ -102,19 +108,24 @@ pub struct TextFile {
 
 impl TextFile {
     pub fn open(path: &Path) -> std::io::Result<TextFile> {
+        Self::open_with_hint(path, *LOCALE_TLD.read())
+    }
+
+    fn open_with_hint(path: &Path, hint: Option<&'static [u8]>) -> std::io::Result<TextFile> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut head = vec![0u8; SNIFF.min(len as usize)];
         file.read_exact(&mut head)?;
-        let (mut enc, bom) = detect(&head);
+        let (mut enc, bom) = detect_with_hint(&head, hint);
         if head.len() as u64 == len && enc == UTF_8 && old_end(&head) {
-            enc = guess(&head);
+            enc = guess(&head, hint);
         }
         Ok(TextFile {
             path: path.to_path_buf(),
             file,
             cache: Mutex::new(std::collections::HashMap::new()),
             enc,
+            hint,
             late: OnceLock::new(),
             plain: AtomicBool::new(enc == UTF_8 && bom == 0 && head.is_ascii()),
             start: bom as u64,
@@ -147,7 +158,7 @@ impl TextFile {
         self.plain.store(false, Ordering::Release);
         // (a letter cut by the end of the chunk says nothing: UTF-8 then, as at the beginning of a file)
         if std::str::from_utf8(chunk).is_err_and(|e| e.error_len().is_some() && chunk[..e.valid_up_to()].is_ascii()) {
-            let _ = self.late.set(guess(chunk));
+            let _ = self.late.set(guess(chunk, self.hint));
         }
     }
 
@@ -414,6 +425,21 @@ mod tests {
         assert_eq!(f.line(9_999).unwrap(), "satır 9999");
         assert_eq!(f.encoding_name(), "UTF-8");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn line_index_reads_gbk_with_chinese_hint() {
+        let path = std::env::temp_dir().join(format!("rf-textload-gbk-{}.txt", std::process::id()));
+        let raw = b"\xA1\xA1\xA1\xA1\xD6\xD0\xCE\xC4\r\n\xB2\xE2\xCA\xD4";
+        std::fs::write(&path, raw).unwrap();
+        let file = TextFile::open_with_hint(&path, Some(b"cn")).unwrap();
+        file.index_all();
+        assert_eq!(file.encoding_name(), "GBK");
+        assert_eq!(file.line_count(), 2);
+        assert_eq!(file.line(0).as_deref(), Some("\u{3000}\u{3000}\u{4e2d}\u{6587}"));
+        assert_eq!(file.line(1).as_deref(), Some("\u{6d4b}\u{8bd5}"));
+        drop(file);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

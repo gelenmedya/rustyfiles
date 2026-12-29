@@ -249,6 +249,7 @@ impl OwnerSend for Win32Owners {
 
 // ---------------------------------------------------------------- the broadcast
 
+#[derive(Clone, Copy)]
 pub struct Win32Broadcast {
     pub taskbar_created: u32,
 }
@@ -1057,6 +1058,13 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
     let me = life.window().hwnd().unwrap_or(0);
     core.set_self(me);
     LIFE.with(|l| *l.borrow_mut() = Some(life));
+    // Only now ask programs to add their icons again, and with no borrow of LIFE held: a program that answers by deleting its
+    // icon at once (the tray-icon crate, ShareX) makes Explorer raise its window, and the window procedure needs LIFE to put ours
+    // back in front before that program's add, or the add goes to Explorer and the icon never shows in the dock (issue 7848).
+    let announcer = LIFE.with(|l| l.borrow_mut().as_mut().and_then(|life| life.announcer()));
+    if let Some(mut announcer) = announcer {
+        announcer.taskbar_created();
+    }
     let closed_meanwhile = hs.published(me);
     log::info!(
         "tray host: window made{}; Explorer's tray window {}",

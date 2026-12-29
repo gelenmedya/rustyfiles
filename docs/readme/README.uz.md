@@ -526,6 +526,7 @@ rustyfiles bepul va bepulligicha qoladi. Quyidagi odamlar loyihaga [GitHub Spons
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Minnatdorchilik
 

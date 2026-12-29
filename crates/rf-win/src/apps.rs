@@ -72,6 +72,18 @@ pub(crate) fn start_menu_links() -> Vec<PathBuf> {
     start_menu_shortcuts(&crate::apps_direct::start_menu_roots()).into_iter().map(|s| s.1).collect()
 }
 
+/// Creation dates of shortcuts, not install dates. An update can also add a shortcut.
+/// Only return names: the caller matches them to live AppsFolder entries before offering a launch.
+pub fn recent_shortcuts() -> Vec<(u64, String)> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now();
+    start_menu_shortcuts(&crate::apps_direct::start_menu_roots()).into_iter().filter_map(|(name, path)| {
+        let created = path.metadata().ok()?.created().ok()?;
+        if now.duration_since(created).ok()?.as_secs() >= 30 * 86_400 { return None; }
+        Some((created.duration_since(UNIX_EPOCH).ok()?.as_secs(), name))
+    }).collect()
+}
+
 /// The shortcuts that "All apps" does not list, by name. Pure.
 fn not_listed(apps: &[App], shortcuts: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
     let names: std::collections::HashSet<String> = apps.iter().map(|a| a.name.trim().to_lowercase()).collect();

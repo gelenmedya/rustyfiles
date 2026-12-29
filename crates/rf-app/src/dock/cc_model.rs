@@ -192,6 +192,12 @@ impl Area {
         self.room + (self.height - self.room) * t.clamp(0.0, 1.0)
     }
 
+    /// The open detail wants another height and the glass is still on its way there, `short` px less high than it will be (below 0:
+    /// higher): the card has the room the glass gives it.
+    pub fn go_with_the_glass(&mut self, short: f32) {
+        self.height = (self.height - short).max(0.0);
+    }
+
     /// The card's own height then: it GROWS from nothing at the edge that stays, and the spring may carry it a little past.
     pub fn card(&self, t: f32) -> f32 {
         (self.height * t).max(0.0)
@@ -1231,6 +1237,22 @@ pub fn volume_chime_delay(since_last_ms: Option<u64>) -> Option<u64> {
 mod tests {
     use super::*;
     use rf_win::sysstatus::network::Reach;
+
+    /// Bluetooth's list after Wi-Fi's, with a row less: the panel is as high as its glass in every frame, so that the tiles stand
+    /// at the glass's top and do not jump by the row.
+    #[test]
+    fn a_shorter_list_takes_the_height_with_the_glass() {
+        let shown = |rows| Shown { tiles: 3, detail: Some((Detail::Wifi, rows)), ..Shown::default() };
+        let (tall, low) = (height_at(&shown(5), 1.0), height_at(&shown(4), 1.0));
+        assert_eq!(tall - low, DETAIL_ROW_H);
+        for glass in [tall, low + 12.0, low, low - 2.0] {
+            let mut area = layout(&shown(4)).area.unwrap();
+            let at_rest = area.height;
+            area.go_with_the_glass(low - glass);
+            assert_eq!(low - at_rest + area.place(1.0), glass);
+            assert_eq!(area.card(1.0), area.height);
+        }
+    }
 
     /// The displays answer when the panel already stands: their card grows with the glass, and what is above it never jumps.
     #[test]

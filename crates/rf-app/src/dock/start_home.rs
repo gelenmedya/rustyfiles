@@ -82,6 +82,58 @@ fn read_recs(removed: &[(std::path::PathBuf, i64)]) -> Vec<(Pick, String)> {
         .collect()
 }
 
+#[derive(Default)]
+pub(super) struct Suggestions {
+    recent: Vec<AppEntry>,
+    added: Vec<AppEntry>,
+}
+
+impl Suggestions {
+    pub(super) fn read(apps: &[AppEntry], show_recent: bool) -> Self {
+        let recent = if show_recent { quick_search::recent_app_ids() } else { Vec::new() };
+        Self::select(apps, recent, rf_win::apps::recent_shortcuts())
+    }
+
+    fn select(apps: &[AppEntry], mut used: Vec<(u64, String)>, mut shortcuts: Vec<(u64, String)>) -> Self {
+        // Only launch installed entries. A stale history ID or an ambiguous shortcut name cannot choose an app.
+        let mut seen = std::collections::HashSet::new();
+        used.sort_unstable_by(|a, b| b.cmp(a));
+        shortcuts.sort_unstable_by(|a, b| b.cmp(a));
+        let recent = used.into_iter().filter_map(|(_, id)| {
+            let app = apps.iter().find(|a| a.id == id)?;
+            seen.insert(app.name.to_lowercase()).then(|| app.clone())
+        }).take(8).collect();
+        let added = shortcuts.into_iter().filter_map(|(_, name)| {
+            let name = name.to_lowercase();
+            if !seen.insert(name.clone()) { return None; }
+            let mut found = apps.iter().filter(|a| a.name.to_lowercase() == name);
+            let app = found.next()?;
+            found.next().is_none().then(|| app.clone())
+        }).take(4).collect();
+        Self { recent, added }
+    }
+
+    // Reuse the existing two-section keyboard navigation. These indices never point into the actual pins or files.
+    pub(super) fn get(&self, cursor: Option<Spot>) -> Option<&AppEntry> {
+        match cursor? {
+            Spot::Pin(i) => self.recent.get(i),
+            Spot::Rec(i) => self.added.get(i),
+        }
+    }
+
+    pub(super) fn step(&self, cursor: Option<Spot>, mv: Move, field: FieldAt) -> Option<Spot> {
+        let n = self.recent.len();
+        startkeys::home_step_in(2, field, cursor, mv, 0, n.div_ceil(2) * 2, n, self.added.len())
+    }
+
+    pub(super) fn row(&self, cursor: Option<Spot>) -> Option<usize> {
+        Some(match cursor? {
+            Spot::Pin(i) => 1 + i / 2,
+            Spot::Rec(i) => 2 + self.recent.len().div_ceil(2).max(1) + i / 2,
+        })
+    }
+}
+
 const SEARCH_ROW_H: f32 = 34.0;
 const SEARCH_GAP: f32 = 12.0;
 
@@ -330,6 +382,59 @@ impl StartView {
         Some(self.pin_tile(i, &app, pal, theme, cx))
     }
 
+    fn suggestion(&mut self, spot: Spot, app: AppEntry, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.suggestion_cursor == Some(spot);
+        let hover = pal.hover_fill().hsla();
+        let icon = self.app_picture(&app, 30., pal, cx);
+        let label = app.name.clone();
+        let launch = app.clone();
+        let id = match spot { Spot::Pin(i) => ("search-recent-app", i), Spot::Rec(i) => ("search-new-app", i) };
+        h_flex().id(id).relative().flex_1().min_w_0().h_full().items_center().gap(px(12.)).px(px(10.)).rounded(px(8.)).cursor_pointer()
+            .when(selected, |d| d.bg(theme.selection).child(theme::selection_pill(&theme)))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .child(icon)
+            .child(div().flex_1().min_w_0().text_size(px(13.)).truncate().child(label.clone()))
+            .tooltip(move |_, cx| rf_ui::tooltip::text(label.clone(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.launch_app(launch.clone(), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(app.clone(), ev.position, cx)))
+    }
+
+    pub(super) fn render_suggestions(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
+        let text = pal.text().hsla();
+        let mut list = v_flex().id("search-home").size_full().px(px(PAD)).pb(px(12.)).overflow_y_scroll().track_scroll(&self.suggestion_scroll)
+            .child(h_flex().h(px(36.)).flex_shrink_0().items_center().justify_between()
+                .child(heading(t!("Son kullanılan uygulamalar"), text))
+                .child(self.page_button("search-all", t!("Tümü"), false, pal, theme, cx, |this, window, cx| this.set_page(Page::All, window, cx))));
+        if self.suggestions.recent.is_empty() {
+            list = list.child(div().py(px(12.)).text_color(pal.text_secondary().hsla()).child(t!("Başlat veya aramadan açtığınız uygulamalar burada görünür.")));
+        }
+        for added in [false, true] {
+            let n = if added { self.suggestions.added.len() } else { self.suggestions.recent.len() };
+            if added && n > 0 {
+                list = list.child(h_flex().h(px(48.)).pt(px(12.)).items_center().flex_shrink_0().child(heading(t!("Son eklenen"), text)));
+            }
+            for first in (0..n).step_by(2) {
+                let mut row = h_flex().w_full().h(px(50.)).flex_shrink_0().gap(px(8.));
+                for i in first..first + 2 {
+                    let spot = if added { Spot::Rec(i) } else { Spot::Pin(i) };
+                    if let Some(app) = self.suggestions.get(Some(spot)).cloned() {
+                        row = row.child(self.suggestion(spot, app, pal, theme, cx));
+                    } else {
+                        row = row.child(div().flex_1());
+                    }
+                }
+                list = list.child(row);
+            }
+        }
+        let s = cx.global::<Settings>();
+        if s.dock_search_history && !s.start_search_history.is_empty() {
+            let rows = s.start_search_history.len().min(10).div_ceil(2);
+            let h = page::HEAD_H + SEARCH_GAP + rows as f32 * SEARCH_ROW_H;
+            list = list.child(div().mt(px(14.)).flex_shrink_0().child(self.recent_searches(h, pal, cx)));
+        }
+        list.into_any_element()
+    }
+
     fn recent_searches(&self, height: f32, pal: Palette, cx: &Context<Self>) -> impl IntoElement {
         let text = pal.text().hsla();
         let secondary = pal.text_secondary().hsla();
@@ -408,7 +513,7 @@ impl StartView {
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
         let room = page::page_room(panel_h, self.notice.is_some());
         let s = cx.global::<Settings>();
-        let count = if s.dock_search_history { s.start_search_history.len() } else { 0 };
+        let count = if s.dock_search_history && !crate::dock::panel::separate_search(cx) { s.start_search_history.len() } else { 0 };
         let history = history_height(room, count, self.overview);
         let room = room - history;
         // (an app started while the panel is open widens the middle island: the panel is placed again with the width that is left, and its
@@ -794,6 +899,25 @@ mod tests {
         assert_eq!(avatar_px(1.5), 42);
         assert_eq!(avatar_px(2.0), 56);
         assert_eq!(avatar_px(0.0), 28, "a scale that was not read is 100 %");
+    }
+
+    #[test]
+    fn search_home_ignores_stale_ids_and_ambiguous_shortcuts() {
+        use super::{AppEntry, Suggestions, FieldAt, Move, Spot};
+        let apps: Vec<_> = ["Alpha", "Beta", "One", "Twin", "Twin", "Gamma"].iter().enumerate()
+            .map(|(i, name)| AppEntry { id: i.to_string(), name: name.to_string() }).collect();
+        let used = vec![(1, "0".into()), (3, "1".into()), (4, "stale".into()), (2, "2".into())];
+        let links = vec![(5, "gamma".into()), (7, "Beta".into()), (8, "Twin".into())];
+        let view = Suggestions::select(&apps, used, links);
+        assert_eq!(view.recent, [apps[1].clone(), apps[2].clone(), apps[0].clone()]);
+        assert_eq!(view.added, [apps[5].clone()]);
+        let last = view.step(None, Move::Up, FieldAt::Bottom);
+        assert_eq!(last, Some(Spot::Rec(0)));
+        assert_eq!(view.row(last), Some(4));
+        assert_eq!(view.get(last), Some(&apps[5]));
+        assert_eq!(view.step(last, Move::Up, FieldAt::Bottom), Some(Spot::Pin(2)));
+        assert_eq!(view.step(None, Move::Down, FieldAt::Top), Some(Spot::Pin(0)));
+        assert!(Suggestions::default().step(None, Move::Down, FieldAt::Top).is_none());
     }
 
     #[test]

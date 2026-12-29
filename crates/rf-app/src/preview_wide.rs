@@ -26,7 +26,9 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
 
-        let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
+        // (the page of an HTML file, not its text beside it)
+        let page = handler && html_page_for(true, &e);
+        let text = self.text.as_ref().filter(|(tp, _)| *tp == path && !page).map(|(_, t)| t.clone());
         let has_extra = self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {
@@ -96,7 +98,9 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);
+            let bounds = png_bounds(&e, vw, vh, window.scale_factor());
+            let want = bounds.map_or(PREVIEW_PX, |(w, h)| w.max(h).clamp(PREVIEW_PX, 2048));
+            let thumb = self.thumb_or_hold(&dir, &e, want, bounds, cx);
             let inside: AnyElement = match thumb {
                 Some(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),

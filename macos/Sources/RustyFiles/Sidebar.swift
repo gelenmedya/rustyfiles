@@ -141,7 +141,17 @@ final class SidebarView: FlippedView {
     }
     var selectedURL: URL? {
         didSet {
-            if let u = selectedURL, u != oldValue { follow(u) }
+            if let u = selectedURL, u != oldValue {
+                follow(u)
+                if u.isFileURL, list.pinnedTreeIndex != nil {
+                    needsLayout = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.selectedURL == u else { return }
+                        self.layoutSubtreeIfNeeded()
+                        if let rect = self.list.selectedRect { self.list.scrollToVisible(rect.insetBy(dx: 0, dy: -4)) }
+                    }
+                }
+            }
             list.needsDisplay = true
             bottom.needsDisplay = true
             placeLens(animated: true)
@@ -556,9 +566,22 @@ final class SidebarListView: HoverView {
         return true
     }
 
+    static func pinnedTreeIndex(_ items: [SidebarView.Item], target: URL, followTree: Bool) -> Int? {
+        guard followTree else { return nil }
+        let key = SidebarView.norm(target)
+        guard items.contains(where: { $0.kind == .pinned && $0.url.map(SidebarView.norm) == key }) else { return nil }
+        return items.firstIndex { $0.kind == .tree && $0.url.map(SidebarView.norm) == key }
+    }
+
+    var pinnedTreeIndex: Int? {
+        guard AppSettings.treeFollowsPins, let target = owner?.selectedURL else { return nil }
+        return Self.pinnedTreeIndex(items, target: target, followTree: AppSettings.showsSection(.tree) && AppSettings.treeFollows)
+    }
+
     /// The selected item's box, where the lens goes.
     var selectedRect: NSRect? {
         guard hasLens else { return nil }
+        if let index = pinnedTreeIndex { return rects()[index] }
         let selected = owner?.selectedURL.map(SidebarView.norm)
         return zip(items, rects()).first { $0.0.url.map(SidebarView.norm) == selected && $0.0.kind != .header }?.1
     }
@@ -593,6 +616,7 @@ final class SidebarListView: HoverView {
         let p = Palette.of(self)
         let hot = hoverPoint.flatMap(rowIndex(at:))
         let selected = owner?.selectedURL.map(SidebarView.norm)
+        let preferred = pinnedTreeIndex
         if let gap = pinGap {
             // a line where the dragged folder will be pinned
             let rows = zip(items, rects()).filter { $0.0.kind == .pinned }.map(\.1)
@@ -625,7 +649,7 @@ final class SidebarListView: HoverView {
                 NSBezierPath(roundedRect: NSRect(x: r.minX + 4, y: y, width: r.width - 8, height: 2), xRadius: 1, yRadius: 1).fill()
             }
             // the selected item stands on the lens: no fill, no pill
-            let isSelected = item.url.map { SidebarView.norm($0) == selected } ?? false
+            let isSelected = preferred.map { i == $0 } ?? (item.url.map { SidebarView.norm($0) == selected } ?? false)
             if dropIndex == i {
                 // a drop target: the selection fill with an accent outline
                 Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.selection)

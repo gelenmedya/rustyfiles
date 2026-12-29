@@ -278,6 +278,8 @@ pub struct Keys {
     /// A middle click on a running app's icon closes it instead of starting another instance: read from the file when the click
     /// comes.
     pub middle_click_close: bool,
+    /// A click on the icon of the app in front goes to its next window: read from the file when the click comes.
+    pub click_next_window: bool,
     /// The room between the islands opens the dock's menu on a right click: the running dock makes or removes the windows for it.
     pub gap_menu: bool,
     /// A click between two icons does not wait for a second one: the running dock reads it when the click comes.
@@ -305,6 +307,7 @@ pub struct Keys {
     /// The Start panel's "Önerilenler" section: read from the settings when the panel opens.
     pub start_recommended: bool,
     pub search_history: bool,
+    pub search_home: bool,
     /// Restart and Shut down skip the confirmation question in the Start panel and Dock menu (issue 3196): read when an item is chosen.
     pub power_skip_confirmation: bool,
     pub start_app_overview: bool,
@@ -477,6 +480,7 @@ impl Keys {
             app_menu: s.dock_app_menu,
             app_menu_hidden: s.dock_app_menu_hidden.clone(),
             middle_click_close: s.dock_middle_click_close,
+            click_next_window: s.dock_click_next_window,
             gap_menu: s.dock_gap_menu,
             gap_click_at_once: s.dock_gap_click_at_once,
             hide_volume_popup: s.dock_hide_volume_popup,
@@ -493,6 +497,7 @@ impl Keys {
             app_theme: (s.emoji_panel || s.shell_clip_panel || crate::dock::host::follows_app_theme(s)).then(|| (s.theme, s.theme_folder.clone(), s.accent_color.clone(), s.backdrop)),
             start_recommended: s.dock_start_recommended,
             search_history: s.dock_search_history,
+            search_home: s.dock_search_home,
             power_skip_confirmation: s.dock_power_skip_confirmation,
             start_app_overview: s.dock_start_app_overview,
             start_grow: s.dock_start_grow,
@@ -943,6 +948,7 @@ mod tests {
             |s| s.dock_app_menu = false,
             |s| s.dock_app_menu_hidden = vec!["admin".into()],
             |s| s.dock_middle_click_close = true,
+            |s| s.dock_click_next_window = true,
             |s| s.dock_gap_menu = true,
             |s| s.dock_gap_click_at_once = true,
             |s| s.dock_hide_volume_popup = true,
@@ -965,6 +971,7 @@ mod tests {
             |s| s.dock_unified = true,
             |s| s.dock_start_recommended = false,
             |s| s.dock_search_history = true,
+            |s| s.dock_search_home = true,
             |s| s.dock_power_skip_confirmation = true,
             |s| s.dock_start_app_overview = true,
             |s| s.dock_start_grow = false,

@@ -33,9 +33,34 @@ fn pane_picture_px(device_px: f32) -> u32 {
     STEPS.into_iter().find(|&s| s as f32 >= device_px).unwrap_or(2048)
 }
 
+// A stepped thumbnail needs a second resize in the renderer. Let WIC fit a local
+// PNG to both sides of its display box, including on a scaled screen (#4855).
+fn png_bounds(e: &Entry, width: f32, height: f32, scale: f32) -> Option<(u32, u32)> {
+    if !cfg!(windows) || e.is_dir() || e.is_cloud_placeholder() || !e.ext.eq_ignore_ascii_case("png") {
+        return None;
+    }
+    // A fractional last row may be clipped. Keep the fitted bitmap inside the box.
+    let pixels = |x: f32| ((x * scale).floor() as u32).max(1);
+    Some((pixels(width), pixels(height)))
+}
+
 #[cfg(test)]
 mod pane_picture_tests {
     use super::{PREVIEW_PX, pane_picture_px};
+
+    #[cfg(windows)]
+    #[test]
+    fn only_local_png_previews_use_the_display_box() {
+        let bounds = |name: &str, attrs| {
+            let e = rf_core::Entry::new(name, rf_core::EntryKind::File, 0, 0, 0, attrs);
+            super::png_bounds(&e, 320., 348., 1.5)
+        };
+        assert_eq!(bounds("photo.PNG", 0), Some((480, 522)));
+        let e = rf_core::Entry::new("photo.png", rf_core::EntryKind::File, 0, 0, 0, 0);
+        assert_eq!(super::png_bounds(&e, 350. / 1.5, 175., 1.5), Some((350, 262)));
+        assert_eq!(bounds("photo.jpg", 0), None);
+        assert_eq!(bounds("photo.png", rf_core::attrs::RECALL_ON_DATA_ACCESS), None);
+    }
 
     #[test]
     fn the_picture_is_as_wide_as_the_pane_in_steps() {
@@ -191,6 +216,11 @@ fn own_pdf_for(on: bool, e: &Entry) -> bool {
 /// artwork itself, and a G-code file may have no picture at all.
 fn handler_before_saved_picture(ext: &str) -> bool {
     matches!(ext, "ai" | "eps" | "epsf" | "gcode" | "gco" | "bgcode")
+}
+
+/// Whether the pane shows this file as the page it makes (issue 6544), not as its text.
+fn html_page_for(on: bool, e: &Entry) -> bool {
+    on && (e.ext.eq_ignore_ascii_case("html") || e.ext.eq_ignore_ascii_case("htm"))
 }
 
 /// How long the previous picture may stand in for one that is still loading.
@@ -955,7 +985,7 @@ impl Preview {
     }
 
     /// The thumbnail to draw for `e`, with a short hold between files of one kind.
-    fn thumb_or_hold(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
+    fn thumb_or_hold(&mut self, dir: &Path, e: &Entry, size: u32, bounds: Option<(u32, u32)>, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
         // an item inside an archive: its extracted copy, once there
         let copy_dir = self
             .archive_copy
@@ -981,7 +1011,7 @@ impl Preview {
             self.trace.asked(want, true, self.last_thumb.is_some());
         }
         // (the pane's picture is what the user waits for: it is not made behind the list's own tiles)
-        let (thumb, source) = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, cx)) } else { (None, None) };
+        let (thumb, source) = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, bounds, cx)) } else { (None, None) };
         // Neither a held picture nor an icon tells us anything about the selected photo.
         if let (Some(im), Some(source)) = (&thumb, source) && !self.large && self.wide.is_none() && matches!(icons::category(e), Category::Image)
             && cx.global::<crate::settings::Settings>().preview_histogram
@@ -1014,7 +1044,7 @@ impl Preview {
                         }
                         let _ = this.update(cx, |pv, cx| {
                             if cx.global::<crate::settings::Settings>().preview_prefetch_jpeg && !pv.images.read(cx).pane_photo_cached(&directory, &next, want) {
-                                pv.images.update(cx, |cache, cx| { let _ = cache.pane_picture(&directory, &next, want, cx); });
+                                pv.images.update(cx, |cache, cx| { let _ = cache.pane_picture(&directory, &next, want, None, cx); });
                             }
                         });
                     }));
@@ -1128,7 +1158,7 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, 1280, cx);
+            let thumb = self.thumb_or_hold(&dir, &e, 1280, None, cx);
             match thumb {
                 Some(im) => {
                     // fit by hand: GPUI sizes images by their aspect ratio from the width, which
@@ -1792,7 +1822,12 @@ impl Preview {
     /// Whether `path` should go to a Windows preview handler (Office, PDF, video, fonts…):
     /// everything we don't preview ourselves, when a handler is registered.
     fn wants_handler(&mut self, path: &Path, e: &Entry, cx: &mut Context<Self>) -> bool {
-        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image) || is_text_like(e) {
+        // HTML is text-like, but the built-in text/code preview would show its source.
+        // Let a registered system preview handler render the page instead, where the user turned that on.
+        let html = html_page_for(cx.global::<crate::settings::Settings>().preview_html_page, e);
+        if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image)
+            || (is_text_like(e) && !html)
+        {
             return false;
         }
         // An Office file downloaded from the internet: its handler refuses it, so it gets its text instead (`internet`). While that
@@ -2666,8 +2701,10 @@ fn prop_row(p: &Palette, k: &'static str, v: String) -> impl IntoElement {
         .child(div().flex_1().min_w_0().overflow_hidden().child(v))
 }
 
-/// The height of the bar over the pane while two files are selected (issue 1915).
-const PAIR_BAR_H: f32 = 36.;
+/// The height of the bar over the pane while two files are selected (issue 1915): the column header's, which it stands beside.
+fn pair_bar_height(cx: &App) -> f32 {
+    crate::folder_view::header_height(cx.global::<crate::settings::Settings>())
+}
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2694,8 +2731,8 @@ impl Render for Preview {
             }
             None => {
                 // the bottom pane lays its parts out from its height (`render_wide`): the bar takes its share of it
-                let wide = self.wide;
-                self.wide = wide.map(|(w, h)| (w, (h - PAIR_BAR_H).max(0.)));
+                let (wide, bar_h) = (self.wide, pair_bar_height(cx));
+                self.wide = wide.map(|(w, h)| (w, (h - bar_h).max(0.)));
                 let body = self.render_pane(window, cx);
                 self.wide = wide;
                 body
@@ -2718,7 +2755,7 @@ impl Preview {
         h_flex()
             .w_full()
             .flex_shrink_0()
-            .h(px(PAIR_BAR_H))
+            .h(px(pair_bar_height(cx)))
             .px_3()
             .gap_2()
             .items_center()
@@ -2730,7 +2767,7 @@ impl Preview {
                     .id("pair-compare")
                     .flex_shrink_0()
                     .px_3()
-                    .py_1()
+                    .py(px(2.))
                     .rounded(theme::RADIUS_SM)
                     .bg(p.hover)
                     .hover(|s| s.bg(p.pressed))
@@ -2803,11 +2840,13 @@ impl Preview {
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
         let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
+        // (an HTML file's text is read whatever is shown of it: it must not take the place of the page, issue 6544)
+        let has_text = !(handler && html_page_for(true, &e)) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
         // Without the file details under it the picture takes the pane's whole height, as Explorer's preview pane does (asked on the
         // rustyfiles Discord: "full half of the screen view would make it work like Windows"); a text or an archive's list below
         // keeps the fixed sizes.
         let fill = !cx.global::<crate::settings::Settings>().preview_details
-            && !self.text.as_ref().is_some_and(|(tp, _)| *tp == path)
+            && !has_text
             && !self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
         // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
         let picture_default = if handler || pdf.is_some() { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
@@ -2876,10 +2915,18 @@ impl Preview {
                 } else {
                     let pdir = pp.parent().map(Path::to_path_buf).unwrap_or_default();
                     let want = pane_ask_px(pe, want);
-                    self.images.update(cx, |c, cx| c.pane_picture(&pdir, pe, want, cx)).0
+                    self.images.update(cx, |c, cx| c.pane_picture(&pdir, pe, want, None, cx)).0
                 }
             } else {
-                self.thumb_or_hold(&dir, &e, want, cx)
+                let st = cx.global::<crate::settings::Settings>();
+                let bounds = if !fill && st.preview_position.is_right() {
+                    // The column's left border and p_3 padding, and the picture's vertical inset below.
+                    let width = st.preview_width - 1. - 1.5 * f32::from(window.rem_size());
+                    png_bounds(&e, width, picture_h - 12., window.scale_factor())
+                } else {
+                    None
+                };
+                self.thumb_or_hold(&dir, &e, want, bounds, cx)
             };
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
@@ -2958,7 +3005,7 @@ impl Preview {
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
         // (as is an Office file's text read by rustyfiles: in the place of the page its handler would have drawn)
         let read_by_us = self.read_by_us(&path);
-        let text_only = !playable && (!icons::has_thumbnail(&e) || read_by_us) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let text_only = !playable && (!icons::has_thumbnail(&e) || read_by_us) && has_text;
         // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
         // fills the pane (no file details) there is no line: it already takes the pane's whole height.
         let resizable_picture = !fill && !text_only;
@@ -2992,8 +3039,8 @@ impl Preview {
                     .child(crate::rtl::display_text(&e.name)),
             );
 
-        if let Some((tp, text)) = &self.text {
-            if *tp == path {
+        if let Some((_, text)) = &self.text {
+            if has_text {
                 // an Office file read here can be 16 sheets of 500 rows: its box shows a bar for how far down one is
                 let sheet = read_by_us && is_sheet(&e);
                 let down = (read_by_us && !sheet).then(|| window.use_keyed_state("preview-text-scroll", cx, |_, _| ScrollHandle::default()).read(cx).clone());
@@ -3400,6 +3447,14 @@ mod tests {
         assert!(!super::own_pdf_for(true, &entry("a.docx")));
         let cloud = rf_core::Entry { attrs: 0x0040_0000, ..entry("a.pdf") };
         assert!(cloud.is_cloud_placeholder() && !super::own_pdf_for(true, &cloud));
+    }
+
+    #[test]
+    fn an_html_file_is_a_page_only_with_the_setting() {
+        let entry = |name: &str| rf_core::Entry::new(name, rf_core::EntryKind::File, 4096, 0, 0, 0);
+        assert!(super::html_page_for(true, &entry("a.html")) && super::html_page_for(true, &entry("A.HTM")));
+        assert!(!super::html_page_for(false, &entry("a.html")));
+        assert!(!super::html_page_for(true, &entry("a.md")));
     }
 
     /// Issue 4163: the pane lists what the file list would show of the folder, folders first.

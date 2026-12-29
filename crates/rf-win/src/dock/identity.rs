@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, UNICODE_STRING};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 use crate::tasklist::{self, Task};
@@ -226,6 +226,34 @@ fn explicit_aumid_from_info(buf: &[u8], written: u32) -> Option<String> {
     let id = String::from_utf16_lossy(&units);
     let id = id.trim_end_matches('\0');
     (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The command line a process was started with (ntdll's ProcessCommandLineInformation, 60, there since Windows 8.1). `None` for a
+/// process that cannot be opened, or a Windows that does not know the class. Read for pins that start the same program with other
+/// arguments (`pinargs.rs`, issue 7732); it can hold private things, so it is never kept or logged.
+pub(super) fn command_line_of(pid: u32) -> Option<String> {
+    const COMMAND_LINE: u32 = 60;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        // (asked with no room, it says how much it needs: the string's header and the text after it)
+        let mut need = 0u32;
+        NtQueryInformationProcess(h, COMMAND_LINE, std::ptr::null_mut(), 0, &mut need);
+        // (in eights, so that the header is aligned)
+        let mut buf = vec![0u64; (need as usize).max(size_of::<UNICODE_STRING>()).div_ceil(8)];
+        let room = (buf.len() * 8) as u32;
+        let status = NtQueryInformationProcess(h, COMMAND_LINE, buf.as_mut_ptr().cast(), room, &mut need);
+        let _ = CloseHandle(h);
+        if status < 0 {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), room as usize);
+        let header = &*buf.as_ptr().cast::<UNICODE_STRING>();
+        // the text is in the same buffer; anything else is not read
+        let start = (header.Buffer.0 as usize).checked_sub(bytes.as_ptr() as usize)?;
+        let text = bytes.get(start..start.checked_add(header.Length as usize)?)?;
+        let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(String::from_utf16_lossy(&units))
+    }
 }
 
 /// The AppUserModelID of the package a process runs in (`None` for a program that is not packaged, or that cannot be asked).

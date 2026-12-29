@@ -417,14 +417,15 @@ fn add_waited(
     let added_files = items.iter().filter(|i| !i.is_dir).count() as u64;
     let added_dirs = items.iter().filter(|i| i.is_dir).count() as u64;
     // A ZIP can hold "Photos", "Photos/" and "Photos/one.jpg". Replacing the file must leave the other two alone.
-    let removed = |name: &str| !name.ends_with(['/', '\\']) && replaced_files.contains(&norm(name));
+    let removed = |name: &str, is_dir: bool| Ok(!is_dir && replaced_files.contains(&norm(name)));
     let info = rewrite(archive, opts, &removed, &|_| None, items, progress, cancelled)?;
     Ok(EditStats { added_files, added_dirs, renamed, removed: info.removed, archive_bytes: info.archive_bytes })
 }
 
 /// Removes entries from the archive. A folder path removes the folder entry and everything
 /// below it. Paths use `/` and match exactly (case-sensitive, like the stored names). If nothing
-/// matches, the archive is left untouched and `removed` is 0.
+/// matches, the archive is left untouched and `removed` is 0. A path that names both a file
+/// and a folder cannot be deleted by name alone.
 pub fn delete(
     archive: &Path,
     inner_paths: &[String],
@@ -434,14 +435,29 @@ pub fn delete(
 ) -> Result<EditStats> {
     ensure_editable(archive)?;
     let _editing = Editing::wait(archive, cancelled)?;
-    let paths: Vec<String> = inner_paths.iter().map(|p| norm(p)).filter(|p| !p.is_empty()).collect();
+    let paths: HashMap<_, _> = inner_paths.iter().map(|p| norm(p)).filter(|p| !p.is_empty())
+        .map(|p| (p, Cell::new(None))).collect();
     if paths.is_empty() {
         bail!(crate::tr::tr("Silinecek öğe yok"));
     }
-    let prefixes: Vec<String> = paths.iter().map(|p| format!("{p}/")).collect();
-    let removed = |name: &str| {
+    // Delete gets just the selected path. A file "Photos" and a folder "Photos" can share
+    // one row, even when the only sign of the folder is "Photos/Trip/one.jpg".
+    let removed = |name: &str, is_dir: bool| {
         let n = norm(name);
-        paths.iter().zip(&prefixes).any(|(p, pre)| n == *p || n.starts_with(pre.as_str()))
+        let mut path = n.as_str();
+        let mut found = false;
+        loop {
+            if let Some(seen) = paths.get(path) {
+                let folder = is_dir || path != n;
+                if seen.replace(Some(folder)).is_some_and(|was_folder| was_folder != folder) {
+                    bail!(crate::tr::tr("Arşivde “{path}” adında hem dosya hem klasör var. Hiçbir şey silinmedi. İki öğeyi ayrı gösteren bir program kullanın.").replace("{path}", path));
+                }
+                found = true;
+            }
+            let Some((parent, _)) = path.rsplit_once('/') else { break };
+            path = parent;
+        }
+        Ok(found)
     };
     let info = rewrite(archive, opts, &removed, &|_| None, Vec::new(), progress, cancelled)?;
     Ok(EditStats { removed: info.removed, archive_bytes: info.archive_bytes, ..Default::default() })
@@ -520,14 +536,15 @@ pub fn rename(
     let prefix = format!("{from}/");
     let mapper = |name: &str| -> Option<String> {
         let n = norm(name);
-        let slash = if name.ends_with('/') { "/" } else { "" };
+        // (a folder's entry may end in the `\` some Windows tools write: without a separator it would be written as a file)
+        let slash = if name.ends_with(['/', '\\']) { "/" } else { "" };
         if n == from {
             Some(format!("{new_from}{slash}"))
         } else {
             n.strip_prefix(&prefix).map(|rest| format!("{new_from}/{rest}{slash}"))
         }
     };
-    let info = rewrite(archive, opts, &|_| false, &mapper, Vec::new(), progress, cancelled)?;
+    let info = rewrite(archive, opts, &|_, _| Ok(false), &mapper, Vec::new(), progress, cancelled)?;
     Ok(EditStats { renamed: info.mapped, archive_bytes: info.archive_bytes, ..Default::default() })
 }
 
@@ -564,7 +581,7 @@ pub fn create_dir(
     fs::create_dir_all(&scratch)?;
     let mtime = fs::metadata(&scratch).and_then(|m| m.modified()).ok();
     let item = Item { path: scratch.clone(), name: full, is_dir: true, size: 0, mtime, mode: 0 };
-    let res = rewrite(archive, opts, &|_| false, &|_| None, vec![item], progress, cancelled);
+    let res = rewrite(archive, opts, &|_, _| Ok(false), &|_| None, vec![item], progress, cancelled);
     let _ = fs::remove_dir(&scratch);
     let info = res?;
     Ok(EditStats { added_dirs: 1, archive_bytes: info.archive_bytes, ..Default::default() })
@@ -647,7 +664,7 @@ fn archive_stamp(path: &Path) -> io::Result<((u64, u64), u64, std::time::SystemT
 fn rewrite(
     archive: &Path,
     opts: &Options,
-    removed: &dyn Fn(&str) -> bool,
+    removed: &dyn Fn(&str, bool) -> Result<bool>,
     mapper: &dyn Fn(&str) -> Option<String>,
     items: Vec<Item>,
     progress: &mut dyn FnMut(Progress),
@@ -723,7 +740,7 @@ fn rewrite_zip(
     archive: &Path,
     part: &Path,
     opts: &Options,
-    removed: &dyn Fn(&str) -> bool,
+    removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
     ctx: &mut CompressCtx,
@@ -736,8 +753,18 @@ fn rewrite_zip(
         let f = za.by_index_raw(i).context(crate::tr::tr("Zip girdisi okunamadı"))?;
         encrypted |= f.encrypted();
         let name = names.name(f.name_raw(), f.name().context(crate::tr::tr("Zip girdi adı çözülemedi"))?).into_owned();
-        if !removed(&name) {
+        if !removed(&name, f.is_dir())? {
             keep_bytes = keep_bytes.saturating_add(f.compressed_size());
+        }
+    }
+    // The zip crate holds one entry for a name, so writing drops every other file of that name, which the listing shows. Only an
+    // edit that takes them all out goes on.
+    if za.has_duplicate_names() {
+        let mut seen = HashSet::new();
+        for e in super::list_with(archive, opts)? {
+            if !e.is_dir && !removed(&e.path, false)? && !seen.insert(e.path) {
+                bail!(crate::tr::tr("Bu arşiv biçimi düzenlenemez"));
+            }
         }
     }
     ctx.total = ctx.total.saturating_add(keep_bytes);
@@ -754,7 +781,7 @@ fn rewrite_zip(
         check(ctx)?;
         let f = za.by_index_raw(i).context(crate::tr::tr("Zip girdisi okunamadı"))?;
         let name = names.name(f.name_raw(), f.name().context(crate::tr::tr("Zip girdi adı çözülemedi"))?).into_owned();
-        if removed(&name) {
+        if removed(&name, f.is_dir())? {
             n_removed += 1;
             continue;
         }
@@ -929,7 +956,7 @@ fn sz_reencode<W: Write + Seek>(
     archive: &Path,
     ar: &sevenz_rust2::Archive,
     b: usize,
-    removed: &dyn Fn(&str) -> bool,
+    deleted: &[bool],
     map: &dyn Fn(&str) -> Option<String>,
     opts: &Options,
     ctx: &mut CompressCtx,
@@ -937,7 +964,7 @@ fn sz_reencode<W: Write + Seek>(
     let first = ar.stream_map.block_first_file_index[b];
     let span = ar.stream_map.file_block_index[first..].iter().take_while(|x| **x == Some(b)).count();
     let members = &ar.files[first..first + span];
-    let keep: Vec<bool> = members.iter().map(|e| e.has_stream && !removed(&e.name)).collect();
+    let keep: Vec<bool> = members.iter().zip(&deleted[first..]).map(|(e, d)| e.has_stream && !d).collect();
     let mut entries = Vec::new();
     for e in members.iter().zip(&keep).filter(|(_, k)| **k).map(|(e, _)| e) {
         let mut entry = e.clone();
@@ -1002,7 +1029,7 @@ fn rewrite_7z(
     archive: &Path,
     part: &Path,
     opts: &Options,
-    removed: &dyn Fn(&str) -> bool,
+    removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
     ctx: &mut CompressCtx,
@@ -1027,11 +1054,14 @@ fn rewrite_7z(
 
     let blocks = ar.blocks.len();
     let (mut files, mut gone, mut crcs, mut kept) = (vec![0usize; blocks], vec![0usize; blocks], vec![true; blocks], vec![0u64; blocks]);
+    let mut deleted = Vec::with_capacity(ar.files.len());
     for (e, b) in ar.files.iter().zip(&ar.stream_map.file_block_index) {
+        let remove = !e.is_anti_item && removed(&e.name, e.is_directory)?;
+        deleted.push(remove);
         let Some(b) = b.filter(|_| e.has_stream) else { continue };
         files[b] += 1;
         crcs[b] &= e.has_crc;
-        if removed(&e.name) {
+        if remove {
             gone[b] += 1;
         } else {
             kept[b] = kept[b].saturating_add(e.size);
@@ -1056,11 +1086,11 @@ fn rewrite_7z(
     let mut src = Packed { r: BufReader::with_capacity(CHUNK, open_source(archive)?), at: None };
     let mut n_removed = 0u64;
     let mut written = vec![false; blocks];
-    for (e, b) in ar.files.iter().zip(&ar.stream_map.file_block_index) {
+    for ((e, b), remove) in ar.files.iter().zip(&ar.stream_map.file_block_index).zip(&deleted) {
         if e.is_anti_item {
             continue;
         }
-        if removed(&e.name) {
+        if *remove {
             n_removed += 1;
             continue;
         }
@@ -1085,7 +1115,7 @@ fn rewrite_7z(
             let mut from = Copying { src: &mut src, ctx: &mut *ctx };
             sw.push_raw_block(&ar, b, &mut from, |e| map(&e.name).unwrap_or_else(|| e.name.clone())).map_err(failed)?;
         } else {
-            sz_reencode(&mut sw, archive, &ar, b, removed, map, opts, ctx).map_err(failed)?;
+            sz_reencode(&mut sw, archive, &ar, b, &deleted, map, opts, ctx).map_err(failed)?;
         }
     }
     sw.set_content_methods(sz_content_methods(5, pw));
@@ -1100,7 +1130,7 @@ fn rewrite_tar(
     kind: Kind,
     archive: &Path,
     part: &Path,
-    removed: &dyn Fn(&str) -> bool,
+    removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
     ctx: &mut CompressCtx,
@@ -1193,7 +1223,7 @@ fn tar_copy<W: Write>(
     w: W,
     open: &dyn Fn(Rc<Cell<u64>>) -> Result<Box<dyn Read>>,
     old_len: u64,
-    removed: &dyn Fn(&str) -> bool,
+    removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
     ctx: &mut CompressCtx,
@@ -1228,8 +1258,8 @@ fn tar_copy<W: Write>(
         let to = if t.is_hard_link() { e.link_name_bytes().map(|to| to.into_owned()) } else { None };
         let of = to.as_ref().and_then(|to| contents.get(&tar_key(to)).cloned());
         // (what the list does not show was not asked about: an added item takes the place of the entry of its name)
-        let listed = t.is_file() || t.is_dir() || t.is_contiguous() || t.is_gnu_sparse() || t.is_symlink();
-        let gone = removed(&name);
+        let listed = t.is_file() || t.is_dir() || t.is_contiguous() || t.is_gnu_sparse() || t.is_symlink() || t.is_hard_link();
+        let gone = !record && removed(&name, t.is_dir())?;
         if !record && (gone || !listed && added.contains(norm(&name).as_str())) {
             n_removed += gone as u64;
             if !t.is_dir() {
@@ -1690,6 +1720,37 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    /// A ZIP may hold two files under one name (a tool that appends writes them), and both are listed: an edit kept one of them.
+    #[test]
+    fn an_edit_never_drops_one_of_two_files_of_the_same_name_in_a_zip() {
+        let out = tmp("same-name");
+        let arch = out.join("twice.zip");
+        let mut zw = zip::ZipWriter::new(File::create(&arch).unwrap());
+        for name in ["log1.txt", "log2.txt", "other.txt"] {
+            zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(name.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+        // (the writer refuses a name twice, so the second is renamed in its two headers)
+        let mut bytes = fs::read(&arch).unwrap();
+        let at: Vec<usize> = bytes.windows(8).enumerate().filter(|(_, w)| *w == b"log2.txt").map(|(i, _)| i).collect();
+        for i in [at[0], at[at.len() - 1]] {
+            bytes[i..i + 8].copy_from_slice(b"log1.txt");
+        }
+        fs::write(&arch, &bytes).unwrap();
+        let all = ["log1.txt", "log1.txt", "other.txt"];
+        assert_eq!(names(&arch, &opts(None)), all);
+        let deleted = delete(&arch, &["other.txt".to_string()], &opts(None), &mut |_| {}, &|| false);
+        assert_eq!((names(&arch, &opts(None)), deleted.is_err()), (all.map(String::from).to_vec(), true));
+        assert!(run_rename(&arch, "other.txt", "else.txt", &opts(None)).is_err());
+        assert_eq!(fs::read(&arch).unwrap(), bytes, "nothing was written");
+        // the two can still be taken out, which leaves an archive that can be edited
+        delete(&arch, &["log1.txt".to_string()], &opts(None), &mut |_| {}, &|| false).unwrap();
+        run_rename(&arch, "other.txt", "else.txt", &opts(None)).unwrap();
+        assert_eq!(names(&arch, &opts(None)), ["else.txt"]);
+        let _ = fs::remove_dir_all(&out);
+    }
+
     /// The comment of a ZIP is not part of any entry: every edit dropped it.
     #[test]
     fn an_edit_keeps_the_comment_of_a_zip() {
@@ -1742,6 +1803,34 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    /// PowerShell 5.1's Compress-Archive and older .NET write `\` in names, an empty folder's `\` at its end.
+    #[test]
+    fn a_renamed_folder_entry_written_with_backslashes_stays_a_folder() {
+        let out = tmp("backslash");
+        let arch = out.join("windows.zip");
+        let mut zw = zip::ZipWriter::new(File::create(&arch).unwrap());
+        for name in ["work\\report.txt", "work\\drafts_"] {
+            zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        zw.finish().unwrap();
+        // (the writer turns a `\` at the end into a folder of its own, so it is put into the two headers afterwards)
+        let mut bytes = fs::read(&arch).unwrap();
+        let at: Vec<usize> = bytes.windows(12).enumerate().filter(|(_, w)| *w == b"work\\drafts_").map(|(i, _)| i).collect();
+        for i in at {
+            bytes[i + 11] = b'\\';
+        }
+        fs::write(&arch, &bytes).unwrap();
+        let folders = || -> Vec<(String, bool)> {
+            let mut v: Vec<_> = list_with(&arch, &opts(None)).unwrap().into_iter().map(|e| (norm(&e.path), e.is_dir)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(folders(), [("work/drafts".to_string(), true), ("work/report.txt".to_string(), false)]);
+        run_rename(&arch, "work", "done", &opts(None)).unwrap();
+        assert_eq!(folders(), [("done/drafts".to_string(), true), ("done/report.txt".to_string(), false)]);
+        let _ = fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn replacing_a_file_keeps_the_folder_of_the_same_name() {
         let out = tmp("replace-file");
@@ -1769,6 +1858,45 @@ mod tests {
         }
         drop(za);
         let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn deleting_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
+        let out = tmp("delete-shared-name");
+        let files = ["Photos", "Photos/Trip/one.jpg", "Empty", "Notes", "notes/keep.txt", "Old/remove.txt"];
+        let mut zw = zip::ZipWriter::new(File::create(out.join("both.zip")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zw.add_directory("Empty/", options).unwrap();
+        let mut sw = sevenz_rust2::ArchiveWriter::create(out.join("both.7z")).unwrap();
+        let empty = sevenz_rust2::ArchiveEntry::from_path(&out, "Empty".to_string());
+        sw.push_archive_entry::<&[u8]>(empty, None).unwrap();
+        let mut tar = tar_entry(tar::Header::new_gnu(), tar::EntryType::Directory, b"Empty", b"");
+        for name in files {
+            zw.start_file(name, options).unwrap();
+            zw.write_all(name.as_bytes()).unwrap();
+            sw.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(name.as_bytes())).unwrap();
+            tar.extend(tar_entry(tar::Header::new_gnu(), tar::EntryType::Regular, name.as_bytes(), name.as_bytes()));
+        }
+        zw.finish().unwrap();
+        sw.finish().unwrap();
+        tar.extend([0; 1024]);
+        fs::write(out.join("both.tar"), tar).unwrap();
+        for ext in ["zip", "7z", "tar"] {
+            let arch = out.join(format!("both.{ext}"));
+            let before = fs::read(&arch).unwrap();
+            for name in ["Photos", "Empty"] {
+                let paths = ["Notes".to_owned(), name.to_owned()];
+                let error = err(delete(&arch, &paths, &opts(None), &mut |_| {}, &|| false));
+                assert!(error.contains(name), "{ext}: {error}");
+                assert_eq!(fs::read(&arch).unwrap(), before);
+                assert!(!part_path(&arch).exists());
+            }
+            assert_eq!(run_delete(&arch, &["Notes", "Old"]).removed, 2);
+            let kept = list_with(&arch, &opts(None)).unwrap();
+            assert!(kept.iter().any(|e| e.path == "notes/keep.txt"));
+            assert!(kept.iter().any(|e| e.path == "Photos/Trip/one.jpg"));
+        }
+        let _ = fs::remove_dir_all(out);
     }
 
     /// "Replace" for a folder took everything out of the archive that the old folder held.
@@ -2240,12 +2368,16 @@ mod tests {
         fs::write(&new, "new").unwrap();
         add_with(&arch, &[new], "", &opts(None), &|_| crate::Taken::Replace, &mut |_| {}, &|| false).unwrap();
         assert_eq!(tar_members(&arch), ["y.txt=old", "x.txt=new"]);
-        // the list does not show the other names: a file added under one takes its place
+        // the new file takes the other name
         let arch = tar_with("a.tar", &["x=old", "y>x", "z>y"]);
         let new = arch.with_file_name("y");
         fs::write(&new, "new").unwrap();
-        add(&arch, &[new], "", &opts(None), &mut |_| {}, &|| false).unwrap();
+        add_with(&arch, &[new.clone()], "", &opts(None), &|_| crate::Taken::Replace, &mut |_| {}, &|| false).unwrap();
         assert_eq!(tar_members(&arch), ["x=old", "z>x", "y=new"]);
+        // both stay when nobody is asked, as beside any file of the list
+        let arch = tar_with("a.tar", &["x=old", "y>x"]);
+        add(&arch, &[new], "", &opts(None), &mut |_| {}, &|| false).unwrap();
+        assert_eq!(tar_members(&arch), ["x=old", "y>x", "y (2)=new"]);
     }
 
     /// However the target is written, and what was broken before is left as it was.

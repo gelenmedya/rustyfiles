@@ -90,6 +90,7 @@ use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
 use super::cc_model::{self, Area, Detail, Part, Quick, QuickState, Section, Shown, Swap, Tile, Unfold, Words};
 use super::icons::{self, IconCache};
 use super::look::{Env, Palette};
+use super::list_turn::ListTurn;
 use super::row_glide::{RowGlide, row_height};
 use super::sysstate::{self, SysState};
 use crate::glass_watch::{self, PopupGlass};
@@ -119,9 +120,9 @@ fn mixer_icon_source(app: &MixerApp) -> Option<IconSource> {
     }
 }
 
-/// Cache key for a volume-mixer application icon at a given physical pixel size.
-fn mixer_icon_key(src: &IconSource, px_size: u32) -> String {
-    format!("{src:?}@{px_size}")
+/// Cache key for a volume-mixer application icon at a given physical pixel size, in the dark theme or the light one.
+fn mixer_icon_key(src: &IconSource, px_size: u32, dark: bool) -> String {
+    format!("{src:?}@{px_size}@{dark}")
 }
 #[cfg(test)]
 const MIXER_SLIDER_W: f32 = cc_model::SLIDER_W;
@@ -291,6 +292,8 @@ pub struct CcView {
     /// The network whose password is being asked for (a row with a field under its own), the field, and whether what was typed
     /// last cannot be a password (too short or too long).
     wifi_asking: Option<String>,
+    /// The tile's list that is out, and the one it has just taken the place of (the place itself stays).
+    list_shown: ListTurn<Detail>,
     /// The rows of the Wi-Fi list, moving while networks come and go.
     wifi_rows: RowGlide<WifiRow>,
     /// How tall one of them is on this screen (`row_height`), for their places while they move.
@@ -402,6 +405,7 @@ impl CcView {
             wired_ask: None,
             joining: None,
             wifi_asking: None,
+            list_shown: ListTurn::new(),
             wifi_rows: RowGlide::new(),
             wifi_row_h: cc_model::DETAIL_ROW_H,
             wifi_input: None,
@@ -710,14 +714,14 @@ impl CcView {
 
     /// Evicts stale-scale and inactive mixer icons above the cache cap and retires them from GPUI's sprite atlas.
     fn prune_mixer_icons(&self, cx: &mut Context<Self>) {
-        let scale = cx.try_global::<Env>().map_or(1.0, |e| e.scale);
+        let (scale, dark) = cx.try_global::<Env>().map_or((1.0, true), |e| (e.scale, e.dark));
         let px_size = (MIXER_ICON * scale.max(1.0)).ceil() as u32;
         let keep: std::collections::HashSet<String> = self
             .mixer
             .iter()
             .flat_map(|dev| &dev.apps)
             .filter_map(mixer_icon_source)
-            .map(|src| mixer_icon_key(&src, px_size))
+            .map(|src| mixer_icon_key(&src, px_size, dark))
             .collect();
         let evicted = self.icons.borrow_mut().prune_returning(MIXER_ICON_LIMIT, |k| keep.contains(k));
         super::tray_strip::retire(evicted, cx);
@@ -1902,8 +1906,23 @@ impl CcView {
         (self.detail_head(t!("Giriş aygıtları").to_string(), None, look, cx), rows)
     }
 
+    /// How much of a detail's name and of its switch is seen while one tile's list takes the place of another's: a switch that both
+    /// have, in the same position, stands still.
+    fn head_seen(&self) -> (f32, f32) {
+        let now = self.now_ms();
+        let Some((_, seen)) = self.list_shown.seen(now) else { return (1.0, 1.0) };
+        let power = |d| match d {
+            Detail::Wifi => self.wifi_now().map(|w| w.power),
+            Detail::Bluetooth => self.bt_now().map(|b| b.power),
+            _ => None,
+        };
+        let stands = self.list_shown.between(now).is_some_and(|(old, new)| power(old).is_some() && power(old) == power(new));
+        (seen, if stands { 1.0 } else { seen })
+    }
+
     /// A detail's head: its name, and a radio's switch at the right when it has one.
     fn detail_head(&self, title: String, radio: Option<(RadioKind, RadioPower)>, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let (title_seen, switch_seen) = self.head_seen();
         let switch = radio.map(|(kind, power)| {
             let me = cx.entity().downgrade();
             let id: ElementId = match kind {
@@ -1920,8 +1939,8 @@ impl CcView {
             .px(px(8.))
             .items_center()
             .justify_between()
-            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-            .children(switch)
+            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).opacity(title_seen).child(title))
+            .children(switch.map(|s| div().flex_shrink_0().opacity(switch_seen).child(s)))
             .into_any_element()
     }
 
@@ -2087,9 +2106,9 @@ impl CcView {
         let Some(src) = mixer_icon_source(app) else {
             return Icon::new(L::Volume2).size(px(MIXER_ICON * 0.85)).text_color(look.pal.text().hsla()).into_any_element();
         };
-        let scale = cx.try_global::<Env>().map_or(1.0, |e| e.scale);
+        let (scale, dark) = cx.try_global::<Env>().map_or((1.0, true), |e| (e.scale, e.dark));
         let px_size = (MIXER_ICON * scale.max(1.0)).ceil() as u32;
-        let key = mixer_icon_key(&src, px_size);
+        let key = mixer_icon_key(&src, px_size, dark);
         if let Some(img) = self.icons.borrow().get(&key) {
             return gpui::img(img).size(px(MIXER_ICON)).into_any_element();
         }
@@ -2157,7 +2176,8 @@ impl CcView {
     /// Gives the list's motion the rows of this frame. While a password is asked for the field stands between the rows: they
     /// change at once then, as they do without animations.
     fn sync_wifi_rows(&mut self, now: u64, cx: &App) {
-        let rows = if self.detail_now() == Some(Detail::Wifi) { self.wifi_rows_now(cx) } else { None };
+        let seen = self.detail_now() == Some(Detail::Wifi) || self.list_shown.seen(now).is_some_and(|(d, _)| d == Detail::Wifi);
+        let rows = if seen { self.wifi_rows_now(cx) } else { None };
         match rows {
             Some(rows) => self.wifi_rows.set(rows, WifiRow::ssid, now, crate::settings::animations() && self.wifi_asking.is_none()),
             None => self.wifi_rows.clear(),
@@ -2390,7 +2410,7 @@ impl CcView {
         place.child(card.child(self.render_detail(area.kind, area.card(t), panel_width, look, words, cx))).into_any_element()
     }
 
-    /// What is opened out, as one card of `height`: its head, and its rows, which scroll when they are more than fit.
+    /// What is opened out, as one card of `height`.
     fn render_detail(
         &self,
         kind: Detail,
@@ -2400,6 +2420,23 @@ impl CcView {
         words: Words,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let card = self.card(look).h(px(height)).flex_shrink_0().p(px(cc_model::DETAIL_PAD)).flex().flex_col().overflow_hidden();
+        let now = self.now_ms();
+        if kind.upwards() || self.list_shown.settled(now) {
+            return card.children(self.detail_parts(kind, panel_width, look, words, cx)).into_any_element();
+        }
+        // one tile's list takes the place of another's: the old one goes first, and a click does not reach it any more
+        let (shown, seen) = self.list_shown.seen(now).unwrap_or((kind, 1.0));
+        let [head, rows] = self.detail_parts(shown, panel_width, look, words, cx);
+        card.relative()
+            .child(head)
+            .child(div().flex_1().min_h_0().flex().flex_col().opacity(seen).child(rows))
+            .children(self.list_shown.leaving(now).then(|| div().absolute().inset_0().occlude()))
+            .into_any_element()
+    }
+
+    /// What stands in a detail's card: its head, and its rows, which scroll when they are more than fit.
+    fn detail_parts(&self, kind: Detail, panel_width: f32, look: &Look, words: Words, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let (head, rows) = match kind {
             Detail::Outputs => self.detail_outputs(look, cx),
             Detail::Inputs => self.detail_inputs(look, cx),
@@ -2408,16 +2445,7 @@ impl CcView {
             Detail::Bluetooth => self.detail_bluetooth(look, words, cx),
             Detail::Network => self.detail_network(look, words, cx),
         };
-        self.card(look)
-            .h(px(height))
-            .flex_shrink_0()
-            .p(px(cc_model::DETAIL_PAD))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(head)
-            .child(v_flex().id(("cc-detail", kind as usize)).flex_1().min_h_0().overflow_y_scroll().children(rows))
-            .into_any_element()
+        [head, v_flex().id(("cc-detail", kind as usize)).flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()]
     }
 
     fn render_brightness(
@@ -2581,16 +2609,27 @@ impl Render for CcView {
             self.refit(cx);
         }
         self.wifi_row_h = row_height(cc_model::DETAIL_ROW_H, window.scale_factor());
+        match self.detail_now() {
+            Some(d) if !d.upwards() => self.list_shown.set(d, now, crate::settings::animations()),
+            _ => self.list_shown.clear(),
+        }
         self.sync_wifi_rows(now, cx);
         if !frame.done || grown.is_some_and(|g| g.moving) || !self.unfold.settled(now)
-            || !self.sound_swap.settled(now) || !self.bright_swap.settled(now) || !self.wifi_rows.settled(now)
+            || !self.sound_swap.settled(now) || !self.bright_swap.settled(now) || !self.wifi_rows.settled(now) || !self.list_shown.settled(now)
         {
             window.request_animation_frame();
         }
 
         let mut body = v_flex().size_full().p(px(cc_model::PAD)).gap(px(cc_model::GAP)).opacity(frame.opacity).mt(px(frame.drop_px));
         let shown = self.shown_now(cx);
-        let layout = cc_model::layout(&shown);
+        let mut layout = cc_model::layout(&shown);
+        // (the next list has fewer rows or more: its card goes there with the glass, and nothing above it jumps)
+        if let (Some(area), Some(g)) = (&mut layout.area, grown.filter(|g| g.moving))
+            && self.unfold.opening()
+            && self.unfold.settled(now)
+        {
+            area.go_with_the_glass(cc_model::height_at(&shown, 1.0) - g.area[3]);
+        }
         // Grown panels anchor to the island below, so bottom-aligning `body` keeps the lower cards stationary without flipping alignment between closed and open details (issue 3295).
         if grown.is_some() {
             body = body.justify_end();

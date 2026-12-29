@@ -202,6 +202,10 @@ pub struct StartView {
 
     // the data
     apps: Arc<Vec<AppEntry>>,
+    pub(super) search_home: bool,
+    suggestions: home::Suggestions,
+    suggestion_cursor: Option<Spot>,
+    suggestion_scroll: ScrollHandle,
     rows: Vec<Row>,
     /// The list `apps` was made from (a newer list from the shell is sorted again).
     source: Option<Arc<Vec<AppEntry>>>,
@@ -300,6 +304,7 @@ pub struct StartView {
 
     icons: IconCache,
     icon_scale: f32,
+    icon_dark: bool,
     _subs: Vec<Subscription>,
 
     /// Drag and drop: a press that may become a drag, the drag itself (`start_drag.rs`).
@@ -516,7 +521,7 @@ impl StartView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
+            if ev.changes_search() {
                 this.on_query_changed(cx);
             }
         })];
@@ -530,6 +535,10 @@ impl StartView {
             notice: None,
             quiet_until: Instant::now(),
             apps: Arc::new(Vec::new()),
+            search_home: false,
+            suggestions: home::Suggestions::default(),
+            suggestion_cursor: None,
+            suggestion_scroll: ScrollHandle::new(),
             rows: Vec::new(),
             source: None,
             apps_ready: false,
@@ -597,6 +606,7 @@ impl StartView {
             auto_started: None,
             icons: IconCache::default(),
             icon_scale: 0.0,
+            icon_dark: true,
             _subs: subs,
             drag: drag::DragState::default(),
             detail: detail::Detail::default(),
@@ -642,6 +652,9 @@ impl StartView {
         // (the panel always opens on its home page, at the first page of the pins, with the keyboard nowhere in particular)
         self.page = Page::Home;
         self.overview = cx.global::<Settings>().dock_start_app_overview;
+        self.search_home = super::panel::search_requested(cx);
+        self.suggestion_cursor = None;
+        self.suggestion_scroll.set_offset(point(px(0.), px(0.)));
         self.dims = dims(cx);
         self.alphabet = None;
         self.spot = None;
@@ -667,6 +680,11 @@ impl StartView {
         self.closing = false;
         self.anim = None;
         super::panel::set_typed(&self.query, cx);
+        let search = super::panel::search_requested(cx);
+        if search != self.search_home {
+            self.switch_home(search, window, cx);
+            return;
+        }
         if search::wants_files(&self.query) {
             self.run_local(cx);
             self.request_files(cx);
@@ -690,9 +708,33 @@ impl StartView {
 
     /// The keyboard goes to the search field (a press on the island's field, which lies over the panel's in the grown panel).
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open() {
+        if self.open() && !self.search_home && self.query.is_empty() && super::panel::separate_search(cx) {
+            self.switch_home(true, window, cx);
+        } else if self.open() {
             self.focus_field(window, cx);
         }
+    }
+
+    pub fn switch_home(&mut self, search: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_drag(cx);
+        self.power = PowerMenu::Closed;
+        self.folder = None;
+        self.app_menu = None;
+        self.pending = None;
+        self.notice = None;
+        self.alphabet = None;
+        self.page = Page::Home;
+        self.grid_page = 0;
+        self.spot = None;
+        self.cursor = None;
+        self.suggestion_cursor = None;
+        self.suggestion_scroll.set_offset(point(px(0.), px(0.)));
+        self.search_home = search;
+        super::panel::switched_home(search, cx);
+        self.reset_query(window, cx);
+        self.focus_field(window, cx);
+        self.load_data(cx);
+        cx.notify();
     }
 
     /// The power menu opens as the panel does (the desktop's Alt+F4, issue 4166). Open already: it opens now; still coming up: it
@@ -821,6 +863,8 @@ impl StartView {
         let turkish = self.turkish;
         let have_pins = self.pins_loaded;
         let last = self.source.clone();
+        let separate = super::panel::separate_search(cx);
+        let show_recent = cx.global::<Settings>().quick_search_recent;
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
                 let list = quick_search::apps();
@@ -829,14 +873,18 @@ impl StartView {
                     startlist::sort_and_rows((*list).clone(), turkish)
                 });
                 let pins = if have_pins { None } else { load_or_seed_pins(&list) };
-                (list, sorted, pins)
+                let suggestions = separate.then(|| home::Suggestions::read(&list, show_recent));
+                (list, sorted, pins, suggestions)
             });
-            let (list, sorted, pins) = work.await;
+            let (list, sorted, pins, suggestions) = work.await;
             let _ = this.update(cx, |me, cx| {
                 me.loading = false;
                 // (the list of the last run was shown, and the shell's own came while this one was being sorted)
                 let newer = quick_search::apps_if_read().is_some_and(|l| !Arc::ptr_eq(&l, &list));
                 me.source = Some(list);
+                if let Some(suggestions) = suggestions {
+                    me.suggestions = suggestions;
+                }
                 if let Some((v, rows)) = sorted {
                     me.apps_ready = !v.is_empty();
                     me.apps_failed = v.is_empty();
@@ -932,6 +980,7 @@ impl StartView {
         }
         self.query = q.clone();
         self.alphabet = None;
+        self.suggestion_cursor = None;
         self.best_is_file = quick_search::best_is_a_file(&q);
         super::panel::set_typed(&q, cx);
         self.cursor = None;
@@ -1338,6 +1387,10 @@ impl StartView {
                 _ => None,
             };
         }
+        if self.search_home && self.page == Page::Home {
+            return self.suggestions.get(self.suggestion_cursor).cloned()
+                .map(|app| (app, point(px(PAD + 60.), px(RESULTS_TOP + 60.))));
+        }
         match (self.page, self.spot, self.cursor) {
             (Page::Home, Some(Spot::Pin(i)), _) => {
                 if self.folder_at(i).is_some() {
@@ -1362,6 +1415,12 @@ impl StartView {
             return;
         }
         if self.query.trim().is_empty() {
+            if self.search_home && self.page == Page::Home {
+                if let Some(app) = self.suggestions.get(self.suggestion_cursor).cloned() {
+                    self.activate_app(app, how, cx);
+                }
+                return;
+            }
             let app = match (self.page, self.spot, self.cursor) {
                 (Page::Home, Some(Spot::Pin(i)), _) if self.folder_at(i).is_some() => {
                     self.open_folder(i, cx);
@@ -1694,7 +1753,7 @@ impl StartView {
             cx.stop_propagation();
             return;
         }
-        if !m.control && !m.alt && !m.platform && key == "f4" && self.query.trim().is_empty() && page::letters_offered(self.page, self.overview) && self.apps_ready {
+        if !m.control && !m.alt && !m.platform && key == "f4" && self.query.trim().is_empty() && page::letters_offered(self.page, self.overview && !self.search_home) && self.apps_ready {
             self.open_alphabet(window, cx);
             cx.stop_propagation();
             return;
@@ -1754,7 +1813,7 @@ impl StartView {
                 cx.notify();
             }
             // left and right are the text field's, except while the cursor is in the pinned grid or the recommended entries
-            "left" | "right" if !searching && self.page == Page::Home && self.spot.is_some() => {
+            "left" | "right" if !searching && self.page == Page::Home && (self.spot.is_some() || self.suggestion_cursor.is_some()) => {
                 cx.stop_propagation();
                 self.move_cursor(if key == "left" { Move::Left } else { Move::Right }, field_at(cx));
                 cx.notify();
@@ -1772,6 +1831,13 @@ impl StartView {
     /// follows the cursor), on the all-apps page through the list. `field` is where the search field is: the way into the content and
     /// back to the field follows it (`startkeys`).
     fn move_cursor(&mut self, mv: Move, field: FieldAt) {
+        if self.search_home && self.page == Page::Home {
+            self.suggestion_cursor = self.suggestions.step(self.suggestion_cursor, mv, field);
+            if let Some(row) = self.suggestions.row(self.suggestion_cursor) {
+                self.suggestion_scroll.scroll_to_item(row);
+            }
+            return;
+        }
         if self.overview && self.page == Page::Home {
             if self.cursor == Some(Cursor::App(0)) && mv == Move::Up && !self.pin_cells.is_empty() {
                 let end = page::page_range(self.grid_page, self.layout.per_page, self.pin_cells.len()).end;
@@ -1826,6 +1892,7 @@ impl StartView {
             return;
         }
         self.page = to;
+        self.suggestion_cursor = None;
         self.alphabet = None;
         self.spot = None;
         self.cursor = None;
@@ -1903,7 +1970,8 @@ impl StartView {
     /// The picture for `key` if it has arrived (a first-letter box until then); starts loading it when nobody has.
     fn picture(&mut self, key: String, src: IconSource, name: &str, logical: f32, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
         let px_size = self.icon_px(logical);
-        let key = format!("{key}@{px_size}");
+        // (the theme is in the key too: a load that ends after a theme change must not stand for the new theme's icon)
+        let key = format!("{key}@{px_size}{}", if self.icon_dark { "" } else { "-light" });
         if let Some(img) = self.icons.get(&key) {
             return gpui::img(img).size(px(logical)).into_any_element();
         }
@@ -1957,9 +2025,10 @@ impl Render for StartView {
         if !self.shown {
             return div().size_full().into_any_element();
         }
-        let scale = cx.global::<Env>().scale;
-        if (scale - self.icon_scale).abs() > 0.001 {
+        let Env { scale, dark: system_dark, .. } = *cx.global::<Env>();
+        if (scale - self.icon_scale).abs() > 0.001 || system_dark != self.icon_dark {
             self.icon_scale = scale;
+            self.icon_dark = system_dark;
             let evicted = self.icons.clear_returning();
             super::tray_strip::retire(evicted, cx);
         }
@@ -1988,6 +2057,8 @@ impl Render for StartView {
             self.render_results(pal, theme, cx)
         } else if self.alphabet.is_some() {
             self.render_alphabet(pal, theme, cx)
+        } else if self.page == Page::Home && self.search_home && self.apps_ready {
+            self.render_suggestions(pal, theme, cx)
         } else if self.page == Page::Home {
             self.render_home(pal, theme, window, cx)
         } else {
@@ -2014,7 +2085,10 @@ impl Render for StartView {
             .when_some(notice, |d, n| d.child(div().h(px(page::NOTICE_H)).flex_shrink_0().px(px(PAD)).flex().items_center().text_xs().text_color(pal.text_secondary().hsla()).truncate().child(n)))
             .when_some(own_row, |d, (line, footer)| d.child(line).child(footer));
         // the panel's search field in the island's row, and the hairline over the row (the right island's panels have the same)
-        let row_field = grown_head.map(|(l, g)| self.render_row_field(l, g.field_alpha, g.grow, pal, cx));
+        let row_field = grown_head.map(|(l, g)| {
+            let scale = super::panel::left_view(cx).map_or(1.0, |left| left.read(cx).search_scale(window));
+            self.render_row_field(l, g.field_alpha, g.grow, scale, pal, cx)
+        });
         let row_line = grown.and_then(|g| super::grow_view::hairline(&g, pal));
         let content = match grown_head {
             Some((l, _)) => {

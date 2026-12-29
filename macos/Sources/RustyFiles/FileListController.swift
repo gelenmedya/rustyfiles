@@ -1489,16 +1489,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                         done: { [weak self] in self?.onOpenFolder?(dest) }, failed: { [weak self] in self?.onError?($0) })
     }
 
-    /// "Extract here" for an archive file in a folder: as on Windows, into a new folder named
-    /// after it unless everything in it is under one folder already.
-    private func extractHere(_ file: URL) {
-        let into = file.deletingLastPathComponent()
-        ArchiveWork.extract([file], into: into, { u in
-            let target = smartExtractTarget(archive: u.path, into: into.path)
-            return (target[0], URL(fileURLWithPath: target[1]).lastPathComponent)
-        }, done: { [weak self] in self?.reloadSelecting($0) }, failed: { [weak self] in self?.onError?($0) })
-    }
-
     /// Asks where to extract, then extracts there.
     func chooseAndExtract(_ work: @escaping (URL) -> Void) {
         let panel = NSOpenPanel()
@@ -1740,6 +1730,46 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: rename
 
+    // AppKit reports UTF-16 ranges. Count user-perceived characters between filenames.
+    struct RenamePosition {
+        let distance: Int
+        let fromEnd: Bool
+        let inExtension: Bool
+
+        static func stem(_ value: String, directory: Bool) -> String {
+            let part = (value as NSString).deletingPathExtension
+            return directory || part.isEmpty ? value : part
+        }
+
+        init(_ text: String, utf16: Int, directory: Bool, fromEnd: Bool) {
+            let stem = Self.stem(text, directory: directory)
+            let beyond = utf16 > stem.utf16.count
+            let part = beyond ? text : stem
+            let limit = min(max(0, utf16), part.utf16.count)
+            var column = 0, units = 0
+            for character in part {
+                units += String(character).utf16.count
+                if units > limit { break }
+                column += 1
+            }
+            self.fromEnd = fromEnd
+            self.inExtension = beyond
+            self.distance = fromEnd ? part.count - column : column
+        }
+
+        func offset(in text: String, directory: Bool) -> Int {
+            let part = inExtension ? text : Self.stem(text, directory: directory)
+            let n = min(part.count, distance)
+            return part.prefix(fromEnd ? part.count - n : n).utf16.count
+        }
+    }
+
+    private struct RenameStep {
+        let directory: URL
+        let name: String
+        let position: RenamePosition
+    }
+    private var pendingStep: RenameStep?
     private var renaming: (row: Int, original: String)?
     /// A name is being edited in the list.
     var isRenaming: Bool { renaming != nil }
@@ -1782,6 +1812,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func beginRename() {
+        let step = pendingStep
+        pendingStep = nil
         // several items: the bulk rename (bulk_rename.rs), as F2 does on Windows
         if selectedRows.count > 1, archive == nil { return bulkRename() }
         if archive != nil, !archiveEditable { return }
@@ -1803,8 +1835,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         field.superview?.layoutSubtreeIfNeeded()
         table.window?.makeFirstResponder(field)
         // the name without its extension is selected, as on Windows
-        let stem = item.isDir ? item.name.count : ((item.name as NSString).deletingPathExtension as NSString).length
-        field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem == 0 ? (item.name as NSString).length : stem)
+        if let step, step.directory == url, step.name == item.name, viewMode == .details {
+            let at = step.position.offset(in: item.name, directory: item.isDir)
+            field.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
+        } else {
+            let stem = RenamePosition.stem(item.name, directory: item.isDir)
+            field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem.utf16.count)
+        }
     }
 
     /// A name back to a label: not editable, no frame. A rename that ended without endRename
@@ -1829,11 +1866,41 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         nameField(row, make: false)?.stringValue = display.name(original: original)
     }
 
-    private func endRename(commit: Bool) {
+    private func stepRename(_ editor: NSTextView, down: Bool, fromEnd: Bool) -> Bool {
+        guard let edit = renaming, viewMode == .details, archive == nil, !isGathered,
+              let folder, let url, let original = folder.item(row: UInt32(edit.row)),
+              original.name == edit.original, !editor.hasMarkedText() else { return false }
+        let range = editor.selectedRange()
+        if range.length != 0 {
+            editor.setSelectedRange(NSRange(location: down ? NSMaxRange(range) : range.location, length: 0))
+            return true
+        }
+        let stride = down ? 1 : -1
+        var row = edit.row + stride
+        while foldedRows.contains(row) { row += stride }
+        guard row >= 0, row < Int(folder.count()), let target = folder.item(row: UInt32(row)) else { return true }
+        let value = editor.string
+        let next = RenameStep(directory: url, name: target.name,
+                              position: RenamePosition(value, utf16: range.location, directory: original.isDir, fromEnd: fromEnd))
+        let clean = value.trimmingCharacters(in: .whitespaces)
+        guard !clean.isEmpty else { NSSound.beep(); return true }
+        if clean == edit.original {
+            endRename(commit: false)
+            selectRows(IndexSet(integer: row), scrollToFirst: true)
+            pendingStep = next
+            beginRename()
+        } else {
+            // Do not advance on a failed rename. Identify the neighbour by name after the sort changes.
+            endRename(commit: true, movingTo: next, editorValue: value)
+        }
+        return true
+    }
+
+    private func endRename(commit: Bool, movingTo step: RenameStep? = nil, editorValue: String? = nil) {
         guard let (row, original) = renaming else { return }
         renaming = nil
         guard let field = nameField(row, make: false) else { return }
-        let newName = field.stringValue.trimmingCharacters(in: .whitespaces)
+        let newName = (editorValue ?? field.stringValue).trimmingCharacters(in: .whitespaces)
         Self.plainLabel(field)
         focus()
         guard commit, !newName.isEmpty, newName != original, let url else {
@@ -1883,11 +1950,30 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         run { try FileOps.rename(from, to: newName) } failed: { [weak self] in self?.showName(original, row: row) } done: { [weak self] made in
             FileUndo.shared.record(.moves([(from: made, to: from)]), title: String(localized: "Rename"))
-            self?.reloadSelecting([made.lastPathComponent])
+            guard let self else { return }
+            if step != nil && (self.url != url || self.renaming != nil) { return }
+            if let step, self.selectedNames == [original], self.viewMode == .details {
+                self.pendingStep = step
+                self.reloadSelecting([step.name], rename: true)
+            } else {
+                self.reloadSelecting([made.lastPathComponent])
+            }
         }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        let event = NSApp.currentEvent
+        let flags = event?.modifierFlags ?? []
+        let vertical = event?.type == .keyDown && (event?.keyCode == 125 || event?.keyCode == 126)
+        if AppSettings.renameKeepCaret, flags.intersection([.shift, .command]).isEmpty {
+            // macOS may reserve Control+Up/Down for Mission Control. Option is an alternative.
+            if vertical && !flags.intersection([.control, .option]).isEmpty {
+                return stepRename(textView, down: event?.keyCode == 125, fromEnd: true)
+            }
+            if selector == #selector(NSResponder.moveUp(_:)) || selector == #selector(NSResponder.moveDown(_:)) {
+                return stepRename(textView, down: selector == #selector(NSResponder.moveDown(_:)), fromEnd: flags.contains(.control))
+            }
+        }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             endRename(commit: true)

@@ -852,17 +852,6 @@ pub fn local_roots(hard_drives: bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The mapped network drives worth indexing: reachable SMB shares (a drive whose server did not
-/// answer lists with an empty file system and is skipped — indexing it would only fail). There
-/// is no change journal over SMB, so these are walked and watched (see [`follow`]).
-pub fn network_roots() -> Vec<PathBuf> {
-    crate::drives::list_drives()
-        .into_iter()
-        .filter(|d| d.kind == crate::drives::DriveKind::Network && !d.fs.is_empty())
-        .map(|d| d.root)
-        .collect()
-}
-
 /// The roots of the drive letters the user picked (Settings): every listed letter that is
 /// mounted, whatever its kind — a letter asked for by name is indexed even when it is a USB
 /// disk or a share. A letter that is not mounted now is left out (and comes back when it is).

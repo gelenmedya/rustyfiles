@@ -549,6 +549,7 @@ rustyfiles est gratuit et le restera. Ces personnes soutiennent son développeme
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Remerciements
 

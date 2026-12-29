@@ -12,6 +12,7 @@ pub mod convert_documents;
 pub mod dbus;
 pub mod discovery;
 pub mod editor_entries;
+pub mod terminal_entries;
 pub use rf_core::elf;
 pub mod desktop_icon;
 mod devices;

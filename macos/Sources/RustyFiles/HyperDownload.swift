@@ -227,6 +227,12 @@ enum HyperDownload {
         case torrentFile(URL)
     }
 
+    /// Whether a download (its `aria2.tellStatus`) brings nothing in for now: paused, also from the Downloads page or in
+    /// the add-on's own window, or a finished torrent that goes on uploading, which the add-on calls "active" too.
+    static func rests(_ v: [String: Any]) -> Bool {
+        v["status"] as? String == "paused" || v["hdSeeding"] as? Bool == true
+    }
+
     /// Downloads into `dir` as a card of the Status Center.
     @MainActor
     static func download(_ source: Source, into dir: URL) {
@@ -273,13 +279,19 @@ enum HyperDownload {
                         update { card.cancelled() }
                         return
                     } catch {
+                        // (closed, perhaps for good: that must not keep the Mac awake)
+                        update { card.setResting(true) }
                         continue
                     }
                     guard let v = answer as? [String: Any] else { continue }
                     func num(_ k: String) -> UInt64 { UInt64(v[k] as? String ?? "") ?? 0 }
                     let status = v["status"] as? String ?? ""
                     let (done, total) = (num("completedLength"), num("totalLength"))
-                    update { card.update(done: done, total: max(total, done)) }
+                    let resting = rests(v)
+                    update {
+                        card.setResting(resting)
+                        card.update(done: done, total: max(total, done))
+                    }
                     // a torrent whose file list waits for the user's choice
                     if status == "waiting", v["hdChoice"] as? Bool == true, !asked {
                         asked = true

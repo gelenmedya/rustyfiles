@@ -511,9 +511,18 @@ pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut 
 /// has none.
 #[cfg(windows)]
 pub fn show_on_desktop(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    use crate::dock::look;
-    let glass = desktop_glass(crate::settings::glass_available(), look::plain(), look::popup_no_glass());
-    show_ex(menu, pos, Some(glass), false, false, None, 0., false, None, window, cx)
+    show_ex(menu, pos, Some(desktop_has_glass()), false, false, None, 0., false, None, window, cx)
+}
+
+/// Whether the desktop's own menus and questions are on glass now.
+pub(crate) fn desktop_has_glass() -> bool {
+    #[cfg(windows)]
+    {
+        use crate::dock::look;
+        desktop_glass(crate::settings::glass_available(), look::plain(), look::popup_no_glass())
+    }
+    #[cfg(not(windows))]
+    crate::settings::glass_available()
 }
 
 /// Whether the desktop's menus ask for glass. A plain Dock ("Solid background", Performance mode) starts none for its popups, and a

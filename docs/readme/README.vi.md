@@ -701,6 +701,7 @@ rustyfiles miễn phí và sẽ luôn miễn phí. Những người sau đang �
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Lời cảm ơn
 

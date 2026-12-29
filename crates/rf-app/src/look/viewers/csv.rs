@@ -129,7 +129,12 @@ fn load(path: &std::path::Path) -> std::io::Result<Table> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(path)?.take(READ_MAX).read_to_end(&mut buf)?;
-    let text = String::from_utf8_lossy(&buf).into_owned();
+    // UTF-8, UTF-16 or an old code page (Excel's plain "CSV"), as in the text viewer. The end of a long file can cut a letter in two,
+    // and that is no sign of an old code page.
+    if buf.len() as u64 == READ_MAX && let Err(e) = std::str::from_utf8(&buf) && e.error_len().is_none() {
+        buf.truncate(e.valid_up_to());
+    }
+    let text = rf_core::textload::detect_and_decode(&buf).0;
     let text = text.trim_start_matches('\u{feff}');
     let told = told(text);
     let text = told.map_or(text, |(_, text)| text);
@@ -306,6 +311,22 @@ mod tests {
 
         viewer.cleanup();
         assert!(viewer.loaded.is_none());
+    }
+
+    /// Excel's plain "CSV" is in the user's old code page, and its Unicode text is UTF-16.
+    #[test]
+    fn letters_of_a_file_that_is_not_utf8_are_kept() {
+        let text = "name;city\r\nMüller;Köln\r\nJosé;Málaga\r\nFrançois;Besançon\r\n";
+        let old: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+        let mut wide = vec![0xFF, 0xFE];
+        wide.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        for (kind, raw) in [("old", old), ("utf16", wide), ("utf8", text.as_bytes().to_vec())] {
+            let path = std::env::temp_dir().join(format!("rf-csv-{kind}-{}.csv", std::process::id()));
+            std::fs::write(&path, raw).unwrap();
+            let table = super::load(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(table.unwrap().rows, [["name", "city"], ["Müller", "Köln"], ["José", "Málaga"], ["François", "Besançon"]], "{kind}");
+        }
     }
 
     #[test]

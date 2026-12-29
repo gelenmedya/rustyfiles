@@ -265,7 +265,8 @@ timed from the Delete key until the folder is gone. Arke 0.12 took 22 ms on the 
 
 The copy engine handles name conflicts itself
 (replace, skip or keep both), pauses and resumes, can verify every copy byte by byte and can cap its
-speed. The copy test script is `crates/rf-win/examples/copybench.rs`.
+speed. `rustyfiles copy <items> --to <folder>` runs it from a terminal. The copy test script is
+`crates/rf-win/examples/copybench.rs`.
 
 All numbers: one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11), November and December 2026.
 
@@ -710,6 +711,7 @@ rustyfiles is free and stays free. These people support its work on [GitHub Spon
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Thanks
 

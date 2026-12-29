@@ -510,12 +510,12 @@ pub fn seen(v: &Value) -> Seen {
 pub fn label_of(url: &str) -> String {
     if url.starts_with("magnet:") {
         if let Some(dn) = url.split(['?', '&']).find_map(|kv| kv.strip_prefix("dn=")) {
-            return dn.replace('+', " ");
+            return crate::bookmarks::percent_decode(&dn.replace('+', " "));
         }
         return "magnet".into();
     }
     let no_query = url.split(['?', '#']).next().unwrap_or(url);
-    no_query.rsplit('/').find(|s| !s.is_empty()).unwrap_or(url).to_string()
+    crate::bookmarks::percent_decode(no_query.rsplit('/').find(|s| !s.is_empty()).unwrap_or(url))
 }
 
 /// Whether a text is a link HyperDownload takes (http, https, magnet).
@@ -974,6 +974,16 @@ mod tests {
         assert!(!is_link("https://a b"));
         assert_eq!(label_of("https://example.com/files/a.zip?x=1"), "a.zip");
         assert_eq!(label_of("magnet:?xt=urn:btih:abc&dn=Big+Buck+Bunny"), "Big Buck Bunny");
+    }
+
+    /// A link writes a space or a letter outside English as `%xx`: the card said "My%20Report%20%C3%BC.pdf".
+    #[test]
+    fn a_links_name_is_shown_with_its_letters_not_their_codes() {
+        assert_eq!(label_of("https://example.com/files/My%20Report%20%C3%BC.pdf?x=1"), "My Report ü.pdf");
+        assert_eq!(label_of("magnet:?xt=urn:btih:abc&dn=Big%20Buck%20Bunny%202%2B"), "Big Buck Bunny 2+");
+        assert_eq!(label_of("magnet:?xt=urn:btih:abc&dn=%D0%A4%D0%B8%D0%BB%D1%8C%D0%BC"), "Фильм");
+        // a `+` in a file's address is a plus, and a lone `%` is itself
+        assert_eq!(label_of("https://example.com/C++%20notes%20100%.txt"), "C++ notes 100%.txt");
     }
 }
 

@@ -628,6 +628,7 @@ rustyfiles ücretsiz ve ücretsiz kalacak. Bu kişiler gelişimini [GitHub Spons
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Teşekkürler
 

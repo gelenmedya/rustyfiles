@@ -1031,7 +1031,7 @@ fn start_program(exe: std::path::PathBuf, extra: Option<&'static str>, cx: &mut 
 }
 
 /// An add-on's program with rustyfiles' theme, language and look, and `extra` arguments after them.
-pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx: &mut App) {
+pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<impl Into<std::ffi::OsString>>, cx: &mut App) {
     let s = cx.global::<crate::settings::Settings>();
     let theme = match s.theme {
         crate::settings::ThemePref::System => "system",
@@ -1039,8 +1039,8 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx
         crate::settings::ThemePref::Dark => "dark",
         crate::settings::ThemePref::Black => "black",
     };
-    let mut args = vec!["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
-    args.extend(extra);
+    let mut args: Vec<std::ffi::OsString> = vec!["--theme".into(), theme.into(), "--lang".into(), s.language.code().into()];
+    args.extend(extra.into_iter().map(Into::into));
     // where the whole look is, kept up to date while it runs (docs/addons.md)
     crate::addon_look::refresh(cx);
     let look = crate::addon_look::path();

@@ -705,6 +705,7 @@ rustyfiles безкоштовний і таким залишиться. Ці л�
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Подяки
 

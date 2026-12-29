@@ -2180,7 +2180,8 @@ pub(super) fn bring_up(mon: MonId, cx: &mut App) {
 fn publish_env(scale: f32, cx: &mut App) {
     let size = cx.try_global::<Host>().map_or(1.0, |h| h.area().map_or_else(|| h.prefs.size.factor(), |(m, _)| fitted_factor(&h.prefs, &m, true)));
     let env = Env::read_sized(scale, size);
-    let changed = cx.try_global::<Env>().is_none_or(|old| *old != env);
+    let old = cx.try_global::<Env>().copied();
+    let changed = old != Some(env);
     cx.set_global(env);
     if let Some(host) = cx.try_global::<Host>() {
         for d in &host.docks {
@@ -2191,6 +2192,14 @@ fn publish_env(scale: f32, cx: &mut App) {
                 let u = if p.kind == Kind::Middle { unit } else { side_unit };
                 p.glass.borrow_mut().sync(env.dark, u, backdrop::now_ms());
             }
+        }
+    }
+    if old.is_some_and(|o| o.dark != env.dark) {
+        // a Store app can have one icon for the dark theme and one for the light: the icons kept so far are the other theme's
+        super::icons::forget_all_shared();
+        crate::shell::switcher::forget_icons();
+        for (_, middle) in middle_islands(cx) {
+            middle.update(cx, |m, cx| m.theme_changed(cx));
         }
     }
     if changed {

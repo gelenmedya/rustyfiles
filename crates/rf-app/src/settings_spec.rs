@@ -256,6 +256,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("background_opacity", Some(AppearanceTheme), Child),
     p("icon_theme", Some(AppearanceTheme), Top),
     p("icon_theme_pack", Some(AppearanceTheme), Top),
+    p("interface_icons", Some(AppearanceTheme), Top),
     p("app_icon", Some(AppearanceWindow), Top),
     p("theme_folder", Some(AppearanceTheme), Top),
     p("file_type_colors", Some(AppearanceTheme), Top),
@@ -356,6 +357,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("sidebar_bin_in_list", Some(AppearanceSidebar), State),
     p("sidebar_tree", Some(AppearanceSidebar), Top),
     p("sidebar_tree_follow", Some(AppearanceSidebar), Child),
+    p("sidebar_tree_follow_pins", Some(AppearanceSidebar), Child),
     p("sidebar_pins_tree", Some(AppearanceSidebar), Top),
     p("sidebar_open", Some(AppearanceSidebar), State),
     p("sidebar_width", Some(AppearanceSidebar), State),
@@ -463,6 +465,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_search", Some(DockStart), Top),
     p("dock_search_hypersearch", Some(DockStart), Child),
     p("dock_search_history", Some(DockStart), Child),
+    p("dock_search_home", Some(DockStart), Child),
     p("start_search_history", Some(DockStart), State),
     p("dock_weather_city", Some(DockStart), Top),
     p("dock_weather_location", Some(DockStart), Child),
@@ -483,6 +486,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_app_menu", Some(DockApps), Top),
     p("dock_app_menu_hidden", Some(DockApps), Child),
     p("dock_middle_click_close", Some(DockApps), Top),
+    p("dock_click_next_window", Some(DockApps), Top),
     p("dock_hyperisland_hide_music_fullscreen", Some(DockApps), Child),
     p("dock_scroll_volume_step", Some(DockApps), Top),
     p("dock_ignore_attention", Some(DockApps), Top),
@@ -540,6 +544,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("desktop_corner_radius", Some(DockDesktop), Top),
     p("desktop_live_wallpaper", Some(DockDesktop), Top),
     p("desktop_hide_arrows", Some(DockDesktop), Top),
+    p("desktop_click_show_desktop", Some(DockDesktop), Top),
     p("desktop_copy_windows", Some(DockDesktop), Top),
     p("desktop_icon_this_pc", Some(DockDesktop), Top),
     p("desktop_icon_user_files", Some(DockDesktop), Top),
@@ -638,6 +643,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("same_name_number", Some(FilesDelete), Top),
     p("rename_new_item", Some(FilesDelete), Top),
     p("rename_arrows", Some(FilesDelete), Top),
+    p("rename_keep_caret", Some(FilesDelete), Top),
     // 1.4 files/copy
     p("plain_drag", Some(FilesCopy), Top),
     p("spring_folders", Some(FilesCopy), Top),
@@ -737,6 +743,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dual_pane_tab_card", Some(DualPane), Top),
     p("dual_pane_status", Some(DualPane), Top),
     p("dual_pane_own_address", Some(DualPane), Top),
+    p("dual_pane_own_toolbar", Some(DualPane), Top),
     p("dual_pane_split", Some(DualPane), State),
     // 1.6 contextmenu
     p("menu", Some(ContextMenu), Top),
@@ -757,6 +764,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("preview_prefetch_jpeg", Some(PreviewPane), Top),
     p("preview_pdf_own", Some(PreviewPane), Top),
     p("preview_office_reader", Some(PreviewPane), Top),
+    p("preview_html_page", Some(PreviewPane), Top),
     p("preview_width", Some(PreviewPane), State),
     p("preview_height", Some(PreviewPane), State),
     p("preview_picture_height", Some(PreviewPane), State),
@@ -1376,6 +1384,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("sidebar_text_percent", "Kenar çubuğunda yazı boyutu", Shown::Name),
     ("sidebar_tree", "Klasör ağacı", Shown::Switch),
     ("sidebar_tree_follow", "Açık klasörü izle", Shown::Switch),
+    ("sidebar_tree_follow_pins", "Sabitlenen klasörleri ağaçta göster", Shown::Switch),
     ("sidebar_pins_tree", "Sabitlenen klasörler yerinde açılsın", Shown::Switch),
     ("sidebar_user_folders", "Kullanıcı klasörleri", Shown::Switch),
     ("sidebar_recent", "Son klasörler", Shown::Name),
@@ -1416,6 +1425,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dual_pane_tab_card", "Sekmenin üzerine gelince öbür bölmenin klasörü", Shown::Switch),
     ("dual_pane_status", "Çift bölmede her bölmenin durum bilgisi", Shown::Switch),
     ("dual_pane_own_address", "Çift bölmede adres çubuğu", Shown::Name),
+    ("dual_pane_own_toolbar", "Çift bölmede araç çubuğu", Shown::Name),
     ("dual_pane_tab_titles", "Sekme başlığında iki klasör", Shown::Switch),
     ("dual_pane_vertical", "Bölmeler", Shown::Name),
     ("reveal_single_pane", "\"Klasörde göster\" istekleri tek bölmede açılsın", Shown::Switch),
@@ -1618,6 +1628,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("remember_folded_groups", "Daraltılan grupları hatırla", Shown::Switch),
     ("name_column_fills", "Boş kalan genişliği Ad sütunu alsın", Shown::Switch),
     ("file_type_colors", "Dosya adlarını türüne göre renklendir", Shown::Switch),
+    ("interface_icons", "Arayüz simgeleri", Shown::Name),
     ("theme_empty_folder_icon", "Boş klasörler için ayrı tema simgesi kullan", Shown::Switch),
     ("home_as_this_pc", "Ana sayfanın adı \"Bu bilgisayar\" olsun", Shown::Switch),
     ("conflict_primary", "Ad çakışmasında öne çıkan yanıt", Shown::Name),
@@ -1628,11 +1639,13 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("folder_sizes_button", "Tüm klasör boyutları için düğme", Shown::Switch),
     ("preview_pdf_own", "PDF dosyalarını rustyfiles gösterir", Shown::Switch),
     ("preview_office_reader", "Office dosyalarını rustyfiles okusun", Shown::Name),
+    ("preview_html_page", "HTML dosyalarını sayfa olarak göster", Shown::Switch),
     ("swipe_history", "İki parmakla kaydırarak geri veya ileri git", Shown::Switch),
     ("docx_template", "DOCX şablonu", Shown::Name),
     ("middle_click_up", "Orta tuşa tıklayınca üst klasöre çık", Shown::Switch),
     ("middle_drag_scroll", "Tekerleği basılı tutarak listeyi kaydır", Shown::Switch),
     ("rename_arrows", "Ad düzenlenirken ↑ ve ↓ komşu öğenin adına geçer", Shown::Switch),
+    ("rename_keep_caret", "↑ ve ↓ ile adlar arasında geçerken imlecin yerini koru", Shown::Switch),
     ("bookmarks_in_new_tab", "Yer imlerini yeni sekmede aç", Shown::Switch),
     ("sidebar_in_new_tab", "Kenar çubuğundakileri yeni sekmede aç", Shown::Switch),
     ("search_as_you_type", "Yazarken alt klasörlerde de ara", Shown::Switch),
@@ -2092,7 +2105,11 @@ pub(crate) const MOVED_HERE: &[(crate::settings_nav::Sub, &str)] = &[
 
 /// The "Moved here from …" line of a page, while it is shown.
 pub(crate) fn moved_line(sub: crate::settings_nav::Sub) -> Option<String> {
-    if !trail_shown(env!("CARGO_PKG_VERSION"), MOVED_UNTIL) {
+    moved_line_in(env!("CARGO_PKG_VERSION"), sub)
+}
+
+fn moved_line_in(now: &str, sub: crate::settings_nav::Sub) -> Option<String> {
+    if !trail_shown(now, MOVED_UNTIL) {
         return None;
     }
     let (_, old) = MOVED_HERE.iter().find(|(s, _)| *s == sub)?;
@@ -2555,7 +2572,8 @@ impl Knob {
             assert!(subs.insert(*sub), "{sub:?} twice");
             assert!(en.contains(old), "{old} has no English");
         }
-        crate::dock_page::while_turkish(|| assert!(moved_line(crate::settings_nav::Sub::DockLeft).unwrap().contains("Dock: sol ada")));
-        assert!(moved_line(crate::settings_nav::Sub::Overview).is_none());
+        crate::dock_page::while_turkish(|| assert!(moved_line_in(MOVED_UNTIL, crate::settings_nav::Sub::DockLeft).unwrap().contains("Dock: sol ada")));
+        assert!(moved_line_in("1.3.6-beta.1", crate::settings_nav::Sub::DockLeft).is_none(), "gone after its last version");
+        assert!(moved_line_in(MOVED_UNTIL, crate::settings_nav::Sub::Overview).is_none());
     }
 }
