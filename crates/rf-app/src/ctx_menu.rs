@@ -344,11 +344,8 @@ impl FolderView {
         // the row is there from the start (issue 5948).
         let more_key = more_kind(background, &items);
         let inline_more = !cx.global::<crate::settings::Settings>().menu.shell_submenu;
-        let menu_view = if hold_more(inline_more, &more_key) {
-            fluent_menu::show_context_holding(menu, pos, "more", window, cx)
-        } else {
-            fluent_menu::show_context(menu, pos, window, cx)
-        };
+        let hold = hold_more(inline_more, &more_key).then_some("more");
+        let menu_view = fluent_menu::show_list_context(menu, pos, hold, window, cx);
         if !background {
             self.prepare_again_after(&menu_view, items.clone(), cx);
         }
@@ -3723,11 +3720,7 @@ impl FolderView {
         }
         // on the background "more" is held back until non-empty shell verbs arrive, so virtual folders with no background menu never
         // flash "Show more options" or leave a failed placeholder at the end (issues 368, 1084)
-        let menu_view = if background {
-            fluent_menu::show_context_holding(menu, window.mouse_position(), "more", window, cx)
-        } else {
-            fluent_menu::show_context(menu, window.mouse_position(), window, cx)
-        };
+        let menu_view = fluent_menu::show_list_context(menu, window.mouse_position(), background.then_some("more"), window, cx);
         let target = match items.as_slice() {
             [] => ShellTarget::Background(PathBuf::from(&parsing)),
             [one] => ShellTarget::One(one.clone()),

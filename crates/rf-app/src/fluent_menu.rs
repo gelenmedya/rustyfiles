@@ -411,6 +411,7 @@ struct PopupState {
     /// Open level windows with the layout key they were built for (shared with `Host`, so
     /// closing never has to read the view, which may be the one being updated).
     wins: Wins,
+    _owner_watch: Option<Subscription>,
 }
 
 /// Identifies what a level window shows; a different key means the window is rebuilt.
@@ -426,6 +427,21 @@ type Wins = Rc<std::cell::RefCell<Vec<(AnyWindowHandle, LevelKey)>>>;
 /// How often an open pop-up menu is looked at from outside (`watch_orphan`).
 const ORPHAN_LOOK: Duration = Duration::from_millis(120);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuFocus {
+    Popup,
+    // Keep the list's taskbar indicator lit. The owner handles keys and outside clicks (#619).
+    Owner,
+    // The hooked Alt+Tab switcher leaves the program behind it in front.
+    Passive,
+}
+
+impl MenuFocus {
+    fn owner_layer(self, popup: bool) -> bool {
+        !popup || self == Self::Owner
+    }
+}
+
 #[derive(Clone)]
 struct HostState {
     main: AnyWindowHandle,
@@ -435,10 +451,7 @@ struct HostState {
     restore: Option<FocusHandle>,
     waiting: bool,
     popup: bool,
-    /// Opened without taking the foreground (the hooked Alt+Tab switcher over a full-screen
-    /// game): its windows show without activation, and the watches must not treat another
-    /// program in front as a reason to put it away.
-    passive: bool,
+    focus: MenuFocus,
     wins: Wins,
     on_dismiss: OnDismiss,
 }
@@ -452,26 +465,26 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, 0., false, window, cx)
+    show_ex(menu, pos, None, false, false, None, 0., MenuFocus::Popup, window, cx)
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, None, 0., false, window, cx)
+    show_ex(menu, pos, None, explorer_context, false, None, 0., MenuFocus::Popup, window, cx)
 }
 
-/// [`show_context`] with the lazy submenu `hold` held back from the start (see [`MenuView::hold_back`]): taken out before the menu's
+/// A list menu keeps the keyboard in the owner. An optional lazy submenu is held back before the menu's
 /// window is made, so the window does not open with the row's height and then shrink (issue 368).
-pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+pub fn show_list_context(menu: Menu, pos: Point<Pixels>, hold: Option<&'static str>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., false, window, cx)
+    show_ex(menu, pos, None, explorer_context, false, hold, 0., MenuFocus::Owner, window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, 0., false, window, cx)
+    show_ex(menu, pos, None, explorer_context, true, None, 0., MenuFocus::Popup, window, cx)
 }
 
 /// Desktop menus match the Dock's popups in Automatic mode: glass even when their own window has none, and no glass while the Dock
@@ -480,7 +493,7 @@ pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut 
 pub fn show_on_desktop(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     use crate::dock::look;
     let glass = desktop_glass(crate::settings::glass_available(), look::plain(), look::popup_no_glass());
-    show_ex(menu, pos, Some(glass), false, false, None, 0., false, window, cx)
+    show_ex(menu, pos, Some(glass), false, false, None, 0., MenuFocus::Popup, window, cx)
 }
 
 /// Whether the desktop's menus ask for glass. A plain Dock ("Solid background", Performance mode) starts none for its popups, and a
@@ -493,20 +506,20 @@ fn desktop_glass(available: bool, plain: bool, popup_no_glass: bool) -> bool {
 /// A menu of the Alt+Tab switcher: on glass in Automatic mode, even when its own window has no glass.
 #[cfg(windows)]
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., false, window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., MenuFocus::Popup, window, cx)
 }
 
 /// [`show_on_glass`] without taking the foreground: while Alt is held, the hooked switcher
 /// never activates, so a focused menu would steal the foreground from whatever is behind it.
 #[cfg(windows)]
 pub fn show_on_glass_passive(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., true, window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., MenuFocus::Passive, window, cx)
 }
 
 /// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
 /// the usual width would cut short. Its submenus are as wide.
 pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, width, false, window, cx)
+    show_ex(menu, pos, None, false, false, None, width, MenuFocus::Popup, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,7 +531,7 @@ fn show_ex(
     original_icons: bool,
     hold: Option<&'static str>,
     min_w: f32,
-    passive: bool,
+    focus: MenuFocus,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
@@ -568,7 +581,7 @@ fn show_ex(
     }
 
     let waiting = has_shell_row(&view.read(cx).root) || view.read(cx).held.contains_key("more");
-    let state = HostState { main, view: view.clone(), restore, waiting, popup: false, passive, wins: Default::default(), on_dismiss: Default::default() };
+    let state = HostState { main, view: view.clone(), restore, waiting, popup: false, focus, wins: Default::default(), on_dismiss: Default::default() };
     if waiting {
         // A worker's answer can already be in hand while the menu still has only our rows. Creating the window now would
         // show that short menu for one frame, then open another one higher up the screen (issue 1998).
@@ -585,7 +598,7 @@ fn show_ex(
                 cx.set_global(Host(None));
                 let dismissed = state.on_dismiss.clone();
                 let shown = main.update(cx, |_, window, cx| {
-                    let show = state.passive || !active || window.is_window_active();
+                    let show = state.focus == MenuFocus::Passive || !active || window.is_window_active();
                     if show {
                         present_menu(state, window, cx);
                     }
@@ -618,9 +631,14 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
         let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
         let display = crate::theme::popup_display(window, cx);
         let wins = state.wins.clone();
-        view.update(cx, |m, _| {
+        view.update(cx, |m, cx| {
             let late_shell = m.first_shell.take().is_some();
-            m.popup = Some(PopupState { anchor, area, display, wins, late_shell });
+            let owner_watch = (state.focus == MenuFocus::Owner).then(|| observe_lost(window, cx, |_, window, cx| {
+                if host(cx).is_some_and(|h| h.view.entity_id() == cx.entity_id()) {
+                    close_inner(false, window, cx);
+                }
+            }));
+            m.popup = Some(PopupState { anchor, area, display, wins, late_shell, _owner_watch: owner_watch });
         });
         state.popup = true;
         cx.set_global(Host(Some(state.clone())));
@@ -633,6 +651,10 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
                 }
             })
             .detach();
+            if state.focus == MenuFocus::Owner {
+                window.focus(&view.read(cx).focus.clone(), cx);
+                window.refresh();
+            }
             watch_orphan(view, cx);
             return;
         }
@@ -641,7 +663,7 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
         view.update(cx, |m, _| m.popup = None);
         state.popup = false;
     }
-    let passive = state.passive;
+    let passive = state.focus == MenuFocus::Passive;
     cx.set_global(Host(Some(state)));
     if !passive {
         window.focus(&view.read(cx).focus.clone(), cx);
@@ -692,7 +714,7 @@ pub fn highlight(view: &Entity<MenuView>, ix: usize, cx: &mut App) {
 /// The open in-window menu, if it belongs to `window` (the workspace paints it as its top layer).
 pub fn current(window: &Window, cx: &App) -> Option<Entity<MenuView>> {
     let h = host(cx)?;
-    (!h.waiting && !h.popup && h.main == window.window_handle()).then_some(h.view)
+    (!h.waiting && h.focus.owner_layer(h.popup) && h.main == window.window_handle()).then_some(h.view)
 }
 
 /// The screen rectangle of a window of ours (device px); `None` when it is gone.
@@ -844,7 +866,7 @@ fn watch_orphan(view: Entity<MenuView>, cx: &mut App) {
                         rects.len() == wins.len() && !rects.iter().any(|r| r.contains(c.0, c.1))
                     });
                 // (a screenshot is being taken: the overlay is in front and the user drags over it, see `capture_in_front`)
-                if menu_put_away(h.passive, outside, front_is_ours(), opened.elapsed().as_millis() as u64) && !capture_in_front() {
+                if menu_put_away(h.focus == MenuFocus::Passive, outside, front_is_ours(), opened.elapsed().as_millis() as u64) && !capture_in_front() {
                     log::info!("menu: put away by its watch (it was not the window in front)");
                     let _ = h.main.update(cx, |_, window, cx| close_inner(false, window, cx));
                     return false;
@@ -903,13 +925,19 @@ fn close_inner(restore_window: bool, window: &mut Window, cx: &mut App) {
         return;
     }
     if !h.popup {
-        if !h.passive {
+        if h.focus != MenuFocus::Passive {
             if let Some(f) = h.restore {
                 window.focus(&f, cx);
             }
         }
         window.refresh();
         return;
+    }
+    if h.focus == MenuFocus::Owner && window.window_handle() == h.main {
+        if let Some(f) = &h.restore {
+            window.focus(f, cx);
+        }
+        window.refresh();
     }
     end_active_look(h.main, cx);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
@@ -924,7 +952,7 @@ fn close_inner(restore_window: bool, window: &mut Window, cx: &mut App) {
         if host(cx).is_some() {
             return;
         }
-        let passive = h.passive;
+        let passive = h.focus != MenuFocus::Popup;
         match after_close(restore_window, cx.active_window() == Some(h.main)) {
             // a passive menu never took the foreground, so closing it must not take it back
             // either: its owner is only refreshed, and brings itself to front when it chooses
@@ -974,7 +1002,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
         return;
     }
     let before: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
-    let passive = h.passive;
+    let passive = h.focus != MenuFocus::Popup;
     cx.set_global(Host(None));
     end_active_look(h.main, cx);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
@@ -985,7 +1013,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
             let _ = w.update(cx, |_, window, _| window.remove_window());
         }
         let _ = main.update(cx, |_, window, cx| {
-            if !passive {
+            if h.focus != MenuFocus::Passive {
                 if let Some(f) = &restore {
                     window.focus(f, cx);
                 }
@@ -1030,14 +1058,29 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
         let have: Vec<(AnyWindowHandle, LevelKey)> = pp.wins.borrow().clone();
         (wanted, have, m.dark, display, m.surface)
     };
-    let passive = host(cx).map(|h| h.passive).unwrap_or(false);
+    let focus = host(cx).map_or(MenuFocus::Popup, |h| h.focus);
+    let passive = focus != MenuFocus::Popup;
     let mut have = have;
-    // (only with no submenu beside it and not for a passive menu: the resize brings the window to the front. App-drawn glass is made
-    // for the size its window has.)
-    if have.len() == 1 && wanted.len() == 1 && !passive && !surface.glass() && grows_in_place(&have[0].1, &wanted[0]) {
-        // (`set_bounds` takes the whole window as it was made; `resize` would add the frame's pixels to it)
+    // App-drawn glass is made for the size its window has.
+    if have.len() == 1 && wanted.len() == 1 && focus != MenuFocus::Passive && !surface.glass() && grows_in_place(&have[0].1, &wanted[0]) {
         let bounds = wanted[0].bounds;
-        if have[0].0.update(cx, |_, window, _| window.set_bounds(bounds, None)).is_ok() {
+        let resized = have[0].0.update(cx, |_, window, cx| {
+            // set_bounds activates the menu when late Shell rows arrive (#619). Grow it outside the
+            // update so GPUI can receive the size change, keeping the same corner and width.
+            #[cfg(windows)]
+            if focus == MenuFocus::Owner {
+                let hwnd = crate::look::window::hwnd_of(window);
+                let Some(([l, t, r, b], _)) = rf_win::window::rect(hwnd) else { return false };
+                // Add just the difference, leaving Windows' invisible frame intact.
+                let pixels = |h: Pixels| (f32::from(h) * window.scale_factor()).round() as i32;
+                let grow = pixels(bounds.size.height) - pixels(have[0].1.bounds.size.height);
+                cx.spawn(async move |_| rf_win::window::place_quietly(hwnd, [l, t, r, b + grow])).detach();
+                return true;
+            }
+            window.set_bounds(bounds, None);
+            true
+        });
+        if resized.unwrap_or(false) {
             have[0].1 = wanted[0].clone();
         }
     }
@@ -2399,9 +2442,12 @@ impl MenuView {
     }
 }
 
-impl Render for MenuView {
-    /// The in-window fallback (popup mode renders through `LevelView`s instead).
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MenuView {
+    fn panels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // With list popups the owner only needs the keyboard and click-away layer (#619).
+        if self.popup.is_some() {
+            return Vec::new();
+        }
         let p = Palette::for_window(window);
         // (not the whole surface: on Wayland the window's shadow is part of it, and a menu at the bottom edge lost its last row
         // there. The panels are children of the content, so its corner is taken off their places.)
@@ -2440,6 +2486,13 @@ impl Render for MenuView {
         if self.any_glide_busy() {
             window.request_animation_frame();
         }
+        panels
+    }
+}
+
+impl Render for MenuView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panels = self.panels(window, cx);
         div()
             .id("menu-layer")
             .absolute()
@@ -2790,6 +2843,17 @@ mod tests {
         assert!(!should_reactivate_menu_owner(false, &[1u64, 2], &[1, 3], false), "new window opened: keep focus on it");
         assert!(!should_reactivate_menu_owner(false, &[1u64], &[1], true), "a passive menu's owner is never brought to the foreground, even when nothing changed");
         assert!(!should_reactivate_menu_owner(false, &[1u64, 2], &[1], true), "a passive menu's owner stays behind the program in front");
+    }
+
+    #[test]
+    fn only_list_popups_keep_the_keyboard_layer_in_the_owner() {
+        use super::MenuFocus::*;
+        assert!(Owner.owner_layer(true));
+        assert!(!Passive.owner_layer(true));
+        assert!(!Popup.owner_layer(true));
+        for mode in [Owner, Passive, Popup] {
+            assert!(mode.owner_layer(false));
+        }
     }
 
     #[test]
