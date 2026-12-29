@@ -49,6 +49,8 @@ final class ServerStatus {
             // a later probe of the same server replaces this one's answer
             guard let self, self.probes[key] === c else { return }
             self.probes[key] = nil
+            // Local Network access denied says nothing about the server: no mark
+            let ok = ok || c.currentPath?.unsatisfiedReason == .localNetworkDenied
             c.cancel()
             let changed = ok ? self.offline.remove(key) != nil : self.offline.insert(key).inserted
             if changed { NotificationCenter.default.post(name: .rfServersChanged, object: nil) }
