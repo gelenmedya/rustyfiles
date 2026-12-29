@@ -84,6 +84,7 @@ fn filetime_ms(ft: FILETIME) -> i64 {
 /// An item that was listed before is found by the ID list kept for it (see [`ID_LISTS`]) before any walk.
 pub(crate) fn bind(parsing: &str) -> anyhow::Result<IShellItem> {
     ensure_com();
+    crate::fileops::refuse_look_alike(std::path::Path::new(parsing))?;
     let target = parsing.trim();
     match by_name(target) {
         Ok(item) => Ok(item),
@@ -146,6 +147,15 @@ fn remember(item: &IShellItem, parsing: &str) {
 fn by_id_list(parsing: &str) -> Option<IShellItem> {
     let id = ID_LISTS.lock().as_ref()?.get(parsing)?.to_vec();
     unsafe { SHCreateItemFromIDList(id.as_ptr() as *const ITEMIDLIST) }.ok()
+}
+
+/// A portable device's item as it was listed; `None` for any other name, or one that was not listed yet.
+///
+/// WHY NOT BY NAME FIRST, as [`bind`] does: the device's folder can only look a name up among everything it holds, and the phone answers
+/// one request at a time. Opened first, a DCIM folder of an Android phone got no picture at all within the limit, and then the whole
+/// phone was left alone (issue 4916). The listing that put the item on the screen has kept its ID list already.
+pub(crate) fn listed_on_device(parsing: &str) -> Option<IShellItem> {
+    device_of(parsing).and_then(|_| by_id_list(parsing))
 }
 
 fn by_name(parsing: &str) -> windows::core::Result<IShellItem> {
@@ -496,6 +506,7 @@ fn folder_and_name(parsing: &str) -> Option<(&str, &str)> {
 /// incorrect (0x80070057)": the copy and the menu asked the shell by the name only, which issue 49 found the portable-device folder
 /// refuses). The caller frees it with `CoTaskMemFree`.
 pub(crate) fn id_list(parsing: &str) -> anyhow::Result<*mut ITEMIDLIST> {
+    crate::fileops::refuse_look_alike(std::path::Path::new(parsing))?;
     ensure_com();
     let w = crate::wide::shell_name(parsing.trim());
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();

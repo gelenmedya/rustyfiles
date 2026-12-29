@@ -863,7 +863,7 @@ impl RecycleView {
                 if v.activity.blocked() {
                     return;
                 }
-                // (a full bin takes many seconds, and with only its buttons grey the page looked as if nothing had begun, issue 6976)
+                // (issue 6976: busy only greys the buttons, so say what is happening until the report replaces it)
                 v.status = Some((t!("Geri Dönüşüm Kutusu boşaltılıyor…").to_string(), false));
                 v.activity.busy = true;
                 // (asked already: no Windows dialog, no progress window; verify counts before/after off the UI thread, issue 5160)
@@ -1465,7 +1465,7 @@ impl Render for RecycleView {
                                         }
                                     }),
                                 )
-                                .child(name_cell(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&it.name)), this.name_width))
+                                .child(name_cell(crate::rtl::cut_name(div().overflow_hidden().whitespace_nowrap(), crate::rtl::display_text(&it.name)), this.name_width))
                                 .child(
                                     div()
                                         .w(px(this.location_width))

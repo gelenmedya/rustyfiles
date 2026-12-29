@@ -212,8 +212,54 @@ impl Viewer for VideoViewer {
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
     }
+    fn menu_reaches(&mut self, bottom: Pixels, cx: &mut App) {
+        if let Some(v) = &self.view {
+            v.update(cx, |v, _| v.menu_bottom = bottom);
+        }
+    }
+    fn keys(&self, cx: &App) -> Vec<&'static str> {
+        // (the letters of video editors and web players; the arrows stay the list's)
+        if self.view.as_ref().is_some_and(|v| v.read(cx).failed.is_none()) { vec!["k", "p", "j", "l"] } else { Vec::new() }
+    }
+    fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        if mods.modified() {
+            return false;
+        }
+        let Some(view) = &self.view else { return false };
+        view.update(cx, |v, cx| {
+            match key {
+                "k" | "p" => v.toggle_play(cx),
+                "j" => v.jump_by(-10.0, cx),
+                "l" => v.jump_by(10.0, cx),
+                _ => return false,
+            }
+            // the controls come up, as with the pointer: they say what the key did
+            v.show_controls(cx);
+            true
+        })
+    }
     fn cleanup(&mut self) {
         self.view = None;
+    }
+}
+
+/// The rectangle of the video's own window while a menu reaches down to `menu` (all in screen pixels): it starts below the menu,
+/// which it would cover otherwise. The picture gets smaller for that long and plays on.
+fn below_menu(mut rect: [i32; 4], menu: i32) -> [i32; 4] {
+    rect[1] = rect[1].max(menu).min(rect[3] - 1);
+    rect
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::below_menu;
+
+    #[test]
+    fn the_videos_own_window_makes_room_for_the_menu() {
+        let rect = [100, 40, 500, 300];
+        assert_eq!(below_menu(rect, 150), [100, 150, 500, 300]);
+        assert_eq!(below_menu(rect, 30), rect, "the menu ends above the picture");
+        assert_eq!(below_menu(rect, 400), [100, 299, 500, 300], "a window lower than its menu");
     }
 }
 
@@ -302,6 +348,24 @@ fn sink() -> Box<dyn AudioSink> {
     })
 }
 
+/// Where the next jump starts: at the last one's target while the player has not told of it yet (`pos` is up to 250 ms old, and two
+/// quick presses went forward by one).
+fn jump_from(last: Option<(f64, Duration)>, pos: f64) -> f64 {
+    last.filter(|(_, ago)| *ago < SEEK_HOLD).map_or(pos, |(target, _)| target)
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::{Duration, jump_from};
+
+    #[test]
+    fn quick_jumps_add_up() {
+        assert_eq!(jump_from(Some((14.0, Duration::from_millis(100))), 4.0), 14.0, "the player still says 4 s");
+        assert_eq!(jump_from(Some((14.0, Duration::from_secs(3))), 17.0), 17.0, "long ago: from where it is now");
+        assert_eq!(jump_from(None, 4.0), 4.0);
+    }
+}
+
 fn clock(t: f64) -> String {
     let t = t.max(0.0) as u64;
     if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
@@ -331,10 +395,14 @@ pub struct MediaView {
     looping: bool,
     controls: bool,
     hovered_controls: bool,
+    /// The pointer is on the timeline (its handle shows).
+    over_bar: bool,
     bar: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where this view is in the window (below the title bar when that is not an overlay): the
     /// video's own window goes inside it, never over the title bar.
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// How far down the window its open "More" menu reaches, 0 when it is closed ([`Viewer::menu_reaches`]).
+    menu_bottom: Pixels,
     meta: Vec<(&'static str, String)>,
     cover: Option<Arc<RenderImage>>,
     /// The track's loudness along its length (0..1, [`WAVE_BARS`] of them): the music view's timeline. Empty until read (or for a
@@ -395,6 +463,7 @@ impl MediaView {
             looping,
             controls: true,
             hovered_controls: false,
+            over_bar: false,
             bar: Default::default(),
             area: Default::default(),
             meta: Vec::new(),
@@ -412,6 +481,7 @@ impl MediaView {
             rd_fallback: None,
             rd_opening: false,
             rd_rect: None,
+            menu_bottom: px(0.),
             rd_state: None,
             want_fullscreen: false,
             scrub: None,
@@ -544,6 +614,10 @@ impl MediaView {
                 }
                 v.rd_state = Some(st);
                 for e in events {
+                    // (a press on the picture, which is in the video's own window)
+                    if matches!(e, rd_video::WindowEvent::Click | rd_video::WindowEvent::DoubleClick) {
+                        crate::look::app::pointer_used();
+                    }
                     match e {
                         // the popup swallows the pointer, so what the viewer's own root does for the
                         // other routes (click plays, double click is fullscreen, the wheel is the
@@ -705,6 +779,10 @@ impl MediaView {
             use futures::StreamExt;
             use rf_win::preview_host::MediaEvent;
             while let Some(e) = rx.next().await {
+                // (a press on the picture, which is in the video's own window)
+                if matches!(e, MediaEvent::Playing(_) | MediaEvent::DoubleClick) {
+                    crate::look::app::pointer_used();
+                }
                 let alive = this.update(cx, |v, cx| {
                     match e {
                         // the button follows at once (the state is otherwise polled)
@@ -714,6 +792,9 @@ impl MediaView {
                             }
                         }
                         MediaEvent::DoubleClick => v.want_fullscreen = true,
+                        // (not of the file shown before this one)
+                        MediaEvent::Failed(path) if path == v.path => v.mf_failed(),
+                        MediaEvent::Failed(_) => {}
                     }
                     cx.notify();
                 });
@@ -737,11 +818,7 @@ impl MediaView {
                 v.mf_state = st;
                 // Media Foundation de açamadıysa (süre gelmedi): oynatıcı kapanır, açıklama gösterilir
                 if v.failed.is_none() && v.opened_at.elapsed() > v.mf_wait && st.is_none_or(|s| s.duration <= 0.0) {
-                    v.failed = Some(t!("Bu biçim desteklenmiyor (ne FilmCraft ne de Windows çözebildi)").to_string());
-                    v.mf = false;
-                    v.video = false;
-                    rf_win::preview_host::detach_for_hide();
-                    rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+                    v.mf_failed();
                 }
                 cx.notify();
                 v.failed.is_some()
@@ -750,6 +827,18 @@ impl MediaView {
                 break;
             }
         }));
+    }
+
+    /// Windows does not play the file either: its player goes and the window says so.
+    fn mf_failed(&mut self) {
+        if self.failed.is_some() {
+            return;
+        }
+        self.failed = Some(t!("Bu biçim desteklenmiyor (ne FilmCraft ne de Windows çözebildi)").to_string());
+        self.mf = false;
+        self.video = false;
+        rf_win::preview_host::detach_for_hide();
+        rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
     }
 
     fn arm_hide(&mut self, cx: &mut Context<Self>) {
@@ -823,8 +912,10 @@ impl MediaView {
     }
 
     /// The button is up: the player goes to where the drag ended and plays on if it was playing.
-    fn end_scrub(&mut self, cx: &mut Context<Self>) {
+    fn end_scrub(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(f) = self.scrub.take() else { return };
+        // (hover is not reported during the drag, only after the next picture: the handle would go out for it)
+        self.over_bar = self.bar.get().is_some_and(|b| b.contains(&pointer));
         if self.scrub_sent.take().is_none_or(|(sent, _)| sent != f) {
             self.seek_fraction(f);
         }
@@ -915,6 +1006,9 @@ impl MediaView {
             .items_center()
             .text_color(fg)
             .text_xs()
+            // (whatever was used last: GPUI's plain hover is off after every key press, and a held Space
+            // sends them all the time)
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|v, h: &bool, _, _| v.hovered_controls = *h))
             // A press on the controls stops here. The picture behind them toggles play on every
             // press: reaching it, a click on the pause button paused on the press and played
@@ -934,7 +1028,13 @@ impl MediaView {
                         let bar = bar.clone();
                         canvas(move |b, _, _| bar.set(Some(b)), |_, _, _, _| {}).absolute().size_full()
                     })
-                    .group("media-seek")
+                    // (not `group_hover`: with Space held the handle went out at every key repeat and came
+                    // back at every move of the mouse)
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|v, h: &bool, _, cx| {
+                        v.over_bar = *h;
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .relative()
@@ -953,7 +1053,7 @@ impl MediaView {
                                     .size(px(12.))
                                     .rounded_full()
                                     .bg(fg)
-                                    .when(!scrubbing, |d| d.opacity(0.).group_hover("media-seek", |s| s.opacity(1.))),
+                                    .when(!scrubbing && !self.over_bar, |d| d.opacity(0.)),
                             ),
                     )
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
@@ -970,14 +1070,14 @@ impl MediaView {
                             return;
                         }
                         if ev.event.pressed_button != Some(MouseButton::Left) {
-                            v.end_scrub(cx);
+                            v.end_scrub(ev.event.position, cx);
                             return;
                         }
                         let b = ev.bounds;
                         v.scrub_to((f32::from(ev.event.position.x - b.origin.x) / f32::from(b.size.width).max(1.0)) as f64, cx);
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, cx| v.end_scrub(cx)))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, cx| v.end_scrub(cx))),
+                    .on_mouse_up(MouseButton::Left, cx.listener(|v, ev: &MouseUpEvent, _, cx| v.end_scrub(ev.position, cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|v, ev: &MouseUpEvent, _, cx| v.end_scrub(ev.position, cx))),
             )
             .when(!self.mf, |d| {
                 d.child(btn("media-loop", L::RotateCw, self.looping).on_click(cx.listener(|v, _, _, cx| {
@@ -1023,6 +1123,28 @@ impl Render for MediaView {
                 .p_4()
                 .child(div().text_color(p.text).child(t!("Bu dosya oynatılamıyor")))
                 .child(div().text_xs().text_color(p.text_secondary).child(e.clone()))
+                // (not for a file still being downloaded: what is shown is HyperDownload's stream, no file another program could open)
+                .children(crate::look::stream::parse(&self.path).is_none().then(|| {
+                    div()
+                        .id("media-open-outside")
+                        .mt_2()
+                        .px_3()
+                        .py_1p5()
+                        .rounded(crate::theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_sm()
+                        .text_color(p.text)
+                        .hover(|s| s.bg(p.hover))
+                        .active(|s| s.bg(p.pressed))
+                        // (a press here is not the start of dragging the file out of the preview)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(t!("Varsayılan programla aç"))
+                        .on_click(cx.listener(|v, _, window, _| {
+                            crate::look::window::open_as_usual(v.path.clone());
+                            window.remove_window();
+                        }))
+                }))
                 .into_any_element();
         }
         if !self.video {
@@ -1057,11 +1179,15 @@ impl Render for MediaView {
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| {
                 // a drag of the timeline whose button-up never arrived
                 if v.scrub.is_some() && ev.pressed_button != Some(MouseButton::Left) {
-                    v.end_scrub(cx);
+                    v.end_scrub(ev.position, cx);
                 }
                 v.show_controls(cx);
             }))
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| {
+                // (the wheel held and moved is no turn of it: the volume stays)
+                if rf_ui::wheel_pan::sending() {
+                    return;
+                }
                 let dy = match ev.delta {
                     ScrollDelta::Pixels(p) => f32::from(p.y) / 100.0,
                     ScrollDelta::Lines(l) => l.y / 3.0,
@@ -1090,6 +1216,12 @@ impl Render for MediaView {
             ((wx + (aw + dw) / 2.0) * scale) as i32,
             ((wy + (ah - 48.0 + dh.min(ah - 48.0)) / 2.0) * scale) as i32,
         ];
+        let rect = if self.menu_bottom > px(0.) {
+            // (and a little more, for the menu's shadow)
+            below_menu(rect, ((f32::from(window.bounds().origin.y) + f32::from(self.menu_bottom) + 6.0) * scale) as i32)
+        } else {
+            rect
+        };
         let area = self.area.clone();
         root = root.child(
             canvas(
@@ -1281,14 +1413,14 @@ impl MediaView {
                     return;
                 }
                 if ev.event.pressed_button != Some(MouseButton::Left) {
-                    v.end_scrub(cx);
+                    v.end_scrub(ev.event.position, cx);
                     return;
                 }
                 let b = ev.bounds;
                 v.scrub_to((f32::from(ev.event.position.x - b.origin.x) / f32::from(b.size.width).max(1.0)) as f64, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, cx| v.end_scrub(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, cx| v.end_scrub(cx)));
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, ev: &MouseUpEvent, _, cx| v.end_scrub(ev.position, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|v, ev: &MouseUpEvent, _, cx| v.end_scrub(ev.position, cx)));
         let hover = p.hover;
         let quiet = p.text_secondary;
         let small = move |id: &'static str, icon: L, on: bool| {
@@ -1387,11 +1519,12 @@ impl MediaView {
             .into_any_element()
     }
 
-    /// Back or forward by `by` seconds (the music view's buttons).
+    /// Back or forward by `by` seconds (the music view's buttons, J and L).
     fn jump_by(&mut self, by: f64, cx: &mut Context<Self>) {
         let (_, pos, dur) = self.play_state();
         if dur > 0.0 {
-            self.seek_fraction(((pos + by) / dur).clamp(0.0, 1.0));
+            let from = jump_from(self.seek_hold.map(|(f, at)| (f * dur, at.elapsed())), pos);
+            self.seek_fraction(((from + by) / dur).clamp(0.0, 1.0));
             cx.notify();
         }
     }

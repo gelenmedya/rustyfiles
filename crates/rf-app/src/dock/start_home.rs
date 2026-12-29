@@ -92,6 +92,8 @@ impl StartView {
     /// When the panel is hidden: the pictures that stay in the cache (see [`keep_icon_on_hide`]); evicted pictures are retired from
     /// GPUI's sprite atlas.
     pub(super) fn trim_icons_on_hide(&mut self, cx: &mut Context<Self>) {
+        // Let icons that exhausted retries during a transient shell stall try again on next open.
+        self.icons.forget_missing();
         let now: std::collections::HashSet<String> = self.recs.iter().filter_map(|e| if let Source::File(p) = &e.pick.source { Some(rec_key(p)) } else { None }).collect();
         let evicted = self.icons.retain_returning(|k| keep_icon_on_hide(k, &now));
         super::super::tray_strip::retire(evicted, cx);
@@ -291,7 +293,7 @@ impl StartView {
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .child(icon)
             // the name under the icon: up to two centred lines
-            .child(div().w_full().h(px(30.)).px(px(6.)).text_size(px(12.)).line_height(px(15.)).text_center().line_clamp(2).child(app.name.clone()))
+            .child(div().w_full().h(px(30.)).px(px(6.)).text_size(px(12.)).line_height(px(15.)).text_center().line_clamp(2).text_ellipsis().child(app.name.clone()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.click_allowed() {
                     this.launch_app(a1.clone(), cx)
@@ -312,7 +314,7 @@ impl StartView {
         if let Some(f) = self.folder_at(i).cloned() {
             return Some(self.folder_tile(i, &f, pal, theme, cx));
         }
-        let app = self.pin_cells.get(i).and_then(|&a| self.apps.get(a)).cloned()?;
+        let app = self.pin_cells.get(i).and_then(|&a| self.pin_apps.get(a)).cloned()?;
         Some(self.pin_tile(i, &app, pal, theme, cx))
     }
 
