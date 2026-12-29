@@ -481,12 +481,9 @@ fn find_bookmark_files() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for browser in ["Google\\Chrome", "Microsoft\\Edge"] {
         let root = local.join(browser).join("User Data");
-        // the profiles the browser knows (Local State → profile.info_cache), else Default
-        let profiles: Vec<String> = std::fs::read(root.join("Local State"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            .and_then(|v| v.pointer("/profile/info_cache").and_then(|c| c.as_object()).map(|o| o.keys().cloned().collect()))
-            .unwrap_or_else(|| vec!["Default".to_string()]);
+        let profiles = active_bookmark_profiles(
+            std::fs::read(root.join("Local State")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).as_ref(),
+        );
         for p in profiles {
             let f = root.join(p).join("Bookmarks");
             if f.is_file() {
@@ -495,6 +492,17 @@ fn find_bookmark_files() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The browser profile(s) whose bookmarks are searched: only the one the browser last used
+/// (`profile.last_used` in Local State), else `Default` (issue 7537). Other profiles stay out
+/// unless the user makes one the active profile in the browser.
+fn active_bookmark_profiles(local_state: Option<&serde_json::Value>) -> Vec<String> {
+    local_state
+        .and_then(|v| v.pointer("/profile/last_used").and_then(|p| p.as_str()))
+        .filter(|p| !p.is_empty())
+        .map(|p| vec![p.to_string()])
+        .unwrap_or_else(|| vec!["Default".to_string()])
 }
 
 fn collect_urls(node: &serde_json::Value, out: &mut Vec<Bookmark>) {
@@ -3099,7 +3107,7 @@ mod tests {
     }
 
     // (not `super::*`: gpui's own `test` attribute would come with it)
-    use super::{Bookmark, Section, Target, WebSearch, app_score, direct_web_url, drag_path, file_score, fold, index_query, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
+    use super::{Bookmark, Section, Target, WebSearch, active_bookmark_profiles, app_score, direct_web_url, drag_path, file_score, fold, index_query, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
 
     #[test]
     fn the_saved_list_of_apps_comes_back_as_it_was_and_a_broken_or_empty_one_is_no_list() {
@@ -3261,6 +3269,17 @@ mod tests {
             "other":{"type":"folder","children":[]},"synced":{"type":"folder","children":[]}},"version":1}"#;
         let b = parse_bookmarks(json);
         assert_eq!(b, vec![Bookmark { name: "GitHub".into(), url: "https://github.com/".into() }, Bookmark { name: "https://docs.rs/".into(), url: "https://docs.rs/".into() }]);
+    }
+
+    #[test]
+    fn only_the_browsers_last_used_profile_is_searched() {
+        let state: serde_json::Value = serde_json::from_str(r#"{"profile":{"info_cache":{"Default":{},"Profile 1":{},"Profile 2":{}},"last_used":"Profile 1"}}"#).unwrap();
+        assert_eq!(active_bookmark_profiles(Some(&state)), vec!["Profile 1".to_string()]);
+        // no Local State or no last_used: fall back to Default, not every cached profile
+        let no_last: serde_json::Value = serde_json::from_str(r#"{"profile":{"info_cache":{"Default":{},"Profile 1":{}}}}"#).unwrap();
+        assert_eq!(active_bookmark_profiles(Some(&no_last)), vec!["Default".to_string()]);
+        assert_eq!(active_bookmark_profiles(Some(&serde_json::json!({"profile":{"last_used":""}}))), vec!["Default".to_string()]);
+        assert_eq!(active_bookmark_profiles(None), vec!["Default".to_string()]);
     }
 
     #[test]
