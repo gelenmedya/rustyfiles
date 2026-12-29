@@ -60,7 +60,9 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
             .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
             .when(!on, |d| d.bg(p.hover).hover(|s| s.bg(p.pressed)))
             .child(Icon::new(icon).size(icon::XL))
-            .child(label.to_string())
+            // (a long name in some languages, Russian "Подробности", wrapped inside the 68 px tile and its last letter
+            // hung below the tile, issue 7699: the name stays on one line and is cut with an ellipsis instead)
+            .child(div().w_full().px_1().text_center().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label.to_string()))
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |v, cx| v.set_layout(m, st, cx));
                 window.refresh();
