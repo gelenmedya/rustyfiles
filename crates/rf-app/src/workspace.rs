@@ -1132,6 +1132,9 @@ pub struct Workspace {
     /// The saved session this window holds (opened from it, or saved under it): its name stands at the far left of the tabs, so the
     /// workspace is known at a glance (a Reddit suggestion, 2026-11-18). Shown only while a session of that name is saved.
     session_name: Option<String>,
+    /// The project whose tabs this window shows, while projects have tabs of their own ("" = outside the projects). `None`: tabs that are
+    /// kept for no project. One window at a time shows a project's tabs, so that no two write over each other's.
+    tabs_project: Option<String>,
     session_label_cache: Option<SessionLabelCache>,
     palette: Option<Entity<crate::command_palette::CommandPalette>>,
     dialog: Option<AnyView>,
@@ -2425,7 +2428,7 @@ pub(crate) fn windows_to_save(cx: &mut App) -> Vec<crate::restart_windows::Saved
             let (tabs, panes, marks) = ws.session_now(cx);
             let session = crate::settings::NamedSession { name: ws.session_name.clone().unwrap_or_default(), tabs, panes, active: ws.active, marks };
             let (bounds, display) = placement.map_or((None, None), |p| (Some(p.bounds), p.display));
-            crate::restart_windows::SavedWindow { session, bounds, display }
+            crate::restart_windows::SavedWindow { session, project: ws.tabs_project.clone(), bounds, display }
         });
         out.extend(saved.ok());
     }
@@ -3653,6 +3656,9 @@ impl Workspace {
                     }
                 }
                 this.sidebar_open = s.sidebar_open;
+                if !crate::projects::keep_tabs(s) {
+                    this.tabs_project = None;
+                }
                 s.show_perf_info
             };
             this.sync_perf_badge_poll(show_perf_info, cx);
@@ -3827,6 +3833,7 @@ impl Workspace {
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
             session_name: None,
+            tabs_project: None,
             session_label_cache: None,
             palette: None,
             dialog: None,
@@ -3903,12 +3910,26 @@ impl Workspace {
             WindowStart::At(loc) => (Some(loc), None),
             WindowStart::RestoreAndAdd(loc) => (None, Some(loc)),
             WindowStart::Saved(w) => {
+                this.tabs_project = w.project.filter(|_| crate::projects::keep_tabs(&prefs));
                 saved = Some(w.session);
                 (None, None)
             }
         };
         if start.is_none() && saved.is_none() {
             saved = PENDING_NAMED.lock().unwrap().take();
+        }
+        // (the tabs of the open project, for a start that does not bring the last session back: they are there in a project whatever
+        // "When rustyfiles starts" says, or the start would lose them)
+        let mut project_tabs = None;
+        if start.is_none() && saved.is_none() && crate::projects::keep_tabs(&prefs) {
+            let continues = prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty();
+            let whose = if continues { prefs.session_project.clone() } else { Some(crate::projects::open_name(&prefs).to_string()) };
+            if let Some(whose) = whose.filter(|n| !this.project_shown_elsewhere(n, cx)) {
+                if !continues && !whose.is_empty() {
+                    project_tabs = crate::projects::tabs_of(&prefs, &whose).cloned();
+                }
+                this.tabs_project = Some(whose);
+            }
         }
         match (start, saved) {
             (Some(loc), _) => {
@@ -3925,6 +3946,11 @@ impl Workspace {
                 this.apply_marks(0, &named.marks);
                 let a = named.active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
+            }
+            (None, None) if project_tabs.is_some() => {
+                if let Some(tabs) = &project_tabs {
+                    this.replace_tabs(tabs, false, window, cx);
+                }
             }
             (None, None) if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
                 this.append_session_tabs(&prefs.session_tabs, &prefs.session_panes, window, cx);
@@ -4218,17 +4244,22 @@ impl Workspace {
             cx.default_global::<MainPlacements>().0.insert(window.window_handle().window_id(), placement.clone());
         }
         let (tabs, panes, marks) = self.session_now(cx);
+        let project = self.claim_project(cx);
         let used = self.tabs_used(cx);
         let active = self.active;
         let views: Vec<_> = self.tabs.iter().flat_map(|t| std::iter::once(&t.left).chain(t.right.as_ref())).cloned().collect();
         let places = views.iter().filter_map(|v| v.update(cx, |v, _| v.kept_place())).collect();
         cx.set_global(SessionScrolls(places));
         cx.update_global::<crate::settings::Settings, _>(|s, _| {
+            if let Some(name) = project.clone() {
+                crate::projects::put_tabs(s, crate::settings::NamedSession { name, tabs: tabs.clone(), panes: panes.clone(), active, marks: marks.clone() });
+            }
             s.session_tabs = tabs;
             s.session_panes = panes;
             s.session_tab_marks = marks;
             s.session_tab_used = used;
             s.session_active = active;
+            s.session_project = project;
             if let Some(placement) = placement {
                 placement.apply(s);
             }
@@ -5468,21 +5499,30 @@ impl Workspace {
     /// that were open, which go to the closed tabs (Ctrl+Shift+T brings them back).
     fn take_named_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(named) = cx.global::<crate::settings::Settings>().saved_sessions.iter().find(|s| s.name == name).cloned() else { return };
+        if self.replace_tabs(&named, true, window, cx) {
+            self.session_name = Some(named.name);
+        }
+    }
+
+    /// The tabs of `named` take the place of this window's, which go to the closed tabs with `to_closed`. False when `named` has none:
+    /// the window stays as it is.
+    fn replace_tabs(&mut self, named: &crate::settings::NamedSession, to_closed: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let old = self.tabs.len();
         self.append_session_tabs(&named.tabs, &named.panes, window, cx);
         if self.tabs.len() == old {
-            // (a session with no tab leaves the window as it is)
-            return;
+            return false;
         }
         for i in (0..old).rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            if to_closed {
+                self.closed.push(tab.view().read(cx).location().clone());
+            }
         }
         self.apply_marks(0, &named.marks);
         self.tab_scrolled_to = None;
-        self.session_name = Some(named.name.clone());
         let a = named.active.min(self.tabs.len() - 1);
         self.activate(a, window, cx);
+        true
     }
 
     fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -15719,18 +15759,24 @@ impl Render for Workspace {
         }
         // Keep the saved session current (so it survives a crash or forced shutdown).
         let (session, panes, marks) = self.session_now(cx);
-        let key = session_key(&session, &panes, &marks);
+        let project = self.claim_project(cx);
+        let mut key = session_key(&session, &panes, &marks);
+        key.extend(project.iter().map(|name| format!("\u{3}{name}")));
         if key != self.last_session && self.picker.is_none() {
             self.last_session = key;
             let used = self.tabs_used(cx);
             let active = self.active;
             cx.defer(move |cx| {
                 cx.update_global::<crate::settings::Settings, _>(|s, _| {
+                    if let Some(name) = project.clone() {
+                        crate::projects::put_tabs(s, crate::settings::NamedSession { name, tabs: session.clone(), panes: panes.clone(), active, marks: marks.clone() });
+                    }
                     s.session_tabs = session;
                     s.session_panes = panes;
                     s.session_tab_marks = marks;
                     s.session_tab_used = used;
                     s.session_active = active;
+                    s.session_project = project;
                 });
                 let snapshot = cx.global::<crate::settings::Settings>().clone();
                 snapshot.save_in_background(|_| {});

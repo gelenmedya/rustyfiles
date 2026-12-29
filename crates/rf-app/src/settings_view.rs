@@ -5923,6 +5923,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let recent = s.sidebar_recent;
     let groups_on = s.sidebar_groups_on;
     let projects_on = s.projects_on;
+    let projects_keep_tabs = s.projects_keep_tabs;
     let space = s.sidebar_drive_space;
     let bars = s.sidebar_drive_bars;
     let free = s.sidebar_drive_free;
@@ -5979,6 +5980,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                         crate::projects::open(s, None);
                         s.projects_on = !projects_on;
                     })
+                })),
+                sub(&pp, t!("Projeler sekmelerini hatırlasın"), Some(t!("Proje değiştirince o projede açık olan sekmeler ve bölmeler geri gelir")), switch("sb-projects-tabs", &pp, projects_keep_tabs, move |_, cx| {
+                    settings::update(cx, |s| s.projects_keep_tabs = !projects_keep_tabs)
                 })),
                 sub(&pp, t!("Sürücüler"), None, switch("sb-drives", &pp, shown("drives"), {
                     let on = shown("drives");

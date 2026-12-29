@@ -1401,6 +1401,12 @@ pub struct Settings {
     pub projects_outside_pinned: Option<Vec<PathBuf>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects_outside_groups: Vec<SidebarGroup>,
+    /// Each project has tabs of its own, which change with it (off by default).
+    pub projects_keep_tabs: bool,
+    /// The tabs put away for each project, under its name; "" = those outside the projects. The window that shows a project's tabs
+    /// writes them here as it writes the session. Not in [`Project`]: a list of open folders is private and is not exported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_tabs: Vec<NamedSession>,
     /// Sections of the Home page that are hidden: "quick", "drives", "devices", "tags",
     /// "network", "recent".
     pub home_hidden: Vec<String>,
@@ -1499,6 +1505,10 @@ pub struct Settings {
     /// When each of `session_tabs` was last in front, in seconds since 1970, so that a restart does not start
     /// `close_unused_tabs_hours` over (issue 4045). Empty while that is off.
     pub session_tab_used: Vec<u64>,
+    /// The project `session_tabs` are of ("" = outside the projects; `None`: of none), so that a restart does not take them for the
+    /// tabs of the project that happens to be open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_project: Option<String>,
     /// Sessions saved by name (the tab strip's menu: "Save session…", "Open session").
     pub saved_sessions: Vec<NamedSession>,
     /// User pins. `None` = the default known folders.
@@ -3108,6 +3118,8 @@ impl Default for Settings {
             project_open: None,
             projects_outside_pinned: None,
             projects_outside_groups: Vec::new(),
+            projects_keep_tabs: false,
+            project_tabs: Vec::new(),
             drive_place_icons: Vec::new(),
             home_hidden: Vec::new(),
             home_split_drives: false,
@@ -3137,6 +3149,7 @@ impl Default for Settings {
             session_panes: Vec::new(),
             session_tab_marks: Vec::new(),
             session_tab_used: Vec::new(),
+            session_project: None,
             session_active: 0,
             saved_sessions: Vec::new(),
             pinned: None,

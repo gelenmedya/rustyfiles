@@ -24,6 +24,8 @@ const KEPT_MS: i64 = 60 * 60 * 1000;
 #[serde(default)]
 pub(crate) struct SavedWindow {
     pub session: NamedSession,
+    /// The project its tabs are of (`Workspace::tabs_project`).
+    pub project: Option<String>,
     pub bounds: Option<[f32; 5]>,
     pub display: Option<(String, [f32; 2])>,
 }
@@ -116,6 +118,7 @@ mod tests {
     fn window(tabs: &[&str]) -> SavedWindow {
         SavedWindow {
             session: NamedSession { tabs: tabs.iter().map(|t| t.to_string()).collect(), active: tabs.len().saturating_sub(1), ..Default::default() },
+            project: Some("Farm".into()),
             bounds: Some([-1200., 40.5, 900., 600., 1.]),
             display: Some(("a-display".into(), [80., 40.5])),
         }

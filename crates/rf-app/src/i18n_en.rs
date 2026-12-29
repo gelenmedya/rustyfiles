@@ -4019,6 +4019,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Projeyi kaldır", "Remove project"),
     ("Yeni proje", "New project"),
     ("Projeler", "Projects"),
+    ("Projeler sekmelerini hatırlasın", "Projects remember their tabs"),
+    ("Proje değiştirince o projede açık olan sekmeler ve bölmeler geri gelir", "Brings back the tabs and split panes a project had open when you switch to it"),
     ("3B modeller", "3D models"),
     ("Seslerin dalga biçimi", "Sound waveforms"),
     ("Izgarada ses dosyalarının kutucuğunda, önizleme bölmesinde oynatıcının çubuğunda. Çalma açıkken dalga biçimi boyunca ilerleyerek seste ileri geri gidebilirsiniz.", "Shows waveforms on sound files in the grid and in the preview pane's player. With playing on, move the mouse along the waveform to skip through the sound."),
