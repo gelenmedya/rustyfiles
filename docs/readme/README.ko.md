@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>이 문서는 번역본입니다. 정확한 내용은 영어 <a href="../../README.md">README</a>를 참고하세요.</sub></p>
@@ -243,12 +244,12 @@ NTFS 변경 저널(관리자 권한 없이 읽습니다)이 어느 폴더가 바
 
 한 NVMe SSD에서 다른 NVMe SSD로(C:에서 E:로) 복사하며, 각 도구가 완료되었다고 알릴 때까지 잰 시간의 세 번 중앙값입니다.
 
-| | rustyfiles | 파일 탐색기 / Files(Windows 엔진) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+| | rustyfiles | 파일 탐색기 / Files(Windows 엔진) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 작은 파일 10,000개(40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 사진과 영상 150개(3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| 4.3 GB 파일 1개 | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| 작은 파일 10,000개를 DRAM 없는 SSD(exFAT)로 | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 작은 파일 10,000개(40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 사진과 영상 150개(3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| 4.3 GB 파일 1개 | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| 작은 파일 10,000개를 DRAM 없는 SSD(exFAT)로 | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 회전식 디스크(USB 케이스에 든 것 포함)에서는 rustyfiles도 파일 탐색기처럼 한 번에 파일 하나씩 복사합니다.
 
@@ -706,6 +707,7 @@ rustyfiles는 무료이며 앞으로도 무료입니다. 다음 분들이 [GitHu
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 감사의 말
 

@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>هذه ترجمة؛ والمرجع المعتمد هو ملف <a href="../../README.md">README</a> الإنجليزي.</sub></p>
@@ -246,12 +247,12 @@ UnRAR الرسمي (فك الترميز والتحقق من كل CRC، والأ�
 
 من قرص NVMe SSD إلى آخر (من C: إلى E:)، لكل أداة حتى تعلن انتهاءها، والوسيط من ثلاث تجارب:
 
-| | rustyfiles | مستكشف الملفات / Files (محرّك Windows) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+| | rustyfiles | مستكشف الملفات / Files (محرّك Windows) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 ملف صغير (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 صورة ومقطعًا (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| ملف واحد 4.3 GB | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| 10,000 ملف صغير إلى قرص SSD بلا DRAM (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 ملف صغير (40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 صورة ومقطعًا (3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| ملف واحد 4.3 GB | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| 10,000 ملف صغير إلى قرص SSD بلا DRAM (exFAT) | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 على قرص دوّار (ومنه ما هو في علبة USB) ينسخ rustyfiles ملفًا واحدًا في كل مرة، كما يفعل مستكشف الملفات.
 
@@ -695,6 +696,7 @@ rustyfiles مجاني وسيبقى مجانيًا. هؤلاء يدعمون عم�
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## شكر وتقدير
 

@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>Dies ist eine Übersetzung; maßgeblich ist die englische <a href="../../README.md">README</a>.</sub></p>
@@ -228,12 +229,12 @@ RAR lesen mit [rarchive](https://github.com/gelenmedya/rarchive), unserer eigene
 
 Von einer NVMe-SSD auf eine andere (C: nach E:), jedes Werkzeug bis zu dem Moment, in dem es „fertig“ meldet, Median aus drei Läufen:
 
-|  | rustyfiles | File Explorer / Files (Engine von Windows) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | File Explorer / Files (Engine von Windows) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 kleine Dateien (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 Fotos und Clips (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| Eine 4.3-GB-Datei | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| 10,000 kleine Dateien auf eine SSD ohne DRAM (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 kleine Dateien (40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 Fotos und Clips (3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| Eine 4.3-GB-Datei | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| 10,000 kleine Dateien auf eine SSD ohne DRAM (exFAT) | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 Auf einer Festplatte mit Magnetscheiben (auch in einem USB-Gehäuse) kopiert rustyfiles jeweils eine Datei nach der anderen, wie es der File Explorer tut.
 
@@ -545,6 +546,7 @@ rustyfiles ist kostenlos und bleibt es. Diese Menschen unterstützen die Arbeit 
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Danksagung
 

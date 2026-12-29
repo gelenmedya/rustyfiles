@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(rel("NUL").as_deref(), Some("_NUL"));
         assert_eq!(rel("con.txt").as_deref(), Some("_con.txt"));
         assert_eq!(rel(r"x\COM1").as_deref(), Some(r"x\_COM1"));
-        assert_eq!(rel("COM0").as_deref(), Some("COM0"));
+        assert_eq!(rel("COM0").as_deref(), Some("_COM0"));
         assert_eq!(rel("console.txt").as_deref(), Some("console.txt"));
         // nothing usable
         for none in ["", ".", r"\", "...", "  ", r".\."] {

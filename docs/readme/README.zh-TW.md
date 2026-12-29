@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>本文為譯文，以英文版 <a href="../../README.md">README</a> 為準。</sub></p>
@@ -220,12 +221,12 @@ rustyfiles 會保存本機磁碟的名稱索引，並從索引回答搜尋。在
 
 從一顆 NVMe SSD 複製到另一顆（C: 到 E:），每個工具都計時到它顯示完成為止，取三次的中位數：
 
-|  | rustyfiles | File Explorer / Files（Windows 的引擎） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | File Explorer / Files（Windows 的引擎） | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 個小檔案（40 MB） | **1.0 秒** | 17.0 秒 | **1.0 秒** | 5.1 秒 | 5.3 秒 |
-| 150 張照片與影片片段（3.3 GB） | **0.70 秒** | 1.32 秒 | 0.82 秒 | 0.98 秒 | 3.02 秒 |
-| 一個 4.3 GB 的檔案 | 1.53 秒 | 1.92 秒 | 1.66 秒 | **1.35 秒** | 3.41 秒 |
-| 10,000 個小檔案，複製到無 DRAM 的 SSD（exFAT） | 3.9 秒 | 44.9 秒 | **2.0 秒** | 32.5 秒 | 17.4 秒 |
+| 10,000 個小檔案（40 MB） | **1.0 秒** | 17.0 秒 | 3.0 秒 | 5.1 秒 | 5.3 秒 |
+| 150 張照片與影片片段（3.3 GB） | **0.70 秒** | 1.32 秒 | 1.11 秒 | 0.98 秒 | 3.02 秒 |
+| 一個 4.3 GB 的檔案 | 1.53 秒 | 1.92 秒 | 1.73 秒 | **1.35 秒** | 3.41 秒 |
+| 10,000 個小檔案，複製到無 DRAM 的 SSD（exFAT） | 3.9 秒 | 44.9 秒 | **3.6 秒** | 32.5 秒 | 17.4 秒 |
 
 在傳統硬碟上（包括 USB 外接盒中的），rustyfiles 與 File Explorer 一樣，一次只複製一個檔案。
 
@@ -544,6 +545,7 @@ rustyfiles 免費，並將一直免費。以下使用者透過 [GitHub Sponsors]
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 致謝
 

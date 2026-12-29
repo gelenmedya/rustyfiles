@@ -325,6 +325,15 @@ pub struct ExtractStats {
     pub skipped: u64,
 }
 
+/// What [`convert`] made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Converted {
+    /// The new archive.
+    pub path: PathBuf,
+    /// Links of the old one that are not in it: what they lead to is not in the archive, or it does not say.
+    pub links_left_out: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Zip,
@@ -690,7 +699,7 @@ fn own_name(stem: &str) -> Option<String> {
 fn windows_safe(comp: &str) -> String {
     let base = comp.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && matches!(base.as_bytes()[3], b'1'..=b'9'))
+        || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && matches!(base.as_bytes()[3], b'0'..=b'9'))
         || ((base.starts_with("COM") || base.starts_with("LPT")) && ["¹", "²", "³"].iter().any(|s| base[3..] == **s));
     if !reserved {
         return comp.to_string();
@@ -1873,6 +1882,9 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    // two jobs that end at once must not both find the name free
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if fs::symlink_metadata(to).is_ok() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -2422,14 +2434,15 @@ pub fn compress(
 
 /// Turns `archive` into a new archive of `format` beside it (the converter's step 1e: zip, 7z, tar.zst into one another), named after
 /// it (`photos.zip` -> `photos.7z`, `photos (2).7z` when that is taken: no file is ever replaced). Written to `<name>.rustyfiles.part`, renamed
-/// at the end. An archive with a password fails as its extraction does ([`PasswordError`]): it is not converted.
+/// at the end. An archive with a password fails as its extraction does ([`PasswordError`]): it is not converted. A symbolic link stays
+/// one; the second name of a file in a tar (a hard link) becomes a file with the same content, as when it is extracted.
 pub fn convert(
     archive: &Path,
     format: Format,
     level: u32,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
-) -> Result<PathBuf> {
+) -> Result<Converted> {
     convert::convert(archive, format, level, progress, cancelled)
 }
 
@@ -2455,14 +2468,12 @@ pub fn compress_with(
     let dest_archive = &*exact(dest_archive);
     let level = level.min(9);
     let volume = opts.volume_size.filter(|v| *v > 0);
-    let final_path = match volume {
-        Some(_) => unique_split_path(dest_archive),
-        None => unique_path(dest_archive, true),
-    };
-    let part_path = part_path(&final_path);
-    if let Some(parent) = final_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(parent) = dest_archive.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
+    // (held until the archive has its name or is gone: the part is named after it)
+    let (final_path, _writing) = claim_path(dest_archive, volume.is_some());
+    let part_path = part_path(&final_path);
     if volume.is_some() {
         volume::remove_leftover_parts(&final_path);
     }
@@ -2519,22 +2530,51 @@ pub fn compress_with(
     }
 }
 
-/// A free name for an archive that may be split: neither `x.zip` nor `x.zip.001` exists
-/// (`x (2).zip` and so on otherwise).
-fn unique_split_path(p: &Path) -> PathBuf {
+/// The archives this process is writing now, each by the name it is to have.
+static WRITING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Holds an archive's name for the job writing it; let go when dropped.
+pub(crate) struct Writing(PathBuf);
+
+impl Writing {
+    /// `None` when another job is writing an archive of that name.
+    fn claim(p: &Path) -> Option<Self> {
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        // one folder can be reached by several paths, and most disks take "A.zip" and "a.zip" for one name
+        let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join(p.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
+        let mut all = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        if all.contains(&key) {
+            return None;
+        }
+        all.push(key.clone());
+        Some(Writing(key))
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != self.0);
+    }
+}
+
+/// A free name for a new archive (`x (2).zip` and so on when `x.zip` is taken; for a `split` one neither `x.zip` nor `x.zip.001`
+/// may be there), which no other job is writing either: the file an archive is written into is named after it ([`part_path`]), and
+/// a second job of the same name took the first one's for a leftover, removed it and wrote its own there.
+pub(crate) fn claim_path(p: &Path, split: bool) -> (PathBuf, Option<Writing>) {
     let first = |p: &Path| {
         let mut s = p.as_os_str().to_os_string();
         s.push(".001");
         PathBuf::from(s)
     };
-    let free = |p: &Path| fs::symlink_metadata(p).is_err() && fs::symlink_metadata(first(p)).is_err();
-    if free(p) {
-        return p.to_path_buf();
-    }
+    let free = |p: &Path| fs::symlink_metadata(p).is_err() && (!split || fs::symlink_metadata(first(p)).is_err());
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, ext) = split_name(&name);
     let dir = p.parent().unwrap_or(Path::new(""));
-    (2..100_000u32).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|c| free(c)).unwrap_or_else(|| p.to_path_buf())
+    std::iter::once(p.to_path_buf())
+        .chain((2..100_000u32).map(|n| dir.join(format!("{stem} ({n}){ext}"))))
+        // (looked at once the name is held: the job that had it may have just finished, and its archive is there now)
+        .find_map(|c| Writing::claim(&c).filter(|_| free(&c)).map(|w| (c, Some(w))))
+        .unwrap_or_else(|| (p.to_path_buf(), None))
 }
 
 fn feed<'a, 'b>(item: &Item, ctx: &'a mut CompressCtx<'b>) -> Result<Feed<'a, 'b>> {
@@ -3308,6 +3348,8 @@ mod tests {
     fn device_names_keep_their_data() {
         assert_eq!(windows_safe("NUL"), "NUL_");
         assert_eq!(windows_safe("con.txt"), "con_.txt");
+        assert_eq!(windows_safe("COM0"), "COM0_");
+        assert_eq!(windows_safe("lpt0.txt"), "lpt0_.txt");
         assert_eq!(windows_safe("COM1.tar.gz"), "COM1_.tar.gz");
         assert_eq!(windows_safe("Console.txt"), "Console.txt");
         assert_eq!(windows_safe("COM10"), "COM10");
@@ -3331,7 +3373,7 @@ mod tests {
         compress(&[src.join("a.txt"), src.join("alt")], &zip, Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         fs::write(base.join("photos.7z"), b"already here").unwrap();
         let mut last = (0, 0);
-        let made = convert(&zip, Format::SevenZ, 5, &mut |p| last = (p.done_bytes, p.total_bytes), &|| false).unwrap();
+        let made = convert(&zip, Format::SevenZ, 5, &mut |p| last = (p.done_bytes, p.total_bytes), &|| false).unwrap().path;
         assert_eq!(made, base.join("photos (2).7z"), "the name that was taken is left alone");
         assert_eq!(fs::read(base.join("photos.7z")).unwrap(), b"already here");
         let mut names: Vec<String> = list(&made).unwrap().into_iter().map(|e| e.path.replace('\\', "/")).collect();
@@ -3479,7 +3521,7 @@ mod tests {
         assert_eq!(made.path, dir.join("a (3).zip"));
 
         let tar = dir.join("a (3).tar");
-        let converted = convert(&made.path, Format::Tar, 0, &mut |_| claim(&tar), &|| false).unwrap();
+        let converted = convert(&made.path, Format::Tar, 0, &mut |_| claim(&tar), &|| false).unwrap().path;
         assert_eq!(fs::read(&tar).unwrap(), b"taken");
         assert_eq!(converted, dir.join("a (3) (2).tar"));
         assert_eq!(list(&converted).unwrap()[0].path, "a.txt");
@@ -3626,6 +3668,60 @@ mod tests {
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&out);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The same item compressed twice at once: both wrote into `a.zip.rustyfiles.part`, so the one that ended first gave the
+    /// other's half-written archive its name, and stopping the other left it at that.
+    #[test]
+    fn two_archives_of_one_name_at_once_do_not_share_a_part() {
+        use std::sync::mpsc::{Sender, channel};
+        for volume in [None, Some(10_000u64)] {
+            for stop_second in [true, false] {
+                let root = make_tree();
+                let out = tmp("twice");
+                // a job that waits once it has begun to write; what it is sent says whether it is stopped
+                let job = |begun: Sender<()>| {
+                    let (go, wait) = channel::<bool>();
+                    let (root, dest) = (root.clone(), out.join("a.zip"));
+                    let run = std::thread::spawn(move || {
+                        let told = std::cell::Cell::new(None);
+                        let cancelled = || {
+                            if told.get().is_none() {
+                                begun.send(()).unwrap();
+                                told.set(Some(wait.recv().unwrap()));
+                            }
+                            told.get().unwrap()
+                        };
+                        let opts = CompressOptions { volume_size: volume, ..Default::default() };
+                        compress_with(&[root], &dest, Format::Zip, 0, &opts, &mut |_| {}, &cancelled)
+                    });
+                    (go, run)
+                };
+                let (begun, has_begun) = channel();
+                let (go1, first) = job(begun.clone());
+                has_begun.recv().unwrap();
+                let (go2, second) = job(begun);
+                has_begun.recv().unwrap();
+                go1.send(false).unwrap();
+                let made = first.join().unwrap().unwrap().path;
+                go2.send(stop_second).unwrap();
+                let second = second.join().unwrap();
+                let whole = |p: &Path| list(p).is_ok_and(|l| l.iter().filter(|e| !e.is_dir).count() == 4);
+                assert!(whole(&made), "{volume:?}, {stop_second}: the first is whole");
+                let mut names: Vec<String> = fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                names.sort();
+                if stop_second {
+                    assert!(second.unwrap_err().downcast_ref::<Cancelled>().is_some());
+                    assert!(names.iter().all(|n| n.starts_with("a.zip") && !n.ends_with(".part")), "{names:?}");
+                } else {
+                    let other = second.unwrap().path;
+                    assert!(other != made && whole(&other), "{volume:?}: the second is whole, under a name of its own ({other:?})");
+                    assert!(!names.iter().any(|n| n.ends_with(".part")), "{names:?}");
+                }
+                let _ = fs::remove_dir_all(&out);
+                let _ = fs::remove_dir_all(&root);
+            }
+        }
     }
 
     /// A part that a run which stopped halfway left in the folder being packed is not packed into the new archive.
@@ -4459,7 +4555,7 @@ mod tests {
                 assert_eq!(fs::read(out.join("last.txt")).unwrap(), b"last");
             };
             check(&arch, "as made");
-            check(&convert(&arch, Format::Zip, 1, &mut |_| {}, &|| false).unwrap(), "converted");
+            check(&convert(&arch, Format::Zip, 1, &mut |_| {}, &|| false).unwrap().path, "converted");
             create_dir(&arch, "", "new", &Options::default(), &mut |_| {}, &|| false).unwrap();
             delete(&arch, &["new".into()], &Options::default(), &mut |_| {}, &|| false).unwrap();
             check(&arch, "changed");
@@ -4942,6 +5038,46 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&out);
         }
+    }
+
+    /// Files with the same content, stored once by WinRAR, all come out, also when only a copy is asked for (issue 5153).
+    #[test]
+    fn rar_identical_files_stored_once() {
+        use rar::fixture::{Item, volume};
+        let out = tmp("rar-copies");
+        let arch = out.join("same.rar");
+        let copies = [
+            Item::File("d/first.txt", b"same text"),
+            Item::Copy("d/second.txt", "d/first.txt", 9),
+            Item::Copy("third.txt", "d/second.txt", 9),
+            Item::File("other.txt", b"other"),
+            // a name that is no member before it: not looked for on the disk
+            Item::Copy("outside.txt", "C:/Windows/win.ini", 9),
+        ];
+        fs::write(&arch, volume(&copies, 0, false)).unwrap();
+        let all = out.join("all");
+        let mut last = (0, 0);
+        let es = extract(&arch, &all, &mut |p| last = (p.done_bytes, p.total_bytes), &|| false).unwrap();
+        assert_eq!((es.files, es.bytes, last), (4, 32, (32, 32)));
+        for (name, text) in [("d/first.txt", "same text"), ("d/second.txt", "same text"), ("third.txt", "same text"), ("other.txt", "other")] {
+            assert_eq!(fs::read_to_string(all.join(name)).unwrap(), text, "{name}");
+        }
+        assert!(!all.join("outside.txt").exists());
+
+        // only copies: the member with the content is not written under its own name
+        let some = out.join("some");
+        let opts = Options { only: vec!["d/second.txt".into(), "third.txt".into()], ..Default::default() };
+        let es = extract_with(&arch, &some, &opts, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(es.files, 2);
+        assert_eq!(fs::read(some.join("d/second.txt")).unwrap(), b"same text");
+        assert_eq!(fs::read(some.join("third.txt")).unwrap(), b"same text");
+        assert!(!some.join("d/first.txt").exists());
+
+        // again over the first: nothing is overwritten
+        let es = extract(&arch, &all, &mut |_| {}, &|| false).unwrap();
+        assert_eq!((es.files, es.renamed), (4, 4));
+        assert_eq!(fs::read(all.join("third (2).txt")).unwrap(), b"same text");
+        let _ = fs::remove_dir_all(&out);
     }
 
     /// Members split across volumes (and an encrypted set) through rarchive, from a middle volume.

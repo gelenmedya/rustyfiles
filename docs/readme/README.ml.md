@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>ഇതൊരു പരിഭാഷയാണ്; ഇംഗ്ലീഷിലുള്ള <a href="../../README.md">README</a> ആണ് അടിസ്ഥാന രേഖ.</sub></p>
@@ -222,12 +223,12 @@ rustyfiles ലോക്കൽ ഡ്രൈവുകളിലെ പേരുക�
 
 ഒരു NVMe SSD-യിൽ നിന്ന് മറ്റൊന്നിലേക്ക് (C:-യിൽ നിന്ന് E:-യിലേക്ക്), ഓരോ ടൂളും പൂർത്തിയായതായി സൂചിപ്പിക്കുന്നത് വരെ, മൂന്ന് റണ്ണുകളുടെ മീഡിയൻ:
 
-|  | rustyfiles | ഫയൽ എക്സ്പ്ലോറർ / Files (Windows എഞ്ചിൻ) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | ഫയൽ എക്സ്പ്ലോറർ / Files (Windows എഞ്ചിൻ) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 ചെറിയ ഫയലുകൾ (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 ഫോട്ടോകളും ക്ലിപ്പുകളും (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| 4.3 GB-യുടെ ഒരു ഫയൽ | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| DRAM ഇല്ലാത്ത SSD-യിലേക്ക് (exFAT) 10,000 ചെറിയ ഫയലുകൾ | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 ചെറിയ ഫയലുകൾ (40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 ഫോട്ടോകളും ക്ലിപ്പുകളും (3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| 4.3 GB-യുടെ ഒരു ഫയൽ | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| DRAM ഇല്ലാത്ത SSD-യിലേക്ക് (exFAT) 10,000 ചെറിയ ഫയലുകൾ | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 കറങ്ങുന്ന ഡിസ്കുകളിൽ (USB എൻക്ലോഷറുകളിലും), ഫയൽ എക്സ്പ്ലോറർ പോലെ തന്നെ rustyfiles ഒരു സമയം ഒരു ഫയൽ വീതമാണ് പകർത്തുന്നത്.
 
@@ -591,6 +592,7 @@ rustyfiles സൗജന്യമാണ്, തുടർന്നും സൗജ
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## കടപ്പാട്
 

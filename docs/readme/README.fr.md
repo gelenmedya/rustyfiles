@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>Ceci est une traduction ; c'est le <a href="../../README.md">README</a> anglais qui fait foi.</sub></p>
@@ -231,12 +232,12 @@ vérification de chaque CRC, archives dans le cache de fichiers) :
 
 D'un SSD NVMe à un autre (C: vers E:), chaque outil jusqu'à ce qu'il indique avoir terminé, médiane de trois essais :
 
-|  | rustyfiles | Explorateur de fichiers / Files (moteur de Windows) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | Explorateur de fichiers / Files (moteur de Windows) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 petits fichiers (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 photos et clips (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| Un fichier de 4.3 GB | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| 10,000 petits fichiers vers un SSD sans DRAM (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 petits fichiers (40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 photos et clips (3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| Un fichier de 4.3 GB | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| 10,000 petits fichiers vers un SSD sans DRAM (exFAT) | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 Sur un disque à plateaux (y compris dans un boîtier USB), rustyfiles copie un fichier à la fois, comme l'Explorateur de fichiers.
 
@@ -548,6 +549,7 @@ rustyfiles est gratuit et le restera. Ces personnes soutiennent son développeme
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Remerciements
 

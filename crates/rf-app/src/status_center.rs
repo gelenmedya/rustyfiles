@@ -152,6 +152,8 @@ pub struct Ops {
     owner: Option<AnyWindowHandle>,
     /// The Acrylic popup could not be opened: draw the flyout inside the window instead.
     in_window: bool,
+    /// The bottom of the button the flyout opens under; `None`: the button of the shared address row.
+    under: Option<Pixels>,
     /// When the popup closed itself (focus left it): a click on the button right after must
     /// not reopen it.
     auto_closed: Option<Instant>,
@@ -234,7 +236,7 @@ impl Ops {
     }
 
     fn blank() -> Self {
-        Self { ops: Vec::new(), next: 1, open: false, unseen_failure: false, owner: None, in_window: false, auto_closed: None, busy_since: None, pulse: None, pulse_count: 0, all_done: None, done_epoch: 0, ticking: false, expanded: HashSet::new() }
+        Self { ops: Vec::new(), next: 1, open: false, unseen_failure: false, owner: None, in_window: false, under: None, auto_closed: None, busy_since: None, pulse: None, pulse_count: 0, all_done: None, done_epoch: 0, ticking: false, expanded: HashSet::new() }
     }
 
     /// Open or close the file-name list of operation `id` (clicked on its card, issue 296).
@@ -532,6 +534,7 @@ impl Ops {
     /// Opens the Status Center from a strip or card in `owner`.
     pub(crate) fn show_center(&mut self, owner: AnyWindowHandle, cx: &mut Context<Self>) {
         if !self.open {
+            self.under = None;
             self.toggle(owner, cx);
         }
     }
@@ -1251,9 +1254,10 @@ pub fn still_arriving(item: &std::path::Path) -> bool {
     made.is_some_and(|m| jobs.iter().any(|t| m + std::time::Duration::from_secs(1) >= *t))
 }
 
-/// [`transfer`] for Undo and Redo: it makes no undo record of its own, and the items in `names` arrive under those names.
-pub fn transfer_replayed(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, names: fileops::Names) {
-    transfer_inner(cx, kind, sources, dest, Some(names), None, None);
+/// [`transfer`] for Undo and Redo: it makes no undo record of its own but tells `job` what it did, and the items in the job's names
+/// arrive under those names.
+pub(crate) fn transfer_replayed(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, job: crate::undo::ReplayJob) {
+    transfer_inner(cx, kind, sources, dest, Some(job), None, None);
 }
 
 #[allow(clippy::type_complexity)]
@@ -1262,7 +1266,7 @@ fn transfer_inner(
     kind: Transfer,
     sources: Vec<std::path::PathBuf>,
     dest: std::path::PathBuf,
-    replay: Option<fileops::Names>,
+    replay: Option<crate::undo::ReplayJob>,
     after: Option<Box<dyn FnOnce(Vec<std::path::PathBuf>, &mut App)>>,
     paste_window: Option<AnyWindowHandle>,
 ) {
@@ -1325,7 +1329,7 @@ fn transfer_now(
     kind: Transfer,
     sources: Vec<std::path::PathBuf>,
     dest: std::path::PathBuf,
-    replay: Option<fileops::Names>,
+    replay: Option<crate::undo::ReplayJob>,
     after: Option<Box<dyn FnOnce(Vec<std::path::PathBuf>, &mut App)>>,
     paste_window: Option<AnyWindowHandle>,
 ) {
@@ -1440,7 +1444,15 @@ fn transfer_now(
         if queue_one && !_queue_slot.wait_turn(&t.cancel, || {
             (t.on_progress)(0, 0, Some(t!("Sırada bekliyor…").to_string()));
         }) {
+            if let Some(job) = replay {
+                job.not_begun();
+            }
             return Ok(false);
+        }
+        let (mut replay, mut sources) = (replay, sources);
+        let others = replay.as_mut().and_then(|job| job.leave_others(&mut sources));
+        if let Some(said) = others.clone().filter(|_| sources.is_empty()) {
+            return Err(anyhow::anyhow!(said));
         }
         let _arriving = Arriving::bringing(&dest, &rf_win::wide::long_names(&sources));
         // (a drop names items past 260 characters by their short names: the pane they leave is found by the real ones, issue 4924)
@@ -1449,7 +1461,7 @@ fn transfer_now(
         noted.note(kind, &touched, &dest);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
-        *t.names.lock().unwrap() = replay.unwrap_or_default();
+        *t.names.lock().unwrap() = replay.as_ref().map(|job| job.names.clone()).unwrap_or_default();
         // (asked before the move: afterwards a download is no longer in Downloads)
         let recent = if kind == Transfer::Move { crate::places::arrivals_under(&touched) } else { Vec::new() };
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
@@ -1485,11 +1497,22 @@ fn transfer_now(
             noted_recent.store(!pairs.is_empty(), Ordering::Relaxed);
         }
         *landed.lock().unwrap() = tops;
-        if record && !pairs.is_empty() {
-            *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
-            crate::undo::push(crate::undo::UndoOp::Transferred { kind, pairs });
+        let copies = std::mem::take(&mut *t.copies.lock().unwrap());
+        let (copied, went) = crate::undo::only_copied(pairs, &copies);
+        if let Some(job) = replay {
+            job.ended(went, copied, crate::undo::End::of(&r, &t));
+        } else {
+            for op in crate::undo::of_transfer(kind, went, copied) {
+                if let crate::undo::UndoOp::Transferred { pairs, .. } = &op {
+                    *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
+                }
+                crate::undo::push(op);
+            }
         }
-        r
+        match others {
+            Some(said) if matches!(r, Ok(true)) => Err(anyhow::anyhow!(said)),
+            _ => r,
+        }
     }, Some(on_done), paste_window);
     set_extras(cx, id, Some(words), Some(open_dest), record.then_some(mark));
     set_names(cx, id, &listed);
@@ -2118,7 +2141,9 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
     let spent = Arc::new(parking_lot::Mutex::new(Vec::<std::path::PathBuf>::new()));
     let spent2 = spent.clone();
     let (reread, noted) = reread_after();
+    let ask_password = crate::archive_view::password_asker(cx);
     let work = move |t: Arc<Tracker>| {
+        let mut prog = archive_progress(&t);
         // an archive inside another archive (issue 2973) is extracted from its copy and what
         // comes out lands beside the outer archive: its own place is inside that file
         use rf_archive::Place;
@@ -2128,7 +2153,7 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         let own_file = archive.exists();
         if !own_file {
             if let Some((outer, _)) = crate::archive_view::split_inside(&archive) {
-                if let Some(real) = crate::archive_view::member_file_with(&archive, &|| t.cancel.load(Ordering::Relaxed)) {
+                if let Some(real) = crate::archive_view::member_file(&archive, &|| t.cancel.load(Ordering::Relaxed), &mut prog) {
                     parent = outer.parent().map(|p| p.to_path_buf()).unwrap_or_default();
                     archive = real;
                 }
@@ -2138,7 +2163,14 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         if t.cancel.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let opts = crate::archive_view::options(&archive);
+        let opts = if own_file {
+            crate::archive_view::options(&archive)
+        } else {
+            match crate::archive_view::options_asking(&archive, &ask_password, &|| t.cancel.load(Ordering::Relaxed)) {
+                Some(opts) => opts,
+                None => return Ok(false),
+            }
+        };
         crate::archive_view::forget_if_not_remembered(&archive);
         let (into, place) = match &to {
             ExtractTo::Here => (parent.clone(), Place::Folder),
@@ -2153,7 +2185,6 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         // (the archive code makes plain calls: into `Studio Inc.` they would write into `Studio Inc` beside it)
         [&archive, &into].into_iter().try_for_each(|p| fileops::refuse_look_alike(p))?;
         let cancel = t.cancel.clone();
-        let mut prog = archive_progress(&t);
         let stop = || cancel.load(Ordering::Relaxed);
         let skipped = AtomicBool::new(false);
         let mut ask = |found: &[rf_archive::Clash]| {
@@ -2548,9 +2579,10 @@ pub fn convert_pictures(cx: &mut App, sources: Vec<std::path::PathBuf>, format: 
 /// Status Center entry; the files that could not be converted are said at the end, as for pictures.
 pub fn convert_archives(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_archive::Format) {
     let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), format.extension());
-    start(cx, title, move |t| {
+    start(cx, title.clone(), move |t| {
         let cancel = t.cancel.clone();
         let mut failed: Vec<(String, String)> = Vec::new();
+        let mut links = 0;
         let n = sources.len() as u64;
         for (i, source) in sources.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -2564,13 +2596,17 @@ pub fn convert_archives(cx: &mut App, sources: Vec<std::path::PathBuf>, format: 
                 (t.on_progress)(1000, done, Some(p.current));
             };
             match rf_archive::convert(source, format, 5, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
-                Ok(_) => {}
+                Ok(made) => links += made.links_left_out,
                 Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => return Ok(false),
                 Err(e) => {
                     log::warn!("convert to {}: {}: {e:#}", format.extension(), source.display());
                     failed.push((rf_core::history::display_name(source), format!("{e:#}")));
                 }
             }
+        }
+        // (the old archive is still needed then: said on the card, as what a document loses)
+        if links > 0 && let Some(retitle) = &t.retitle {
+            retitle(format!("{title} ({})", t!("yeni arşive alınamayan bağlantı: {n}").replace("{n}", &links.to_string())));
         }
         match failed.first() {
             Some((name, why)) => anyhow::bail!(
@@ -2741,7 +2777,7 @@ pub fn delete(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool) {
 /// What an operation works on, by name: the one item's name, or the first item's name and how many more ("photo1.jpg + 4 more").
 /// The cards said "1 item" or "5 items", which did not tell one running operation from another, nor what had just been deleted
 /// (issue 296). A long name is cut in its middle, so that its beginning and its extension stay.
-fn named(paths: &[std::path::PathBuf]) -> String {
+pub(crate) fn named(paths: &[std::path::PathBuf]) -> String {
     let Some(first) = paths.first() else { return crate::i18n::items(0) };
     let name = short_name(&rf_core::history::display_name(first), 44);
     match paths.len() - 1 {
@@ -2765,6 +2801,8 @@ pub(crate) enum DeleteHistory {
     Record,
     Ignore,
     Redo(crate::undo::RecycleReplay),
+    /// Undo of a copy: the copies go.
+    Undo(crate::undo::ReplayJob),
 }
 
 pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
@@ -2808,6 +2846,11 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
         }
     });
     let id = start_with_id(cx, title, move |t| {
+        let (mut history, mut paths) = (history, paths);
+        let others = if let DeleteHistory::Undo(job) = &mut history { job.leave_others(&mut paths) } else { None };
+        if let Some(said) = others.clone().filter(|_| paths.is_empty()) {
+            return Err(anyhow::anyhow!(said));
+        }
         noted.note_delete(&paths);
         // the preview pane lets go of a file it shows from these first (issue 1134, see `release_paths`)
         rf_win::preview_host::release_paths(&paths, std::time::Duration::from_secs(2));
@@ -2822,7 +2865,13 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
                 Ok(true)
             } else {
                 retitle_if_refused(&rest, &t, refused);
-                fileops::delete_tracked(&rest, false, t.clone())
+                let started = std::time::Instant::now();
+                let r = fileops::delete_tracked(&rest, false, t.clone());
+                // (with a question of Windows' on the screen this is the user's time too)
+                if started.elapsed() >= std::time::Duration::from_secs(2) {
+                    log::warn!("recycle: Windows' engine took {} ms for {} item(s)", started.elapsed().as_millis(), rest.len());
+                }
+                r
             }
         } else {
             if !permanent {
@@ -2834,11 +2883,16 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
         if let DeleteHistory::Redo(mut replay) = history {
             // Each delete allocates new bin names, even for the same paths.
             replay.moved(pairs);
+        } else if let DeleteHistory::Undo(job) = history {
+            job.deleted(crate::undo::End::of(&r, &t));
         } else if record && !permanent && !pairs.is_empty() {
             *marker.lock().unwrap() = pairs.first().map(|(_, bin)| bin.clone());
             crate::undo::push(crate::undo::UndoOp::Recycled { pairs });
         }
-        r
+        match others {
+            Some(said) if matches!(r, Ok(true)) => Err(anyhow::anyhow!(said)),
+            _ => r,
+        }
     }, Some(on_done));
     if record && !permanent {
         set_extras(cx, id, None, None, Some(mark));
@@ -2894,7 +2948,10 @@ pub fn sync_taskbar(ops: &Entity<Ops>, cx: &mut App) {
     }
 }
 
-pub fn render_button(ops: &Entity<Ops>, p: &Palette, cx: &App) -> AnyElement {
+/// `anchored`: the flyout opens under the button wherever it stands, not under the shared address row (Settings → `dual_pane_own_address`).
+pub fn render_button(ops: &Entity<Ops>, anchored: bool, p: &Palette, cx: &App) -> AnyElement {
+    let bottom: std::rc::Rc<std::cell::Cell<Option<Pixels>>> = Default::default();
+    let seen = bottom.clone();
     let o = ops.read(cx);
     let running = o.running();
     let ring = o.ring_state();
@@ -2964,10 +3021,14 @@ pub fn render_button(ops: &Entity<Ops>, p: &Palette, cx: &App) -> AnyElement {
                     .child(running.to_string()),
             )
         })
+        .when(anchored, |d| d.child(canvas(move |b, _, _| seen.set(Some(b.bottom())), |_, _, _, _| ()).absolute().size_full()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             let owner = window.window_handle();
-            ops.update(cx, |o, cx| o.toggle(owner, cx))
+            ops.update(cx, |o, cx| {
+                o.under = bottom.get();
+                o.toggle(owner, cx)
+            })
         })
         .into_any_element()
 }
@@ -2978,6 +3039,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
     if !o.open || !o.in_window {
         return None;
     }
+    let top = o.under.map_or(top, |bottom| bottom + px(4.));
     let any_finished = o.ops.iter().any(|x| x.phase != OpPhase::Running);
     let mut list = v_flex().gap_1();
     // newest first
@@ -3021,7 +3083,8 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
                     .id("sc-flyout")
                     .absolute()
                     .top(top)
-                    .right(px(8.))
+                    // (under its button, which stands at the left end of the bar when the layout is right to left, issue 7499)
+                    .map(|d| if gpui::layout_rtl() { d.left(px(8.)) } else { d.right(px(8.)) })
                     .w(px(400.))
                     .p_1()
                     .rounded(theme::RADIUS)
@@ -4045,7 +4108,7 @@ fn open_popup(ops: &Entity<Ops>, owner: AnyWindowHandle, cx: &mut App) -> Option
             (w.bounds().origin, w.viewport_size().width, p.dark, theme::popup_display(w, cx), theme::popup(cx, p.liquid, explorer_style))
         })
         .ok()?;
-    let top = theme::titlebar_h() + px(theme::address_row_h(false) - 4.);
+    let top = ops.read(cx).under.map_or(theme::titlebar_h() + px(theme::address_row_h(false) - 4.), |bottom| bottom + px(4.));
     let x = origin.x + width - px(8. + FLYOUT_W);
     let bounds = Bounds::new(point(x, origin.y + top), size(px(FLYOUT_W), px(120.)));
     let opts = WindowOptions {
@@ -4122,6 +4185,7 @@ impl Render for ScView {
         let vh = window.viewport_size().height;
         self.surface.panel(v_flex(), p.border)
             .size_full()
+            .children(rf_ui::wheel_pan::in_window(window, cx))
             .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)

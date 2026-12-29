@@ -45,6 +45,8 @@ pub enum Mode {
     Pattern { pattern: String, start: i64, step: i64 },
     Case(CaseKind),
     PrefixSuffix { prefix: String, suffix: String },
+    /// A name typed for each item, in the items' order; `None` for one that stays (issue 7318).
+    Names(Vec<Option<String>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,9 +206,9 @@ fn expand_pattern(pattern: &str, n: i64, stem: &str, ext: &str, dates: &Dates) -
 
 // CONIN$/CONOUT$ and COM/LPT with a superscript ¹, ² or ³ are device names too, as archive
 // extraction already treats them in rf-archive's windows_safe().
-const RESERVED: [&str; 30] = [
-    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹",
+const RESERVED: [&str; 32] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹",
     "LPT²", "LPT³",
 ];
 
@@ -351,6 +353,7 @@ fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Resul
             format!("{words}{ext_part}")
         }
         Mode::PrefixSuffix { prefix, suffix } => format!("{prefix}{target}{suffix}"),
+        Mode::Names(names) => names.get(idx).and_then(|n| n.as_deref()).unwrap_or(target).to_string(),
     };
     Ok(format!("{body}{tail}"))
 }
@@ -573,6 +576,25 @@ pub fn fill_tokens(text: &str, n: i64, modified_ms: i64, created_ms: i64) -> Str
 #[cfg(test)]
 mod tests {
     /// A folder's name has no extension: its number goes after the whole name (#6858).
+    /// Issue 7318: names typed one by one keep the extension unless it is renamed too, and go through the same checks as the others.
+    #[test]
+    fn names_typed_one_by_one() {
+        use super::{Mode, RenameError, RenameItem, RenameSpec, compute};
+        let items = [RenameItem::new("a.jpg", false, 0), RenameItem::new("b.jpg", false, 0), RenameItem::new("v1.2", true, 0)];
+        let run = |names: [Option<&str>; 3], include_ext: bool| {
+            let mut spec = RenameSpec::new(Mode::Names(names.iter().map(|n| n.map(str::to_string)).collect()));
+            spec.include_ext = include_ext;
+            spec.existing = vec!["Taken.jpg".into()];
+            compute(&items, &spec)
+        };
+        assert_eq!(run([Some("beach"), None, Some("v1.3")], false), [Ok("beach.jpg".into()), Ok("b.jpg".into()), Ok("v1.3".into())]);
+        assert_eq!(run([Some("beach.png"), None, None], true)[0], Ok("beach.png".into()));
+        assert_eq!(run([Some("b"), Some("a"), None], false), [Ok("b.jpg".into()), Ok("a.jpg".into()), Ok("v1.2".into())], "two names can be swapped");
+        assert_eq!(run([Some("b"), None, None], false)[0], Err(RenameError::Duplicate));
+        assert_eq!(run([Some("taken"), Some("x/y"), None], false)[..2], [Err(RenameError::Exists), Err(RenameError::InvalidChars)]);
+        assert_eq!(run([Some(""), None, None], true)[0], Err(RenameError::Empty));
+    }
+
     #[test]
     fn f2_numbers_the_whole_folder_name_even_when_it_contains_a_dot() {
         let explorer = |n: u32| format!(" ({n})");
@@ -869,7 +891,7 @@ mod tests {
     /// the way archive extraction already treats them; near names stay allowed.
     #[test]
     fn reserved_device_names_beyond_the_usual_list_are_refused() {
-        for name in ["CONIN$", "conout$.txt", "COM¹", "lpt².log", "COM³.txt", "LPT¹"] {
+        for name in ["CONIN$", "conout$.txt", "COM0", "lpt0.txt", "COM¹", "lpt².log", "COM³.txt", "LPT¹"] {
             assert_eq!(validate(name), Err(RenameError::Reserved), "{name}");
         }
         for name in ["COM10", "CONSOLE", "COM¹0"] {

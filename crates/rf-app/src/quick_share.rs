@@ -44,7 +44,7 @@ pub(crate) fn panel_style(pal: crate::dock::look::Palette, accent: gpui::Hsla, i
     ].map(|c| u32::from(gpui::Rgba::from(c)));
     let style = serde_json::json!({
         "dark": dark, "colors": colors, "animate": crate::settings::animations(),
-        "glass": crate::settings::glass_available() && !crate::dock::look::plain() && !crate::dock::look::popup_no_glass(),
+        "glass": glass_watch::PopupGlass::dock_panel_gets_glass(),
     });
     style.to_string()
 }

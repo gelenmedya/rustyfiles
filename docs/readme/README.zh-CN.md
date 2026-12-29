@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>本文为译文，以英文版 <a href="../../README.md">README</a> 为准。</sub></p>
@@ -226,12 +227,12 @@ rustyfiles 运行期间，文件夹监视器会保持索引为最新；两次运
 
 从一块 NVMe SSD 复制到另一块（C: 到 E:），每个工具都计时到它显示完成为止，取三次的中位数：
 
-|  | rustyfiles | 文件资源管理器 / Files（Windows 自带引擎） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | 文件资源管理器 / Files（Windows 自带引擎） | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 个小文件（40 MB） | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 张照片和视频片段（3.3 GB） | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| 一个 4.3 GB 的文件 | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| 10,000 个小文件，复制到无 DRAM 的 SSD（exFAT） | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 个小文件（40 MB） | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 张照片和视频片段（3.3 GB） | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| 一个 4.3 GB 的文件 | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| 10,000 个小文件，复制到无 DRAM 的 SSD（exFAT） | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 在机械硬盘上（包括 USB 硬盘盒中的），rustyfiles 与文件资源管理器一样，一次只复制一个文件。
 
@@ -580,6 +581,7 @@ rustyfiles 免费，并将一直免费。以下用户通过 [GitHub Sponsors](ht
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 致谢
 

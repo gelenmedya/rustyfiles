@@ -337,9 +337,7 @@ fn read_workbook(source: &Path) -> Result<Workbook> {
                         Data::String(s) => Cell::Text(s.clone()),
                         // (beyond 2^53 a number would lose digits: it stays the text it is)
                         Data::Int(i) => Cell::Int(*i),
-                        // (Excel keeps every number as a float: a whole one is the integer it shows)
-                        Data::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 => Cell::Int(*f as i64),
-                        Data::Float(f) if f.is_finite() => Cell::Number(*f),
+                        Data::Float(f) if f.is_finite() => float_cell(without_noise(*f)),
                         Data::Float(f) => Cell::Text(f.to_string()),
                         Data::Bool(b) => Cell::Bool(*b),
                         Data::DateTime(dt) => excel_date(dt),
@@ -354,6 +352,18 @@ fn read_workbook(source: &Path) -> Result<Workbook> {
     }
     anyhow::ensure!(!sheets.is_empty(), "the workbook has no sheet with cells");
     Ok(sheets)
+}
+
+/// A number of a workbook. (Excel keeps every number as a float: a whole one is the integer it shows)
+fn float_cell(f: f64) -> Cell {
+    if f.fract() == 0.0 && f.abs() < 1e15 { Cell::Int(f as i64) } else { Cell::Number(f) }
+}
+
+/// `1.1 + 2.2` is stored as 3.3000000000000003, and Excel shows its first 15 digits: 3.3. The same here when that drops a tail of
+/// zeros or nines; a number that uses its digits (a third, pi) and a whole one (a long ID) keep them all.
+pub fn without_noise(f: f64) -> f64 {
+    let short = format!("{f:.14e}").parse().unwrap_or(f);
+    if f.fract() != 0.0 && number_text(short).len() + 2 < number_text(f).len() { short } else { f }
 }
 
 /// The time of an ODS cell (`PT13H30M00S`) as `excel_date` writes one: `13:30:00`, hours past 24 counted. `None` for what is no such text.
@@ -735,6 +745,34 @@ mod tests {
         assert_eq!(made(TableFormat::Markdown), "| name | qty |\n| --- | ---: |\n| tea | 3 |\n|  |  |\n| bun | 4 |\n");
         assert!(made(TableFormat::Html).contains("<th>name</th><th>qty</th>"));
         assert_eq!(made(TableFormat::Tsv), "\u{feff}\t\r\n\t\r\nname\tqty\r\ntea\t3\r\n\t\r\nbun\t4\r\n", "a file of lines keeps them");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sum_in_a_workbook_reads_as_excel_shows_it() {
+        let numbers = [
+            (1.1 + 2.2, "3.3"),
+            (-(1.1 + 2.2), "-3.3"),
+            (0.1 + 0.2, "0.3"),
+            (19.99 * 3.0, "59.97"),
+            (1.0 - 0.9, "0.1"),
+            (2.9999999999999996, "3"),
+            (1e-7 * 3.0, "0.0000003"),
+            // these use all their digits
+            (1.0 / 3.0, "0.3333333333333333"),
+            (std::f64::consts::PI, "3.141592653589793"),
+            (9007199254740991.0, "9007199254740991"),
+            (123456789.12, "123456789.12"),
+            (0.0, "0"),
+        ];
+        let dir = tmp("noise");
+        let workbook = vec![Sheet { name: "S".into(), rows: numbers.iter().map(|(n, _)| vec![Cell::Number(*n)]).collect() }];
+        for (name, bytes) in [("a.xlsx", table_out::xlsx(&workbook).unwrap()), ("a.ods", table_out::ods(&workbook).unwrap())] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            let read = read_table(&dir.join(name)).unwrap();
+            let read: Vec<String> = read[0].rows.iter().map(|r| r[0].text()).collect();
+            assert_eq!(read, numbers.map(|(_, shown)| shown), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

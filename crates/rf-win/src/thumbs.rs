@@ -87,6 +87,11 @@ pub fn own_picture_here(path: &Path, size: u32) -> Option<Bgra> {
     is_own_picture(path).then(|| crate::look::decode::own_picture_thumbnail(path, size)).flatten()
 }
 
+/// A picture's bytes (JPEG, PNG) as a thumbnail, its longer side at most `size`: the cover inside a video, for the same helper.
+pub fn picture_of_bytes(bytes: &[u8], size: u32) -> Option<Bgra> {
+    crate::look::decode::picture_of_bytes(bytes, size)
+}
+
 /// Whether the shell has a thumbnail provider for files of this extension (lower case, no dot): one a program registered for the
 /// type itself, for its class or for its kind. Read from the registry once for each extension and remembered until the program ends
 /// (a provider installed meanwhile is seen after a restart).
@@ -329,6 +334,13 @@ pub fn shell_picture_here(path: &Path, size: u32) -> Option<Bgra> {
     shell_image(path, size, if path.is_dir() { Kind::Thumbnail } else { Kind::ThumbnailOnly }).ok().map(|(picture, _)| picture)
 }
 
+/// Whether `path` is a folder on the network. Windows draws the first pictures in it on its preview and keeps those in a `Thumbs.db` in
+/// that folder, whatever it is told, and the process that asked holds the file open: the folder could not be renamed or deleted (issue
+/// 7439; let go only once a dozen other folders had been drawn). So such a preview is made in a helper that ends right after.
+pub fn network_folder(path: &Path) -> bool {
+    crate::drives::is_network_path(path) && path.is_dir()
+}
+
 /// Whether the shell's picture of `path` would load a DLL from outside Windows that must not run in this process: a file whose
 /// thumbnail provider is such a DLL, or for a folder the provider of any file in it.
 ///
@@ -464,7 +476,7 @@ fn sourced_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedIm
         // where WIC took 200 to 2400 ms, the same picture in the same process. Only while the folder's first tiles are
         // being made at normal priority (`Burst`): in background mode the shell is the better deal, because it decodes
         // in another process at its own priority.
-        if in_burst() && crate::pane_picture::handles(path) && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size) {
+        if in_burst() && crate::pane_picture::handles(path) && !four_colour_jpeg(path) && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size) {
             return Ok((b, Some(PictureSource::File)));
         }
     }
@@ -524,7 +536,8 @@ fn sourced_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedIm
     if matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly)
         && let Some(outside) = OUTSIDE_SHELL.get()
     {
-        match loads_foreign_provider(path) {
+        // (a folder on the network always goes there: see `network_folder`)
+        match if network_folder(path) { Ok(true) } else { loads_foreign_provider(path) } {
             Ok(false) => {}
             Ok(true) => {
                 return match (outside(path, size), kind) {
@@ -576,7 +589,10 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
     }
     ensure_com();
     let w = wide(path);
-    let factory: IShellItemImageFactory = match unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) } {
+    let started = std::time::Instant::now();
+    let listed = path.to_str().and_then(crate::shellfolder::listed_on_device).and_then(|item| windows::core::Interface::cast(&item).ok());
+    let by_name = || unsafe { SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(w.as_ptr()), None) };
+    let factory: IShellItemImageFactory = match listed.map_or_else(by_name, Ok) {
         Ok(f) => f,
         // A phone's photo (issue 2978: every one stayed an icon, an Android phone over MTP in the report, an iPhone here): its folder
         // does not take its parsing name back, so it is found the way a phone's folder is opened (see `shellfolder::bind`).
@@ -585,6 +601,7 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
             None => return Err(e.into()),
         },
     };
+    let found = started.elapsed();
     // A folder preview is drawn by the shell at 256 px. Asked at a medium tile size it can come back flattened with no
     // see through ground and the alpha check below then takes it for a black square and shows the plain folder instead
     // (issue 2495: previews stood at small and large grid sizes and vanished at the medium ones). It is asked at its own
@@ -594,6 +611,7 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
     let thumb_sz = SIZE { cx: thumb_px as i32, cy: thumb_px as i32 };
     // A folder's preview is made anew, not taken from the copy Windows keeps (issue 7296): that copy is not made again when files
     // are moved out of the folder or added to it, F5 included, and it was then kept here under the folder's new date too.
+    let network = crate::drives::is_network_path(path);
     if folder && let Some(b) = remade_folder_preview(&factory, thumb_px) {
         return Ok((b, None));
     }
@@ -602,7 +620,22 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
     let icon_px = icon_step(size);
     let icon_sz = SIZE { cx: icon_px as i32, cy: icon_px as i32 };
     let get_icon = || unsafe { factory.GetImage(icon_sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) };
-    let get_thumb = || unsafe { factory.GetImage(thumb_sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) };
+    let get_thumb = || {
+        if network && !folder { unkept_thumbnail(&factory, thumb_px) } else { unsafe { factory.GetImage(thumb_sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) } }
+    };
+
+    // Sync providers can return one cached thumbnail for different files of the same type.
+    // Force extraction for local files so each shell item gets its own preview.
+    if !network
+        && !folder
+        && matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly)
+        && crate::syncroots::thumbnail_provider(path).is_some()
+        && on_this_pc(path)
+        && let Some(b) = fresh_sync_root_thumbnail(&factory, thumb_px)
+    {
+        return Ok((b, Some(PictureSource::Thumbnail)));
+    }
+
     let (hbmp, icon) = match kind {
         Kind::Icon => (get_icon()?, true),
         Kind::Thumbnail => match get_thumb() {
@@ -626,6 +659,10 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
         Kind::ThumbnailOnly | Kind::Cloud => (get_thumb()?, false),
         Kind::CachedThumbnail => (unsafe { factory.GetImage(thumb_sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_INCACHEONLY.0 | SIIGBF_BIGGERSIZEOK.0))? }, false),
     };
+    // (says which half was slow for a phone whose pictures do not come in time: finding the photo or making its picture, issue 4916)
+    if on_device(path) && started.elapsed() >= thumb_limit::LIMIT {
+        log::warn!("thumbnail: a device's picture came after {:?}, of which finding the item took {found:?}", started.elapsed());
+    }
     let r = hbitmap_to_bgra(hbmp, icon || folder);
     unsafe {
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
@@ -653,16 +690,93 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImag
     r.map(|b| (b, shell_source(icon)))
 }
 
+/// Whether a synced file's data is on this PC: a picture forced out of one that is only online could download it.
+fn on_this_pc(path: &Path) -> bool {
+    use rf_core::entry::attrs;
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) == 0)
+}
+
+/// A synced file's thumbnail extracted by its registered provider, ignoring Windows' shared thumbnail cache.
+fn fresh_sync_root_thumbnail(factory: &IShellItemImageFactory, size: u32) -> Option<Bgra> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IShellItem, IThumbnailCache, LocalThumbnailCache, WTS_FORCEEXTRACTION};
+    use windows::core::Interface;
+
+    let item: IShellItem = factory.cast().ok()?;
+    let mut shared = None;
+    // SAFETY: COM is initialized on this worker thread; shared stays alive until its bitmap has been read.
+    unsafe {
+        let cache: IThumbnailCache = CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER).ok()?;
+        cache.GetThumbnail(&item, size, WTS_FORCEEXTRACTION, Some(&mut shared), None, None).ok()?;
+    }
+    let shared = shared?;
+    // SAFETY: the bitmap belongs to shared, which remains alive through the read; it must not be deleted here.
+    hbitmap_to_bgra(unsafe { shared.GetSharedBitmap() }.ok()?, false).ok()
+}
+
 fn shell_source(icon: bool) -> Option<PictureSource> {
     (!icon).then_some(PictureSource::Thumbnail)
 }
 
 #[cfg(test)]
 mod source_tests {
+    /// Issue 7439. This PC's own disk through its share stands for a network folder; where the account may not open that, nothing is tried.
+    #[test]
+    fn a_thumbnail_on_the_network_leaves_no_file_behind_and_the_folder_free() {
+        let dir = std::env::temp_dir().join(format!("rf-net-thumb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.to_string_lossy().into_owned();
+        let share = std::path::PathBuf::from(format!(r"\\localhost\{}${}", &local[..1], &local[2..]));
+        if local.as_bytes().get(1) != Some(&b':') || std::fs::read_dir(&share).is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        // (a BMP needs no encoder: 400 x 300, 24 bit, one colour)
+        let (w, h) = (400u32, 300u32);
+        let mut bmp = Vec::new();
+        bmp.extend(b"BM");
+        for v in [54 + w * h * 3, 0, 54, 40, w, h, 1 | 24 << 16, 0, w * h * 3, 0, 0, 0, 0] {
+            bmp.extend(v.to_le_bytes());
+        }
+        bmp.extend([40u8, 120, 200].repeat((w * h) as usize));
+        std::fs::write(dir.join("a.bmp"), &bmp).unwrap();
+        let (picture, source) = super::shell_image(&share.join("a.bmp"), 256, super::Kind::Thumbnail).unwrap();
+        assert_eq!(source, Some(super::PictureSource::Thumbnail));
+        assert_eq!((picture.width, picture.height), (256, 192));
+        assert_eq!(picture.data[picture.data.len() / 2 + 512..][..4], [40, 120, 200, 255]);
+        assert!(super::picture_only_shell(&share.join("a.bmp"), 256).is_some());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!dir.join("Thumbs.db").exists());
+        let moved = dir.with_extension("moved");
+        std::fs::rename(&dir, &moved).expect("nothing holds the folder");
+        let _ = std::fs::remove_dir_all(&moved);
+    }
+
     #[test]
     fn a_shell_icon_is_never_a_photo_even_after_a_thumbnail_request() {
         assert_eq!(super::shell_source(true), None);
         assert_eq!(super::shell_source(false), Some(super::PictureSource::Thumbnail));
+    }
+}
+
+/// The thumbnail of a file on the network, which Windows is told not to keep. It keeps those in a `Thumbs.db` in the file's own folder,
+/// and the process that asked (this one) holds that file open: the folder could then not be renamed or deleted (issue 7439; measured on a
+/// share: refused for as long as the test ran, 40 s, and not at all without the file). One that is there already is still read.
+/// (A folder's preview is another matter: see [`network_folder`].)
+fn unkept_thumbnail(factory: &IShellItemImageFactory, size: u32) -> windows::core::Result<HBITMAP> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IShellItem, IThumbnailCache, LocalThumbnailCache, WTS_EXTRACTDONOTCACHE};
+    use windows::core::Interface;
+    let item: IShellItem = factory.cast()?;
+    let mut shared = None;
+    // SAFETY: COM is up on this thread (both callers), and `shared` outlives the call that fills it. `Detach` hands the bitmap over (a
+    // copy when somebody else holds it too): the caller deletes it, as it does one of `GetImage`.
+    unsafe {
+        let cache: IThumbnailCache = CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER)?;
+        cache.GetThumbnail(&item, size, WTS_EXTRACTDONOTCACHE, Some(&mut shared), None, None)?;
+        shared.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?.Detach()
     }
 }
 
@@ -886,7 +1000,12 @@ fn picture_only_shell(path: &Path, size: u32) -> Option<Bgra> {
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) }.ok()?;
     let sz = SIZE { cx: size as i32, cy: size as i32 };
-    let hbmp = unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) }.ok()?;
+    let hbmp = if crate::drives::is_network_path(path) {
+        unkept_thumbnail(&factory, size)
+    } else {
+        unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) }
+    }
+    .ok()?;
     let r = hbitmap_to_bgra(hbmp, false).ok();
     unsafe {
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
@@ -1406,7 +1525,10 @@ const LANE_THREADS: usize = 2;
 /// read, is the shell's.
 fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
     // (not a cloud placeholder: decoding it would download it; `get_image` asks for its picture without reading it)
-    if matches!(kind, Kind::Thumbnail) && crate::pane_picture::handles(path) && !is_online_only_path(path) {
+    // The shell's cached JPEG XL thumbnail can lose the frame's ICC profile (#4858).
+    // Try the optional Windows codec here only, leaving list thumbnails and Compare alone.
+    let jxl = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"));
+    if matches!(kind, Kind::Thumbnail) && (crate::pane_picture::handles(path) || jxl) && !is_online_only_path(path) {
         if let Ok(b) = crate::pane_picture::decode(path, size) {
             return Some(b);
         }
@@ -1533,6 +1655,46 @@ fn mark_rebuilt_for_gen(path: &Path, size: u32, fit: u32, kind: u8, dir_gen: u32
     map.insert((refresh_path_key(path), size, fit, kind), dir_gen);
 }
 
+/// Whether the file is a JPEG in CMYK (four colour parts), as print programs save it. Our own decoder turns those into RGB without
+/// their colour profile, far too vivid; the shell reads the profile, so it is asked for them first (issue 7627). Reads the file's
+/// header only.
+fn four_colour_jpeg(path: &Path) -> bool {
+    std::fs::File::open(path).ok().and_then(|f| jpeg_parts(&mut std::io::BufReader::new(f))) == Some(4)
+}
+
+/// How many colour parts a JPEG has, from its frame header; `None` for any other file.
+fn jpeg_parts(r: &mut (impl std::io::Read + std::io::Seek)) -> Option<u8> {
+    let mut two = [0u8; 2];
+    r.read_exact(&mut two).ok()?;
+    if two != [0xFF, 0xD8] {
+        return None;
+    }
+    // (a real file has a few dozen parts before the frame header; a broken one must not be walked for ever)
+    for _ in 0..1000 {
+        r.read_exact(&mut two).ok()?;
+        // (any number of FF may stand before a marker)
+        while two[0] == 0xFF && two[1] == 0xFF {
+            r.read_exact(&mut two[1..]).ok()?;
+        }
+        let [0xFF, marker] = two else { return None };
+        match marker {
+            0x01 | 0xD0..=0xD7 => continue,
+            0xD8..=0xDA => return None,
+            _ => {}
+        }
+        r.read_exact(&mut two).ok()?;
+        let rest = u16::from_be_bytes(two).checked_sub(2)?;
+        // (C4, C8 and CC are tables, not frame headers)
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let mut head = [0u8; 6];
+            r.read_exact(&mut head).ok()?;
+            return Some(head[5]);
+        }
+        r.seek(std::io::SeekFrom::Current(rest.into())).ok()?;
+    }
+    None
+}
+
 /// Decodes a picture directly from disk on a manual F5 refresh, bypassing Windows' thumbnail cache and any stale EXIF
 /// embedded thumbnail for common image formats before falling back to [`get_image`].
 fn remade_thumbnail(req: &Request) -> Option<Arc<Bgra>> {
@@ -1541,7 +1703,8 @@ fn remade_thumbnail(req: &Request) -> Option<Arc<Bgra>> {
     unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(w.as_ptr().cast()), None) };
     let direct = (!req.path.is_dir()
         && matches!(req.kind, Kind::Thumbnail | Kind::ThumbnailOnly)
-        && is_common_picture(&req.path))
+        && is_common_picture(&req.path)
+        && !four_colour_jpeg(&req.path))
         .then(|| crate::look::decode::own_picture_thumbnail(&req.path, req.size))
         .flatten();
     let made = direct.or_else(|| get_image(&req.path, req.size, req.kind).ok())?;
@@ -1555,13 +1718,14 @@ pub fn has_own_picture(name: &str) -> bool {
 
 // Pictures kept under 4 and 5 had the colours of straight-alpha icons divided by their alpha a second time.
 // Pictures kept under 6 could be .url shortcut icons framed in a 1 px gray square by the shell above 48 px (issue 6472).
-// (7 and 9 were earlier KEPT_FOLDER; 8 is KEPT_VIDEO; 11 is KEPT_FOLDER, 12 is KEPT_TIFF.)
+// (7 and 9 were earlier KEPT_FOLDER; 8 was an earlier KEPT_VIDEO; 11 is KEPT_FOLDER, 12 is KEPT_TIFF, 13 is KEPT_VIDEO.)
 const KEPT_ICON: u8 = 10;
 // Folders kept under 7 could be the plain folder, where the shell had kept their preview without alpha (issue 4116).
 // Folders kept under 9 could be Windows' copy from before the folder's files changed (issue 7296).
 const KEPT_FOLDER: u8 = 11;
 // Videos kept under 1 that start black had Windows' choice: the player's icon, or the same intro on every episode (issue 5878).
-const KEPT_VIDEO: u8 = 8;
+// Videos kept under 8 that start black lack the cover the file carries (issue 7677).
+const KEPT_VIDEO: u8 = 13;
 // TIFFs kept under 1 lay as the pixels do in the file, without its orientation.
 const KEPT_TIFF: u8 = 12;
 
@@ -1982,6 +2146,28 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pane_converts_the_jxl_frame_profile_when_the_codec_is_installed() {
+        use crate::look::decode::{JxlProblem, decode_jxl};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/linear8.jxl");
+        assert!(super::urgent_image(&path, 8, super::Kind::Icon).is_none());
+        if matches!(decode_jxl(&path, 8), Err(JxlProblem::NoCodec)) {
+            // The urgent lane will try the shell instead.
+            assert!(super::urgent_image(&path, 8, super::Kind::Thumbnail).is_none());
+            return;
+        }
+        // Lossless 8 x 8 RGB (128, 64, 32) with the linear profile from linear16.png.
+        assert_eq!(crate::pane_picture::source_colour(&path).as_deref(), Some("Linear test RGB (ICC)"));
+        for size in [8, 4] {
+            let picture = super::urgent_image(&path, size, super::Kind::Thumbnail).unwrap();
+            assert_eq!((picture.width, picture.height), (size, size));
+            for pixel in picture.data.chunks_exact(4) {
+                assert!(pixel[2].abs_diff(188) <= 2 && pixel[1].abs_diff(137) <= 2 && pixel[0].abs_diff(99) <= 2, "{pixel:?}");
+                assert_eq!(pixel[3], 255);
+            }
+        }
+    }
+
     /// Issue 4116: a folder's preview can be made anew when the copy Windows keeps is no preview.
     #[test]
     fn a_folders_preview_can_be_made_anew() {
@@ -2102,6 +2288,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(super::is_common_picture(Path::new("a.JPG")) && super::is_common_picture(Path::new("b.png")));
         assert!(!super::is_common_picture(Path::new("c.mp4")) && !super::is_common_picture(Path::new("d")));
+    }
+
+    /// Issue 7627: a CMYK JPEG is told by its frame header, whatever stands before it, and a broken file is just not one.
+    #[test]
+    fn a_cmyk_jpeg_is_told_by_its_header() {
+        let parts = |bytes: &[u8]| super::jpeg_parts(&mut std::io::Cursor::new(bytes));
+        let file = |frame: u8, colours: u8| {
+            let mut v = vec![0xFF, 0xD8, 0xFF, 0xE2, 0, 6, 0xFF, 0xC0, 1, 2, 0xFF, 0xC4, 0, 3, 9, 0xFF, 0xFF, frame, 0, 8 + 3 * colours, 8, 0, 16, 0, 16, colours];
+            v.resize(v.len() + 3 * colours as usize, 1);
+            v
+        };
+        assert_eq!(parts(&file(0xC0, 4)), Some(4));
+        assert_eq!((parts(&file(0xC2, 3)), parts(&file(0xC0, 1))), (Some(3), Some(1)), "progressive RGB, and grey");
+        let whole = file(0xC0, 4);
+        assert!((0..20).all(|n| parts(&whole[..n]).is_none()), "cut off before the frame header ends");
+        assert_eq!(parts(b"\x89PNG\r\n\x1a\n"), None);
+        assert_eq!(parts(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1]), None, "a length that cannot be");
+        let real = std::env::temp_dir().join(format!("rf-cmyk-{}.jpg", std::process::id()));
+        image::RgbImage::from_pixel(16, 16, image::Rgb([200, 40, 90])).save(&real).unwrap();
+        assert!(!super::four_colour_jpeg(&real));
+        assert_eq!(super::jpeg_parts(&mut std::fs::File::open(&real).unwrap()), Some(3));
+        let _ = std::fs::remove_file(&real);
     }
 
     #[test]

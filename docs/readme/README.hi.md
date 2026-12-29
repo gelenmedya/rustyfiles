@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>यह एक अनुवाद है; मुख्य संदर्भ अंग्रेज़ी <a href="../../README.md">README</a> है।</sub></p>
@@ -230,12 +231,12 @@ rustyfiles स्थानीय ड्राइव के नामों क�
 
 एक NVMe SSD से दूसरे में (C: से E:), प्रत्येक टूल के समाप्त होने का संकेत देने तक, तीन रन का माध्य:
 
-|  | rustyfiles | फ़ाइल एक्सप्लोरर / Files (Windows इंजन) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|  | rustyfiles | फ़ाइल एक्सप्लोरर / Files (Windows इंजन) | robocopy | FastCopy 5.12 | TeraCopy |
 |---|--:|--:|--:|--:|--:|
-| 10,000 छोटी फ़ाइलें (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
-| 150 फ़ोटो और क्लिप (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
-| 4.3 GB की एक फ़ाइल | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
-| बिना DRAM वाले SSD (exFAT) पर 10,000 छोटी फ़ाइलें | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+| 10,000 छोटी फ़ाइलें (40 MB) | **1.0 s** | 17.0 s | 3.0 s | 5.1 s | 5.3 s |
+| 150 फ़ोटो और क्लिप (3.3 GB) | **0.70 s** | 1.32 s | 1.11 s | 0.98 s | 3.02 s |
+| 4.3 GB की एक फ़ाइल | 1.53 s | 1.92 s | 1.73 s | **1.35 s** | 3.41 s |
+| बिना DRAM वाले SSD (exFAT) पर 10,000 छोटी फ़ाइलें | 3.9 s | 44.9 s | **3.6 s** | 32.5 s | 17.4 s |
 
 घूमने वाली डिस्क पर (USB केस में लगी होने पर भी), rustyfiles फ़ाइल एक्सप्लोरर की तरह ही एक बार में एक फ़ाइल कॉपी करता है।
 
@@ -615,6 +616,7 @@ rustyfiles मुफ़्त है और मुफ़्त ही रहे�
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## आभार (Acknowledgements)
 

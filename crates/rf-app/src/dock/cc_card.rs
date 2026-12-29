@@ -15,7 +15,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use super::cc_model::{self, Quick, Words};
 use crate::settings::{self, Settings};
-use crate::settings_view::{card_body, shell};
+use crate::settings_view::{card_body, note_choices, shell};
 use crate::t;
 use crate::theme::Palette;
 
@@ -23,11 +23,20 @@ fn desc() -> &'static str {
     t!("İşaretli olanlar panelde görünür; gizlemek ya da geri getirmek için üzerine tıklayın. Bilgisayarda olmayan bir şey (pil, Wi-Fi) zaten gösterilmez.")
 }
 
+// The card and Settings search must offer the same buttons after an add-on is installed or removed (rfquickshare #1).
+fn quick_choices(words: Words, share: bool) -> impl Iterator<Item = (&'static str, &'static str)> + Clone {
+    Quick::ALL.into_iter().map(move |q| (q.key(), q.name(words))).chain(share.then_some((crate::quick_share::ID, "Quick Share")))
+}
+
 pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
     let words = Words::current();
     let (accent, border, hover, pressed, secondary) = (p.accent, p.border, p.hover, p.pressed, p.text_secondary);
     let chip = |key: &'static str, label: &'static str| -> AnyElement {
-        let shown = if key == crate::quick_share::ID { s.cc_addon(key) } else { !s.dock_cc_hidden.iter().any(|h| h == key) };
+        let shown = if key == crate::quick_share::ID {
+            s.dock_cc_addons.iter().any(|id| id == key)
+        } else {
+            !s.dock_cc_hidden.iter().any(|h| h == key)
+        };
         h_flex()
             .id(SharedString::from(format!("dock-cc-part-{key}")))
             .h(px(28.))
@@ -58,13 +67,41 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
         v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
-    let mut quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();
-    if crate::addons_page::has_page(crate::settings_nav::Sub::AddonQuickShare) {
-        quick.push(chip(crate::quick_share::ID, "Quick Share"));
-    }
+    let choices = quick_choices(words, crate::addons_page::has_page(crate::settings_nav::Sub::AddonQuickShare));
+    note_choices(cc_model::PARTS.into_iter().map(|key| cc_model::part_name(key, words)).chain(choices.clone().map(|(_, label)| label)));
+    let quick = choices.map(|(key, label)| chip(key, label)).collect();
     let inner = v_flex()
         .child(card_body(p, L::SlidersHorizontal, t!("Denetim merkezinde gösterilenler").into(), Some(desc().into()), None))
         .child(group(t!("Kartlar ve döşemeler"), parts))
         .child(group(t!("Hızlı düğmeler"), quick));
     shell(p).child(if live { inner } else { inner.opacity(0.55) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Quick, Settings, Words, quick_choices};
+
+    #[test]
+    fn resetting_the_control_centre_row_restores_both_button_lists() {
+        crate::dock_page::while_turkish(|| {
+            let mut s = Settings { dock_cc_hidden: vec![Quick::Cast.key().into()], dock_enabled: true, ..Default::default() };
+            s.set_cc_addon(crate::quick_share::ID, true);
+            let rows = crate::settings_changed::changed(&s);
+            let row = rows.iter().find(|r| r.fields.contains(&"dock_cc_addons")).expect("Quick Share in Changed");
+            assert_eq!(row.sub, crate::settings_nav::Sub::DockRight);
+            assert!(row.title.is_some() && row.fields.contains(&"dock_cc_hidden"));
+            let back = crate::settings_changed::reset_row(&s, &row.fields).unwrap();
+            assert!(back.dock_cc_hidden.is_empty() && back.dock_cc_addons.is_empty() && back.dock_enabled);
+        });
+    }
+
+    #[test]
+    fn quick_share_appears_after_the_built_in_buttons_only_when_installed() {
+        let words = Words { tr: |s| s, pct: |p| p.to_string() };
+        let built_in = quick_choices(words, false).collect::<Vec<_>>();
+        assert_eq!(built_in, Quick::ALL.map(|q| (q.key(), q.name(words))));
+        let mut installed = quick_choices(words, true).collect::<Vec<_>>();
+        assert_eq!(installed.pop(), Some((crate::quick_share::ID, "Quick Share")));
+        assert_eq!(installed, built_in);
+    }
 }

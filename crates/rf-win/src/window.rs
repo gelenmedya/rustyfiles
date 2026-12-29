@@ -355,6 +355,31 @@ pub fn set_round_corners(hwnd: isize) {
     }
 }
 
+/// Asks the system for the corners nearest to `radius` logical px: it knows square, 4 and 8, and halfway takes the rounder one.
+/// Ignored before Windows 11.
+pub fn set_corners_near(hwnd: isize, radius: f32) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute};
+    let v = match nearest_corner(radius) {
+        0 => DWMWCP_DONOTROUND,
+        4 => DWMWCP_ROUNDSMALL,
+        _ => DWMWCP_ROUND,
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as _, std::mem::size_of_val(&v) as u32);
+    }
+}
+
+/// Which of the system's corner radii (0, 4 or 8 px) is nearest to this one.
+fn nearest_corner(radius: f32) -> u8 {
+    if radius < 2.0 {
+        0
+    } else if radius < 6.0 {
+        4
+    } else {
+        8
+    }
+}
+
 /// Makes `owner` (a window of another process, possibly) the owner of `hwnd`: it stays above
 /// it and minimizes with it, like the owner's own dialog.
 pub fn set_owner(hwnd: isize, owner: isize) {
@@ -1072,6 +1097,13 @@ mod tests {
         assert!(is_file_manager(id));
         unsafe { DestroyWindow(h) }.unwrap();
         assert!(!is_file_manager(id));
+    }
+
+    #[test]
+    fn a_radius_gets_the_nearest_corner_the_system_has() {
+        for (radius, corner) in [(0.0, 0), (1.9, 0), (2.0, 4), (4.0, 4), (5.9, 4), (6.0, 8), (8.0, 8), (24.0, 8)] {
+            assert_eq!(nearest_corner(radius), corner, "{radius}");
+        }
     }
 
     #[test]

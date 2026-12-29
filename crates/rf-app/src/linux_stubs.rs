@@ -238,6 +238,9 @@ pub mod dock_page {
         pub control: Control,
     }
     pub(crate) fn entries() -> Vec<Entry> { Vec::new() }
+    /// (asked by a test of the settings search only)
+    #[allow(dead_code)]
+    pub(crate) fn choice_names(_e: &Entry) -> Vec<String> { Vec::new() }
     pub(crate) fn changed_rows(_s: &Settings) -> Vec<(&'static str, Option<String>, Option<String>, Vec<&'static str>)> { Vec::new() }
     pub(crate) fn reset_field(_s: &Settings, _field: &str) -> Option<Settings> { None }
     pub(crate) fn words_of(_field: &str, _s: &Settings) -> Option<Option<String>> { None }

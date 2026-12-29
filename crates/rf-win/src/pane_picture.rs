@@ -95,10 +95,16 @@ fn webp_profile(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn embedded_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> windows::core::Result<Option<IWICColorContext>> {
+fn embedded_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, jxl: bool) -> windows::core::Result<Option<IWICColorContext>> {
     unsafe {
         let mut count = 0;
-        frame.GetColorContexts(&mut [], &mut count)?;
+        if jxl {
+            // The JPEG XL extension reports no profile for a non-null empty slice (#4858).
+            // SAFETY: the count-only query takes a null array and a writable count.
+            (frame.vtable().GetColorContexts)(frame.as_raw(), 0, std::ptr::null_mut(), &mut count).ok()?;
+        } else {
+            frame.GetColorContexts(&mut [], &mut count)?;
+        }
         if !(1..=8).contains(&count) {
             return Ok(None);
         }
@@ -140,7 +146,8 @@ fn already_srgb(profile: &IWICColorContext) -> bool {
 }
 
 fn document_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, path: &Path) -> Option<IWICColorContext> {
-    let embedded = embedded_profile(factory, frame).ok().flatten();
+    let jxl = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jxl"));
+    let embedded = embedded_profile(factory, frame, jxl).ok().flatten();
     if embedded.as_ref().is_some_and(|c| unsafe { c.GetType() == Ok(WICColorContextProfile) }) {
         return embedded;
     }
