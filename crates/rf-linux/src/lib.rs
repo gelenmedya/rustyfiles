@@ -18,6 +18,7 @@ mod devices;
 pub mod rotate_image;
 pub mod ffmpeg_audio;
 pub mod ffmpeg_video;
+pub mod folder_procs;
 mod inotify;
 pub mod indexer;
 pub mod lockers;

@@ -33,7 +33,7 @@ pub struct AddonInfo {
     pub license: String,
     /// The source code (shown as a link).
     pub source: String,
-    /// One per processor: "x64", "arm64".
+    /// One per system and processor: "x64", "arm64" (Windows), "linux-x64", "linux-arm64".
     #[serde(default)]
     pub files: std::collections::HashMap<String, FileRef>,
     /// The add-on's browser extension for this version: a zip with the extension's files at its top (HyperDownload). It is loaded
@@ -125,9 +125,15 @@ pub struct Installed {
     pub name: Option<String>,
 }
 
-/// This machine's processor as the list names it.
+/// This machine as the list names it. The plain names are Windows' files; Linux has names of its own, so that a Windows zip is
+/// never taken for this machine's (issue 6357).
 pub fn arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
+    match (cfg!(target_os = "linux"), cfg!(target_arch = "aarch64")) {
+        (true, true) => "linux-arm64",
+        (true, false) => "linux-x64",
+        (false, true) => "arm64",
+        (false, false) => "x64",
+    }
 }
 
 impl AddonInfo {
@@ -562,7 +568,20 @@ fn program_file(dir: &Path, id: &str, exe: &str) -> bool {
     if id == "hyperdrive" {
         return exe.eq_ignore_ascii_case("rclone.exe") && path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
     }
+    // (a link in a Linux package could lead to any program of the computer: only a file of the package itself counts, issue 6357)
+    if cfg!(target_os = "linux") && path.is_symlink() {
+        return false;
+    }
     path.is_file()
+}
+
+/// Lets the user start the program of a Linux package: a zip made on Windows, or by a tool that keeps no permissions, unpacks it
+/// as a plain file (issue 6357). Only the owner's bit of this one file; the rest stays as the zip has it.
+#[cfg(target_os = "linux")]
+fn make_executable(program: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(program)?.permissions().mode();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(mode | 0o100))
 }
 
 /// The version of `id` that is installed, if one is.
@@ -1059,7 +1078,7 @@ fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total:
 // hyperdrive comes in two shapes: gelenmedya/hyperdrive's own release carries rclone's build at the zip's top as rclone.exe, and
 // rclone.org's upstream zip keeps it in a versioned folder. addons.json is read live by every released version, and 1.3.4-beta.2
 // knows only the upstream shape, so the list keeps pointing at that one until it can say which versions a file needs; this side
-// takes both. Every other add-on's program is named after it, at the top.
+// takes both. Every other add-on's program is named after it, at the top; on Linux without `.exe` (issue 6357).
 fn package_layout(staging: &Path, id: &str, version: &str, arch: &str) -> (PathBuf, String) {
     if id == "hyperdrive" {
         if staging.join("rclone.exe").is_file() {
@@ -1067,6 +1086,8 @@ fn package_layout(staging: &Path, id: &str, version: &str, arch: &str) -> (PathB
         }
         let cpu = if arch == "x64" { "amd64" } else { arch };
         (staging.join(format!("rclone-v{version}-windows-{cpu}")), "rclone.exe".into())
+    } else if arch.starts_with("linux") {
+        (staging.to_owned(), id.to_owned())
     } else {
         (staging.to_owned(), format!("{id}.exe"))
     }
@@ -1113,6 +1134,11 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
             return Err(crate::t!("hyperdrive paketinde rclone.exe eksik veya boş.").into());
         }
         return Err(crate::i18n::tx("{name} is not in the zip", "{name} is not in the zip").replace("{name}", &exe));
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(e) = make_executable(&package.join(&exe)) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("{exe}: {e}"));
     }
     let target = dir.join(&info.version);
     let _ = std::fs::remove_dir_all(&target);
@@ -1520,6 +1546,32 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_program_has_the_add_ons_name_without_exe() {
+        let root = Path::new("staging-that-does-not-exist");
+        for arch in ["linux-x64", "linux-arm64"] {
+            assert_eq!(package_layout(root, "demo", "1", arch), (root.to_owned(), "demo".into()));
+        }
+        assert_eq!(package_layout(root, "demo", "1", "arm64"), (root.to_owned(), "demo.exe".into()));
+    }
+
+    /// Issue 6357: `x64` and `arm64` are the names of the Windows files, and Linux took them for its own and offered to install them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_is_never_offered_a_windows_or_macos_file() {
+        let f = r#"{"url":"u","sha256":"s"}"#;
+        let info: AddonInfo = serde_json::from_str(&format!(
+            r#"{{"id":"a","name":"A","version":"1","license":"MIT","source":"","files":{{"x64":{f},"arm64":{f},"macos-x64":{f},"macos-arm64":{f}}}}}"#
+        ))
+        .unwrap();
+        assert!(info.file().is_none());
+        assert!(install(&info, &|_, _| {}, &|| false).unwrap_err().contains("linux-"), "and not installed past the page either");
+        let real: Manifest = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../addons.json")).unwrap()).unwrap();
+        for a in &real.addons {
+            assert!(a.file().is_none() || a.systems().contains(&System::Linux), "{}", a.id);
+        }
+    }
+
+    #[test]
     fn versions_compare_as_numbers() {
         assert!(newer("0.10.0", "0.9.9"));
         assert!(newer("1.0.0", "0.99.0"));
@@ -1820,7 +1872,8 @@ mod tests {
     fn a_list_is_read_and_the_machines_file_is_picked() {
         let m: Manifest = serde_json::from_str(
             r#"{"addons":[{"id":"hyperdownload","name":"HyperDownload","version":"0.1.0","license":"MIT","source":"https://github.com/gelenmedya/hyperdownload",
-               "files":{"x64":{"url":"https://x/a-x64.zip","sha256":"ab","size":10},"arm64":{"url":"https://x/a-arm64.zip","sha256":"cd"}}}]}"#,
+               "files":{"x64":{"url":"https://x/a-x64.zip","sha256":"ab","size":10},"arm64":{"url":"https://x/a-arm64.zip","sha256":"cd"},
+               "linux-x64":{"url":"https://x/a-linux-x64.zip","sha256":"ef"},"linux-arm64":{"url":"https://x/a-linux-arm64.zip","sha256":"01"}}}]}"#,
         )
         .unwrap();
         let a = &m.addons[0];
@@ -1843,9 +1896,10 @@ mod tests {
         // a zip with the program in it
         let src = tmp.join("src");
         std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("demo.exe"), b"MZ demo").unwrap();
+        let demo = if cfg!(target_os = "linux") { "demo" } else { "demo.exe" };
+        std::fs::write(src.join(demo), b"MZ demo").unwrap();
         let zip = tmp.join("demo.zip");
-        rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
+        rf_archive::compress(&[src.join(demo)], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
         let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, locales: Default::default(), screenshots: Vec::new(), uninstall: None };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
@@ -1855,7 +1909,7 @@ mod tests {
         info.files.get_mut(arch()).unwrap().sha256 = sha.to_uppercase();
         let got = install(&info, &|_, _| {}, &|| false).unwrap();
         assert_eq!(installed("demo"), Some(got));
-        assert!(program("demo").unwrap().ends_with("0.1.0/demo.exe") || program("demo").unwrap().ends_with(r"0.1.0\demo.exe"));
+        assert!(program("demo").unwrap().ends_with(Path::new("0.1.0").join(demo)));
         // an update replaces it and the old version's folder goes
         info.version = "0.2.0".into();
         install(&info, &|_, _| {}, &|| false).unwrap();
@@ -1864,11 +1918,74 @@ mod tests {
         remove("demo").unwrap();
         assert!(installed("demo").is_none());
         // Share the isolated settings folder so two tests never race to set the environment.
+        // (hyperdrive has Windows packages only, and Linux takes none of those: issue 6357)
+        #[cfg(not(target_os = "linux"))]
         try_hyperdrive_package(&tmp);
+        #[cfg(target_os = "linux")]
+        try_linux_package(&tmp);
         unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Issue 6357: the program of a Linux package can be started whatever its zip says of permissions, nothing else in it becomes a
+    /// program, and a link in the program's place installs nothing and leaves the version before it working.
+    #[cfg(target_os = "linux")]
+    fn try_linux_package(tmp: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let (zip, src) = (tmp.join("tool.zip"), tmp.join("tool-src"));
+        // (each member: its name, its permissions, what is in it; permissions 0 are a link to what is in it)
+        let pack = |version: &str, members: &[(&str, u32, &str)]| -> AddonInfo {
+            let _ = std::fs::remove_dir_all(&src);
+            let _ = std::fs::remove_file(&zip);
+            for (name, mode, data) in members {
+                let to = src.join(name);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                if *mode == 0 {
+                    std::os::unix::fs::symlink(data, &to).unwrap();
+                } else {
+                    std::fs::write(&to, data).unwrap();
+                    std::fs::set_permissions(&to, std::fs::Permissions::from_mode(*mode)).unwrap();
+                }
+            }
+            let top: Vec<PathBuf> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).collect();
+            rf_archive::compress(&top, &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
+            let bytes = std::fs::read(&zip).unwrap();
+            let mut info: AddonInfo = serde_json::from_str(r#"{"id":"tool","name":"Tool","version":"","license":"MIT","source":""}"#).unwrap();
+            info.version = version.into();
+            info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: sha_of(&bytes), size: bytes.len() as u64 });
+            info
+        };
+        let go = |info: &AddonInfo| install(info, &|_, _| {}, &|| false);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        go(&pack("1.0.0", &[("tool", 0o600, "#!/bin/sh\nexit 7\n"), ("notes.txt", 0o600, "notes")])).unwrap();
+        let exe = program("tool").unwrap();
+        assert_eq!(exe, root().unwrap().join("tool").join("1.0.0").join("tool"));
+        assert_eq!(mode(&exe), 0o700, "the owner's bit and no other");
+        assert_eq!(mode(&exe.with_file_name("notes.txt")), 0o600);
+
+        let real = "#!/bin/sh\n";
+        for (members, what) in [
+            (vec![("tool", 0, "bin/tool"), ("bin/tool", 0o755, real)], "a link inside the package"),
+            (vec![("tool", 0, "/bin/sh"), ("a.txt", 0o644, "a")], "a link out of it"),
+            (vec![("tool/tool", 0o755, real)], "a folder"),
+            (vec![("tool.exe", 0o755, "MZ")], "a Windows program"),
+        ] {
+            let e = go(&pack("2.0.0", &members)).unwrap_err();
+            assert!(e.contains("tool is not in the zip"), "{what}: {e}");
+            assert_eq!(program("tool").as_ref(), Some(&exe), "{what}: the version before stays");
+            let left: Vec<_> = std::fs::read_dir(root().unwrap().join("tool")).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert_eq!(left.len(), 2, "{what}: nothing of it stays: {left:?}");
+        }
+        // (one put in the program's place afterwards is not started either)
+        std::fs::remove_file(&exe).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &exe).unwrap();
+        assert!(program("tool").is_none());
+        remove("tool").unwrap();
+        assert!(Path::new("/bin/sh").exists() && !root().unwrap().join("tool").exists());
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn try_hyperdrive_package(tmp: &Path) {
         let config = tmp.join("cfg/rclone/rclone.conf");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();

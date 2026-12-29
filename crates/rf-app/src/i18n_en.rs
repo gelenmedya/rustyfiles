@@ -950,6 +950,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Kurulu:", "Installed:"),
     ("Yeni sürüm:", "New version:"),
     ("Bu işlemci için henüz bir sürümü yok.", "There is no build for this processor yet."),
+    ("Bu eklentinin henüz bir Linux sürümü yok.", "This add-on has no Linux build yet."),
     ("İndiriliyor", "Downloading"),
     ("Güncelle", "Update"),
     ("Kur", "Install"),

@@ -49,6 +49,19 @@ experimental.
 - Keep your settings and data outside that folder (in `%APPDATA%\<your add-on>`, say): an update puts a new version folder there and
   removes the old one.
 
+### The Linux package
+
+- One zip per processor again, under names of its own in the list: `linux-x64` and `linux-arm64`. On Linux rustyfiles takes only
+  these. An add-on that has only `x64` and `arm64` (the Windows files) or `macos-...` cannot be installed there, and its row says
+  that it has no Linux build.
+- The program is at the top of the zip and named `<id>`, without `.exe`. It has to be a file of its own: a link in its place is
+  refused. rustyfiles makes it executable for the user after unpacking, so a zip that keeps no permissions works too. Anything else
+  the add-on starts itself needs its executable permission in the zip.
+- The add-ons folder is `$XDG_DATA_HOME/rustyfiles-addons`, which is `~/.local/share/rustyfiles-addons` when `XDG_DATA_HOME` is not
+  set, and the `addons` folder of the data folder for a copy started with `RUSTYFILES_CONFIG_DIR`. `look.json` is at its top, and
+  `installed.json` and the version folders are as above.
+- Keep your settings and data in `$XDG_CONFIG_HOME/<your add-on>` and `$XDG_DATA_HOME/<your add-on>`, outside that folder.
+
 ## How rustyfiles starts it
 
 **Open** starts the program with `--theme <system|light|dark|black> --lang <code>` (rustyfiles' language setting: `system`, or a
@@ -60,7 +73,9 @@ A program can be started without these too (from its own shortcut, or by Windows
 above the program's folder (`<add-ons folder>\look.json`), and use the system's theme when there is none.
 
 Before **Remove**, rustyfiles runs the program once with the entry's `uninstall` argument and waits for it (up to two minutes, so a
-UAC prompt can be answered), then ends whatever still runs from its folder and deletes the folder.
+UAC prompt can be answered), then ends whatever still runs from its folder and deletes the folder. On Linux those programs are asked
+to close first (`SIGTERM`) and ended by force after three seconds. They are found by the program file they run, so a script is not
+among them: what runs there is its interpreter.
 
 ## The look: `look.json`
 
@@ -155,6 +170,8 @@ The list is [`addons.json`](../addons.json) at the top of this repository. Add o
 ```
 
 - `version` is a plain version (digits and dots). An update is a newer `version` with new files.
+- `files` names one zip for each system and processor you build for: `x64` and `arm64` are Windows', `linux-x64` and `linux-arm64`
+  Linux'. List only what you have; an add-on for Linux alone has only the `linux-...` ones.
 - `uninstall` is one argument starting with `--`, never a command line.
 - `icon` and `screenshots` are `https` addresses of PNG, JPEG or WebP pictures (an icon may also be ICO or SVG).
 - `summary`, `description` and `usage` are in English; rustyfiles shows them as they are unless an optional `locales` map provides translations keyed by language code (e.g. `"zh-Hans"`), with missing fields falling back to English.

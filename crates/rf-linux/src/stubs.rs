@@ -1584,14 +1584,6 @@ pub mod package {
     pub fn sync_uninstall_check(_needed: bool) {}
 }
 
-pub mod folder_procs {
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-    pub fn lies_in(exe: &Path, dir: &Path) -> bool { exe.starts_with(dir) }
-    pub fn running_in(_dir: &Path) -> Vec<(u32, PathBuf)> { Vec::new() }
-    pub fn end_in(_dir: &Path, _wait: Duration) -> usize { 0 }
-}
-
 pub mod holders {
     pub fn own_handles_on(_letter: char) -> Vec<String> { Vec::new() }
     pub fn all_handles_on(_letter: char) -> (Vec<String>, Vec<String>) { (Vec::new(), Vec::new()) }

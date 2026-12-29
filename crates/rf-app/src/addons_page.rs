@@ -1061,8 +1061,16 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx
         if let Some(look) = look {
             cmd.env("RUSTYFILES_LOOK", look);
         }
-        if let Err(e) = cmd.spawn() {
-            log::warn!("add-on: could not start {}: {e}", exe.display());
+        match cmd.spawn() {
+            // (Linux keeps an ended program in the process list until its parent has asked for its result: this thread, which is
+            // of no other use, waits for it, issue 6357)
+            #[cfg(target_os = "linux")]
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            #[cfg(not(target_os = "linux"))]
+            Ok(_) => {}
+            Err(e) => log::warn!("add-on: could not start {}: {e}", exe.display()),
         }
     });
 }
@@ -1725,6 +1733,16 @@ pub(crate) fn progress_bar(p: &Palette, fraction: Option<f32>) -> AnyElement {
     }
 }
 
+/// Why an add-on cannot be installed here. On Linux most of the list has files for other systems only, and "this processor" would
+/// send the user looking for the wrong thing (issue 6357).
+fn no_build_text(info: &AddonInfo, linux: bool) -> &'static str {
+    if linux && !info.systems().contains(&addons::System::Linux) {
+        t!("Bu eklentinin henüz bir Linux sürümü yok.")
+    } else {
+        t!("Bu işlemci için henüz bir sürümü yok.")
+    }
+}
+
 /// One add-on's row of the store. Closed, it is one line: the logo, the name, who made it, what it is, where it stands. A click
 /// opens it in place (one row at a time): what it does at length, how it is used, its pictures, its buttons, and its settings.
 ///
@@ -1984,7 +2002,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
             let i = info.clone();
             h_flex().child(action(SharedString::from(format!("addon-install-{id}")), p, t!("Kur"), true, move |_, cx| install(i.clone(), false, cx))).into_any_element()
         }
-        (None, None) => div().text_xs().text_color(p.text_secondary).child(t!("Bu işlemci için henüz bir sürümü yok.")).into_any_element(),
+        (None, None) => div().text_xs().text_color(p.text_secondary).child(no_build_text(info, cfg!(target_os = "linux"))).into_any_element(),
     };
 
 
@@ -2592,7 +2610,8 @@ mod tests {
         assert_eq!(info.license, "MIT");
         // (rustyfiles' own add-on: rclone is the program it downloads and runs)
         assert_eq!(info.maker(), crate::addons::Maker::Rustyfiles);
-        assert!(info.file().is_some());
+        // (they are Windows' packages: Linux is not offered them, issue 6357)
+        assert_eq!(info.file().is_some(), !cfg!(target_os = "linux"));
         // (rclone.org's own zip: 1.3.4-beta.2 reads this list too and knows only that layout, see addons::package_layout)
         for (arch, cpu) in [("x64", "amd64"), ("arm64", "arm64")] {
             let file = &info.files[arch];
@@ -2708,6 +2727,19 @@ mod tests {
         assert!(ids("hyper task download").is_empty(), "every word has to match");
         assert_eq!(ids("task hyper"), ["hypertask"], "in any order");
         assert!(ids("no such add-on anywhere").is_empty());
+    }
+
+    /// Issue 6357: on Linux an add-on made for Windows says it has no Linux build; one that only misses this processor still says that.
+    #[test]
+    fn an_add_on_without_a_linux_build_says_so_on_linux() {
+        let info = |files: serde_json::Value| -> crate::addons::AddonInfo {
+            serde_json::from_value(json!({"id": "a", "name": "A", "version": "1", "license": "MIT", "source": "", "files": files})).unwrap()
+        };
+        let f = json!({"url": "u", "sha256": "s"});
+        let (windows, linux) = (info(json!({"x64": f})), info(json!({"linux-arm64": f})));
+        let processor = super::no_build_text(&linux, true);
+        assert_ne!(super::no_build_text(&windows, true), processor);
+        assert_eq!(super::no_build_text(&windows, false), processor);
     }
 
     /// The list's pictures come from the disk while the kept copy is young enough; only a missing or an old one asks the web.
