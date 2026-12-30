@@ -6223,6 +6223,15 @@ impl Workspace {
             }
             return;
         }
+        // Settings › DirectLook › "Space opens WinShun": the file goes to WinShun's own preview (an archive member is skipped
+        // there: WinShun needs a real file path)
+        if cx.global::<crate::settings::Settings>().space_winshun {
+            match self.active_tab().read(cx).preview_target() {
+                Some((path, _)) => crate::winshun::space(path),
+                None => log::info!("winshun: Space with nothing WinShun can open"),
+            }
+            return;
+        }
         if !cx.global::<crate::settings::Settings>().directlook_enabled {
             return;
         }
@@ -16804,6 +16813,14 @@ impl Render for Workspace {
             && crate::archive_view::split_inside(&path).is_none()
         {
             crate::seer::selection_is(&path);
+        }
+        // an open WinShun preview follows the focused item too (`winshun::selection_is` sends only what changed while its
+        // preview is on screen)
+        if cx.global::<crate::settings::Settings>().space_winshun
+            && window.is_window_active()
+            && let Some((path, _)) = self.active_tab().read(cx).preview_target()
+        {
+            crate::winshun::selection_is(&path);
         }
         // Hızlı Bakış penceresi uygulamadan açıldıysa odaktaki öğeyi izler (oklar burada çalışır)
         let look_open = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);

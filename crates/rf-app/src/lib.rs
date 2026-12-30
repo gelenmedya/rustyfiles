@@ -17,7 +17,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
-    taskbar_preview, update_splash, video_thumb_helper,
+    taskbar_preview, update_splash, video_thumb_helper, winshun,
 };
 
 mod actions;
@@ -202,6 +202,8 @@ mod glass_preset;
 mod run_mode;
 #[cfg(windows)]
 mod seer;
+#[cfg(windows)]
+mod winshun;
 mod run_names;
 mod settings_rows;
 mod search_kinds;

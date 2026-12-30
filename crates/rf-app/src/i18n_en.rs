@@ -1651,6 +1651,7 @@ pub const EN: &[(&str, &str)] = &[
     ("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.", "QuickLook is not installed: get it from the Microsoft Store or GitHub (QL-Win/QuickLook)."),
     ("Boşluk Seer'i açsın", "Space opens Seer"),
     ("Seer ayrı bir uygulamadır, 1218.io'dan ya da Microsoft Store'dan alınır. Açık bir önizleme seçimi izler.", "Seer is a separate app available from 1218.io or the Microsoft Store. An open preview follows the selection."),
+    ("Dosyalar WinShun'a gönderilir: WinShun kendi önizlemesini açar, aynı dosyaya tekrar basınca kapanır. DirectLook'u yukarıdan kapatabilirsiniz.", "Files go to WinShun, which opens its own preview; press Space on the same file again to close it. You can turn DirectLook off above."),
     ("Klasörde yazınca", "Typing in a folder"),
     ("Adına atlar", "Jumps to the name"),
     ("Klasörü süzer", "Filters the folder"),

@@ -604,3 +604,9 @@ pub mod seer {
     pub fn space(_path: PathBuf) {}
     pub fn selection_is(_path: &Path) {}
 }
+
+pub mod winshun {
+    use std::path::{Path, PathBuf};
+    pub fn space(_path: PathBuf) {}
+    pub fn selection_is(_path: &Path) {}
+}
