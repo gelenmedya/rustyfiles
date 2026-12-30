@@ -543,6 +543,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("desktop_show_icons", Some(DockDesktop), Top),
     p("desktop_corner_radius", Some(DockDesktop), Top),
     p("desktop_live_wallpaper", Some(DockDesktop), Top),
+    p("desktop_wallpaper_input", Some(DockDesktop), Top),
     p("desktop_hide_arrows", Some(DockDesktop), Top),
     p("desktop_click_show_desktop", Some(DockDesktop), Top),
     p("desktop_copy_windows", Some(DockDesktop), Top),
