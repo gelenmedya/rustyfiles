@@ -1489,16 +1489,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                         done: { [weak self] in self?.onOpenFolder?(dest) }, failed: { [weak self] in self?.onError?($0) })
     }
 
-    /// "Extract here" for an archive file in a folder: as on Windows, into a new folder named
-    /// after it unless everything in it is under one folder already.
-    private func extractHere(_ file: URL) {
-        let into = file.deletingLastPathComponent()
-        ArchiveWork.extract([file], into: into, { u in
-            let target = smartExtractTarget(archive: u.path, into: into.path)
-            return (target[0], URL(fileURLWithPath: target[1]).lastPathComponent)
-        }, done: { [weak self] in self?.reloadSelecting($0) }, failed: { [weak self] in self?.onError?($0) })
-    }
-
     /// Asks where to extract, then extracts there.
     func chooseAndExtract(_ work: @escaping (URL) -> Void) {
         let panel = NSOpenPanel()

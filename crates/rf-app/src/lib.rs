@@ -855,7 +855,7 @@ fn open_main_window_in_front_with_start(
     Some(outcome)
 }
 
-/// Starts main-process background services (Explorer window catch, Win+E keylayer, state pipe, Dock, organizer, Ferry)
+/// Starts main-process background services (Explorer window catch, pointer effects, Win+E keylayer, state pipe, Dock, organizer, Ferry)
 /// once for the primary single-instance process. Idempotent: safe to call both at startup and when a `--pick` /
 /// `--quick-search` primary process later opens a main window or stays in the notification area.
 pub(crate) fn activate_main_services(cx: &mut App) {
@@ -865,6 +865,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     let s = cx.global::<settings::Settings>().clone();
     log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
     background::sync_explorer_catch(s.catch_explorer_windows);
+    cursor_blur::take_over(&s);
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
     }
@@ -1607,6 +1608,18 @@ pub(crate) fn start_mark(step: &str) {
     }
 }
 
+fn configure_text_encoding() {
+    // chardetng expects a country-code TLD. Use the same regional ANSI code
+    // page as the sidebar preview to select a hint for legacy Chinese text.
+    let hint: Option<&'static [u8]> = match rf_win::encoding::legacy_ansi_codepage() {
+        936 => Some(b"cn"),
+        950 => Some(b"tw"),
+        _ if rf_win::encoding::user_locale_is_turkish() => Some(b"tr"),
+        _ => None,
+    };
+    rf_core::textload::set_locale_hint(hint);
+}
+
 fn run_ui(interface: rf_ui::Interface, launch: impl FnOnce(&mut App) + 'static) {
     // (before the first swap chain of the process, or it does nothing: issue 6053)
     #[cfg(windows)]
@@ -1818,6 +1831,15 @@ pub fn main() {
     // tray menu, `dock/dock` from the Dock, `system/diagnostics#action:speed_test` for the speed test; the old names
     // (`directlook`, `dock`, `speed`, `shell/dockright`...) still open what they opened
     let settings_arg = std::env::args().nth(1).and_then(|a| a.strip_prefix("--settings=").map(str::to_string));
+    // `--link rustyfiles://addon/<id>`: a link on a web page, by the scheme `after_install_or_update` registers. It opens the add-on's
+    // card; a link that names none opens the store
+    #[cfg(windows)]
+    let settings_arg = settings_arg.or_else(|| {
+        (std::env::args().nth(1).as_deref() == Some(rf_win::link_scheme::ARG)).then(|| {
+            let link = std::env::args().nth(2).unwrap_or_default();
+            rf_win::link_scheme::addon_of(&link).map_or_else(|| "addons".to_string(), |id| format!("addons#{}{id}", settings_view::ADDON_ID))
+        })
+    });
     let open_look_settings = settings_arg.is_some();
     // `--pick <pipe>`: an app's Open/Save dialog (rustyfiles_dialog.dll) asks for a file
     let pick = (std::env::args().nth(1).as_deref() == Some("--pick")).then(|| std::env::args().nth(2)).flatten();
@@ -2201,12 +2223,19 @@ pub fn main() {
             }
         }
     };
-    if elevated_one_shot {
+    // (the hand-over reached no one although another copy holds the mutex: this process is not the main one either)
+    let one_shot = elevated_one_shot || _instance.as_ref().is_some_and(|g| !g.is_owner());
+    if one_shot && (background_start || no_window) {
+        // nothing to show, and the services are the other copy's: staying would leave a process with no window and no tray icon
+        log::warn!("main: the running rustyfiles does not answer; this background start ends");
+        return;
+    }
+    if one_shot {
         background::ONE_SHOT_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
         quick_search::disable_hotkey();
     }
-    let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
-    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    let promotable_primary = _instance.is_some() && !one_shot && !multi && !bar_preview && !dock && !snip_only;
+    let primary_instance = _instance.is_some() && !one_shot && pick.is_none() && !quick_search && !bar_preview && !dock;
     // the pointer motion blur's helper belongs to this process while the Dock is off (see cursor_blur); before the settings load,
     // which starts it. (A test copy beside the real app counts too, so the effect can be tried there.)
     cursor_blur::MAIN_OWNER.store((primary_instance || multi) && pick.is_none() && !quick_search && !bar_preview && !dock && !snip_only, std::sync::atomic::Ordering::Relaxed);
@@ -2237,7 +2266,7 @@ pub fn main() {
             }
         });
     }
-    if !multi && !elevated_one_shot {
+    if !multi && !one_shot {
         // the dock's file search has a pipe of its own (an older main app never sees its requests as launch arguments)
         search_pipe::serve(ipc_tx.clone());
         rf_win::handover::serve(move |m, ack| {
@@ -2312,10 +2341,7 @@ pub fn main() {
         // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
         // base letter, issue 1071)
         rf_core::sort::set_char_collator(rf_win::collate::compare_chars);
-        // eski kod sayfalı metinlerin tahmini: Türkçe olmayan sistemde Türkçe ipucu verilmez
-        if !rf_win::encoding::user_locale_is_turkish() {
-            rf_core::textload::set_locale_hint(None);
-        }
+        configure_text_encoding();
         settings::apply_window_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
@@ -2434,6 +2460,14 @@ pub fn main() {
         }
         // (every process with a file window looks, not only the first one: its menus have the row as well)
         cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
+        // (asked before a menu needs it: the first convert menu after a start had no HEVC and AV1, because opening it was what asked.
+        // A few seconds later, so that it takes nothing from the start itself (issue 7987).)
+        let later = cx.background_executor().timer(std::time::Duration::from_secs(3));
+        cx.background_spawn(async move {
+            later.await;
+            rf_win::convert_video::encoders_cached();
+        })
+        .detach();
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {
@@ -2468,7 +2502,7 @@ pub fn main() {
             });
         }
         // DirectLook ayrı süreç: önceden başlatılır ki ilk Boşluk beklemesin (testlerde değil)
-        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !elevated_one_shot {
+        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !one_shot {
             look::ipc::send(look::ipc::Msg::Wake, true);
         }
         // "Safely remove" / eject: let go of a drive when Windows asks (see rf_win::removal)
@@ -2538,7 +2572,7 @@ pub fn main() {
         // The last window closing ends the app (GPUI does not on its own: the process would
         // linger invisibly and swallow every later launch through the single-instance pipe).
         // With "run in the background" on, the app stays in the notification area instead.
-        if !elevated_one_shot {
+        if !one_shot {
             background::init(cx);
             #[cfg(windows)]
             hyperdrive::mount::guard_sign_out(cx);

@@ -524,8 +524,13 @@ fn apps_folder_knows(id: &str) -> bool {
 fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> Vec<DockItem> {
     let mut groups: Vec<Option<(String, Vec<Task>)>> = groups.into_iter().filter(|(_, t)| !t.is_empty()).map(Some).collect();
     let mut items = Vec::new();
-    for pin in pins {
-        let hit = groups.iter().position(|g| g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)));
+    // The group with a pin's own id is that pin's: another pin of the same program must not take it first (issue 7732).
+    let own: Vec<Option<usize>> = pins.iter().map(|p| groups.iter().position(|g| g.as_ref().is_some_and(|(k, _)| p.aumid.as_ref() == Some(k)))).collect();
+    for (n, pin) in pins.iter().enumerate() {
+        let hit = own[n].filter(|&i| groups[i].is_some()).or_else(|| {
+            let free = |i: usize| !own[n + 1..].contains(&Some(i));
+            groups.iter().enumerate().position(|(i, g)| free(i) && g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)))
+        });
         let (key, windows, active, running_icon) = match hit {
             Some(i) => {
                 let (k, t) = groups[i].take().unwrap_or_default();
@@ -1020,6 +1025,16 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!(a[0].windows, vec![1]);
         assert!(a[1].windows.is_empty());
+    }
+
+    #[test]
+    fn a_window_goes_to_the_pin_with_its_id_before_another_pin_of_the_same_program() {
+        const SUITE: &str = r"C:\a\suite.exe";
+        let pins = vec![pin("Draw", Some(SUITE), None), pin("Steel", Some(SUITE), Some("Suite.Steel"))];
+        let steel = || group(vec![task(1, SUITE, Some("Suite.Steel"))]);
+        let windows = |groups| apps(&merge(&pins, groups, 0)).iter().map(|a| a.windows.clone()).collect::<Vec<_>>();
+        assert_eq!(windows(vec![steel()]), vec![vec![], vec![1]]);
+        assert_eq!(windows(vec![steel(), group(vec![task(2, SUITE, Some("Suite.Draw"))])]), vec![vec![2], vec![1]]);
     }
 
     #[test]

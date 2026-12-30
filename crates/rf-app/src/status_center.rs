@@ -1464,6 +1464,8 @@ fn transfer_now(
         *t.names.lock().unwrap() = replay.as_ref().map(|job| job.names.clone()).unwrap_or_default();
         // (asked before the move: afterwards a download is no longer in Downloads)
         let recent = if kind == Transfer::Move { crate::places::arrivals_under(&touched) } else { Vec::new() };
+        // (asked before the move: the mark beside the copies goes once they are away)
+        let only_copy = kind == Transfer::Move && crate::archive_view::of_a_waiting_cut(&sources);
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
         // (a phone's folder or an FTP server on either side: only Windows' engine reaches them; so does the drag of a remote
         // client that waits for Windows' engine to tell it where its empty stand-in folder was dropped)
@@ -1501,7 +1503,7 @@ fn transfer_now(
         let (copied, went) = crate::undo::only_copied(pairs, &copies);
         if let Some(job) = replay {
             job.ended(went, copied, crate::undo::End::of(&r, &t));
-        } else {
+        } else if !only_copy {
             for op in crate::undo::of_transfer(kind, went, copied) {
                 if let crate::undo::UndoOp::Transferred { pairs, .. } = &op {
                     *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());

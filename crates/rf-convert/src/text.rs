@@ -448,7 +448,7 @@ fn tidy_lines(s: &str) -> String {
 
 /// Where the tag `s` begins with ends: its first `>` that is not inside a quoted value (`<a title="a > b">`). A quote opens a value
 /// only after a `=`; one that is never closed is not looked at.
-fn tag_end(s: &str) -> Option<usize> {
+pub(crate) fn tag_end(s: &str) -> Option<usize> {
     let mut quote = None;
     let mut before = ' ';
     for (i, c) in s.char_indices() {

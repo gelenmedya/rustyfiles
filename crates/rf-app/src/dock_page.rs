@@ -19,7 +19,7 @@ use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
 use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
 use crate::settings_spec::{Changes, Needs, RowMenu, RowState, card_for, dimmed, inert_switch, inert_value, note_line, reason_line};
-use crate::settings_view::{SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_for, sw};
+use crate::settings_view::{SliderDefault, SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_with_default, sw};
 use crate::t;
 use crate::theme::Palette;
 
@@ -1456,6 +1456,36 @@ fn tray_rows() -> Vec<Entry> {
             Control::Switch(|s| s.dock_network_speed, |s, v| s.dock_network_speed = v),
         ),
         e(
+            "dock-volume-bar",
+            "dock_volume_bar",
+            Tray,
+            dock,
+            L::Volume2,
+            t!("Sesi tekerlekle ayarlarken sağ adayı çubuğa çevir"),
+            Some(t!("Dock'ta tekerlekle sistemin sesi değişirken sağ adanın tamamı kısa süre ses çubuğu olur ve HyperIsland açılmaz. Dock ekranın yan kenarındayken düzey simgenin ipucunda görünür.")),
+            Control::Switch(|s| s.dock_volume_bar, |s, v| s.dock_volume_bar = v),
+        ),
+        e(
+            "dock-network-brightness",
+            "dock_network_brightness",
+            Tray,
+            dock,
+            L::Sun,
+            t!("Ağ simgesi üzerinde tekerlek ekran parlaklığını değiştirsin"),
+            Some(t!("Parlaklığı bilgisayardan ayarlanabilen bütün ekranlar birlikte açılır ya da kısılır; her birinin düzeyi sağ adada kendi çubuğunda görünür.")),
+            Control::Switch(|s| s.dock_network_brightness, |s, v| s.dock_network_brightness = v),
+        ),
+        e(
+            "dock-clock-clips",
+            "dock_clock_clips",
+            Tray,
+            dock,
+            L::ClipboardPaste,
+            t!("Saat üzerinde tekerlek pano geçmişini göstersin"),
+            Some(t!("Kopyaladıklarınız sağ adada sırayla görünür; üzerinde bir saniye beklenen yeniden kopyalanır. Vazgeçmek için saate geri dönün ya da fareyi adadan çekin. rustyfiles pano geçmişi açıkken ve Dock ekranın altında ya da üstündeyken çalışır.")),
+            Control::Switch(|s| s.dock_clock_clips, |s, v| s.dock_clock_clips = v),
+        ),
+        e(
             "dock-show-desktop",
             "dock_show_desktop",
             Tray,
@@ -1711,18 +1741,23 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
         }),
         release: None,
     };
-    let slider = slider_for(spec, p, val, hg_focus(cx, DOCK_OPACITY_SLIDER_ID), slider_dragged(cx, DOCK_OPACITY_SLIDER_ID));
+    let usual = displayed_opacity_of(s, None);
+    let usual = SliderDefault { at: usual, words: crate::i18n::pct(f32::from(usual)).to_string(), back: Some(std::rc::Rc::new(opacity_back)) };
+    let slider = slider_with_default(spec, Some(usual), p, val, hg_focus(cx, DOCK_OPACITY_SLIDER_ID), slider_dragged(cx, DOCK_OPACITY_SLIDER_ID));
     h_flex()
         .gap_3()
         .items_center()
         .child(slider)
         .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(crate::i18n::pct(f32::from(val))))
-        .child(button("dock-opacity-reset", p, t!("Sıfırla"), |_, cx| {
-            if cx.global::<Settings>().dock_opacity.is_some() {
-                settings::update(cx, |s| s.dock_opacity = None);
-            }
-        }))
+        .child(button("dock-opacity-reset", p, t!("Sıfırla"), |_, cx| opacity_back(cx)))
         .into_any_element()
+}
+
+/// The opacity is not set any more: the reset button, and a double click on the slider.
+fn opacity_back(cx: &mut App) {
+    if cx.global::<Settings>().dock_opacity.is_some() {
+        settings::update(cx, |s| s.dock_opacity = None);
+    }
 }
 
 /// The settings as the Dock's page shows them: while rustyfiles is the Windows shell the Dock is on whatever its switch says.
@@ -2911,7 +2946,7 @@ mod tests {
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
         assert_eq!(ids(Section::HyperTask), ["dock_hypertask"]);
-        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_two_rows", "dock_tray_chevron_left", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "dock_hide_volume_popup", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_show_desktop", "dock_language_hint"]);
+        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_two_rows", "dock_tray_chevron_left", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "dock_hide_volume_popup", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_volume_bar", "dock_network_brightness", "dock_clock_clips", "dock_show_desktop", "dock_language_hint"]);
     }
 
     /// "Reset to defaults" on a page puts back the settings one sees there: a row that moves to another page takes its reset along.

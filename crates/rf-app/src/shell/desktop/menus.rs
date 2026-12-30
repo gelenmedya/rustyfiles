@@ -666,6 +666,13 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
             Ok(Some(MenuOutcome::Rename)) => v.rename_from_menu(cx),
             // what the shell did (a deletion, a new item) is seen by the folder watcher; a list again does no harm
             Ok(Some(MenuOutcome::Invoked(_))) => v.refresh(cx),
+            // (a kind of New that Windows makes: its rename box opens once the watcher has told of it, as for a text file, issue 7966)
+            Ok(Some(MenuOutcome::NewFile(path))) => {
+                if crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>()) {
+                    v.want_rename = path.file_name().map(|n| (ItemId::user(&n.to_string_lossy()), std::time::Instant::now()));
+                }
+                v.refresh(cx);
+            }
             // a shortcut's "Open file location": its target in a rustyfiles window, selected (Windows' own opened File Explorer first)
             Ok(Some(MenuOutcome::OpenLocation(target))) => {
                 crate::dock::actions::run_rustyfiles(crate::dock::actions::show_in_folder_args(&target));

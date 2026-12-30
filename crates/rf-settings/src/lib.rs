@@ -2245,7 +2245,7 @@ pub struct Settings {
     /// With two files selected (or one in each pane of a split tab) the preview pane offers to show their diff (issue 1915). Off:
     /// the bar would come up for any two files, most of which are not two versions of one file.
     pub preview_compare: bool,
-    /// While browsing JPEGs in the preview pane, prepare the adjacent photo in the browsing direction (PR 6369).
+    /// While browsing JPEGs and PNGs in the preview pane, prepare the adjacent picture in the browsing direction (PR 6369).
     pub preview_prefetch_jpeg: bool,
     /// The preview pane draws PDF files itself, with the pages of DirectLook, instead of through the preview handler of the installed
     /// PDF program (issue 5047: Adobe's takes a while for every file). Off: that handler may have a search and a toolbar of its own.
@@ -2708,6 +2708,14 @@ pub struct Settings {
     /// The download and upload speed beside the Dock's network symbol, read once a second while the Dock is on screen (off). Asked for
     /// in issue 3720.
     pub dock_network_speed: bool,
+    /// The right island becomes one bar with the level while the wheel turns the system's volume on the Dock (on). Off: the level is in
+    /// the volume symbol's tip, and HyperIsland shows it.
+    pub dock_volume_bar: bool,
+    /// The wheel over the Dock's network symbol turns the brightness of every display that answers (off).
+    pub dock_network_brightness: bool,
+    /// The wheel over the Dock's clock goes through rustyfiles' clipboard history on the right island, and an entry rested on is copied
+    /// again (off).
+    pub dock_clock_clips: bool,
     /// The app's name under each icon of the middle island (off). Issue 137: "would really like to see app names under the icon".
     pub dock_labels: bool,
     /// One colour for the Dock's text, `#RRGGBB` (empty: the look's own, light on dark glass and dark on light glass). A user wanted
@@ -3715,6 +3723,9 @@ impl Default for Settings {
             dock_battery_level: false,
             dock_battery_block: false,
             dock_network_speed: false,
+            dock_volume_bar: true,
+            dock_network_brightness: false,
+            dock_clock_clips: false,
             dock_labels: false,
             dock_text_color: String::new(),
             dock_windows_font: false,

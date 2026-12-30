@@ -602,7 +602,7 @@ pub enum Quick {
     Cast,
 }
 
-/// What the three switching buttons are at now.
+/// What the quick buttons reflect now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct QuickState {
     pub dark: bool,
@@ -612,6 +612,9 @@ pub struct QuickState {
     /// Windows' energy saver (battery saver before it) is on. It holds the power mode at best power efficiency: a mode asked for
     /// then is taken and at once undone, and Windows' own Settings do not let the mode be changed while it is on.
     pub saver: bool,
+    pub night_light: bool,
+    pub focus: bool,
+    pub airplane: bool,
 }
 
 impl Quick {
@@ -690,6 +693,9 @@ impl Quick {
             Quick::Dark => s.dark,
             Quick::Awake => s.awake,
             Quick::Power => s.saver || s.power.is_some_and(|m| m != PowerMode::Balanced),
+            Quick::NightLight => s.night_light,
+            Quick::Focus => s.focus,
+            Quick::Airplane => s.airplane,
             _ => false,
         }
     }
@@ -1746,7 +1752,7 @@ mod tests {
     #[test]
     fn the_quick_buttons_are_the_ones_not_hidden_and_say_what_they_are_at() {
         let none = |_: &str| false;
-        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced), saver: false };
+        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced), saver: false, ..Default::default() };
         assert_eq!(quick_buttons(&none, &state), Quick::ALL);
         // no power mode told by Windows: no such button
         let no_power = QuickState { power: None, ..state };
@@ -1758,7 +1764,10 @@ mod tests {
         assert!(quick_buttons(&|k| k == "quick", &state).is_empty());
         // lit, symbol and words
         assert!(Quick::Dark.lit(&state) && !Quick::Awake.lit(&state) && !Quick::Power.lit(&state) && !Quick::Cast.lit(&state));
-        let fast = QuickState { power: Some(PowerMode::Performance), awake: true, dark: false, saver: false };
+        assert!(!Quick::NightLight.lit(&state) && !Quick::Focus.lit(&state) && !Quick::Airplane.lit(&state));
+        let sys_on = QuickState { night_light: true, focus: true, airplane: true, ..state };
+        assert!(Quick::NightLight.lit(&sys_on) && Quick::Focus.lit(&sys_on) && Quick::Airplane.lit(&sys_on));
+        let fast = QuickState { power: Some(PowerMode::Performance), awake: true, dark: false, saver: false, ..Default::default() };
         assert!(Quick::Power.lit(&fast) && Quick::Awake.lit(&fast) && !Quick::Dark.lit(&fast));
         assert_eq!([Quick::Power.icon(&state), Quick::Power.icon(&fast), Quick::Power.icon(&QuickState { power: Some(PowerMode::Efficiency), ..state })], [L::Gauge, L::Zap, L::Leaf]);
         assert_eq!(Quick::Power.tip(&state, TR), "Güç modu: dengeli");

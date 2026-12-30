@@ -3024,6 +3024,12 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
     RouteStep::Done(route_ipc_with_startup_folder(msg, ours, None, cx))
 }
 
+/// Whether a request from outside is for one folder of the disk, by its path. A start with no folder (Win+E, the program again) is not,
+/// also when it opens the start folder of Settings: it asks for a new window.
+fn names_a_folder(msg: &str, loc: &Location) -> bool {
+    !names_no_folder(msg) && matches!(loc, Location::Path(_))
+}
+
 /// Finishes IPC launch routing using an already-resolved startup folder (zero UI-thread filesystem I/O).
 fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<PathBuf>, cx: &mut App) -> bool {
     let (loc, select) = if msg.trim().is_empty() {
@@ -3035,14 +3041,20 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
     if let Location::Path(p) = &loc {
         crate::launch_prefetch::start(p);
     }
-    // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
-    let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
+    // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77; the window that shows the
+    // folder already comes to the front instead of a second one for it: issue 7718)
+    let own_window = cx.global::<crate::settings::Settings>().launch_in_new_window && !ours;
+    let list = if own_window && !names_a_folder(&msg, &loc) {
         Vec::new()
     } else {
         cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default()
     };
     for (handle, ws) in list.into_iter().rev() {
         let Some(ws) = ws.upgrade() else { continue };
+        let shown = if own_window { ws.read(cx).tab_showing(&loc, cx) } else { None };
+        if own_window && shown.is_none() {
+            continue;
+        }
         // a window whose close is already queued is going away: a tab opened in it would go with it
         if handle.update(cx, |_, window, _| going_away(crate::look::window::hwnd_of(window))).unwrap_or(false) {
             continue;
@@ -3061,7 +3073,10 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
         let (target, sel) = (loc.clone(), select.clone());
         let ok = handle
             .update(cx, |_, window, cx| {
-                ws.update(cx, |w, cx| w.open_tab_beside(target, sel, true, window, cx));
+                ws.update(cx, |w, cx| match shown {
+                    Some(ix) => w.show_open_folder(ix, &target, sel, window, cx),
+                    None => w.open_tab_beside(target, sel, true, window, cx),
+                });
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
                 // desktop, a download manager), so this program is not the one in front and a plain request to come forward was
                 // refused (issue 379). The switcher's way to the front tries harder and flashes the button at worst.
@@ -3409,6 +3424,17 @@ mod pane_card_tests {
     }
 }
 
+#[cfg(all(test, windows))]
+mod editor_start_tests {
+    /// Issue 8031: only a starter's console is hidden: a batch file's, and that of Sublime Text's `subl.exe`.
+    #[test]
+    fn a_batch_starter_is_told_from_a_program() {
+        assert!(super::hides_console(r"C:\x\code.cmd") && super::hides_console(r"C:\x\Subl.BAT"));
+        assert!(!super::hides_console(r"C:\x\nvim.exe") && !super::hides_console(r"C:\a.cmd\x.exe"));
+        assert!(super::hides_console(r"C:\Program Files\Sublime Text\subl.exe") && !super::hides_console(r"C:\Program Files\Sublime Text\sublime_text.exe"));
+    }
+}
+
 #[cfg(test)]
 mod duplicate_tab_tests {
     use super::duplicate_tabs;
@@ -3620,7 +3646,7 @@ impl Workspace {
             _ => {}
         }));
         let filter_typed = |slot: usize| move |this: &mut Self, input: &Entity<InputState>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>| match ev {
-            InputEvent::Change => {
+            InputEvent::Change | InputEvent::Composing => {
                 this.filter_arrow_used = false;
                 let q = input.read(cx).value().to_string();
                 if let Some(tab) = this.filter_pane(slot, cx) {
@@ -3682,7 +3708,7 @@ impl Workspace {
                 this.run_search(q, window, cx);
                 return;
             }
-            if let InputEvent::Change = ev {
+            if ev.changes_search() {
                 // typing takes the list away, so its highlight goes with it
                 this.search_hist_sel = None;
                 let q = input.read(cx).value().to_string();
@@ -3782,6 +3808,8 @@ impl Workspace {
             if window.is_window_active() {
                 // (a Ctrl let go in another program must not go on here: issue 6684)
                 rf_win::keys::let_go_of_stale_modifiers();
+                // (the bin may have been emptied elsewhere meanwhile: issue 7819)
+                crate::undo::forget_emptied(cx);
                 this.panes_shown_again(cx);
                 rf_win::dnd::sweep_drag_images();
                 if this.picker.is_none() {
@@ -4880,6 +4908,19 @@ impl Workspace {
             t.right_active = t.right.as_ref().is_some_and(|r| matches!(r.read(cx).location(), Location::Settings));
         }
         self.activate(ix, window, cx);
+    }
+
+    /// Tab `ix`, which shows the folder `loc` already, comes to the front with that pane in use, and `select` selected in it.
+    fn show_open_folder(&mut self, ix: usize, loc: &Location, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get_mut(ix)
+            && t.view().read(cx).location() != loc
+        {
+            t.right_active = !t.right_active;
+        }
+        self.activate(ix, window, cx);
+        if let Some(name) = select {
+            self.active_tab().update(cx, |v, cx| v.select_now(name, cx));
+        }
     }
 
     /// A tab that shows `loc` in one of its panes: the active one when it does, else the first.
@@ -6471,9 +6512,13 @@ impl Workspace {
         match k {
             TcKey::Copy | TcKey::Move if dual && cx.global::<crate::settings::Settings>().tc_confirm_ops => {
                 let kind = if k == TcKey::Copy { rf_win::fileops::Transfer::Copy } else { rf_win::fileops::Transfer::Move };
-                let (paths, renaming) = view.update(cx, |v, _| {
-                    let paths = if v.location().cloud_address().is_some() { v.transfer_sources() } else { v.selection_paths() };
-                    (paths, v.renaming.is_some())
+                // (a phone's items have no path on a disk: the question takes them by their parsing names, as F5 without the question
+                // does, and lists them by the names the file list shows. With `selection_paths` alone the list of a phone's folder was
+                // empty, so the question never opened and F5 / F6 did nothing there)
+                let (paths, names, renaming) = view.update(cx, |v, _| {
+                    let paths = if v.location().cloud_address().is_some() || is_device_folder(v.location()) { v.transfer_sources() } else { v.selection_paths() };
+                    let names = v.transfer_names(&paths);
+                    (paths, names, v.renaming.is_some())
                 });
                 let target = self.other_pane(&view).and_then(|o| match o.read(cx).location() {
                     loc if loc.cloud_address().is_some() => loc.cloud_address().map(|p| p.to_string_lossy().into_owned()),
@@ -6481,7 +6526,7 @@ impl Workspace {
                     _ => None,
                 });
                 match target {
-                    Some(target) if !paths.is_empty() && !renaming => crate::tc_confirm::show_transfer(kind, paths, target, window, cx),
+                    Some(target) if !paths.is_empty() && !renaming => crate::tc_confirm::show_transfer(kind, paths, names, target, window, cx),
                     // (a phone's folder or a server in the other pane has no path for the box: copied or moved at once, as without
                     // the question, where F5 and F6 did nothing with the question on)
                     None if !renaming => view.update(cx, |v, cx| v.to_other_pane(kind, cx)),
@@ -9091,7 +9136,10 @@ impl Workspace {
                         })
                         .await;
                         // an open Recycle Bin shows it empty (discussion 1257)
-                        let _ = cx.update(|cx| reload_bins(cx));
+                        let _ = cx.update(|cx| {
+                            reload_bins(cx);
+                            crate::undo::forget_emptied(cx);
+                        });
                     })
                     .detach();
                 });
@@ -14740,6 +14788,14 @@ mod code_on_path_tests {
     }
 }
 
+/// Whether the chosen editor is only a starter with a console of its own, which is hidden (issue 8031): a batch file (`code.cmd`) or
+/// Sublime Text's command line helper. Any other program is left as it is: an editor that lives in a terminal needs its console.
+#[cfg(windows)]
+fn hides_console(program: &str) -> bool {
+    let name = program.trim().to_ascii_lowercase();
+    name.ends_with(".cmd") || name.ends_with(".bat") || name.rsplit(['\\', '/']).next() == Some("subl.exe")
+}
+
 /// Drop onto a sidebar entry / breadcrumb segment: Explorer rules (same volume = move).
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String, window: &Window, cx: &mut App) {
@@ -14779,7 +14835,13 @@ pub fn open_in_ide(dir: PathBuf, ide: String, window: &Window, cx: &mut App) {
                 },
             }
         } else {
-            std::process::Command::new(&ide).args(folder_args(std::path::Path::new(&ide), &dir)).spawn()
+            let mut command = std::process::Command::new(&ide);
+            command.args(folder_args(std::path::Path::new(&ide), &dir));
+            #[cfg(windows)]
+            if hides_console(&ide) {
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+            command.spawn()
         };
         if let Err(e) = r {
             log::warn!("open in editor: {e}");
@@ -19404,6 +19466,16 @@ mod picker_single_pane_tests {
         assert!(same_place(&Location::Home, &this_pc, true));
         assert!(!same_place(&folder, &Location::Home, true));
         assert!(!same_place(&folder, &this_pc, true));
+    }
+
+    /// Issue 7718: only a folder asked for by its path is looked for in the windows that are open.
+    #[test]
+    fn a_request_for_a_folder_is_told_from_a_plain_start() {
+        let folder = Location::Path(PathBuf::from(r"C:\Users"));
+        assert!(super::names_a_folder(r"C:\Users", &folder));
+        assert!(super::names_a_folder(&format!("{}{}", super::SELECT_PREFIX, r"C:\Users\a.txt"), &folder));
+        assert!(!super::names_a_folder("", &folder), "a start that opens the start folder of Settings");
+        assert!(!super::names_a_folder("shell:MyComputerFolder", &Location::this_pc()));
     }
 
     #[test]

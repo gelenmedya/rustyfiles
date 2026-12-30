@@ -828,12 +828,12 @@ mod tests {
         for (code, n, shown) in [
             ("ar", 0, "0 عنصر"),
             ("ar", 1, "1 عنصر"),
-            ("ar", 3, "3 عناصر"),
-            ("ar", 10, "10 عناصر"),
+            ("ar", 3, "3 من العناصر"),
+            ("ar", 10, "10 من العناصر"),
             ("ar", 11, "11 عنصر"),
             ("ar", 25, "25 عنصر"),
             ("ar", 100, "100 عنصر"),
-            ("ar", 103, "103 عناصر"),
+            ("ar", 103, "103 من العناصر"),
             ("ru-RU", 5, "5 элементов"),
             ("ru-RU", 11, "11 элементов"),
             ("ru-RU", 21, "21 элемент"),
@@ -849,7 +849,7 @@ mod tests {
         }
         set(Lang::from_code("ar"));
         assert_eq!(items_selected(25), "تم تحديد 25 عنصر");
-        assert_eq!(items_selected(4), "تم تحديد 4 عناصر");
+        assert_eq!(items_selected(4), "تم تحديد 4 من العناصر");
         // the singular text is shown with other numbers too, so the number has to be in it in every language
         for i in 0..LOCALE_CODES.len() as u16 {
             set(Lang::Other(i));

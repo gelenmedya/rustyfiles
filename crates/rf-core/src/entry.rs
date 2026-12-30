@@ -423,6 +423,9 @@ fn glob(p: &[char], s: &[char]) -> bool {
 }
 
 pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
     if needle.is_ascii() && haystack.is_ascii() {
         let n = needle.as_bytes();
         haystack.as_bytes().windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
@@ -456,7 +459,9 @@ pub fn contains_folded(haystack: &str, folded_needle: &str) -> bool {
 /// NFC (macOS APFS/Finder hands out NFD for accented Latin and Arabic Hamza forms while keyboards
 /// send NFC), lowercase, drop the combining dot `"İ".to_lowercase()` produces (so "işlem" finds
 /// "İşlem"), strip Arabic Tashkeel/Tatweel (`\u{0640}`, `\u{064B}..=\u{065F}`, `\u{0670}`), map
-/// Alef Wasla (`ٱ`) to bare Alef (`ا`), and treat dotless `ı` as `i`.
+/// Alef Wasla (`ٱ`) to bare Alef (`ا`), treat dotless `ı` as `i`, and the Greek final sigma
+/// (`ς`) as `σ`: a name in capitals ends in `Σ`, which lowercases to `σ`, while the same word
+/// typed in small letters ends in `ς`, so the two never met.
 pub fn fold_case(s: &str) -> String {
     let mut out = String::new();
     fold_case_into(s, &mut out);
@@ -487,6 +492,7 @@ pub fn fold_case_into(s: &str, out: &mut String) {
             })
             .map(|c| match c {
                 'ı' => 'i',
+                'ς' => 'σ',
                 '\u{0671}' => 'ا',
                 _ => c,
             }),
@@ -592,6 +598,14 @@ mod fold_tests {
         assert!(contains_ignore_case("IMG_001.jpg", "ımg"));
         assert!(contains_ignore_case("Şeker.txt", "şek"));
         assert!(!contains_ignore_case("Şeker.txt", "sek"));
+    }
+
+    #[test]
+    fn a_greek_name_is_found_however_its_last_sigma_is_written() {
+        assert!(contains_ignore_case("ΟΔΟΣ.txt", "οδος"));
+        assert!(contains_ignore_case("οδος.txt", "ΟΔΟΣ"));
+        assert!(contains_ignore_case("Σίσυφος.txt", "ΣΊΣΥΦΟΣ"));
+        assert!(!contains_ignore_case("ΟΔΟΣ.txt", "οδον"));
     }
 
     #[test]
@@ -749,6 +763,7 @@ mod tests {
             ("İşlem raporu.txt", "işlem"), ("ılık.txt", "ilik"), ("IMG_001.jpg", "ımg"), ("Şeker.txt", "şek"), ("Şeker.txt", "sek"),
             ("cafe\u{0301}.pdf", "café"), ("مُشْرُوعـنا.docx", "مشروعنا"), ("Report.PDF", "port"), ("Report.PDF", "PORT"), ("Çalışma", "A"),
             ("ılık", "I"), ("abc", "\u{307}"), ("abc", "x"), ("", "a"), ("Rapor Şubat.PDF", "ş"), ("Rapor Şubat.PDF", "S"),
+            ("abc", ""), ("", ""),
         ] {
             assert_eq!(contains_folded(h, &fold_case(n)), contains_ignore_case(h, n), "{h:?} / {n:?}");
         }

@@ -279,11 +279,6 @@ pub fn subscribe_input(callback: impl Fn(&AudioSnapshot) + Send + Sync + 'static
     engine_of(Flow::Input).hub.subscribe(callback)
 }
 
-/// The microphone's state as last read (`None` before the first reading).
-pub fn input_snapshot() -> Option<AudioSnapshot> {
-    INPUT.get().and_then(|e| e.hub.latest())
-}
-
 /// The user moved the microphone's slider: as [`set_volume`].
 pub fn set_input_volume(fraction: f32) {
     let e = engine_of(Flow::Input);

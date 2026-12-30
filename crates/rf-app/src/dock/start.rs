@@ -304,6 +304,7 @@ pub struct StartView {
 
     icons: IconCache,
     icon_scale: f32,
+    icon_dark: bool,
     _subs: Vec<Subscription>,
 
     /// Drag and drop: a press that may become a drag, the drag itself (`start_drag.rs`).
@@ -520,7 +521,7 @@ impl StartView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
+            if ev.changes_search() {
                 this.on_query_changed(cx);
             }
         })];
@@ -605,6 +606,7 @@ impl StartView {
             auto_started: None,
             icons: IconCache::default(),
             icon_scale: 0.0,
+            icon_dark: true,
             _subs: subs,
             drag: drag::DragState::default(),
             detail: detail::Detail::default(),
@@ -1012,7 +1014,7 @@ impl StartView {
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
         // (the pinned shortcuts are in no app list: they are looked through beside it, issue 4730)
         let pinned: Vec<AppEntry> = self.pin_apps.iter().filter(|a| startpins::own_link(&a.id).is_some()).cloned().collect();
-        let work = cx.background_spawn(async move { quick_search::search_local_with(&query, engine, bookmarks, &pinned) });
+        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned) });
         self._search = Some(cx.spawn(async move |this, cx| {
             let local = work.await;
             let _ = this.update(cx, |me, cx| {
@@ -1968,7 +1970,8 @@ impl StartView {
     /// The picture for `key` if it has arrived (a first-letter box until then); starts loading it when nobody has.
     fn picture(&mut self, key: String, src: IconSource, name: &str, logical: f32, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
         let px_size = self.icon_px(logical);
-        let key = format!("{key}@{px_size}");
+        // (the theme is in the key too: a load that ends after a theme change must not stand for the new theme's icon)
+        let key = format!("{key}@{px_size}{}", if self.icon_dark { "" } else { "-light" });
         if let Some(img) = self.icons.get(&key) {
             return gpui::img(img).size(px(logical)).into_any_element();
         }
@@ -2022,9 +2025,10 @@ impl Render for StartView {
         if !self.shown {
             return div().size_full().into_any_element();
         }
-        let scale = cx.global::<Env>().scale;
-        if (scale - self.icon_scale).abs() > 0.001 {
+        let Env { scale, dark: system_dark, .. } = *cx.global::<Env>();
+        if (scale - self.icon_scale).abs() > 0.001 || system_dark != self.icon_dark {
             self.icon_scale = scale;
+            self.icon_dark = system_dark;
             let evicted = self.icons.clear_returning();
             super::tray_strip::retire(evicted, cx);
         }

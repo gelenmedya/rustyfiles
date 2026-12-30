@@ -111,7 +111,7 @@ pub fn only_names(exe: &std::path::Path, args: &str, files: &[std::path::PathBuf
 }
 
 /// A shortcut's arguments one by one, as Windows' programs read them.
-fn split(args: &str) -> Vec<String> {
+pub(super) fn split(args: &str) -> Vec<String> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::UI::Shell::CommandLineToArgvW;
     // (the first word is read by other rules, so it is not one of the arguments)

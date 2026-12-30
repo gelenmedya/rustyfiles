@@ -978,7 +978,8 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
     let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };
-    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false);
+    // (a row of New in the app's own menu, "Word document": the caller opens the new file's rename box, as for a text file, issue 7966)
+    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false, true);
     drop(s);
     crate::extpin::pin_loaded();
     r
@@ -1072,7 +1073,7 @@ fn invoke_default_on(owner: HWND, cm: &IContextMenu, dir: Option<&Path>) -> anyh
         let r = if id == u32::MAX || id == 0 {
             Err(anyhow::anyhow!("the shell menu has no default command"))
         } else {
-            invoke_offset(owner, cm, dir, &[], id - 1, (0, 0), false).map(|_| ())
+            invoke_offset(owner, cm, dir, &[], id - 1, (0, 0), false, false).map(|_| ())
         };
         let _ = DestroyMenu(hmenu);
         crate::extpin::pin_loaded();
@@ -1149,11 +1150,11 @@ fn new_folder_is_ours(verb: &str, items: &[PathBuf], own_rows: bool) -> bool {
 }
 
 /// The extension of the file a command makes when it is an item of the shell's New menu that makes a file, chosen in a folder's menu
-/// that the app added its own rows to (as [`new_folder_is_ours`]). Windows gives those items the extension as their verb (".txt",
+/// whose caller wants to know the new file (`tell`): the app's own menu, or Windows' with the app's rows added to it. Windows gives those items the extension as their verb (".txt",
 /// ".docx"; the folder and the shortcut wizard are "NewFolder" and "NewLink"; measured on Windows 11 26300).
-fn new_file_ext<'a>(verb: &'a str, items: &[PathBuf], own_rows: bool) -> Option<&'a str> {
+fn new_file_ext<'a>(verb: &'a str, items: &[PathBuf], tell: bool) -> Option<&'a str> {
     let ext = verb.strip_prefix('.')?;
-    (own_rows && items.is_empty() && !ext.is_empty() && !ext.contains(['.', '/', '\\'])).then_some(ext)
+    (tell && items.is_empty() && !ext.is_empty() && !ext.contains(['.', '/', '\\'])).then_some(ext)
 }
 
 /// The names of the files in `dir` that end in `.ext`, in any letter case (none when the folder cannot be read).
@@ -1181,7 +1182,7 @@ fn wallpaper_is_ours<'a>(verb: &str, items: &'a [PathBuf]) -> Option<&'a Path> {
     }
 }
 
-fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), own_rows: bool) -> anyhow::Result<MenuOutcome> {
+fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), own_rows: bool, tell_new_file: bool) -> anyhow::Result<MenuOutcome> {
     let verb = verb_of(cm, offset as usize);
     if verb.eq_ignore_ascii_case("rename") {
         return Ok(MenuOutcome::Rename);
@@ -1220,7 +1221,7 @@ fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[Pa
     };
     // A New item that makes a file: the names before the command, to find the file it makes. Windows makes it before InvokeCommand
     // returns (measured), and names it in the user's language ("New Text Document.txt", "... (2).txt"), so it is found, not guessed.
-    let new_file = dir.zip(new_file_ext(&verb, items, own_rows)).map(|(d, ext)| (d, ext.to_owned(), names_with_ext(d, ext)));
+    let new_file = dir.zip(new_file_ext(&verb, items, tell_new_file)).map(|(d, ext)| (d, ext.to_owned(), names_with_ext(d, ext)));
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }?;
     if let Some((d, ext, before)) = new_file
         && let Some(name) = made_file(&before, names_with_ext(d, &ext))
@@ -1619,7 +1620,7 @@ fn run_menu(
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
-            invoke_offset(owner, cm, dir, items, id - 1, (x, y), !extra.is_empty())
+            invoke_offset(owner, cm, dir, items, id - 1, (x, y), !extra.is_empty(), !extra.is_empty())
         };
         let _ = DestroyMenu(hmenu);
         // (submenus filled while it was open and the command itself may have loaded more)
@@ -2823,7 +2824,7 @@ mod background_cascading_menus {
                         }
                     }
                     let out = match txt {
-                        Some(id) => Some(super::invoke_offset(owner, &cm, Some(&dir), &[], id - 1, (0, 0), true)?),
+                        Some(id) => Some(super::invoke_offset(owner, &cm, Some(&dir), &[], id - 1, (0, 0), false, true)?),
                         None => None,
                     };
                     let _ = DestroyMenu(hmenu);

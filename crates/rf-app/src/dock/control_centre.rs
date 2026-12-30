@@ -120,9 +120,9 @@ fn mixer_icon_source(app: &MixerApp) -> Option<IconSource> {
     }
 }
 
-/// Cache key for a volume-mixer application icon at a given physical pixel size.
-fn mixer_icon_key(src: &IconSource, px_size: u32) -> String {
-    format!("{src:?}@{px_size}")
+/// Cache key for a volume-mixer application icon at a given physical pixel size, in the dark theme or the light one.
+fn mixer_icon_key(src: &IconSource, px_size: u32, dark: bool) -> String {
+    format!("{src:?}@{px_size}@{dark}")
 }
 #[cfg(test)]
 const MIXER_SLIDER_W: f32 = cc_model::SLIDER_W;
@@ -181,8 +181,10 @@ enum Ev {
     Mic(audio::AudioSnapshot),
     /// The output devices and the programs that play on them, with their levels (read while the mixer is out).
     Mixer(Vec<MixerDevice>),
-    /// What was read off the interface's thread: who uses the microphone and the camera, Windows' dark mode, the power mode.
-    Seen(InUse, bool, Option<PowerMode>),
+    /// What was read off the interface's thread: who uses the microphone and the camera.
+    Seen(InUse),
+    /// Live Windows state for the quick buttons (dark mode, power mode, Night light, Do not disturb, Airplane mode).
+    Toggles(toggles::SystemToggles),
     Wifi(WifiSnapshot),
     Bluetooth(BluetoothSnapshot),
     Battery(BatterySnapshot),
@@ -195,6 +197,7 @@ struct Live {
     _mic: Subscription,
     wifi: wifi::Wifi,
     _bluetooth: Subscription,
+    _toggles: Subscription,
     _battery: Option<Subscription>,
     brightness: brightness::Screens,
 }
@@ -252,9 +255,12 @@ pub struct CcView {
     /// The default input device (the microphone), as the sound card's snapshot is the default output's.
     mic: Option<audio::AudioSnapshot>,
     in_use: InUse,
-    /// Windows' dark mode and power mode as last read (a press on their buttons changes them here at once).
+    /// Windows' dark mode, power mode, Night light, Do not disturb and Airplane mode as last read.
     dark: bool,
     power: Option<PowerMode>,
+    night_light: bool,
+    dnd: bool,
+    airplane: bool,
     wifi: Option<WifiSnapshot>,
     bluetooth: Option<BluetoothSnapshot>,
     battery: Option<BatterySnapshot>,
@@ -385,6 +391,9 @@ impl CcView {
             in_use: InUse::default(),
             dark: false,
             power: None,
+            night_light: false,
+            dnd: false,
+            airplane: false,
             wifi: None,
             bluetooth: None,
             battery: None,
@@ -525,7 +534,15 @@ impl CcView {
     }
 
     fn quick_state(&self) -> QuickState {
-        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power, saver: self.battery.is_some_and(|b| b.saver) }
+        QuickState {
+            dark: self.dark,
+            awake: toggles::is_awake(),
+            power: self.power,
+            saver: self.battery.is_some_and(|b| b.saver),
+            night_light: self.night_light,
+            focus: self.dnd,
+            airplane: self.airplane,
+        }
     }
 
     /// The quick buttons the row shows now (`cc_model::quick_buttons`).
@@ -714,14 +731,14 @@ impl CcView {
 
     /// Evicts stale-scale and inactive mixer icons above the cache cap and retires them from GPUI's sprite atlas.
     fn prune_mixer_icons(&self, cx: &mut Context<Self>) {
-        let scale = cx.try_global::<Env>().map_or(1.0, |e| e.scale);
+        let (scale, dark) = cx.try_global::<Env>().map_or((1.0, true), |e| (e.scale, e.dark));
         let px_size = (MIXER_ICON * scale.max(1.0)).ceil() as u32;
         let keep: std::collections::HashSet<String> = self
             .mixer
             .iter()
             .flat_map(|dev| &dev.apps)
             .filter_map(mixer_icon_source)
-            .map(|src| mixer_icon_key(&src, px_size))
+            .map(|src| mixer_icon_key(&src, px_size, dark))
             .collect();
         let evicted = self.icons.borrow_mut().prune_returning(MIXER_ICON_LIMIT, |k| keep.contains(k));
         super::tray_strip::retire(evicted, cx);
@@ -969,7 +986,7 @@ impl CcView {
         let mic = audio::subscribe_input(move |s| {
             let _ = t_mic.unbounded_send(Ev::Mic(s.clone()));
         });
-        let (t_media, t_wifi, t_bt, t_bat, t_br) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
+        let (t_media, t_wifi, t_bt, t_toggles, t_bat, t_br) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
         let wifi = wifi::subscribe(move |s| {
             let _ = t_wifi.unbounded_send(Ev::Wifi(s.clone()));
         });
@@ -978,6 +995,9 @@ impl CcView {
         });
         let bluetooth = bluetooth::subscribe(move |s| {
             let _ = t_bt.unbounded_send(Ev::Bluetooth(s.clone()));
+        });
+        let toggles_sub = toggles::subscribe(move |s| {
+            let _ = t_toggles.unbounded_send(Ev::Toggles(*s));
         });
         // the battery is cheap to read: read it now, follow it only on a machine that has one
         let now = power::read();
@@ -991,7 +1011,7 @@ impl CcView {
         let brightness = brightness::open_all(external, move |list| {
             let _ = t_br.unbounded_send(Ev::Brightness(list.to_vec()));
         });
-        self.live = Some(Live { media, _mic: mic, wifi, _bluetooth: bluetooth, _battery: battery, brightness });
+        self.live = Some(Live { media, _mic: mic, wifi, _bluetooth: bluetooth, _toggles: toggles_sub, _battery: battery, brightness });
         network::refresh();
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -1009,12 +1029,11 @@ impl CcView {
                 }
             }
         });
-        // who uses the microphone and the camera, Windows' dark mode and the power mode: read off this thread now, and the first
-        // of them again every few seconds while the panel is open
+        // who uses the microphone and the camera: read off this thread now, and again every few seconds while the panel is open
         let seen = cx.spawn(async move |this, cx| {
             loop {
-                let read = cx.background_executor().spawn(async { (inuse::read(), toggles::is_dark(), toggles::power_mode()) }).await;
-                if this.update(cx, |me, cx| me.apply(Ev::Seen(read.0, read.1, read.2), cx)).is_err() {
+                let read = cx.background_executor().spawn(async { inuse::read() }).await;
+                if this.update(cx, |me, cx| me.apply(Ev::Seen(read), cx)).is_err() {
                     break;
                 }
                 cx.background_executor().timer(IN_USE_POLL).await;
@@ -1103,10 +1122,15 @@ impl CcView {
                     }
                 }
             }
-            Ev::Seen(using, dark, power) => {
+            Ev::Seen(using) => {
                 self.in_use = using;
-                self.dark = dark;
-                self.power = power;
+            }
+            Ev::Toggles(t) => {
+                self.dark = t.dark;
+                self.power = t.power;
+                self.night_light = t.night_light;
+                self.dnd = t.focus;
+                self.airplane = t.airplane;
             }
             // (Windows has said what was pressed for: the pressed state has done its work)
             Ev::Wifi(w) => {
@@ -2106,9 +2130,9 @@ impl CcView {
         let Some(src) = mixer_icon_source(app) else {
             return Icon::new(L::Volume2).size(px(MIXER_ICON * 0.85)).text_color(look.pal.text().hsla()).into_any_element();
         };
-        let scale = cx.try_global::<Env>().map_or(1.0, |e| e.scale);
+        let (scale, dark) = cx.try_global::<Env>().map_or((1.0, true), |e| (e.scale, e.dark));
         let px_size = (MIXER_ICON * scale.max(1.0)).ceil() as u32;
-        let key = mixer_icon_key(&src, px_size);
+        let key = mixer_icon_key(&src, px_size, dark);
         if let Some(img) = self.icons.borrow().get(&key) {
             return gpui::img(img).size(px(MIXER_ICON)).into_any_element();
         }

@@ -46,6 +46,8 @@
 //!    full-screen program (there is nothing to open over it), and also for a key another program sends (a mouse's or a touchpad's own
 //!    software; but not one of a lower integrity). With Alt or a Windows key down it passes, as it does with a stale heartbeat and with
 //!    a remote PC's window in front, whose volume it is then. A release follows its press.
+//! 12. Ctrl+Esc, Windows' other key for Start, is `StartTap` as well while the Windows key opens our Start and no Explorer is the shell
+//!    (issue 7996: it brought up Windows' Start there). Beside Explorer it stays the way to Windows' own Start. Otherwise as rule 10.
 
 use std::sync::Arc;
 
@@ -117,6 +119,8 @@ pub struct KeyLayer {
     lock_down: [bool; 2],
     /// The Esc of Ctrl+Shift+Esc was swallowed and its release is still to come (rule 10).
     task_manager_down: bool,
+    /// The Esc of Ctrl+Esc was swallowed and its release is still to come (rule 12).
+    start_esc_down: bool,
     /// The volume keys whose press was swallowed and whose release is still to come (rule 11), by their distance from the mute key.
     volume_down: [bool; 3],
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -150,6 +154,7 @@ impl KeyLayer {
             locks: [false; 2],
             lock_down: [false; 2],
             task_manager_down: false,
+            start_esc_down: false,
             volume_down: [false; 3],
             probe: None,
         }
@@ -542,6 +547,11 @@ impl KeyLayer {
             return taken;
         }
 
+        // ---- Ctrl+Esc
+        if let Some(taken) = self.start_esc_step(k, stand_down, log_only) {
+            return taken;
+        }
+
         // ---- Alt+Tab
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
@@ -736,6 +746,31 @@ impl KeyLayer {
         }
         self.task_manager_down = true;
         self.shared.post(Posted::TaskManager);
+        Some(!log_only)
+    }
+
+    /// Ctrl+Esc (rule 12). `Some(swallow)` as in [`Self::task_manager_step`].
+    fn start_esc_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> Option<bool> {
+        if k.vk != VK_ESCAPE || k.injected() {
+            return None;
+        }
+        if !k.down {
+            return std::mem::take(&mut self.start_esc_down).then_some(!log_only);
+        }
+        if k.late {
+            return None;
+        }
+        if self.start_esc_down {
+            return Some(!log_only);
+        }
+        let alt = k.flags & LLKHF_ALTDOWN != 0;
+        let ours = self.shared.win_on() && self.shared.combos_on();
+        // (an open Alt+Tab list takes Esc itself)
+        if stand_down || !ours || !k.mods.ctrl() || k.mods.shift() || alt || self.win.any_down() || self.chord.is_open() {
+            return None;
+        }
+        self.start_esc_down = true;
+        self.shared.post(Posted::StartTap);
         Some(!log_only)
     }
 
@@ -2931,6 +2966,47 @@ mod tests {
         r.win_up(VK_LWIN);
         ctrl_shift_up(&mut r);
         assert_eq!(r.posted().iter().filter(|p| **p == Posted::TaskManager).count(), 0);
+    }
+
+    /// Our Start on the Windows key and no Explorer (rule 12).
+    fn shell_rig() -> Rig {
+        let r = rig();
+        r.shared.set_combos(true);
+        r
+    }
+
+    #[test]
+    fn ctrl_esc_opens_our_start_when_no_explorer_is_the_shell() {
+        for ctrl in [VK_LCONTROL, 0xA3] {
+            let mut r = shell_rig();
+            assert!(!r.feed.push_raw(ctrl, 0x1D, 0, true), "Ctrl is never swallowed");
+            assert!(r.feed.push_raw(ESC, 0x01, 0, true), "the press is swallowed");
+            assert!(r.feed.push_raw(ESC, 0x01, 0, true), "so is an auto-repeat");
+            assert!(!r.feed.push_raw(ctrl, 0x1D, 0, false));
+            assert!(r.feed.push_raw(ESC, 0x01, 0, false), "and the release, also after Ctrl came up");
+            assert_eq!(r.posted(), vec![Posted::StartTap], "posted once, not for the repeat");
+            assert!(!r.feed.push_raw(ESC, 0x01, 0, true), "Esc alone passes");
+            assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        }
+    }
+
+    #[test]
+    fn ctrl_esc_stays_windows_beside_explorer_and_with_other_modifiers() {
+        let mut r = rig();
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true), "beside Explorer");
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        assert_eq!(r.posted(), vec![]);
+
+        let mut r = shell_rig();
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true), "Ctrl+Shift+Esc is the Task Manager's");
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        ctrl_shift_up(&mut r);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, ALT_DOWN, true), "with Alt");
+        assert!(!r.feed.push_raw(ESC, 0x01, ALT_DOWN, false));
+        assert_eq!(r.posted(), vec![]);
     }
 
     #[test]

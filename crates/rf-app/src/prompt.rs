@@ -186,6 +186,17 @@ pub fn is_open(cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|h| h.0.is_some())
 }
 
+/// Whether the dialog on show was asked from `window`.
+pub(crate) fn is_open_over(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Host>().and_then(|h| h.0.as_ref()).is_some_and(|h| h.0 == window.window_handle())
+}
+
+/// Where the keyboard goes when a new dialog closes: to what has it now, or, when the dialog takes the place of another one of the
+/// same window (`waiting`), to what that one was going to give it back to. The first dialog is gone by then, and the keyboard with it.
+fn gives_back<T>(waiting: Option<Option<T>>, now: Option<T>) -> Option<T> {
+    waiting.unwrap_or(now)
+}
+
 /// A plain notice with one button.
 pub fn notice(title: impl Into<SharedString>, message: String, window: &mut Window, cx: &mut App) {
     show(title, Some(message), None, vec![Button::new(crate::t!("Tamam"), Kind::Primary, |_, _, _| Ok(()))], window, cx)
@@ -294,7 +305,8 @@ fn show_inner(
     cx: &mut App,
 ) {
     crate::hover_tip::dismiss(cx);
-    let restore = window.focused(cx);
+    let waiting = is_open_over(window, cx).then(|| cx.global::<Host>().0.as_ref().and_then(|h| h.2.clone()));
+    let restore = gives_back(waiting, window.focused(cx));
     let parts = Parts { title: title.into(), message, input, masked, multiline, choices, checks, buttons, rich, side, body, default };
     // on HyperGlass the dialog is a window of its own on the same glass: a dialog drawn inside the window can
     // only be a plain card over it. The same when the window could not hold a card above other programs' windows:
@@ -1103,6 +1115,16 @@ mod main_button_tests {
         use super::next_button;
         assert_eq!((next_button(Some(0), 1, 2), next_button(Some(1), 1, 2)), (1, 0));
         assert_eq!((next_button(Some(0), -1, 2), next_button(None, 1, 3), next_button(None, -1, 3)), (1, 0, 2));
+    }
+
+    /// Tab, then two names whose files are both in use: the second question takes the first one's place, and the keyboard still goes
+    /// back to the name being typed.
+    #[test]
+    fn a_dialog_in_place_of_another_gives_the_keyboard_back_to_what_had_it_first() {
+        use super::gives_back;
+        assert_eq!(gives_back(None, Some("name box")), Some("name box"));
+        assert_eq!(gives_back(Some(Some("name box")), Some("first dialog")), Some("name box"));
+        assert_eq!(gives_back(Some(None), Some("first dialog")), None, "nothing had it: not the dialog that is gone");
     }
 
     #[test]

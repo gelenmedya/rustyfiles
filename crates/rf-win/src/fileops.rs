@@ -1257,17 +1257,29 @@ pub fn refuse_into_own_folder(sources: &[PathBuf], dest_dir: &Path) -> anyhow::R
 
 /// `transfer` with in-app progress (no shell progress window).
 pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    transfer_with_answer(kind, sources, dest_dir, tracker, false)
+}
+
+/// Set `replace` only for files the user already chose to replace. Windows can otherwise ask the same question again.
+pub(crate) fn transfer_with_answer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>, replace: bool) -> anyhow::Result<bool> {
     refuse_into_own_folder(sources, dest_dir)?;
     crate::fastcopy::make_again(dest_dir);
     let same_dir = sources.iter().all(|s| s.parent() == Some(dest_dir));
     if kind == Transfer::Move && same_dir {
         return Ok(true);
     }
+    transfer_through_engine(kind, sources, dest_dir, tracked_flags(same_dir, replace), tracker)
+}
+
+fn tracked_flags(same_dir: bool, replace: bool) -> u32 {
     let mut flags = FOF_ALLOWUNDO.0 as u32 | FOF_NOCONFIRMMKDIR.0 as u32 | FOFX_ADDUNDORECORD.0 | FOF_SILENT.0 as u32;
     if same_dir {
         flags |= FOF_RENAMEONCOLLISION.0 as u32;
+    } else if replace {
+        // The answer only covers these files. A web page's companion folder may have conflicts of its own.
+        flags |= FOF_NOCONFIRMATION.0 as u32 | windows::Win32::UI::Shell::FOF_NO_CONNECTED_ELEMENTS.0 as u32;
     }
-    transfer_through_engine(kind, sources, dest_dir, flags, tracker)
+    flags
 }
 
 /// `delete` with in-app progress. The app asks its own question before a permanent delete (Settings › "Confirm before deleting"),
@@ -1613,6 +1625,17 @@ mod tests {
         assert!(declined(COPYENGINE_E_USER_CANCELLED));
         assert!(!declined(HRESULT(0x80070020_u32 as i32))); // a sharing violation: another program has the item
         assert!(!declined(HRESULT(0x80070005_u32 as i32))); // access denied: the elevation prompt is for it
+    }
+
+    #[test]
+    fn only_confirmed_replacements_skip_the_windows_question() {
+        let confirm = FOF_NOCONFIRMATION.0 as u32;
+        let flags = tracked_flags(false, true);
+        assert_ne!(flags & confirm, 0);
+        assert_eq!(flags & FOF_NOERRORUI.0 as u32, 0, "Windows can still report an error");
+        assert_eq!(tracked_flags(false, false) & confirm, 0);
+        assert_eq!(tracked_flags(true, true) & confirm, 0);
+        assert_ne!(tracked_flags(true, true) & FOF_RENAMEONCOLLISION.0 as u32, 0);
     }
 
     #[test]

@@ -59,6 +59,8 @@ struct State {
     refresh_error: Option<String>,
     /// The search box over the add-ons (made by [`ensure_search`] too): the list is short today and will not stay so.
     addon_search: Option<Entity<InputState>>,
+    /// The add-on a link asked for, until the search box is set to it ([`show_card`]).
+    wanted: Option<String>,
     /// The search box over the themes (made by [`ensure_search`]: an input needs a window) and what it was last read as.
     theme_search: Option<Entity<InputState>>,
     theme_query: String,
@@ -224,14 +226,7 @@ fn load_stats(list: &[AddonInfo], cx: &mut App) {
         }
         let got = cx
             .background_spawn(async move {
-                let mut all = kept;
-                let mut any = false;
-                for (id, source) in wanted {
-                    if let Ok(s) = addons::fetch_stats(&source) {
-                        all.insert(id, s);
-                        any = true;
-                    }
-                }
+                let (all, any) = addons::fetch_stats(&wanted, kept);
                 if any {
                     addons::keep_stats(&all);
                 }
@@ -376,13 +371,31 @@ fn addon_words_for(info: &AddonInfo, lang: &str) -> String {
     text
 }
 
-/// The search boxes of the add-ons and of the themes, made on first need (called by the settings page, which has the window).
-pub fn ensure_search(window: &mut Window, cx: &mut App) {
+fn ensure_addon_search(window: &mut Window, cx: &mut App) {
     if state(cx).addon_search.is_none() {
         let e = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Eklenti ara")));
         // typing redraws the page (the box is not part of a view of its own)
         cx.observe(&e, |_, cx| cx.refresh_windows()).detach();
         state(cx).addon_search = Some(e);
+    }
+}
+
+/// The add-on a link on a web page names: its row open, and the list searched for it at the next draw (the box needs the window). An id
+/// that is not in the list finds nothing, as a word typed there would. It installs nothing.
+pub(crate) fn show_card(id: &str, cx: &mut App) {
+    let st = state(cx);
+    st.open = Some(id.to_string());
+    st.wanted = Some(id.to_string());
+    cx.refresh_windows();
+}
+
+/// The search boxes of the add-ons and of the themes, made on first need (called by the settings page, which has the window).
+pub fn ensure_search(window: &mut Window, cx: &mut App) {
+    ensure_addon_search(window, cx);
+    if let Some(id) = state(cx).wanted.take()
+        && let Some(search) = state(cx).addon_search.clone()
+    {
+        search.update(cx, |s, cx| s.set_value(id, window, cx));
     }
     if state(cx).theme_search.is_some() {
         return;

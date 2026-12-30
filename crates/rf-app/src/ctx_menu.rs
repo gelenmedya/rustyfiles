@@ -3637,7 +3637,7 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
             log::warn!("shell command: {e:#}");
         }
         // (a command of Windows' own changes the folder behind our back: as in `show_native_menu`)
-        let touched = matches!(r, Ok(MenuOutcome::Invoked(_))).then(|| dir.map(|d| crate::status_center::within(&[d]))).flatten();
+        let touched = matches!(r, Ok(MenuOutcome::Invoked(_) | MenuOutcome::NewFile(_))).then(|| dir.map(|d| crate::status_center::within(&[d]))).flatten();
         let _ = tx.send((r.ok(), touched));
     });
     let me = me.clone();
@@ -3660,6 +3660,12 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
                 // what the shell did on a device (a deletion, a new folder) isn't watched: list again
                 Ok(Some(MenuOutcome::Invoked(_) | MenuOutcome::Rename)) if shell_folder => v.refresh(cx),
                 Ok(Some(MenuOutcome::OpenLocation(target))) => v.show_location(&target, cx),
+                // New > Word document and the other kinds Windows makes: selected, and its rename box as for a text file (issue 7966).
+                // Not when the menu was another folder's, or this view went elsewhere meanwhile.
+                Ok(Some(MenuOutcome::NewFile(path))) if path.parent().is_some_and(|d| v.current_dir().is_some_and(|c| c == d)) => {
+                    let open_rename = crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>());
+                    v.expect_new_item(path.file_name().map(|n| n.to_string_lossy().into_owned()), open_rename, cx);
+                }
                 _ => {}
             }
         });

@@ -684,7 +684,7 @@ fn unpack_extension(dir: &Path, file: &FileRef, cancelled: &dyn Fn() -> bool) ->
     }
     let staging = dir.join(".extension.tmp");
     let _ = std::fs::remove_dir_all(&staging);
-    let unpacked = rf_archive::extract(&zip, &staging, &mut |_| {}, cancelled);
+    let unpacked = rf_archive::extract_with(&zip, &staging, &unpack_limit(), &mut |_| {}, cancelled);
     let _ = std::fs::remove_file(&zip);
     if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
@@ -866,7 +866,8 @@ fn downloads_in(releases: &serde_json::Value) -> Option<u64> {
 }
 
 /// One answer of GitHub's API, at most 8 MB (a page of a hundred releases with their files is about 1 MB).
-fn github_json(path: &str) -> Result<serde_json::Value, String> {
+/// With it: how many more questions GitHub will answer this hour, when it says so.
+fn github_json(path: &str) -> Result<(serde_json::Value, Option<u64>), String> {
     let resp = agent_with(std::time::Duration::from_secs(20), "https://api.github.com/")
         .get(format!("https://api.github.com/{path}"))
         .header("User-Agent", concat!("rustyfiles/", env!("CARGO_PKG_VERSION")))
@@ -876,26 +877,81 @@ fn github_json(path: &str) -> Result<serde_json::Value, String> {
     if resp.status().as_u16() != 200 {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
+    let left = resp.headers().get("x-ratelimit-remaining").and_then(|h| h.to_str().ok()).and_then(|h| h.trim().parse().ok());
     let mut v = Vec::new();
     resp.into_body().into_reader().take(8 << 20).read_to_end(&mut v).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&v).map_err(|e| e.to_string())
+    Ok((serde_json::from_slice(&v).map_err(|e| e.to_string())?, left))
 }
 
-/// The numbers of the repository at `source`, from GitHub (blocking: call it off the UI thread). GitHub answers a computer
-/// without an account sixty times an hour, and each add-on costs two questions (one more for every hundred releases), so the
-/// page keeps what it read ([`keep_stats`]) and asks again only now and then.
-pub fn fetch_stats(source: &str) -> Result<Stats, String> {
-    let repo = github_repo(source).ok_or("not a GitHub repository")?;
-    let stars = stars_in(&github_json(&format!("repos/{repo}"))?).ok_or("no star count in the answer")?;
-    let mut downloads = 0;
-    for page in 1..=5 {
-        let list = github_json(&format!("repos/{repo}/releases?per_page=100&page={page}"))?;
-        downloads += downloads_in(&list).ok_or("no release list in the answer")?;
-        if list.as_array().map_or(0, Vec::len) < 100 {
-            break;
+/// How many of the hour's questions to GitHub are left for the rest of the app: the update check asks the same API.
+const QUESTIONS_LEFT_ALONE: u64 = 20;
+
+/// The numbers of the add-ons in `wanted` (id and source), from GitHub, laid over the `kept` ones; and whether anything new came.
+/// Blocking: call it off the UI thread.
+pub fn fetch_stats(wanted: &[(String, String)], kept: std::collections::HashMap<String, Stats>) -> (std::collections::HashMap<String, Stats>, bool) {
+    gather_stats(wanted, kept, github_json)
+}
+
+/// [`fetch_stats`] with the way to ask. GitHub answers a computer without an account sixty times an hour. Two questions for each of
+/// 35 add-ons were more than that: opening the page once used the hour up, and the update check was refused ("API rate limit
+/// exceeded", Discord, 2026-12-30). So the stars of all of them are one question to GitHub's search, which has a limit of its own,
+/// the downloads one for each add-on, and it stops while [`QUESTIONS_LEFT_ALONE`] are left. Add-ons with no number yet come first;
+/// one that is not reached keeps the number it had.
+fn gather_stats(
+    wanted: &[(String, String)],
+    mut all: std::collections::HashMap<String, Stats>,
+    mut ask: impl FnMut(&str) -> Result<(serde_json::Value, Option<u64>), String>,
+) -> (std::collections::HashMap<String, Stats>, bool) {
+    let mut repos: Vec<(&String, String)> = wanted.iter().filter_map(|(id, source)| Some((id, github_repo(source)?))).collect();
+    repos.sort_by_key(|(id, _)| all.contains_key(*id));
+    let mut stars = std::collections::HashMap::new();
+    for some in repos.chunks(50) {
+        let names: Vec<String> = some.iter().map(|(_, repo)| format!("repo:{repo}")).collect();
+        let Ok((found, _)) = ask(&format!("search/repositories?per_page=100&q={}", names.join("+"))) else { continue };
+        for repo in found.get("items").and_then(|i| i.as_array()).into_iter().flatten() {
+            if let (Some(name), Some(n)) = (repo.get("full_name").and_then(|n| n.as_str()), stars_in(repo)) {
+                stars.insert(name.to_ascii_lowercase(), n);
+            }
         }
     }
-    Ok(Stats { stars, downloads })
+    let mut any = false;
+    let mut may_ask = true;
+    for (id, repo) in repos {
+        let had = all.get(id).copied();
+        let mut downloads = None;
+        if may_ask {
+            let mut sum = 0;
+            for page in 1..=5 {
+                let (list, left) = match ask(&format!("repos/{repo}/releases?per_page=100&page={page}")) {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        // (a repository that is gone says nothing about the others; a refusal or no connection does)
+                        may_ask = e == "HTTP 404";
+                        break;
+                    }
+                };
+                may_ask = left.is_none_or(|n| n > QUESTIONS_LEFT_ALONE);
+                let Some(n) = downloads_in(&list) else { break };
+                sum += n;
+                if list.as_array().map_or(0, Vec::len) < 100 {
+                    downloads = Some(sum);
+                    break;
+                }
+                if page == 5 || !may_ask {
+                    // (only a part was counted: the older number stays when it is the larger one)
+                    downloads = Some(sum.max(had.map_or(0, |h| h.downloads)));
+                    break;
+                }
+            }
+        }
+        let new_stars = stars.get(&repo.to_ascii_lowercase()).copied();
+        // (a number is shown only when both are known)
+        if let (Some(stars), Some(downloads)) = (new_stars.or(had.map(|h| h.stars)), downloads.or(had.map(|h| h.downloads))) {
+            any |= new_stars.is_some() || had != Some(Stats { stars, downloads });
+            all.insert(id.clone(), Stats { stars, downloads });
+        }
+    }
+    (all, any)
 }
 
 /// The numbers read last, by add-on id, and how old that reading is: kept beside the add-ons, so the page shows them at once and
@@ -916,6 +972,11 @@ pub fn keep_stats(stats: &std::collections::HashMap<String, Stats>) {
 
 /// The file of [`kept_stats`] in the add-ons' folder.
 const STATS: &str = "stats.json";
+
+/// The most an add-on's archive may unpack to: its catalogue entry names the size of the download only.
+fn unpack_limit() -> rf_archive::Options {
+    rf_archive::Options { max_bytes: Some(1 << 30), ..Default::default() }
+}
 
 /// Where a download is written: the file, the hash of what is in it and how much that is.
 struct Sink<'a> {
@@ -1102,7 +1163,7 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     }
     let staging = dir.join(format!(".{}.tmp", info.version));
     let _ = std::fs::remove_dir_all(&staging);
-    let unpacked = rf_archive::extract(&zip, &staging, &mut |_| {}, cancelled);
+    let unpacked = rf_archive::extract_with(&zip, &staging, &unpack_limit(), &mut |_| {}, cancelled);
     let _ = std::fs::remove_file(&zip);
     if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
@@ -1324,6 +1385,48 @@ mod tests {
         ]}]);
         assert_eq!(super::downloads_in(&beside), Some(9), "the program's own files, not its icon, checksums or update lists");
         assert_eq!(super::downloads_in(&serde_json::json!({"message": "Not Found"})), None, "an error is not a count of zero");
+    }
+
+    /// Opening the page used up the sixty questions an hour that GitHub answers, and the update check was refused after it.
+    #[test]
+    fn the_numbers_of_many_addons_leave_questions_for_the_update_check() {
+        use super::Stats;
+        use std::collections::HashMap;
+        let wanted: Vec<(String, String)> = (0..60).map(|i| (format!("a{i}"), format!("https://github.com/Owner/a{i}"))).collect();
+        let kept: HashMap<String, Stats> = (0..50).map(|i| (format!("a{i}"), Stats { stars: 1, downloads: 1 })).collect();
+        let (mut left, mut searches) = (60u64, 0);
+        let ask = |path: &str| {
+            if let Some(q) = path.strip_prefix("search/repositories?per_page=100&q=") {
+                searches += 1;
+                let items: Vec<_> = q.split('+').map(|r| serde_json::json!({"full_name": r.trim_start_matches("repo:"), "stargazers_count": 9})).collect();
+                return Ok((serde_json::json!({ "items": items }), Some(9)));
+            }
+            left -= 1;
+            if path.contains("/a55/") {
+                return Err("HTTP 404".into());
+            }
+            Ok((serde_json::json!([{"assets": [{"name": "a.zip", "download_count": 5}]}]), Some(left)))
+        };
+        let (all, any) = super::gather_stats(&wanted, kept, ask);
+        assert!(any);
+        assert_eq!((left, searches), (super::QUESTIONS_LEFT_ALONE, 2));
+        assert_eq!(all["a59"], Stats { stars: 9, downloads: 5 }, "an add-on with no number yet comes first");
+        assert_eq!(all["a0"], Stats { stars: 9, downloads: 5 });
+        assert_eq!(all["a49"], Stats { stars: 9, downloads: 1 }, "not reached: new stars, the downloads it had");
+        assert!(!all.contains_key("a55"), "a repository without an answer shows no number, and the others go on");
+    }
+
+    #[test]
+    fn a_refusal_ends_the_questions_and_keeps_the_numbers() {
+        use super::Stats;
+        let wanted = [("a".to_string(), "https://github.com/o/a".to_string()), ("b".to_string(), "https://github.com/o/b".to_string())];
+        let kept = std::collections::HashMap::from([("a".to_string(), Stats { stars: 3, downloads: 4 })]);
+        let mut asked = 0;
+        let (all, any) = super::gather_stats(&wanted, kept.clone(), |_| {
+            asked += 1;
+            Err("HTTP 403".into())
+        });
+        assert_eq!((all, any, asked), (kept, false, 2), "the search and one list");
     }
 
     #[test]
