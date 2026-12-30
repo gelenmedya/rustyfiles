@@ -83,7 +83,13 @@ pub fn target(monitor: Rect, thickness: i32) -> Rect {
     target_on(monitor, thickness, DockEdge::Bottom)
 }
 
+/// A band of nothing (a Dock that hides by itself, or one that windows may go under) leaves the whole monitor. The shared rule keeps at
+/// least one pixel, and the wallpaper showed through it beside every maximised window. The Dock needs no strip of its own there: it reads
+/// the pointer's place.
 pub fn target_on(monitor: Rect, thickness: i32, edge: DockEdge) -> Rect {
+    if thickness <= 0 {
+        return monitor;
+    }
     let [left, top, right, bottom] = rf_shellguard::tbwork::monitor_less_band_on([monitor.left, monitor.top, monitor.right, monitor.bottom], thickness, edge);
     Rect { left, top, right, bottom }
 }
@@ -235,8 +241,22 @@ mod tests {
     #[test]
     fn the_target_is_the_monitor_less_the_band_at_the_bottom() {
         assert_eq!(target(MON, 78), Rect::new(0, 0, 2560, 1362));
-        assert_eq!(target(MON, 0), Rect::new(0, 0, 2560, 1439), "a band is at least one pixel");
         assert_eq!(target(Rect::new(0, 0, 100, 50), 500), Rect::new(0, 0, 100, 1), "never an empty or inverted work area");
+    }
+
+    /// A Dock that hides by itself reserves nothing. One pixel was left out all the same, and the wallpaper showed through it beside
+    /// every maximised window.
+    #[test]
+    fn a_dock_that_reserves_nothing_leaves_the_whole_monitor() {
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+            assert_eq!(target_on(MON, 0, edge), MON, "{edge:?}");
+        }
+        let (st, mut s, mut k) = (State(Cell::new(Shell::Nobody)), Setter::default(), WorkAreaKeeper::new());
+        // the strip that an earlier version left is given back
+        let strip = Rect::new(1, 0, 2560, 1440);
+        assert_eq!(k.apply_on(&st, &mut s, Some(0), MON, strip, DockEdge::Left), Done::Set(MON));
+        assert_eq!(k.apply_on(&st, &mut s, Some(0), MON, MON, DockEdge::Left), Done::Nothing);
+        assert_eq!(k.held(), Some(Held::AsWanted));
     }
 
     #[test]

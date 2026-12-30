@@ -259,8 +259,8 @@ pub struct WorkWant {
 }
 
 /// The monitors whose work area the host keeps while there is no shell, pure. The primary monitor always (the home dock stands on
-/// it): its band is `home`, or nothing when the dock reserves none (`dock_reserve` off; the keeper then leaves the whole monitor
-/// less one pixel, and the islands still stand on the bottom edge). Another monitor when a dock stands on it (`docked`, by device
+/// it): its band is `home`, or nothing when the dock reserves none (`dock_reserve` off, or the dock hides by itself; the keeper then
+/// leaves the whole monitor, and the islands still stand on its edge). Another monitor when a dock stands on it (`docked`, by device
 /// name): its band is `others` when it reserves one, else 0 so that an old taskbar band is given back and the dock still sits on
 /// the monitor's edge. A monitor without a dock and band keeps the work area it has.
 pub fn work_plan(displays: &[rf_win::dock::monitors::Display], home: Option<i32>, others: &[(String, i32)], docked: &[String]) -> Vec<WorkWant> {
