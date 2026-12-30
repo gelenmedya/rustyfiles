@@ -505,6 +505,18 @@ pub fn start_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open == Some(PanelId::START))
 }
 
+/// The window handle of our Start panel while it is open.
+pub fn start_hwnd(cx: &App) -> Option<isize> {
+    let p = panel(cx)?;
+    (p.open == Some(PanelId::START)).then(|| p.slot(PanelId::START).map(|s| s.hwnd)).flatten()
+}
+
+/// The window that had focus before the Start panel opened, excluding Windows' own Start/Search hosts.
+pub fn start_previous_hwnd(cx: &App) -> Option<isize> {
+    let prev = panel(cx)?.previous;
+    (prev != 0 && !rf_win::window::is_windows_start_hwnd(prev)).then_some(prev)
+}
+
 /// [`toggle_start`], and says whether it ended with the Start panel opened or closed as asked. False: it was asked to open and could
 /// not (a full-screen program in front, the dock being rebuilt, no glass to sit above); nothing happened. The keyboard layer needs
 /// the answer: it has already kept Windows' own Start shut by then.
@@ -780,7 +792,9 @@ fn open_panel(id: PanelId, cx: &mut App) {
             } else {
                 geo::FrontIs::Other
             };
-            if let Some(prev) = geo::previous_on_open(front, whose, hint) {
+            if let Some(prev) = geo::previous_on_open(front, whose, hint)
+                && !rf_win::window::is_windows_start_hwnd(prev)
+            {
                 p.previous = prev;
             }
         }
@@ -1041,6 +1055,14 @@ pub fn hold_for_left_click(cx: &mut App) {
     }
 }
 
+/// How long after our Start panel opens a leaked Windows Start/Search window is dismissed instead of closing our panel (issue 7687).
+const LEAKED_START_GRACE_MS: u64 = 900;
+
+/// Whether a foreground window that took focus right after our Start panel opened should be checked as a leaked Windows Start. Pure.
+fn should_check_leaked_start(open: PanelId, hwnd: isize, fg: isize, elapsed_ms: u64) -> bool {
+    open == PanelId::START && fg != 0 && fg != hwnd && elapsed_ms < LEAKED_START_GRACE_MS
+}
+
 /// One look of the open panel at the foreground and the mouse. False when this watch is over (the panel closed or reopened).
 fn watch_once(serial: u64, cx: &mut App) -> bool {
     let Some(p) = cx.try_global::<PanelHost>() else { return false };
@@ -1092,6 +1114,14 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     // A screenshot is being taken (Snipping Tool's overlay is in front, and the user drags over it): the panel stays, to be in the
     // picture, as Windows' own flyouts do. Once the overlay is gone the rules below apply again.
     if fg != 0 && fg != hwnd && rf_win::dock::fullscreen::is_capture_window(fg) {
+        return true;
+    }
+    // Windows' own Start/Search can still open over a fullscreen game right after a Win-key tap (issue 7687):
+    // dismiss it and keep our Start panel in front instead of closing on the brief focus loss.
+    if should_check_leaked_start(open, hwnd, fg, opened_at.elapsed().as_millis() as u64)
+        && rf_win::window::is_windows_start_hwnd(fg)
+    {
+        rf_win::window::dismiss_windows_start(fg, Some(hwnd));
         return true;
     }
     if outside {
@@ -1317,7 +1347,17 @@ pub fn shutdown(cx: &mut App) {
 
 #[cfg(test)]
 mod expanded_panel_tests {
-    use super::{CALENDAR, EJECT, NOTIFICATIONS, OVERFLOW, PanelId, Rect, Side, grown_content};
+    use super::{CALENDAR, EJECT, LEAKED_START_GRACE_MS, NOTIFICATIONS, OVERFLOW, PanelId, Rect, Side, grown_content, should_check_leaked_start};
+
+    #[test]
+    fn leaked_windows_start_is_checked_only_while_start_just_opened() {
+        assert!(should_check_leaked_start(PanelId::START, 10, 20, 0));
+        assert!(should_check_leaked_start(PanelId::START, 10, 20, LEAKED_START_GRACE_MS - 1));
+        assert!(!should_check_leaked_start(PanelId::START, 10, 20, LEAKED_START_GRACE_MS), "outside the post-open grace window");
+        assert!(!should_check_leaked_start(PanelId::START, 10, 10, 50), "our own panel is already in front");
+        assert!(!should_check_leaked_start(PanelId::START, 10, 0, 50), "no foreground window");
+        assert!(!should_check_leaked_start(PanelId::CONTROL_CENTRE, 10, 20, 50), "other dock panels do not intercept Windows Start");
+    }
 
     #[test]
     fn expanded_right_panels_fill_each_monitor_and_tray_overflow_keeps_its_grid() {

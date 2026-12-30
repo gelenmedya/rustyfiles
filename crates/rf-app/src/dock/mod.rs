@@ -176,6 +176,16 @@ pub fn start_open(cx: &App) -> bool {
     panel::start_open(cx)
 }
 
+/// The window handle of the Start panel while it is open.
+pub fn start_hwnd(cx: &App) -> Option<isize> {
+    panel::start_hwnd(cx)
+}
+
+/// The previous foreground window before the Start panel opened (never Windows' own Start/Search).
+pub fn start_previous_hwnd(cx: &App) -> Option<isize> {
+    panel::start_previous_hwnd(cx)
+}
+
 /// Win+A and Win+N: the right island's control centre or notification panel, as a click on its symbol does, on the monitor that has
 /// the pointer (closed wherever it is when it is the open one). False: no right island to sit above.
 pub fn toggle_control_centre(cx: &mut App) -> bool {

@@ -700,6 +700,66 @@ pub fn foreground() -> isize {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
 }
 
+/// Whether `exe` (file name only) is Windows' own Start menu or Start search host.
+pub fn is_windows_start_exe(exe: &str) -> bool {
+    ["StartMenuExperienceHost.exe", "SearchHost.exe", "SearchApp.exe", "SearchUI.exe"]
+        .iter()
+        .any(|name| exe.eq_ignore_ascii_case(name))
+}
+
+/// Whether `hwnd` belongs to Windows' own Start menu or Start search host.
+pub fn is_windows_start_hwnd(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
+        pid != 0
+            && crate::tasklist::exe_of(pid)
+                .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(is_windows_start_exe))
+                .unwrap_or(false)
+    }
+}
+
+/// Dismisses Windows' own Start/Search window (`win_start`) when it opens despite the Win-key mask (issue 7687,
+/// e.g. over a fullscreen game), and gives the foreground to `reclaim_hwnd` (our Start panel or the previous window).
+/// Leaves the Windows host process running; returns `true` when `win_start` no longer holds the foreground.
+pub fn dismiss_windows_start(win_start: isize, reclaim_hwnd: Option<isize>) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, PostMessageW, SW_HIDE, SetForegroundWindow, ShowWindowAsync, WA_INACTIVE, WM_ACTIVATE,
+    };
+    if win_start == 0 || !exists(win_start) || !is_windows_start_hwnd(win_start) {
+        return false;
+    }
+    let target = reclaim_hwnd.filter(|&h| h != 0 && h != win_start && exists(h) && !is_windows_start_hwnd(h));
+    if let Some(t) = target {
+        bring_to_front_inner(t, false);
+        if foreground() == win_start {
+            bring_to_front_inner(t, true);
+        }
+    }
+    unsafe {
+        let h = HWND(win_start as *mut _);
+        // Deactivating the UWP CoreWindow lets Windows Start/Search close through its own flyout path.
+        let _ = PostMessageW(Some(h), WM_ACTIVATE, WPARAM(WA_INACTIVE as usize), LPARAM(0));
+        if foreground() == win_start {
+            let _ = ShowWindowAsync(h, SW_HIDE);
+        }
+        if let Some(t) = target
+            && foreground() != t
+        {
+            let th = HWND(t as *mut _);
+            let _ = SetForegroundWindow(th);
+            let _ = BringWindowToTop(th);
+        }
+    }
+    foreground() != win_start
+}
+
 /// Puts `hwnd` right behind `behind` in the z-order (nothing else changes: not its place, size or activation). `behind` 0 or gone:
 /// nothing is done.
 pub fn place_behind(hwnd: isize, behind: isize) {
@@ -1180,5 +1240,17 @@ mod tests {
         assert_eq!(no_activate_reply(0x0201 /* WM_LBUTTONDOWN */), None);
         assert_eq!(no_activate_reply(0x0204 /* WM_RBUTTONDOWN */), None);
         assert_eq!(no_activate_reply(0), None);
+    }
+
+    #[test]
+    fn only_windows_start_and_search_hosts_match_start_exe() {
+        for exe in ["StartMenuExperienceHost.exe", "startmenuexperiencehost.exe", "SearchHost.exe", "SEARCHHOST.EXE", "SearchApp.exe", "SearchUI.exe"] {
+            assert!(is_windows_start_exe(exe), "{exe}");
+        }
+        for exe in ["rustyfiles.exe", "explorer.exe", "chrome.exe", ""] {
+            assert!(!is_windows_start_exe(exe), "{exe}");
+        }
+        assert!(!is_windows_start_hwnd(0));
+        assert!(!dismiss_windows_start(0, None));
     }
 }

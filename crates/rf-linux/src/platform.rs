@@ -7276,6 +7276,9 @@ pub mod window {
     pub fn is_above(_a: isize, _b: isize) -> Option<bool> { None }
     pub fn exists(_hwnd: isize) -> bool { false }
     pub fn foreground() -> isize { 0 }
+    pub fn is_windows_start_exe(_exe: &str) -> bool { false }
+    pub fn is_windows_start_hwnd(_hwnd: isize) -> bool { false }
+    pub fn dismiss_windows_start(_win_start: isize, _reclaim_hwnd: Option<isize>) -> bool { false }
     pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
     pub fn draw_cloaked_at(_hwnd: isize, _r: crate::dock::layout::Rect) {}
     pub fn wait_until_composed() {}

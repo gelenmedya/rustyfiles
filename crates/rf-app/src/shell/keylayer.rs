@@ -462,9 +462,9 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
 // ---------------------------------------------------------------- the real actions
 
 /// How long after a tap of the Windows key the window in front is looked at (Windows' Start needs a moment to come up), and how often
-/// in that time: with one look at the end, a Start that a second press had closed by then was missed.
+/// in that time: short steps catch and dismiss a Windows Start that opened anyway (issue 7687) before it lingers.
 const AFTER_TAP_MS: u64 = 700;
-const AFTER_TAP_STEP_MS: u64 = 100;
+const AFTER_TAP_STEP_MS: u64 = 25;
 
 /// Whether a window's description (`rf_win::window::describe`: handle, program, class, title) is Windows' own Start menu or its
 /// search, which is what a tap of the Windows key opens when nothing holds it shut. Pure.
@@ -481,7 +481,8 @@ struct GpuiActions<'a> {
 impl Actions for GpuiActions<'_> {
     fn toggle_start(&mut self) -> bool {
         let (search, own_start) = self.cx.try_global::<Settings>().map_or((false, true), |s| (tap_opens_search(s), s.dock_enabled && s.dock_own_start));
-        let done = match tap_target(search, own_start, || rf_win::dock::fullscreen::foreground_is_fullscreen(), || crate::dock::start_open(self.cx)) {
+        let target = tap_target(search, own_start, || rf_win::dock::fullscreen::foreground_is_fullscreen(), || crate::dock::start_open(self.cx));
+        let done = match target {
             Tap::Search => {
                 self.open_quick_search();
                 true
@@ -496,25 +497,39 @@ impl Actions for GpuiActions<'_> {
             return false;
         }
         // Whether the mask key kept Windows' own Start shut cannot be seen from the hook: only from what is in front a moment later
-        // (`rf_win::winkey::mask`: "whether that holds on this Windows build is the first thing the live test looks at"). One line
-        // for each tap that was taken; another window's title is written only when it is Windows' Start.
+        // (`rf_win::winkey::mask`). Over some fullscreen games, Windows' own Start/Search still opens despite the mask (issue 7687):
+        // dismiss it and return focus to our Start panel (or the previous window when this tap closed our Start).
+        let reclaim_start = matches!(target, Tap::Start);
         self.cx
             .spawn(async move |cx| {
-                let mut last = 0;
+                let mut last_other = 0isize;
+                let mut logged = false;
                 for ms in (AFTER_TAP_STEP_MS..=AFTER_TAP_MS).step_by(AFTER_TAP_STEP_MS as usize) {
                     cx.background_executor().timer(std::time::Duration::from_millis(AFTER_TAP_STEP_MS)).await;
-                    // (a window is described only when it is another one than at the last look: that opens its process)
                     let now = rf_win::window::foreground();
-                    if std::mem::replace(&mut last, now) == now {
+                    // (a non-Start window is checked only once per foreground change: checking opens its process)
+                    if now == 0 || now == last_other {
                         continue;
                     }
-                    let front = rf_win::window::describe(now);
-                    if is_windows_start(&front) {
-                        log::warn!("start: Windows' own Start is in front {ms} ms after the tap ({front}): the mask key did not keep it shut");
-                        return;
+                    if !rf_win::window::is_windows_start_hwnd(now) {
+                        last_other = now;
+                        continue;
+                    }
+                    let reclaim = if reclaim_start {
+                        cx.update(|cx| crate::dock::start_hwnd(cx).or_else(|| crate::dock::start_previous_hwnd(cx)))
+                    } else {
+                        None
+                    };
+                    let dismissed = rf_win::window::dismiss_windows_start(now, reclaim);
+                    if !logged {
+                        let front = rf_win::window::describe(now);
+                        log::warn!("start: Windows' own Start appeared {ms} ms after the tap ({front}); dismissed: {dismissed}");
+                        logged = true;
                     }
                 }
-                log::info!("start: Windows' own Start did not come to the front within {AFTER_TAP_MS} ms of the tap");
+                if !logged {
+                    log::info!("start: Windows' own Start did not come to the front within {AFTER_TAP_MS} ms of the tap");
+                }
             })
             .detach();
         done
