@@ -39,6 +39,7 @@ const PAD: f32 = 6.0;
 const WATCH_EVERY: Duration = Duration::from_millis(50);
 
 /// Explorer's Run dialog, for when ours can't be opened.
+#[cfg(windows)]
 const RUN_DIALOG: &str = "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
 
 /// What a row does.
@@ -103,6 +104,13 @@ pub fn rows() -> Vec<Row> {
         r(t!("Çalıştır"), L::Play, Act::Run, 2),
         r(t!("Güç"), L::Power, Act::Power, 3),
     ]
+}
+
+fn visible_rows() -> Vec<Row> {
+    let rows = rows();
+    #[cfg(target_os = "linux")]
+    let rows = rows.into_iter().filter(|r| r.act != Act::Run).collect();
+    rows
 }
 
 /// The row Windows' own Win+X menu reaches with this letter (its English access keys, which people type blind: Win+X, U, U shuts
@@ -470,7 +478,7 @@ impl MenuView {
             anim: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            rows: rows(),
+            rows: visible_rows(),
             hot: 0,
             power: PowerMenu::Closed,
             power_items: Vec::new(),
@@ -483,7 +491,7 @@ impl MenuView {
 
     fn on_open(&mut self, island: Rc<RefCell<IslandGlass>>, cx: &mut Context<Self>) {
         self.island = island;
-        self.rows = rows();
+        self.rows = visible_rows();
         self.hot = 0;
         self.power = PowerMenu::Closed;
         self.power_items.clear();
@@ -642,9 +650,12 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Run => {
-                rf_win::look::win::allow_any_foreground();
-                if !rf_win::shell::open_run_dialog() {
-                    Self::open_in_shell(PathBuf::from(RUN_DIALOG));
+                #[cfg(windows)]
+                {
+                    rf_win::look::win::allow_any_foreground();
+                    if !rf_win::shell::open_run_dialog() {
+                        Self::open_in_shell(PathBuf::from(RUN_DIALOG));
+                    }
                 }
                 self.finish_chosen(cx);
             }
@@ -977,6 +988,12 @@ mod tests {
     // (not `super::*`: the toolkit's glob brings a `test` macro that would shadow `#[test]`)
     use super::{Act, PAD, SEPARATOR_H, height, letter_act, letter_power, rows, scroll_child_index, step_index};
     use rf_win::dock::power::Action as PowerAction;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_windows_run_dialog_is_not_offered_on_linux() {
+        assert!(super::visible_rows().iter().all(|r| r.act != Act::Run));
+    }
 
     #[test]
     fn windows_access_keys_reach_their_rows_and_u_u_shuts_down() {

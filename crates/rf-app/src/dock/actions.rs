@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn file_explorer_pin_launches_rustyfiles_home_directly_when_catch_is_on() {
         let own = Some(std::path::PathBuf::from(r"C:\Apps\rustyfiles.exe"));
-        let lnk = Some(Launch::Link(std::path::PathBuf::from(r"C:\Pins\File Explorer.lnk")));
+        let lnk = Some(Launch::Link(std::path::Path::new("Pins").join("File Explorer.lnk")));
         let expected = Some(Launch::Exe {
             path: std::path::PathBuf::from(r"C:\Apps\rustyfiles.exe"),
             args: rf_core::history::HOME_SHELL_PARSING.to_string(),

@@ -308,6 +308,7 @@ fn let_go(cx: &mut App) {
     let (id, hwnd) = (g.id, g.hwnd);
     drop(g);
     // (a new panel that never came to its first frame: its glass must not stay held back)
+    #[cfg(windows)]
     if let Some(new) = grow_ref(cx) {
         rf_win::glass::take_over(hwnd, new.hwnd);
     }
@@ -616,6 +617,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         let (from, since) = g.left?;
         Some(Glide { from, vel: g.resize.map_or([0.0; 4], |r| r.glass(g.spec.grown, since).1), began: None })
     });
+    #[cfg(windows)]
     if glide.is_some() {
         // (its glass is made and drawn unseen, and comes in the frame the other one's goes: `start_clock`)
         rf_win::glass::hold(p.hwnd);
@@ -834,6 +836,7 @@ fn start_clock(cx: &mut App) {
     if let Some(ms) = resize_ms {
         schedule_resize_end(ms, cx);
         // The one step from glass to glass, then the first panel's content fades over the new glass and its window goes.
+        #[cfg(windows)]
         if let (Some(old), Some(new)) = (left_ref(cx).map(|g| g.hwnd), grow_ref(cx).map(|g| g.hwnd)) {
             rf_win::glass::take_over(old, new);
         }

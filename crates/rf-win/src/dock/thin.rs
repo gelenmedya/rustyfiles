@@ -582,6 +582,18 @@ mod tests {
     use super::*;
     use super::super::layout::{self, Widths};
 
+    #[cfg(windows)]
+    const STYLES: (u32, u32, u32) = {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+        (WS_EX_TOOLWINDOW.0, WS_EX_NOACTIVATE.0, WS_EX_APPWINDOW.0)
+    };
+    // The task list tests use the same style bits on Linux, without linking the Windows SDK (#4875).
+    #[cfg(not(windows))]
+    const STYLES: (u32, u32, u32) = (0x0000_0080, 0x0800_0000, 0x0004_0000);
+    const TOOLWINDOW: u32 = STYLES.0;
+    const NOACTIVATE: u32 = STYLES.1;
+    const APPWINDOW: u32 = STYLES.2;
+
     fn on(maximized: bool, near: bool, open: bool) -> Inputs {
         Inputs { enabled: true, maximized, near, open, ..Inputs::default() }
     }
@@ -1021,6 +1033,7 @@ mod tests {
         assert!(!m.inputs.near);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_work_area_follows_the_band_in_both_directions_at_every_size_and_scale_the_thin_band_included() {
         // The host-owned work area (taskbar hidden by us) judges what is there by the taskbar's strip: a band thinner than the strip
@@ -1253,13 +1266,13 @@ mod tests {
             WinFacts { shell: true, ..win() },
             // an owned dialog without a taskbar button, a tool window, a window that never takes the focus
             WinFacts { has_owner: true, ..win() },
-            WinFacts { ex_style: windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0, ..win() },
-            WinFacts { ex_style: windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0, ..win() },
+            WinFacts { ex_style: TOOLWINDOW, ..win() },
+            WinFacts { ex_style: NOACTIVATE, ..win() },
         ] {
             assert!(!counts_as_maximized(&f), "{f:?}");
         }
         // but an owned window that asks for a button does
-        assert!(counts_as_maximized(&WinFacts { has_owner: true, ex_style: windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW.0, ..win() }));
+        assert!(counts_as_maximized(&WinFacts { has_owner: true, ex_style: APPWINDOW, ..win() }));
     }
 
     /// Issue 3834: a window counts as open wherever it stands (a small one in the middle of the screen too), by the same rules as a
@@ -1276,7 +1289,7 @@ mod tests {
             WinFacts { zoomed: false, on_dock_monitor: false, ..win() },
             WinFacts { zoomed: false, own: true, ..win() },
             WinFacts { zoomed: false, shell: true, ..win() },
-            WinFacts { zoomed: false, ex_style: windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW.0, ..win() },
+            WinFacts { zoomed: false, ex_style: TOOLWINDOW, ..win() },
         ] {
             assert!(!counts_as_open(&f), "{f:?}");
         }

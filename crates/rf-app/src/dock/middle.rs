@@ -296,6 +296,7 @@ pub struct MiddleIsland {
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
     /// Which of those apps was started by which pin, for pins that start the same program (issue 7732).
+    #[cfg(windows)]
     claims: rf_win::dock::pinargs::Claims,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
     last_shape: Option<(model::HiddenPlaces, bool, String, bool, bool, String)>,
@@ -432,6 +433,7 @@ impl MiddleIsland {
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
             last_groups: Vec::new(),
+            #[cfg(windows)]
             claims: Vec::new(),
             last_shape: None,
             running_everywhere: Vec::new(),
@@ -515,16 +517,25 @@ impl MiddleIsland {
             loop {
                 // which apps this monitor's dock shows (every app, unless apps are shown where their windows are: then only the windows
                 // on this monitor count, and the question is asked here, off the UI thread, of each window)
-                let (rule, this_monitor, shared, recent, pins) = this
+                // Linux groups launchers by desktop ID. Only Windows shortcuts
+                // need the argument lookup for pins sharing an executable (#4875).
+                #[cfg(windows)]
+                let pins = this.update(cx, |me, _| me.left_own.iter().chain(&me.pins).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                let (rule, this_monitor, shared, recent) = this
                     .update(cx, |me, cx| {
                         let (rule, monitor) = host::apps_rule(me.mon, cx);
-                        let pins: Vec<PinnedApp> = me.left_own.iter().chain(&me.pins).cloned().collect();
-                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps), pins)
+                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps))
                     })
-                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false, Vec::new()));
+                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false));
                 // the windows of a packaged app are given their process's package id first, so they meet the app's pin; the listing is the
                 // docks' one (`task_feed.rs`), this island only applies its own monitor's rule to it
-                let (groups, everywhere, claims) = cx
+                struct Refresh {
+                    groups: Vec<(String, Vec<Task>)>,
+                    everywhere: Vec<String>,
+                    #[cfg(windows)]
+                    claims: rf_win::dock::pinargs::Claims,
+                }
+                let refresh = cx
                     .background_executor()
                     .spawn(async move {
                         let groups = super::task_feed::running_groups(shared);
@@ -536,15 +547,20 @@ impl MiddleIsland {
                         } else {
                             Vec::new()
                         };
-                        let claims = rf_win::dock::pinargs::claims(&pins, &groups);
-                        (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere, claims)
+                        Refresh {
+                            #[cfg(windows)]
+                            claims: rf_win::dock::pinargs::claims(&pins, &groups),
+                            groups: rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)),
+                            everywhere,
+                        }
                     })
                     .await;
                 let foreground = rf_win::dock::foreground_root();
                 let again = this.update(cx, |me, cx| {
-                    me.running_everywhere = everywhere;
-                    me.claims = claims;
-                    me.apply(groups, foreground, cx);
+                    me.running_everywhere = refresh.everywhere;
+                    #[cfg(windows)]
+                    { me.claims = refresh.claims; }
+                    me.apply(refresh.groups, foreground, cx);
                     let again = me.dirty;
                     me.dirty = false;
                     me.refreshing = again;
@@ -593,8 +609,10 @@ impl MiddleIsland {
         // is left out before the merge, so a window of its app there is a running app like any other and not the pin. `self.pins`
         // stays the whole list: a drop is told in that list's places (`reorder::pin_places`).
         let (_, elsewhere) = self.screen_pins(cx);
-        let pins = rf_win::dock::pinargs::with_ids(pins_here(&self.pins, &elsewhere), &self.claims);
-        let left_own = rf_win::dock::pinargs::with_ids(pins_here(&self.left_own, &elsewhere), &self.claims);
+        let pins = pins_here(&self.pins, &elsewhere);
+        let left_own = pins_here(&self.left_own, &elsewhere);
+        #[cfg(windows)]
+        let (pins, left_own) = (rf_win::dock::pinargs::with_ids(pins, &self.claims), rf_win::dock::pinargs::with_ids(left_own, &self.claims));
         let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&pins, groups, foreground), Vec::new())
@@ -1036,8 +1054,11 @@ impl MiddleIsland {
     /// after the icon's click.
     fn click_after_double(&mut self, ix: usize, shift: bool, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(ix).cloned() else { return };
+        #[cfg(windows)]
         // SAFETY: it reads a system setting and takes nothing.
         let wait = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.min(GAP_WAIT_MS);
+        #[cfg(not(windows))]
+        let wait = 500u32.min(GAP_WAIT_MS);
         self.gap_click = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(u64::from(wait))).await;
             let _ = this.update(cx, |me, cx| {

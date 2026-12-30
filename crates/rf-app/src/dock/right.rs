@@ -37,6 +37,7 @@ use rf_win::sysstatus::network::NetworkSnapshot;
 
 use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
+#[cfg(windows)]
 use super::clip_strip::{self, ClipStrip, Phase};
 use super::level_bar::{Kind as Bar, LevelBar};
 use super::look::Palette;
@@ -88,6 +89,7 @@ pub struct RightIsland {
     bar_serial: u64,
     bright: Bright,
     /// The clipboard history on the island, while the wheel is turned over the clock (`clip_strip.rs`).
+    #[cfg(windows)]
     clips: Clips,
     /// The network's speed as last read (`dock_network_speed`): `None` with the setting off, before the second reading and while no
     /// network card is up.
@@ -167,7 +169,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), #[cfg(windows)] clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
@@ -412,9 +414,16 @@ impl RightIsland {
         .detach();
     }
 
+    #[cfg(target_os = "linux")]
+    fn status_buttons(&self, _cx: &App) -> Vec<Status> {
+        // Stage 1 has no sound, network or security source on Linux: showing the default symbols would claim states nobody read.
+        Vec::new()
+    }
+
     /// The island's own buttons to draw now, in the user's order and without the ones the user hid (the settings `dock_status_order`
     /// and `dock_status_hidden`; `status_order::drawn`: the IME's mode with the input language). Safe removal is among them only while
     /// there is something to remove. They are the primary monitor's: a secondary monitor's island has none.
+    #[cfg(not(target_os = "linux"))]
     fn status_buttons(&self, cx: &App) -> Vec<Status> {
         if !self.mon.is_home() {
             return Vec::new();
@@ -1576,7 +1585,11 @@ impl RightIsland {
         })
         .detach();
     }
+}
 
+// The history lives in the Windows clipboard panel. Other desktops keep the clock as a calendar button (#4875).
+#[cfg(windows)]
+impl RightIsland {
     /// The wheel was turned over the clock, or anywhere on the island once the strip is on it: the next copied entry, or the one before.
     fn clock_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         if !cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_clock_clips) {
@@ -1786,7 +1799,9 @@ impl RightIsland {
         })
         .into_any_element()
     }
+}
 
+impl RightIsland {
     fn close_bar(&mut self, cx: &mut Context<Self>) {
         if let Some(bar) = self.bar.as_mut().filter(|b| b.is_open()) {
             bar.close(super::backdrop::now_ms(), crate::settings::animations());
@@ -1878,6 +1893,7 @@ impl RightIsland {
 }
 
 /// The clipboard history on the island (`clip_strip.rs`).
+#[cfg(windows)]
 #[derive(Default)]
 struct Clips {
     strip: Option<ClipStrip<crate::clip_panel::Row>>,
@@ -1891,6 +1907,7 @@ struct Clips {
 }
 
 /// "5 min ago" for an entry copied at `at_ms`, in the file list's words.
+#[cfg(windows)]
 fn copied_ago(at_ms: u64) -> String {
     use rf_core::format::{Relative, ago};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -2150,9 +2167,9 @@ impl Render for RightIsland {
             })
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
-            .on_click(move |_, _, cx| open_calendar(mon, cx))
-            // the wheel over it, with its switch on: the clipboard history
-            .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.clock_scrolled(ev, cx)));
+            .on_click(move |_, _, cx| open_calendar(mon, cx));
+        #[cfg(windows)]
+        let clock = clock.on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.clock_scrolled(ev, cx)));
 
         // the island as one bar (`level_bar.rs`): its look now, and another frame while it moves. A panel that grows out of the
         // island, or a dock that went to a side edge, ends it at once
@@ -2169,23 +2186,29 @@ impl Render for RightIsland {
         let bar_el = bar.map(|(l, b)| self.bar_element(&b, &l, (network_icon, volume_icon), pal, k, cx));
 
         // the clipboard history in the row's place (`clip_strip.rs`), ended by the same things
-        if self.clips.strip.as_ref().is_some_and(|s| s.gone(bar_now) || vertical || grown.is_some()) {
-            self.clips.strip = None;
-        }
-        // (taken for the drawing and put back: every entry would be copied for every frame otherwise)
-        let clips = self.clips.strip.take().map(|s| (s.pages(bar_now), s));
-        if clips.as_ref().is_some_and(|(_, s)| s.moving(bar_now)) {
-            window.request_animation_frame();
-        }
-        // (how far the row is up its strip, in island heights, and how opaque it still is)
-        let row_at = clips.as_ref().map(|(pages, _)| pages.iter().find(|p| p.page == 0).map_or((-1.0, 0.0), |p| (p.below, p.alpha)));
-        let row_alpha = row_alpha * row_at.map_or(1.0, |(_, a)| a);
-        let row_top = row_at.map(|(below, _)| below * super::host::side_height_on(self.mon, cx) * k);
-        let clips_el = clips.map(|(pages, s)| {
-            let el = self.clips_element(&s, &pages, bar_now, pal, k, cx);
-            self.clips.strip = Some(s);
-            el
-        });
+        #[cfg(windows)]
+        let (row_alpha, row_top, clips_el) = {
+            if self.clips.strip.as_ref().is_some_and(|s| s.gone(bar_now) || vertical || grown.is_some()) {
+                self.clips.strip = None;
+            }
+            // (taken for the drawing and put back: every entry would be copied for every frame otherwise)
+            let clips = self.clips.strip.take().map(|s| (s.pages(bar_now), s));
+            if clips.as_ref().is_some_and(|(_, s)| s.moving(bar_now)) {
+                window.request_animation_frame();
+            }
+            // (how far the row is up its strip, in island heights, and how opaque it still is)
+            let row_at = clips.as_ref().map(|(pages, _)| pages.iter().find(|p| p.page == 0).map_or((-1.0, 0.0), |p| (p.below, p.alpha)));
+            let row_alpha = row_alpha * row_at.map_or(1.0, |(_, a)| a);
+            let row_top = row_at.map(|(below, _)| below * super::host::side_height_on(self.mon, cx) * k);
+            let clips_el = clips.map(|(pages, s)| {
+                let el = self.clips_element(&s, &pages, bar_now, pal, k, cx);
+                self.clips.strip = Some(s);
+                el
+            });
+            (row_alpha, row_top, clips_el)
+        };
+        #[cfg(not(windows))]
+        let (row_top, clips_el) = (None::<f32>, None::<gpui::AnyElement>);
 
         // The island's own buttons with a gap between two of them. One that is being dragged is faint, and a thin mark in the accent
         // colour stands where it would land (as in the tray strip beside them).

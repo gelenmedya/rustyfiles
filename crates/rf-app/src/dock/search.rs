@@ -291,10 +291,11 @@ mod tests {
 
     #[test]
     fn a_piped_hit_becomes_a_file_row_with_its_folder_under_the_name() {
-        let h = crate::search_pipe::Hit { score: 640, dir: true, path: r"C:\Users\Özgür\Belgeler\Çalışma".into() };
+        let folder = if cfg!(windows) { r"C:\Users\Özgür\Belgeler" } else { "/home/Özgür/Belgeler" };
+        let h = crate::search_pipe::Hit { score: 640, dir: true, path: std::path::Path::new(folder).join("Çalışma") };
         let i = item_of(&h);
         assert_eq!(i.title, "Çalışma");
-        assert_eq!(i.detail, r"C:\Users\Özgür\Belgeler");
+        assert_eq!(i.detail, folder);
         assert_eq!((i.section, i.score), (Section::Files, 640));
         assert_eq!(i.target, Target::Path { path: h.path.clone(), dir: true });
         // the local rows and the piped one merge by section whatever order they arrive in

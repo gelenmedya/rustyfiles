@@ -30,8 +30,30 @@ pub struct Display {
     pub primary: bool,
 }
 
+/// Replaces the cached display list with what the app reported from the desktop (name, whole rectangle, work area, primary).
+/// Each display's handle is 1 for the primary and counts up for the others. The name identifies its GPUI output (#4875).
+#[cfg(not(windows))]
+pub fn set_displays(displays: Vec<(String, Rect, Rect, bool)>) {
+    let mut next = 2isize;
+    let list: Vec<Display> = displays
+        .into_iter()
+        .map(|(name, rect, work, primary)| {
+            let handle = if primary {
+                1
+            } else {
+                let handle = next;
+                next += 1;
+                handle
+            };
+            Display { name, info: MonitorInfo { handle, rect, work, dpi: 96 }, primary }
+        })
+        .collect();
+    super::system::set_displays(list);
+}
+
 /// Every monitor now, the primary one first and the others in reading order (left to right, then top to bottom), so that the order of
 /// the docks does not depend on the order Windows happens to list them in. Empty when they cannot be listed.
+#[cfg(windows)]
 pub fn displays() -> Vec<Display> {
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
@@ -69,10 +91,18 @@ pub fn displays() -> Vec<Display> {
     order(&mut v);
     v
 }
+/// Every monitor now, the primary one first and the others in reading order, from the app's reported display list.
+#[cfg(not(windows))]
+pub fn displays() -> Vec<Display> {
+    let mut list = super::system::cached_displays();
+    order(&mut list);
+    list
+}
 
 /// The monitor (its handle) a window is on. A minimised window is on the monitor it will be restored to (its rectangle while minimised
 /// is far off the screen). `None` when the window is gone or no monitor can be told. Cheap (one or two window calls): the dock asks it
 /// of every window of the task list, off the UI thread, and only when apps are shown where their windows are.
+#[cfg(windows)]
 pub fn monitor_of_window(hwnd: isize) -> Option<isize> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromRect, MonitorFromWindow};
@@ -93,6 +123,10 @@ pub fn monitor_of_window(hwnd: isize) -> Option<isize> {
         };
         (!mon.is_invalid()).then_some(mon.0 as isize)
     }
+}
+#[cfg(not(windows))]
+pub fn monitor_of_window(_hwnd: isize) -> Option<isize> {
+    None
 }
 
 /// The primary monitor first, the others left to right and then top to bottom (ties by name).
@@ -461,6 +495,26 @@ mod tests {
         assert_eq!(v.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), [r"\\.\DISPLAY1", r"\\.\DISPLAY3", r"\\.\DISPLAY2"]);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn the_reported_displays_are_kept_primary_first_and_ordered() {
+        set_displays(vec![
+            ("HDMI-2".into(), Rect::new(1920, 0, 3840, 1080), Rect::new(1920, 0, 3840, 1040), false),
+            ("eDP-1".into(), Rect::new(0, 0, 1920, 1080), Rect::new(0, 0, 1920, 1040), true),
+        ]);
+        let list = displays();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "eDP-1");
+        assert!(list[0].primary);
+        assert_eq!(list[0].info.rect, Rect::new(0, 0, 1920, 1080));
+        assert_eq!(list[0].info.work, Rect::new(0, 0, 1920, 1040));
+        assert_eq!(list[0].info.handle, 1);
+        assert_eq!(list[0].info.scale(), 1.0);
+        assert_eq!(list[1].name, "HDMI-2");
+        assert!(!list[1].primary);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn this_pcs_monitors_are_listed_when_there_is_a_display() {
         // read-only: the suite needs a desktop session anyway (system.rs makes the same assumption)

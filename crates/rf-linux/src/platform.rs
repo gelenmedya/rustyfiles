@@ -403,6 +403,11 @@ pub mod apps {
         Ok(entries_in(&data_dirs()).into_iter().map(|e| App { name: e.name, id: e.id }).collect())
     }
 
+    // The pinned launchers do not scan for recently installed apps (#4875).
+    pub fn recent_shortcuts() -> Vec<(u64, String)> {
+        Vec::new()
+    }
+
     /// An `Exec=` line as a program and its arguments, with the field codes the spec gives: `%f %F %u %U` are the file (none
     /// here: the app list starts a program, not a file), `%i` the icon, `%c` the name, `%k` the desktop file, `%%` a percent.
     fn exec_argv(exec: &str, icon: &str, name: &str, desktop_file: &str) -> Option<Vec<String>> {
@@ -5361,6 +5366,7 @@ pub mod organize {
 }
 
 pub mod osver {
+    pub const WIN11_BUILD: u32 = 22000;
     pub const SYSTEM_BACKDROP_BUILD: u32 = 22621;
     pub fn build() -> u32 { 0 }
     pub fn is_win11() -> bool { false }
@@ -6830,6 +6836,7 @@ pub mod single_instance {
 }
 
 pub mod sta {
+    pub use call as call_launch;
     pub fn run(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_drag(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_preview(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
@@ -6839,6 +6846,9 @@ pub mod sta {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = tx.send(f()); });
         rx.recv_timeout(limit).ok()
+    }
+    pub fn call_first<R: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        call(limit, f)
     }
 }
 
@@ -7246,9 +7256,11 @@ pub mod window {
     pub fn rect(_hwnd: isize) -> Option<([i32; 4], bool)> { None }
     pub fn place(_hwnd: isize, _r: [i32; 4]) {}
     pub fn place_quietly(_hwnd: isize, _r: [i32; 4]) {}
+    pub fn place_behind(_hwnd: isize, _behind: isize) {}
     pub fn other_window_at_cursor(_own: isize) -> bool { false }
     pub fn root_window_at(_own: isize, _x: i32, _y: i32) -> Option<(isize, (i32, i32))> { None }
     pub fn is_minimized(_hwnd: isize) -> bool { false }
+    pub fn is_file_manager(_hwnd: isize) -> bool { false }
     pub fn maximize(_hwnd: isize) {}
     pub fn set_min_size(_hwnd: isize, _size: Option<(u16, u16)>) {}
     pub fn set_app_id(_id: &str) {}
@@ -7286,4 +7298,5 @@ pub mod window {
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}
     pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    pub fn cursor_pos() -> Option<(i32, i32)> { None }
 }

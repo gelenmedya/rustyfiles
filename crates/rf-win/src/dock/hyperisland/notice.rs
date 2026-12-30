@@ -1,7 +1,9 @@
 //! The add-on's one line. No disk or program lookup here, even when the notice names a file.
 //! See notes/design/2026-12-23-hyperisland-addon-notices.md.
 
-use std::path::{Component, Path, Prefix};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::{Component, Prefix};
 
 use super::{Kind, duration_ms};
 
@@ -180,6 +182,13 @@ pub enum Target<'a> {
     Address(Verb, &'a str),
 }
 
+// A Linux file name can contain a colon. Only absolute local paths can name a selection (#4875).
+#[cfg(not(windows))]
+fn selectable(path: &Path) -> bool {
+    path.is_absolute()
+}
+
+#[cfg(windows)]
 fn selectable(path: &Path) -> bool {
     // Windows also calls device names and named pipes absolute. Neither is a folder entry.
     let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
@@ -225,8 +234,10 @@ mod tests {
         json!({"kind":"run", "verb":"copy", "target":"hypersnip:42", "label":"Copy"})
     }
 
+    const FILE: &str = if cfg!(windows) { r"C:\snips\demo.exe" } else { "/home/demo/snips/demo.exe" };
+
     fn show() -> Value {
-        json!({"kind":"show", "target":r"C:\snips\demo.exe", "label":"Show in folder"})
+        json!({"kind":"show", "target":FILE, "label":"Show in folder"})
     }
 
     #[test]
@@ -289,7 +300,7 @@ mod tests {
     #[test]
     fn check_the_file_and_the_installed_sender_independently() {
         let n = snip(json!([copy(), show()]));
-        let file = Path::new(r"C:\snips\demo.exe");
+        let file = Path::new(FILE);
         let select = &n.actions[1];
         assert_eq!(select.target(&n.app, |p| p == file, |_| panic!()), Some(Target::Select(file)));
         assert_eq!(select.target(&n.app, |_| false, |_| panic!()), None);
@@ -417,7 +428,7 @@ mod tests {
     #[test]
     fn only_select_an_existing_path_or_address_the_installed_sender() {
         let mut n = read(r#"{"v":1,"app":"hypersnip","title":"ok"}"#).unwrap();
-        let path = r"C:\snips\demo.exe";
+        let path = FILE;
         n.open = Some(path.into());
         assert_eq!(n.target(|p| p == Path::new(path), |_| false), Some(Target::Select(Path::new(path))));
         assert_eq!(n.target(|_| false, |_| true), None);
@@ -430,6 +441,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn drive_roots_and_items_in_shares_have_a_place_but_devices_and_share_roots_do_not() {
         let mut n = read(r#"{"v":1,"app":"hypersnip","title":"ok"}"#).unwrap();

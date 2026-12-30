@@ -579,6 +579,7 @@ pub struct Host {
     /// True while an active incoming remote-desktop host session forces the Dock off capture-excluded HyperGlass (#1046).
     remote_plain: bool,
     /// Polls for incoming remote-desktop host sessions; runs only while the Dock uses HyperGlass.
+    #[cfg(windows)]
     remote_watch: Option<Task<()>>,
 }
 
@@ -2197,6 +2198,7 @@ fn publish_env(scale: f32, cx: &mut App) {
     if old.is_some_and(|o| o.dark != env.dark) {
         // a Store app can have one icon for the dark theme and one for the light: the icons kept so far are the other theme's
         super::icons::forget_all_shared();
+        #[cfg(windows)]
         crate::shell::switcher::forget_icons();
         for (_, middle) in middle_islands(cx) {
             middle.update(cx, |m, cx| m.theme_changed(cx));
@@ -2292,6 +2294,8 @@ fn apply_home_reserve(cx: &mut App) {
 fn on_system_event(ev: SystemEvent, cx: &mut App) {
     match ev {
         SystemEvent::LayoutChanged => {
+            #[cfg(target_os = "linux")]
+            publish_linux_displays(cx);
             let scale = cx.try_global::<Host>().and_then(|h| h.area()).map_or(1.0, |(m, _)| m.scale());
             let scale_changed = cx.try_global::<Env>().is_none_or(|e| (e.scale - scale).abs() > 0.001);
             publish_env(scale, cx);
@@ -2569,7 +2573,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     let scale = d.info.scale();
     dock.geo = Some(geo);
     // A secondary dock that got only some of its windows would stay that way.
-    if !make_islands(&mut dock, &geo, scale, &lines, "", false, cx) || dock.placed.len() < if geo.merged { 2 } else { 3 } {
+    if !make_islands(&mut dock, &geo, scale, &lines, "", false, host.prefs.position, cx) || dock.placed.len() < if geo.merged { 2 } else { 3 } {
         log::error!("dock: the islands could not be opened on {}", d.name);
         close_windows(&mut dock, cx);
         reopen_later(cx);
@@ -2691,25 +2695,36 @@ fn start_windows(setup: Vec<Setup>, dark: bool) {
     }
 }
 
+// Without an explicit output KWin puts both sets of islands on the same screen (#4875).
+// The monitor handles are just ordinals. The names from publish_linux_displays carry GPUI's IDs.
+#[cfg(target_os = "linux")]
+fn island_display(name: Option<&str>, displays: &[monitors::Display]) -> Option<DisplayId> {
+    let display = displays.iter().find(|d| name.map_or(d.primary, |n| n == d.name))?;
+    display.name.strip_prefix("display-")?.parse().ok().map(DisplayId::new)
+}
+
 /// Opens the three windows of a dock. The home dock gets the weather source; a secondary one has no weather. False when no island could
 /// be opened.
-fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::clock::ClockLines, city: &str, locate: bool, cx: &mut App) -> bool {
+fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::clock::ClockLines, city: &str, locate: bool, edge: DockEdge, cx: &mut App) -> bool {
     let mon = dock.id;
     let content = dock.content;
+    let monitor_rect = dock.monitor.rect;
     let display = cx.primary_display().map(|d| d.id());
+    #[cfg(target_os = "linux")]
+    let display = island_display(dock.name.as_deref(), &monitors::displays()).or(display);
     let (middle_glass, right_glass) = (Rc::new(RefCell::new(IslandGlass::new())), Rc::new(RefCell::new(IslandGlass::new())));
     let left_glass = if geo.merged { middle_glass.clone() } else { Rc::new(RefCell::new(IslandGlass::new())) };
     let left = cx.new(|cx| LeftIsland::new(left_glass.clone(), mon, city, locate, content, cx));
     if geo.merged {
         dock.left = Some(left);
-    } else if let Some(placed) = open_left_window(mon, geo, left_glass, left.clone(), cx) {
+    } else if let Some(placed) = open_left_window(mon, monitor_rect, edge, geo, display, left_glass, left.clone(), cx) {
         dock.placed.push(placed);
         dock.left = Some(left);
     }
     let mg = middle_glass.clone();
-    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, move |_, cx| cx.new(|cx| MiddleIsland::new(mg, mon, cx)), cx);
+    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, monitor_rect, edge, move |_, cx| cx.new(|cx| MiddleIsland::new(mg, mon, cx)), cx);
     let (rg, right_lines) = (right_glass.clone(), lines.clone());
-    let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, true, move |_, cx| cx.new(|cx| RightIsland::new(rg, mon, right_lines, content, cx)), cx);
+    let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, true, monitor_rect, edge, move |_, cx| cx.new(|cx| RightIsland::new(rg, mon, right_lines, content, cx)), cx);
     if let Some((handle, hwnd, entity)) = middle {
         dock.placed.push(Placed { kind: Kind::Middle, handle, hwnd, glass: middle_glass });
         dock.middle = Some(entity);
@@ -2721,9 +2736,9 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::cl
     !dock.placed.is_empty()
 }
 
-fn open_left_window(mon: MonId, geo: &Geo, glass: Rc<RefCell<IslandGlass>>, view: Entity<LeftIsland>, cx: &mut App) -> Option<Placed> {
-    let display = cx.primary_display().map(|d| d.id());
-    let (handle, hwnd, _) = open_island(geo.placements.left.window, geo.scale, display, mon, Kind::Left, true, move |_, _| view, cx)?;
+#[allow(clippy::too_many_arguments)]
+fn open_left_window(mon: MonId, monitor_rect: Rect, edge: DockEdge, geo: &Geo, display: Option<DisplayId>, glass: Rc<RefCell<IslandGlass>>, view: Entity<LeftIsland>, cx: &mut App) -> Option<Placed> {
+    let (handle, hwnd, _) = open_island(geo.placements.left.window, geo.scale, display, mon, Kind::Left, true, monitor_rect, edge, move |_, _| view, cx)?;
     Some(Placed { kind: Kind::Left, handle, hwnd, glass })
 }
 
@@ -2735,11 +2750,11 @@ fn rehost_left(cx: &mut App) {
     let edge = host.prefs.position;
     let jobs: Vec<_> = host.docks.iter()
         .filter(|d| d.geo.is_some_and(|g| g.merged != merged))
-        .filter_map(|d| Some((d.id, host.compute_geo_for(d, merged)?, d.left.clone()?)))
+        .filter_map(|d| Some((d.id, d.monitor.rect, host.compute_geo_for(d, merged)?, d.left.clone()?)))
         .collect();
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     let mut setup = Vec::new();
-    for (mon, geo, view) in jobs {
+    for (mon, monitor_rect, geo, view) in jobs {
         if geo.merged {
             let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { continue };
             let Some(glass) = dock.placed_of(Kind::Middle).map(|p| p.glass.clone()) else { continue };
@@ -2758,7 +2773,10 @@ fn rehost_left(cx: &mut App) {
         } else {
             let glass = Rc::new(RefCell::new(IslandGlass::new()));
             let show = cx.try_global::<Host>().and_then(|h| Some((h.dock(mon)?, h.prefs.desktop_only))).is_some_and(|(d, desktop_only)| stands_on_screen(desktop_only, d.fullscreen, d.tucked));
-            let Some(placed) = open_left_window(mon, &geo, glass.clone(), view.clone(), cx) else { continue };
+            let display = cx.primary_display().map(|d| d.id());
+            #[cfg(target_os = "linux")]
+            let display = island_display(monitor_name_on(mon, cx).as_deref(), &monitors::displays()).or(display);
+            let Some(placed) = open_left_window(mon, monitor_rect, edge, &geo, display, glass.clone(), view.clone(), cx) else { continue };
             let pl = geo.placements.left;
             glass.borrow_mut().set_shape(pl.glass_in_window());
             // (a dock parked for a full-screen program keeps its new island parked too, and shown past the screens with the
@@ -3188,9 +3206,16 @@ fn edge_held(since: Option<Instant>, now: Instant, wait: Duration) -> bool {
 
 /// The pointer's place on the screen in device px.
 fn cursor_px() -> Option<(i32, i32)> {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
-    Some((p.x, p.y))
+    #[cfg(windows)]
+    {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
+        Some((p.x, p.y))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// One look at the pointer for auto-hide (see [`autohide_decision`]). False when the watch is to stop.
@@ -3335,6 +3360,7 @@ pub(super) fn sync_plain(cx: &mut App) {
 /// Watches for active incoming remote-desktop sessions (#1046) only while the Dock uses HyperGlass. When a remote session
 /// connects and HyperGlass hides windows from screen capture (`WDA_EXCLUDEFROMCAPTURE`), the Dock switches temporarily to its
 /// solid fill so it stays visible in the stream, and restores HyperGlass once the session disconnects.
+#[cfg(windows)]
 fn sync_remote_watch(cx: &mut App) {
     let Some((want, running, was_remote_plain)) = cx.try_global::<Host>().map(|h| {
         (
@@ -3710,6 +3736,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
     sync_tone_watch(cx);
+    #[cfg(windows)]
     sync_remote_watch(cx);
     // the published calendar's events follow its address (fetched again only when it changed)
     super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
@@ -4065,11 +4092,31 @@ fn open_island<V: Render + 'static>(
     mon: MonId,
     kind: Kind,
     framed: bool,
+    _monitor_rect: Rect,
+    _edge: DockEdge,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, isize, Entity<V>)> {
     let (x, y, w, h) = plan::logical(rect, scale);
-    let opts = WindowOptions {
+    #[cfg(target_os = "linux")]
+    let window_kind = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        let anchor = gpui::layer_shell::Anchor::from_bits_truncate(rf_win::dock::island::layer_shell_anchor(_edge));
+        let (top, right, bottom, left) = rf_win::dock::island::layer_shell_margins(rect, _monitor_rect, _edge);
+        WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
+            namespace: "rustyfiles-dock".into(),
+            layer: gpui::layer_shell::Layer::Overlay,
+            anchor,
+            exclusive_zone: None,
+            exclusive_edge: None,
+            margin: Some((px(top as f32), px(right as f32), px(bottom as f32), px(left as f32))),
+            keyboard_interactivity: gpui::layer_shell::KeyboardInteractivity::None,
+        })
+    } else {
+        WindowKind::Normal
+    };
+    #[cfg(not(target_os = "linux"))]
+    let window_kind = WindowKind::PopUp;
+    let mut opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
         // Allow compact/scaled islands (e.g. 50% side islands) to shrink below Windows' default SM_CXMINTRACK / SM_CYMINTRACK.
         window_min_size: Some(size(px(1.0), px(1.0))),
@@ -4078,7 +4125,7 @@ fn open_island<V: Render + 'static>(
         focus: false,
         // (shown by `start_windows`, in its place: see `stands_on_screen`)
         show: false,
-        kind: WindowKind::PopUp,
+        kind: window_kind,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -4089,6 +4136,11 @@ fn open_island<V: Render + 'static>(
         inactive_frame_interval: None,
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    {
+        // Ask before mapping too, so composited X11 desktops never flash a title bar (#4875).
+        opts.window_decorations = Some(gpui::WindowDecorations::Client);
+    }
     // the view the caller asked for; for a framed island it is the frame's child, not the window's root
     let inner: Rc<RefCell<Option<Entity<V>>>> = Rc::new(RefCell::new(None));
     let slot = inner.clone();
@@ -4099,6 +4151,11 @@ fn open_island<V: Render + 'static>(
     }) {
         Ok(h) => h,
         Err(e) => {
+            #[cfg(target_os = "linux")]
+            if e.chain().any(|c| c.to_string().contains("zwlr_layer_shell")) {
+                log::error!("dock: compositor has no wlr-layer-shell");
+                return None;
+            }
             log::error!("dock: cannot open an island: {e:#}");
             return None;
         }
@@ -4108,11 +4165,37 @@ fn open_island<V: Render + 'static>(
     Some((handle.into(), hwnd, entity))
 }
 
+/// Gives the Linux platform layer the displays GPUI knows about (device px rectangles and the primary one). On X11 GPUI reports
+/// one screen; on Wayland `primary_display` is absent, so the first reported display stands in as the home monitor.
+#[cfg(target_os = "linux")]
+fn publish_linux_displays(cx: &App) {
+    fn rect_of(b: Bounds<Pixels>) -> Rect {
+        let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        Rect::new(x.round() as i32, y.round() as i32, (x + w).round() as i32, (y + h).round() as i32)
+    }
+    let primary = cx.primary_display().map(|d| d.id());
+    let mut list: Vec<(String, Rect, Rect, bool)> = cx
+        .displays()
+        .into_iter()
+        .map(|d| {
+            let id = d.id();
+            (format!("display-{}", u64::from(id)), rect_of(d.bounds()), rect_of(d.visible_bounds()), primary.is_some_and(|p| p == id))
+        })
+        .collect();
+    if !list.is_empty() && !list.iter().any(|(_, _, _, primary)| *primary) {
+        list[0].3 = true;
+    }
+    rf_win::dock::monitors::set_displays(list);
+}
+
 /// The dock process's start (called once, with the settings loaded, after the application is running).
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // (this process is started with NUL standard handles, and every program it starts would inherit them: issue 5824)
     #[cfg(windows)]
     rf_win::stdhandles::drop_null_std_handles();
+    #[cfg(target_os = "linux")]
+    publish_linux_displays(cx);
     let prefs = Prefs::of(cx.global::<Settings>());
     // (before the islands are made: each glass takes the switch and opacity when it is made)
     super::look::set_follows_app_theme(prefs.app_theme);
@@ -4147,8 +4230,17 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let Some((monitor, area)) = area else {
         log::error!("dock: this session has no monitor to put the dock on");
         crate::shell::exits::log_exit(crate::shell::exits::Exit::NoMonitor, "");
-        cx.quit();
-        return;
+        #[cfg(target_os = "linux")]
+        {
+            cx.quit();
+            // With no window ever opened GPUI's Linux loop can sit waiting forever; the dock has nothing to show here.
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cx.quit();
+            return;
+        }
     };
     let scale = monitor.scale();
     let size = fitted_factor(&prefs, &monitor, true);
@@ -4193,13 +4285,22 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         told_bands: Vec::new(),
     };
     let (city, locate) = (prefs.city.clone(), prefs.location);
-    if !make_islands(&mut home, &geo, scale, &lines, &city, locate, cx) || (geo.merged && home.placed.len() != 2) {
+    if !make_islands(&mut home, &geo, scale, &lines, &city, locate, prefs.position, cx) || (geo.merged && home.placed.len() != 2) {
         close_windows(&mut home, cx);
         log::error!("dock: could not open its islands");
         crate::shell::exits::log_exit(crate::shell::exits::Exit::NoIsland, "");
         drop(system);
-        cx.quit();
-        return;
+        #[cfg(target_os = "linux")]
+        {
+            cx.quit();
+            // The compositor refused every island (for example no wlr-layer-shell): do not stay in an empty loop.
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cx.quit();
+            return;
+        }
     }
     // (one line per start, for reading a slow sign-in from the log: see `dock::control::start_early`)
     log::info!(
@@ -4232,6 +4333,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         wake_gen: 0,
         tone_watch: None,
         remote_plain: false,
+        #[cfg(windows)]
         remote_watch: None,
     };
     // the first styling, placing, region and glass, from the message loop (the windows exist now but are still being set up). Each glass
@@ -4279,6 +4381,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     sync_autohide(cx);
     // adaptive tone's watch (nothing runs while the setting is off)
     sync_tone_watch(cx);
+    #[cfg(windows)]
     sync_remote_watch(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
@@ -4787,6 +4890,21 @@ mod tests {
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
         rf_win::dock::MonitorInfo { handle: 0, rect, work, dpi: 96 }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_island_uses_its_own_output_even_when_the_primary_is_listed_last() {
+        use super::{DisplayId, island_display, monitors::Display};
+        let r = Rect::new(0, 0, 1360, 880);
+        let displays = [
+            Display { name: "display-37".into(), info: monitor(r, r), primary: false },
+            Display { name: "display-19".into(), info: monitor(r, r), primary: true },
+        ];
+        assert_eq!(island_display(None, &displays), Some(DisplayId::new(19)));
+        assert_eq!(island_display(Some("display-37"), &displays), Some(DisplayId::new(37)));
+        assert_eq!(island_display(Some("display-42"), &displays), None);
+        assert_eq!(island_display(None, &[]), None);
     }
 
     /// The band a secondary dock keeps is put back into its area whether or not our hide of Explorer's taskbar is in force: a shown

@@ -6,18 +6,23 @@
 //! was taken; acting on a bare handle could then close a window of another program. An action therefore checks, at the moment it is
 //! asked for, that the handle still belongs to the same process (and is still a visible window) before it does anything.
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetShellWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
 };
 
+#[cfg(windows)]
 fn h(hwnd: isize) -> HWND {
     HWND(hwnd as *mut _)
 }
 
 /// The window's title; empty when it has none or is gone. For a window of another process Windows answers from its own copy of the
 /// caption, without sending the window a message, so a program that does not respond cannot hold this up.
+#[cfg(windows)]
 pub fn window_title(hwnd: isize) -> String {
     if hwnd == 0 {
         return String::new();
@@ -26,10 +31,19 @@ pub fn window_title(hwnd: isize) -> String {
     let n = unsafe { GetWindowTextW(h(hwnd), &mut buf) };
     if n <= 0 { String::new() } else { String::from_utf16_lossy(&buf[..n as usize]) }
 }
+#[cfg(not(windows))]
+pub fn window_title(_hwnd: isize) -> String {
+    String::new()
+}
 
 /// Whether the window is minimised.
+#[cfg(windows)]
 pub fn is_minimized(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { IsIconic(h(hwnd)).as_bool() }
+}
+#[cfg(not(windows))]
+pub fn is_minimized(_hwnd: isize) -> bool {
+    false
 }
 
 /// A window as the dock saw it: its handle and the process it belonged to then.
@@ -49,8 +63,10 @@ pub trait WinApi {
 }
 
 /// The real windows.
+#[cfg(windows)]
 pub struct Win32;
 
+#[cfg(windows)]
 impl WinApi for Win32 {
     fn owner(&self, hwnd: isize) -> Option<u32> {
         if hwnd == 0 || !unsafe { IsWindow(Some(h(hwnd))).as_bool() } {
@@ -67,6 +83,25 @@ impl WinApi for Win32 {
 
     fn post_close(&self, hwnd: isize) -> bool {
         unsafe { PostMessageW(Some(h(hwnd)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)).is_ok() }
+    }
+}
+
+/// The real windows. None on Linux in stage 1: no window lookup or close requests yet.
+#[cfg(not(windows))]
+pub struct Win32;
+
+#[cfg(not(windows))]
+impl WinApi for Win32 {
+    fn owner(&self, _hwnd: isize) -> Option<u32> {
+        None
+    }
+
+    fn visible(&self, _hwnd: isize) -> bool {
+        false
+    }
+
+    fn post_close(&self, _hwnd: isize) -> bool {
+        false
     }
 }
 
@@ -148,6 +183,7 @@ pub fn end_targets(owners: &[TaskOwner], own: u32, shell: Option<u32>) -> Vec<u3
     out
 }
 
+#[cfg(windows)]
 fn class_of(hwnd: isize) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h(hwnd), &mut buf) };
@@ -155,6 +191,7 @@ fn class_of(hwnd: isize) -> String {
 }
 
 /// The process behind a window as the dock saw it; `None` when the handle is no longer that window.
+#[cfg(windows)]
 pub fn task_owner(w: WinRef) -> Option<TaskOwner> {
     if !w.is_still() {
         return None;
@@ -171,8 +208,13 @@ pub fn task_owner(w: WinRef) -> Option<TaskOwner> {
         .flatten();
     Some(TaskOwner { pid: w.pid, frame, inner })
 }
+#[cfg(not(windows))]
+pub fn task_owner(_w: WinRef) -> Option<TaskOwner> {
+    None
+}
 
 /// The process of the shell's desktop window (Explorer's, while it is the shell); `None` when there is none.
+#[cfg(windows)]
 pub fn shell_pid() -> Option<u32> {
     let shell = unsafe { GetShellWindow() };
     if shell.0.is_null() {
@@ -182,16 +224,26 @@ pub fn shell_pid() -> Option<u32> {
     unsafe { GetWindowThreadProcessId(shell, Some(&mut pid)) };
     (pid != 0).then_some(pid)
 }
+#[cfg(not(windows))]
+pub fn shell_pid() -> Option<u32> {
+    None
+}
 
 /// The processes "end task" would end for these windows now ([`end_targets`], with this process and the shell left out).
+#[cfg(windows)]
 pub fn end_task_processes(windows: &[WinRef]) -> Vec<u32> {
     let owners: Vec<TaskOwner> = windows.iter().filter_map(|w| task_owner(*w)).collect();
     end_targets(&owners, unsafe { GetCurrentProcessId() }, shell_pid())
+}
+#[cfg(not(windows))]
+pub fn end_task_processes(_windows: &[WinRef]) -> Vec<u32> {
+    Vec::new()
 }
 
 /// Ends the processes behind these windows, without asking them: what Windows' "End task" does, for a program that does not answer
 /// its close button. Unsaved work in them is lost; the user chose the row that says so. Returns how many were ended and how many
 /// could not be (a program running with administrator rights cannot be ended by this process).
+#[cfg(windows)]
 pub fn end_task(windows: &[WinRef]) -> (usize, usize) {
     let (mut ended, mut refused) = (0, 0);
     for pid in end_task_processes(windows) {
@@ -208,6 +260,10 @@ pub fn end_task(windows: &[WinRef]) -> (usize, usize) {
         if ok { ended += 1 } else { refused += 1 }
     }
     (ended, refused)
+}
+#[cfg(not(windows))]
+pub fn end_task(_windows: &[WinRef]) -> (usize, usize) {
+    (0, 0)
 }
 
 #[cfg(test)]
@@ -305,6 +361,7 @@ mod tests {
         assert!(gone.posted.borrow().is_empty() && hidden.posted.borrow().is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_request_is_the_command_of_the_close_button_not_a_bare_close_message() {
         // WM_SYSCOMMAND / SC_CLOSE is what the title bar's button and the taskbar send; a window that disabled its close command

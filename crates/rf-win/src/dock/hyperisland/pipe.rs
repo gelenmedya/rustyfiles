@@ -1,37 +1,56 @@
 //! Four independent byte pipes on one sleeping thread. The Dock only decides whether it can
 //! take a notice. Dropping the last source wakes the thread even with idle clients connected.
 
+#[cfg(windows)]
 use std::io;
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use parking_lot::Mutex;
+#[cfg(windows)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+#[cfg(windows)]
 use tokio::sync::oneshot;
+#[cfg(windows)]
 use tokio::time::timeout;
+#[cfg(windows)]
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+#[cfg(windows)]
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 use super::notice::{self, LINE_LIMIT, Notice};
 
+#[cfg(windows)]
 const INSTANCES: usize = 4;
+#[cfg(windows)]
 const READ: Duration = Duration::from_millis(200);
+#[cfg(windows)]
 const DECIDE: Duration = Duration::from_millis(70);
 
+#[cfg(windows)]
 pub struct Server {
     _stop: oneshot::Sender<()>,
 }
 
 /// Drop for "off". A late answer must never show a second notice after the add-on fell back.
+#[cfg(windows)]
 pub struct Request {
     notice: Notice,
     until: Instant,
     shown: oneshot::Sender<()>,
 }
 
+#[cfg(windows)]
 impl Request {
     pub fn accept(self) -> Option<Notice> {
         if Instant::now() >= self.until {
@@ -42,9 +61,11 @@ impl Request {
     }
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 struct Rate(Vec<(String, Instant)>);
 
+#[cfg(windows)]
 impl Rate {
     fn allow(&mut self, app: &str, now: Instant) -> bool {
         self.0.retain(|(_, at)| now.duration_since(*at) < Duration::from_secs(1));
@@ -57,6 +78,7 @@ impl Rate {
     }
 }
 
+#[cfg(windows)]
 fn instances(name: &str) -> io::Result<Vec<NamedPipeServer>> {
     let sid = crate::dock::startuser::current_sid().ok_or(io::ErrorKind::PermissionDenied)?;
     // As in statepipe, but there is no access for the administrators group.
@@ -77,6 +99,7 @@ fn instances(name: &str) -> io::Result<Vec<NamedPipeServer>> {
 }
 
 /// The callback only posts to the Dock's bounded queue. No pipe work or waiting on the caller.
+#[cfg(windows)]
 pub fn serve(post: impl FnMut(Request) + Send + 'static) -> Option<Server> {
     let (stop, mut stopped) = oneshot::channel();
     let thread = std::thread::Builder::new().name("rf-hyperisland-pipe".into()).spawn(move || {
@@ -98,6 +121,7 @@ pub fn serve(post: impl FnMut(Request) + Send + 'static) -> Option<Server> {
     Some(Server { _stop: stop })
 }
 
+#[cfg(windows)]
 fn run(name: &str, stopped: oneshot::Receiver<()>, post: impl FnMut(Request) + Send + 'static) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
@@ -107,6 +131,7 @@ fn run(name: &str, stopped: oneshot::Receiver<()>, post: impl FnMut(Request) + S
     })
 }
 
+#[cfg(windows)]
 fn listen(name: &str, post: impl FnMut(Request) + Send + 'static) -> io::Result<()> {
     let shared = Arc::new(Mutex::new((Rate::default(), post)));
     for mut pipe in instances(name)? {
@@ -126,6 +151,7 @@ fn listen(name: &str, post: impl FnMut(Request) + Send + 'static) -> io::Result<
     Ok(())
 }
 
+#[cfg(windows)]
 async fn read_line(pipe: &mut NamedPipeServer) -> io::Result<Option<Notice>> {
     let mut line = [0; LINE_LIMIT];
     let mut used = 0;
@@ -142,6 +168,7 @@ async fn read_line(pipe: &mut NamedPipeServer) -> io::Result<Option<Notice>> {
     Ok(None)
 }
 
+#[cfg(windows)]
 async fn serve_one(pipe: &mut NamedPipeServer, shared: &Mutex<(Rate, impl FnMut(Request))>) {
     let notice = match timeout(READ, read_line(pipe)).await {
         Ok(Ok(n)) => n,
@@ -170,6 +197,7 @@ async fn serve_one(pipe: &mut NamedPipeServer, shared: &Mutex<(Rate, impl FnMut(
     }
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,3 +258,31 @@ mod tests {
         assert!(Request { notice, until: Instant::now(), shown }.accept().is_none());
     }
 }
+
+#[cfg(not(windows))]
+mod not_windows {
+    use super::super::notice::Notice;
+
+    pub struct Server {
+        _private: (),
+    }
+
+    pub struct Request {
+        notice: Notice,
+    }
+
+    impl Request {
+        pub fn accept(self) -> Option<Notice> {
+            let _ = self.notice;
+            None
+        }
+    }
+
+    /// Starts serving add-on notices. None on Linux in stage 1.
+    pub fn serve(_post: impl FnMut(Request) + Send + 'static) -> Option<Server> {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub use not_windows::{Request, Server, serve};

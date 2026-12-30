@@ -78,9 +78,11 @@ pub fn icon_source(icon: &LinkIcon) -> IconSource {
     if is_ico { IconSource::File(icon.file.clone()) } else { IconSource::Resource { file: icon.file.clone(), index: icon.index } }
 }
 
-/// Whether `program` names rustyfiles' own executable.
+/// Whether `program` names rustyfiles' own executable (`.exe` on Windows, plain `rustyfiles` on Linux).
 pub fn is_own_program(program: &Path) -> bool {
-    program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyfiles.exe"))
+    let text = program.to_string_lossy();
+    let name = text.rsplit(['/', '\\']).next().unwrap_or("");
+    name.eq_ignore_ascii_case("rustyfiles.exe") || (cfg!(not(windows)) && name.eq_ignore_ascii_case("rustyfiles"))
 }
 
 fn own_app_icon_of(wanted: Option<&str>, force_default: bool, exists: impl Fn(&Path) -> bool) -> OwnAppIcon {

@@ -76,6 +76,7 @@ pub fn notification_center_steps_for_build(build: u32) -> Vec<KeyStep> {
 
 /// Sends the steps in one `SendInput` call. Whether all of them were accepted (a window of a higher integrity level can block the
 /// input; then nothing was sent).
+#[cfg(windows)]
 pub fn send(steps: &[KeyStep]) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY};
     if steps.is_empty() || !is_balanced(steps) {
@@ -95,9 +96,24 @@ pub fn send(steps: &[KeyStep]) -> bool {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
 }
 
+/// Sends the steps. On Linux nothing is sent yet: false.
+#[cfg(not(windows))]
+pub fn send(steps: &[KeyStep]) -> bool {
+    if steps.is_empty() || !is_balanced(steps) {
+        return false;
+    }
+    log::debug!("dock: sending key chords is not supported on Linux yet");
+    false
+}
+
+// Only Windows needs a change of foreground before sending a dock shortcut (#4875).
+#[cfg(not(windows))]
+use self::send as send_for_click;
+
 /// The window to bring forward before a click's keys are sent, `None` when the keys can go as they are. Only when the window in
 /// front is above us (`front_above`) and the window under the pointer is one of our own: the click that asked for the keys landed
 /// on it, which is what lets Windows give it the foreground. Pure.
+#[cfg(any(windows, test))]
 fn window_to_bring_forward(front_above: bool, under: isize, under_pid: u32, own_pid: u32) -> Option<isize> {
     (front_above && under != 0 && under_pid == own_pid).then_some(under)
 }
@@ -105,6 +121,7 @@ fn window_to_bring_forward(front_above: bool, under: isize, under_pid: u32, own_
 /// [`send`] for a click on the dock. While an administrator window is in front, Windows' UIPI drops the keys of a program that is
 /// not elevated and `SendInput` still reports them as sent, so the Start button did nothing until another window took the front
 /// (issue 3200). The Dock never takes the foreground itself (WS_EX_NOACTIVATE), so it is taken here first.
+#[cfg(windows)]
 fn send_for_click(steps: &[KeyStep]) -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, WindowFromPoint};

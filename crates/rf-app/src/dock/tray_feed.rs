@@ -1546,7 +1546,7 @@ mod tests {
         assert!(h.owners.sent().iter().any(|s| s.0 == 0x100));
 
         // Stale Weixin icon (pid 20) is skipped and live Weixin icon (pid 21, basename fallback) is clicked.
-        assert!(Feed::click_program_in(&h.view, std::path::Path::new(r"C:\Program Files\Tencent\Weixin\Weixin.exe"), ClickKind::Left, (400, 900), |pid| paths.get(&pid).cloned()));
+        assert!(Feed::click_program_in(&h.view, std::path::Path::new("C:/Program Files/Tencent/Weixin/Weixin.exe"), ClickKind::Left, (400, 900), |pid| paths.get(&pid).cloned()));
         assert!(h.owners.sent().iter().any(|s| s.0 == 0x201));
         assert!(!h.owners.sent().iter().any(|s| s.0 == 0x300), "unrelated app icon was not clicked");
 
