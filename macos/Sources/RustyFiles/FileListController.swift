@@ -382,10 +382,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private func updateMillerNext() {
         guard viewMode == .columns else { return }
         var next: URL?
-        if selectedRows.count == 1, let row = selectedRows.first, let item = folder?.item(row: UInt32(row)), item.isDir, !display.isPackage(item),
-            let p = folder?.childPath(row: UInt32(row))
-        {
-            next = URL(fileURLWithPath: p)
+        if selectedRows.count == 1, let row = selectedRows.first, let item = folder?.item(row: UInt32(row)), item.isDir, !display.isPackage(item) {
+            next = rowURL(row)
         }
         if next != millerNext.dir {
             millerNext.show(next, showHidden: showHidden)
@@ -445,8 +443,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func updatePreview() {
         guard previewShown, archive == nil, folder != nil else { return previewPane.show(nil) }
         let row = viewMode == .details && selectedRows.contains(table.selectedRow) ? table.selectedRow : selectedRows.first
-        guard let row, let p = folder?.childPath(row: UInt32(row)) else { return previewPane.show(nil) }
-        previewPane.show(URL(fileURLWithPath: p))
+        previewPane.show(row.flatMap(rowURL))
     }
 
     private func layoutCard() {
@@ -1210,9 +1207,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return selectedRows.compactMap { folder.item(row: UInt32($0))?.name }
     }
 
-    var selectedURLs: [URL] {
-        guard let folder else { return [] }
-        return selectedRows.compactMap { folder.childPath(row: UInt32($0)).map(URL.init(fileURLWithPath:)) }
+    var selectedURLs: [URL] { selectedRows.compactMap(rowURL) }
+
+    /// The row's item. The listing says whether it is a folder: without that, URL(fileURLWithPath:) asks the disk,
+    /// and on a slow network share the selection stopped at every arrow key until the server answered.
+    /// (A link to a folder doesn't count as one, the same answer the disk gives: with a slash at its end the path would mean the folder.)
+    private func rowURL(_ row: Int) -> URL? {
+        guard let folder, let path = folder.childPath(row: UInt32(row)), let item = folder.item(row: UInt32(row)) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: item.isDir && !item.link)
     }
 
     /// Puts the lens under the one selected row, or hides it.
@@ -2922,6 +2924,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     func toggleQuickLook() {
         guard let panel = QLPreviewPanel.shared() else { return }
+        onlineOnlyCheck = nil
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
         } else {
@@ -2930,6 +2933,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func refreshQuickLook() {
+        onlineOnlyCheck = nil
         if let archive {
             previewURLs = []
             guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self
@@ -2944,14 +2948,64 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         // An open Quick Look panel follows selection and loads each item it is given; a dataless
         // item handed to it is downloaded whole (issue 7622). Explicit Space-bar previews (beginQuickLook) are unchanged.
-        previewURLs = selectedURLs.filter { !Self.isOnlineOnly($0.path) }
         guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible,
             panel.dataSource === self
         else { return }
-        panel.reloadData()
+        let wanted = selectedURLs
+        withoutOnlineOnly(wanted) { [weak self] urls in
+            guard let self, self.archive == nil, self.selectedURLs == wanted, panel.dataSource === self else { return }
+            self.previewURLs = urls
+            panel.reloadData()
+        }
+    }
+
+    /// Which of a selection's files are still in the cloud, being asked off the main thread.
+    private final class OnlineOnlyCheck: Sendable {
+        let urls: [URL]
+        let onlineOnly: @Sendable (String) -> Bool
+        let done: @MainActor @Sendable ([URL]) -> Void
+        init(_ urls: [URL], _ onlineOnly: @escaping @Sendable (String) -> Bool, _ done: @escaping @MainActor @Sendable ([URL]) -> Void) {
+            (self.urls, self.onlineOnly, self.done) = (urls, onlineOnly, done)
+        }
+    }
+
+    /// The check whose answer is still wanted. Only this holds it: once it is let go (the selection moved on, Quick Look
+    /// opened or closed, the window went), the check stops before its next file and its answer is not used.
+    private var onlineOnlyCheck: OnlineOnlyCheck?
+    private(set) var onlineOnlyRunning = false
+
+    /// Leaves out the files that are still in the cloud. That asks the disk about each one, so it runs off the main thread.
+    /// Each list has one check running at most, and the newest one starts after it: a share that doesn't answer keeps one
+    /// thread waiting, not one more for every arrow key, and never holds up another list.
+    func withoutOnlineOnly(_ urls: [URL], onlineOnly: @escaping @Sendable (String) -> Bool = { FileListController.isOnlineOnly($0) },
+                           then done: @escaping @MainActor @Sendable ([URL]) -> Void) {
+        onlineOnlyCheck = OnlineOnlyCheck(urls, onlineOnly, done)
+        if !onlineOnlyRunning { runOnlineOnlyCheck() }
+    }
+
+    private func runOnlineOnlyCheck() {
+        guard let check = onlineOnlyCheck else { return }
+        onlineOnlyRunning = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak check, urls = check.urls, onlineOnly = check.onlineOnly] in
+            var here: [URL] = []
+            for u in urls {
+                guard check != nil else { break }
+                if !onlineOnly(u.path) { here.append(u) }
+            }
+            DispatchQueue.main.async { [weak self, weak check, here] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.onlineOnlyRunning = false
+                    guard let check, self.onlineOnlyCheck === check else { return self.runOnlineOnlyCheck() }
+                    self.onlineOnlyCheck = nil
+                    check.done(here)
+                }
+            }
+        }
     }
 
     func beginQuickLook(_ panel: QLPreviewPanel) {
+        onlineOnlyCheck = nil // its answer is for the preview before this one
         previewURLs = archive == nil ? selectedURLs : []
         panel.dataSource = self
         panel.delegate = self
@@ -2959,6 +3013,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func endQuickLook(_ panel: QLPreviewPanel) {
+        onlineOnlyCheck = nil
         panel.dataSource = nil
         panel.delegate = nil
     }
