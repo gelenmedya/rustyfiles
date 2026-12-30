@@ -33,9 +33,61 @@ final class SidebarView: FlippedView {
     }
 
     /// A USB stick, a disc, a disk image, a server: what macOS can eject.
-    static func isEjectable(_ url: URL) -> Bool {
+    nonisolated static func isEjectable(_ url: URL) -> Bool {
         let v = try? url.resourceValues(forKeys: [.volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsInternalKey])
         return v?.volumeIsEjectable == true || v?.volumeIsRemovable == true || v?.volumeIsLocal == false || v?.volumeIsInternal == false
+    }
+
+    /// A mounted volume as the sidebar draws it.
+    private struct Volume: Equatable, Sendable {
+        let url: URL
+        let standardized: URL
+        let title: String
+        let isLocal: Bool
+        let total: Int?
+        let free: Int?
+        let ejectable: Bool
+        let remount: URL?
+    }
+
+    /// The volumes as last read. Reading asks each one (`statfs`), and a share whose server is
+    /// gone takes seconds to answer: never on the interface thread.
+    private static var volumes: [Volume] = []
+    private static var readingVolumes = false
+    private static var readVolumesAgain = false
+    private static let volumesRead = Notification.Name("rfSidebarVolumesRead")
+
+    private static func refreshVolumes() {
+        if readingVolumes { return readVolumesAgain = true }
+        readingVolumes = true
+        Task.detached(priority: .userInitiated) {
+            let found = readVolumes()
+            await MainActor.run {
+                readingVolumes = false
+                if found != volumes {
+                    volumes = found
+                    // drawing compares standard forms: these are known, no need to ask the disk
+                    for v in found { normCache[v.url.path] = v.standardized }
+                    NotificationCenter.default.post(name: volumesRead, object: nil)
+                }
+                if readVolumesAgain {
+                    readVolumesAgain = false
+                    refreshVolumes()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func readVolumes() -> [Volume] {
+        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeURLForRemountingKey, .volumeIsBrowsableKey]
+        // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
+        // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
+        return (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []).compactMap { url in
+            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.volumeIsBrowsable == true else { return nil }
+            return Volume(url: url, standardized: url.standardizedFileURL, title: v.volumeLocalizedName ?? url.lastPathComponent,
+                          isLocal: v.volumeIsLocal != false, total: v.volumeTotalCapacity, free: v.volumeAvailableCapacity,
+                          ejectable: isEjectable(url), remount: v.volumeURLForRemounting)
+        }
     }
 
     /// The folder tree's open folders (paths), kept across starts.
@@ -101,7 +153,8 @@ final class SidebarView: FlippedView {
     private static let ejectStateChanged = Notification.Name("rfSidebarEjectStateChanged")
     private static var ejecting: Set<String> = []
 
-    static func isEjecting(_ volume: URL) -> Bool { ejecting.contains(volume.standardizedFileURL.path) }
+    // (asked while drawing: nothing ejecting, nothing to ask the disk)
+    static func isEjecting(_ volume: URL) -> Bool { !ejecting.isEmpty && ejecting.contains(volume.standardizedFileURL.path) }
 
     static func beginEject(_ volume: URL) -> Bool {
         guard ejecting.insert(volume.standardizedFileURL.path).inserted else { return false }
@@ -176,6 +229,7 @@ final class SidebarView: FlippedView {
         bottom.items = [Item(kind: .settings, title: String(localized: "Settings"), icon: "settings", url: BrowserTab.settingsURL)]
         bottom.hasLens = false
         reload()
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Self.volumesRead, object: nil)
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             center.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
@@ -223,6 +277,12 @@ final class SidebarView: FlippedView {
     }
 
     func reload() {
+        Self.refreshVolumes()
+        rebuild()
+    }
+
+    /// The rows again, from what is already known: the volumes are read by `refreshVolumes`.
+    @objc private func rebuild() {
         let fm = FileManager.default
         var items: [Item] = [
             Item(kind: .home, title: String(localized: "Home"), icon: "house", url: BrowserTab.homeURL),
@@ -256,34 +316,26 @@ final class SidebarView: FlippedView {
                     }
                 }
             case .drives:
-                let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeURLForRemountingKey]
-                // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
-                // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
-                let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
-                    .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
+                let volumes = Self.volumes
                 if !volumes.isEmpty {
                     addSection(.drives, String(localized: "Drives")) {
                         // without it a Mac that is not on a share has no way to reach one from here
-                        let mounted = volumes.compactMap { v -> URL? in
-                            let values = try? v.resourceValues(forKeys: Set(keys))
-                            return values?.volumeIsLocal == false ? values?.volumeURLForRemounting : nil
-                        }
+                        let mounted = volumes.compactMap { $0.isLocal ? nil : $0.remount }
                         // the servers not mounted now keep their rows
                         let saved = ConnectServer.recent.compactMap { URL(string: $0) }
                             .filter { s in !mounted.contains { ConnectServer.covers(s, $0) } }
                         ServerStatus.shared.watch(mounted + saved)
-                        let drives = volumes.filter { !AppSettings.hidesPlace($0) }.map { v in
-                            let values = try? v.resourceValues(forKeys: Set(keys))
-                            let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
-                            var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
+                        let hidden = AppSettings.hiddenPlaces
+                        let drives = volumes.filter { !hidden.contains($0.standardized.path) }.map { v in
+                            var item = Item(kind: .drive, title: v.title, icon: v.isLocal ? "hard-drive" : "server", url: v.url)
                             // a usage bar under the name (red above 90 %); a server that does not answer gets none
-                            if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
+                            if v.isLocal, let total = v.total, total > 0, let free = v.free {
                                 let used = max(total - free, 0)
                                 item.used = Double(used) / Double(total)
                                 item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
                             }
-                            item.ejectable = Self.isEjectable(v)
-                            if values?.volumeIsLocal == false, let server = values?.volumeURLForRemounting {
+                            item.ejectable = v.ejectable
+                            if !v.isLocal, let server = v.remount {
                                 item.server = server
                                 item.offline = ServerStatus.shared.isOffline(server)
                             }

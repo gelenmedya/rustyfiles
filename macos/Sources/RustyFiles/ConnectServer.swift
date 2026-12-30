@@ -146,9 +146,13 @@ enum ConnectServer {
                 let points = (mounts as? [String]) ?? []
                 if status == 0, let first = points.first {
                     job.succeed()
-                    let share = URL(fileURLWithPath: first)
-                    // the share's own address: a typed one may not name it
-                    remember((try? share.resourceValues(forKeys: [.volumeURLForRemountingKey]))?.volumeURLForRemounting ?? url)
+                    let share = URL(fileURLWithPath: first, isDirectory: true)
+                    // the share's own address (a typed one may not name it), asked off the main
+                    // thread: a server can go away right after it connected
+                    Task.detached {
+                        let own = (try? share.resourceValues(forKeys: [.volumeURLForRemountingKey]))?.volumeURLForRemounting
+                        await MainActor.run { remember(own ?? url) }
+                    }
                     open(share)
                 } else if status == 0 || status == Int32(EEXIST) {
                     // already mounted: the volume under /Volumes with the share's name
