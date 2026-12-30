@@ -20,7 +20,8 @@
   <a href="README.pl.md">Polski</a> ·
   <a href="README.uk.md">Українська</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>Ini adalah terjemahan; acuannya adalah <a href="../../README.md">README</a> berbahasa Inggris.</sub></p>
@@ -89,6 +90,7 @@
 > bukan milik saya, dan unduhan yang ditawarkan rustyfiles.org bukan file kami. Tidak seorang pun dari rustyfiles akan meminta Anda menempelkan perintah ke
 > PowerShell atau kotak Run untuk menginstal atau memperbaikinya: komentar atau pesan yang meminta begitu adalah malware. GitHub menampilkan SHA-256 setiap file rilis
 > di sebelahnya, dan catatan setiap rilis diakhiri dengan hasil pemindaian VirusTotal.
+> rustyfiles tidak punya grup atau kanal di Telegram: grup yang menawarkan "beta" di sana bukan milik kami. Di luar GitHub, temukan kami di [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/), dan [YouTube](https://www.youtube.com/@rustyfilesapp).
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles di Trendshift: repositori hari ini" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -701,6 +703,7 @@ rustyfiles gratis dan akan tetap gratis. Orang-orang ini mendukung pengerjaannya
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Ucapan terima kasih
 

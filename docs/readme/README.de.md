@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>Dies ist eine Übersetzung; maßgeblich ist die englische <a href="../../README.md">README</a>.</sub></p>
@@ -85,6 +86,7 @@
 > [!IMPORTANT]
 > **Holen Sie sich rustyfiles nur über die [Releases](https://github.com/gelenmedya/rustyfiles/releases) dieses Repositorys, von [rustyfiles.com](https://rustyfiles.com) (das hierher verlinkt), aus seinem [Scoop-Bucket](https://github.com/gelenmedya/scoop-rustyfiles) oder von seinem [SourceForge-Spiegel](https://sourceforge.net/projects/rustyfiles/).**
 > Installierte Kopien aktualisieren sich selbst aus den Releases. Seiten wie rustyfiles.org und Kopien dieses Repositorys unter anderen Konten gehören nicht zu rustyfiles, und die Datei, die rustyfiles.org anbot, war nicht unsere. Niemand von rustyfiles wird Sie bitten, einen Befehl in PowerShell oder in das Ausführen-Fenster einzufügen, um es zu installieren oder zu reparieren: Ein Kommentar oder eine Nachricht, die das verlangt, ist Schadsoftware. GitHub zeigt neben jeder Release-Datei ihren SHA-256-Wert, und die Versionshinweise jedes Releases enden mit ihren VirusTotal-Prüfungen.
+> rustyfiles hat keine Gruppe und keinen Kanal auf Telegram: Wer dort eine „Beta“ anbietet, gehört nicht zu uns. Außerhalb von GitHub finden Sie uns auf [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/) und [YouTube](https://www.youtube.com/@rustyfilesapp).
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -545,6 +547,7 @@ rustyfiles ist kostenlos und bleibt es. Diese Menschen unterstützen die Arbeit 
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Danksagung
 

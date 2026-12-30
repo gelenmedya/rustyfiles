@@ -9,7 +9,7 @@ use windows::Win32::UI::Shell::{PickIconDlg, SHCNE_UPDATEITEM, SHCNF_PATHW, SHCh
 use windows::core::PCWSTR;
 
 use crate::localized::decode_with_codepage;
-use crate::wide::{from_wide, wide};
+use crate::wide::{from_wide, long_path, wide};
 
 const SECTION: &str = ".ShellClassInfo";
 const TAGS_SECTION: &str = "{F29F85E0-4FF9-1068-AB91-08002B27B3D9}";
@@ -114,7 +114,8 @@ fn read_lines(ini: &Path) -> Vec<String> {
 }
 
 fn set_raw_attrs(path: &Path, attrs: u32) -> std::io::Result<()> {
-    let w = wide(path);
+    // (the `\\?\` form: past 260 characters a plain path is not found, and the folder's tags and icon could not be set)
+    let w = long_path(path);
     unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) }.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
 }
 
@@ -558,5 +559,33 @@ mod tests {
         set_raw_attrs(&ini, ATTR_NORMAL).unwrap();
         set_raw_attrs(&d, 0x10).unwrap();
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Properties › Customize past 260 characters ended in "The system cannot find the path specified".
+    #[test]
+    fn tags_and_icon_are_set_on_a_folder_past_260_characters() {
+        let base = std::env::temp_dir().join(format!("rf-customize-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let d = base.join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&d).unwrap();
+        let ini = d.join("desktop.ini");
+
+        let tagged = set_folder_tags(&d, &["Work".into()]).map_err(|e| e.to_string());
+        let (tags, marked) = (folder_tags(&d), attrs_of(&ini).unwrap_or(0) & (ATTR_HIDDEN | ATTR_SYSTEM));
+        let iconed = set_folder_icon(&d, Some((r"C:\Windows\System32\shell32.dll", 15))).map_err(|e| e.to_string());
+        let icon = folder_icon(&d);
+        let read_only = attrs_of(&d).unwrap_or(0) & ATTR_READONLY;
+        let removed = set_folder_icon(&d, None).and_then(|()| set_folder_tags(&d, &[])).map_err(|e| e.to_string());
+        let left = ini.exists();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(tagged, Ok(()));
+        assert_eq!(tags, ["Work"]);
+        assert_eq!(marked, ATTR_HIDDEN | ATTR_SYSTEM);
+        assert_eq!(iconed, Ok(()));
+        assert_eq!(icon, Some((r"C:\Windows\System32\shell32.dll".into(), 15)));
+        assert_eq!(read_only, ATTR_READONLY);
+        assert_eq!(removed, Ok(()));
+        assert!(!left);
     }
 }

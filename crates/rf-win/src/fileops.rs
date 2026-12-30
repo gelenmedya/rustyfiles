@@ -125,6 +125,30 @@ pub fn shell_copy(sources: &[PathBuf], dest_dir: &Path, flags: u32) -> anyhow::R
     shell_copy_by(sources, dest_dir, move || new_op(flags))
 }
 
+/// Copies `sources` into `dest_dir` with the shell's engine and its own windows: a protected folder brings Windows' question for
+/// administrator rights. `false`: the user said no there, which needs no message of ours.
+pub fn copy_asking(sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<bool> {
+    needs_shell(Op::Copy)?;
+    let (sources, dest_dir) = (sources.to_vec(), dest_dir.to_path_buf());
+    engine(Op::Copy, move |life| {
+        let op = new_op(FOFX_SHOWELEVATIONPROMPT.0)?;
+        let dest = item(&dest_dir)?;
+        for s in &sources {
+            unsafe { op.CopyItem(&item(s)?, &dest, PCWSTR::null(), None)? };
+            life.beat();
+        }
+        match perform_tracked(&op, quiet_tracker(), life) {
+            Err(e) if said_no(&e) => Ok(false),
+            r => r,
+        }
+    })
+}
+
+/// Whether the shell's engine ended because the user answered "Cancel" or "No" (ERROR_CANCELLED, COPYENGINE_E_USER_CANCELLED).
+fn said_no(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<windows::core::Error>().is_some_and(|e| matches!(e.code().0 as u32, 0x8007_04C7 | 0x8027_0000))
+}
+
 fn shell_copy_by(sources: &[PathBuf], dest_dir: &Path, make: impl FnOnce() -> anyhow::Result<IFileOperation> + Send + 'static) -> anyhow::Result<()> {
     needs_shell(Op::Copy)?;
     let (sources, dest_dir) = (sources.to_vec(), dest_dir.to_path_buf());
@@ -768,7 +792,15 @@ pub fn new_folder(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
 }
 
 pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    let p = unique_name(dir, name, ".txt");
+    make_file(dir, unique_name(dir, name, ".txt"))
+}
+
+/// An empty file called exactly `name`; an error when there is one.
+pub fn new_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    make_file(dir, dir.join(name))
+}
+
+fn make_file(dir: &Path, p: PathBuf) -> anyhow::Result<PathBuf> {
     match std::fs::OpenOptions::new().write(true).create_new(true).open(exact(&p)) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => new_item_by_shell(&p, false)?,
         Err(e) if crate::protected::refused(dir, &e) => return Err(crate::protected::Blocked.into()),

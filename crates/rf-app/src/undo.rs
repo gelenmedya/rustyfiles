@@ -111,7 +111,9 @@ impl History {
             self.begun_at = self.changes;
         } else if matches!(action, Replay::Redo) {
             self.push_undo(entry.clone());
-        } else if !matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
+        } else if matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
+            self.begun_born = entry.born;
+        } else {
             self.redo.push(entry.clone());
         }
         Some(entry.op)
@@ -192,7 +194,7 @@ impl History {
     }
 }
 
-/// The created dates of what a copy or a move put in its place, by path. `None` inside: nothing to compare.
+/// The created dates of what an operation put in its place, by path. `None` inside: nothing to compare.
 ///
 /// WHY: Undo goes by paths. When a copy was deleted and something else was saved under its name, Ctrl+Z threw that away, and Undo of a
 /// move carried it off to where the moved item had come from. The created date tells the two apart: writing into a file does not change
@@ -204,11 +206,15 @@ impl Born {
     /// Read on a thread of its own, from the lists of the folders.
     fn of(op: &UndoOp) -> Born {
         // (on Linux most editors save by putting a new file in the place of the old one, which gives it a new date)
-        let UndoOp::Transferred { pairs, .. } = op else { return Born(None) };
         if !cfg!(windows) {
             return Born(None);
         }
-        let made: Vec<PathBuf> = pairs.iter().map(|(_, made)| made.clone()).collect();
+        let made: Vec<PathBuf> = match op {
+            UndoOp::Transferred { pairs, .. } => pairs.iter().map(|(_, made)| made.clone()).collect(),
+            UndoOp::Created { path } => vec![path.clone()],
+            UndoOp::CreatedAll { paths } => paths.clone(),
+            _ => return Born(None),
+        };
         let known = Arc::new(OnceLock::new());
         let found = known.clone();
         std::thread::spawn(move || found.set(created_dates(&made)));
@@ -223,6 +229,20 @@ impl Born {
         let sure = |p: &PathBuf| std::fs::symlink_metadata(rf_win::wide::exact(p)).and_then(|m| m.created()).is_ok_and(|now| other(p, now));
         let now = created_dates(made);
         made.iter().filter(|p| now.get(*p).is_some_and(|now| other(p, *now)) && sure(p)).cloned().collect()
+    }
+
+    /// Keep replacements out of the operation and, for a copy or a move, out of its history too.
+    fn leave_others(&self, items: &mut Vec<PathBuf>, pairs: Option<&mut Vec<(PathBuf, PathBuf)>>) -> Option<String> {
+        let others = self.others(items);
+        if others.is_empty() {
+            return None;
+        }
+        let these: std::collections::HashSet<&PathBuf> = others.iter().collect();
+        items.retain(|p| !these.contains(p));
+        if let Some(pairs) = pairs {
+            pairs.retain(|(_, made)| !these.contains(made));
+        }
+        Some(t!("Aynı adla artık başka bir öğe var. Ona dokunulmadı: {items}").replace("{items}", &crate::status_center::named(&others)))
     }
 }
 
@@ -335,14 +355,7 @@ pub(crate) struct ReplayJob {
 impl ReplayJob {
     /// Before it begins: takes out of `items` (where an Undo finds them) what something else has taken the place of, and says so.
     pub(crate) fn leave_others(&mut self, items: &mut Vec<PathBuf>) -> Option<String> {
-        let others = self.all.born.others(items);
-        if others.is_empty() {
-            return None;
-        }
-        let these: std::collections::HashSet<&PathBuf> = others.iter().collect();
-        items.retain(|p| !these.contains(p));
-        self.pairs.retain(|(_, made)| !these.contains(made));
-        Some(t!("Aynı adla artık başka bir öğe var. Ona dokunulmadı: {items}").replace("{items}", &crate::status_center::named(&others)))
+        self.all.born.leave_others(items, Some(&mut self.pairs))
     }
 
     /// It copied or moved: `went` and `copied` as this job ran them.
@@ -577,6 +590,46 @@ pub fn next_labels() -> (Option<&'static str>, Option<&'static str>) {
     let h = HISTORY.lock();
     if h.pending.is_some() { return (None, None); }
     (h.undo.last().map(|e| label(&e.op)), h.redo.last().map(|e| label(&e.op)))
+}
+
+/// Whether nothing of `op` is left that its Undo could work on: every item is out of the Recycle Bin, or what was created is no
+/// longer there. The folder it was in has to be there, or its drive is only away. Blocks.
+fn nothing_left(op: &UndoOp) -> bool {
+    let gone = |p: &Path| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && p.parent().is_some_and(Path::is_dir);
+    match op {
+        UndoOp::Recycled { pairs } => pairs.iter().all(|(_, bin)| gone(bin)),
+        UndoOp::Created { path } => gone(path),
+        UndoOp::CreatedAll { paths } => paths.iter().all(|p| gone(p)),
+        _ => false,
+    }
+}
+
+/// Takes the operations off the top of the undo stack that `spent` finds nothing left of. The disk is asked without the lock; when the
+/// history became another one meanwhile, nothing is taken.
+fn drop_spent(history: &Mutex<History>, spent: impl Fn(&Entry) -> bool) {
+    let (stack, changes) = {
+        let h = history.lock();
+        if h.pending.is_some() || h.asking { return }
+        (h.undo.clone(), h.changes)
+    };
+    let left = stack.iter().rposition(|e| !spent(e)).map_or(0, |i| i + 1);
+    let mut h = history.lock();
+    if left < stack.len() && h.pending.is_none() && !h.asking && h.changes == changes && h.undo.len() == stack.len() {
+        h.undo.truncate(left);
+        h.changes += 1;
+    }
+}
+
+/// Forgets a delete whose items are gone from the Recycle Bin, and the creation of what was deleted that way.
+///
+/// WHY (issue 7819): the bin can be emptied on its page, from the sidebar, the Dock, the desktop or by Windows, and nobody told the
+/// history. The menus still offered to undo the delete, and it failed with "not found". Asked when a window comes to the front and
+/// after the emptying in this process; nothing is asked while the last operation is no delete.
+pub fn forget_emptied(cx: &App) {
+    if !HISTORY.lock().undo.last().is_some_and(|e| matches!(e.op, UndoOp::Recycled { .. })) {
+        return;
+    }
+    cx.background_spawn(async { drop_spent(&HISTORY, |e| nothing_left(&e.op) && trouble(e.drives.needed(&e.op, Replay::Undo)).is_none()) }).detach();
 }
 
 /// Reverses the most recent operation (in the background, through the Status Center).
@@ -908,6 +961,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn undo_create_leaves_a_replacement_in_place_even_in_a_batch() {
+        use std::os::windows::fs::FileTimesExt;
+        let dir = std::env::temp_dir().join(format!("rf-undo-create-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for batch in [false, true] {
+            let (one, two) = (dir.join(format!("{batch}-one.txt")), dir.join("two.txt"));
+            std::fs::write(&one, "new").unwrap();
+            std::fs::write(&two, "new").unwrap();
+            let mut items = if batch { vec![one.clone(), two.clone()] } else { vec![one.clone()] };
+            let op = if batch { UndoOp::CreatedAll { paths: items.clone() } } else { UndoOp::Created { path: one.clone() } };
+            let born = super::Born::of(&op);
+            assert_eq!(born.0.as_ref().unwrap().wait().len(), items.len());
+            std::fs::rename(&one, dir.join(format!("old-{batch}.txt"))).unwrap();
+            std::fs::write(&one, "different").unwrap();
+            std::fs::write(&two, "edited").unwrap();
+            // Give the replacement a different date even if Windows would reuse the old one.
+            let later = super::SystemTime::now() + super::Duration::from_secs(60);
+            std::fs::File::options().write(true).open(&one).unwrap().set_times(std::fs::FileTimes::new().set_created(later)).unwrap();
+            let said = born.leave_others(&mut items, None).unwrap();
+            assert!(said.contains("one.txt"));
+            assert_eq!(items, if batch { vec![two.clone()] } else { Vec::new() });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A Redo in several jobs, one for each folder, and something new is done between them: nothing is left to redo.
     #[test]
     fn a_redo_in_several_folders_is_published_by_its_last_job() {
@@ -1054,6 +1134,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Issue 7819: the bin was emptied, and the menu still offered to undo the delete and the creation before it.
+    #[test]
+    fn a_delete_whose_items_left_the_bin_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("rf-undo-emptied-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let item = |n: &str| (dir.join(n), dir.join("bin").join(n));
+        let older = UndoOp::Renamed { from: "a".into(), to: "b".into() };
+        let after = |ops: Vec<UndoOp>| {
+            let h = super::Mutex::new(History::default());
+            ops.into_iter().for_each(|op| h.lock().push(op));
+            super::drop_spent(&h, |e| super::nothing_left(&e.op));
+            h.into_inner().undo.len()
+        };
+        let made = UndoOp::Created { path: dir.join("one") };
+        let deleted = UndoOp::Recycled { pairs: vec![item("one"), item("two")] };
+        // one of the two is still in the bin
+        std::fs::write(dir.join("bin").join("two"), "").unwrap();
+        assert_eq!(after(vec![older.clone(), made.clone(), deleted.clone()]), 3);
+        // emptied: the delete goes, and so does the creation of what it deleted
+        std::fs::remove_file(dir.join("bin").join("two")).unwrap();
+        assert_eq!(after(vec![older.clone(), made.clone(), deleted.clone()]), 1);
+        // something newer on top is not passed over
+        assert_eq!(after(vec![deleted, older.clone()]), 2);
+        // a drive that is away is no emptied bin
+        let away = UndoOp::Recycled { pairs: vec![(dir.join("x"), dir.join("no such bin").join("x"))] };
+        assert_eq!(after(vec![older, away]), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_undo_button_of_a_card_needs_its_own_record_on_top_of_the_stack() {
         let made = PathBuf::from(r"C:\rf-test-card\made.bin");
@@ -1192,12 +1301,36 @@ fn replay_flatten(title: &str, dir: PathBuf, mut rec: crate::ops::Flattened, und
     });
 }
 
+/// Check before delete_ex releases folders or removes their pins. A new folder with the same name may now have files of its own.
+fn undo_create(mut paths: Vec<PathBuf>, cx: &mut App) {
+    let born = std::mem::take(&mut HISTORY.lock().begun_born);
+    if born.0.is_none() {
+        return crate::status_center::delete_ex(cx, paths, false, DeleteHistory::Ignore);
+    }
+    cx.spawn(async move |cx| {
+        let (paths, others) = cx.background_executor().spawn(async move {
+            let others = born.leave_others(&mut paths, None);
+            (paths, others)
+        }).await;
+        cx.update(|cx| {
+            if let Some(why) = others {
+                let title = format!("{}: {}", t!("Geri al"), t!("Oluşturma"));
+                crate::status_center::start_with(cx, title, move |_| Err(anyhow::anyhow!(why)), None);
+            }
+            if !paths.is_empty() {
+                crate::status_center::delete_ex(cx, paths, false, DeleteHistory::Ignore);
+            }
+        });
+    })
+    .detach();
+}
+
 fn undo_op(op: UndoOp, cx: &mut App) {
     match op {
         UndoOp::RenamedAll { dir, pairs } => rename_batch(t!("Geri alınıyor: yeniden adlandırma →"), dir, reversed(&pairs), cx),
         UndoOp::Renamed { from, to } => rename_one(t!("Geri alınıyor: yeniden adlandırma →"), to, from, cx),
-        UndoOp::Created { path } => crate::status_center::delete_ex(cx, vec![path], false, DeleteHistory::Ignore),
-        UndoOp::CreatedAll { paths } => crate::status_center::delete_ex(cx, paths, false, DeleteHistory::Ignore),
+        UndoOp::Created { path } => undo_create(vec![path], cx),
+        UndoOp::CreatedAll { paths } => undo_create(paths, cx),
         UndoOp::Transferred { kind: Transfer::Copy, pairs } => {
             let made = pairs.iter().map(|(_, dst)| dst.clone()).collect();
             let all = Transferring::new(Transfer::Copy, true);

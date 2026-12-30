@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>이 문서는 번역본입니다. 정확한 내용은 영어 <a href="../../README.md">README</a>를 참고하세요.</sub></p>
@@ -89,6 +90,7 @@
 > 제 것이 아니며, rustyfiles.org가 제공한 다운로드 파일은 우리 파일이 아니었습니다. rustyfiles 관계자는 설치나 문제 해결을 위해
 > PowerShell이나 실행 창에 명령을 붙여 넣으라고 요청하지 않습니다. 그런 요청을 하는 댓글이나 메시지는 악성코드입니다. GitHub는 각 릴리스 파일 옆에
 > SHA-256을 표시하며, 모든 릴리스 노트 끝에는 VirusTotal 검사 결과가 있습니다.
+> rustyfiles는 Telegram 그룹이나 채널을 운영하지 않습니다. 그곳에서 "베타"를 준다는 그룹은 우리가 아닙니다. GitHub 밖에서는 [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/), [YouTube](https://www.youtube.com/@rustyfilesapp)에서 만날 수 있습니다.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="Trendshift의 rustyfiles: 오늘의 저장소" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -706,6 +708,7 @@ rustyfiles는 무료이며 앞으로도 무료입니다. 다음 분들이 [GitHu
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 감사의 말
 

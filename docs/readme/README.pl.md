@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>To jest tłumaczenie; wiążącą wersją jest angielski <a href="../../README.md">README</a>.</sub></p>
@@ -89,6 +90,7 @@
 > nie są moje, a plik oferowany przez rustyfiles.org nie był naszym plikiem. Nikt z rustyfiles nie poprosi Cię o wklejenie polecenia do
 > PowerShella ani do okna Uruchamianie, żeby coś zainstalować lub naprawić: komentarz lub wiadomość z taką prośbą to złośliwe oprogramowanie. GitHub pokazuje sumę SHA-256
 > obok każdego pliku wydania, a informacje o każdym wydaniu kończą się wynikami jego skanowania w VirusTotal.
+> rustyfiles nie ma grupy ani kanału na Telegramie: grupa, która oferuje tam „betę”, nie jest nasza. Poza GitHubem znajdziesz nas na [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/) i [YouTube](https://www.youtube.com/@rustyfilesapp).
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles na Trendshift: repozytorium dnia" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -701,6 +703,7 @@ rustyfiles jest darmowy i taki pozostanie. Te osoby wspierają pracę nad nim pr
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## Podziękowania
 

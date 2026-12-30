@@ -20,7 +20,8 @@
   <a href="README.uk.md">Українська</a> ·
   <a href="README.id.md">Bahasa Indonesia</a> ·
   <a href="README.vi.md">Tiếng Việt</a> ·
-  <a href="README.nl.md">Nederlands</a>
+  <a href="README.nl.md">Nederlands</a> ·
+  <a href="README.uz.md">Oʻzbekcha</a>
 </p>
 
 <p align="center"><sub>本文为译文，以英文版 <a href="../../README.md">README</a> 为准。</sub></p>
@@ -84,6 +85,7 @@
 > 已安装的副本会从 Releases 自动更新。rustyfiles.org 等网站，以及其他账号下的本仓库副本，都不是我的；rustyfiles.org 提供的下载文件也不是我们的文件。
 > rustyfiles 的任何人都不会请你把命令粘贴到 PowerShell 或“运行”框中来安装或修复：凡是这样要求的评论或消息，都是恶意软件。GitHub 会在每个发布文件旁边显示其 SHA-256，
 > 每个版本的发布说明末尾都附有它的 VirusTotal 扫描结果。
+> rustyfiles 没有 Telegram 群组或频道：在那里提供“测试版”的群组不是我们的。除 GitHub 外，我们在 [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/) 和 [YouTube](https://www.youtube.com/@rustyfilesapp)。
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles 登上 Trendshift：当日热门仓库" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -580,6 +582,7 @@ rustyfiles 免费，并将一直免费。以下用户通过 [GitHub Sponsors](ht
 
 - [mul0095](https://github.com/mul0095)
 - [nqt-mnm](https://github.com/nqt-mnm)
+- Rayzurbock
 
 ## 致谢
 

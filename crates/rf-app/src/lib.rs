@@ -27,6 +27,7 @@ mod torrent_choice;
 mod state_api;
 mod convert_audio;
 mod convert_cli;
+mod copy_cli;
 mod convert_defaults;
 mod convert_ring;
 mod convert_table;
@@ -147,6 +148,8 @@ pub mod shell;
 #[cfg(windows)]
 mod snip;
 mod ftp_ask;
+#[cfg(target_os = "linux")]
+mod network_ask;
 mod sftp_ask;
 #[cfg(windows)]
 mod shell_view;
@@ -180,6 +183,8 @@ mod shelf_view;
 mod status_center;
 mod stopped_drives;
 mod usb_hotkey;
+#[cfg(windows)]
+mod dialog_jump;
 mod transfer_view;
 mod tags;
 mod undo;
@@ -356,6 +361,8 @@ pub(crate) fn install_panic_log() {
         // Explorer's desktop icons, if a see-through desktop of this process hid them (issue 2782)
         rf_win::desktop::explorer_icons::show_back_now();
         prev(info);
+        // (the process ends after this, and with it the thread that writes the log)
+        logfile::flush();
     }));
 }
 
@@ -848,7 +855,7 @@ fn open_main_window_in_front_with_start(
     Some(outcome)
 }
 
-/// Starts main-process background services (Explorer window catch, Win+E keylayer, state pipe, Dock, organizer, Ferry)
+/// Starts main-process background services (Explorer window catch, pointer effects, Win+E keylayer, state pipe, Dock, organizer, Ferry)
 /// once for the primary single-instance process. Idempotent: safe to call both at startup and when a `--pick` /
 /// `--quick-search` primary process later opens a main window or stays in the notification area.
 pub(crate) fn activate_main_services(cx: &mut App) {
@@ -858,6 +865,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     let s = cx.global::<settings::Settings>().clone();
     log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
     background::sync_explorer_catch(s.catch_explorer_windows);
+    cursor_blur::take_over(&s);
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
     }
@@ -871,6 +879,18 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
     #[cfg(windows)]
     cx.background_spawn(async { ctx_menu::find_bridge() }).detach();
+    // (once the sign-in is over; never from a test copy, whose settings are not the user's)
+    #[cfg(windows)]
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() {
+        let later = cx.background_executor().timer(std::time::Duration::from_secs(90));
+        cx.background_spawn(async move {
+            later.await;
+            if let Ok(exe) = std::env::current_exe() {
+                rf_win::dialogs::repair_sign_in_task(&rf_win::package::launch_path(&exe));
+            }
+        })
+        .detach();
+    }
 }
 
 fn open_main_window_handle(
@@ -886,6 +906,10 @@ fn open_main_window_handle(
     }
     #[cfg(target_os = "linux")]
     let again = ipc.is_none().then(|| (start.clone(), bounds));
+    // (the glass's graphics device is made while the window is: it is most of what a window with the glass waits for)
+    if settings::glass_available() && cx.global::<settings::Settings>().backdrop_in_use() == settings::BackdropPref::Glass {
+        rf_win::glass::warm();
+    }
     activate_main_services(cx);
     #[cfg(windows)]
     if !background::side_process() && !background::one_shot() {
@@ -1568,8 +1592,9 @@ fn shell_place_bounded(arg: &str, limit: std::time::Duration) -> Option<rf_win::
 
 /// The last thing a process of rustyfiles does, after [`main`] has returned and what it held is dropped, and before the `exit` of an
 /// update: one that has drawn a PDF page (DirectLook, the converter) ends here, see `rf_win::look::pdf::end_process_after_use`. Any
-/// other goes on to its usual end.
+/// other goes on to its usual end. The last lines of the log are written first: the thread that writes them ends with the process.
 pub fn end_after_pdf(code: i32) {
+    logfile::flush();
     rf_win::look::pdf::end_process_after_use(code);
 }
 
@@ -1581,6 +1606,18 @@ pub(crate) fn start_mark(step: &str) {
     if *ON.get_or_init(|| std::env::var_os("RUSTYFILES_TRACE_START").is_some()) {
         eprintln!("start: {step} at {} ms", rf_win::process_age_ms());
     }
+}
+
+fn configure_text_encoding() {
+    // chardetng expects a country-code TLD. Use the same regional ANSI code
+    // page as the sidebar preview to select a hint for legacy Chinese text.
+    let hint: Option<&'static [u8]> = match rf_win::encoding::legacy_ansi_codepage() {
+        936 => Some(b"cn"),
+        950 => Some(b"tw"),
+        _ if rf_win::encoding::user_locale_is_turkish() => Some(b"tr"),
+        _ => None,
+    };
+    rf_core::textload::set_locale_hint(hint);
 }
 
 fn run_ui(interface: rf_ui::Interface, launch: impl FnOnce(&mut App) + 'static) {
@@ -1629,6 +1666,13 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some(rf_win::desktop::shared_delete::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(rf_win::desktop::shared_delete::helper_main(&rest));
+    }
+    // `--dialog-jump <window> <folder>`: takes another program's Open / Save window to a folder and ends (rf_win::dialog_jump::go).
+    // Before the wait for an older copy: the window is on the screen and the user looks at it
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(rf_win::dialog_jump::ARG) {
+        let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        std::process::exit(rf_win::dialog_jump::helper_main(&rest));
     }
     // `--release-taskbar-autohide`: started by the beside-guard after the Dock dies (issue 4697), puts the user's own
     // taskbar auto-hide value back and exits before the single-instance wait or any window is opened.
@@ -1690,6 +1734,11 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
     }
+    // `copy <items...> --to <folder>`: our copy engine from a terminal or a script, no window (see copy_cli)
+    if std::env::args().nth(1).as_deref() == Some(copy_cli::ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(copy_cli::run(&rest));
+    }
     // `convert <files...> --to <format>`: the converter from a terminal or a script, no window (see convert_cli)
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
@@ -1732,7 +1781,7 @@ pub fn main() {
     let filter = std::env::var("RUST_LOG").ok().filter(|f| !f.trim().is_empty()).or_else(logfile::filter_override).unwrap_or_else(|| "warn,gpui_windows=info,gpui_platform_windows=info,gpui_renderer_d3d11=info,rustyfiles::start=info".to_string());
     env_logger::Builder::new()
         .parse_filters(&filter)
-        .target(env_logger::Target::Pipe(Box::new(logfile::Tee::new())))
+        .target(env_logger::Target::Pipe(logfile::Later::new()))
         .format_timestamp_millis()
         .init();
     start_mark("logging");
@@ -1744,7 +1793,7 @@ pub fn main() {
     // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not
     // count it as a crash; with `--log` the new one logs with that filter (kept in log-filter.txt until `--log=off`)
     if std::env::args().nth(1).as_deref() == Some("--shell-restart") {
-        std::process::exit(shell_restart_cli(std::env::args().skip(2).collect()));
+        logfile::exit(shell_restart_cli(std::env::args().skip(2).collect()));
     }
     // a copy of this exe showing the update window while the installed one is replaced
     if std::env::args().nth(1).as_deref() == Some(update_splash::ARG) {
@@ -1873,7 +1922,7 @@ pub fn main() {
     if dashed_select && select.is_none() {
         // (not handed to Explorer, which knows no `--select`: the caller is told by the exit code)
         log::warn!("--select: no such folder: {:?}", all_args.get(1..));
-        std::process::exit(2);
+        logfile::exit(2);
     }
     if let Some(file) = &select {
         let p = PathBuf::from(file);
@@ -1926,7 +1975,7 @@ pub fn main() {
             if is_dir == Some(false) && !archive && unknown_option(&arg, |p| p.exists()) {
                 log::warn!("unknown option: {arg}");
                 tell_unknown_option(&arg);
-                std::process::exit(2);
+                logfile::exit(2);
             }
             if is_dir == Some(false) && !archive {
                 #[cfg(windows)]
@@ -2095,7 +2144,7 @@ pub fn main() {
                 // (this used to end the process without a word)
                 shell::exits::log_exit(shell::exits::Exit::AnotherHost, "");
                 if std::env::var_os(rf_win::shellhost::ready::VAR).is_some() {
-                    std::process::exit(EXIT_ANOTHER_HOST);
+                    logfile::exit(EXIT_ANOTHER_HOST);
                 }
                 return;
             }
@@ -2165,12 +2214,19 @@ pub fn main() {
             }
         }
     };
-    if elevated_one_shot {
+    // (the hand-over reached no one although another copy holds the mutex: this process is not the main one either)
+    let one_shot = elevated_one_shot || _instance.as_ref().is_some_and(|g| !g.is_owner());
+    if one_shot && (background_start || no_window) {
+        // nothing to show, and the services are the other copy's: staying would leave a process with no window and no tray icon
+        log::warn!("main: the running rustyfiles does not answer; this background start ends");
+        return;
+    }
+    if one_shot {
         background::ONE_SHOT_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
         quick_search::disable_hotkey();
     }
-    let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
-    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    let promotable_primary = _instance.is_some() && !one_shot && !multi && !bar_preview && !dock && !snip_only;
+    let primary_instance = _instance.is_some() && !one_shot && pick.is_none() && !quick_search && !bar_preview && !dock;
     // the pointer motion blur's helper belongs to this process while the Dock is off (see cursor_blur); before the settings load,
     // which starts it. (A test copy beside the real app counts too, so the effect can be tried there.)
     cursor_blur::MAIN_OWNER.store((primary_instance || multi) && pick.is_none() && !quick_search && !bar_preview && !dock && !snip_only, std::sync::atomic::Ordering::Relaxed);
@@ -2201,7 +2257,7 @@ pub fn main() {
             }
         });
     }
-    if !multi && !elevated_one_shot {
+    if !multi && !one_shot {
         // the dock's file search has a pipe of its own (an older main app never sees its requests as launch arguments)
         search_pipe::serve(ipc_tx.clone());
         rf_win::handover::serve(move |m, ack| {
@@ -2276,10 +2332,7 @@ pub fn main() {
         // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
         // base letter, issue 1071)
         rf_core::sort::set_char_collator(rf_win::collate::compare_chars);
-        // eski kod sayfalı metinlerin tahmini: Türkçe olmayan sistemde Türkçe ipucu verilmez
-        if !rf_win::encoding::user_locale_is_turkish() {
-            rf_core::textload::set_locale_hint(None);
-        }
+        configure_text_encoding();
         settings::apply_window_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
@@ -2396,6 +2449,8 @@ pub fn main() {
             cx.set_quit_mode(QuitMode::Explicit);
             return;
         }
+        // (every process with a file window looks, not only the first one: its menus have the row as well)
+        cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {
@@ -2430,7 +2485,7 @@ pub fn main() {
             });
         }
         // DirectLook ayrı süreç: önceden başlatılır ki ilk Boşluk beklemesin (testlerde değil)
-        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !elevated_one_shot {
+        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !one_shot {
             look::ipc::send(look::ipc::Msg::Wake, true);
         }
         // "Safely remove" / eject: let go of a drive when Windows asks (see rf_win::removal)
@@ -2500,7 +2555,7 @@ pub fn main() {
         // The last window closing ends the app (GPUI does not on its own: the process would
         // linger invisibly and swallow every later launch through the single-instance pipe).
         // With "run in the background" on, the app stays in the notification area instead.
-        if !elevated_one_shot {
+        if !one_shot {
             background::init(cx);
             #[cfg(windows)]
             hyperdrive::mount::guard_sign_out(cx);
@@ -2508,6 +2563,8 @@ pub fn main() {
         last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
+        #[cfg(windows)]
+        dialog_jump::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.
         cx.set_quit_mode(QuitMode::Explicit);
@@ -2542,7 +2599,7 @@ const EXIT_ANOTHER_HOST: i32 = 79;
 fn restart_host_after_run() {
     if std::env::var_os(rf_win::shellhost::ready::VAR).is_some() {
         log::warn!("shell host: ending with code {EXIT_RESTART} so that the guard starts it again");
-        std::process::exit(EXIT_RESTART);
+        logfile::exit(EXIT_RESTART);
     }
     let Ok(me) = std::env::current_exe() else { return };
     let pid = std::process::id().to_string();

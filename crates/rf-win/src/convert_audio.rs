@@ -88,7 +88,8 @@ struct MfSink {
 impl MfSink {
     fn new(path: &Path, target: &IMFMediaType, rate: u32, channels: u16) -> anyhow::Result<Self> {
         unsafe {
-            let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+            // (the `\\?\` form: past 260 characters a plain path is not found)
+            let wide = crate::wide::long_path(path);
             // (the file was made empty by us a moment ago: the byte stream may start it over)
             let stream = MFCreateFile(MF_ACCESSMODE_READWRITE, MF_OPENMODE_RESET_IF_EXIST, MF_FILEFLAGS_NONE, PCWSTR(wide.as_ptr()))?;
             let mut attrs = None;
@@ -281,5 +282,26 @@ mod tests {
         assert_eq!(convert_file(&wav, AudioFormat::Flac, &AudioOptions::default(), &|_| {}, &mut |_| {}, &|| true).unwrap(), None);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows writes the M4A itself and got a plain path: past 260 characters no sound could be converted to it.
+    #[test]
+    fn a_wav_past_260_characters_becomes_m4a() {
+        use rf_convert::audio::{AudioReader, WavSink};
+        let dir = std::env::temp_dir().join(format!("rf-convert-audio-long-{}", std::process::id()));
+        let deep = dir.join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        let wav = deep.join("tone.wav");
+        let mut s = WavSink::new(std::fs::File::create(&wav).unwrap(), 44_100, 2, 16).unwrap();
+        s.write(&vec![0.1; 44_100 * 2]).unwrap();
+        Box::new(s).finish().unwrap();
+        let made = convert_file(&wav, AudioFormat::M4a, &AudioOptions::default(), &|_| {}, &mut |_| {}, &|| false);
+        let read = made.map_err(|e| format!("{e:#}")).map(|p| p.and_then(|p| AudioReader::open(&p).ok()).map(|r| (r.sample_rate, r.channels)));
+        let _ = std::fs::remove_dir_all(&dir);
+        // (a PC without Windows' AAC encoder says so instead)
+        if read.as_ref().is_err_and(|e| e.contains("no AAC encoder")) {
+            return;
+        }
+        assert_eq!(read, Ok(Some((44_100, 2))));
     }
 }
