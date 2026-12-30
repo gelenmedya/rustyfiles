@@ -75,6 +75,7 @@ pub enum Item {
         checked: bool,
         run: Run,
         side: Option<Side>,
+        context: Option<Rc<Vec<Item>>>,
     },
     Sub {
         /// Shown at the row's end, where an action shows its shortcut ("Shift" on "Show more options" in a short menu).
@@ -112,7 +113,13 @@ impl Half {
 
 impl Item {
     pub fn action(label: impl Into<SharedString>, icon: MenuIcon, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Item::Action { label: label.into(), icon, hint: None, mnemonic: None, enabled: true, checked: false, run: Rc::new(run), side: None }
+        Item::Action { label: label.into(), icon, hint: None, mnemonic: None, enabled: true, checked: false, run: Rc::new(run), side: None, context: None }
+    }
+    pub fn context(mut self, items: Vec<Item>) -> Self {
+        if let Item::Action { context, .. } = &mut self {
+            *context = Some(Rc::new(items));
+        }
+        self
     }
     /// The row gets a small button at its leading edge (see [`Side`]); the level makes room for it in every row.
     pub fn side(mut self, icon: L, tip: impl Into<SharedString>, magic: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -557,6 +564,18 @@ pub fn show_on_glass_passive(menu: Menu, pos: Point<Pixels>, window: &mut Window
 /// the usual width would cut short. Its submenus are as wide.
 pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     show_ex(menu, pos, None, false, false, None, width, false, None, window, cx)
+}
+
+pub fn show_fit(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    let mut style = window.text_style();
+    style.font_family = cx.global::<rf_ui::Theme>().font_family.clone();
+    let size = if crate::settings::compact_menus() { compact_text() } else { rems(0.875).to_pixels(window.rem_size()) };
+    let widest = menu.items.iter().filter_map(|item| match item {
+        Item::Action { label, .. } | Item::Sub { label, .. } => Some(label),
+        _ => None,
+    }).map(|label| f32::from(window.text_system().layout_line(label.as_ref(), size, &[style.to_run(label.len())], None).width)).fold(0., f32::max);
+    let available = window.display(cx).map(|d| f32::from(d.visible_bounds().size.width)).unwrap_or_else(|| f32::from(window.viewport_size().width));
+    show_wide(menu, pos, (widest + 80.).min((available - 2. * EDGE).max(0.)), window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2065,9 +2084,10 @@ impl MenuView {
                 .items_center()
                 .child(div().h(px(1.)).flex_1().mx(px(m.sep_inset)).bg(p.divider))
                 .into_any_element(),
-            Item::Action { label, icon, hint, enabled, checked, side, .. } => {
+            Item::Action { label, icon, hint, enabled, checked, side, context, .. } => {
                 let enabled = *enabled;
                 let side = side_col.then(|| side.as_ref().filter(|_| enabled).map(|s| side_button(level, ix, s, p, cx)));
+                let context = context.clone();
                 let content = if self.surface.glass() {
                     // the tick is in the leading column and the icon keeps its place after it
                     row_content(
@@ -2110,6 +2130,15 @@ impl MenuView {
                         }
                     }))
                     .when(enabled, |d| d.on_click(cx.listener(move |m, _, window, cx| m.activate(level, ix, window, cx))))
+                    .when_some(context, |d, items| d.on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let screen = window.bounds().origin + ev.position;
+                        let items = items.clone();
+                        run_in_main(Rc::new(move |window, cx| {
+                            let pos = screen - window.bounds().origin;
+                            show_fit(Menu { quick: Vec::new(), items: (*items).clone() }, pos, window, cx);
+                        }), window, cx);
+                    }))
                     .child(content)
                     .into_any_element()
             }
@@ -2208,7 +2237,7 @@ fn explorer_icon_color(icon: L, dark: bool) -> Option<Hsla> {
 }
 
 fn placeholder(text: &str) -> Item {
-    Item::Action { label: text.to_string().into(), icon: MenuIcon::None, hint: None, mnemonic: None, enabled: false, checked: false, run: Rc::new(|_, _| {}), side: None }
+    Item::Action { label: text.to_string().into(), icon: MenuIcon::None, hint: None, mnemonic: None, enabled: false, checked: false, run: Rc::new(|_, _| {}), side: None, context: None }
 }
 
 /// Every side button as a row of its own, right under its row (Settings › General › "Variants as buttons beside their command" off), in
@@ -2217,14 +2246,14 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
     let mut out = Vec::with_capacity(items.len() + 2);
     for item in items {
         match item {
-            Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: Some(s) } => {
-                out.push(Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: None });
-                out.push(Item::Action { label: s.tip, icon: MenuIcon::Lucide(s.icon), hint: s.keys, mnemonic: None, enabled, checked: false, run: s.run, side: None });
+            Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: Some(s), context } => {
+                out.push(Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: None, context });
+                out.push(Item::Action { label: s.tip, icon: MenuIcon::Lucide(s.icon), hint: s.keys, mnemonic: None, enabled, checked: false, run: s.run, side: None, context: None });
             }
             // (a pair row's halves are rows of their own too: the right one first, as they stood before)
             Item::Pair { left, right } => {
-                out.push(Item::Action { label: right.label, icon: MenuIcon::Lucide(right.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: right.run, side: None });
-                out.push(Item::Action { label: left.label, icon: MenuIcon::Lucide(left.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: left.run, side: None });
+                out.push(Item::Action { label: right.label, icon: MenuIcon::Lucide(right.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: right.run, side: None, context: None });
+                out.push(Item::Action { label: left.label, icon: MenuIcon::Lucide(left.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: left.run, side: None, context: None });
             }
             Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(inner), click } => {
                 out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
@@ -2451,7 +2480,11 @@ impl MenuView {
             let room = self.popup.as_ref().filter(|_| lv == 0).map_or(0., |pp| pp.room);
             let wanted = popup_height(items, quick, &m, bordered) + room;
             let mut h = wanted.min(max_h);
-            let w = self.level_width(lv);
+            let w = if self.min_w > 0. {
+                self.level_width(lv).min((f32::from(area.size.width) - 2. * EDGE).max(0.))
+            } else {
+                self.level_width(lv)
+            };
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
@@ -2691,6 +2724,16 @@ fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> Mnemon
 #[cfg(test)]
 mod tests {
     use super::{AfterClose, Capsule, Item, Menu, MenuIcon, Quick, quick_into_rows, quick_with_current_keys, split_tip, MnemonicMatch, after_close, capsule_target, expand_sides, first_letter_match, level_height, level_scrolls, menu_put_away, mnemonic_candidates, mnemonic_match, popup_height, should_reactivate_menu_owner, without_stray_separators};
+
+    #[test]
+    fn expanding_a_side_button_keeps_its_context_menu() {
+        let row = Item::action("View", MenuIcon::None, |_, _| {})
+            .side(rf_ui::IconName::Save, "Save", false, |_, _| {})
+            .context(vec![Item::action("Rename", MenuIcon::None, |_, _| {})]);
+        let rows = expand_sides(vec![row]);
+        assert!(matches!(&rows[0], Item::Action { context: Some(items), .. } if items.len() == 1));
+        assert!(matches!(&rows[1], Item::Action { context: None, .. }));
+    }
 
     #[cfg(windows)]
     #[test]

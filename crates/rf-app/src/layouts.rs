@@ -130,7 +130,7 @@ struct Layouts {
 }
 impl Global for Layouts {}
 
-const MAX: usize = 4000;
+pub(crate) const MAX: usize = 4000;
 
 enum WriteJob {
     Layouts(std::path::PathBuf, HashMap<String, FolderLayout>),
@@ -183,6 +183,58 @@ fn file() -> Option<std::path::PathBuf> {
 
 fn key(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches('\\').to_lowercase()
+}
+
+fn fits<T>(map: &HashMap<String, T>, paths: &[std::path::PathBuf]) -> bool {
+    let new: HashSet<_> = paths.iter().map(|p| key(p)).filter(|k| !map.contains_key(k)).collect();
+    map.len().saturating_add(new.len()) <= MAX
+}
+
+fn put_views(map: &mut HashMap<String, FolderLayout>, paths: &[std::path::PathBuf], layout: &FolderLayout) -> bool {
+    let mut changed = false;
+    for path in paths {
+        let k = key(path);
+        let mut value = layout.clone();
+        value.pinned = map.get(&k).is_some_and(|old| old.pinned);
+        if map.get(&k) != Some(&value) {
+            map.insert(k, value);
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn set_view_many(paths: &[std::path::PathBuf], layout: &FolderLayout, cols: &crate::settings::ColumnPrefs, cx: &mut App) -> bool {
+    if !fits(&store(cx).map, paths) || !fits(&columns_store(cx).map, paths) {
+        return false;
+    }
+    let s = store(cx);
+    if put_views(&mut s.map, paths, layout) {
+        s.dirty_gen += 1;
+        if let Some(f) = file() {
+            write_later(WriteJob::Layouts(f, s.map.clone()));
+        } else {
+            log::error!("layout: no configuration directory");
+        }
+    }
+    let mut changed = false;
+    let s = columns_store(cx);
+    for path in paths {
+        let k = key(path);
+        if s.map.get(&k) != Some(cols) {
+            s.map.insert(k, cols.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        s.dirty_gen += 1;
+        if let Some(f) = columns_file() {
+            write_later(WriteJob::Columns(f, s.map.clone()));
+        } else {
+            log::error!("folder columns: no configuration directory");
+        }
+    }
+    true
 }
 
 /// What the app remembers of a folder's look (its layout, columns, default for its subfolders and folded groups) goes along when it is
@@ -730,10 +782,26 @@ mod tests {
     use serde::Deserialize;
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
-    use super::{FolderDefault, FolderLayout, MAX, WriteJob, apply_order, covering_columns_in, covering_in, default_grid, default_row, evict_half, folds_of, forget_folders, clear_inherited_overrides, inherited_overrides, put_capped, put_folds, rekey, write_job, write_jobs};
+    use super::{FolderDefault, FolderLayout, MAX, WriteJob, apply_order, clear_inherited_overrides, covering_columns_in, covering_in, default_grid, default_row, evict_half, fits, folds_of, forget_folders, inherited_overrides, put_capped, put_folds, put_views, rekey, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
         FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false, pinned: false }
+    }
+
+    #[test]
+    fn named_views_respect_the_cap_and_existing_pins() {
+        let mut pinned = layout(SortKey::Name);
+        pinned.pinned = true;
+        let mut map = HashMap::from([("c:\\a".to_string(), pinned)]);
+        let paths: Vec<_> = (0..MAX - 1).map(|i| std::path::PathBuf::from(format!("C:\\Root\\{i}"))).collect();
+        assert!(fits(&map, &paths));
+        assert!(put_views(&mut map, &paths, &layout(SortKey::Size)));
+        assert_eq!(map.len(), MAX);
+        assert!(!fits(&map, &[std::path::PathBuf::from("C:\\new")]));
+        assert!(put_views(&mut map, &[std::path::PathBuf::from("C:\\a")], &layout(SortKey::Size)));
+        assert!(map["c:\\a"].pinned);
+        assert_eq!(map["c:\\a"].sort, SortKey::Size);
+        assert!(!put_views(&mut map, &[std::path::PathBuf::from("C:\\a")], &layout(SortKey::Size)));
     }
 
     #[test]
