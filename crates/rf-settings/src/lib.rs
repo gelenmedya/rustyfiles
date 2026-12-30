@@ -145,6 +145,28 @@ impl PasteImageFormat {
     }
 }
 
+/// Which separator "Copy path" puts between path parts (issue 8047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyPathSeparator {
+    /// The separator of the system the program runs on: `\` on Windows.
+    #[default]
+    System,
+    ForwardSlash,
+    Backslash,
+}
+
+impl CopyPathSeparator {
+    /// The character to put in the path's text, or `None` to keep the path's own separators.
+    pub fn character(self) -> Option<char> {
+        match self {
+            Self::System => None,
+            Self::ForwardSlash => Some('/'),
+            Self::Backslash => Some('\\'),
+        }
+    }
+}
+
 /// Where the progress of a running copy, move or delete is shown besides the Status Center
 /// (whose button always has a progress ring).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2286,6 +2308,8 @@ pub struct Settings {
     pub conflict_in_dialog: bool,
     /// The format a picture from the clipboard is saved in when pasted as a file (issue 2795).
     pub paste_image_format: PasteImageFormat,
+    /// The separator "Copy path" writes (issue 8047): the system's own, forward slashes or backslashes.
+    pub copy_path_separator: CopyPathSeparator,
     /// A copy into a WSL distribution leaves no "file:Zone.Identifier" file beside it (the download mark Windows writes there as a
     /// file of its own). A user on Discord, 2026-11-20.
     pub wsl_drop_zone: bool,
@@ -3552,6 +3576,7 @@ impl Default for Settings {
             conflict_primary: ConflictPrimary::KeepBoth,
             conflict_in_dialog: true,
             paste_image_format: PasteImageFormat::Png,
+            copy_path_separator: CopyPathSeparator::System,
             wsl_drop_zone: false,
             copy_speed_limit: 0,
             copy_queue_one: false,
@@ -4198,6 +4223,11 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// The text "Copy path" puts on the clipboard for `path` (issue 8047).
+    pub fn copy_path_text(&self, path: &std::path::Path) -> String {
+        rf_core::copypath::text(path, self.copy_path_separator.character())
+    }
+
     /// What a hovered Dock icon does: `dock_magnify`, but in Performance mode a plate where it would grow. That mode turns the Dock's
     /// animations off, so the icons would jump between sizes, and its Settings text promises a Dock that does not move.
     pub fn dock_hover(&self) -> DockMagnify {

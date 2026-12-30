@@ -159,7 +159,10 @@ impl QuickSearch {
                 let url = web_url(cx.global::<Settings>().web_search, query);
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
             }
-            (CopyPath, Target::Path { path, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string())),
+            (CopyPath, Target::Path { path, .. }) => {
+                let text = cx.global::<Settings>().copy_path_text(path);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             (Terminal, Target::Path { path, dir: true }) => crate::ctx_menu::open_terminal(path.clone()),
             (Admin, Target::Path { path, dir: false }) => {
                 let p = path.clone();

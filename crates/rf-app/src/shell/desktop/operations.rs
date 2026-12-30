@@ -261,7 +261,11 @@ impl DesktopView {
     pub(super) fn copy_paths_as_text(&mut self, cx: &mut Context<Self>) {
         let paths = self.paths_of(&self.selection_ids());
         if !paths.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\r\n")));
+            let text = {
+                let settings = cx.global::<crate::settings::Settings>();
+                paths.iter().map(|p| settings.copy_path_text(p)).collect::<Vec<_>>().join("\r\n")
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 

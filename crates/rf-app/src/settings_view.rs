@@ -7639,6 +7639,26 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.paste_image_format = v,
             ),
         ));
+        {
+            use crate::settings::CopyPathSeparator as S;
+            v.push(card(
+                p,
+                L::ClipboardCopy,
+                t!("Yolu kopyalarken ayırıcı"),
+                Some(t!("Yolu kopyala komutunun eğik çizgi (/) ya da ters eğik çizgi (\\) kullanmasını seçer. Git Bash, WSL ve terminal araçları için kullanın. Sistem varsayılanı Windows'un kendi ayırıcısını korur.")),
+                dropdown(
+                    "copy-path-separator",
+                    p,
+                    s.copy_path_separator,
+                    vec![
+                        (S::System, t!("Sistem varsayılanı").to_string()),
+                        (S::ForwardSlash, t!("Eğik çizgi (/)").to_string()),
+                        (S::Backslash, t!("Ters eğik çizgi (\\)").to_string()),
+                    ],
+                    |s, v| s.copy_path_separator = v,
+                ),
+            ));
+        }
         v.push(card(
             p,
             L::Link,

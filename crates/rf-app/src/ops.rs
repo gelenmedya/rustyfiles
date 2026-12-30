@@ -786,11 +786,12 @@ impl FolderView {
 
     pub fn copy_path_with(&mut self, quoted: bool, cx: &mut Context<Self>) {
         let paths = self.selection_paths();
+        let settings = cx.global::<crate::settings::Settings>();
         let q = |s: String| if quoted { format!("\"{s}\"") } else { s };
         let text = if paths.is_empty() {
-            self.current_dir().map(|d| q(d.to_string_lossy().into_owned())).unwrap_or_default()
+            self.current_dir().map(|d| q(settings.copy_path_text(&d))).unwrap_or_default()
         } else {
-            paths.iter().map(|p| q(p.display().to_string())).collect::<Vec<_>>().join("\r\n")
+            paths.iter().map(|p| q(settings.copy_path_text(p))).collect::<Vec<_>>().join("\r\n")
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
