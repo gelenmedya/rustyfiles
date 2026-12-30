@@ -45,7 +45,7 @@ fn main() {
         network::Link::Disconnected => "not connected".to_string(),
         network::Link::Ethernet => "Ethernet".to_string(),
         network::Link::WiFi { name, bars } => format!("Wi-Fi ({} bars, name has {} characters)", bars, name.chars().count()),
-        network::Link::Cellular => "mobile broadband".to_string(),
+        network::Link::Cellular(signal) => format!("mobile broadband ({:?} bars, {:?})", signal.bars, signal.technology),
         network::Link::Other => "something else".to_string(),
     };
     println!("source available: {}  link: {}  reach: {:?}  glyph: {:?}", n.available, link, n.reach, network::glyph(&n));
