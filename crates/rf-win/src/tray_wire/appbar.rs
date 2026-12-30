@@ -312,6 +312,7 @@ mod tests {
     use super::tests_support::*;
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn message_numbers_match_the_sdk_header() {
         use windows::Win32::UI::Shell as sh;

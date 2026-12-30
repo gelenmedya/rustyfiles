@@ -283,6 +283,7 @@ pub fn arm_done(engine: Engine, waited_ms: u64) -> bool {
 
 /// The panel's window cuts its own corners (the glass, and the window region that follows the glass), so the system's rounding and its
 /// border are put away while it is part of a growth (`on`), and given back for an ordinary panel (`off`). Ignored before Windows 11.
+#[cfg(windows)]
 pub fn set_frameless(hwnd: isize, on: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute};
@@ -300,6 +301,7 @@ pub fn set_frameless(hwnd: isize, on: bool) {
 
 /// Takes the window region away (the whole window shows and takes the pointer again): what a panel that has been part of a growth gets
 /// before its next opening, which may be an ordinary one. Call it from outside any update of the app, like every window call.
+#[cfg(windows)]
 pub fn clear_region(hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::SetWindowRgn;
@@ -310,6 +312,14 @@ pub fn clear_region(hwnd: isize) {
         SetWindowRgn(HWND(hwnd as *mut _), None, false);
     }
 }
+
+/// The panel's window corners are the window system's; nothing to switch off on Linux.
+#[cfg(not(windows))]
+pub fn set_frameless(_hwnd: isize, _on: bool) {}
+
+/// No window region to clear on Linux.
+#[cfg(not(windows))]
+pub fn clear_region(_hwnd: isize) {}
 
 /// Whether the grown glass, with `margin` device px around it, would touch another island's glass (an empty rectangle is no island).
 /// The grown glass is as wide as the panel all the way down to the island's row, so on a screen where the next island begins close to

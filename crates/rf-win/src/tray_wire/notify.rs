@@ -575,6 +575,7 @@ mod tests {
         NotifyIconRequest::parse(&golden_full()).expect("golden block parses")
     }
 
+    #[cfg(windows)]
     #[test]
     fn constants_match_the_sdk_header() {
         use windows::Win32::UI::Shell as sh;
@@ -614,6 +615,7 @@ mod tests {
         assert_eq!(off::END, 956);
         assert_eq!(PAYLOAD_LEN, 964);
         // and against the 64-bit native struct: strings and the fixed words keep their sizes
+        #[cfg(windows)]
         assert_eq!(std::mem::size_of::<windows::Win32::UI::Shell::NOTIFYICONDATAW>(), 976);
     }
 

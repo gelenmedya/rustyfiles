@@ -20,8 +20,7 @@ pub fn refusal_line_shown(switch_on: bool, permission: Permission) -> bool {
     switch_on && permission == Permission::Denied
 }
 
-/// The cards: the switch, and the refusal line after it when it applies.
-pub fn cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+fn location_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     let on = s.dock_weather_location;
     let mut out = vec![card(
         p,
@@ -43,6 +42,12 @@ pub fn cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
             }),
         ));
     }
+    out
+}
+
+pub fn cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+    // On Linux the city is the only weather source (#4875).
+    let mut out = if cfg!(windows) { location_cards(p, s) } else { Vec::new() };
     let fahrenheit = s.dock_weather_fahrenheit;
     out.push(card(
         p,

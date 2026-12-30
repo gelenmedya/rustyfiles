@@ -241,7 +241,11 @@ impl TrayState {
 
     /// Moves present icon `icon` (see `tray_order::TrayOrder::reorder`). True when the user sees a change.
     fn move_icon(&mut self, icon: usize, dest: Dest, at: usize) -> bool {
-        let changed = self.order.reorder(&self.ids, icon, dest, at);
+        let changed = if self.all_icons && dest == Dest::Strip {
+            self.order.reorder_all(&self.ids, icon, at)
+        } else {
+            self.order.reorder(&self.ids, icon, dest, at)
+        };
         if changed {
             self.rearrange();
             self.follow_ring();
@@ -251,7 +255,7 @@ impl TrayState {
 }
 
 /// The picture the toolkit draws: its images hold blue first, the host's pixels have red first.
-fn to_image(pic: &tray_source::Bitmap) -> Option<Arc<RenderImage>> {
+pub(super) fn to_image(pic: &tray_source::Bitmap) -> Option<Arc<RenderImage>> {
     if !pic.is_whole() {
         return None;
     }
@@ -400,6 +404,8 @@ fn refresh(cx: &mut App) {
         return;
     }
     let snap = tray_source::snapshot();
+    #[cfg(target_os = "linux")]
+    let snap = snap.or_else(|| super::linux_tray::snapshot(cx));
     let st = cx.global::<TrayState>();
     match refresh_plan(snap.is_some(), st.snap.is_some(), st.order_load) {
         // no host and none before: nothing to draw, so nothing to recompute and nobody to wake (a monitor change lands here often)
@@ -662,8 +668,29 @@ fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, sha
 
 /// The pointer events of a cell: hovering (for the tip and the highlight) and the three buttons.
 pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
-    cell.on_hover(move |on: &bool, _, cx| hover(src, *on, cx))
-        .on_mouse_move(move |_: &MouseMoveEvent, _, cx| hover_move(src, cx))
+    #[cfg(target_os = "linux")]
+    let cell = cell.on_scroll(move |ev: &ScrollEvent, _, cx| {
+        if let Some(st) = cx.try_global::<TrayState>()
+            && let Some(icon) = st.icon_of(src).and_then(|i| st.icons().get(i))
+            && super::linux_tray::scroll(icon.key, ev.delta, cx)
+        {
+            cx.stop_propagation();
+        }
+    });
+    cell.on_hover(move |on: &bool, _window, cx| {
+            // A newly mapped Wayland grid can report its first cell as
+            // hovered before the compositor has sent any enter (#4875).
+            #[cfg(target_os = "linux")]
+            if *on && super::linux::wayland() && !_window.is_window_hovered() { return; }
+            hover(src, *on, cx)
+        })
+        .on_mouse_move(move |_: &MouseMoveEvent, _window, cx| {
+            #[cfg(target_os = "linux")]
+            if super::linux::wayland() && _window.is_window_hovered() {
+                hover(src, true, cx);
+            }
+            hover_move(src, cx)
+        })
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| press(src, PointerButton::Left, e.click_count, cx))
         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
             // Right-clicking the overflow chevron (or Shift+Right-clicking any tray icon) is handled by the right island to open the
@@ -859,6 +886,8 @@ pub fn empty_panel() -> ts::EmptyPanel {
 
 /// The panel window's size now, logical px: its grid for the icons it holds (within what the screen allows), or the empty panel's text.
 pub fn overflow_size(cx: &App) -> (f32, f32) {
+    #[cfg(target_os = "linux")]
+    if let Some(size) = super::linux_tray::menu_size(cx) { return size; }
     let d = overflow_data(cx);
     if d.total == 0 {
         let (w, h) = empty_panel().size;
@@ -896,13 +925,17 @@ pub fn overflow_position(key: IconKey, cx: &App) -> Option<usize> {
 /// A click from the keyboard on the icon `key` of the overflow panel (the panel closes after it, whatever became of the icon: the view
 /// that asked for this has stopped listening to keys).
 pub fn overflow_key_click(key: IconKey, kind: ClickKind, cx: &mut App) {
+    open_key_menu(key, kind, cx);
+    super::panel::close(CloseCause::Chosen, cx);
+}
+
+pub(super) fn open_key_menu(key: IconKey, kind: ClickKind, cx: &mut App) {
     if let Some(k) = overflow_position(key, cx)
         && let Some(rect) = source_rect(Source::Overflow(k), cx)
         && let Some(icon) = cx.try_global::<TrayState>().and_then(|st| st.icon_of(Source::Overflow(k)))
     {
         deliver(icon, kind, (rect.left, rect.top), cx);
     }
-    super::panel::close(CloseCause::Chosen, cx);
 }
 
 /// The island's glass (the tip's tone is the island's).
@@ -954,7 +987,9 @@ pub fn hover_move(src: Source, cx: &mut App) {
 }
 
 /// Hands one hover kind to the program that owns the icon at `src`.
-fn tell_hover(src: Source, kind: ClickKind, cx: &App) {
+fn tell_hover(src: Source, kind: ClickKind, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if !tray_source::simulated() { return; }
     let Some(icon) = cx.try_global::<TrayState>().and_then(|st| st.icon_of(src)) else { return };
     let at = geo::cursor().or_else(|| source_rect(src, cx).map(|r| (r.left, r.top))).unwrap_or((0, 0));
     deliver(icon, kind, at, cx);
@@ -996,6 +1031,10 @@ pub fn press(src: Source, button: PointerButton, count: usize, cx: &mut App) {
     };
     super::tray_tip::press(cx);
     cx.global_mut::<TrayState>().press = Some(PressState { press: Press { button, count, at, dragging: false }, source: src, key, id });
+    // The surface that took the press receives motion and release, even
+    // when the drag crosses from the popup to the strip (#4875).
+    #[cfg(target_os = "linux")]
+    if super::linux::wayland() { return; }
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL_EVERY).await;
@@ -1007,14 +1046,35 @@ pub fn press(src: Source, button: PointerButton, count: usize, cx: &mut App) {
     cx.global_mut::<TrayState>().poll = Some(task);
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn cancel_pointer(cx: &mut App) {
+    if cx.try_global::<TrayState>().is_some_and(|s| s.press.is_some()) {
+        end_press(cx);
+    }
+}
+
+// On a Wayland popup grab the compositor can send leave/enter between
+// the grid and the strip. GPUI clears pressed_button on leave. Only the
+// actual release should end the drag (#4875).
+#[cfg(target_os = "linux")]
+pub(super) fn pointer_event(down: bool, cx: &mut App) {
+    if let Some(ps) = cx.try_global::<TrayState>().and_then(|s| s.press.clone())
+        && let Some(cursor) = geo::cursor()
+    {
+        step_press(ps, cursor, down, cx);
+    }
+}
+
 /// One look at the held button. False when the press is over.
 fn poll_once(cx: &mut App) -> bool {
     let Some(st) = cx.try_global::<TrayState>() else { return false };
-    let Some(mut ps) = st.press.clone() else { return false };
-    let scale = host::home_work(cx).map_or(1.0, |(s, _)| s);
+    let Some(ps) = st.press.clone() else { return false };
     let cursor = geo::cursor().unwrap_or(ps.press.at);
-    let down = geo::any_button_down();
+    step_press(ps, cursor, geo::any_button_down(), cx)
+}
 
+fn step_press(mut ps: PressState, cursor: (i32, i32), down: bool, cx: &mut App) -> bool {
+    let scale = host::home_work(cx).map_or(1.0, |(s, _)| s);
     // the chevron is only ever clicked
     let Some(key) = ps.key else {
         if down {
@@ -1164,9 +1224,12 @@ fn finish_click(ps: &PressState, cursor: (i32, i32), cx: &mut App) {
     }
 }
 
-fn deliver(icon: usize, kind: ClickKind, at: (i32, i32), cx: &App) {
+fn deliver(icon: usize, kind: ClickKind, at: (i32, i32), cx: &mut App) {
     let Some((key, id)) = cx.try_global::<TrayState>().and_then(|s| s.icons().get(icon)).map(|i| (i.key, i.id.clone())) else { return };
-    if !tray_source::deliver_click(key, TrayClick { kind, at, id }) {
+    let click = TrayClick { kind, at, id };
+    #[cfg(target_os = "linux")]
+    if super::linux_tray::deliver(key, &click, cx) { return; }
+    if !tray_source::deliver_click(key, click) {
         log::debug!("tray: a click on an icon that is not there any more");
     }
 }

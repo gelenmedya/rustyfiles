@@ -2937,6 +2937,9 @@ pub struct Settings {
     /// The Dock also shows the windows of the other virtual desktops, as Windows' taskbar can (issue 5261); a click goes to the
     /// window's desktop. Off by default: only the desktop the user is on.
     pub dock_all_desktops: bool,
+    /// Sway has no minimized state. Using its scratchpad can change the tiling order (#4875).
+    #[serde(skip_serializing_if = "is_false")]
+    pub dock_sway_scratchpad: bool,
 
     // ---- The dock's parts (shell/: `rustyfiles --shell`, the dock's process). ONE switch starts them all: `dock_enabled` (Settings ->
     // Dock). These are the parts' own values, kept in the file under their old names: a part runs when `dock_enabled` is on AND its own
@@ -3791,6 +3794,7 @@ impl Default for Settings {
             dock_places_main_only: false,
             dock_open_on_clicked_monitor: false,
             dock_all_desktops: false,
+            dock_sway_scratchpad: false,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
             shell_desktop_cover: true,
             shell_win_key: true,

@@ -327,8 +327,9 @@ impl IslandGlass {
     }
 
     fn attach(&mut self, now_ms: u64) {
-        // the solid background has no glass: the engine is not even told about the window (see `set_plain`)
-        if self.plain {
+        // Linux paints the fallback tint directly. Its compositor cannot run
+        // the Windows capture engine, so there is no failed attach to retry (#4875).
+        if self.plain || cfg!(target_os = "linux") {
             return;
         }
         // HyperGlass draws itself via DirectComposition + Desktop Duplication on Windows 10 rather than Windows 11's
@@ -549,6 +550,18 @@ mod tests {
         let a = now_ms();
         let b = now_ms();
         assert!(b >= a);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_paints_its_tint_without_retrying_windows_glass() {
+        let mut g = IslandGlass::new();
+        g.set_plain(false);
+        g.start(1, true, 1., 0);
+        assert!(g.fallback());
+        assert!(!g.tick(60_000));
+        assert_eq!(g.machine.retries, 0);
+        assert!(!g.recover_after_wake(61_000));
     }
 
     #[test]

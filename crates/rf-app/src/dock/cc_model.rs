@@ -137,11 +137,28 @@ pub fn detail_height(rows: usize) -> f32 {
     2.0 * DETAIL_PAD + DETAIL_HEAD_H + rows as f32 * DETAIL_ROW_H
 }
 
+/// Linux puts the connection and charge state in the subtitles. Give them
+/// the full row so "Plugged in" and the signal strength fit at high DPI (#4875).
+pub fn tile_span(count: usize, linux: bool) -> usize {
+    if linux && count == 2 { 2 } else { 1 }
+}
+
+/// The compositor can cap the requested height, especially above a bottom
+/// dock at high scaling. Keep the footer reachable when the player appears.
+#[cfg(target_os = "linux")]
+pub fn fit_tiles(mut shown: Shown, count: usize, room: f32) -> Shown {
+    if count == 2 && height_at(&shown, 1.0) > room + 1.0 {
+        shown.tiles = count;
+    }
+    shown
+}
+
 /// What decides the sections of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Shown {
     /// A program is using the microphone or the camera: the line that says so.
     pub in_use: bool,
+    /// Occupied half-row slots, including both slots of a wide tile.
     pub tiles: usize,
     /// A media session exists.
     pub media: bool,
@@ -156,7 +173,7 @@ pub struct Shown {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Section {
     InUse,
-    /// The tiles, two to a row: the number of rows.
+    /// The number of rows the tiles occupy.
     Tiles(usize),
     Media,
     /// What is opened out, as one card of this height, IN THE PLACE of the sections it covers. (Made by [`sections`] alone, which
@@ -575,7 +592,11 @@ pub fn bottom_buttons(count: usize, room: f32) -> (f32, f32) {
     if fits(BOTTOM_H, 6.0) {
         return (BOTTOM_H, 6.0);
     }
-    let compact_gap = if room >= count as f32 * 16.0 + count.saturating_sub(1) as f32 * 4.0 {
+    // Linux can also have three desktop shortcuts. Give another two
+    // pixels to each target before shrinking a crowded row (#4875).
+    let compact_gap = if cfg!(target_os = "linux") && !fits(24.0, 4.0) && fits(20.0, 2.0) {
+        2.0
+    } else if room >= count as f32 * 16.0 + count.saturating_sub(1) as f32 * 4.0 {
         4.0
     } else {
         0.0
@@ -1387,6 +1408,27 @@ mod tests {
     }
 
     #[test]
+    fn the_linux_connection_and_charge_tiles_each_get_a_full_row() {
+        let rows = |count, linux| sections(&Shown { tiles: count * tile_span(count, linux), ..Default::default() });
+        assert_eq!(rows(2, true), vec![Section::Tiles(2), Section::Bottom]);
+        assert_eq!(rows(2, false), vec![Section::Tiles(1), Section::Bottom]);
+        for n in [0, 1, 3, 4] {
+            assert_eq!(rows(n, true), rows(n, false));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_short_linux_panel_pairs_the_status_tiles_to_keep_the_footer() {
+        let all = Shown { tiles: 4, media: true, sound: true, brightness: 1, ..Default::default() };
+        assert_eq!(fit_tiles(all, 2, height(&all)), all);
+        let short = fit_tiles(all, 2, 400.);
+        assert!(height(&short) <= 400.);
+        assert_eq!(sections(&short), [Section::Tiles(1), Section::Media, Section::Sound, Section::Brightness(1), Section::Bottom]);
+        assert_eq!(fit_tiles(all, 4, 400.), all, "four distinct cards still need two rows");
+    }
+
+    #[test]
     fn the_sections_follow_what_exists_and_the_bottom_row_is_always_there() {
         assert_eq!(sections(&Shown::default()), vec![Section::Bottom]);
         let all = Shown { tiles: 3, media: true, sound: true, brightness: 1, detail: None, ..Default::default() };
@@ -1740,6 +1782,11 @@ mod tests {
         let (size, gap) = bottom_buttons(11, room);
         assert!(size < BOTTOM_H && size >= 24.0, "{size}");
         assert!(11.0 * size + 10.0 * gap <= room);
+        #[cfg(target_os = "linux")]
+        {
+            let (all, spacing) = bottom_buttons(14, 336.0);
+            assert!(all >= 22.0 && spacing >= 2.0 && 14.0 * all + 13.0 * spacing <= 336.0);
+        }
         let (compact_size, compact_gap) = bottom_buttons(11, 176.0);
         assert_eq!((compact_size, compact_gap), (16.0, 0.0));
         assert!(11.0 * compact_size + 10.0 * compact_gap <= 176.0);

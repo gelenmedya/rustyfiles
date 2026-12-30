@@ -45,6 +45,12 @@ pub fn icon(which: Status) -> L {
 
 /// What the card says under its title. (The sentence about the input language is a text of its own: it came later, and the first
 /// one keeps its translations.)
+#[cfg(target_os = "linux")]
+fn desc() -> String {
+    t!("Simgeleri gizleyebilir, oklarla veya sürükleyerek sıralayabilirsiniz. Pil ve güvenli kaldırma simgeleri yalnızca ilgili aygıt varsa görünür.").into()
+}
+
+#[cfg(not(target_os = "linux"))]
 fn desc() -> String {
     format!("{} {}", t!("Sağ adanın kendi simgelerinin sırası ve hangilerinin görüneceği. Listede üstte olan solda durur. Sırayı oklarla, satırı sürükleyerek ya da simgeyi Dock'un üzerinde sürükleyerek değiştirebilirsiniz. Güvenli kaldırma simgesi yalnızca çıkarılabilir bir sürücü takılıyken görünür."), t!("Giriş dili simgesi yalnızca birden fazla giriş yöntemi (klavye düzeni ya da IME) varken görünür; IME ile yazarken IME'nin modu da yanında görünür."))
 }
@@ -81,20 +87,32 @@ fn arrow(id: SharedString, p: &Palette, icon: L, tip: &'static str, run: Option<
     }
 }
 
+// The saved order can include buttons from a Windows session. Moving one
+// row in Linux skips these while preserving their relative order (#4875).
+fn place_row(saved: &[String], which: Status, to: usize) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    let to = super::right::linux_status_buttons(saved, &[], true, true).get(to)
+        .and_then(|target| status_order::order(saved).iter().position(|s| s == target)).unwrap_or(to);
+    status_order::placed(saved, which, to)
+}
+
 /// The card. `live`: the Dock runs (its switch is on); otherwise the card is dimmed and nothing in it can be clicked, like the page's
 /// other settings that need the Dock (the page adds the line that says why).
 pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
-    let order = status_order::order(&s.dock_status_order);
+    #[cfg(target_os = "linux")]
+    let (order, battery, title) = (super::right::linux_status_buttons(&s.dock_status_order, &[], true, true), true, t!("Sağ adanın simgeleri"));
+    #[cfg(not(target_os = "linux"))]
+    let (order, battery, title) = (status_order::order(&s.dock_status_order), rf_win::sysstatus::power::read().present, t!("Ağ, ses, pil ve dil simgeleri"));
     let last = order.len() - 1;
-    // (the battery's row only on a machine that has a battery; the others keep their places in the whole order)
-    let battery = rf_win::sysstatus::power::read().present;
     note_choices(order.iter().filter(|w| **w != Status::Battery || battery).map(|w| name(*w)));
     let rows = order.into_iter().enumerate().filter(move |(_, w)| *w != Status::Battery || battery).map(|(i, which)| {
         let shown = !status_order::is_hidden(&s.dock_status_hidden, which);
         let key = which.key();
         let step = |by: i32| -> Option<Box<dyn Fn(&mut App)>> {
             let at_end = if by < 0 { i == 0 } else { i == last };
-            (live && !at_end).then(|| Box::new(move |cx: &mut App| settings::update(cx, |s| s.dock_status_order = status_order::moved(&s.dock_status_order, which, by))) as Box<dyn Fn(&mut App)>)
+            (live && !at_end).then(|| Box::new(move |cx: &mut App| settings::update(cx, |s| {
+                s.dock_status_order = place_row(&s.dock_status_order, which, (i as i32 + by) as usize);
+            })) as Box<dyn Fn(&mut App)>)
         };
         let accent = p.accent;
         h_flex()
@@ -105,7 +123,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                     .drag_over::<RowDrag>(move |s, d: &RowDrag, _, _| if d.ix < i { s.border_b_2().border_color(accent) } else if d.ix > i { s.border_t_2().border_color(accent) } else { s })
                     .on_drop(move |d: &RowDrag, _, cx| {
                         let dragged = d.which;
-                        settings::update(cx, move |s| s.dock_status_order = status_order::placed(&s.dock_status_order, dragged, i));
+                        settings::update(cx, move |s| s.dock_status_order = place_row(&s.dock_status_order, dragged, i));
                     })
             })
             .h(px(44.))
@@ -125,7 +143,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                 }
             }))
     });
-    let inner = v_flex().child(card_body(p, L::ArrowUpDown, t!("Ağ, ses, pil ve dil simgeleri").into(), Some(desc().into()), None)).children(rows);
+    let inner = v_flex().child(card_body(p, L::ArrowUpDown, title.into(), Some(desc().into()), None)).children(rows);
     shell(p).child(if live { inner } else { inner.opacity(0.55) })
 }
 
@@ -136,6 +154,18 @@ mod tests {
     use rf_win::dock::status_order::Status;
 
     use super::{icon, name};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn arrows_and_drops_use_the_visible_linux_positions() {
+        let saved = super::place_row(&[], Status::Eject, 1);
+        assert_eq!(super::super::right::linux_status_buttons(&saved, &[], true, true),
+            [Status::Network, Status::Eject, Status::Volume, Status::Battery]);
+        let saved = super::place_row(&saved, Status::Battery, 0);
+        assert_eq!(super::super::right::linux_status_buttons(&saved, &[], true, true),
+            [Status::Battery, Status::Network, Status::Eject, Status::Volume]);
+        assert!(saved.contains(&Status::Security.key().to_string()));
+    }
 
     /// Every button has a name and a picture of its own (two rows that read the same could not be told apart).
     #[test]

@@ -48,28 +48,33 @@ pub(super) fn start(cx: &mut App) {
     let feed = cx.spawn(async move |cx| {
         let mut watches: Vec<(PathBuf, rf_win::watch::DirWatch)> = Vec::new();
         loop {
-            let (dirs, full) = cx
+            let wake = tx.clone();
+            let (updated, full) = cx
                 .background_executor()
                 .spawn(async move {
                     // (issue 2113: the folders, not the shell. `SHQueryRecycleBin` on the shared shell thread took that thread for half an
                     // hour with a bin of 125,000 items, and the start menu's app list waits on the same thread)
                     let dirs = rf_win::desktop::binwatch::existing_bin_dirs();
+                    // Once the first trash folders exist, stop watching the whole data directory (#4875).
+                    #[cfg(target_os = "linux")]
+                    watches.retain(|(path, _)| dirs.contains(path));
+                    for dir in dirs {
+                        if watches.iter().any(|(d, _)| *d == dir) {
+                            continue;
+                        }
+                        let poke = wake.clone();
+                        match rf_win::watch::watch_dir(&dir, Duration::from_millis(300), move || {
+                            let _ = poke.unbounded_send(());
+                        }) {
+                            Ok(w) => watches.push((dir, w)),
+                            Err(e) => log::warn!("dock: recycle bin folder not watched: {e}"),
+                        }
+                    }
                     let full = rf_win::recycle::is_full();
-                    (dirs, full)
+                    (watches, full)
                 })
                 .await;
-            for dir in dirs {
-                if watches.iter().any(|(d, _)| *d == dir) {
-                    continue;
-                }
-                let poke = tx.clone();
-                match rf_win::watch::watch_dir(&dir, Duration::from_millis(300), move || {
-                    let _ = poke.unbounded_send(());
-                }) {
-                    Ok(w) => watches.push((dir, w)),
-                    Err(e) => log::warn!("dock: recycle bin folder not watched: {e}"),
-                }
-            }
+            watches = updated;
             cx.update(|cx| {
                 if let Some(full) = full && cx.try_global::<BinState>().is_some_and(|s| s.full != Some(full)) {
                     log::info!("dock: the recycle bin is {} now", if full { "full" } else { "empty" });

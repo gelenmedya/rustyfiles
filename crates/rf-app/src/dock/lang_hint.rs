@@ -180,7 +180,7 @@ fn ensure_window(near: Rect, scale: f32, cx: &mut App) -> Option<(WindowHandle<H
         return Some((m.handle, m.hwnd));
     }
     let display = cx.primary_display().map(|d| d.id());
-    let handle = popup_win::open_hidden(rules::size("ENG"), display, near, scale, hide, |_, _| HintView::default(), cx)?;
+    let handle = popup_win::open_hidden(false, rules::size("ENG"), display, near, scale, hide, |_, _| HintView::default(), cx)?;
     let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
     if let Err(e) = rf_win::dock::island::make_click_through(hwnd) {
         log::warn!("dock: the language sign's window could not be styled: {e:#}");

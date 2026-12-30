@@ -30,7 +30,7 @@ use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::dock::calendar::{self, CalendarLocale, Date, Grid, Key};
 use rf_win::dock::clock;
-use rf_win::dock::panel::{self as geo, CloseCause};
+use rf_win::dock::panel::CloseCause;
 
 use super::cal_feed::FeedDay;
 use super::panel_parts::{self, Look};
@@ -220,6 +220,8 @@ pub struct CalView {
     model: CalModel,
     first_dow: u8,
     labels: calendar::LocalizedLabels,
+    #[cfg(target_os = "linux")]
+    requested: Option<CalendarLocale>,
     /// The user's time pattern with seconds, and the AM / PM words, read when the panel opens.
     pattern: String,
     am: String,
@@ -238,7 +240,7 @@ pub struct CalView {
 impl CalView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         CalView {
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -251,6 +253,8 @@ impl CalView {
             model: CalModel::new(calendar::today()),
             first_dow: 0,
             labels: calendar::LocalizedLabels::default(),
+            #[cfg(target_os = "linux")]
+            requested: None,
             pattern: "HH:mm:ss".into(),
             am: "AM".into(),
             pm: "PM".into(),
@@ -272,7 +276,8 @@ impl CalView {
         self.anim = Some((Instant::now(), true));
         self.model = CalModel::new(calendar::today());
         self.first_dow = calendar::first_day_of_week();
-        self.labels = calendar::LocalizedLabels::default();
+        #[cfg(not(target_os = "linux"))]
+        { self.labels = calendar::LocalizedLabels::default(); }
         self.pattern = calendar::long_time_pattern();
         let f = clock::system_formats();
         self.am = f.am;
@@ -647,16 +652,31 @@ impl Render for CalView {
         }
         let pal = super::panel::palette(cx);
         let look = Look::of(pal);
-        let lang = calendar_lang(cx.global::<crate::settings::Settings>().language);
+        let language = cx.global::<crate::settings::Settings>().language;
+        #[cfg(target_os = "linux")]
+        let language = language.resolve();
+        let lang = calendar_lang(language);
+        #[cfg(target_os = "linux")]
+        if self.requested != Some(lang) {
+            self.requested = Some(lang);
+            if matches!(lang, CalendarLocale::Named(_)) {
+                cx.spawn(async move |this, cx| {
+                    let labels = cx.background_spawn(async move { calendar::LocalizedLabels::for_linux(lang) }).await;
+                    let _ = this.update(cx, |me, cx| {
+                        if me.requested == Some(lang) {
+                            me.labels = labels;
+                            cx.notify();
+                        }
+                    });
+                }).detach();
+            }
+        }
         self.labels.update(lang, self.model.chosen.year, self.model.chosen.month, self.model.today);
         let labels = &self.labels;
         // The island's glass is growing into this panel (`grow_host.rs`): the motion decides what is seen, the 120 ms easing stays out of it.
         let grown = super::grow_host::view_frame(super::panel::CALENDAR, window, cx);
         let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
-        let frame = match (self.anim, grown) {
-            (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
-            (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
-        };
+        let (frame, surface) = super::grow_view::panel_frame(super::panel::CALENDAR, self.anim, grown.is_some(), window, cx);
         if !frame.done || grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
@@ -690,7 +710,6 @@ impl Render for CalView {
             .relative()
             .size_full()
             .when_some(font, |d, f| d.font_family(f))
-            .when(grown.is_none(), |d| d.bg(fill))
             .children(grown.map(|g| super::grow_view::wash(&g, fill)))
             .children(grown.and_then(|g| super::grow_view::hairline(&g, look.pal)))
             .text_color(look.pal.text().hsla())
@@ -718,7 +737,7 @@ impl Render for CalView {
                 Some(g) => super::grow_view::body(&g, body).into_any_element(),
                 None => body.into_any_element(),
             })
-            .into_any_element()
+            .map(|d| surface.draw(d, fill))
     }
 }
 

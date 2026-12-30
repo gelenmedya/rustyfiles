@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-const MSG_METHOD_CALL: u8 = 1;
+pub(crate) const MSG_METHOD_CALL: u8 = 1;
 const MSG_METHOD_RETURN: u8 = 2;
 const MSG_ERROR: u8 = 3;
-const MSG_SIGNAL: u8 = 4;
+pub(crate) const MSG_SIGNAL: u8 = 4;
 
 const HDR_PATH: u8 = 1;
 const HDR_INTERFACE: u8 = 2;
@@ -28,7 +28,7 @@ const HDR_DESTINATION: u8 = 6;
 const HDR_SENDER: u8 = 7;
 const HDR_SIGNATURE: u8 = 8;
 
-const FLAG_NO_REPLY_EXPECTED: u8 = 0x01;
+pub(crate) const FLAG_NO_REPLY_EXPECTED: u8 = 0x01;
 
 const MAX_HEADER_BYTES: usize = 1 << 20;
 const MAX_BODY_BYTES: usize = 16 << 20;
@@ -136,6 +136,11 @@ impl Writer {
 
     pub(crate) fn u32(&mut self, v: u32) {
         self.pad(4);
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub(crate) fn i64(&mut self, v: i64) {
+        self.pad(8);
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -279,6 +284,13 @@ impl<'a> Reader<'a> {
         Some(if self.le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
     }
 
+    pub(crate) fn i64(&mut self) -> Option<i64> {
+        self.pad(8)?;
+        let bytes: [u8; 8] = self.buf.get(self.pos..self.pos + 8)?.try_into().ok()?;
+        self.pos += 8;
+        Some(if self.le { i64::from_le_bytes(bytes) } else { i64::from_be_bytes(bytes) })
+    }
+
     pub(crate) fn string(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         let end = self.pos.checked_add(len)?;
@@ -300,6 +312,67 @@ impl<'a> Reader<'a> {
         }
         self.pos = end + 1;
         Some(s)
+    }
+
+    /// An array starts after the padding required by its first element.
+    /// Keep the enclosing reader's alignment for nested structs and variants.
+    pub(crate) fn array(&mut self, align: usize, mut element: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        let len = self.u32()? as usize;
+        self.pad(align)?;
+        let end = self.pos.checked_add(len)?;
+        if end > self.buf.len() { return None; }
+        while self.pos < end {
+            self.pad(align)?;
+            let at = self.pos;
+            element(self)?;
+            if self.pos <= at { return None; }
+        }
+        (self.pos == end).then_some(())
+    }
+
+    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
+        let len = self.u32()? as usize;
+        let end = self.pos.checked_add(len)?;
+        let slice = self.buf.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    /// Visit an a{sv} without allocating a second copy of the property map.
+    /// The callback reads exactly one value of the supplied type.
+    pub(crate) fn properties(&mut self, mut read: impl FnMut(&str, &str, &mut Self) -> Option<()>) -> Option<()> {
+        self.array(8, |r| {
+            let key = r.string()?;
+            let ty = r.signature()?;
+            read(key, ty, r)
+        })
+    }
+
+    /// A player can include extra metadata. Skip whole arrays by their byte
+    /// length, including the padding before the first item but not in the length.
+    pub(crate) fn skip_property(&mut self, ty: &str) -> Option<()> {
+        let (align, bytes) = match ty {
+            "y" => (1, 1),
+            "n" | "q" => (2, 2),
+            "i" | "u" | "b" | "h" => (4, 4),
+            "x" | "t" | "d" => (8, 8),
+            "s" | "o" => return self.string().map(|_| ()),
+            "g" => return self.signature().map(|_| ()),
+            _ => {
+                let element = ty.strip_prefix('a')?.as_bytes().first()?;
+                let align = match element {
+                    b'y' | b'g' | b'v' => 1,
+                    b'n' | b'q' => 2,
+                    b'i' | b'u' | b'b' | b'h' | b'a' | b's' | b'o' => 4,
+                    b'x' | b't' | b'd' | b'(' | b'{' => 8,
+                    _ => return None,
+                };
+                (align, self.u32()? as usize)
+            }
+        };
+        self.pad(align)?;
+        self.pos = self.pos.checked_add(bytes)?;
+        (self.pos <= self.buf.len()).then_some(())
     }
 
     pub(crate) fn string_array(&mut self) -> Option<Vec<String>> {
@@ -328,7 +401,6 @@ pub(crate) struct Message {
     pub member: Option<String>,
     pub sender: Option<String>,
     pub reply_serial: Option<u32>,
-    #[cfg(test)]
     pub signature: Option<String>,
     pub body: Vec<u8>,
 }
@@ -365,7 +437,6 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Message> {
     let mut member = None;
     let mut sender = None;
     let mut reply_serial = None;
-    #[cfg(test)]
     let mut signature = None;
 
     // Header field positions start at offset 16 (already 8-byte aligned), so relative offsets align identically.
@@ -383,7 +454,6 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Message> {
             (HDR_MEMBER, "s") => member = hr.string().map(str::to_string),
             (HDR_SENDER, "s") => sender = hr.string().map(str::to_string),
             (HDR_REPLY_SERIAL, "u") => reply_serial = hr.u32(),
-            #[cfg(test)]
             (HDR_SIGNATURE, "g") => signature = hr.signature().map(str::to_string),
             // Skip any other standard header field (`ERROR_NAME`, `DESTINATION`, `UNIX_FDS`, ...).
             (_, "s" | "o") => {
@@ -420,7 +490,6 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Message> {
         member,
         sender,
         reply_serial,
-        #[cfg(test)]
         signature,
         body,
     })
@@ -431,12 +500,22 @@ pub(crate) fn read_message(r: &mut impl Read) -> io::Result<Message> {
 // ---------------------------------------------------------------------------------------------------------------------
 
 pub(crate) struct SessionBus {
+    pub(crate) unique_name: String,
     pub(crate) stream: UnixStream,
     next_serial: u32,
     pub(crate) pending: VecDeque<Message>,
 }
 
 impl SessionBus {
+    pub(crate) fn system() -> io::Result<Self> {
+        let addr = match std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS") {
+            Some(raw) => raw.to_str().and_then(parse_bus_address)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid D-Bus system address"))?,
+            None => BusAddress::Path("/run/dbus/system_bus_socket".into()),
+        };
+        Self::handshake(connect_address(&addr)?)
+    }
+
     pub(crate) fn connect() -> io::Result<Self> {
         let addr = session_bus_address().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no D-Bus session bus address"))?;
         let stream = connect_address(&addr)?;
@@ -459,9 +538,11 @@ impl SessionBus {
         stream.write_all(b"BEGIN\r\n")?;
         stream.flush()?;
 
-        let mut bus = Self { stream, next_serial: 1, pending: VecDeque::new() };
+        let mut bus = Self { stream, next_serial: 1, pending: VecDeque::new(), unique_name: String::new() };
         let hello_serial = bus.send_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", None, &[])?;
-        bus.wait_reply(hello_serial)?;
+        let hello = bus.wait_reply(hello_serial)?;
+        bus.unique_name = Reader::new(&hello.body, hello.le).string()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing D-Bus name"))?.to_owned();
         Ok(bus)
     }
 
@@ -535,6 +616,26 @@ impl SessionBus {
         let msg = encode_message(MSG_ERROR, FLAG_NO_REPLY_EXPECTED, serial, &fields, &bw.into_bytes());
         self.stream.write_all(&msg)?;
         self.stream.flush()
+    }
+
+    pub(crate) fn name_owner(&mut self, name: &str) -> Option<String> {
+        // Use the current owner so a read never starts a service and a late click cannot reach its replacement.
+        let mut args = Writer::new();
+        args.string(name);
+        let id = self.send_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "GetNameOwner", Some("s"), &args.into_bytes()).ok()?;
+        let reply = self.wait_reply(id).ok()?;
+        let name = Reader::new(&reply.body, reply.le).string()?;
+        name.starts_with(':').then(|| name.to_owned())
+    }
+
+    pub(crate) fn connection_pid(&mut self, connection: &str) -> Option<u32> {
+        let mut args = Writer::new();
+        args.string(connection);
+        let id = self.send_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID", Some("s"), &args.into_bytes()).ok()?;
+        let reply = self.wait_reply(id).ok()?;
+        Reader::new(&reply.body, reply.le).u32().filter(|n| *n > 0)
     }
 
     pub(crate) fn request_name(&mut self, name: &str, flags: u32) -> io::Result<u32> {

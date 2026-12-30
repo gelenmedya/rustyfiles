@@ -9,7 +9,9 @@
 //!   until it is put back (the times start again then, so nothing vanishes the moment it is let go).
 //! * THE TIMES (design, "My calls"): volume and brightness 1.5 s after the last change, the other phase-1 alerts 3 s.
 
+#[path = "hyperisland/notice.rs"]
 pub mod notice;
+#[path = "hyperisland/pipe.rs"]
 pub mod pipe;
 
 /// Something HyperIsland shows.

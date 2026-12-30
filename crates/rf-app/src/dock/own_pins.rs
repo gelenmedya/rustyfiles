@@ -136,12 +136,19 @@ fn sorted(given: Vec<(PinnedApp, String)>, monitors: &[rf_win::desktop::monitors
 /// knows as the same one (`monitors::moved_to`). The path changes when the cable goes to another port, and the pins of that
 /// screen were all on the main dock then. The pin file keeps the path it has. The registry is asked only for a pin whose path
 /// is not connected.
+#[cfg(windows)]
 fn path_now(screen: String, monitors: &[rf_win::desktop::monitors::MonitorInfo]) -> String {
     use rf_win::desktop::monitors::{kept_edid, moved_to};
     if monitors.iter().any(|m| m.device_key == screen) {
         return screen;
     }
     moved_to(&screen, monitors, kept_edid).map_or(screen, |m| m.device_key.clone())
+}
+
+// Linux pins already use the output name that the compositor reports (#4875).
+#[cfg(target_os = "linux")]
+fn path_now(screen: String, _monitors: &[rf_win::desktop::monitors::MonitorInfo]) -> String {
+    screen
 }
 
 /// The dock that holds a pin given to the monitor `screen` (its device path): that monitor's own, by its device name, when it is

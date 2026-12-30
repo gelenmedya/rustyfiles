@@ -39,6 +39,7 @@ pub mod clicks;
 pub mod core;
 pub mod fakes;
 pub mod handshake;
+#[cfg(windows)]
 pub mod host;
 pub mod lifecycle;
 pub mod model;
@@ -51,9 +52,11 @@ pub mod stall;
 pub mod testkit;
 pub mod traits;
 pub mod view;
+#[cfg(windows)]
 pub mod win;
 
 pub use clicks::{ClickOutcome, ClickRequest, OwnerRef};
+#[cfg(windows)]
 pub use host::{TrayHost, TrayHostConfig};
 pub use model::{IconBitmap, IconId, Snapshot, StableKey, TrayEvent, TrayIcon};
 pub use shared::Counts;

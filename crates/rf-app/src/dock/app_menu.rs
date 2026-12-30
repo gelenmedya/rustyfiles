@@ -146,15 +146,16 @@ fn on_window_close(cx: &mut App) {
 }
 
 /// The window, made now if it was not (the first right click). `None` when it cannot be made.
-fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(WindowHandle<MenuView>, isize, bool)> {
+fn ensure_window(req: &MenuRequest, cx: &mut App) -> Option<(WindowHandle<MenuView>, isize, bool)> {
     if let Some(m) = cx.try_global::<MenuHost>().and_then(|h| h.made.as_ref()) {
         return Some((m.handle, m.hwnd, false));
     }
     let (scale, _, glass) = popup_win::anchor_basis(cx)?;
     let display = cx.primary_display().map(|d| d.id());
-    let isl = island.clone();
-    let handle = popup_win::open_hidden((model::WIDTH, 160.0), display, glass, scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx)?;
-    let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
+    let isl = req.glass.clone();
+    let origin = popup_win::Origin::Item(glass, req.anchor_x);
+    let handle = popup_win::open_hidden(true, (model::WIDTH, 160.0), display, origin, scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx)?;
+    let hwnd = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)).ok().filter(|h| *h != 0)?;
     host_g(cx).made = Some(Made { handle, hwnd, window: handle.window_id() });
     Some((handle, hwnd, true))
 }
@@ -164,7 +165,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
         return;
     }
     let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return };
-    let Some((handle, hwnd, made_now)) = ensure_window(&req.glass, cx) else {
+    let Some((handle, hwnd, made_now)) = ensure_window(&req, cx) else {
         log::warn!("dock: cannot make the app menu's window");
         return;
     };
@@ -192,6 +193,8 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
     // the previews step aside while a menu is open
     super::hover_preview::block(true, cx);
     let jump = JumpApp::of(&req.app);
+    let pending_pin = (cfg!(target_os = "linux") && cx.global::<crate::settings::Settings>().dock_own_start)
+        .then(|| req.app.clone());
     let size = handle
         .update(cx, |v, window, cx| {
             v.on_open(req.app, req.icon, jump.clone(), serial, window, cx);
@@ -208,7 +211,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
     // show, bring to the front, then glass (in this order: the engine attaches to a window that is on the screen)
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
-        geo::show_at(hwnd, rect);
+        super::popup_win::show_at(hwnd, rect, cx);
         // (the quiet kind: no tap of the Alt key into the window that is in front; the click that opened the menu was ours)
         rf_win::window::bring_to_front_quietly(hwnd);
         cx.update(|cx| {
@@ -220,8 +223,11 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
     // the jump lists, off the UI thread; the menu is open already
     let named = jump.clone();
     cx.spawn(async move |cx| {
-        let sections = cx.background_executor().spawn(async move { jump_source::sections(&jump) }).await;
-        cx.update(|cx| sections_arrived(serial, sections, cx));
+        let (sections, pin) = cx.background_executor().spawn(async move {
+            let pin = pending_pin.and_then(|app| super::start::saved_pin_state(&app, &crate::quick_search::apps()));
+            (jump_source::sections(&jump), pin)
+        }).await;
+        cx.update(|cx| sections_arrived(serial, sections, pin, cx));
     })
     .detach();
     // the app's name as the Start panel shows it, asked apart from the lists (the shell thread answers one at a time, and neither waits
@@ -248,7 +254,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
 }
 
 /// The sections arrived: the menu gets them and, being anchored by its bottom edge, grows upwards.
-fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
+fn sections_arrived(serial: u64, sections: Vec<Section>, pin: Option<bool>, cx: &mut App) {
     let Some(h) = cx.try_global::<MenuHost>() else { return };
     let (Some(made), true) = (h.made.as_ref(), h.open && h.serial == serial) else { return };
     let (handle, hwnd) = (made.handle, made.hwnd);
@@ -262,6 +268,16 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
         _ => basis.work.height() as f32 / basis.scale,
     };
     let Ok(height) = handle.update(cx, |v, _, cx| {
+        // Keep a live Start view's state if the user just changed it.
+        // Fit the task list only after the final fixed rows are known (#4875).
+        if let Some(a) = v.active.as_mut() && pin.is_some()
+            && !a.menu.fixed().iter().any(|r| matches!(r, Fixed::PinStart | Fixed::UnpinStart))
+        {
+            let fixed = model::with_start_row(a.menu.fixed().to_vec(), pin);
+            let mut menu = Menu::new(model::without_hidden(fixed, &cx.global::<crate::settings::Settings>().dock_app_menu_hidden));
+            menu.hover(a.menu.highlighted());
+            a.menu = menu;
+        }
         v.set_sections(sections, room, cx);
         v.height()
     }) else {
@@ -277,8 +293,8 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
         return;
     }
     cx.global_mut::<MenuHost>().rect = rect;
-    cx.spawn(async move |_| {
-        geo::show_at(hwnd, rect);
+    cx.spawn(async move |cx| {
+        super::popup_win::show_at(hwnd, rect, cx);
     })
     .detach();
 }
@@ -365,7 +381,7 @@ pub fn close(cause: CloseCause, cx: &mut App) {
             return;
         }
         let fg = rf_win::dock::foreground_root();
-        geo::hide(hwnd);
+        super::popup_win::hide(hwnd, cx);
         cx.update(|cx| {
             let _ = handle.update(cx, |v, window, cx| v.on_hidden(window, cx));
             super::hover_preview::block(false, cx);
@@ -419,7 +435,7 @@ impl MenuView {
     fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         MenuView {
             island,
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -445,6 +461,10 @@ impl MenuView {
         // with no window is offered every monitor, if it is started from a file: its new window is told by its program)
         let monitors = match windows.first() {
             Some(w) => rf_win::dock::winmove::targets(&rf_win::dock::winmove::screens(), rf_win::dock::monitors::monitor_of_window(w.hwnd)),
+            #[cfg(target_os = "linux")]
+            None if app.launch.as_ref().and_then(rf_win::dock::winmove::program_of).is_some() =>
+                rf_win::dock::winmove::targets(&rf_win::dock::winmove::screens(), None),
+            #[cfg(windows)]
             None if on_disk => rf_win::dock::winmove::targets(&rf_win::dock::winmove::screens(), None),
             None => Vec::new(),
         };
@@ -458,6 +478,8 @@ impl MenuView {
         let fixed = model::with_window_rows(fixed, &monitors);
         // the rows the user took out of the menu, last: the ones above are placed by rows that may be hidden
         let fixed = model::without_hidden(fixed, &cx.global::<crate::settings::Settings>().dock_app_menu_hidden);
+        #[cfg(target_os = "linux")]
+        let fixed = linux_rows(fixed, rf_win::tasklist::move_actions(windows.first().map(|w| w.hwnd)));
         self.active = Some(Active { app, mon, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
         self.shown = true;
         self.closing = false;
@@ -752,6 +774,8 @@ impl MenuView {
             }
             RowId::Fixed(f) => {
                 let (glyph, label) = fixed_label(f, a.display_name.as_deref().unwrap_or(&a.app.name));
+                #[cfg(target_os = "linux")]
+                let label = if f == Fixed::Open && !a.windows.is_empty() { t!("Yeni pencere").to_owned() } else { label };
                 // the name row wears the app's own picture
                 if f == Fixed::Open { (a.icon.clone(), Some(L::Play), label.into()) } else { (None, glyph, label.into()) }
             }
@@ -905,13 +929,41 @@ impl Render for MenuView {
 /// The file "open file location" shows: a shortcut's target when it has one on disk (what the button of a shortcut's Properties
 /// page opens), else the file itself.
 fn location_of(file: &std::path::Path) -> std::path::PathBuf {
+    // Desktop ids are relative to the XDG application directories, not our working directory.
+    #[cfg(target_os = "linux")]
+    if file.is_relative() && let Some(path) = file.to_str().and_then(rf_win::apps::entry_path) {
+        return path;
+    }
     let is_link = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
     let target = is_link.then(|| rf_win::shortcut::resolve(file).ok()).flatten().map(|s| s.target).filter(|t| !t.as_os_str().is_empty() && t.exists());
     target.unwrap_or_else(|| file.to_path_buf())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_rows(mut rows: Vec<Fixed>, (can_move, can_fit): (bool, bool)) -> Vec<Fixed> {
+    rows.retain(|f| match f {
+        Fixed::MoveToMonitor(_) => can_move,
+        Fixed::FitToScreen => can_fit,
+        Fixed::RunAsAdmin | Fixed::Properties | Fixed::EndTask => false,
+        _ => true,
+    });
+    rows
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_offers_launch_pins_and_close_without_windows_shell_commands() {
+        use super::Fixed::*;
+        let items = super::linux_rows(vec![Open, RunAsAdmin, OpenLocation, Properties, Pin, Unpin, PinStart,
+            MoveToMonitor(2), FitToScreen, CloseWindow, CloseAll(2), EndTask], (false, false));
+        assert_eq!(items, [Open, OpenLocation, Pin, Unpin, PinStart, CloseWindow, CloseAll(2)]);
+        let placement = |moves| super::linux_rows(vec![MoveToMonitor(2), FitToScreen, CloseWindow], moves);
+        assert_eq!(placement((true, false)), [MoveToMonitor(2), CloseWindow]);
+        assert_eq!(placement((true, true)), [MoveToMonitor(2), FitToScreen, CloseWindow]);
+    }
+
     use super::{Basis, EntryPicture, Fixed, basis_changed, entry_picture, fixed_label};
     use rf_win::dock::layout::Rect;
 

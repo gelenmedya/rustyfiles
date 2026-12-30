@@ -47,6 +47,10 @@ use super::left::LeftIsland;
 use super::look::{Env, Palette};
 use super::start::StartView;
 
+#[cfg(target_os = "linux")]
+#[path = "wayland_motion.rs"]
+mod wayland_motion;
+
 // The clock's panel and the bell's panel (the calendar and the notifications): their slots and hooks are in `panel_more.rs`, a child of
 // this module so that it can use the machinery below.
 #[path = "panel_more.rs"]
@@ -114,6 +118,8 @@ struct Slot {
 
 struct PanelHost {
     slots: Vec<Slot>,
+    #[cfg(target_os = "linux")]
+    motion: Option<wayland_motion::Motion>,
     /// The left island (it shows what is typed in the Start panel).
     left: Option<Entity<LeftIsland>>,
     start: Option<Entity<StartView>>,
@@ -171,6 +177,8 @@ fn host_global(cx: &mut App) -> &mut PanelHost {
     if !cx.has_global::<PanelHost>() {
         cx.set_global(PanelHost {
             slots: Vec::new(),
+            #[cfg(target_os = "linux")]
+            motion: None,
             left: None,
             start: None,
             search_requested: false,
@@ -209,7 +217,7 @@ fn open_hidden<V: Render + 'static>(
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Option<WindowHandle<V>> {
-    super::popup_win::open_hidden(initial, display, near, scale, |cx| close(CloseCause::WindowClose, cx), build, cx)
+    super::popup_win::open_hidden(true, initial, display, near, scale, |cx| close(CloseCause::WindowClose, cx), build, cx)
 }
 
 // ---------------------------------------------------------------- the Start panel
@@ -294,7 +302,7 @@ fn create_start(cx: &mut App) -> bool {
     let display = cx.primary_display().map(|d| d.id());
     let d = super::start::dims(cx);
     let Some(handle) = open_hidden((d.w, d.max_h), display, near, scale, StartView::new, cx) else { return false };
-    let Ok(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) else { return false };
+    let Ok(hwnd) = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let window = handle.window_id();
     let p = host_global(cx);
@@ -356,7 +364,7 @@ fn create_control_centre(cx: &mut App) -> bool {
     let Some(island) = panel(cx).and_then(|p| p.right_island.clone()) else { return false };
     let display = cx.primary_display().map(|d| d.id());
     let Some(handle) = open_hidden((super::cc_model::WIDTH, 300.0), display, near, scale, CcView::new, cx) else { return false };
-    let Ok(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) else { return false };
+    let Ok(hwnd) = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let window = handle.window_id();
     let p = host_global(cx);
@@ -365,6 +373,34 @@ fn create_control_centre(cx: &mut App) -> bool {
 }
 
 // ---------------------------------------------------------------- opening, watching, closing
+
+#[cfg(target_os = "linux")]
+pub(super) fn leave_other_island(pressed: Option<Kind>, cx: &mut App) {
+    let Some(slot) = panel(cx).and_then(|p| p.slot(p.open?)) else { return };
+    if Some(panel_anchor(slot.id, slot.kind, cx).0) != pressed {
+        put_away_now(slot.id, cx);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn open_window_id(cx: &App) -> Option<WindowId> {
+    let p = panel(cx)?;
+    Some(p.slot(p.open?)?.window)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn window_closed(window: WindowId, cx: &mut App) {
+    let Some(p) = panel(cx) else { return };
+    let Some(id) = p.slots.iter().find(|s| s.window == window).map(|s| s.id) else { return };
+    if p.open == Some(id) {
+        close(CloseCause::ForegroundLost, cx);
+    }
+    let p = host_global(cx);
+    p.slots.retain(|s| s.window != window);
+    if id == PanelId::START {
+        p.start = None;
+    }
+}
 
 fn panel(cx: &App) -> Option<&PanelHost> {
     cx.try_global::<PanelHost>()
@@ -488,7 +524,14 @@ pub(super) fn search_requested(cx: &App) -> bool {
 fn toggle_home(mon: MonId, search: bool, cx: &mut App) -> bool {
     // "Start only on the main screen" (issue 907): wherever it was asked for, it opens on the main screen's dock
     let mon = if super::plan::start_main_only() { MonId::HOME } else { mon };
-    // Preserve the activating button even when both buttons show the same page.
+    if select_home(mon, search, cx) { return true; }
+    more::toggle_made(PanelId::START, mon, cx);
+    false
+}
+
+// A desktop shortcut and a click must select the same page, including
+// when Search was opened last and this request is for Start (#4875).
+fn select_home(mon: MonId, search: bool, cx: &mut App) -> bool {
     host_global(cx).search_requested = search;
     if separate_search(cx) && host::active(cx) == mon
         && let Some(p) = panel(cx).filter(|p| p.open == Some(PanelId::START))
@@ -497,12 +540,54 @@ fn toggle_home(mon: MonId, search: bool, cx: &mut App) -> bool {
         hooks.switch_home(search, cx);
         return true;
     }
-    more::toggle_made(PanelId::START, mon, cx);
     false
 }
 
 pub fn start_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open == Some(PanelId::START))
+}
+
+/// A command from the desktop's keyboard shortcut settings (#4875).
+#[cfg(target_os = "linux")]
+pub(super) fn shortcut(key: super::control::Shortcut, cx: &mut App) {
+    use super::control::Shortcut;
+    super::linux::dismiss_menus(cx);
+    let id = match key {
+        Shortcut::Start | Shortcut::Search => {
+            if key == Shortcut::Search && cx.global::<crate::settings::Settings>().dock_search_hypersearch {
+                super::actions::open_quick_search();
+                return;
+            }
+            if select_home(host::active(cx), key == Shortcut::Search, cx) { return; }
+            PanelId::START
+        }
+        Shortcut::Calendar => CALENDAR,
+        Shortcut::Controls => CONTROL_CENTRE_ID,
+        Shortcut::App(n) => {
+            leave_other_island(None, cx);
+            super::open_app_number(n, cx);
+            return;
+        }
+    };
+    if panel(cx).is_some_and(|p| p.open == Some(id)) {
+        close(CloseCause::Button, cx);
+        return;
+    }
+    let mon = if id == PanelId::START && super::plan::start_main_only() {
+        MonId::HOME
+    } else {
+        super::linux::shortcut_monitor(cx)
+    };
+    if host::is_fullscreen_on(mon, cx) { return; }
+    leave_other_island(None, cx);
+    host::force_active(mon, cx);
+    if !super::linux::wayland() {
+        more::toggle_made(id, mon, cx);
+        return;
+    }
+    super::linux::with_shortcut_layer(mon, cx, |cx| {
+        if more::create(id, cx) { toggle(id, mon, cx); }
+    });
 }
 
 /// [`toggle_start`], and says whether it ended with the Start panel opened or closed as asked. False: it was asked to open and could
@@ -677,9 +762,21 @@ fn dark_now(cx: &App) -> bool {
 }
 
 /// The colours of the open panel, and of the island's row while that stands on the panel's grown glass (`grow_host::island_fade`): the
-/// tone the panel opened with, which is also its glass's. It does not change while the panel is open.
+/// tone the panel opened with, which is also its glass's.
 pub fn palette(cx: &App) -> Palette {
     Palette::of(panel(cx).map_or_else(|| dark_now(cx), |p| p.dark))
+}
+
+// The Linux control centre can change the desktop theme itself (#4875).
+// Follow that explicit switch, leaving the island's wallpaper tone separate.
+#[cfg(target_os = "linux")]
+pub(super) fn desktop_theme_changed(cx: &mut App) {
+    let dark = dark_now(cx);
+    if panel(cx).is_some_and(|p| p.open.is_some() && p.dark != dark) {
+        cx.global_mut::<PanelHost>().dark = dark;
+        panel_palette(dark).install(cx.global::<rf_ui::Theme>().font_family.clone(), cx);
+        cx.refresh_windows();
+    }
 }
 
 /// An accent or font update must keep the open panel's tone (issue 4160).
@@ -698,6 +795,12 @@ fn panel_palette(dark: bool) -> crate::theme::Palette {
     } else {
         crate::theme::Palette::light()
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn popup_frame(id: PanelId, window: &Window, cx: &App) -> Option<(rf_win::dock::grow::Frame, bool)> {
+    let m = panel(cx)?.motion.as_ref().filter(|m| m.id == id)?;
+    Some(m.frame(window))
 }
 
 fn open_panel(id: PanelId, cx: &mut App) {
@@ -734,6 +837,9 @@ fn open_panel(id: PanelId, cx: &mut App) {
     let panel_rect = centred_for_start(kind, geo::place_on_edge(glass, size, scale, side, work, host::dock_edge(cx)), work, cx);
     // (a panel grows upwards out of its island, so only from a dock at the bottom; not where the grown glass would lie under another island: that screen opens the panel the ordinary way, see `grow_host::fits`)
     let grow_cfg = grow_host::config(id, kind, cx).filter(|_| host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Bottom).filter(|cfg| grow_host::fits(*cfg, glass, panel_rect, scale, cx));
+    #[cfg(target_os = "linux")]
+    // The tray can change from a grid to a D-Bus menu while open (#4875).
+    let grow_cfg = grow_cfg.filter(|_| hwnd >= 0 && id != OVERFLOW);
     // (a panel that grows gives up its own bottom row, the island's row is its bottom row: placed with the smaller height)
     let panel_rect = match grow_cfg {
         Some(cfg) => placed(kind, glass, grow_host::panel_size(cfg, size), scale, side, work, true, cx),
@@ -766,8 +872,17 @@ fn open_panel(id: PanelId, cx: &mut App) {
     }
     let front = rf_win::dock::foreground_root();
     let front_is_island = host::is_island_window(front, cx);
+    #[cfg(target_os = "linux")]
+    let mut motion = if grown.is_none() { wayland_motion::Motion::begin(id, kind, glass, scale, cx) } else { None };
     let serial = {
         let p = cx.global_mut::<PanelHost>();
+        #[cfg(target_os = "linux")]
+        {
+            if let (Some(m), Some(prev)) = (&mut motion, &p.motion) {
+                m.resume(prev);
+            }
+            p.motion = motion;
+        }
         p.serial += 1;
         // (a panel that is still easing out has no `open`, and the window in front is the panel itself then: nothing to remember. An island
         // in front is the tray strip's keyboard walk: not a window to go back to either; the strip says which one it took the keyboard from.)
@@ -820,7 +935,12 @@ fn open_panel(id: PanelId, cx: &mut App) {
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
         geo::prepare_panel_window(hwnd);
-        geo::show_at(hwnd, rect);
+        #[cfg(target_os = "linux")]
+        if rf_win::dock::x11_shape::active() {
+            let fill = crate::glass_watch::dock_panel_fill(dark, true);
+            rf_win::dock::x11_shape::panel_background(hwnd, fill.to_rgb().into());
+        }
+        super::popup_win::show_at(hwnd, rect, cx);
         if is_grown {
             // Applied after `show_at` so `SetWindowRgn` targets the already-visible, already-sized frameless window.
             if let Some(prepare_window) = cx.update(grow_host::before_show) {
@@ -968,11 +1088,11 @@ fn refit(id: PanelId, size: Option<(f32, f32)>, cx: &mut App) {
         let island_above = if overflow { None } else { grown.and_then(|_| grow_host::island_to_raise(cx)) };
         // The glass and region move in the same task as their window.
         let resend = grown.and_then(|_| grow_host::after_move(cx));
-        cx.spawn(async move |_| {
-            if overflow {
+        cx.spawn(async move |cx| {
+            if overflow && hwnd >= 0 {
                 geo::reposition(hwnd, rect);
             } else {
-                geo::show_at(hwnd, rect);
+                super::popup_win::show_at(hwnd, rect, cx);
                 if let Some(island) = island_above {
                     rf_win::dock::island::raise(island);
                 }
@@ -1170,6 +1290,12 @@ pub fn close(cause: CloseCause, cx: &mut App) {
     };
     let was_grown = wait.is_some();
     let animate = crate::settings::animations() && !(forced && was_grown);
+    #[cfg(target_os = "linux")]
+    let wait = wait.or_else(|| {
+        let m = host_global(cx).motion.as_mut().filter(|m| m.id == id)?;
+        let ms = m.close(animate && !forced);
+        Some(if ms == 0 { 0 } else { ms + 20 })
+    });
     {
         let p = cx.global_mut::<PanelHost>();
         p.open = None;
@@ -1203,7 +1329,7 @@ pub fn close(cause: CloseCause, cx: &mut App) {
             return;
         }
         let fg = rf_win::dock::foreground_root();
-        geo::hide(hwnd);
+        super::popup_win::hide(hwnd, cx);
         // a panel waits for this one to be gone (a press on another button of the island's row): it opens now, and the window that had
         // the keyboard before this one is not given it back in between: the next panel is handed it as the window to go back to (the
         // foreground at this moment is whatever Windows activated when this window went, not the user's window), takes the keyboard and
@@ -1275,6 +1401,8 @@ fn put_away_now(id: PanelId, cx: &mut App) {
     }
     geo::hide(hwnd);
     hooks.on_hidden(cx);
+    #[cfg(target_os = "linux")]
+    super::linux::remove_popup(hwnd, cx);
 }
 
 /// The expanded field can switch to Search without opening another window.
@@ -1306,6 +1434,8 @@ pub fn shutdown(cx: &mut App) {
     super::start_menu::shutdown(cx);
     super::tray_tip::shutdown(cx);
     super::tray_strip::shutdown(cx);
+    #[cfg(target_os = "linux")]
+    super::linux::end_shortcut(cx);
     if !cx.has_global::<PanelHost>() {
         return;
     }

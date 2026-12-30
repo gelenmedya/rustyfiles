@@ -25,7 +25,7 @@ pub(super) const PAD: f32 = 6.0;
 /// The menu Start wants on the screen.
 #[derive(Clone, PartialEq)]
 pub(super) struct Menu {
-    pub rows: Vec<(L, &'static str)>,
+    pub rows: Vec<(L, SharedString)>,
     /// The row the keyboard is on.
     pub hot: usize,
     /// Left, top and width, logical px in Start's window.
@@ -66,7 +66,9 @@ thread_local! {
 
 /// Whether the menus get the window: only where it would have glass.
 pub(super) fn wanted() -> bool {
-    !FAILED.get() && crate::settings::glass_available() && !super::look::plain() && !super::look::popup_no_glass()
+    // HyperGlass needs a Windows handle. Trying it first on Wayland leaves a
+    // second popup attached to the middle island after Start closes (#4875).
+    cfg!(windows) && !FAILED.get() && crate::settings::glass_available() && !super::look::plain() && !super::look::popup_no_glass()
 }
 
 /// Says what menu Start has open now (`None`: none). Called while Start draws, so the work is done once the frame is over.
@@ -144,7 +146,7 @@ fn ensure(width: f32, scale: f32, cx: &mut App) -> Option<(WindowHandle<MenuView
     }
     let (_, _, glass) = popup_win::anchor_basis(cx)?;
     let display = cx.primary_display().map(|d| d.id());
-    let handle = popup_win::open_hidden((width, Menu::height(4)), display, glass, scale, put_away, |_, _| MenuView::default(), cx)?;
+    let handle = popup_win::open_hidden(false, (width, Menu::height(4)), display, glass, scale, put_away, |_, _| MenuView::default(), cx)?;
     let hwnd = handle
         .update(cx, |v, window, _| {
             v.hwnd = crate::look::window::hwnd_of(window);
@@ -201,7 +203,7 @@ impl Render for MenuView {
         if let Some(font) = super::host::dock_font(cx) {
             col = col.font_family(font);
         }
-        for (i, (icon, label)) in menu.rows.iter().copied().enumerate() {
+        for (i, (icon, label)) in menu.rows.iter().cloned().enumerate() {
             let hot = i == menu.hot;
             col = col.child(
                 h_flex()
@@ -235,9 +237,15 @@ mod tests {
     // (not all of it: gpui has a `test` of its own)
     use super::{L, Menu, Rect};
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keeps_the_menu_in_the_start_popup() {
+        assert!(!super::wanted());
+    }
+
     #[test]
     fn a_menu_stands_where_start_wanted_it_at_any_scale() {
-        let menu = Menu { rows: vec![(L::Pin, "a"), (L::Info, "b")], hot: 0, at: (100.0, 40.0, 220.0) };
+        let menu = Menu { rows: vec![(L::Pin, "a".into()), (L::Info, "b".into())], hot: 0, at: (100.0, 40.0, 220.0) };
         assert_eq!(menu.rect((1000, 500), 1.0), Rect::from_xywh(1100, 540, 220, 80));
         // (a second screen left of the first, at 150 %)
         assert_eq!(menu.rect((-2560, 0), 1.5), Rect::from_xywh(-2410, 60, 330, 120));

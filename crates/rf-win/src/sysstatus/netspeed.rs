@@ -8,10 +8,13 @@
 
 use std::time::Instant;
 
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
 /// `HardwareInterface`, the first bit of `MIB_IF_ROW2::InterfaceAndOperStatusFlags`.
+#[cfg(windows)]
 const HARDWARE_INTERFACE: u8 = 1;
 
 /// One adapter's counters since it came up, bytes.
@@ -37,6 +40,7 @@ pub struct Rate {
 }
 
 /// Reads the counters now. `None` when Windows does not give them or no network card is up. Blocks for a moment.
+#[cfg(windows)]
 pub fn read() -> Option<Counters> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
@@ -54,6 +58,27 @@ pub fn read() -> Option<Counters> {
         FreeMibTable(table.cast());
         adapters
     };
+    (!adapters.is_empty()).then_some(Counters { at, adapters })
+}
+
+/// Only physical adapters expose a device link. Counting bridges and VPN
+/// interfaces as well would count the same traffic twice (#4875).
+#[cfg(target_os = "linux")]
+pub fn read() -> Option<Counters> {
+    linux_counters(std::path::Path::new("/sys/class/net"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_counters(net: &std::path::Path) -> Option<Counters> {
+    let at = Instant::now();
+    let adapters: Vec<_> = std::fs::read_dir(net).ok()?.flatten().filter_map(|entry| {
+        let dir = entry.path();
+        if !dir.join("device").is_dir() || std::fs::read_to_string(dir.join("operstate")).ok()?.trim() != "up" {
+            return None;
+        }
+        let value = |file: &str| std::fs::read_to_string(dir.join(file)).ok()?.trim().parse::<u64>().ok();
+        Some(Adapter { luid: value("ifindex")?, received: value("statistics/rx_bytes")?, sent: value("statistics/tx_bytes")? })
+    }).collect();
     (!adapters.is_empty()).then_some(Counters { at, adapters })
 }
 
@@ -108,6 +133,24 @@ mod tests {
         let t = Instant::now();
         assert_eq!(rate(&counters(t, &[(1, 0, 0)]), &counters(t, &[(1, 10, 10)])), None);
         assert_eq!(rate(&counters(t + Duration::from_secs(1), &[(1, 0, 0)]), &counters(t, &[(1, 10, 10)])), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_ignores_virtual_and_down_adapters_and_incomplete_counters() {
+        let root = std::env::temp_dir().join(format!("rf-speed-{}", std::process::id()));
+        for name in ["wlan0", "eth0", "tun0", "missing"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(dir.join("statistics")).unwrap();
+            if name != "tun0" { std::fs::create_dir_all(dir.join("device")).unwrap(); }
+            std::fs::write(dir.join("operstate"), if name == "eth0" { "down" } else { "up\n" }).unwrap();
+            std::fs::write(dir.join("ifindex"), "4\n").unwrap();
+            std::fs::write(dir.join("statistics/rx_bytes"), "4294967297").unwrap();
+            if name != "missing" { std::fs::write(dir.join("statistics/tx_bytes"), "31").unwrap(); }
+        }
+        let got = super::linux_counters(&root).unwrap();
+        assert_eq!(got.adapters, [Adapter { luid: 4, received: 4294967297, sent: 31 }]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Reads this PC's counters and what a reading costs. Run by hand: `cargo test -p rf-win netspeed -- --ignored --nocapture`.

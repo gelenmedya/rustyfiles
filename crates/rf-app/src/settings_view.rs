@@ -832,14 +832,14 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::Dock => {
             let s = &*crate::dock_page::as_the_dock_is(s);
             let size = crate::dock::size_slider::control(p, s, cx);
-            let side = crate::dock::side_card::card(p, s, cx);
-            let opacity = crate::dock_page::opacity_slider(p, s, cx);
+            let side = Some(crate::dock::side_card::card(p, s, cx));
+            let opacity = Some(crate::dock_page::opacity_slider(p, s, cx));
             // a part of the dock that could not start tells the page so (a look in the background; not while the search builds pages)
-            if !collecting() {
+            if cfg!(windows) && !collecting() {
                 crate::dock::parts_status::poll(cx);
             }
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
-            crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
+            crate::dock_page::page(p, s, Some(size), side, opacity)
         }
         Page::Desktop => crate::desktop_page::page(p, s),
         Page::Layout => layout(p, s, cx),
@@ -923,7 +923,10 @@ pub(crate) fn row_of_id(id: &str) -> Option<(Sub, Option<String>)> {
     if id == "action:speed_test" {
         return Some((Sub::Diagnostics, None));
     }
-    if let Some(e) = crate::dock_page::entries().into_iter().find(|e| e.field == id) {
+    // The same settings file can be used in different sessions. Its persisted
+    // rows (including Sway's scratchpad) keep their titles for a page reset
+    // even when this session does not offer the switch (#4875).
+    if let Some(e) = crate::dock_page::catalog().into_iter().find(|e| e.field == id) {
         return Some((e.section.sub(), Some(e.title.to_string())));
     }
     if let Some(e) = crate::desktop_page::entries().into_iter().find(|e| e.field == id) {
@@ -1044,6 +1047,15 @@ fn show_place(place: Place, cx: &mut App) {
 /// also made anew for this window: the one it was made in may be closed.
 pub(crate) fn entered(cx: &mut App) {
     ui(cx).shortcut_box = None;
+    #[cfg(target_os = "linux")]
+    cx.spawn(async move |cx| {
+        if cx.background_executor().spawn(async { rf_win::dock::desktop::prepare_system_monitor() }).await {
+            cx.update(|cx| {
+                pages_changed(cx);
+                cx.refresh_windows();
+            });
+        }
+    }).detach();
     // (Back in Settings goes through the pages of this visit, then out of it)
     ui(cx).trail.clear();
     // (an add-on installed on the last visit stands with the installed ones now)
@@ -4953,7 +4965,6 @@ pub(crate) fn slider_with_default(spec: SliderSpec, default: Option<SliderDefaul
 }
 
 /// A non-interactive visual-only slider (same track & thumb as [`slider_with_default`], dimmed and frozen so it cannot be dragged or focused).
-#[cfg(windows)]
 pub(crate) fn slider_frozen(p: &Palette, value: u8, max: u8) -> AnyElement {
     let frac = if max == 0 { 0.0 } else { (value.min(max) as f32) / (max as f32) };
     div()
@@ -11609,6 +11620,16 @@ mod search_tests {
             let p = Palette::light();
             let s = Settings { dock_enabled: true, ..Default::default() };
             let titles: Vec<String> = noted_on_the_dock_page(&s, &p).into_iter().map(|f| f.title).collect();
+            if cfg!(target_os = "linux") {
+                // Linux offers city weather and units without location permissions (#4875).
+                let city = titles.iter().position(|t| t == "Hava durumu şehri").expect("the city row");
+                assert_eq!(titles.get(city + 1).map(String::as_str), Some("Fahrenheit kullan"));
+                assert!(!titles.iter().any(|t| t == "Konumumu kullan"));
+                for entry in crate::dock_page::entries() {
+                    assert!(titles.iter().any(|t| t == entry.title), "missing {}", entry.field);
+                }
+                return;
+            }
             let city = titles.iter().position(|t| t == "Hava durumu şehri").expect("the city row");
             assert_eq!(titles.get(city + 1).map(String::as_str), Some("Konumumu kullan"), "{titles:?}");
             // and it is in the left island's section, not after the last one: the next row after it is the middle island's first
@@ -11744,7 +11765,7 @@ mod search_tests {
         });
     }
 
-    // Linux has no Dock settings entries to search (#5071).
+    // This also checks the Windows shell controls and the desktop integration.
     #[cfg(windows)]
     #[test]
     fn the_dock_page_follows_the_look_page_and_the_search_finds_every_dock_setting_on_it() {

@@ -32,7 +32,11 @@ pub fn ensure_loaded() {
     if STATE.lock().unwrap_or_else(|p| p.into_inner()).loaded {
         return;
     }
-    let read = path().map(|p| recents::load(&p, |f| f.exists())).unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let exists = rf_win::dock::identity::launch_exists;
+    #[cfg(not(target_os = "linux"))]
+    let exists = std::path::Path::exists;
+    let read = path().map(|p| recents::load(&p, exists)).unwrap_or_default();
     let mut st = STATE.lock().unwrap_or_else(|p| p.into_inner());
     if !st.loaded {
         st.loaded = true;
@@ -74,7 +78,9 @@ pub fn with_recents(items: Vec<DockItem>, elsewhere: &[String], cx: &gpui::App) 
         if write {
             st.written = Some(Instant::now());
         }
-        (recents::idle(&st.list, &items, elsewhere, recents::SHOWN), write.then(|| st.list.clone()))
+        // A hidden entry must not take the place of an older visible one (#4875).
+        let limit = if cfg!(target_os = "linux") { recents::KEPT } else { recents::SHOWN };
+        (recents::idle(&st.list, &items, elsewhere, limit), write.then(|| st.list.clone()))
     };
     if let (Some(list), Some(path)) = (to_write, path()) {
         cx.background_executor()
@@ -85,6 +91,11 @@ pub fn with_recents(items: Vec<DockItem>, elsewhere: &[String], cx: &gpui::App) 
             })
             .detach();
     }
+    #[cfg(target_os = "linux")]
+    let recent = {
+        let ignored = rf_win::dock::model::ignored_apps(&cx.global::<crate::settings::Settings>().dock_ignored_apps);
+        recent.into_iter().filter(|a| !ignored(a)).take(recents::SHOWN).collect()
+    };
     recents::place(items, recent)
 }
 

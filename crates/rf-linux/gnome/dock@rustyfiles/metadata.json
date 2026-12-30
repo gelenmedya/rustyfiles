@@ -1,0 +1,6 @@
+{
+  "uuid": "dock@rustyfiles",
+  "name": "RustyFiles Dock",
+  "description": "Show native Wayland applications in the RustyFiles dock and handle clicks on their icons.",
+  "shell-version": ["48"]
+}

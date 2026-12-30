@@ -498,7 +498,8 @@ The file manager on Linux, from the same code: tabs, dual pane, the views, archi
 DirectLook on <kbd>Space</kbd>, search and Freedesktop icon themes, on Wayland and X11. Packages for
 x86-64 and ARM come with every release: a .deb (Debian, Ubuntu), an .rpm (Fedora, openSUSE) and an
 AppImage for the rest, on the [Releases](https://github.com/gelenmedya/rustyfiles/releases) page. The
-Dock, the desktop and the other shell parts are Windows only. Known so far: on some Intel graphics the
+[Dock](crates/rf-linux/DOCK.md) can be enabled in Settings on Linux. Desktop replacement and global
+shell shortcuts remain Windows features. Known so far: on some Intel graphics the
 text shows as white squares ([#4156](https://github.com/gelenmedya/rustyfiles/issues/4156)). Reports
 are welcome in the #linux-beta channel on [Discord](https://discord.gg/rustyfiles) or as an issue.
 

@@ -1,4 +1,4 @@
-﻿//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
+//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
 //! a thin separator, the Recycle Bin and the Downloads folder. Icons are 44 px at rest. With the pointer over the dock they grow like
 //! the Mac's dock (`rf_win::dock::magnify`): by a smooth bell of the distance from the pointer to each icon's rest centre, up to 1.55
 //! times for the one under it (a setting: off / subtle 1.25 / full 1.55), standing on one baseline so they grow UP, over the glass's top
@@ -205,6 +205,8 @@ pub struct MiddleIsland {
     mon: MonId,
     pins: Vec<PinnedApp>,
     pins_loaded: bool,
+    #[cfg(target_os = "linux")]
+    pending_shortcuts: Vec<usize>,
     /// The left island's own launchers (apps dropped on that island, `ownpins::PinFile::left`), read with the pins. Their apps,
     /// running or not, stand on the left island and are not among this island's items.
     left_own: Vec<PinnedApp>,
@@ -296,6 +298,7 @@ pub struct MiddleIsland {
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
     /// Which of those apps was started by which pin, for pins that start the same program (issue 7732).
+    #[cfg(windows)]
     claims: rf_win::dock::pinargs::Claims,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
     last_shape: Option<(model::HiddenPlaces, bool, String, bool, bool, String)>,
@@ -390,6 +393,8 @@ impl MiddleIsland {
             mon,
             pins,
             pins_loaded,
+            #[cfg(target_os = "linux")]
+            pending_shortcuts: Vec::new(),
             left_own,
             given,
             items: Vec::new(),
@@ -398,8 +403,8 @@ impl MiddleIsland {
             bin_again: false,
             icons: IconCache::default(),
             levels: LevelStore::default(),
-            // (the dock is not in the host's list yet while its islands are made: a secondary dock's unit is asked for at its first load)
-            icon_scale: if mon.is_home() { host::env_on(mon, cx).unit() } else { 0.0 },
+            // With no pins or windows the first refresh keeps the initial places. They still need their first icons (#4875).
+            icon_scale: 0.0,
             icon_dark: host::env_on(mon, cx).dark,
             levels_peak: 0.0,
             icon_gen: 0,
@@ -432,6 +437,7 @@ impl MiddleIsland {
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
             last_groups: Vec::new(),
+            #[cfg(windows)]
             claims: Vec::new(),
             last_shape: None,
             running_everywhere: Vec::new(),
@@ -476,7 +482,7 @@ impl MiddleIsland {
         let mut initial = model::merge(&[], Vec::new(), 0);
         if let Some(s) = cx.try_global::<Settings>() {
             let hidden = hidden_places(s, me.mon.is_home());
-            initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
+            initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider, show_task_manager(s));
         }
         me.items = initial;
         me.feel_keys = feel_keys(&me.items);
@@ -515,16 +521,25 @@ impl MiddleIsland {
             loop {
                 // which apps this monitor's dock shows (every app, unless apps are shown where their windows are: then only the windows
                 // on this monitor count, and the question is asked here, off the UI thread, of each window)
-                let (rule, this_monitor, shared, recent, pins) = this
+                // Linux groups launchers by desktop ID. Only Windows shortcuts
+                // need the argument lookup for pins sharing an executable (#4875).
+                #[cfg(windows)]
+                let pins = this.update(cx, |me, _| me.left_own.iter().chain(&me.pins).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                let (rule, this_monitor, shared, recent) = this
                     .update(cx, |me, cx| {
                         let (rule, monitor) = host::apps_rule(me.mon, cx);
-                        let pins: Vec<PinnedApp> = me.left_own.iter().chain(&me.pins).cloned().collect();
-                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps), pins)
+                        (rule, monitor, host::dock_count(cx) > 1, cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps))
                     })
-                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false, Vec::new()));
+                    .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false));
                 // the windows of a packaged app are given their process's package id first, so they meet the app's pin; the listing is the
                 // docks' one (`task_feed.rs`), this island only applies its own monitor's rule to it
-                let (groups, everywhere, claims) = cx
+                struct Refresh {
+                    groups: Vec<(String, Vec<Task>)>,
+                    everywhere: Vec<String>,
+                    #[cfg(windows)]
+                    claims: rf_win::dock::pinargs::Claims,
+                }
+                let refresh = cx
                     .background_executor()
                     .spawn(async move {
                         let groups = super::task_feed::running_groups(shared);
@@ -536,15 +551,26 @@ impl MiddleIsland {
                         } else {
                             Vec::new()
                         };
-                        let claims = rf_win::dock::pinargs::claims(&pins, &groups);
-                        (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere, claims)
+                        Refresh {
+                            #[cfg(windows)]
+                            claims: rf_win::dock::pinargs::claims(&pins, &groups),
+                            groups: rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)),
+                            everywhere,
+                        }
                     })
                     .await;
                 let foreground = rf_win::dock::foreground_root();
                 let again = this.update(cx, |me, cx| {
-                    me.running_everywhere = everywhere;
-                    me.claims = claims;
-                    me.apply(groups, foreground, cx);
+                    me.running_everywhere = refresh.everywhere;
+                    #[cfg(windows)]
+                    { me.claims = refresh.claims; }
+                    me.apply(refresh.groups, foreground, cx);
+                    #[cfg(target_os = "linux")]
+                    if me.pins_loaded {
+                        for n in std::mem::take(&mut me.pending_shortcuts) {
+                            me.open_app_number(n, cx);
+                        }
+                    }
                     let again = me.dirty;
                     me.dirty = false;
                     me.refreshing = again;
@@ -593,8 +619,10 @@ impl MiddleIsland {
         // is left out before the merge, so a window of its app there is a running app like any other and not the pin. `self.pins`
         // stays the whole list: a drop is told in that list's places (`reorder::pin_places`).
         let (_, elsewhere) = self.screen_pins(cx);
-        let pins = rf_win::dock::pinargs::with_ids(pins_here(&self.pins, &elsewhere), &self.claims);
-        let left_own = rf_win::dock::pinargs::with_ids(pins_here(&self.left_own, &elsewhere), &self.claims);
+        let pins = pins_here(&self.pins, &elsewhere);
+        let left_own = pins_here(&self.left_own, &elsewhere);
+        #[cfg(windows)]
+        let (pins, left_own) = (rf_win::dock::pinargs::with_ids(pins, &self.claims), rf_win::dock::pinargs::with_ids(left_own, &self.claims));
         let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&pins, groups, foreground), Vec::new())
@@ -605,7 +633,7 @@ impl MiddleIsland {
         // what the user left out of the island or wants a line in (Settings › Dock)
         if let Some(s) = cx.try_global::<Settings>() {
             let hidden = hidden_places(s, self.mon.is_home());
-            items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
+            items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider, show_task_manager(s));
         }
         // the apps used last that are neither pinned nor running, behind a line of their own (Settings › Dock, off by default)
         if cx.try_global::<Settings>().is_some_and(|s| s.dock_recent_apps) {
@@ -727,8 +755,11 @@ impl MiddleIsland {
         cx.notify();
     }
 
-    /// Windows went from its dark theme to the light one or back: Store apps can have another icon there.
     pub fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        // A Linux icon theme can change without a change of dark mode.
+        // Invalidate in-flight loads as we do for a new scale (#4875).
+        #[cfg(target_os = "linux")]
+        { self.icon_scale = 0.; }
         self.load_icons(cx);
         cx.notify();
     }
@@ -951,7 +982,7 @@ impl MiddleIsland {
         }
     }
 
-    fn pointer_left(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pointer_left(&mut self, cx: &mut Context<Self>) {
         self.finish_pointer_left(true, cx);
     }
 
@@ -984,7 +1015,7 @@ impl MiddleIsland {
         let at_once = cx.try_global::<Settings>().is_some_and(|s| s.dock_gap_click_at_once);
         self.gap_pressed = !at_once && self.press_at.is_none() && super::empty::in_gap(self.last_glass, &self.last_icons, point);
         let rooms = self.press_at.is_none() && !(self.gap_pressed && clicks > 1);
-        let edge_ix = if rooms { super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) } else { None };
+        let edge_ix = if rooms { super::empty::row_target(&self.last_icons, point, self.last_glass[1], self.last_edge) } else { None };
         self.edge_pressed_ix = edge_ix;
         if let Some(ix) = edge_ix {
             self.item_pressed(ix, raw_at, cx);
@@ -1008,7 +1039,7 @@ impl MiddleIsland {
         let at = self.on_dock_axes(at, cx);
         let k = host::size_on(self.mon, cx);
         let point = (f32::from(at.x) / k, f32::from(at.y) / k);
-        let edge_release = if self.over_leading(point.0) { None } else { super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) };
+        let edge_release = if self.over_leading(point.0) { None } else { super::empty::row_target(&self.last_icons, point, self.last_glass[1], self.last_edge) };
         let edge_down = self.edge_pressed_ix.take().or_else(|| {
             edge_release.filter(|ix| self.press_at.is_some_and(|(pressed_ix, _, _)| pressed_ix == *ix))
         });
@@ -1036,8 +1067,11 @@ impl MiddleIsland {
     /// after the icon's click.
     fn click_after_double(&mut self, ix: usize, shift: bool, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(ix).cloned() else { return };
+        #[cfg(windows)]
         // SAFETY: it reads a system setting and takes nothing.
         let wait = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.min(GAP_WAIT_MS);
+        #[cfg(not(windows))]
+        let wait = 500u32.min(GAP_WAIT_MS);
         self.gap_click = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(u64::from(wait))).await;
             let _ = this.update(cx, |me, cx| {
@@ -1195,6 +1229,18 @@ impl MiddleIsland {
             });
         }
         !same
+    }
+
+    fn app_badge(&self, item: &DockItem, side: f32, scale: f32, k: f32, offset: f32, _cx: &App) -> Option<AnyElement> {
+        let DockItem::App(app) = item else { return None };
+        #[cfg(target_os = "linux")]
+        if let Some(count) = super::linux_counts::badge(&app.key, side * k, _cx) {
+            return Some(count.into_any_element());
+        }
+        let p = self.badges.iter().find(|p| p.key == app.key)?;
+        let (factor, size) = rf_win::dock::badges::drawn(p.src, side * scale, p.images.len() as u32);
+        let image = p.images.get(factor.max(1) as usize - 1)?.clone();
+        Some(gpui::img(image).absolute().top(px(offset * k)).right(px(offset * k)).size(px(size / scale * k)).into_any_element())
     }
 
     /// Marks the icons of the apps whose lone window has another icon than the one that was read (a group is pictured after its app, see
@@ -1535,7 +1581,7 @@ impl MiddleIsland {
         // the icon's: its menu
         if super::empty::in_gap(self.last_glass, &self.last_icons, point) {
             open_glass(self, cx);
-        } else if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) {
+        } else if let Some(ix) = super::empty::row_target(&self.last_icons, point, self.last_glass[1], self.last_edge) {
             self.right_click(ix, cx);
         } else if super::empty::middle_is_empty(self.last_glass, &self.last_icons, point) {
             open_glass(self, cx);
@@ -1647,6 +1693,13 @@ impl MiddleIsland {
     /// Win+1 .. Win+9 (issue 91): the `n`-th app of the island (pinned or running; the places and the separator do not count), as a
     /// click on its icon: it starts, comes to the front, or goes down when it is in front, as on Windows' taskbar.
     pub(super) fn open_app_number(&mut self, n: usize, cx: &mut Context<Self>) {
+        // A desktop shortcut can start the dock itself. Wait for the
+        // pins before numbering apps or the same key opens a running app.
+        #[cfg(target_os = "linux")]
+        if !self.pins_loaded {
+            self.pending_shortcuts.push(n);
+            return;
+        }
         if let Some(ix) = nth_app(&self.items, n) {
             self.click(ix, false, cx);
         }
@@ -1945,7 +1998,7 @@ impl MiddleIsland {
         if self.over_leading(point.0) {
             return;
         }
-        if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) {
+        if let Some(ix) = super::empty::row_target(&self.last_icons, point, self.last_glass[1], self.last_edge) {
             self.middle_click(ix, cx);
         }
     }
@@ -2219,6 +2272,10 @@ impl Render for MiddleIsland {
         self.glass.borrow_mut().set_hidden(empty);
         // the palette follows the tone (what is behind the glass), the fill below it is the island's own while the glass is not running
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
+        #[cfg(target_os = "linux")]
+        let bar = host::bar_part(mon, Kind::Middle, cx);
+        #[cfg(target_os = "linux")]
+        let fallback = fallback && bar.is_none();
         let strength = cx.global::<Settings>().dock_hover().strength();
         // "Highlight": the icons do not grow, the one under the pointer stands on a plate as on Windows' taskbar
         let highlight = cx.global::<Settings>().dock_hover().highlights();
@@ -2452,6 +2509,8 @@ impl Render for MiddleIsland {
         // (from the axes everything above is worked out in, the edge at the bottom, to the window's own, device px)
         let physical = |b: [f32; 4]| rf_win::dock::layout::view_box(b, (physical_w * scale, physical_h * scale), edge);
         let boxes = region_boxes(&pic.out_of_glass, &posed, &self.last_icons, vh, scale, &physical);
+        #[cfg(target_os = "linux")]
+        let edge_boxes = pic.out_of_glass.len() + posed.len()..boxes.len();
         let mut glass_px = plan::to_device(pic.glass, scale);
         // (the glass's bottom edge, which does not move while the dock grows or shrinks)
         let bottom_px = (pic.glass[1] + pic.glass[3]) * scale;
@@ -2505,6 +2564,21 @@ impl Render for MiddleIsland {
         let snow = (!empty && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(mon, cx))
             .then(|| crate::seasonal::snow_cap(Some(physical_glass.map(|v| v / env.scale)), r_px / env.scale, pal.mix < 0.5));
         let parts = hit::parts(physical_glass, r_px, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
+        #[cfg(target_os = "linux")]
+        let parts = {
+            let mut parts = parts;
+            if let Some(strip) = bar { parts.push(hit::Part::Rect(strip)); }
+            parts
+        };
+        #[cfg(target_os = "linux")]
+        super::linux::input_region(window, &parts, env.scale, host::local_slide(mon, Kind::Middle, cx).unwrap_or_default());
+        #[cfg(target_os = "linux")]
+        let parts = if rf_win::dock::x11_shape::active() {
+            // The invisible targets from each icon to the screen edge are
+            // for input only. Painting them leaves tabs below the dock.
+            boxes.drain(edge_boxes);
+            rf_win::dock::x11_shape::outline(physical_glass, r_px, &boxes, unified_solid, bar)
+        } else { parts };
         host::set_middle_frame(mon, &self.glass, physical_glass, parts, cx);
         // side islands that are as tall as the dock (a setting) are as low as it is while it is thin
         host::set_side_squeeze(mon, &sq, cx);
@@ -2559,13 +2633,7 @@ impl Render for MiddleIsland {
                             .into_any_element(),
                     };
                     let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
-                    let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
-                            let (k, side) = rf_win::dock::badges::drawn(p.src, icon_side * scale, p.images.len() as u32);
-                            p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
-                        }),
-                        _ => None,
-                    };
+                    let badge = self.app_badge(item, icon_side, scale, k, -1., cx);
                     let hud = match (item, &self.vol_hud) {
                         (DockItem::App(a), Some(h)) if h.key == a.key => Some(vol_hud_look(h.level)),
                         _ => None,
@@ -2588,7 +2656,7 @@ impl Render for MiddleIsland {
                         .h(u(icon_side))
                         .child(picture)
                         // (the badge at the top right, the attention dot at the bottom right, as on the big icons: issue 3215)
-                        .when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(-1.0)).right(u(-1.0)).size(u(side))))
+                        .when_some(badge, |d, badge| d.child(badge))
                         .when(wants, |d| {
                             let r = (icon_side * 0.34).clamp(6.0, 9.0);
                             d.child(div().absolute().bottom(u(-1.0)).right(u(-1.0)).size(u(r)).rounded_full().bg(look::attention_dot().hsla()).border(u(1.0)).border_color(gpui::hsla(0., 0., 1., 0.9)))
@@ -2737,16 +2805,10 @@ impl Render for MiddleIsland {
                     // the badge the app put on its taskbar button (a chat's unread count), at the icon's top right: the outer side of the
                     // icon on a dock at the bottom and on one at the right, as macOS draws it (issue 3215). The attention dot took the
                     // bottom right in its place, so an app with both (Discord with an unread count, flashing) shows both
-                    let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
-                            let (k, side) = rf_win::dock::badges::drawn(p.src, posed * scale, p.images.len() as u32);
-                            p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
-                        }),
-                        _ => None,
-                    };
+                    let badge = self.app_badge(item, posed, scale, k, 0., cx);
                     let has_marks = badge.is_some() || dot.is_some();
                     let marks = |d: gpui::Div| {
-                        d.when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(0.0)).right(u(0.0)).size(u(side))))
+                        d.when_some(badge, |d, badge| d.child(badge))
                             .when_some(dot, |d, r| {
                                 d.child(
                                     div()
@@ -3076,6 +3138,16 @@ fn take_idle_pins(items: &mut Vec<DockItem>) -> Vec<rf_win::dock::DockApp> {
     out
 }
 
+fn show_task_manager(s: &Settings) -> bool {
+    // A saved switch can outlive the installed monitor. Use the same
+    // startup probe as Settings, including on the very first frame (#4875).
+    #[cfg(target_os = "linux")]
+    if s.dock_task_manager_program.trim().is_empty() && rf_win::dock::desktop::system_monitor().is_none() {
+        return false;
+    }
+    s.dock_show_task_manager
+}
+
 /// The places one monitor's middle island leaves out. With `dock_places_main_only` a dock that is not on the main monitor has
 /// neither, whatever the two hide switches say; the main dock only follows those switches.
 fn hidden_places(s: &Settings, home: bool) -> model::HiddenPlaces {
@@ -3247,6 +3319,17 @@ mod tests {
         assert_eq!(super::apps_start(0.0, 0.0, 304.0, true), 0.0);
         assert_eq!(super::apps_start(0.0, 0.0, 304.0, false), 152.0);
         assert_eq!(super::apps_start(260.0, 0.0, 0.0, true), super::apps_start(260.0, 0.0, 0.0, false), "the full dock is the same");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_monitor_button_needs_both_the_switch_and_a_program() {
+        let mut s = super::Settings { dock_show_task_manager: true, ..Default::default() };
+        assert_eq!(super::show_task_manager(&s), rf_win::dock::desktop::system_monitor().is_some());
+        s.dock_task_manager_program = "/usr/local/bin/monitor".into();
+        assert!(super::show_task_manager(&s));
+        s.dock_show_task_manager = false;
+        assert!(!super::show_task_manager(&s));
     }
 
     #[test]

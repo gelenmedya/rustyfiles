@@ -274,7 +274,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("hg_flat_maximized", Some(AppearanceGlass), Child),
     p("hg_freeze_behind", Some(AppearanceGlass), Child),
     p("dock_opaque", Some(AppearanceGlass), Top),
-    p("dock_opacity", Some(AppearanceGlass), Top),
+    p("dock_opacity", Some(if cfg!(target_os = "linux") { DockLook } else { AppearanceGlass }), Top),
     p("dock_adaptive_tone", Some(AppearanceGlass), Top),
     p("dock_icon_shadow", Some(AppearanceGlass), Top),
     p("dock_performance", Some(AppearanceGlass), Top),
@@ -491,6 +491,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_scroll_volume_step", Some(DockApps), Top),
     p("dock_ignore_attention", Some(DockApps), Top),
     p("dock_all_desktops", Some(DockApps), Top),
+    p("dock_sway_scratchpad", Some(DockApps), Top),
     p("dock_cc_windows_button", Some(DockTray), Top),
     p("dock_calendar_weeks", Some(DockTray), Child),
     p("dock_scroll_volume", Some(DockApps), Top),
@@ -1714,8 +1715,8 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dock_weather_location", "Konumumu kullan", Shown::Switch),
     ("dock_weather_fahrenheit", "Fahrenheit kullan", Shown::Switch),
     ("dock_app_menu_hidden", "Sağ tık menüsünde gösterilenler", Shown::Name),
-    ("dock_status_order", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
-    ("dock_status_hidden", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
+    ("dock_status_order", if cfg!(target_os = "linux") { "Sağ adanın simgeleri" } else { "Ağ, ses, pil ve dil simgeleri" }, Shown::Name),
+    ("dock_status_hidden", if cfg!(target_os = "linux") { "Sağ adanın simgeleri" } else { "Ağ, ses, pil ve dil simgeleri" }, Shown::Name),
     ("dock_cc_hidden", "Denetim merkezinde gösterilenler", Shown::Name),
     ("quick_search_typos", "Yanlış ya da eksik yazılan adları da bul", Shown::Switch),
 ];
@@ -2219,7 +2220,7 @@ pub(crate) mod tests {
         "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
-        "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
+        "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_hidden",
         "dock_cc_hidden",
     ];
 
@@ -2397,9 +2398,9 @@ impl Knob {
             let s = Settings { decimal_sizes: !d.decimal_sizes, binary_prefixes: !d.binary_prefixes, ..Default::default() };
             assert_eq!(reset_lines(&s, &changed_on(&s, Sub::GeneralLanguage), "Dil"), ["Boyut biçimi"]);
             // the Dock's rows by their entries' titles and words
-            let s = Settings { dock_autohide: !d.dock_autohide, ..Default::default() };
-            let title = crate::dock_page::entries().into_iter().find(|e| e.field == "dock_autohide").unwrap().title;
-            assert_eq!(reset_lines(&s, &changed_on(&s, Sub::DockGeneral), "Dock"), [format!("{title}: {} → {}", word(s.dock_autohide), word(d.dock_autohide))]);
+            let s = Settings { dock_reserve: !d.dock_reserve, ..Default::default() };
+            let title = crate::dock_page::entries().into_iter().find(|e| e.field == "dock_reserve").unwrap().title;
+            assert_eq!(reset_lines(&s, &changed_on(&s, Sub::DockGeneral), "Dock"), [format!("{title}: {} → {}", word(s.dock_reserve), word(d.dock_reserve))]);
             // nothing changed, nothing listed
             assert!(reset_lines(&d, &changed_on(&d, Sub::FilesView), "Görünüm").is_empty());
         });

@@ -188,6 +188,13 @@ pub fn item_at(icons: &[IconBox], point: (f32, f32), top: f32, edge: f32) -> Opt
     icons.iter().find(|b| empty_spot::contains(b.icon, point)).map(|b| b.ix).or_else(|| cell_owner(icons, point, top, edge))
 }
 
+/// Called only for events the icon itself did not take. On Linux GPUI can
+/// round the icon's edge inward while its logical box still covers the last
+/// pixel above the label. Give that pixel to the same item (#4875).
+pub fn row_target(icons: &[IconBox], point: (f32, f32), top: f32, edge: f32) -> Option<usize> {
+    if cfg!(target_os = "linux") { item_at(icons, point, top, edge) } else { cell_owner(icons, point, top, edge) }
+}
+
 /// The boxes of the icons of a picture of the middle island, window coordinates in dock units (the icons stand on one baseline;
 /// `mark_drop` is how far the running mark's lower edge is below the icons' bottom edge). An iterator so that the view, which makes
 /// them on every frame of the magnification, can reuse one list.
@@ -398,6 +405,17 @@ mod tests {
         let close = [icon(0, 10.0), icon(1, 40.0)];
         let owner = |x| cell_owner(&close, (x, 40.0), 20.0, 100.0);
         assert_eq!((owner(46.9), owner(47.0)), (Some(0), Some(1)));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_unclaimed_click_at_a_fractional_boundary_still_reaches_the_app() {
+        let icons = [IconBox { ix: 2, icon: [20., 10.3, 36., 36.], mark: [20., 46.3, 36., 13.] }];
+        assert_eq!(cell_owner(&icons, (28., 46.), 8., 80.), None);
+        for y in [45., 46., 46.3, 47., 58.] {
+            assert_eq!(row_target(&icons, (28., y), 8., 80.), Some(2));
+        }
+        assert_eq!(row_target(&icons, (28., 81.), 8., 80.), None);
     }
 
     #[test]

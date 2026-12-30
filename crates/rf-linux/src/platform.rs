@@ -94,19 +94,21 @@ pub mod accent {
         })
     }
 
+    fn gnome_colors() -> (Option<u32>, Option<bool>) {
+        let ask = |key: &str| {
+            std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()
+                .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        (ask("accent-color").and_then(|n| gnome_named(&n)), ask("color-scheme").map(|s| s.contains("dark")))
+    }
+
     fn gnome() -> (Option<u32>, Option<bool>) {
         if let Some(v) = GNOME.get() {
             return *v;
         }
         if !ASKED.swap(true, Ordering::Relaxed) {
             std::thread::spawn(|| {
-                let ask = |key: &str| {
-                    std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()
-                        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                };
-                let accent = ask("accent-color").and_then(|n| gnome_named(&n));
-                let dark = ask("color-scheme").map(|s| s.contains("dark"));
-                let _ = GNOME.set((accent, dark));
+                let _ = GNOME.set(gnome_colors());
             });
         }
         (None, None)
@@ -126,7 +128,35 @@ pub mod accent {
     /// it showed only once the 3 s were over).
     pub fn forget() { *LAST.lock() = None; }
 
+    // The dock lives through theme changes (#4875). Its watcher reads the
+    // palette on a worker so repainting an island never runs a desktop tool.
+    static DOCK: parking_lot::Mutex<Option<(Option<u32>, bool)>> = parking_lot::Mutex::new(None);
+
+    pub(crate) fn prepare_dock() {
+        *DOCK.lock() = Some((None, true));
+    }
+
+    pub(crate) fn refresh_dock() {
+        let kde = crate::kio::on_kde();
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|s| s.eq_ignore_ascii_case("GNOME")));
+        let colors = if kde {
+            let accent = kde_value("General", "AccentColor").and_then(|v| rgb_of(&v));
+            let dark = kde_value("Colors:Window", "BackgroundNormal").and_then(|v| rgb_of(&v)).map(|c| luminance(c) < 0.5);
+            (accent, dark)
+        } else if !gnome && let Some((color, dark)) = pywal() {
+            (Some(color), Some(dark))
+        } else {
+            gnome_colors()
+        };
+        let dark = colors.1.unwrap_or_else(|| std::env::var("GTK_THEME").map_or(true, |t| t.to_ascii_lowercase().contains("dark")));
+        let changed = DOCK.lock().replace((colors.0, dark)) != Some((colors.0, dark));
+        if changed {
+            crate::dock::system::notify(crate::dock::system::SystemEvent::ThemeChanged);
+        }
+    }
+
     fn desktop() -> (Option<u32>, bool) {
+        if let Some(palette) = *DOCK.lock() { return palette; }
         let mut last = LAST.lock();
         let gnome_now = GNOME.get().is_some();
         if let Some((at, a, d, had_gnome)) = *last {
@@ -301,22 +331,60 @@ pub mod apps {
         terminal: bool,
         /// `Path=`: the folder it is started in, when the entry names one
         folder: String,
+        /// `StartupWMClass=`, when the entry names the window class its windows use.
+        wm_class: Option<String>,
+        /// An installed launcher can identify a running window without being offered in Start (#4875).
+        no_display: bool,
+        dbus: bool,
+        search_terms: Vec<String>,
     }
 
-    /// The entry a `.desktop` file's text holds, when it is one to show: a program with a name and a command, neither hidden
-    /// nor `NoDisplay`, and its `TryExec=` (when it has one) really installed.
+    /// What the dock needs from an installed application to identify its windows and start it: the entry's id as the
+    /// desktop knows it, its shown name, its `Exec=` line, its icon name and `StartupWMClass=`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AppDetails {
+        pub id: String,
+        pub name: String,
+        pub exec: String,
+        pub icon: String,
+        pub wm_class: Option<String>,
+    }
+
+    /// An installed application. Hidden entries mask an installation, NoDisplay only affects menu listings (#4875).
     fn entry_of(id: &str, text: &str) -> Option<Entry> {
         entry_named(id, text, &crate::openwith::language(|k| std::env::var(k).ok()))
+    }
+
+    // A composite session such as ubuntu:GNOME uses its first matching desktop (#4875).
+    fn show_in(desktops: &str, only: Option<&str>, except: Option<&str>) -> bool {
+        for desktop in desktops.split(':').filter(|d| !d.is_empty()) {
+            let has = |s: &str| s.split(';').any(|item| item.trim() == desktop);
+            if only.is_some_and(has) { return true; }
+            if except.is_some_and(has) { return false; }
+        }
+        only.is_none()
+    }
+
+    fn bus_name(id: &str) -> Option<&str> {
+        let name = id.strip_suffix(".desktop")?;
+        (name.contains('.') && name.len() <= 255 && name.split('.').all(|part| {
+            !part.is_empty() && !part.as_bytes()[0].is_ascii_digit()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })).then_some(name)
     }
 
     /// [`entry_of`] with its name in the language `lang` ("tr_TR.UTF-8") when the entry has one, as "Open with" shows it.
     fn entry_named(id: &str, text: &str, lang: &str) -> Option<Entry> {
         let name_keys = crate::openwith::name_keys(lang);
         let mut names = vec![String::new(); name_keys.len()];
+        let mut generic = vec![""; name_keys.len()];
+        let mut keywords = vec![""; name_keys.len()];
         let mut section = false;
         let (mut exec, mut icon, mut kind) = (String::new(), String::new(), String::new());
         let (mut try_exec, mut hidden, mut no_display, mut terminal) = (None, false, false, false);
+        let (mut only, mut except, mut dbus) = (None, None, false);
         let mut folder = String::new();
+        let mut wm_class = None;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('[') {
@@ -334,11 +402,24 @@ pub mod apps {
                         names[i] = v.to_string();
                     }
                 }
+                k if k.starts_with("GenericName") || k.starts_with("Keywords") => {
+                    let (suffix, values) = match k.strip_prefix("GenericName") {
+                        Some(s) => (s, &mut generic),
+                        None => (&k["Keywords".len()..], &mut keywords),
+                    };
+                    if let Some(i) = name_keys.iter().position(|n| &n["Name".len()..] == suffix) {
+                        values[i] = v;
+                    }
+                }
                 "Exec" => exec = v.to_string(),
                 "Icon" => icon = v.to_string(),
                 "TryExec" => try_exec = Some(v.to_string()),
+                "StartupWMClass" => wm_class = (!v.is_empty()).then(|| v.to_string()),
                 "Type" => kind = v.to_string(),
                 "NoDisplay" => no_display = v.eq_ignore_ascii_case("true"),
+                "OnlyShowIn" => only = Some(v),
+                "NotShowIn" => except = Some(v),
+                "DBusActivatable" => dbus = v.eq_ignore_ascii_case("true"),
                 "Hidden" => hidden = v.eq_ignore_ascii_case("true"),
                 "Terminal" => terminal = v.eq_ignore_ascii_case("true"),
                 "Path" => folder = v.to_string(),
@@ -346,7 +427,8 @@ pub mod apps {
             }
         }
         let name = names.into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        if kind != "Application" || hidden || no_display || name.is_empty() || exec.is_empty() {
+        dbus &= bus_name(id).is_some();
+        if kind != "Application" || hidden || name.is_empty() || (exec.is_empty() && !dbus) {
             return None;
         }
         if let Some(t) = try_exec.filter(|t| !t.is_empty()) {
@@ -355,7 +437,13 @@ pub mod apps {
                 return None;
             }
         }
-        Some(Entry { id: id.to_string(), name, exec, icon, terminal, folder })
+        if only.is_some() || except.is_some() {
+            no_display |= !show_in(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(), only, except);
+        }
+        fn localized(values: Vec<&str>) -> &str { values.into_iter().find(|s| !s.is_empty()).unwrap_or_default() }
+        let search_terms = std::iter::once(localized(generic)).chain(localized(keywords).split(';'))
+            .map(str::trim).filter(|s| !s.is_empty() && *s != name).map(str::to_owned).collect();
+        Some(Entry { id: id.to_string(), name, exec, icon, wm_class, no_display, terminal, folder, dbus, search_terms })
     }
 
     /// The `.desktop` files of one data folder with their ids. One in a folder of its own (Wine puts its programs in
@@ -378,29 +466,76 @@ pub mod apps {
         out
     }
 
-    /// The applications of these data folders, each `.desktop` id once (the first folder keeps one it shares with a later
-    /// folder, as the XDG spec says), sorted by name.
-    fn entries_in(dirs: &[PathBuf]) -> Vec<Entry> {
+    /// Resolve each ID once, including launchers that mask a system entry.
+    /// Search needs the date of the same file Start would open (#4875).
+    fn installed_files_in(dirs: &[PathBuf]) -> impl Iterator<Item = (Entry, PathBuf)> {
         // (one that is not to be shown keeps its id too: that is how a user hides an application of the system)
-        let mut by_id: std::collections::BTreeMap<String, Option<Entry>> = std::collections::BTreeMap::new();
+        let mut by_id = std::collections::BTreeMap::new();
         for d in dirs {
             for (id, path) in files_in(d) {
                 if by_id.contains_key(&id) {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(&path) else { continue };
-                let entry = entry_of(&id, &text);
+                let entry = entry_of(&id, &text).map(|entry| (entry, path));
                 by_id.insert(id, entry);
             }
         }
-        let mut v: Vec<Entry> = by_id.into_values().flatten().collect();
-        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+        by_id.into_values().flatten()
+    }
+
+    /// Prefer visible entries when several launchers share a class or command.
+    fn installed_in(dirs: &[PathBuf]) -> Vec<Entry> {
+        let mut v: Vec<Entry> = installed_files_in(dirs).map(|(entry, _)| entry).collect();
+        v.sort_by(|a, b| a.no_display.cmp(&b.no_display)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.id.cmp(&b.id)));
         v
+    }
+
+    fn entries_in(dirs: &[PathBuf]) -> Vec<Entry> {
+        installed_in(dirs).into_iter().filter(|e| !e.no_display).collect()
+    }
+
+    /// As on Windows, the last 30 days count from the launcher's creation,
+    /// not from a package update. Read on the app-list worker (#4875).
+    pub fn recent_shortcuts() -> Vec<(u64, String)> {
+        recent_shortcuts_in(&data_dirs(), std::time::SystemTime::now())
+    }
+
+    fn recent_shortcuts_in(dirs: &[PathBuf], now: std::time::SystemTime) -> Vec<(u64, String)> {
+        installed_files_in(dirs).filter_map(|(entry, path)| {
+            if entry.no_display { return None; }
+            let created = path.symlink_metadata().ok()?.created().ok()?;
+            if now.duration_since(created).ok()?.as_secs() >= 30 * 86_400 { return None; }
+            Some((created.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs(), entry.name))
+        }).collect()
     }
 
     /// The installed applications of the desktop: what "All apps" lists and what the default-app chooser offers.
     pub fn list() -> anyhow::Result<Vec<App>> {
         Ok(entries_in(&data_dirs()).into_iter().map(|e| App { name: e.name, id: e.id }).collect())
+    }
+
+    /// Read aliases on the listing worker, once per change rather than on every keypress (#4875).
+    pub fn search_list() -> Vec<(App, Vec<String>)> {
+        entries_in(&data_dirs()).into_iter().map(|e| (App { name: e.name, id: e.id }, e.search_terms)).collect()
+    }
+
+    pub fn application_dirs() -> Vec<PathBuf> {
+        data_dirs().into_iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join("applications")).collect()
+    }
+
+    /// The application entries of these data folders with the details the dock needs to identify their windows.
+    fn details_in(dirs: &[PathBuf]) -> Vec<AppDetails> {
+        installed_in(dirs)
+            .into_iter()
+            .map(|e| AppDetails { id: e.id, name: e.name, exec: e.exec, icon: e.icon, wm_class: e.wm_class })
+            .collect()
+    }
+
+    /// The installed applications with their `Exec=`, icon and `StartupWMClass=` details.
+    pub fn details() -> anyhow::Result<Vec<AppDetails>> {
+        Ok(details_in(&data_dirs()))
     }
 
     /// An `Exec=` line as a program and its arguments, with the field codes the spec gives: `%f %F %u %U` are the file (none
@@ -468,14 +603,200 @@ pub mod apps {
         Ok(())
     }
 
-    /// Starts one application of the list.
-    pub fn launch(app: &App) -> anyhow::Result<()> {
-        let dirs = data_dirs();
-        let entry = entries_in(&dirs).into_iter().find(|e| e.id == app.id).ok_or_else(|| anyhow::anyhow!("{}: no application entry", app.id))?;
-        let file = dirs.iter().flat_map(|d| files_in(d)).find(|(id, _)| *id == entry.id).map(|(_, p)| p).unwrap_or_default();
+    /// The `.desktop` file of an application id in these data folders, the user's folder winning over the system ones.
+    /// The name is compared without case; an id with a path separator or no `.desktop` suffix cannot name an entry.
+    pub(crate) fn entry_path_in(dirs: &[PathBuf], id: &str) -> Option<PathBuf> {
+        if id.is_empty() || id.contains(['/', '\\']) || !id.to_ascii_lowercase().ends_with(".desktop") {
+            return None;
+        }
+        for d in dirs {
+            let direct = d.join("applications").join(id);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let files = files_in(d);
+            if let Some((_, file)) = files.iter().find(|(name, _)| name == id)
+                .or_else(|| files.iter().find(|(name, _)| name.eq_ignore_ascii_case(id)))
+            {
+                return Some(file.clone());
+            }
+            // Entries from old pin files can spell the extension differently.
+            if let Ok(mut entries) = std::fs::read_dir(d.join("applications"))
+                && let Some(entry) = entries.find(|e| e.as_ref().is_ok_and(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(id)) && e.path().is_file()))
+            {
+                return entry.ok().map(|e| e.path());
+            }
+        }
+        None
+    }
+
+    /// The `.desktop` file of an installed application id (for "open file location" in Start).
+    pub fn entry_path(id: &str) -> Option<PathBuf> {
+        entry_path_in(&data_dirs(), id)
+    }
+
+    // Resolve the first file before parsing it. A Hidden override must never fall through to a system copy (#4875).
+    fn installed_entry_in(dirs: &[PathBuf], id: &str) -> Option<(PathBuf, Entry)> {
+        let path = entry_path_in(dirs, id)?;
+        let entry = entry_of(id, &std::fs::read_to_string(&path).ok()?)?;
+        Some((path, entry))
+    }
+
+    pub(crate) fn installed_name(id: &str) -> Option<String> {
+        installed_entry_in(&data_dirs(), id).map(|(_, e)| e.name)
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct Action {
+        pub id: String,
+        pub name: String,
+        pub icon: String,
+        exec: String,
+    }
+
+    // Desktop Actions belong to the installed launcher. Only its Actions=
+    // list decides which sections are offered and in which order (#4875).
+    fn actions_in(text: &str, lang: &str, dbus: bool) -> Vec<Action> {
+        use std::collections::HashMap;
+        let mut groups: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
+        let mut section = "";
+        let mut order = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            if line.starts_with('#') { continue; }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            if section == "[Desktop Entry]" && key.trim() == "Actions" {
+                order = value.trim();
+            } else if let Some(id) = section.strip_prefix("[Desktop Action ").and_then(|s| s.strip_suffix(']')) {
+                groups.entry(id).or_default().insert(key.trim(), value.trim());
+            }
+        }
+        let names = crate::openwith::name_keys(lang);
+        order.split(';').map(str::trim).filter(|id| !id.is_empty() && !id.contains(char::is_control)).filter_map(|id| {
+            let group = groups.remove(id)?;
+            let name = names.iter().find_map(|key| group.get(key.as_str()).filter(|s| !s.is_empty()))?;
+            let exec = group.get("Exec").copied().unwrap_or_default();
+            if !dbus && exec.is_empty() { return None; }
+            Some(Action {
+                id: id.into(), name: (*name).into(), exec: exec.into(),
+                icon: group.get("Icon").copied().unwrap_or_default().into(),
+            })
+        }).collect()
+    }
+
+    fn file_actions(id: &str, file: &Path) -> Option<(Entry, Vec<Action>)> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let lang = crate::openwith::language(|k| std::env::var(k).ok());
+        let entry = entry_named(id, &text, &lang)?;
+        let actions = actions_in(&text, &lang, entry.dbus);
+        Some((entry, actions))
+    }
+
+    fn action_entry(id: &str) -> Option<(PathBuf, Entry, Vec<Action>)> {
+        let file = entry_path(id)?;
+        let (entry, actions) = file_actions(id, &file)?;
+        Some((file, entry, actions))
+    }
+
+    // A generic "new" action can compose mail or create a document. Only
+    // use a window action the launcher lists explicitly, never its label.
+    fn new_window_action(actions: &[Action]) -> Option<usize> {
+        ["new-window", "NewWindow", "new_window", "new-empty-window"].iter()
+            .find_map(|id| actions.iter().position(|a| a.id.eq_ignore_ascii_case(id)))
+    }
+
+    pub(crate) fn launch_new_window(file: &Path) -> anyhow::Result<bool> {
+        let Some(id) = file.file_name().and_then(|s| s.to_str()) else { return Ok(false) };
+        let Some((mut entry, mut actions)) = file_actions(id, file) else { return Ok(false) };
+        let Some(i) = new_window_action(&actions) else { return Ok(false) };
+        let action = actions.remove(i);
+        entry.exec = action.exec;
+        launch_entry(file, &entry, Some(&action.id))?;
+        Ok(true)
+    }
+
+    pub(crate) fn actions(id: &str) -> Vec<Action> {
+        let mut actions = action_entry(id).map(|(_, _, actions)| actions).unwrap_or_default();
+        // The dock already has a New window row for this action.
+        if let Some(i) = new_window_action(&actions) { actions.remove(i); }
+        actions
+    }
+
+    pub(crate) fn launch_action(id: &str, key: &str) -> anyhow::Result<()> {
+        // Recheck the installed list at click time. The id passed back by
+        // the menu is never interpreted as an executable or argument string.
+        let (file, mut entry, actions) = action_entry(id).ok_or_else(|| anyhow::anyhow!("no application entry"))?;
+        let action = actions.into_iter().find(|a| a.id == key).ok_or_else(|| anyhow::anyhow!("unknown desktop action"))?;
+        entry.exec = action.exec;
+        launch_entry(&file, &entry, Some(key))
+    }
+
+    // Use the installed file's spelling even for a pin saved with a lower-case id.
+    // A timed-out activation may still open the window. Don't also run Exec in that case.
+    fn activate(entry: &Entry, file: &Path, files: &[PathBuf], action: Option<&str>) -> anyhow::Result<bool> {
+        if !entry.dbus { return Ok(false); }
+        let Some(name) = file.file_name().and_then(|s| s.to_str()).and_then(bus_name) else { return Ok(false) };
+        let path = format!("/{}", name.replace('.', "/").replace('-', "_"));
+        let mut args = crate::dbus::Writer::new();
+        let (method, signature) = if let Some(action) = action {
+            args.string(action);
+            args.array(1, |_| {});
+            ("ActivateAction", "sava{sv}")
+        } else if files.is_empty() {
+            ("Activate", "a{sv}")
+        } else {
+            args.array(4, |a| {
+                for path in files { a.string(&crate::fileactions::file_uri(path)); }
+            });
+            ("Open", "asa{sv}")
+        };
+        args.array(8, |_| {});
+        let request = || {
+            let mut bus = crate::dbus::SessionBus::connect()?;
+            let serial = bus.send_call(name, &path, "org.freedesktop.Application", method, Some(signature), &args.into_bytes())?;
+            match bus.wait_reply(serial) {
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(()),
+                reply => reply.map(|_| ()),
+            }
+        };
+        match request() {
+            Ok(()) => Ok(true),
+            Err(e) if entry.exec.is_empty() => Err(e.into()),
+            Err(_) => Ok(false),
+        }
+    }
+
+    pub(crate) fn activate_file(id: &str, file: &Path, text: &str, files: &[PathBuf]) -> anyhow::Result<bool> {
+        if text.contains("DBusActivatable") && let Some(entry) = entry_of(id, text) {
+            return activate(&entry, file, files, None);
+        }
+        Ok(false)
+    }
+
+    /// Starts a specific entry, including one pinned from a running window.
+    fn launch_in(dirs: &[PathBuf], id: &str) -> anyhow::Result<()> {
+        let (file, entry) = installed_entry_in(dirs, id)
+            .ok_or_else(|| anyhow::anyhow!("{id}: no application entry"))?;
+        launch_entry(&file, &entry, None)
+    }
+
+    fn launch_entry(file: &Path, entry: &Entry, action: Option<&str>) -> anyhow::Result<()> {
+        if activate(entry, file, &[], action)? { return Ok(()); }
         let argv = exec_argv(&entry.exec, &entry.icon, &entry.name, &file.to_string_lossy())
             .ok_or_else(|| anyhow::anyhow!("{}: empty Exec=", entry.id))?;
         spawn(&if entry.terminal { crate::shell::in_terminal(argv)? } else { argv }, &entry.folder)
+    }
+
+    /// Starts one application of the list.
+    pub fn launch(app: &App) -> anyhow::Result<()> {
+        launch_id(&app.id)
+    }
+
+    pub(crate) fn launch_id(id: &str) -> anyhow::Result<()> {
+        launch_in(&data_dirs(), id)
     }
 
     #[cfg(test)]
@@ -489,8 +810,63 @@ pub mod apps {
             d
         }
 
+        #[test]
+        fn another_window_uses_the_desktop_action_id_even_with_a_localized_name() {
+            let text = "[Desktop Entry]\nActions=new;new-private-window;NewWindow;new-window;\n\
+                [Desktop Action new]\nName=New Window\nExec=app --compose\n\
+                [Desktop Action new-private-window]\nName=Private\nExec=app --private\n\
+                [Desktop Action NewWindow]\nName=Fenêtre\nExec=app --other\n\
+                [Desktop Action new-window]\nName=Yeni pencere\n";
+            let actions = actions_in(text, "tr", true);
+            assert_eq!(new_window_action(&actions), Some(3));
+            assert_eq!(new_window_action(&actions[..2]), None);
+            assert_eq!(new_window_action(&actions_in(text, "tr", false)), Some(2));
+            assert_eq!(new_window_action(&actions_in(&text.replace("NewWindow;new-window;", ""), "tr", true)), None);
+        }
+
+        #[test]
+        fn the_dock_offers_only_listed_actions_in_order_with_local_names() {
+            let text = "[Desktop Entry]\nActions=private;new;missing;private;unnamed;bus;\n\
+                [Desktop Action new]\nName=New window\nExec=app --new\n\
+                [Desktop Action hidden]\nName=Other\nExec=other\n\
+                [Desktop Action private]\nName=Private\nName[tr]=Gizli\nIcon=private\nExec=app --private %U\n\
+                [Desktop Action unnamed]\nExec=none\n[Desktop Action bus]\nName=Settings\n";
+            let actions = actions_in(text, "tr_TR.UTF-8", false);
+            assert_eq!(actions.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Gizli", "New window"]);
+            assert_eq!(actions[0].icon, "private");
+            assert_eq!(actions[0].exec, "app --private %U");
+            let actions = actions_in(text, "C", true);
+            assert_eq!(actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["private", "new", "bus"]);
+            assert_eq!(actions[0].name, "Private");
+        }
+
         fn desktop(name: &str, exec: &str) -> String {
             format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n")
+        }
+
+        #[test]
+        fn recent_launchers_respect_visibility_overrides_and_the_thirty_day_limit() {
+            use std::{fs, time::Duration};
+            let root = scratch("recent-shortcuts");
+            let dirs = [root.join("user"), root.join("system")];
+            let [user, system] = dirs.each_ref().map(|d| d.join("applications"));
+            fs::create_dir_all(user.join("sub")).unwrap();
+            fs::create_dir_all(&system).unwrap();
+            let launcher = user.join("sub/editor.desktop");
+            fs::write(&launcher, desktop("Editor", "editor")).unwrap();
+            fs::write(system.join("sub-editor.desktop"), desktop("Old editor", "old")).unwrap();
+            fs::write(system.join("masked.desktop"), desktop("Masked", "masked")).unwrap();
+            fs::write(user.join("masked.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+            fs::write(user.join("helper.desktop"), desktop("Helper", "helper") + "NoDisplay=true\n").unwrap();
+            if let Ok(added) = launcher.metadata().unwrap().created() {
+                let found = recent_shortcuts_in(&dirs, added + Duration::from_secs(30 * 86_400 - 1));
+                assert_eq!(found, [(added.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), "Editor".into())]);
+                assert!(recent_shortcuts_in(&dirs, added + Duration::from_secs(30 * 86_400)).is_empty());
+                assert!(recent_shortcuts_in(&dirs, added - Duration::from_secs(1)).is_empty());
+            } else {
+                assert!(recent_shortcuts_in(&dirs, std::time::SystemTime::now()).is_empty());
+            }
+            let _ = fs::remove_dir_all(&root);
         }
 
         /// The list the app asks for is the desktop's own applications (the public call, over XDG's folders).
@@ -627,6 +1003,145 @@ pub mod apps {
             );
             assert_eq!(argv("app %%f", "", "", ""), ["app", "%f"], "%% is a percent, not a code");
             assert_eq!(argv("app --icon=%i", "appicon", "", ""), ["app", "--icon=%i"], "a two-argument code only whole");
+        }
+
+        #[test]
+        fn no_display_entries_identify_windows_without_appearing_in_start() {
+            use crate::dock::identity::{WindowIdentity, match_desktop};
+            let d = scratch("no-display");
+            let dirs = [d.join("user"), d.join("system")];
+            let [user, system] = dirs.each_ref().map(|dir| dir.join("applications"));
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::create_dir_all(&system).unwrap();
+            let id = "com.discord.libdiscord.desktop";
+            std::fs::write(user.join(id), desktop("Discord", "sunbird discord-phoenix")
+                + "Icon=com.discord.libdiscord\nStartupWMClass=com.discord.libdiscord\nNoDisplay=true\n").unwrap();
+            std::fs::write(system.join(id), desktop("Other", "other")).unwrap();
+            std::fs::write(user.join("removed.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+            std::fs::write(system.join("removed.desktop"), desktop("Removed", "other")).unwrap();
+            std::fs::write(user.join("missing.desktop"), desktop("Missing", "missing")
+                + "NoDisplay=true\nTryExec=/nonexistent/rf-missing\n").unwrap();
+            assert!(entries_in(&dirs).is_empty());
+            let apps = details_in(&dirs);
+            assert_eq!(apps.len(), 1);
+            for (app_id, wm_class) in [(Some("com.discord.libdiscord"), None), (None, Some("com.discord.libdiscord"))] {
+                let info = WindowIdentity { wm_instance: None, wm_class, app_id, exe: None };
+                let app = match_desktop(&apps, &info).unwrap();
+                assert_eq!((&*app.id, &*app.name, &*app.icon), (id, "Discord", "com.discord.libdiscord"));
+            }
+            let _ = std::fs::remove_dir_all(d);
+        }
+
+        #[test]
+        fn start_uses_localized_keywords_and_falls_back_to_the_generic_name() {
+            let text = desktop("Kate", "kate") + "GenericName=Text Editor\nKeywords=write;file;\n\
+                Keywords[de]=schreiben;\nKeywords[tr]=yazı;metin;\n[Desktop Action New]\nKeywords[tr]=wrong;\n";
+            let entry = entry_named("kate.desktop", &text, "tr_TR.UTF-8").unwrap();
+            assert_eq!(entry.name, "Kate");
+            assert_eq!(entry.search_terms, ["Text Editor", "yazı", "metin"]);
+            assert_eq!(entry_named("kate.desktop", &text, "en").unwrap().search_terms, ["Text Editor", "write", "file"]);
+        }
+
+        #[test]
+        fn desktop_visibility_follows_session_order() {
+            assert!(show_in("ubuntu:GNOME", Some("KDE;GNOME;"), None));
+            assert!(!show_in("ubuntu:GNOME", Some("GNOME;"), Some("ubuntu;")));
+            assert!(!show_in("KDE", None, Some("GNOME;KDE;")));
+            assert!(!show_in("", Some("GNOME;"), None));
+            assert!(show_in("", None, Some("KDE;")));
+            for invalid in ["a..b.desktop", "a.1b.desktop", "a/b.c.desktop", "a.b:c.desktop", "a.b"] {
+                assert!(bus_name(invalid).is_none());
+            }
+        }
+
+        #[test]
+        fn start_filters_the_menu_without_losing_an_installed_application() {
+            let d = scratch("start-desktops");
+            let apps = d.join("applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            std::fs::write(apps.join("foreign.desktop"), desktop("Other", "/bin/true") + "OnlyShowIn=TestForeignSession;\n").unwrap();
+            std::fs::write(apps.join("here.desktop"), desktop("Here", "/bin/true") + "NotShowIn=TestForeignSession;\n").unwrap();
+            let dirs = std::slice::from_ref(&d);
+            assert_eq!(entries_in(dirs).iter().map(|e| &*e.id).collect::<Vec<_>>(), ["here.desktop"]);
+            assert_eq!(details_in(dirs).len(), 2);
+            launch_in(dirs, "foreign.desktop").unwrap();
+            let _ = std::fs::remove_dir_all(d);
+        }
+
+        #[test]
+        fn start_includes_applications_with_only_a_bus_launcher() {
+            let text = "[Desktop Entry]\nType=Application\nName=Books\nDBusActivatable=true\n";
+            assert!(entry_of("org.example.Books.desktop", text).is_some());
+            assert!(entry_of("invalid.desktop", text).is_none());
+            assert!(entry_of("org.example.Books.desktop", &format!("{text}Hidden=true\n")).is_none());
+        }
+
+        #[test]
+        fn no_display_allows_an_explicit_relaunch_but_hidden_does_not() {
+            let d = scratch("no-display-launch");
+            let apps = d.join("applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            let app = App { name: "Probe".into(), id: "probe.desktop".into() };
+            let entry = desktop("Probe", "/bin/true") + "NoDisplay=true\n";
+            std::fs::write(apps.join(&app.id), &entry).unwrap();
+            launch_in(std::slice::from_ref(&d), &app.id).unwrap();
+            std::fs::write(apps.join(&app.id), entry + "Hidden=true\n").unwrap();
+            assert!(launch_in(std::slice::from_ref(&d), &app.id).is_err());
+            let _ = std::fs::remove_dir_all(d);
+        }
+
+        #[test]
+        fn app_details_carry_the_exec_icon_and_window_class() {
+            let d = scratch("details");
+            let apps = d.join("applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            std::fs::write(
+                apps.join("firefox.desktop"),
+                "[Desktop Entry]\nType=Application\nName=Firefox\nExec=/usr/bin/firefox %u\nIcon=firefox\nStartupWMClass=Firefox\n",
+            )
+            .unwrap();
+            let got = details_in(&[d.clone()]);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].id, "firefox.desktop");
+            assert_eq!(got[0].name, "Firefox");
+            assert_eq!(got[0].exec, "/usr/bin/firefox %u");
+            assert_eq!(got[0].icon, "firefox");
+            assert_eq!(got[0].wm_class.as_deref(), Some("Firefox"));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_desktop_entry_path_prefers_the_users_folder_and_matches_case_insensitively() {
+            let d = scratch("entry-path");
+            let (user, system) = (d.join("user").join("applications"), d.join("system").join("applications"));
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::create_dir_all(&system).unwrap();
+            std::fs::write(user.join("Firefox.Desktop"), desktop("Firefox", "/usr/bin/firefox")).unwrap();
+            std::fs::write(system.join("firefox.desktop"), desktop("Firefox system", "/usr/bin/firefox")).unwrap();
+            assert_eq!(entry_path_in(&[d.join("user"), d.join("system")], "firefox.desktop"), Some(user.join("Firefox.Desktop")));
+            assert_eq!(entry_path_in(&[d.join("system")], "FIREFOX.DESKTOP"), Some(system.join("firefox.desktop")));
+            assert_eq!(entry_path_in(&[d.join("user"), d.join("system")], "missing.desktop"), None);
+            assert_eq!(entry_path_in(&[d.join("user")], "../firefox.desktop"), None);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn launch_in_starts_the_program_of_the_desktop_entry() {
+            let d = scratch("launch-in");
+            let apps = d.join("applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            let mark = d.join("started");
+            std::fs::write(apps.join("probe.desktop"), desktop("Probe", &format!("/bin/sh -c \"echo hi > {}\" %U", mark.display()))).unwrap();
+            launch_in(&[d.clone()], "PROBE.desktop").unwrap();
+            for _ in 0..100 {
+                if std::fs::read_to_string(&mark).is_ok_and(|s| s == "hi\n") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(std::fs::read_to_string(&mark).unwrap(), "hi\n");
+            assert!(launch_in(&[d.clone()], "no.desktop").is_err());
+            let _ = std::fs::remove_dir_all(&d);
         }
 
         /// A program of the list really starts, detached, with the arguments its entry asks for.
@@ -1030,6 +1545,7 @@ pub mod dialogs {
     // GNOME, KDE Plasma, Xfce, Cinnamon, MATE and LXQt read at sign-in. It opens a window: with no tray icon on Linux yet, a start
     // in the background (`--background`, Windows') would leave nothing to see.
     const AUTOSTART_FILE: &str = "com.rustyfiles.linux.desktop";
+    const DOCK_AUTOSTART_FILE: &str = "com.rustyfiles.linux.dock.desktop";
 
     fn autostart_path() -> Option<PathBuf> {
         dirs::config_dir().map(|d| d.join("autostart").join(AUTOSTART_FILE))
@@ -1061,10 +1577,11 @@ pub mod dialogs {
         Some(quoted.replace('\\', "\\\\").replace('%', "%%"))
     }
 
-    fn autostart_entry(exe: &Path) -> anyhow::Result<String> {
+    fn autostart_entry(exe: &Path, dock: bool) -> anyhow::Result<String> {
+        let (name, args) = if dock { ("rustyfiles Dock", " --dock") } else { ("rustyfiles", "") };
         let exec = exec_arg(exe).ok_or_else(|| anyhow::anyhow!("the program's path cannot go in an autostart entry: {}", exe.display()))?;
         Ok(format!(
-            "[Desktop Entry]\nType=Application\nName=rustyfiles\nExec={exec}\nIcon=rustyfiles\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}{args}\nIcon=rustyfiles\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         ))
     }
 
@@ -1074,17 +1591,35 @@ pub mod dialogs {
     pub fn starts_with_windows_as(_name: &str) -> bool { false }
     pub fn set_start_with_windows(exe: &Path, on: bool) -> anyhow::Result<()> {
         let path = autostart_path().ok_or_else(|| anyhow::anyhow!("no configuration folder"))?;
+        write_autostart(path, exe, on, false)
+    }
+
+    /// Starting the Dock at sign-in must not open a file manager window or change the
+    /// separate "Open rustyfiles at sign-in" setting (#4875).
+    pub fn set_dock_autostart(on: bool) -> anyhow::Result<()> {
+        let config = dirs::config_dir().ok_or_else(|| anyhow::anyhow!("no configuration folder"))?;
+        // A portable test profile must not register itself for the user's next session.
+        if let Some(dir) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty())
+            && Path::new(&dir) != config.join("rustyfiles")
+        {
+            return Ok(());
+        }
+        let exe = crate::package::launch_path(&std::env::current_exe()?);
+        write_autostart(config.join("autostart").join(DOCK_AUTOSTART_FILE), &exe, on, true)
+    }
+
+    fn write_autostart(path: PathBuf, exe: &Path, on: bool, dock: bool) -> anyhow::Result<()> {
         if !on {
             return match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow::anyhow!("{}: {e}", path.display())),
                 _ => Ok(()),
             };
         }
-        let text = autostart_entry(exe)?;
+        let text = autostart_entry(exe, dock)?;
         let dir = path.parent().ok_or_else(|| anyhow::anyhow!("no autostart folder"))?;
         std::fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
         // (written beside it and renamed: a sign-in never reads half an entry)
-        let part = dir.join(format!(".{AUTOSTART_FILE}.part"));
+        let part = path.with_extension("desktop.part");
         std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path)).map_err(|e| {
             let _ = std::fs::remove_file(&part);
             anyhow::anyhow!("{}: {e}", path.display())
@@ -1105,8 +1640,32 @@ pub mod dialogs {
         }
 
         #[test]
+        fn dock_sign_in_does_not_change_the_file_manager_entry() {
+            let root = std::env::temp_dir().join(format!("rf-dock-sign-in-{}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let exe = Path::new("/opt/Test tools/rusty%files.AppImage");
+            let app = root.join(AUTOSTART_FILE);
+            let dock = root.join(DOCK_AUTOSTART_FILE);
+            write_autostart(app.clone(), exe, true, false).unwrap();
+            let original = std::fs::read_to_string(&app).unwrap();
+            assert!(!original.contains("--dock"));
+            write_autostart(dock.clone(), exe, true, true).unwrap();
+            let entry = std::fs::read_to_string(&dock).unwrap();
+            assert!(entry.contains("\nExec=\"/opt/Test tools/rusty%%files.AppImage\" --dock\n"));
+            assert!(autostart_is_on(&entry));
+            assert!(write_autostart(dock.clone(), Path::new("/bad\npath"), true, true).is_err());
+            assert_eq!(std::fs::read_to_string(&dock).unwrap(), entry);
+            write_autostart(dock.clone(), exe, false, true).unwrap();
+            write_autostart(dock.clone(), exe, false, true).unwrap();
+            assert!(!dock.exists());
+            assert_eq!(std::fs::read_to_string(&app).unwrap(), original);
+            std::fs::remove_file(app).unwrap();
+            std::fs::remove_dir(root).unwrap();
+        }
+
+        #[test]
         fn the_entry_says_whether_it_starts_the_app() {
-            let entry = autostart_entry(Path::new("/opt/rustyfiles/rustyfiles")).unwrap();
+            let entry = autostart_entry(Path::new("/opt/rustyfiles/rustyfiles"), false).unwrap();
             assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nExec=\"/opt/rustyfiles/rustyfiles\"\n"));
             assert!(autostart_is_on(&entry));
             assert!(!autostart_is_on(&entry.replace("X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-enabled=false")));
@@ -4186,9 +4745,24 @@ pub mod handover {
         send(app, message, &Limits { connect: limit, stall: limit, exit_wait: limit })
     }
 
+    /// A dock launched with a separate settings directory must never send
+    /// reload, quit or search requests to the user's everyday copy (#4875).
+    fn socket_name(app: &str, uid: u32, profile: Option<&std::path::Path>, normal: Option<&std::path::Path>) -> String {
+        use std::hash::{Hash, Hasher};
+        let Some(profile) = profile.filter(|p| !p.as_os_str().is_empty() && Some(*p) != normal) else {
+            return format!("{app}-{uid}.sock");
+        };
+        // Linux paths are case sensitive. Keep the name short for sockaddr_un.
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        profile.hash(&mut hash);
+        format!("{app}-{uid}-{:08x}.sock", hash.finish() as u32)
+    }
+
     fn socket_path(app: &str) -> PathBuf {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        dir.join(format!("{app}-{}.sock", unsafe { libc::getuid() }))
+        let profile = std::env::var_os("RUSTYFILES_CONFIG_DIR").map(PathBuf::from);
+        let normal = profile.as_ref().and_then(|_| dirs::config_dir()).map(|d| d.join("rustyfiles"));
+        dir.join(socket_name(app, unsafe { libc::getuid() }, profile.as_deref(), normal.as_deref()))
     }
 
     /// Held from the last look for a first instance until this one has its socket. The kernel lets go of it when the process ends, however
@@ -4321,6 +4895,20 @@ pub mod handover {
         use super::*;
 
         static TEST_GATE: Gate = Gate::new();
+
+        #[test]
+        fn settings_copies_control_only_their_own_dock() {
+            use std::path::Path;
+            let normal = Path::new("/home/user/.config/rustyfiles");
+            let name = |profile| socket_name("rustyfiles-dock", 123, profile, Some(normal));
+            assert_eq!(name(None), "rustyfiles-dock-123.sock");
+            assert_eq!(name(Some(normal)), name(None));
+            assert_eq!(name(Some(Path::new(""))), name(None));
+            let test = name(Some(Path::new("/tmp/Preview")));
+            assert_ne!(test, name(None));
+            assert_ne!(test, name(Some(Path::new("/tmp/preview"))));
+            assert_eq!(test, name(Some(Path::new("/tmp/Preview/"))));
+        }
 
         #[test]
         fn a_second_launch_is_handed_to_the_first() {
@@ -5361,6 +5949,7 @@ pub mod organize {
 }
 
 pub mod osver {
+    pub const WIN11_BUILD: u32 = 22000;
     pub const SYSTEM_BACKDROP_BUILD: u32 = 22621;
     pub fn build() -> u32 { 0 }
     pub fn is_win11() -> bool { false }
@@ -5724,6 +6313,22 @@ pub mod recycle {
             d
         }
 
+        #[test]
+        fn the_dock_bin_follows_the_first_delete_and_ignores_orphan_records() {
+            let d = scratch("dock");
+            let bin = Trash::new(d.join("Trash"));
+            assert_eq!(watch_dirs(&bin), vec![d.clone()]);
+            assert_eq!(has_item(&bin), Some(false));
+            let file = d.join("notes.txt");
+            std::fs::write(&file, "one").unwrap();
+            let saved = bin.trash(&[file]).pop().unwrap().1.unwrap();
+            assert_eq!(watch_dirs(&bin), vec![bin.info_dir(), bin.files_dir()]);
+            assert_eq!(has_item(&bin), Some(true));
+            std::fs::remove_file(saved).unwrap();
+            assert_eq!(has_item(&bin), Some(false));
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
         /// Issue 3183: the bin's page listed nothing and its delete did nothing on Linux, although
         /// the freedesktop trash was already there. The page now lists, deletes and empties it.
         #[test]
@@ -5913,8 +6518,39 @@ pub mod recycle {
         Ok(items.into_iter().max_by_key(|i| i.deleted_ms))
     }
 
+    // The first delete creates the home trash. Until then watch its parent
+    // without creating directories on behalf of the dock (#4875).
+    fn watch_dirs(bin: &Trash) -> Vec<PathBuf> {
+        let dirs = [bin.info_dir(), bin.files_dir()];
+        if dirs.iter().all(|d| d.is_dir()) { return Vec::from(dirs); }
+        [Some(bin.root()), bin.root().parent()].into_iter().flatten()
+            .find(|d| d.is_dir()).map(Path::to_path_buf).into_iter().collect()
+    }
+
+    pub fn existing_bin_dirs() -> Vec<PathBuf> {
+        trash().as_ref().map(watch_dirs).unwrap_or_default()
+    }
+
+    // Stop at one valid item. Listing the whole bin also measures every
+    // deleted directory recursively on each change and every 30 seconds.
+    fn has_item(bin: &Trash) -> Option<bool> {
+        let entries = match std::fs::read_dir(bin.info_dir()) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+            Err(_) => return None,
+        };
+        let files = bin.files_dir();
+        Some(entries.flatten().any(|e| {
+            let path = e.path();
+            path.extension().is_some_and(|s| s == "trashinfo")
+                && e.file_type().is_ok_and(|t| t.is_file())
+                && path.file_stem().is_some_and(|s| std::fs::symlink_metadata(files.join(s)).is_ok())
+                && std::fs::read_to_string(path).ok().and_then(|s| rf_core::freedesktop_trash::parse_trashinfo(&s)).is_some()
+        }))
+    }
+
     pub fn is_full() -> Option<bool> {
-        list().ok().map(|v| !v.is_empty())
+        trash().as_ref().map_or(Some(false), has_item)
     }
 
     /// Where the last read of the bin stands: only Windows' reader says.
@@ -6830,6 +7466,8 @@ pub mod single_instance {
 }
 
 pub mod sta {
+    // Each Linux launch already has a dedicated worker, independent of the icon queue (#4875).
+    pub use call as call_launch;
     pub fn run(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_drag(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_preview(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
@@ -6839,6 +7477,9 @@ pub mod sta {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = tx.send(f()); });
         rx.recv_timeout(limit).ok()
+    }
+    pub fn call_first<R: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        call(limit, f)
     }
 }
 
@@ -7246,9 +7887,18 @@ pub mod window {
     pub fn rect(_hwnd: isize) -> Option<([i32; 4], bool)> { None }
     pub fn place(_hwnd: isize, _r: [i32; 4]) {}
     pub fn place_quietly(_hwnd: isize, _r: [i32; 4]) {}
+    pub fn place_behind(_hwnd: isize, _behind: isize) {}
     pub fn other_window_at_cursor(_own: isize) -> bool { false }
     pub fn root_window_at(_own: isize, _x: i32, _y: i32) -> Option<(isize, (i32, i32))> { None }
-    pub fn is_minimized(_hwnd: isize) -> bool { false }
+    pub fn is_minimized(hwnd: isize) -> bool {
+        crate::tasklist::cached_window(hwnd).is_some_and(|w| w.minimized)
+    }
+    pub fn is_file_manager(hwnd: isize) -> bool {
+        let Some(w) = crate::tasklist::cached_window(hwnd) else { return false };
+        let id = crate::default_fm::DESKTOP_ID;
+        let matches = |s: &str| s.eq_ignore_ascii_case(id) || s.eq_ignore_ascii_case(id.trim_end_matches(".desktop"));
+        w.app_id.as_deref().is_some_and(matches) || w.wm_class.is_some_and(|(instance, class)| matches(&class) || matches(&instance))
+    }
     pub fn maximize(_hwnd: isize) {}
     pub fn set_min_size(_hwnd: isize, _size: Option<(u16, u16)>) {}
     pub fn set_app_id(_id: &str) {}
@@ -7267,7 +7917,9 @@ pub mod window {
     pub fn enable(_hwnd: isize) {}
     pub fn hand_foreground(_owner: isize) {}
     pub fn bring_to_front(_hwnd: isize) {}
-    pub fn bring_to_front_quietly(_hwnd: isize) {}
+    pub fn bring_to_front_quietly(hwnd: isize) {
+        crate::dock::panel::focus_popup(hwnd);
+    }
     pub fn is_foreground(_hwnd: isize) -> bool { true }
     pub fn screen_color(_hwnd: isize, _x: i32, _y0: i32, _y1: i32) -> Option<[u8; 3]> { None }
     pub fn describe(_hwnd: isize) -> String { String::new() }
@@ -7286,4 +7938,5 @@ pub mod window {
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}
     pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    pub fn cursor_pos() -> Option<(i32, i32)> { None }
 }

@@ -564,6 +564,24 @@ fn layout_unbounded(sources: &[Option<(i32, i32)>], room_w: f32) -> Layout {
 }
 
 impl Layout {
+    /// A platform with window titles but no compositor thumbnails needs only
+    /// the title and close button. Keep the hit areas in the same layout (#4875).
+    #[cfg(target_os = "linux")]
+    pub fn titles_only(mut self) -> Self {
+        self.pic_h.fill(0.);
+        self
+    }
+
+    /// Reserve just the buttons below a single title when the compositor
+    /// does not supply a picture. The close button must still fit (#4875).
+    #[cfg(target_os = "linux")]
+    pub fn title_controls(mut self, height: f32, room: f32) -> Self {
+        if self.grid.shown == 1 && self.size().1 + height <= room {
+            self.pic_h.fill(height);
+        }
+        self
+    }
+
     pub fn grid(&self) -> &Grid {
         &self.grid
     }
@@ -631,6 +649,20 @@ pub fn to_device(r: [f32; 4], scale: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn title_cards_keep_their_close_buttons_and_have_no_empty_picture() {
+        use super::*;
+        let one = layout(&[None], 800.).titles_only();
+        assert_eq!(one.size().1, 2. * (OUTER_PAD + CARD_PAD) + TITLE_H);
+        assert_eq!(one.card(0).picture[3], 0.);
+        let many = layout(&[None; 4], 310.).titles_only();
+        for i in 0..many.grid().shown {
+            let [x, y, w, h] = many.card(i).title;
+            assert!(y + h <= many.size().1);
+            assert_eq!(many.card_at((x + w - CLOSE_SIZE / 2., y + h / 2.)), Some(i));
+        }
+    }
 
     #[test]
     fn the_room_above_the_dock_follows_how_far_its_icons_grow() {

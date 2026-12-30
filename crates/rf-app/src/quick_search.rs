@@ -203,6 +203,12 @@ static APPS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static DIRTY_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static APPS_WATCHES: std::sync::OnceLock<Vec<rf_win::watch::DirWatch>> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "linux")]
+fn start_menu_program_dirs() -> Vec<PathBuf> {
+    rf_win::apps::application_dirs()
+}
+
+#[cfg(not(target_os = "linux"))]
 fn start_menu_program_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(d) = dirs::data_dir() {
@@ -255,7 +261,11 @@ fn invalidate_apps() {
 /// 3.4 s for an added shortcut, 3.9 s for a removed one), so the read made right after the change usually returns the old list, and
 /// a removed app stayed listed until `APPS_STALE`. The list is read again after these pauses (about 2.5, 5.5 and 14.5 s after the
 /// change); a read that finds the same list changes nothing.
+#[cfg(not(target_os = "linux"))]
 const START_MENU_REREADS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(3), Duration::from_secs(9)];
+// inotify tells us about the desktop files themselves. Recheck only once for a concurrent save.
+#[cfg(target_os = "linux")]
+const START_MENU_REREADS: [Duration; 1] = [Duration::from_millis(500)];
 
 /// Reads "All apps" and, when it differs from the list held, keeps it and tells the listeners.
 fn read_apps_once_more() {
@@ -335,7 +345,6 @@ fn apps_from_last_run() -> Option<Arc<Vec<rf_win::apps::App>>> {
 static APPS_LISTENERS: Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>> = Mutex::new(Vec::new());
 
 /// Told each time "All apps" was read again and differs, because a program's shortcut came or went.
-#[cfg(windows)]
 pub(crate) fn apps_changed() -> futures::channel::mpsc::UnboundedReceiver<()> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     APPS_LISTENERS.lock().unwrap().push(tx);
@@ -379,6 +388,26 @@ fn read_apps() -> anyhow::Result<Vec<rf_win::apps::App>> {
     read
 }
 
+// Only the listing worker reads desktop files. Keep the localized keywords alongside
+// the list so Start can match them without changing the names of the buttons (#4875).
+#[cfg(target_os = "linux")]
+static APP_TERMS: std::sync::LazyLock<Mutex<Arc<HashMap<String, Vec<String>>>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(target_os = "linux")]
+fn ask_shell_for_apps() -> anyhow::Result<Vec<rf_win::apps::App>> {
+    let mut terms = HashMap::new();
+    let mut list = Vec::new();
+    for (app, aliases) in rf_win::apps::search_list() {
+        if !aliases.is_empty() {
+            terms.insert(app.id.clone(), aliases.iter().map(|s| fold(s)).collect());
+        }
+        list.push(app);
+    }
+    *APP_TERMS.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(terms);
+    Ok(list)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn ask_shell_for_apps() -> anyhow::Result<Vec<rf_win::apps::App>> {
     if crate::background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
         let limit = Duration::from_secs(20);
@@ -581,7 +610,6 @@ fn now_secs() -> u64 {
 
 /// Reads the use counts from the file again at the next search. The dock calls it when its panel opens: the main app writes the same
 /// file, and a process that loaded it once would otherwise rank by what it saw at its own start.
-#[cfg(windows)]
 pub(crate) fn reload_usage() {
     USAGE.lock().unwrap().loaded = false;
 }
@@ -776,7 +804,6 @@ pub(crate) fn pick_points(weight: f64) -> i32 {
 }
 
 /// The key of the item that would be the best match for these weights, if any is: the heaviest from [`BEST_MIN`] on.
-#[cfg(any(windows, test))]
 fn best_key(weights: &HashMap<String, f64>) -> Option<&String> {
     weights.iter().filter(|(_, w)| **w >= BEST_MIN).max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.0.cmp(a.0))).map(|(k, _)| k)
 }
@@ -789,7 +816,6 @@ fn weights_for(query: &str) -> HashMap<String, f64> {
 
 /// Whether the item the picks speak for most, for this query, is a file or a folder: the dock's search gets its files a moment after
 /// the rest, and Enter in that moment must wait for them (the first row is about to change).
-#[cfg(windows)]
 pub(crate) fn best_is_a_file(query: &str) -> bool {
     best_key(&weights_for(query)).is_some_and(|k| k.starts_with("path:"))
 }
@@ -1247,7 +1273,6 @@ fn still_installed(id: &str, installed: &[rf_win::apps::App]) -> bool {
 }
 
 /// IDs and last use only. The Dock resolves these against its current list of installed apps.
-#[cfg(windows)]
 pub(crate) fn recent_app_ids() -> Vec<(u64, String)> {
     with_usage(|m| m.values().filter_map(|u| match &u.target {
         Target::App { id, .. } => Some((u.last, id.clone())),
@@ -1304,9 +1329,18 @@ fn app_score(id: &str, name: &str, q: &str) -> Option<i32> {
 /// The apps that match, `listed` before the shortcuts pinned to Start (`pinned`, issue 4730), so that with equal points the app comes
 /// first. A shortcut named as an app is left out: the app stands for it, as it does for a Start menu shortcut.
 fn app_items(listed: &[rf_win::apps::App], pinned: &[rf_win::apps::App], q: &str, lift: &impl Fn(&Target) -> i32) -> Vec<Item> {
+    #[cfg(target_os = "linux")]
+    let terms = APP_TERMS.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let found = |app: &rf_win::apps::App| {
         let t = Target::App { id: app.id.clone(), name: app.name.clone() };
-        let s = app_score(&app.id, &app.name, q)?;
+        let s = app_score(&app.id, &app.name, q);
+        #[cfg(target_os = "linux")]
+        let s = s.or_else(|| {
+            let aliases = terms.get(&app.id)?;
+            // Even an exact keyword comes after a prefix of the actual name.
+            aliases.iter().filter_map(|alias| score_folded(alias, q, false)).max().map(|v| v - 250)
+        });
+        let s = s?;
         Some(Item { score: s + lift(&t), title: app.name.clone(), detail: String::new(), section: Section::Apps, target: t })
     };
     let mut items: Vec<Item> = listed.iter().filter_map(found).collect();
@@ -3466,6 +3500,9 @@ mod tests {
     fn start_menu_program_dirs_include_user_and_system_programs() {
         let dirs = super::start_menu_program_dirs();
         assert!(!dirs.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(dirs.iter().all(|d| d.is_absolute() && d.ends_with("applications")));
+        #[cfg(not(target_os = "linux"))]
         assert!(dirs.iter().all(|d| d.ends_with(r"Microsoft\Windows\Start Menu\Programs")));
     }
 

@@ -46,6 +46,7 @@ fn locale_names(locale: &'static str) -> Option<&'static LocaleNames> {
     *kept.entry(locale).or_insert_with(|| read_locale_names(locale).map(|n| &*Box::leak(Box::new(n))))
 }
 
+#[cfg(windows)]
 fn read_locale_names(locale: &str) -> Option<LocaleNames> {
     use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SABBREVDAYNAME1, LOCALE_SDAYNAME1, LOCALE_SMONTHNAME1, LOCALE_SSHORTESTDAYNAME1};
     let name: Vec<u16> = locale.encode_utf16().chain(std::iter::once(0)).collect();
@@ -62,7 +63,13 @@ fn read_locale_names(locale: &str) -> Option<LocaleNames> {
     Some(LocaleNames { months: months.try_into().ok()?, days: days.try_into().ok()?, short: short.try_into().ok()? })
 }
 
+#[cfg(not(windows))]
+fn read_locale_names(_locale: &str) -> Option<LocaleNames> {
+    None
+}
+
 /// The word with its first letter in capitals (Windows gives Russian months and days in lower case; the panel shows them alone).
+#[cfg(windows)]
 fn capital(word: &str) -> String {
     let mut c = word.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -70,6 +77,7 @@ fn capital(word: &str) -> String {
 
 /// Today's long date in a locale's own words and order, as Windows writes it with the weekday in front ("воскресенье, 13 декабря
 /// 2026"): the month takes the form the language uses inside a date (Russian's genitive), which a name from a table would not.
+#[cfg(windows)]
 fn locale_long_date(d: Date, locale: &str) -> Option<String> {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx};
@@ -81,6 +89,11 @@ fn locale_long_date(d: Date, locale: &str) -> Option<String> {
         GetDateFormatEx(windows::core::PCWSTR(name.as_ptr()), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), windows::core::PCWSTR(format.as_ptr()), Some(&mut buf), windows::core::PCWSTR::null())
     };
     (n > 1).then(|| capital(&String::from_utf16_lossy(&buf[..n as usize - 1])))
+}
+
+#[cfg(not(windows))]
+fn locale_long_date(_d: Date, _locale: &str) -> Option<String> {
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,11 +319,34 @@ pub struct LocalizedLabels {
     month_title: String,
     long_date: String,
     weekdays: [String; 7],
+    #[cfg(target_os = "linux")]
+    linux: Option<super::calendar_locale::Names>,
 }
 
 impl LocalizedLabels {
+    /// The Linux locale may require reading a language file. Load it off the UI thread (#2350).
+    #[cfg(target_os = "linux")]
+    pub fn for_linux(lang: CalendarLocale) -> Self {
+        let Some(names) = super::calendar_locale::Names::load(lang) else { return Self::default() };
+        Self { lang: Some(lang), weekdays: names.weekdays(), linux: Some(names), ..Self::default() }
+    }
+
     pub fn update(&mut self, lang: CalendarLocale, year: i32, month: u8, today: Date) {
+        #[cfg(target_os = "linux")]
+        if let Some(names) = &self.linux && self.lang == Some(lang) {
+            if self.month_key != Some((year, month)) {
+                self.month_title = names.title(year, month);
+                self.month_key = Some((year, month));
+            }
+            if self.date_key != Some(today) {
+                self.long_date = names.date(today);
+                self.date_key = Some(today);
+            }
+            return;
+        }
         if self.lang != Some(lang) {
+            #[cfg(target_os = "linux")]
+            { self.linux = None; }
             self.weekdays = std::array::from_fn(|weekday| {
                 windows_weekday_short(lang, weekday as u8)
                     .unwrap_or_else(|| day_short(weekday as u8, fallback_lang(lang)).to_owned())
@@ -346,10 +382,13 @@ impl LocalizedLabels {
 fn fallback_lang(lang: CalendarLocale) -> Lang {
     match lang {
         CalendarLocale::Turkish => Lang::Tr,
+        #[cfg(target_os = "linux")]
+        CalendarLocale::Named("es-ES" | "es-419") => Lang::Es,
         CalendarLocale::English | CalendarLocale::System | CalendarLocale::Named(_) => Lang::En,
     }
 }
 
+#[cfg(windows)]
 fn windows_locale_name(lang: CalendarLocale) -> (Vec<u16>, bool) {
     let name = match lang {
         CalendarLocale::Turkish => "tr-TR",
@@ -360,6 +399,7 @@ fn windows_locale_name(lang: CalendarLocale) -> (Vec<u16>, bool) {
     (name.encode_utf16().chain(std::iter::once(0)).collect(), false)
 }
 
+#[cfg(windows)]
 fn windows_date(
     date: Date,
     lang: CalendarLocale,
@@ -383,17 +423,20 @@ fn windows_date(
     (written > 1).then(|| String::from_utf16_lossy(&buffer[..written as usize - 1]))
 }
 
+#[cfg(windows)]
 fn windows_month_title(year: i32, month: u8, lang: CalendarLocale) -> Option<String> {
     use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, LOCALE_SYEARMONTH};
     let pattern = windows_locale_text(lang, LOCALE_SYEARMONTH)?;
     windows_date(Date { year, month, day: 1 }, lang, ENUM_DATE_FORMATS_FLAGS(0), Some(&pattern))
 }
 
+#[cfg(windows)]
 fn windows_long_date(date: Date, lang: CalendarLocale) -> Option<String> {
     use windows::Win32::Globalization::DATE_LONGDATE;
     windows_date(date, lang, DATE_LONGDATE, None)
 }
 
+#[cfg(windows)]
 fn windows_weekday_short(lang: CalendarLocale, weekday: u8) -> Option<String> {
     use windows::Win32::Globalization::{LOCALE_SABBREVDAYNAME1, LOCALE_SSHORTESTDAYNAME1};
     let offset = u32::from(weekday % 7);
@@ -405,6 +448,7 @@ fn windows_weekday_short(lang: CalendarLocale, weekday: u8) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
 fn windows_locale_text(lang: CalendarLocale, kind: u32) -> Option<String> {
     use windows::Win32::Globalization::GetLocaleInfoEx;
     use windows::core::PCWSTR;
@@ -413,6 +457,21 @@ fn windows_locale_text(lang: CalendarLocale, kind: u32) -> Option<String> {
     let mut buffer = [0u16; 128];
     let length = unsafe { GetLocaleInfoEx(locale, kind, Some(&mut buffer)) };
     (length > 1).then(|| String::from_utf16_lossy(&buffer[..length as usize - 1]))
+}
+
+#[cfg(not(windows))]
+fn windows_month_title(_year: i32, _month: u8, _lang: CalendarLocale) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn windows_long_date(_date: Date, _lang: CalendarLocale) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn windows_weekday_short(_lang: CalendarLocale, _weekday: u8) -> Option<String> {
+    None
 }
 
 // ------------------------------------------------------------------ the keyboard
@@ -462,6 +521,7 @@ pub fn key_target(chosen: Date, key: Key, today: Date) -> Date {
 
 /// The user's first day of the week: 0 Monday .. 6 Sunday (`LOCALE_IFIRSTDAYOFWEEK` of the user's locale). Monday when it cannot be
 /// read.
+#[cfg(windows)]
 pub fn first_day_of_week() -> u8 {
     use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
     use windows::core::PCWSTR;
@@ -469,6 +529,11 @@ pub fn first_day_of_week() -> u8 {
     // (LOCALE_NAME_USER_DEFAULT is a null name)
     let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut buf)) };
     if n > 1 { parse_first_dow(&crate::wide::from_wide(&buf)) } else { 0 }
+}
+
+#[cfg(not(windows))]
+pub fn first_day_of_week() -> u8 {
+    0
 }
 
 /// The short pattern with seconds in it: `H:mm` becomes `H:mm:ss`, `h:mm tt` becomes `h:mm:ss tt`, `HH.mm` becomes `HH.mm.ss` (the
@@ -485,16 +550,23 @@ pub fn with_seconds(pattern: &str) -> String {
     format!("{}{sep}ss{}", &pattern[..end], &pattern[end..])
 }
 
+#[cfg(windows)]
 fn locale_text(lctype: u32) -> String {
     windows_locale_text(CalendarLocale::System, lctype).unwrap_or_default()
 }
 
 /// The user's long time pattern (with seconds: `HH:mm:ss`, `h:mm:ss tt`), for the clock in the panel. When the locale's long pattern
 /// has no seconds, the short pattern with `:ss` added ([`with_seconds`]), so a 12-hour clock stays a 12-hour clock.
+#[cfg(windows)]
 pub fn long_time_pattern() -> String {
     use windows::Win32::Globalization::{LOCALE_SSHORTTIME, LOCALE_STIMEFORMAT};
     let long = locale_text(LOCALE_STIMEFORMAT);
     if long.contains('s') { long } else { with_seconds(&locale_text(LOCALE_SSHORTTIME)) }
+}
+
+#[cfg(not(windows))]
+pub fn long_time_pattern() -> String {
+    "HH:mm:ss".to_string()
 }
 
 /// Today's date by the local clock, held inside the panel's years.
@@ -708,12 +780,15 @@ mod tests {
         assert_eq!(long_date(d(2026, 11, 12), Lang::Tr), "12 Kasım 2026 Perşembe");
         assert_eq!(long_date(d(2026, 11, 12), Lang::En), "Thursday, November 12, 2026");
         // any other language: Windows' own names for it, with the month as the language writes it inside a date (issue 2350)
-        let ru = Lang::Locale("ru");
-        assert_eq!(month_name(12, ru), "Декабрь");
-        assert_eq!(day_name(0, ru), "Понедельник");
-        assert_eq!(day_short(6, ru), "Вс");
-        assert_eq!(month_title(2026, 12, ru), "Декабрь 2026");
-        assert_eq!(long_date(d(2026, 12, 13), ru), "Воскресенье, 13 декабря 2026");
+        #[cfg(windows)]
+        {
+            let ru = Lang::Locale("ru");
+            assert_eq!(month_name(12, ru), "Декабрь");
+            assert_eq!(day_name(0, ru), "Понедельник");
+            assert_eq!(day_short(6, ru), "Вс");
+            assert_eq!(month_title(2026, 12, ru), "Декабрь 2026");
+            assert_eq!(long_date(d(2026, 12, 13), ru), "Воскресенье, 13 декабря 2026");
+        }
         // a locale Windows does not know: the English names
         assert_eq!(month_name(12, Lang::Locale("zz-nowhere")), "December");
         assert_eq!(long_date(d(2024, 2, 29), Lang::En), "Thursday, February 29, 2024");
@@ -722,6 +797,7 @@ mod tests {
         assert_eq!(day_short(6, Lang::Es), "Do");
     }
 
+    #[cfg(windows)]
     #[test]
     fn localized_labels_follow_windows_grammar_and_refresh_for_the_selected_month() {
         let mut labels = LocalizedLabels::default();

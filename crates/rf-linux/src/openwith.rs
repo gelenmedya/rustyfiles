@@ -517,6 +517,11 @@ pub(crate) struct MimeApps {
 }
 
 impl MimeApps {
+    // Plasma pins can point to the current browser or file manager instead of a desktop id (#4875).
+    pub(crate) fn desktop_defaults() -> HashMap<String, Vec<String>> {
+        Self::read(&Dirs::from_env(), &Aliases::default()).default
+    }
+
     fn read(dirs: &Dirs, aliases: &Aliases) -> MimeApps {
         let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(str::to_lowercase).collect();
         let mut files: Vec<PathBuf> = Vec::new();

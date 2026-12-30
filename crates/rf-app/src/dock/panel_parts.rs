@@ -68,6 +68,19 @@ pub fn round_button(id: impl Into<ElementId>, icon: L, size: f32, look: &Look, f
 /// process does not start itself) is given the right to take the foreground, or it would open behind a maximised window that is in
 /// front again the moment the panel is gone (`StartView::let_it_come_forward` has the whole reason).
 pub fn open_uri(uri: &'static str) {
+    #[cfg(target_os = "linux")]
+    if uri.starts_with("ms-settings:") {
+        if !rf_win::dock::desktop::has_page(uri) {
+            super::actions::run_rustyfiles(super::actions::settings_args());
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Err(e) = rf_win::dock::desktop::open_page(uri) {
+                log::warn!("dock: could not open desktop settings: {e:#}");
+            }
+        });
+        return;
+    }
     rf_win::look::win::allow_any_foreground();
     std::thread::spawn(move || {
         open_now(&format!("dock panel: cannot open {uri}"), move || rf_win::shell::open(Path::new(uri)));

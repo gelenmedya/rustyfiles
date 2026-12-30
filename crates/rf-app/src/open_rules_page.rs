@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn a_lists_line_says_what_a_double_click_does() {
         crate::dock_page::while_turkish(|| {
-            assert_eq!(rule_line(&rule(&["dll"], &[r"C:\t\dnSpy.exe", r"C:\t\ghidraRun.bat"], true)), "Çift tıklama: dnSpy");
+            assert_eq!(rule_line(&rule(&["dll"], &["C:/t/dnSpy.exe", "C:/t/ghidraRun.bat"], true)), "Çift tıklama: dnSpy");
             assert!(rule_line(&rule(&["exe"], &[r"C:\t\ghidraRun.bat"], false)).starts_with("Çift tıklama Windows'un varsayılanıyla açar"));
             assert!(rule_line(&rule(&["dll"], &[], true)).starts_with("Henüz program yok"));
         });

@@ -43,10 +43,15 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     let n = network::subscribe(move |s| {
         let _ = to_net.unbounded_send(Event::Network(s.clone()));
     });
+    // Linux reports the first reading asynchronously. Follow hot-plugged
+    // batteries too, without probing sysfs on the UI thread.
+    #[cfg(target_os = "linux")]
+    let battery = rf_win::sysstatus::power::BatterySnapshot::default();
+    #[cfg(not(target_os = "linux"))]
     let battery = rf_win::sysstatus::power::read();
     let laptop = battery.present;
     let mut subs = vec![a, n];
-    if laptop {
+    if laptop || cfg!(target_os = "linux") {
         let to_power = tx.clone();
         subs.push(rf_win::sysstatus::power::subscribe(move |b| {
             let _ = to_power.unbounded_send(Event::Power(b));
@@ -54,7 +59,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     }
     cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, _subs: subs });
     // fallback poll every 30 s in case firmware delays updating BatteryFlag without another power event
-    if laptop {
+    if laptop && !cfg!(target_os = "linux") {
         let right = right.clone();
         cx.spawn(async move |cx| {
             loop {
@@ -90,6 +95,15 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn refresh(cx: &App) {
+    if let Some(state) = cx.try_global::<SysState>() {
+        for subscription in &state._subs {
+            subscription.refresh();
+        }
+    }
 }
 
 pub fn audio(cx: &App) -> Option<AudioSnapshot> {

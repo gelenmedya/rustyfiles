@@ -117,7 +117,7 @@ fn has_slot(id: PanelId, cx: &App) -> bool {
 
 /// Makes the window of a panel, hidden. False when it cannot be made now (no monitor yet, the island's glass is not there). Does
 /// nothing, and says true, when the panel is already made.
-fn create(id: PanelId, cx: &mut App) -> bool {
+pub(super) fn create(id: PanelId, cx: &mut App) -> bool {
     if has_slot(id, cx) {
         return true;
     }
@@ -147,7 +147,7 @@ fn create(id: PanelId, cx: &mut App) -> bool {
 }
 
 fn hwnd_of<V: Render + 'static>(handle: &WindowHandle<V>, cx: &mut App) -> isize {
-    handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).unwrap_or(0)
+    handle.update(cx, |_, window, _| crate::dock::popup_win::hwnd_of(window)).unwrap_or(0)
 }
 
 fn register(id: PanelId, island: Rc<RefCell<IslandGlass>>, window: WindowId, hwnd: isize, hooks: Rc<dyn Hooks>, cx: &mut App) -> bool {
@@ -171,6 +171,17 @@ pub fn toggle_calendar_on(mon: MonId, cx: &mut App) {
 
 /// The bell's click on this monitor's dock: opens the notifications there, closes them when they are the open panel there.
 pub fn toggle_notifications_on(mon: MonId, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = mon;
+        super::close(super::CloseCause::Button, cx);
+        cx.background_spawn(async {
+            if let Err(e) = rf_win::dock::desktop::show_notifications() {
+                log::warn!("dock: cannot show notifications: {e}");
+            }
+        }).detach();
+    }
+    #[cfg(not(target_os = "linux"))]
     toggle_made(NOTIFICATIONS, mon, cx);
 }
 

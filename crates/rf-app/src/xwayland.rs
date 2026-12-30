@@ -56,6 +56,22 @@ pub(crate) fn open_on_x11(start: WindowStart, bounds: Option<WindowBounds>, cx: 
     true
 }
 
+/// GNOME's compositor does not expose layer-shell. A regular Wayland window cannot
+/// reserve an edge. Choose XWayland for this dock only, before any windows are made.
+pub(super) fn dock_application(app: gpui::Application) -> gpui::Application {
+    let app = if let Some(x11) = x11_of(&GraphicalEnvironment::detect())
+        && rf_win::tasklist::dock_needs_xwayland()
+    {
+        log::info!("dock: layer-shell unavailable, using XWayland");
+        app.with_windowing(WindowingRequest::Windowed(x11))
+    } else {
+        app
+    };
+    rf_win::dock::system::prepare_x11();
+    rf_win::dock::desktop::prepare();
+    app
+}
+
 /// The environment of the session's X server, when `env` is a Wayland session that has one.
 fn x11_of(env: &GraphicalEnvironment) -> Option<GraphicalEnvironment> {
     let set = |v: &Option<std::ffi::OsString>| v.as_ref().is_some_and(|v| !v.is_empty());

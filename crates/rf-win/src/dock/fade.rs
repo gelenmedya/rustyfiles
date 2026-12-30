@@ -1,11 +1,14 @@
 //! A pop-up's opacity as a whole (the dock's hover preview fades in and out with it): the window is made a layered one and Windows
 //! blends everything it shows, what the app draws and what DWM draws into it alike, at the given strength.
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{COLORREF, HWND};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, IsWindowVisible, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED};
 
 /// Shows the whole window at `alpha` of 255. The window becomes a layered one the first time (it stays one: a layered window at 255
 /// looks as it did before).
+#[cfg(windows)]
 pub fn set_alpha(hwnd: isize, alpha: u8) {
     let h = HWND(hwnd as *mut _);
     unsafe {
@@ -18,6 +21,7 @@ pub fn set_alpha(hwnd: isize, alpha: u8) {
 }
 
 /// The window is on the screen (shown, whatever its opacity).
+#[cfg(windows)]
 pub fn is_visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(HWND(hwnd as *mut _)).as_bool() }
 }

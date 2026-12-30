@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
-use rf_win::dock::panel::{self as geo, CloseCause};
+use rf_win::dock::panel::CloseCause;
 
 use super::panel_parts::Look;
 use crate::glass_watch::{self, PopupGlass};
@@ -111,7 +111,7 @@ impl EjectView {
             }
         });
         EjectView {
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -254,10 +254,7 @@ impl Render for EjectView {
         let look = Look::of(pal);
         let grown = super::grow_host::view_frame(super::panel::EJECT, window, cx);
         let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
-        let frame = match (self.anim, grown) {
-            (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
-            (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
-        };
+        let (frame, surface) = super::grow_view::panel_frame(super::panel::EJECT, self.anim, grown.is_some(), window, cx);
         if !frame.done || grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
@@ -317,7 +314,6 @@ impl Render for EjectView {
             .relative()
             .size_full()
             .when_some(font, |d, f| d.font_family(f))
-            .when(grown.is_none(), |d| d.bg(fill))
             .children(grown.map(|g| super::grow_view::wash(&g, fill)))
             .children(grown.and_then(|g| super::grow_view::hairline(&g, look.pal)))
             .text_color(text)
@@ -333,7 +329,7 @@ impl Render for EjectView {
                 Some(g) => super::grow_view::body(&g, body).into_any_element(),
                 None => body.into_any_element(),
             })
-            .into_any_element()
+            .map(|d| surface.draw(d, fill))
     }
 }
 

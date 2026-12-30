@@ -51,8 +51,9 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
         v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
-    let quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();
-    note_choices(cc_model::PARTS.into_iter().map(|key| cc_model::part_name(key, words)).chain(Quick::ALL.into_iter().map(|q| q.name(words))));
+    let buttons = Quick::ALL.into_iter();
+    let quick: Vec<AnyElement> = buttons.clone().map(|q| chip(q.key(), q.name(words))).collect();
+    note_choices(cc_model::PARTS.into_iter().map(|key| cc_model::part_name(key, words)).chain(buttons.map(|q| q.name(words))));
     let inner = v_flex()
         .child(card_body(p, L::SlidersHorizontal, t!("Denetim merkezinde gösterilenler").into(), Some(desc().into()), None))
         .child(group(t!("Kartlar ve döşemeler"), parts))

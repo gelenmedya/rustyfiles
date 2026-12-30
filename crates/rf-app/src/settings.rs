@@ -353,6 +353,13 @@ pub fn hide_names(s: &Settings) -> Vec<String> {
     if s.hide_names { rf_core::entry::name_patterns(&s.hide_name_list) } else { Vec::new() }
 }
 
+// Opening Settings can itself save a preference. When the switch stayed off,
+// a Linux dock started with --dock belongs to this one run and must not be
+// stopped by that save. It already watches the settings file (#4875).
+fn sync_dock_on_save(before: &Settings, after: &Settings) -> bool {
+    !cfg!(target_os = "linux") || crate::dock::parts::host_wanted(before) || crate::dock::parts::host_wanted(after)
+}
+
 /// Mutates the global settings, applies side effects, saves in the background and refreshes windows.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let old = cx.global::<Settings>().clone();
@@ -392,13 +399,22 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack || s.theme_folder != old.theme_folder;
     let theme_changed = s.theme != old.theme;
+    #[cfg(target_os = "linux")]
+    let dock_changed = s.dock_enabled != old.dock_enabled && !crate::background::side_process();
+    let sync_dock = sync_dock_on_save(&old, &s);
     s.save_in_background(move |s| {
+        #[cfg(target_os = "linux")]
+        if dock_changed && let Err(e) = rf_win::dialogs::set_dock_autostart(s.dock_enabled) {
+            log::warn!("dock: could not change the sign-in entry: {e}");
+        }
         // after the save, or DirectLook reads the old value (two tray icons once background mode was turned on)
         if directlook_reload {
             crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
         }
         // after the save: the dock process reads the file when it is told to reload
-        crate::dock::control::sync_process(s);
+        if sync_dock {
+            crate::dock::control::sync_process(s);
+        }
     });
     // (Ferry follows its settings: started, stopped, started anew, or shown to others differently)
     crate::ferry::apply(cx);
@@ -453,15 +469,18 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     crate::addon_look::refresh(cx);
     cx.refresh_windows();
     let mine = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
+    let sync_dock = sync_dock_on_save(&old, cx.global::<Settings>());
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
         // a later step has its own timer: only the last one writes
         if SERIAL.load(Ordering::Relaxed) == mine {
             cx.update(|cx| {
                 let snapshot = cx.global::<Settings>().clone();
-                snapshot.save_in_background(|snapshot| {
+                snapshot.save_in_background(move |snapshot| {
                     // the running dock takes the look from the file: tell it, or it hears of a slider only at its next look at the file
-                    crate::dock::control::sync_process(snapshot);
+                    if sync_dock {
+                        crate::dock::control::sync_process(snapshot);
+                    }
                 });
             });
         }
@@ -477,6 +496,18 @@ pub fn starts_rename_after_create(s: &Settings) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_settings_leaves_a_one_off_dock_running_until_its_switch_is_turned_off() {
+        let off = Settings::default();
+        let changed = Settings { dock_clock_seconds: true, ..off.clone() };
+        let on = Settings { dock_enabled: true, ..off.clone() };
+        assert!(!super::sync_dock_on_save(&off, &changed));
+        assert!(super::sync_dock_on_save(&off, &on));
+        assert!(super::sync_dock_on_save(&on, &on));
+        assert!(super::sync_dock_on_save(&on, &off));
+    }
+
     /// A switch pressed again before its window is drawn anew still shows the old value: every press has to count.
     #[test]
     fn every_press_on_a_switch_counts_also_before_the_window_is_drawn_again() {

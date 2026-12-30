@@ -244,6 +244,11 @@ pub fn band_is_thin(cx: &App) -> bool {
 /// band follows them alone). Asked before the thin dock has started (the host sets its first band earlier), the answer is the settings'
 /// too, so that the first band is the one that stays and no window is moved twice at the dock's start.
 pub fn band_is_thin_on(_mon: MonId, cx: &App) -> bool {
+    // Keep maximised content clear on compositors that omit window geometry. Changing the exclusive zone
+    // on hover would also resize a maximised window under the pointer (#4875).
+    if cfg!(target_os = "linux") {
+        return window_titles();
+    }
     match cx.try_global::<ThinHost>() {
         Some(h) => h.enabled,
         None => cx.try_global::<Settings>().is_some_and(thin_wanted),
@@ -525,6 +530,9 @@ pub fn pointer_on_island(mon: MonId, cx: &mut App) {
     let Some(h) = me(cx) else { return };
     let Some(m) = h.mon_mut(mon) else { return };
     if m.model.needs_polling() && !m.model.inputs.near {
+        #[cfg(target_os = "linux")]
+        cx.defer(|cx| { let _ = poll(cx); });
+        #[cfg(not(target_os = "linux"))]
         let _ = poll(cx);
     }
 }
@@ -630,6 +638,10 @@ fn apply_maximized(seen: Vec<(MonId, bool, bool, bool)>, cx: &mut App) -> bool {
         }
     }
     if !changed.is_empty() || was_initial {
+        #[cfg(target_os = "linux")]
+        if cx.try_global::<Settings>().is_some_and(|s| s.dock_maximized_backdrop.is_on()) {
+            cx.refresh_windows();
+        }
         if !changed.is_empty() && thin_on {
             sync_poller(cx);
             for id in changed {
@@ -681,7 +693,10 @@ pub(super) fn sync_poller(cx: &mut App) {
 
 /// One look at the cursor and at what is open. Gives the time to the next look (ms); `None`: nothing more to look at.
 fn poll(cx: &mut App) -> Option<u64> {
-    let pointer = zoomwatch::pointer().map(|(x, y, down)| { let (lx, ly) = host::logical_point((x, y), host::dock_edge(cx)); (lx, ly, down) });
+    let pointer = zoomwatch::pointer();
+    #[cfg(target_os = "linux")]
+    let pointer = if super::linux::local_pointer() { host::island_pointer(cx) } else { pointer };
+    let pointer = pointer.map(|(x, y, down)| { let (lx, ly) = host::logical_point((x, y), host::dock_edge(cx)); (lx, ly, down) });
     let open = open_anything(cx);
     let active = host::active(cx);
     let h = me(cx)?;

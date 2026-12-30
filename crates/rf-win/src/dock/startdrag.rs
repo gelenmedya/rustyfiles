@@ -29,10 +29,15 @@ use crate::apps::App;
 
 /// How far the pointer must move from the press before it is a drag: Windows' own drag distance (`SM_CXDRAG`, `SM_CYDRAG`, 4 px by
 /// default, in device px), at least 1.
+#[cfg(windows)]
 pub fn drag_distance() -> (i32, i32) {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
     let (x, y) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
     (x.max(1), y.max(1))
+}
+#[cfg(not(windows))]
+pub fn drag_distance() -> (i32, i32) {
+    (4, 4)
 }
 
 /// Whether a press that has moved by (`dx`, `dy`) is a drag and not a click. `limit` is the drag distance in the same unit as the
@@ -707,6 +712,7 @@ fn ini_text(bytes: &[u8]) -> String {
 }
 
 /// A resource string reference (`@file,-id`) as text, by the shell's own loader. No COM, any thread.
+#[cfg(windows)]
 fn resolve_resource(reference: &str) -> Option<String> {
     use windows::Win32::UI::Shell::SHLoadIndirectString;
     use windows::core::PCWSTR;
@@ -714,6 +720,10 @@ fn resolve_resource(reference: &str) -> Option<String> {
     let mut buf = [0u16; 260];
     unsafe { SHLoadIndirectString(PCWSTR(from.as_ptr()), &mut buf, None).ok()? };
     Some(crate::wide::from_wide(&buf)).filter(|s| !s.is_empty())
+}
+#[cfg(not(windows))]
+fn resolve_resource(_reference: &str) -> Option<String> {
+    None
 }
 
 fn collect_shortcuts(dir: &Path, depth: u32, out: &mut Vec<Listed>) {
@@ -770,6 +780,11 @@ fn shortcut_files() -> Vec<Listed> {
 /// carried by none or by several is settled by the target each shortcut starts (issue 2889). Reads the disk and may ask the
 /// shell: a worker thread.
 pub fn shortcut_of(app: &App) -> Option<PathBuf> {
+    // The XDG entry id already identifies the launcher. A .lnk search cannot improve it.
+    #[cfg(target_os = "linux")]
+    if super::ownpins::is_desktop_id(Path::new(&app.id)) {
+        return None;
+    }
     // (a pinned shortcut is its own, not one of the Start menu with the same name: issue 4730)
     if let Some(link) = super::startpins::own_link(&app.id) {
         return Some(link);
@@ -870,6 +885,10 @@ pub fn sweep(root: &Path, older_than: Duration) -> usize {
 /// Start-menu shortcut when it has one (read on the shell thread), else its program as the shell names it. `None` when nothing can start
 /// it again (a pin that does nothing is no pin). Blocks (COM, the shell): a worker thread.
 pub fn dock_pin_of(app: &App, shortcut: Option<&Path>) -> Option<PinnedApp> {
+    #[cfg(target_os = "linux")]
+    if super::ownpins::is_desktop_id(Path::new(&app.id)) {
+        return Some(super::pins::pin_from_desktop_entry(app));
+    }
     if looks_packaged(&app.id) {
         return Some(PinnedApp {
             name: app.name.clone(),
@@ -898,8 +917,16 @@ pub fn dock_pin_of(app: &App, shortcut: Option<&Path>) -> Option<PinnedApp> {
 /// The dock app the pin file's own matching rules (`PinFile::find`: the AppUserModelID, the program, the program the pin starts) are
 /// asked about, so that "already on the dock" means what it means for the dock's menu.
 fn as_dock_app(p: &PinnedApp) -> DockApp {
+    let key = p.aumid.clone().or_else(|| p.exe.clone());
+    // Seeded Linux favorites have no executable or AppUserModelID. Match their
+    // launcher without changing the case of the XDG id kept in the pin file.
+    #[cfg(target_os = "linux")]
+    let key = key.or_else(|| match &p.launch {
+        Launch::Exe { path, .. } if super::ownpins::is_desktop_id(path) => Some(path.to_string_lossy().to_lowercase()),
+        _ => None,
+    });
     DockApp {
-        key: p.aumid.clone().or_else(|| p.exe.clone()).unwrap_or_default(),
+        key: key.unwrap_or_default(),
         name: p.name.clone(),
         pinned: false,
         launch: Some(p.launch.clone()),
@@ -1475,6 +1502,7 @@ mod tests {
         Listed { path: PathBuf::from(path), shown: shown.map(str::to_string) }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_shortcut_is_found_by_the_apps_name_without_regard_to_case_and_the_users_own_wins() {
         let files = vec![
@@ -1494,6 +1522,7 @@ mod tests {
         assert_eq!(pick_shortcut(&[], "Paint"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_shared_shortcut_name_is_settled_by_the_target_it_starts() {
         // Issue 2889 has two vendors each shipping a Configurator shortcut for a different program.
@@ -1531,6 +1560,7 @@ mod tests {
         assert_eq!(ini_text(b"[LocalizedFileNames]"), "[LocalizedFileNames]");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_resource_name_is_loaded_from_windows_own_files() {
         // a reference into Windows' own resources gives some text; a reference to nothing gives none
@@ -1544,7 +1574,8 @@ mod tests {
         assert_eq!(shortcut_of(&store), None, "no folder is even looked at for a package");
         let classic = App { name: "Zzz-no-such-app-1f3a9".into(), id: r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\zzz-no-such-app-1f3a9.exe".into() };
         assert_eq!(shortcut_of(&classic), None, "nothing in the Start menu has this name");
-        let own = App { name: "Notepad".into(), id: r"C:\cfg\start-pins\Notepad.lnk".into() };
+        let copy = std::env::temp_dir().join("start-pins").join("Notepad.lnk");
+        let own = App { name: "Notepad".into(), id: copy.to_string_lossy().into_owned() };
         assert_eq!(shortcut_of(&own), Some(PathBuf::from(&own.id)), "our own copy, whatever the Start menu has");
     }
 
@@ -1648,6 +1679,27 @@ mod tests {
         assert!(remove_from_dock(&mut file, &left_start));
         assert!(file.left.is_empty());
         assert!(!remove_from_dock(&mut file, &steam_start));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_can_pin_a_desktop_id_once_and_remove_it_from_either_island() {
+        let app = App { name: "Files".into(), id: "org.example.Files.desktop".into() };
+        assert!(shortcut_of(&app).is_none());
+        let p = dock_pin_of(&app, None).unwrap();
+        assert_eq!(p.launch, Launch::Exe { path: app.id.clone().into(), args: String::new() });
+        assert_eq!(p.icon, IconSource::Packaged(app.id));
+        let mut file = PinFile { version: 1, seeded: true, pins: vec![], left: vec![] };
+        assert!(add_to_dock(&mut file, &p, |p| p));
+        assert!(!add_to_dock(&mut file, &p, |p| p));
+        assert!(on_dock_lists(std::slice::from_ref(&p), &[], &p));
+        assert!(remove_from_dock(&mut file, &p));
+        file.left.push(OwnPin::from_pinned(&p));
+        assert!(already_on_dock(&file, &p));
+        assert!(remove_from_dock(&mut file, &p));
+        for id in ["../bad.desktop", "/opt/bad.desktop", "nested\\bad.desktop", ".desktop"] {
+            assert!(!super::super::ownpins::is_desktop_id(Path::new(id)));
+        }
     }
 
     #[test]

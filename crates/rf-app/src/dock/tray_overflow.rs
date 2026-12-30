@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use gpui::*;
 use rf_ui::FluentBuilder as _;
-use rf_win::dock::panel::{self as geo, CloseCause};
+use rf_win::dock::panel::CloseCause;
 use rf_win::dock::tray_strip as ts;
 
 use super::panel_parts::Look;
@@ -59,7 +59,7 @@ impl OverflowView {
             }
         });
         OverflowView {
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -140,6 +140,10 @@ impl OverflowView {
     }
 
     pub fn on_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        super::linux_tray::clear_menu(cx);
+        #[cfg(target_os = "linux")]
+        if super::linux::wayland() { tray_strip::cancel_pointer(cx); }
         self.closing = true;
         self.anim = Some((Instant::now(), false));
         cx.notify();
@@ -163,6 +167,12 @@ impl OverflowView {
         if !self.live() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if super::linux_tray::menu_key(&ev.keystroke, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let m = ev.keystroke.modifiers;
         let Some(key) = ts::nav_key(&ev.keystroke.key, m.shift, m.control, m.alt) else { return };
         cx.stop_propagation();
@@ -178,6 +188,13 @@ impl OverflowView {
                 // the icon the ring is on, by its key: whatever happens to the cells before the deferred call below runs, the click goes
                 // to that icon or to none
                 let Some(key) = self.cursor_key.or_else(|| tray_strip::overflow_key(k, cx)) else { return };
+                // A D-Bus menu takes over the grid in this window. Closing
+                // it would cancel the pending GetLayout reply (#4875).
+                #[cfg(target_os = "linux")]
+                if super::linux_tray::opens_menu(key, kind, cx) {
+                    cx.defer(move |cx| tray_strip::open_key_menu(key, kind, cx));
+                    return;
+                }
                 self.closing = true;
                 // (the click closes the panel, which updates this view: not from inside its own update. It closes the panel on every
                 // path, because `closing` makes this view deaf to keys, Escape included.)
@@ -199,10 +216,7 @@ impl Render for OverflowView {
         // The island's glass is growing into this panel (`grow_host.rs`): the motion decides what is seen, the 120 ms easing stays out of it.
         let grown = super::grow_host::view_frame(super::panel::OVERFLOW, window, cx);
         let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
-        let frame = match (self.anim, grown) {
-            (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
-            (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
-        };
+        let (frame, surface) = super::grow_view::panel_frame(super::panel::OVERFLOW, self.anim, grown.is_some(), window, cx);
         if !frame.done || grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
@@ -272,13 +286,19 @@ impl Render for OverflowView {
             edge.a = 0.8;
             body = body.child(div().absolute().inset_0().rounded(px(8.)).border_2().border_color(edge));
         }
+        #[cfg(target_os = "linux")]
+        let body = super::linux_tray::menu_view(hover, cx).unwrap_or(body);
         let font = super::host::dock_font(cx);
-        div()
+        let panel = div()
             .id("tray-overflow-panel")
             .relative()
-            .size_full()
+            .size_full();
+        #[cfg(target_os = "linux")]
+        let panel = if super::linux::wayland() && let Some(rect) = tray_strip::overflow_rect(cx) {
+            panel.child(canvas(|_, _, _| (), move |_, _, w, _| super::linux::follow_pointer(rect, w)).absolute().size_0())
+        } else { panel };
+        panel
             .when_some(font, |d, f| d.font_family(f))
-            .when(grown.is_none(), |d| d.bg(fill))
             .children(grown.map(|g| super::grow_view::wash(&g, fill)))
             .children(grown.and_then(|g| super::grow_view::hairline(&g, look.pal)))
             .text_color(look.pal.text().hsla())
@@ -289,6 +309,6 @@ impl Render for OverflowView {
                 Some(g) => super::grow_view::body(&g, body).into_any_element(),
                 None => body.into_any_element(),
             })
-            .into_any_element()
+            .map(|d| surface.draw(d, fill))
     }
 }

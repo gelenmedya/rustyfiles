@@ -253,6 +253,23 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
     v
 }
 
+// Linux trash has no shell confirmation dialog for Empty. Keep that action
+// in the file manager, where the user can review the files before deleting.
+#[cfg(target_os = "linux")]
+fn linux_items(mut items: Vec<Item>, monitor: bool, desktop: bool, has_page: impl Fn(&str) -> bool) -> Vec<Item> {
+    items.retain(|item| match item {
+        Item::Row(Row::EmptyBin) => false,
+        Item::Row(Row::DesktopStrip | Row::ShowDesktop) => desktop,
+        Item::Row(Row::Shown(Status::Security | Status::Language | Status::ImeMode)) => false,
+        Item::Row(Row::TaskManager) => monitor,
+        Item::Row(Row::Page(p)) => has_page(p.uri()),
+        _ => true,
+    });
+    items.dedup_by(|a, b| *a == Item::Separator && *b == Item::Separator);
+    if items.first() == Some(&Item::Separator) { items.remove(0); }
+    items
+}
+
 /// The menu's height, logical px.
 pub fn height(items: &[Item]) -> f32 {
     2.0 * PAD
@@ -473,13 +490,16 @@ fn open_now(req: MenuRequest, cx: &mut App) {
         Some(m) => m,
         None => {
             let Some((_, _, near)) = popup_win::anchor_basis(cx) else { return };
+            #[cfg(target_os = "linux")]
+            let near = host::visible_glass_rect_on(req.mon, req.kind, cx).unwrap_or(near);
             let display = cx.primary_display().map(|d| d.id());
             let isl = req.glass.clone();
-            let Some(handle) = popup_win::open_hidden((WIDTH, 200.0), display, near, scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx) else {
+            let origin = popup_win::Origin::Item(near, req.anchor_x);
+            let Some(handle) = popup_win::open_hidden(true, (WIDTH, 200.0), display, origin, scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx) else {
                 log::warn!("dock: cannot make the right island's menu window");
                 return;
             };
-            let Some(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0) else { return };
+            let Some(hwnd) = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)).ok().filter(|h| *h != 0) else { return };
             host_g(cx).made = Some(Made { handle, hwnd, window: handle.window_id() });
             (handle, hwnd)
         }
@@ -523,6 +543,10 @@ fn open_now(req: MenuRequest, cx: &mut App) {
             items.splice(0..0, rows);
         }
     }
+    #[cfg(target_os = "linux")]
+    let items = linux_items(items, rf_win::dock::desktop::system_monitor().is_some(), rf_win::dock::desktop::can_show_desktop(), |uri| {
+        uri == Page::VolumeMixer.uri() && rf_win::dock::desktop::has_mixer() || rf_win::dock::desktop::has_page(uri)
+    });
     let (w, h) = (width(&items), height(&items));
     let ime = req.ime.clone();
     let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, req.glass.clone(), cx));
@@ -549,7 +573,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
-        geo::show_at(hwnd, rect);
+        super::popup_win::show_at(hwnd, rect, cx);
         rf_win::window::bring_to_front_quietly(hwnd);
         cx.update(|cx| {
             let _ = handle.update(cx, |v, window, cx| v.on_shown(dark, window, cx));
@@ -632,7 +656,7 @@ pub fn close(cause: CloseCause, cx: &mut App) {
         if cx.update(|cx| is_open(cx)) {
             return;
         }
-        geo::hide(hwnd);
+        super::popup_win::hide(hwnd, cx);
         cx.update(|cx| {
             let _ = handle.update(cx, |v, _, cx| v.on_hidden(cx));
         });
@@ -661,7 +685,7 @@ impl MenuView {
     fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         MenuView {
             island,
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -792,6 +816,19 @@ impl MenuView {
                 rf_win::look::win::allow_any_foreground();
                 super::actions::run_rustyfiles(vec!["--settings=dock/dock".to_string()]);
             }
+            #[cfg(target_os = "linux")]
+            Row::Page(Page::VolumeMixer) if rf_win::dock::desktop::has_mixer() => {
+                // Let the menu release its popup grab before the mixer
+                // takes the keyboard on Wayland (#4875).
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
+                    cx.update(|cx| {
+                        if !is_open(cx) && !super::panel::is_open(cx) {
+                            super::panel::toggle_mixer_on(host::MonId::HOME, cx);
+                        }
+                    });
+                }).detach();
+            }
             Row::Page(p) => super::panel_parts::open_uri(p.uri()),
             Row::MoreKeyboard => super::panel_parts::open_uri(Page::Language.uri()),
             Row::OpenBin => {
@@ -860,6 +897,8 @@ impl MenuView {
         let s = cx.global::<crate::settings::Settings>();
         if super::control::MenuSettings::of(s) != before {
             super::control::tell_main_app(s);
+            #[cfg(target_os = "linux")]
+            cx.defer(super::host::menu_changed);
         }
         self.closing = true;
         cx.defer(|cx| close(CloseCause::Chosen, cx));
@@ -937,6 +976,7 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::DesktopStrip => (None, t!("Masaüstünü göster şeridi").to_string(), None),
         Row::TrayCompact => (None, t!("Tepsi simgeleri sık dursun").to_string(), None),
         Row::TrayTwoRows => (None, t!("Tepsi iki satırda").to_string(), None),
+        Row::TrayAllIcons if cfg!(target_os = "linux") => (None, t!("Tüm tepsi simgelerini göster").to_string(), None),
         Row::TrayAllIcons => (None, t!("Tüm tepsi simgeleri adada (^ paneli olmadan)").to_string(), None),
         Row::AutoHide => (None, t!("Dock'u otomatik gizle").to_string(), None),
         Row::ShownHere => (None, t!("Bu ekranda hep görünsün").to_string(), None),
@@ -1130,6 +1170,24 @@ impl Render for MenuView {
 #[cfg(test)]
 mod tests {
     use super::{DockMagnify, Item, PAD, Page, ROW_H, Row, SEPARATOR_H, Spot, Status, height, items, offered, step};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_menus_leave_out_unavailable_actions_and_extra_separators() {
+        let trim = |spot| super::linux_items(items(spot, true, true, &[], false), false, false, |_| false);
+        assert_eq!(rows(&trim(Spot::RecycleBin)), [Row::OpenBin, Row::RestoreLastDeleted,
+            Row::HidePlace(rf_win::dock::Place::RecycleBin), Row::DockSettings]);
+        assert_eq!(trim(Spot::Clock), [Item::Row(Row::DockSettings)]);
+        assert!(!rows(&trim(Spot::Glass)).contains(&Row::TaskManager));
+        assert!(!rows(&trim(Spot::Glass)).contains(&Row::ShowDesktop));
+        assert!(!rows(&trim(Spot::Glass)).contains(&Row::DesktopStrip));
+        let menu = rows(&super::linux_items(items(Spot::Glass, true, true, &[], true), false, true, |_| false));
+        assert!(menu.contains(&Row::ShowDesktop) && menu.contains(&Row::DesktopStrip));
+        for row in [Row::AutoHide, Row::TrayCompact, Row::TrayTwoRows, Row::TrayAllIcons] {
+            assert!(menu.contains(&row));
+        }
+        assert!(!rows(&trim(Spot::Glass)).contains(&Row::TrayCompact));
+    }
 
     fn rows(items: &[Item]) -> Vec<Row> {
         items.iter().filter_map(|i| if let Item::Row(r) = i { Some(*r) } else { None }).collect()

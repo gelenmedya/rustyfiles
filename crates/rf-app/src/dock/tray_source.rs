@@ -134,6 +134,11 @@ pub fn available() -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn simulated() -> bool {
+    fake::on()
+}
+
 /// The icons now, or `None` when the tray host is off (or in log-only mode). Cheap: a copy of what `tray_feed`'s thread stored. The
 /// made-up source wins when `RUSTYFILES_TRAY_FAKE=1`.
 pub fn snapshot() -> Option<TraySnapshot> {

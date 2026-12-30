@@ -253,6 +253,21 @@ impl TrayOrder {
         Arrangement { all, hidden }
     }
 
+    /// "Show all" has one list. Reorder that list without pinning a hidden
+    /// icon permanently when the user turns the option off (#4875).
+    pub fn reorder_all(&mut self, present: &[StableId], who: usize, at: usize) -> bool {
+        let mut all = self.arrange(present).all;
+        let Some(from) = all.iter().position(|&i| i == who) else { return false };
+        let at = at.min(all.len() - 1);
+        if from == at { return false; }
+        all.remove(from);
+        all.insert(at, who);
+        let live = present.iter().collect();
+        self.remember_order(present, &live, all.into_iter());
+        self.trim(&live);
+        true
+    }
+
     /// Moves present icon `who` to `dest`, at place `at` of that list (counted without the icon itself; past the end is the end).
     /// Moving into the strip shows an icon the user had hidden. Returns whether anything changed (the caller writes the file only then).
     pub fn reorder(&mut self, present: &[StableId], who: usize, dest: Dest, at: usize) -> bool {
@@ -269,30 +284,8 @@ impl TrayOrder {
         list.insert(at.min(list.len()), who);
 
         // the new order of the icons that are there: the strip, then the overflow
-        let fresh: Vec<StableId> = strip.iter().chain(hid.iter()).map(|&i| present[i].clone()).collect();
         let present_set: HashSet<&StableId> = present.iter().collect();
-        let mut next = fresh.iter();
-        let mut order: Vec<StableId> = Vec::with_capacity(self.order.len().max(fresh.len()));
-        let mut seen: HashSet<StableId> = HashSet::new();
-        for id in &self.order {
-            if present_set.contains(id) {
-                // a present icon's place is taken by the next one of the new order
-                for n in next.by_ref() {
-                    if seen.insert(n.clone()) {
-                        order.push(n.clone());
-                        break;
-                    }
-                }
-            } else if seen.insert(id.clone()) {
-                order.push(id.clone());
-            }
-        }
-        for n in next {
-            if seen.insert(n.clone()) {
-                order.push(n.clone());
-            }
-        }
-        self.order = order;
+        self.remember_order(present, &present_set, strip.into_iter().chain(hid));
 
         let id = &present[who];
         // When a single-icon program's uID or versioned folder changed, drop its stale absent
@@ -318,6 +311,22 @@ impl TrayOrder {
         // what counts as a change is what the user sees: the first move of a fresh list that puts everything where it was is none (and
         // writes no file)
         self.arrange(present) != before
+    }
+
+    fn remember_order(&mut self, present: &[StableId], live: &HashSet<&StableId>, fresh: impl Iterator<Item = usize>) {
+        let mut seen = HashSet::new();
+        let mut next = fresh.map(|i| &present[i]).filter(|id| seen.insert(*id));
+        let mut order = Vec::with_capacity(self.order.len().max(present.len()));
+        for id in &self.order {
+            // Keep the absent programs' places for when they return.
+            if !live.contains(id) {
+                order.push(id.clone());
+            } else if let Some(n) = next.next() {
+                order.push(n.clone());
+            }
+        }
+        order.extend(next.cloned());
+        self.order = order;
     }
 
     /// Keeps the list at [`MAX_REMEMBERED`]: icons that are not there now go first, the oldest first.
@@ -670,6 +679,20 @@ mod tests {
         assert!(!order.reorder(&present, 0, Dest::Strip, 2));
         assert!(!order.reorder(&present, 0, Dest::Strip, 99), "past the end is the end");
         assert!(!order.reorder(&present, 9, Dest::Strip, 0), "no such icon");
+    }
+
+    #[test]
+    fn showing_all_keeps_a_dragged_icons_position_without_changing_its_visibility() {
+        let mut order = TrayOrder::new();
+        let present = vec![g(1), g(2), g(3)];
+        assert!(order.reorder(&present, 1, Dest::Strip, 0));
+        assert!(order.reorder_all(&present, 0, usize::MAX));
+        assert_eq!(order.arrange(&present).all, vec![1, 2, 0]);
+        assert!(order.reorder_all(&present, 2, 0));
+        assert_eq!(order.arrange(&present).all, vec![2, 1, 0]);
+        assert_eq!(order.arrange(&present).strip(), vec![1]);
+        assert!(!order.reorder_all(&present, 2, 0));
+        assert!(!order.reorder_all(&[], 0, 1));
     }
 
     #[test]

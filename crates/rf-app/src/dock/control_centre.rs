@@ -66,7 +66,7 @@ use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::appvolume::{self, MixerApp, MixerDevice};
 use rf_win::dock::IconSource;
-use rf_win::dock::panel::{self as geo, CloseCause, PanelId};
+use rf_win::dock::panel::{CloseCause, PanelId};
 use rf_win::sysstatus::Subscription;
 use rf_win::sysstatus::audio;
 use rf_win::sysstatus::bluetooth::{self, BluetoothSnapshot};
@@ -84,7 +84,7 @@ enum Switch {
     Radio(RadioKind),
     Wired,
 }
-use rf_win::sysstatus::toggles::{self, PowerMode};
+use rf_win::sysstatus::toggles;
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
 
 use super::cc_model::{self, Area, Detail, Part, Quick, QuickState, Section, Shown, Swap, Tile, Unfold, Words};
@@ -175,6 +175,15 @@ enum TileAct {
 /// What a click on a row of a detail does.
 type RowClick = Rc<dyn Fn(&mut CcView, &mut Window, &mut Context<CcView>)>;
 
+#[cfg(target_os = "linux")]
+fn desktop_page(q: Quick) -> Option<&'static str> {
+    match q {
+        Quick::Project => Some("ms-settings:display"),
+        Quick::Cast => Some("ms-settings:cast"),
+        _ => q.page(),
+    }
+}
+
 /// What the live sources tell the view.
 enum Ev {
     Media(MediaSnapshot),
@@ -183,7 +192,7 @@ enum Ev {
     Mixer(Vec<MixerDevice>),
     /// What was read off the interface's thread: who uses the microphone and the camera.
     Seen(InUse),
-    /// Live Windows state for the quick buttons (dark mode, power mode, Night light, Do not disturb, Airplane mode).
+    /// Changes made to the quick buttons in the desktop settings.
     Toggles(toggles::SystemToggles),
     Wifi(WifiSnapshot),
     Bluetooth(BluetoothSnapshot),
@@ -255,12 +264,9 @@ pub struct CcView {
     /// The default input device (the microphone), as the sound card's snapshot is the default output's.
     mic: Option<audio::AudioSnapshot>,
     in_use: InUse,
-    /// Windows' dark mode, power mode, Night light, Do not disturb and Airplane mode as last read.
-    dark: bool,
-    power: Option<PowerMode>,
-    night_light: bool,
-    dnd: bool,
-    airplane: bool,
+    buttons: toggles::SystemToggles,
+    #[cfg(target_os = "linux")]
+    changing_button: bool,
     wifi: Option<WifiSnapshot>,
     bluetooth: Option<BluetoothSnapshot>,
     battery: Option<BatterySnapshot>,
@@ -357,6 +363,8 @@ impl CcView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // the sound and the network change under the open panel (the keyboard's volume keys, a cable pulled): redraw
         let mut subs = vec![cx.observe_global::<SysState>(|this, cx| {
+            #[cfg(target_os = "linux")]
+            { this.battery = Some(cx.global::<SysState>().battery); }
             if !this.dragging_speaker(cx) {
                 this.vol_drag = None;
             }
@@ -374,7 +382,7 @@ impl CcView {
             }
         }));
         CcView {
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -389,11 +397,9 @@ impl CcView {
             media_gone: None,
             mic: None,
             in_use: InUse::default(),
-            dark: false,
-            power: None,
-            night_light: false,
-            dnd: false,
-            airplane: false,
+            buttons: toggles::SystemToggles::default(),
+            #[cfg(target_os = "linux")]
+            changing_button: false,
             wifi: None,
             bluetooth: None,
             battery: None,
@@ -477,19 +483,32 @@ impl CcView {
         self.wired.iter().find(|a| a.enabled).or_else(|| self.wired.first())
     }
 
+    fn network_detail(&self, cx: &App) -> Option<network::NetworkSnapshot> {
+        #[cfg(target_os = "linux")]
+        if let Some(card) = self.wired_card() { return Some(card.network.clone()); }
+        sysstate::network(cx)
+    }
+
     /// Reads the wired cards off the interface's thread; the panel is laid out again when they changed.
     fn read_wired(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+        // NetworkManager can change the active connection while the panel
+        // is open (#4875). Keep one reader and drop it with the panel.
+        self._tasks.push(cx.spawn(async move |this, cx| loop {
             let cards = cx.background_spawn(async { rf_win::ethernet::adapters() }).await;
-            let _ = this.update(cx, |cc, cx| {
+            if this.update(cx, |cc, cx| {
+                #[cfg(target_os = "linux")]
+                if cc.wired_ask.is_some() { return; }
                 if cc.wired != cards {
                     cc.wired = cards;
+                    #[cfg(target_os = "linux")]
+                    cc.drop_orphan_detail(cx);
                     cc.refit(cx);
                     cx.notify();
                 }
-            });
-        })
-        .detach();
+            }).is_err() { break; }
+            if !cfg!(target_os = "linux") { break; }
+            cx.background_executor().timer(IN_USE_POLL).await;
+        }));
     }
 
     /// The Ethernet tile's button: the card is turned the other way. Windows asks the user first (UAC); the tile shows what was asked
@@ -503,8 +522,11 @@ impl CcView {
         self.wired_ask = Some(want);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let name = card.name.clone();
-            let outcome = cx.background_spawn(async move { rf_win::ethernet::set_enabled(&name, want) }).await;
+            #[cfg(target_os = "linux")]
+            let target = card.clone();
+            #[cfg(not(target_os = "linux"))]
+            let target = card.name.clone();
+            let outcome = cx.background_spawn(async move { rf_win::ethernet::set_enabled(&target, want) }).await;
             if outcome == rf_win::ethernet::Outcome::Failed {
                 log::warn!("ethernet: turning {:?} {} failed", card.name, if want { "on" } else { "off" });
             }
@@ -512,6 +534,12 @@ impl CcView {
             let _ = this.update(cx, |cc, cx| {
                 cc.wired_ask = None;
                 cc.wired = cards;
+                #[cfg(target_os = "linux")]
+                {
+                    cc.drop_orphan_detail(cx);
+                    network::refresh();
+                    sysstate::refresh(cx);
+                }
                 cc.refit(cx);
                 cx.notify();
             });
@@ -534,30 +562,46 @@ impl CcView {
     }
 
     fn quick_state(&self) -> QuickState {
+        #[cfg(target_os = "linux")]
+        return QuickState {
+            dark: self.buttons.dark.unwrap_or(false),
+            awake: self.buttons.awake.unwrap_or(false),
+            power: self.buttons.power,
+            ..Default::default()
+        };
+        #[cfg(not(target_os = "linux"))]
         QuickState {
-            dark: self.dark,
+            dark: self.buttons.dark,
             awake: toggles::is_awake(),
-            power: self.power,
+            power: self.buttons.power,
             saver: self.battery.is_some_and(|b| b.saver),
-            night_light: self.night_light,
-            focus: self.dnd,
-            airplane: self.airplane,
+            night_light: self.buttons.night_light,
+            focus: self.buttons.focus,
+            airplane: self.buttons.airplane,
         }
     }
 
     /// The quick buttons the row shows now (`cc_model::quick_buttons`).
     fn quick_now(&self, cx: &App) -> Vec<Quick> {
-        cc_model::quick_buttons(&|key| hidden(key, cx), &self.quick_state())
+        let buttons = cc_model::quick_buttons(&|key| hidden(key, cx), &self.quick_state());
+        #[cfg(target_os = "linux")]
+        let buttons = buttons.into_iter().filter(|q| match q {
+            Quick::Dark => self.buttons.dark.is_some(),
+            Quick::Awake => self.buttons.awake.is_some(),
+            Quick::Power => true,
+            _ => desktop_page(*q).is_some_and(rf_win::dock::desktop::has_page),
+        }).collect();
+        buttons
     }
 
     fn shown_now(&self, cx: &App) -> Shown {
-        let net = sysstate::network(cx);
+        let net = self.network_detail(cx);
         let audio = sysstate::audio(cx);
         let tiles = self.tiles_now(cx).len();
         let (wifi, bt) = (self.wifi_now(), self.bt_now());
         Shown {
             in_use: self.in_use.any() && !hidden("inuse", cx),
-            tiles,
+            tiles: tiles * cc_model::tile_span(tiles, cfg!(target_os = "linux")),
             media: self.media.as_ref().is_some_and(|m| m.session.is_some()) && !hidden("media", cx),
             sound: !self.sound_sides(cx).is_empty(),
             brightness: if hidden("brightness", cx) { 0 } else { self.brightness.iter().filter(|b| b.available).count() },
@@ -567,7 +611,15 @@ impl CcView {
                 let mixer = if d == Detail::Mixer { cc_model::mixer_rows(&self.mixer_apps()) } else { 0 };
                 // (two: the field, and "Connect automatically" under it)
                 let asking = 2 * usize::from(d == Detail::Wifi && self.wifi_asking.is_some());
-                (d, cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking)
+                let rows = cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking;
+                // NetworkManager has a rescan row and no pair of Windows
+                // location-permission rows when listing is denied (#4875).
+                #[cfg(target_os = "linux")]
+                let rows = if d == Detail::Wifi && let Some(w) = wifi.as_ref().filter(|w| w.power == RadioPower::On) {
+                    if w.listing == Listing::Denied { 2 } else { rows + 1 }
+                } else { rows };
+                let rows = rows.saturating_sub(usize::from(!detail_link_available(d)));
+                (d, rows)
             }),
         }
     }
@@ -647,7 +699,6 @@ impl CcView {
         self._unfold = None;
         self.wifi_ask = None;
         self.bt_ask = None;
-        self.read_wired(cx);
         self.joining = None;
         self.wifi_asking = None;
         self.wifi_bad = false;
@@ -661,6 +712,9 @@ impl CcView {
         self.mic_mute_ask = None;
         self.reported = self.height(cx);
         self.start_live(cx);
+        if !cfg!(target_os = "linux") || !hidden("network", cx) {
+            self.read_wired(cx);
+        }
         cx.notify();
     }
 
@@ -705,6 +759,11 @@ impl CcView {
 
     /// The panel is being put away: ease out.
     pub fn on_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(input) = &self.wifi_input {
+            input.update(cx, |s, cx| s.set_value("", _window, cx));
+            self.wifi_asking = None;
+        }
         self.closing = true;
         self.anim = Some((Instant::now(), false));
         self.detail = None;
@@ -893,6 +952,9 @@ impl CcView {
         } else if n.connected {
             self.joining = None;
             self.wifi_asking = None;
+            #[cfg(target_os = "linux")]
+            wifi::disconnect_from(ssid);
+            #[cfg(not(target_os = "linux"))]
             wifi::disconnect();
         } else if wifi::way_to(&n).is_some() {
             wifi::connect(ssid);
@@ -999,10 +1061,13 @@ impl CcView {
         let toggles_sub = toggles::subscribe(move |s| {
             let _ = t_toggles.unbounded_send(Ev::Toggles(*s));
         });
-        // the battery is cheap to read: read it now, follow it only on a machine that has one
+        // Linux already follows the battery for the right island.
+        #[cfg(target_os = "linux")]
+        let now = cx.global::<SysState>().battery;
+        #[cfg(not(target_os = "linux"))]
         let now = power::read();
         self.battery = Some(now);
-        let battery = now.present.then(|| {
+        let battery = (now.present && !cfg!(target_os = "linux")).then(|| {
             power::subscribe(move |b| {
                 let _ = t_bat.unbounded_send(Ev::Battery(b));
             })
@@ -1013,6 +1078,8 @@ impl CcView {
         });
         self.live = Some(Live { media, _mic: mic, wifi, _bluetooth: bluetooth, _toggles: toggles_sub, _battery: battery, brightness });
         network::refresh();
+        #[cfg(target_os = "linux")]
+        sysstate::refresh(cx);
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
                 if this.update(cx, |me, cx| me.apply(ev, cx)).is_err() {
@@ -1126,11 +1193,9 @@ impl CcView {
                 self.in_use = using;
             }
             Ev::Toggles(t) => {
-                self.dark = t.dark;
-                self.power = t.power;
-                self.night_light = t.night_light;
-                self.dnd = t.focus;
-                self.airplane = t.airplane;
+                #[cfg(target_os = "linux")]
+                if self.changing_button { return; }
+                self.buttons = t;
             }
             // (Windows has said what was pressed for: the pressed state has done its work)
             Ev::Wifi(w) => {
@@ -1184,6 +1249,38 @@ impl CcView {
         cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
     }
 
+    // The session bus or a desktop helper can refuse the change. Show only
+    // the state we read back, and never wait for the desktop on GPUI (#4875).
+    #[cfg(target_os = "linux")]
+    fn press_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.changing_button || !self.quick_now(cx).contains(&q) {
+            return;
+        }
+        if let Some(page) = desktop_page(q) {
+            self.open_settings(page, cx);
+            return;
+        }
+        let awake = self.quick_state().awake;
+        self.changing_button = true;
+        cx.spawn(async move |this, cx| {
+            let buttons = cx.background_executor().spawn(async move {
+                match q {
+                    Quick::Dark => toggles::toggle_dark(),
+                    Quick::Awake => toggles::set_awake(!awake),
+                    Quick::Power => toggles::cycle_power(),
+                    _ => {}
+                }
+                toggles::read()
+            }).await;
+            let _ = this.update(cx, |me, cx| {
+                me.changing_button = false;
+                me.buttons = buttons;
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    #[cfg(not(target_os = "linux"))]
     /// A press on a quick button: the three that switch something do it (and show it at once); the others open their page or
     /// panel of Windows, and the panel goes.
     fn press_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
@@ -1192,8 +1289,8 @@ impl CcView {
         }
         match q {
             Quick::Dark => {
-                self.dark = !self.dark;
-                toggles::set_dark(self.dark);
+                self.buttons.dark = !self.buttons.dark;
+                toggles::set_dark(self.buttons.dark);
             }
             Quick::Awake => toggles::set_awake(!toggles::is_awake()),
             Quick::Power => {
@@ -1202,10 +1299,10 @@ impl CcView {
                     self.open_settings(page, cx);
                     return;
                 }
-                if let Some(next) = self.power.map(toggles::next_mode)
+                if let Some(next) = self.buttons.power.map(toggles::next_mode)
                     && toggles::set_power_mode(next)
                 {
-                    self.power = Some(next);
+                    self.buttons.power = Some(next);
                 }
             }
             // (Windows' own "project" panel is a program of Windows: started, and ours gets out of its way)
@@ -1308,6 +1405,16 @@ impl CcView {
         self.closing = true;
         cx.defer(|cx| {
             super::panel::close(CloseCause::Chosen, cx);
+            #[cfg(target_os = "linux")]
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(350)).await;
+                cx.background_executor().spawn(async {
+                    if let Err(e) = rf_win::dock::desktop::snip() {
+                        log::warn!("control centre: cannot open the screen snip: {e:#}");
+                    }
+                }).await;
+            }).detach();
+            #[cfg(not(target_os = "linux"))]
             crate::snip::start_after(Duration::from_millis(350), cx);
         });
     }
@@ -1482,6 +1589,11 @@ impl CcView {
     fn round_button(&self, id: impl Into<ElementId>, icon: L, size: f32, lit: bool, look: &Look, (focus, tip): (Option<&FocusHandle>, Option<&'static str>)) -> Stateful<Div> {
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let glyph = if lit { look.on_accent } else { look.pal.text().hsla() };
+        let glyph_size = size * 0.45;
+        // The full Linux footer has up to fourteen buttons. Keep the
+        // small symbols legible inside the focus ring (#4875).
+        #[cfg(target_os = "linux")]
+        let glyph_size = glyph_size.max(14.0_f32.min(size - 6.0));
         let ring = if lit { look.on_accent } else { look.accent };
         div()
             .id(id)
@@ -1498,7 +1610,7 @@ impl CcView {
             .when_some(tip, |d, tip| d.tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx)))
             .when(lit, |d| d.bg(look.accent))
             .when(!lit, |d| d.bg(look.pal.field_fill().hsla()).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-            .child(Icon::new(icon).size(px(size * 0.45)).text_color(glyph))
+            .child(Icon::new(icon).size(px(glyph_size)).text_color(glyph))
     }
 
     fn card(&self, look: &Look) -> Div {
@@ -1514,17 +1626,22 @@ impl CcView {
     /// first; at 8.5 px it was hard to read on the accent, and the glyph had to shrink off centre to make room.
     /// so it was given a better place.)
     #[allow(clippy::too_many_arguments)]
-    fn tile(&self, id: &'static str, icon: L, text: cc_model::TileText, tag: Option<String>, look: &Look, act: TileAct, radio: Option<Switch>, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(&self, id: &'static str, icon: L, compact: bool, text: cc_model::TileText, tag: Option<String>, look: &Look, act: TileAct, radio: Option<Switch>, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(target_os = "linux")]
+        let clickable = !matches!(act, TileAct::Page(uri) if !rf_win::dock::desktop::has_page(uri));
+        #[cfg(not(target_os = "linux"))]
+        let clickable = true;
         let pressed = look.pal.pressed_fill().hsla();
         let ring = look.accent;
         let secondary = look.pal.text_secondary().hsla();
         let focus = self.stop(id, 0, cx);
         let open = matches!(act, TileAct::Detail(d) if self.is_open(d));
+        let size = if compact { 28. } else { 40. };
         let button = match radio {
             Some(kind) => {
                 let stop = self.stop(id, 1, cx);
                 let tip = if text.active { t!("Kapat") } else { t!("Aç") };
-                self.round_button((id, 1usize), icon, 40.0, text.active, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| {
+                self.round_button((id, 1usize), icon, size, text.active, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| {
                     // (the press is the button's: the tile under it does not open)
                     cx.stop_propagation();
                     match kind {
@@ -1533,25 +1650,22 @@ impl CcView {
                     }
                 }))
             }
-            None => self.round_button((id, 1usize), icon, 40.0, text.active, look, (None, None)),
+            None => self.round_button((id, 1usize), icon, size, text.active, look, (None, None)),
         };
         h_flex()
             .id(id)
             .flex_1()
             .min_w_0()
             .h(px(cc_model::TILE_H))
-            .px(px(10.))
-            .gap(px(10.))
+            .px(px(if compact { 6. } else { 10. }))
+            .gap(px(if compact { 6. } else { 10. }))
             .items_center()
             .rounded(px(CARD_R))
             .border_2()
             .border_color(if open { ring } else { transparent_black() })
             .bg(look.pal.field_fill().hsla())
-            .cursor_pointer()
-            .track_focus(&focus)
-            .focus_visible(move |s| s.border_color(ring))
-            .hover(move |s| s.bg(pressed))
-            .child(button.cursor_pointer())
+            .when(clickable, |d| d.cursor_pointer().track_focus(&focus).focus_visible(move |s| s.border_color(ring)).hover(move |s| s.bg(pressed)))
+            .child(button.when(clickable, |b| b.cursor_pointer()))
             .child(
                 v_flex()
                     .flex_1()
@@ -1569,51 +1683,53 @@ impl CcView {
             )
             // (a tile that opens out says so, and which way it is now)
             .when(matches!(act, TileAct::Detail(_)), |d| d.child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(icon::SM).text_color(secondary)))
-            .on_click(cx.listener(move |this, _, _, cx| match act {
+            .when(clickable, |tile| tile.on_click(cx.listener(move |this, _, _, cx| match act {
                 TileAct::Detail(d) => this.toggle_detail(d, cx),
                 TileAct::Page(uri) => this.open_settings(uri, cx),
-            }))
+            })))
             .into_any_element()
     }
 
-    fn render_tiles(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_tiles(&self, rows: usize, look: &Look, words: Words, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let net = sysstate::network(cx);
         let tiles = self.tiles_now(cx);
+        let paired = rows < tiles.len();
+        let compact = paired && cfg!(target_os = "linux");
         let mut items: Vec<AnyElement> = Vec::new();
         for t in tiles {
             let act = cc_model::detail_of(t).map_or(TileAct::Page("ms-settings:powersleep"), TileAct::Detail);
             items.push(match t {
                 Tile::Wifi => {
                     let w = self.wifi_now().unwrap_or_default();
-                    self.tile("cc-wifi", cc_model::wifi_icon(&w, net.as_ref()), cc_model::wifi_text(&w, net.as_ref(), words), None, look, act, Some(Switch::Radio(RadioKind::WiFi)), cx)
+                    self.tile("cc-wifi", cc_model::wifi_icon(&w, net.as_ref()), compact, cc_model::wifi_text(&w, net.as_ref(), words), None, look, act, Some(Switch::Radio(RadioKind::WiFi)), cx)
                 }
                 Tile::Network => match self.wired_card() {
                     // a wired card: the Ethernet tile, whose button turns it on and off
                     Some(card) => {
                         let on = self.wired_ask.unwrap_or(card.enabled);
-                        let text = cc_model::wired_text(on, net.as_ref(), words);
-                        self.tile("cc-network", L::EthernetPort, text, None, look, act, Some(Switch::Wired), cx)
+                        let text = cc_model::wired_text(on, self.network_detail(cx).as_ref(), words);
+                        self.tile("cc-network", L::EthernetPort, compact, text, None, look, act, Some(Switch::Wired), cx)
                     }
                     None => {
                         let n = net.clone().unwrap_or_default();
-                        self.tile("cc-network", cc_model::network_icon(network::glyph(&n)), cc_model::network_text(&n, words), None, look, act, None, cx)
+                        self.tile("cc-network", cc_model::network_icon(network::glyph(&n)), compact, cc_model::network_text(&n, words), None, look, act, None, cx)
                     }
                 },
                 Tile::Bluetooth => {
                     let b = self.bt_now().unwrap_or_default();
-                    self.tile("cc-bluetooth", cc_model::bluetooth_icon(&b), cc_model::bluetooth_text(&b, words), None, look, act, Some(Switch::Radio(RadioKind::Bluetooth)), cx)
+                    self.tile("cc-bluetooth", cc_model::bluetooth_icon(&b), compact, cc_model::bluetooth_text(&b, words), None, look, act, Some(Switch::Radio(RadioKind::Bluetooth)), cx)
                 }
                 Tile::Battery => {
                     let b = self.battery.unwrap_or_default();
-                    self.tile("cc-battery", cc_model::battery_icon(&b), cc_model::battery_text(&b, words), None, look, act, None, cx)
+                    self.tile("cc-battery", cc_model::battery_icon(&b), compact, cc_model::battery_text(&b, words), None, look, act, None, cx)
                 }
             });
         }
-        // two to a row; a last one alone takes the row
         let mut rows = Vec::new();
         let mut it = items.into_iter();
         while let Some(first) = it.next() {
-            rows.push(h_flex().flex_shrink_0().gap(px(cc_model::GAP)).child(first).children(it.next()).into_any_element());
+            let row = h_flex().flex_shrink_0().gap(px(cc_model::GAP)).child(first);
+            rows.push(row.when(paired, |row| row.children(it.next())).into_any_element());
         }
         rows
     }
@@ -1687,6 +1803,7 @@ impl CcView {
             self.card(look)
                 .relative()
                 .h(px(cc_model::MEDIA_H))
+                .when(cfg!(target_os = "linux"), |d| d.flex_shrink_0())
                 .flex()
                 .items_center()
                 .px(px(12.))
@@ -1845,6 +1962,8 @@ impl CcView {
         // by their widths (`cc_model::Swap`); what does not fit in an item's width is cut off, so a slider is seen coming and going.
         // (the row ends with the chevron of the devices, and before it the mixer's button where there is a speaker)
         let has_mixer = sides.contains(&0);
+        #[cfg(target_os = "linux")]
+        let has_mixer = has_mixer && rf_win::dock::desktop::has_mixer();
         let ends = if has_mixer { 2.0 } else { 1.0 } * (cc_model::HEAD + cc_model::ROW_GAP);
         let inner_width = cc_model::card_inner_width(panel_width);
         let open_w = cc_model::open_width(sides.len(), inner_width - ends);
@@ -1926,7 +2045,9 @@ impl CcView {
             let click: Option<RowClick> = (!d.default).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_input(&id, window, cx)) as RowClick);
             rows.push(self.detail_row(("cc-input", i), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx));
         }
-        rows.push(self.detail_link("cc-mic-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
+        if detail_link_available(Detail::Inputs) {
+            rows.push(self.detail_link("cc-mic-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
+        }
         (self.detail_head(t!("Giriş aygıtları").to_string(), None, look, cx), rows)
     }
 
@@ -2038,7 +2159,9 @@ impl CcView {
             let click: Option<RowClick> = (!d.default).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_output(&id, window, cx)) as RowClick);
             rows.push(self.detail_row(("cc-device", i), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx));
         }
-        rows.push(self.detail_link("cc-sound-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
+        if detail_link_available(Detail::Outputs) {
+            rows.push(self.detail_link("cc-sound-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
+        }
         (self.detail_head(t!("Çıkış aygıtları").to_string(), None, look, cx), rows)
     }
 
@@ -2088,7 +2211,9 @@ impl CcView {
                 slot += 1;
             }
         }
-        rows.push(self.detail_link("cc-mixer-settings", t!("Ses ayarları"), "ms-settings:apps-volume", look, cx));
+        if detail_link_available(Detail::Mixer) {
+            rows.push(self.detail_link("cc-mixer-settings", t!("Ses ayarları"), "ms-settings:apps-volume", look, cx));
+        }
         (self.detail_head(t!("Uygulama sesleri").to_string(), None, look, cx), rows)
     }
 
@@ -2227,9 +2352,14 @@ impl CcView {
             RadioPower::Disabled => rows.push(self.detail_line(t!("Kullanılamıyor"), look)),
             RadioPower::Off => rows.push(self.detail_line(t!("Wi-Fi kapalı"), look)),
             RadioPower::On if w.listing == Listing::Denied => {
+                #[cfg(target_os = "linux")]
+                rows.push(self.detail_line(t!("Wi-Fi ağları listelenemedi"), look));
+                #[cfg(not(target_os = "linux"))]
+                {
                 // (the names of the networks in range are location data to Windows: with location off it does not give them)
                 rows.push(self.detail_note(t!("Ağları listelemek için Windows'ta konum izni gerekiyor"), look));
                 rows.push(self.detail_link("cc-wifi-location", t!("Konum ayarları"), "ms-settings:privacy-location", look, cx));
+                }
             }
             RadioPower::On => {
                 let now = self.now_ms();
@@ -2264,7 +2394,9 @@ impl CcView {
             });
             rows.push(self.detail_row(("cc-wifi-rescan", 0), Some(L::RotateCw), t!("Ağları yeniden ara").to_string(), None, None, look, Some(click), cx));
         }
-        rows.push(self.detail_link("cc-wifi-settings", t!("Wi-Fi ayarları"), "ms-settings:network-wifi", look, cx));
+        if detail_link_available(Detail::Wifi) {
+            rows.push(self.detail_link("cc-wifi-settings", t!("Wi-Fi ayarları"), "ms-settings:network-wifi", look, cx));
+        }
         // (no "Wi-Fi 6E" / "Bluetooth 5.4" in the tiles and their headings: the user, 2026-12-15, take the versions out; the
         // reading stays in `cc_model` for a later use)
         (self.detail_head("Wi-Fi".into(), Some((RadioKind::WiFi, w.power)), look, cx), rows)
@@ -2367,13 +2499,15 @@ impl CcView {
                 }
             }
         }
-        rows.push(self.detail_link("cc-bt-settings", t!("Bluetooth ayarları"), "ms-settings:bluetooth", look, cx));
+        if detail_link_available(Detail::Bluetooth) {
+            rows.push(self.detail_link("cc-bt-settings", t!("Bluetooth ayarları"), "ms-settings:bluetooth", look, cx));
+        }
         (self.detail_head("Bluetooth".into(), Some((RadioKind::Bluetooth, b.power)), look, cx), rows)
     }
 
     /// The connection that is not Wi-Fi (the cable): its state and the machine's address on it, Windows' network page.
     fn detail_network(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
-        let n = sysstate::network(cx).unwrap_or_default();
+        let n = self.network_detail(cx).unwrap_or_default();
         let mut rows = Vec::new();
         for (i, r) in cc_model::network_rows(&n, words).into_iter().enumerate() {
             // (the modem's row is a way to its own pages: a click opens them in the browser)
@@ -2383,7 +2517,9 @@ impl CcView {
             };
             rows.push(self.detail_row(("cc-net-row", i), None, r.name, Some(r.value), mark, look, click, cx));
         }
-        rows.push(self.detail_link("cc-net-settings", t!("Ağ ayarları"), "ms-settings:network", look, cx));
+        if detail_link_available(Detail::Network) {
+            rows.push(self.detail_link("cc-net-settings", t!("Ağ ayarları"), "ms-settings:network", look, cx));
+        }
         (self.detail_head(cc_model::network_text(&n, words).title, None, look, cx), rows)
     }
 
@@ -2398,7 +2534,7 @@ impl CcView {
     ) -> Vec<AnyElement> {
         match s {
             Section::InUse => vec![self.render_in_use(look, words)],
-            Section::Tiles(_) => self.render_tiles(look, words, cx),
+            Section::Tiles(rows) => self.render_tiles(rows, look, words, cx),
             Section::Media => self.render_media(look, words, cx).into_iter().collect(),
             Section::Sound => self.render_sound(panel_width, look, words, cx).into_iter().collect(),
             Section::Brightness(_) => self.render_brightness(panel_width, look, cx).into_iter().collect(),
@@ -2532,6 +2668,48 @@ impl CcView {
         Some(self.card(look).flex_shrink_0().px(px(12.)).py(px(12.)).child(row).child(div().mt(px(4.)).h(px(16.)).pl(px(4.)).text_xs().text_color(secondary).child(t!("Parlaklık"))).into_any_element())
     }
 
+    #[cfg(target_os = "linux")]
+    fn render_bottom(&self, panel_width: f32, look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
+        let pages = [
+            (L::Network, t!("Ağ ayarları"), "ms-settings:network"),
+            (L::Volume2, t!("Ses ayarları"), "ms-settings:sound"),
+            (L::Languages, t!("Dil ve klavye ayarları"), "ms-settings:regionlanguage"),
+        ];
+        let pages: Vec<_> = pages.into_iter().filter(|(_, _, uri)| rf_win::dock::desktop::has_page(uri)).collect();
+        let (state, quick) = (self.quick_state(), self.quick_now(cx));
+        let snip = rf_win::dock::desktop::has_snip();
+        let gear = rf_win::dock::desktop::has_page("ms-settings:");
+        let count = quick.len() + pages.len() + 1 + usize::from(gear) + usize::from(snip);
+        let (size, gap) = cc_model::bottom_buttons(count, (panel_width - 2.0 * cc_model::PAD).max(0.0));
+        let mut left = h_flex().items_center().gap(px(gap));
+        for q in quick {
+            let stop = self.stop("cc-quick", q as usize, cx);
+            left = left.child(self.round_button(("cc-quick", q as usize), q.icon(&state), size, q.lit(&state), look, (Some(&stop), Some(q.tip(&state, words))))
+                .on_click(cx.listener(move |this, _, _, cx| this.press_quick(q, cx))));
+        }
+        for (i, (icon, tip, uri)) in pages.into_iter().enumerate() {
+            let focus = self.stop("cc-desktop", i, cx);
+            left = left.child(self.round_button(("cc-desktop", i), icon, size, false, look, (Some(&focus), Some(tip)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_settings(uri, cx))));
+        }
+        let focus = self.stop("cc-edit", 0, cx);
+        let edit = self.round_button("cc-edit", L::SlidersHorizontal, size, false, look, (Some(&focus), Some(t!("Paneli düzenle"))))
+            .on_click(cx.listener(|this, _, _, cx| this.open_edit(cx)));
+        let mut right = h_flex().gap(px(gap)).items_center().child(edit);
+        if snip {
+            let focus = self.stop("cc-snip", 0, cx);
+            right = right.child(self.round_button("cc-snip", L::Scissors, size, false, look, (Some(&focus), Some(t!("Ekran alıntısı"))))
+                .on_click(cx.listener(|this, _, _, cx| this.start_snip(cx))));
+        }
+        if gear {
+            let focus = self.stop("cc-gear", 0, cx);
+            right = right.child(self.round_button("cc-gear", L::Settings, size, false, look, (Some(&focus), Some(t!("Ayarlar"))))
+                .on_click(cx.listener(|this, _, _, cx| this.open_settings("ms-settings:", cx))));
+        }
+        h_flex().h(px(cc_model::BOTTOM_H)).flex_shrink_0().items_center().justify_between().child(left).child(right).into_any_element()
+    }
+
+    #[cfg(not(target_os = "linux"))]
     /// The bottom row: the quick buttons at the left (lit while the thing is on, each with its name under the pointer), the panel's
     /// own three at the right. All of one size, which gets smaller when the user shows more buttons than fit at the full one.
     fn render_bottom(
@@ -2589,12 +2767,31 @@ pub(crate) fn art_image(a: &Artwork) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
+fn detail_link_available(detail: Detail) -> bool {
+    #[cfg(target_os = "linux")]
+    match detail {
+        Detail::Outputs | Detail::Inputs => rf_win::dock::desktop::has_page("ms-settings:sound"),
+        Detail::Network => rf_win::dock::desktop::has_page("ms-settings:network"),
+        Detail::Wifi => rf_win::dock::desktop::has_page("ms-settings:network-wifi"),
+        Detail::Bluetooth => rf_win::dock::desktop::has_page("ms-settings:bluetooth"),
+        Detail::Mixer => rf_win::dock::desktop::has_page("ms-settings:apps-volume"),
+    }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = detail; true }
+}
+
 /// The Wi-Fi in use wants a sign-in on its own page before it lets anything through (`Reach::SignIn`).
 fn wants_sign_in(cx: &App) -> bool {
     sysstate::network(cx).is_some_and(|n| matches!(n.link, Link::WiFi { .. }) && n.reach == network::Reach::SignIn)
 }
 
 /// Opens a Windows page (`ms-settings:...`) through the shell, on the one shell thread and from a thread that may wait for it.
+#[cfg(target_os = "linux")]
+fn open_uri(uri: &'static str) {
+    super::panel_parts::open_uri(uri);
+}
+
+#[cfg(not(target_os = "linux"))]
 fn open_uri(uri: &'static str) {
     std::thread::spawn(move || {
         super::panel_parts::open_now(&format!("control centre: cannot open {uri}"), move || rf_win::shell::open(Path::new(uri)));
@@ -2624,10 +2821,7 @@ impl Render for CcView {
         let grown = super::grow_host::view_frame(PanelId::CONTROL_CENTRE, window, cx);
         let panel_width = grown.map_or(f32::from(window.viewport_size().width), |frame| frame.area[2]).max(0.0);
         let fill = glass_watch::dock_panel_fill(dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
-        let frame = match (self.anim, grown) {
-            (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
-            (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
-        };
+        let (frame, surface) = super::grow_view::panel_frame(PanelId::CONTROL_CENTRE, self.anim, grown.is_some(), window, cx);
         let now = self.now_ms();
         if grown.is_none() {
             self.refit(cx);
@@ -2646,6 +2840,8 @@ impl Render for CcView {
 
         let mut body = v_flex().size_full().p(px(cc_model::PAD)).gap(px(cc_model::GAP)).opacity(frame.opacity).mt(px(frame.drop_px));
         let shown = self.shown_now(cx);
+        #[cfg(target_os = "linux")]
+        let shown = cc_model::fit_tiles(shown, self.tiles_now(cx).len(), f32::from(window.viewport_size().height));
         let mut layout = cc_model::layout(&shown);
         // (the next list has fewer rows or more: its card goes there with the glass, and nothing above it jumps)
         if let (Some(area), Some(g)) = (&mut layout.area, grown.filter(|g| g.moving))
@@ -2688,7 +2884,6 @@ impl Render for CcView {
             .size_full()
             .when_some(font, |d, f| d.font_family(f))
             // (an ordinary panel paints its fill over its whole window; a growing one over the glass's rectangle of the moment)
-            .when(grown.is_none(), |d| d.bg(fill))
             .children(grown.map(|g| super::grow_view::wash(&g, fill)))
             .children(grown.and_then(|g| super::grow_view::hairline(&g, look.pal)))
             .text_color(look.pal.text().hsla())
@@ -2711,9 +2906,10 @@ impl Render for CcView {
             }))
             .child(match grown {
                 Some(g) => super::grow_view::body(&g, body).into_any_element(),
+                None if cfg!(target_os = "linux") => body.id("cc-scroll").overflow_y_scroll().into_any_element(),
                 None => body.into_any_element(),
             })
-            .into_any_element()
+            .map(|d| surface.draw(d, fill))
     }
 }
 

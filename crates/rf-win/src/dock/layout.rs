@@ -7,7 +7,44 @@
 //! size factor (`size::unit`). At the default size the factor is 1.0 and the unit is the DPI scale itself, so the numbers below are
 //! the dock the way it always was; the size setting multiplies every length of the dock by passing a different unit, nothing else.
 
+#[cfg(windows)]
 pub use rf_shellguard::tbwork::DockEdge;
+
+/// The Linux build shares this module through `#[path]` and has no `rf-shellguard` (Windows only); the same edge type lives here.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Right,
+    Left,
+    Top,
+}
+
+#[cfg(not(windows))]
+impl DockEdge {
+    /// Whether the dock stands on a side edge: its islands are columns and its band is as wide as a column.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, DockEdge::Left | DockEdge::Right)
+    }
+
+    /// The edge whose axes an island's own CONTENT is laid out in. A row reads from left to right on the top edge as on the bottom one,
+    /// and a column's cells stand from left to right on the left edge as on the right one: the content is turned, never mirrored.
+    pub fn upright(self) -> DockEdge {
+        if self.is_vertical() { DockEdge::Right } else { DockEdge::Bottom }
+    }
+
+    /// The margin index (`Rect` margins are [left, top, right, bottom]) that grows when a side island's glass is lowered by a thin
+    /// dock towards the screen's interior: the edge opposite the dock's own edge.
+    pub fn inward_margin(self) -> usize {
+        match self {
+            DockEdge::Bottom => 1,
+            DockEdge::Top => 3,
+            DockEdge::Right => 0,
+            DockEdge::Left => 2,
+        }
+    }
+}
 
 /// A rectangle in device px, `right` and `bottom` exclusive (the same shape as Win32's `RECT`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

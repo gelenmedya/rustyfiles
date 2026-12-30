@@ -312,6 +312,9 @@ pub(super) fn start(cx: &mut App) {
 
 /// Starts, refreshes, or tears down the backdrop tasks when `dock_maximized_backdrop`, `dock_unified` or related dock settings change (issue 1065).
 pub(super) fn on_settings(cx: &mut App) {
+    // Each Linux surface draws its own part of the bar. No separate
+    // backdrop windows or frame polling are needed there (#4875).
+    if cfg!(target_os = "linux") { return; }
     let remote_plain = super::host::is_remote_plain(cx);
     let want_on = cx
         .try_global::<crate::settings::Settings>()

@@ -18,12 +18,13 @@ pub fn place_args(place: Place) -> Vec<String> {
 }
 
 pub(crate) fn run_rustyfiles(args: Vec<String>) {
-    run_rustyfiles_here(args, None);
+    run_rustyfiles_here(move || args, None);
 }
 
 /// `here`: the screen its new window is to open on (`open_here::wish_place`).
-fn run_rustyfiles_here(args: Vec<String>, here: Option<super::open_here::Wish>) {
+fn run_rustyfiles_here(arguments: impl FnOnce() -> Vec<String> + Send + 'static, here: Option<super::open_here::Wish>) {
     std::thread::spawn(move || {
+        let args = arguments();
         let exe = match std::env::current_exe() {
             Ok(e) => e,
             Err(e) => {
@@ -32,12 +33,15 @@ fn run_rustyfiles_here(args: Vec<String>, here: Option<super::open_here::Wish>) 
             }
         };
         let follow = here.map(super::open_here::Wish::begin);
-        if let Err(e) = std::process::Command::new(exe).args(&args).spawn() {
-            log::warn!("dock: cannot start rustyfiles {args:?}: {e}");
-            return;
-        }
-        if let Some(follow) = follow {
-            follow.run();
+        match std::process::Command::new(exe).args(&args).spawn() {
+            Ok(_child) => {
+                if let Some(follow) = follow {
+                    follow.run();
+                }
+                #[cfg(target_os = "linux")]
+                { let mut child = _child; let _ = child.wait(); }
+            }
+            Err(e) => log::warn!("dock: cannot start rustyfiles {args:?}: {e}"),
         }
     });
 }
@@ -70,7 +74,7 @@ pub fn show_in_folder_args(path: &std::path::Path) -> Vec<String> {
 pub fn open_place(place: Place, here: Option<super::open_here::Wish>) {
     match place {
         Place::TaskManager => open_task_manager(),
-        _ => run_rustyfiles_here(place_args(place), here),
+        _ => run_rustyfiles_here(move || place_args(place), here),
     }
 }
 
@@ -179,6 +183,9 @@ pub fn task_manager_file_name() -> String {
     match crate::settings::task_manager_program() {
         Some(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         None if crate::settings::dock_hypertask() => format!("{HYPERTASK_ADDON}.exe"),
+        #[cfg(target_os = "linux")]
+        None => rf_win::dock::desktop::system_monitor().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        #[cfg(not(target_os = "linux"))]
         None => rf_win::dock::taskmgr::PROGRAM.into(),
     }
 }
@@ -310,6 +317,11 @@ fn perform(action: ClickAction, launch: Option<Launch>, here: Option<super::open
 fn perform_in_app(action: ClickAction, launch: Option<&Launch>, cursor: (i32, i32), allow_tray_restore: bool) -> anyhow::Result<()> {
     if action == ClickAction::Start {
         let Some(l) = launch else { return Ok(()) };
+        #[cfg(target_os = "linux")]
+        if !allow_tray_restore {
+            // The user explicitly asked for another instance (#4875).
+            return rf_win::dock::launch::start_another(l);
+        }
         if allow_tray_restore
             && let Some(exe) = rf_win::dock::launch::resolve_tray_chat_program(l)
             && restore_tray_chat_program(&exe, cursor)
@@ -446,7 +458,7 @@ mod tests {
     #[test]
     fn file_explorer_pin_launches_rustyfiles_home_directly_when_catch_is_on() {
         let own = Some(std::path::PathBuf::from(r"C:\Apps\rustyfiles.exe"));
-        let lnk = Some(Launch::Link(std::path::PathBuf::from(r"C:\Pins\File Explorer.lnk")));
+        let lnk = Some(Launch::Link(std::path::Path::new("Pins").join("File Explorer.lnk")));
         let expected = Some(Launch::Exe {
             path: std::path::PathBuf::from(r"C:\Apps\rustyfiles.exe"),
             args: rf_core::history::HOME_SHELL_PARSING.to_string(),

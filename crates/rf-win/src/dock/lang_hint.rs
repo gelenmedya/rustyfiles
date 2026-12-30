@@ -183,23 +183,51 @@ pub fn caret_believable(caret: Rect, window: Rect) -> bool {
 
 /// Whether an extended window style is a passing window's: always on top and a tool window (see the module docs; the caller leaves its
 /// own windows out).
+#[cfg(windows)]
 pub fn passing_style(ex_style: u32) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
     ex_style & WS_EX_TOOLWINDOW.0 != 0 && ex_style & WS_EX_TOPMOST.0 != 0
 }
 
+// The keyboard and caret readers below need a Windows foreground window (#4875).
+#[cfg(not(windows))]
+pub fn passing_style(ex_style: u32) -> bool {
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_TOPMOST: u32 = 0x0000_0008;
+    ex_style & WS_EX_TOOLWINDOW != 0 && ex_style & WS_EX_TOPMOST != 0
+}
+
+#[cfg(not(windows))]
+pub fn read() -> Option<Reading> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn caret(_window: isize) -> Option<Rect> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn monitor_at(_x: i32, _y: i32) -> Option<MonitorInfo> {
+    None
+}
+
 // ---------------------------------------------------------------- the few calls into Windows
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 
+#[cfg(windows)]
 fn hwnd_of(h: isize) -> HWND {
     HWND(h as *mut _)
 }
 
+#[cfg(windows)]
 fn rect_of(r: RECT) -> Rect {
     Rect::new(r.left, r.top, r.right, r.bottom)
 }
 
+#[cfg(windows)]
 fn window_rect(hwnd: HWND) -> Option<Rect> {
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
     let mut r = RECT::default();
@@ -208,6 +236,7 @@ fn window_rect(hwnd: HWND) -> Option<Rect> {
 }
 
 /// One look at the keyboard ([`Reading`]). `None` when no window is in front for the moment.
+#[cfg(windows)]
 pub fn read() -> Option<Reading> {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId};
     let (window, layout) = crate::inputlang::of_foreground()?;
@@ -224,6 +253,7 @@ pub fn read() -> Option<Reading> {
 /// Where the caret of `window` (the window with the keyboard, from [`read`]) is on the screen, device px: the Win32 caret of its
 /// thread, else the one it gives magnifiers. `None` when it has neither that can be believed, or the program did not answer within
 /// [`ASK_WAIT`]. Waits at most that long: for a worker thread.
+#[cfg(windows)]
 pub fn caret(window: isize) -> Option<Rect> {
     let _aware = super::system::aware_thread();
     win32_caret(window).or_else(|| asks_magnifier_caret(window).then(|| ask_magnifier_caret(window)).flatten())
@@ -231,6 +261,7 @@ pub fn caret(window: isize) -> Option<Rect> {
 
 /// The thread's Win32 caret. Read in the window's own DPI context, so that the caret, its window's client origin and the conversion to
 /// device px all speak of the same coordinates whatever the program's DPI awareness is.
+#[cfg(windows)]
 fn win32_caret(window: isize) -> Option<Rect> {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::HiDpi::{GetWindowDpiAwarenessContext, LogicalToPhysicalPointForPerMonitorDPI, SetThreadDpiAwarenessContext};
@@ -287,6 +318,7 @@ pub fn wakes_accessibility(class: &str) -> bool {
 ///
 /// NOR FIREFOX'S, QT'S OR JAVA'S: an MSAA request can switch them into accessibility mode too, with the same cost. Their windows get the
 /// sign at the pointer as well.
+#[cfg(windows)]
 fn asks_magnifier_caret(window: isize) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClassNameW, GetWindowThreadProcessId};
     let h = hwnd_of(window);
@@ -305,11 +337,14 @@ fn asks_magnifier_caret(window: isize) -> bool {
 pub const ASK_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A request to the caret thread: the window, and where its answer goes.
+#[cfg(windows)]
 type Ask = (isize, std::sync::mpsc::SyncSender<Option<Rect>>);
 
 /// The caret thread's requests; `None` when the thread could not be started.
+#[cfg(windows)]
 static ASKS: std::sync::OnceLock<Option<std::sync::Mutex<std::sync::mpsc::Sender<Ask>>>> = std::sync::OnceLock::new();
 /// A request is with the caret thread and has not been answered yet.
+#[cfg(windows)]
 static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// [`magnifier_caret`] on the caret thread, waited for at most [`ASK_WAIT`].
@@ -320,6 +355,7 @@ static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// single-threaded one (the shell's calls) would be refused. So one long-lived thread initialises COM once and asks; the worker waits
 /// for its answer a short while and then takes the pointer. One request at a time: while one hangs nothing more is asked (no queue of
 /// requests to a program that does not answer), and the pointer stands in until it has come back.
+#[cfg(windows)]
 fn ask_magnifier_caret(window: isize) -> Option<Rect> {
     use std::sync::atomic::Ordering;
     let asks = ASKS
@@ -352,6 +388,7 @@ fn ask_magnifier_caret(window: isize) -> Option<Rect> {
 
 /// The caret a program gives magnifiers and screen readers (`OBJID_CARET`), in screen coordinates. One request into the program: only
 /// on the caret thread ([`ask_magnifier_caret`]), which has COM.
+#[cfg(windows)]
 fn magnifier_caret(window: isize) -> Option<Rect> {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
@@ -374,6 +411,7 @@ fn magnifier_caret(window: isize) -> Option<Rect> {
 }
 
 /// The monitor a point is on (the nearest one for a point between monitors), device px.
+#[cfg(windows)]
 pub fn monitor_at(x: i32, y: i32) -> Option<MonitorInfo> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -565,6 +603,7 @@ mod tests {
         assert!(!wakes_accessibility(""));
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_an_always_on_top_tool_window_is_passing() {
         use windows::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
@@ -576,6 +615,7 @@ mod tests {
     }
 
     /// On the PC the tests run on: reading the keyboard and asking for the caret of whatever window is in front does not fail.
+    #[cfg(windows)]
     #[test]
     fn reading_the_keyboard_and_the_caret_does_not_fail() {
         if let Some(r) = read() {
@@ -586,7 +626,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod manual {
     /// The keyboard's window in front, its layout and where its caret is, as the sign would be placed (nothing is shown). Run it, then
     /// click into a text field within three seconds.

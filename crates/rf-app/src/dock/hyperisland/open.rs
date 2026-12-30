@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn the_address_is_a_single_argument_even_with_quotes_and_switches() {
-        let exe = Path::new(r"C:\add ons\hypersnip.exe");
+        let exe = Path::new(if cfg!(windows) { r"C:\add ons\hypersnip.exe" } else { "/add ons/hypersnip.exe" });
         let address = r#"hypersnip:show "a b" --other & more"#;
         for (verb, flag) in [(Verb::Copy, "--copy"), (Verb::Open, "--open")] {
             let cmd = address_command(exe.into(), verb, address).unwrap();

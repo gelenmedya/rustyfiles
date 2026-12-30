@@ -52,9 +52,16 @@ use super::plan;
 use super::right::RightIsland;
 use crate::settings::Settings;
 
+#[cfg(target_os = "linux")]
+#[path = "linux_bar.rs"]
+mod linux_bar;
+#[cfg(target_os = "linux")]
+pub(super) use linux_bar::part as bar_part;
+
 /// How often the islands look at the brightness behind their glass: no faster than four times a second.
 const TONE_EVERY: Duration = Duration::from_millis(250);
 /// How often an active incoming remote-desktop session is checked while HyperGlass is enabled on the Dock.
+#[cfg(windows)]
 const REMOTE_WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// How often a full-screen program on a secondary monitor is looked for (the home dock's is the system watcher's, which looks as often).
@@ -355,16 +362,20 @@ pub struct Changes {
 }
 
 pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
+    let side = old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.low != new.low || old.one_bar() != new.one_bar();
+    #[cfg(target_os = "linux")]
+    let side = side || linux_bar::layout_changed(old, new);
     Changes {
         desktop_only: old.desktop_only != new.desktop_only,
-        reserve: old.reserve != new.reserve || old.keep_room != new.keep_room || old.position != new.position || old.edge_gap != new.edge_gap,
+        reserve: old.reserve != new.reserve || old.keep_room != new.keep_room || old.position != new.position || old.edge_gap != new.edge_gap
+            || (cfg!(target_os = "linux") && old.window_titles != new.window_titles),
         city: old.city != new.city || old.location != new.location,
         weather_unit: old.fahrenheit != new.fahrenheit,
         size: old.size != new.size || old.position != new.position || old.other_same != new.other_same || old.other_size != new.other_size,
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.all_desktops != new.all_desktops || old.window_titles != new.window_titles || old.icon_gap != new.icon_gap,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.low != new.low || old.one_bar() != new.one_bar(),
+        side,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
@@ -389,12 +400,30 @@ struct Placed {
     handle: AnyWindowHandle,
     hwnd: isize,
     glass: Rc<RefCell<IslandGlass>>,
+    #[cfg(target_os = "linux")]
+    requested: Option<Size<Pixels>>,
+}
+
+impl Placed {
+    fn new(kind: Kind, handle: AnyWindowHandle, hwnd: isize, glass: Rc<RefCell<IslandGlass>>) -> Self {
+        Self { kind, handle, hwnd, glass, #[cfg(target_os = "linux")] requested: None }
+    }
+}
+
+// Layer-shell applies sizes asynchronously. When a battery appears during
+// startup the desired width can return to the old viewport while the narrower
+// request is still in flight. Compare requests, not configure events (#4875).
+#[cfg(target_os = "linux")]
+fn request_layer_size(last: &mut Option<Size<Pixels>>, wanted: Size<Pixels>) -> bool {
+    last.replace(wanted) != Some(wanted)
 }
 
 /// Everything the host works out from the display and the islands' widths: the glass rectangles, the windows around them, and how far
 /// the middle island's glass may widen. Device px. Kept (see `Dock::geo`) so the views do not ask Windows for it on every frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geo {
+    #[cfg(target_os = "linux")]
+    bar: Option<linux_bar::Bar>,
     /// The monitor's DPI scale: device px per logical px of a window's own coordinates.
     pub scale: f32,
     /// Device px per dock unit (the monitor's scale times the dock's size): what the layout was worked out with. Equal to `scale` at the
@@ -482,6 +511,10 @@ struct Dock {
     /// its area (the band) every time.
     monitor: MonitorInfo,
     placed: Vec<Placed>,
+    #[cfg(target_os = "linux")]
+    edge_strip: Option<super::linux::EdgeStrip>,
+    #[cfg(target_os = "linux")]
+    bar_step: i32,
     left: Option<Entity<LeftIsland>>,
     /// The middle island, told when the dock's size changes (its icons are asked for again at the new size).
     middle: Option<Entity<MiddleIsland>>,
@@ -574,11 +607,17 @@ pub struct Host {
     last_primary: Option<MonitorInfo>,
     /// Incremented on each display wake so at most one delayed band-backdrop recovery retry stays active.
     wake_gen: u64,
+    /// Incremented on each Linux display topology change so delayed Wayland island recovery runs at most once per layout.
+    #[cfg(target_os = "linux")]
+    wayland_layout_gen: u64,
+    #[cfg(target_os = "linux")]
+    wayland_recover_tried_gen: Option<u64>,
     /// Polls backdrop brightness for adaptive tone; runs only while `Settings::dock_adaptive_tone` is on.
     tone_watch: Option<Task<()>>,
     /// True while an active incoming remote-desktop host session forces the Dock off capture-excluded HyperGlass (#1046).
     remote_plain: bool,
     /// Polls for incoming remote-desktop host sessions; runs only while the Dock uses HyperGlass.
+    #[cfg(windows)]
     remote_watch: Option<Task<()>>,
 }
 
@@ -636,7 +675,10 @@ impl Host {
         let (mon, area) = self.area_of(dock)?;
         let size = fitted_factor(&self.prefs, &mon, dock.id.is_home());
         let side_size = fitted_side_factor(&self.prefs, &mon, dock.id.is_home());
-        Some(geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged))
+        let geo = geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged);
+        #[cfg(target_os = "linux")]
+        let geo = geo.styled(&self.prefs, area, mon.rect, dock.bar_step);
+        Some(geo)
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -732,6 +774,8 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, low_saving: f32, size:
         *w = Rect { left: w.left.max(mon.rect.left), right: w.right.min(mon.rect.right), ..*w };
     }
     Geo {
+        #[cfg(target_os = "linux")]
+        bar: None,
         scale,
         unit,
         side_unit,
@@ -829,7 +873,7 @@ fn bar_offset(edge: DockEdge, (dx, dy): (i32, i32)) -> (i32, i32) {
 
 /// True when One island is active in solid/plain mode (painted natively by GPUI with square touching inner seam).
 pub fn unified_solid(cx: &App) -> bool {
-    cx.try_global::<Host>().is_some_and(|h| h.prefs.unified && (h.effective_plain() || !crate::settings::glass_available()))
+    cx.try_global::<Host>().is_some_and(|h| h.prefs.unified && (cfg!(target_os = "linux") || h.effective_plain() || !crate::settings::glass_available()))
 }
 
 /// True while an active incoming remote-desktop session is temporarily forcing the Dock onto its solid fill.
@@ -1009,6 +1053,38 @@ pub fn weather_room(cx: &App) -> Option<(f32, f32, f32)> {
     let geo = home.geo?;
     let u = if geo.merged { geo.unit } else { geo.side_unit }.max(0.01);
     Some((geo.area_width as f32 / u, home.widths.right * geo.side_unit / u, home.widths.middle * geo.unit / u))
+}
+
+// Wayland reports positions relative to each island. Convert back to the
+// same monitor coordinates as the glass used by the thin dock (#4875).
+#[cfg(target_os = "linux")]
+pub(super) fn island_pointer(cx: &mut App) -> Option<(i32, i32, bool)> {
+    let handles: Vec<_> = cx.try_global::<Host>()?.docks.iter().flat_map(|d| {
+        d.placed.iter().filter_map(|p| Some((p.handle, d.geo?.placement(p.kind).window)))
+    }).collect();
+    handles.into_iter().find_map(|(handle, r)| {
+        handle.update(cx, |_, w, _| {
+            if !w.is_window_hovered() { return None; }
+            let point = w.mouse_position();
+            let scale = if super::linux::wayland() { 1. } else { w.scale_factor() };
+            let x = (f32::from(point.x) * scale).floor() as i32;
+            let y = (f32::from(point.y) * scale).floor() as i32;
+            (x >= 0 && y >= 0 && x < r.width() && y < r.height()).then_some((x + r.left, y + r.top, false))
+        }).ok().flatten()
+    })
+}
+
+/// The compositor places an XDG popup relative to the layer surface it belongs to (#4875).
+#[cfg(target_os = "linux")]
+pub(super) fn popup_parent(near: Rect, cx: &App) -> Option<(AnyWindowHandle, Kind, Rect)> {
+    let dock = cx.try_global::<Host>()?.active_dock();
+    let geo = dock.geo?;
+    let p = dock.placed.iter().min_by_key(|p| {
+        let r = geo.glass(p.kind);
+        r.left.abs_diff(near.left) + r.top.abs_diff(near.top) + r.right.abs_diff(near.right) + r.bottom.abs_diff(near.bottom)
+    })?;
+    let r = geo.placement(p.kind).window;
+    Some((p.handle, p.kind, shift_rect(near, (-r.left, -r.top))))
 }
 
 /// An island's window on the home monitor: for the tray strip, which takes the keyboard for the home dock's right island.
@@ -1246,15 +1322,94 @@ struct Frame<V: Render + 'static> {
     inner: Entity<V>,
     mon: MonId,
     kind: Kind,
+    #[cfg(target_os = "linux")]
+    last_clip: Vec<hit::Part>,
     /// Inset the view by the margins (the left and the right island); the middle island lays itself out in the whole window.
     inset: bool,
 }
 
 impl<V: Render + 'static> Render for Frame<V> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        if super::linux::local_pointer() && !dock_frame_visible_on(self.mon, cx) {
+            super::linux::hide(_window, dock_edge(cx), !is_fullscreen_on(self.mon, cx));
+            return div().size_full();
+        }
         let [l, t, r, b] = if self.inset { insets_on(self.mon, self.kind, cx).margins } else { [0.0; 4] };
         let font = dock_font(cx);
-        div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t)).pr(px(r)).pb(px(b)).child(self.inner.clone())
+        let frame = div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t)).pr(px(r)).pb(px(b));
+        #[cfg(target_os = "linux")]
+        let frame = frame.when(rf_win::dock::x11_shape::active(), |frame| {
+            // An X server without compositing shows black through transparent
+            // icons. The bounding shape clips this backing to the visible dock.
+            let p = cx.try_global::<Host>().and_then(|h| h.dock(self.mon)?.placed_of(self.kind));
+            frame.when_some(p, |frame, p| {
+                let mut fill = p.glass.borrow().palette(backdrop::now_ms()).fallback_fill().hsla();
+                fill.a = 1.;
+                frame.bg(fill)
+            })
+        });
+        #[cfg(target_os = "linux")]
+        if self.kind == Kind::Middle && super::linux::wayland() {
+            linux_bar::observe_scale(self.mon, _window.scale_factor(), cx);
+        }
+        #[cfg(target_os = "linux")]
+        let frame = frame.children(linux_bar::background(self.mon, self.kind, cx));
+        #[cfg(target_os = "linux")]
+        let frame = {
+            let (mon, kind) = (self.mon, self.kind);
+            // XWayland may not report a change of focus until after the
+            // click. Release the previous monitor before placing a menu.
+            frame.when(super::linux::wayland(), |frame| {
+                let rect = cx.try_global::<Host>().and_then(|h| h.dock(mon)?.geo).map(|g| g.placement(kind).window);
+                frame.child(canvas(|_, _, _| (), move |_, _, w, _| {
+                    if let Some(rect) = rect { super::linux::follow_pointer(rect, w); }
+                }).absolute().size_0())
+            })
+            .capture_any_mouse_down(move |ev, _, cx| super::linux::island_press(mon, kind, ev.button, cx))
+        };
+        #[cfg(target_os = "linux")]
+        let slide = local_slide(self.mon, self.kind, cx);
+        #[cfg(target_os = "linux")]
+        if self.inset {
+            // Transparent padding before a centred Start button belongs to
+            // the window underneath it. Translate the hit box with the slide.
+            let (x, y) = slide.unwrap_or_default();
+            let view = _window.viewport_size();
+            let w = (f32::from(view.width) - l - r).max(1.);
+            let h = (f32::from(view.height) - t - b).max(1.);
+            let control = Bounds::new(point(px(l + x), px(t + y)), size(px(w), px(h)));
+            let bar = bar_part(self.mon, self.kind, cx);
+            if let Some(bar) = bar {
+                // Layer coordinates are already logical. A second division
+                // lost the outer edge and the far end on scaled displays.
+                let scale = if super::linux::wayland() { 1. } else { _window.scale_factor() };
+                _window.set_input_region(Some(&[control, linux_bar::bounds(bar, scale, (x, y))]));
+            } else {
+                _window.set_input_region(Some(&[control]));
+            }
+            if rf_win::dock::x11_shape::active()
+                && let Some(dock) = cx.try_global::<Host>().and_then(|host| host.dock(self.mon))
+                && let Some(geo) = dock.geo
+                && let Some(placed) = dock.placed_of(self.kind)
+            {
+                let parts = if let Some(strip) = bar {
+                    vec![hit::Part::Rect(strip)]
+                } else {
+                    side_parts_for(&geo.placement(self.kind), geo.side_unit, dock.side_drop, dock_edge(cx), unified_solid(cx) && self.kind == Kind::Right)
+                };
+                if parts != self.last_clip {
+                    rf_win::dock::x11_shape::clip(placed.hwnd, &parts);
+                    self.last_clip = parts;
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((x, y)) = slide {
+            return div().size_full().overflow_hidden()
+                .child(frame.absolute().left(px(x)).top(px(y)).child(self.inner.clone()));
+        }
+        frame.child(self.inner.clone())
     }
 }
 
@@ -1339,6 +1494,10 @@ fn side_parts_for(pl: &Placement, unit: f32, drop: i32, edge: DockEdge, square_l
     } else {
         Vec::new()
     };
+    #[cfg(target_os = "linux")]
+    if rf_win::dock::x11_shape::active() {
+        return rf_win::dock::x11_shape::outline(g, r, &extra, square_leading, None);
+    }
     hit::parts(g, r, &extra, pl.window.width(), pl.window.height())
 }
 
@@ -1459,6 +1618,8 @@ pub fn request_layout(cx: &mut App) {
     // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
     let tall = unified || (host.prefs.side_tall && !edge.is_vertical());
     let mut jobs: Vec<(Job, bool)> = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut resizes = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
         let content = host.dock(id).map(|d| host.content_of(d));
@@ -1480,7 +1641,7 @@ pub fn request_layout(cx: &mut App) {
             // is in front, and the homes kept while parked follow the new layout so coming back puts each island where the layout says
             // then — after a resolution, scale or monitor change: issue 3200)
             let parked = place && !dock.parked.is_empty();
-            for p in &dock.placed {
+            for p in &mut dock.placed {
                 let pl = geo.placement(p.kind);
                 let own = p.kind != Kind::Middle;
                 if own {
@@ -1489,6 +1650,14 @@ pub fn request_layout(cx: &mut App) {
                 let win = if p.kind == Kind::Right && rshift != (0, 0) { shift_rect(pl.window, rshift) } else { pl.window };
                 // (set down again past the whole virtual screen: a resolution or monitor change can move its edge)
                 let at = if parked { parked_rect(win, edge) } else { win };
+                #[cfg(target_os = "linux")]
+                if p.hwnd < 0 && place {
+                    let (_, _, w, h) = plan::logical(win, geo.scale);
+                    let wanted = size(px(w), px(h));
+                    if request_layer_size(&mut p.requested, wanted) {
+                        resizes.push((p.handle, wanted));
+                    }
+                }
                 jobs.push((Job { hwnd: p.hwnd, window: at, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place));
             }
             if parked {
@@ -1500,6 +1669,15 @@ pub fn request_layout(cx: &mut App) {
                 dock.live_middle_glass = None;
             }
         }
+    }
+    // The view reporting a new width can still be rendering. Resize after that update.
+    #[cfg(target_os = "linux")]
+    if !resizes.is_empty() {
+        cx.defer(move |cx| {
+            for (handle, wanted) in resizes {
+                let _ = handle.update(cx, |_, window, _| window.resize(wanted));
+            }
+        });
     }
     on_message_loop(cx, move || {
         for (j, place) in jobs {
@@ -1539,7 +1717,7 @@ pub fn set_middle_frame(mon: MonId, glass: &Rc<RefCell<IslandGlass>>, shape: [f3
     let (region, pill_moved, move_right, lead_moved) = {
         let Some(host) = host_mut(cx) else { return };
         let unified = host.prefs.unified;
-        let use_glass_pill = unified && !host.effective_plain() && crate::settings::glass_available();
+        let use_glass_pill = unified && !cfg!(target_os = "linux") && !host.effective_plain() && crate::settings::glass_available();
         let edge = host.prefs.position;
         let Some(dock) = host.dock_mut(mon) else { return };
         let live = dock.geo.map(|g| {
@@ -1594,7 +1772,17 @@ pub fn set_middle_frame(mon: MonId, glass: &Rc<RefCell<IslandGlass>>, shape: [f3
         if let Some((rhwnd, rwin)) = move_right {
             island::place(rhwnd, rwin);
         }
-        let apply = || region.as_ref().and_then(|r| MiddleRegion::apply(r, |parts| hit::set_region(hwnd, parts)));
+        let apply = || region.as_ref().and_then(|r| MiddleRegion::apply(r, |parts| {
+            #[cfg(target_os = "linux")]
+            {
+                // GPUI has already set the input region. Only an X server
+                // without a compositor needs a separate visual clip (#4875).
+                rf_win::dock::x11_shape::clip(hwnd, parts);
+                true
+            }
+            #[cfg(not(target_os = "linux"))]
+            hit::set_region(hwnd, parts)
+        }));
         let taken = apply();
         glass.borrow_mut().set_shape(shape);
         // The pointer may have stopped on this frame. Give Windows one more chance even if no further frame comes (issue 6720).
@@ -1678,6 +1866,8 @@ fn parked_rect(r: Rect, edge: DockEdge) -> Rect {
 
 /// Shows or hides the islands of one dock (a full-screen application is in front on its monitor, or left it).
 fn apply_visibility(mon: MonId, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if super::linux::local_pointer() { cx.defer(sync_edge_strips); }
     // A slide that takes the dock away is left to run: it hides the islands at its end anyway. Stopped here, the dock vanished in the
     // middle of its slide whenever a full-screen program came in front during it: the Windows key that put the Start panel away over
     // a game gives the game the keyboard back only after the panel has shrunk into its island, by which time auto-hide's slide has
@@ -1720,6 +1910,8 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     }
     // (a slide left to run hides and puts back the islands itself)
     let hwnds: Vec<isize> = if leaving { Vec::new() } else { dock.placed.iter().map(|p| p.hwnd).collect() };
+    #[cfg(target_os = "linux")]
+    let handles: Vec<_> = dock.placed.iter().map(|p| p.handle).collect();
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     // Full-screen parking (issue 3200, Windows 10): hiding an island with ShowWindow and showing it again after the full-screen
@@ -1752,6 +1944,19 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
         (Vec::new(), Vec::new())
     };
     let restored = !coming_back.is_empty();
+    #[cfg(target_os = "linux")]
+    let hwnds = if super::linux::local_pointer() {
+        // Keep the surface mapped for enter events, including on XWayland.
+        cx.defer(move |cx| {
+            for handle in handles {
+                let _ = handle.update(cx, |_, window, _| {
+                    if visible { window.set_input_region(None); }
+                    window.refresh();
+                });
+            }
+        });
+        Vec::new()
+    } else { hwnds };
     on_message_loop(cx, move || {
         // (hidden before they are put back: a slide away stopped by a full-screen program moved the islands back while they were
         // still shown, and the dock flashed up at its place for a frame before it went (issue 2718))
@@ -2197,6 +2402,7 @@ fn publish_env(scale: f32, cx: &mut App) {
     if old.is_some_and(|o| o.dark != env.dark) {
         // a Store app can have one icon for the dark theme and one for the light: the icons kept so far are the other theme's
         super::icons::forget_all_shared();
+        #[cfg(windows)]
         crate::shell::switcher::forget_icons();
         for (_, middle) in middle_islands(cx) {
             middle.update(cx, |m, cx| m.theme_changed(cx));
@@ -2219,6 +2425,35 @@ pub fn band_thickness_for(unit: f32, side_unit: f32, vertical: bool, thin: bool)
 pub(super) fn apply_reserve(cx: &mut App) {
     apply_home_reserve(cx);
     apply_secondary_bands(cx);
+    #[cfg(target_os = "linux")]
+    if super::linux::local_pointer() { cx.defer(sync_edge_strips); }
+}
+
+#[cfg(target_os = "linux")]
+fn layer_zone(prefs: &Prefs, monitor: &MonitorInfo, name: Option<&str>, thin: bool) -> f32 {
+    if !prefs.reserves_on(name) { return -1.; }
+    let scale = monitor.scale();
+    let unit = rf_win::dock::size::unit(scale, fitted_factor(prefs, monitor, name.is_none()));
+    let side = rf_win::dock::size::unit(scale, fitted_side_factor(prefs, monitor, name.is_none()));
+    band_thickness_for(unit, side, prefs.position.is_vertical(), thin) as f32 / scale
+}
+
+#[cfg(target_os = "linux")]
+fn apply_layer_zones(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let bands: Vec<_> = host.docks.iter().filter_map(|d| {
+        let p = d.placed_of(Kind::Middle)?;
+        // A display change reaches the band before the next island layout.
+        // At fractional scale the old geometry can leave a window under the dock (#4875).
+        let (monitor, _) = host.area_of(d)?;
+        let height = layer_zone(&host.prefs, &monitor, d.name.as_deref(), super::thin::band_is_thin_on(d.id, cx));
+        Some((p.handle, px(height)))
+    }).collect();
+    cx.defer(move |cx| {
+        for (handle, height) in bands {
+            let _ = handle.update(cx, |_, window, _| window.set_exclusive_zone(height));
+        }
+    });
 }
 
 /// Tells the band each secondary dock needs to both keepers of those monitors' work areas: while our hide of Explorer's taskbar is in
@@ -2227,6 +2462,10 @@ pub(super) fn apply_reserve(cx: &mut App) {
 /// (`rf_win::dock::system::set_other_bands`), so a maximised window on that monitor stops above the dock as on the primary one (issue
 /// 2191). With one monitor, or the switch off, the list is empty and nothing is sent that was not sent before (a lock and a comparison).
 pub(super) fn apply_secondary_bands(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if super::linux::wayland() {
+        apply_layer_zones(cx);
+    }
     let list: Vec<(String, i32)> = {
         let Some(host) = cx.try_global::<Host>() else { return };
         {
@@ -2245,6 +2484,9 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
                 .collect()
         }
     };
+    // Linux caches work areas before making reservations. A band of the
+    // same height already present there belongs to a different panel.
+    #[cfg(not(target_os = "linux"))]
     if let Some(host) = host_mut(cx) {
         // (remembered: the work area follows the word a moment later, and the islands are placed from it)
         for d in &mut host.docks {
@@ -2258,6 +2500,16 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
     }
     // Explorer's toolbar list on those monitors keeps the room while its taskbar is shown (the host sets no work area then), the
     // guard's controller while our hide of it is in force (the toolbar registrations are given back, see rf_win::dock::system).
+    #[cfg(target_os = "linux")]
+    if !super::linux::wayland() && let Some(host) = cx.try_global::<Host>() {
+        let windows: Vec<_> = host.docks.iter().filter_map(|d| Some((d.placed_of(Kind::Middle)?.hwnd, d.name.clone()))).collect();
+        let bands = list.clone();
+        on_message_loop(cx, move || {
+            if let Err(e) = island::reserve_x11(&windows, &bands) {
+                log::debug!("dock: X11 could not reserve an edge: {e:#}");
+            }
+        });
+    }
     rf_win::dock::system::set_other_bands(list.clone());
     crate::shell::taskbar_hide::other_bands_changed(list, cx);
     // (with no shell the host keeps these monitors' work areas itself)
@@ -2292,6 +2544,14 @@ fn apply_home_reserve(cx: &mut App) {
 fn on_system_event(ev: SystemEvent, cx: &mut App) {
     match ev {
         SystemEvent::LayoutChanged => {
+            #[cfg(target_os = "linux")]
+            let home_changed = {
+                if let Some(h) = host_mut(cx) {
+                    h.wayland_layout_gen = h.wayland_layout_gen.wrapping_add(1);
+                    h.wayland_recover_tried_gen = None;
+                }
+                publish_linux_displays(cx)
+            };
             let scale = cx.try_global::<Host>().and_then(|h| h.area()).map_or(1.0, |(m, _)| m.scale());
             let scale_changed = cx.try_global::<Env>().is_none_or(|e| (e.scale - scale).abs() > 0.001);
             publish_env(scale, cx);
@@ -2305,12 +2565,29 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
             }
             // the other monitors' docks: opened for a monitor that came, closed for one that went, placed again for one that changed
             let moved = sync_docks(cx);
+            #[cfg(target_os = "linux")]
+            if !super::linux::wayland() {
+                // Root geometry and gaps can change even at the same scale.
+                apply_reserve(cx);
+            } else {
+                let (home_missing, secondary_missing) = closed_islands(cx);
+                let has_displays = !cx.displays().is_empty();
+                if let Some(home_only) = wayland_reanchor_scope(has_displays, home_changed, home_missing, secondary_missing) {
+                    reanchor_layers(home_only, cx);
+                }
+                cx.defer(sync_edge_strips);
+            }
             // the islands move; a panel that is open would be left where they were - the panel of a dock that moved, that is: a change of
             // another monitor does not move the island a panel on this monitor grew from
             let home_moved = host_mut(cx).is_none_or(|h| {
                 let now = rf_win::dock::primary_monitor();
                 std::mem::replace(&mut h.last_primary, now) != now
             });
+            #[cfg(target_os = "linux")]
+            if home_moved && !home_changed && !scale_changed && super::linux::wayland() {
+                // The logical size can change without a new output or a new integer scale.
+                apply_layer_zones(cx);
+            }
             if panel_is_hit(active(cx), home_moved, &moved) {
                 super::panel::close(rf_win::dock::panel::CloseCause::LayoutChanged, cx);
             }
@@ -2325,6 +2602,8 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
         SystemEvent::ThemeChanged => {
             let scale = cx.try_global::<Env>().map_or(1.0, |e| e.scale);
             publish_env(scale, cx);
+            #[cfg(target_os = "linux")]
+            super::panel::desktop_theme_changed(cx);
         }
         SystemEvent::Fullscreen(on) => {
             // Windows says a full-screen program is in front again while a panel or a menu of the dock is open over it (the click
@@ -2347,6 +2626,35 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
         }
         SystemEvent::FullscreenHint => {
             look_for_fullscreen(cx);
+        }
+        #[cfg(target_os = "linux")]
+        SystemEvent::DesktopPressed => {
+            use rf_win::dock::panel::CloseCause::ClickOutside;
+            super::app_menu::close(ClickOutside, cx);
+            super::sys_menu::close(ClickOutside, cx);
+            super::island_menu::close(ClickOutside, cx);
+            super::panel::close(ClickOutside, cx);
+        }
+        #[cfg(target_os = "linux")]
+        SystemEvent::PointerLeft => {
+            // GPUI's X11 backend keeps the last in-window point until another
+            // X event. Clear its hit test as well as the dock's hover state.
+            let windows: Vec<_> = cx.try_global::<Host>().into_iter().flat_map(|h| &h.docks)
+                .flat_map(|d| d.placed.iter().map(|p| p.handle).chain(d.edge_strip.iter().map(|s| s.handle))).collect();
+            for handle in windows {
+                let _ = handle.update(cx, |_, w, cx| {
+                    if w.is_window_hovered() {
+                        super::linux::clear_pointer(w, cx);
+                    }
+                });
+            }
+            super::tray_tip::hover(None, cx);
+            for (_, middle) in middle_islands(cx) {
+                middle.update(cx, |v, cx| v.pointer_left(cx));
+            }
+            if super::hover_preview::is_shown(cx) {
+                super::hover_preview::dismiss(cx);
+            }
         }
         SystemEvent::WindowChangedMonitor => super::task_feed::window_changed_monitor(),
         SystemEvent::ShellChanged(mode) => crate::shell::live::on_shell_changed(mode, cx),
@@ -2534,6 +2842,10 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         name: Some(d.name.clone()),
         monitor: d.info,
         placed: Vec::new(),
+        #[cfg(target_os = "linux")]
+        edge_strip: None,
+        #[cfg(target_os = "linux")]
+        bar_step: linux_bar::DEFAULT_STEP,
         left: None,
         middle: None,
         right: None,
@@ -2569,7 +2881,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     let scale = d.info.scale();
     dock.geo = Some(geo);
     // A secondary dock that got only some of its windows would stay that way.
-    if !make_islands(&mut dock, &geo, scale, &lines, "", false, cx) || dock.placed.len() < if geo.merged { 2 } else { 3 } {
+    if !make_islands(&mut dock, &geo, scale, &lines, "", false, host.prefs.position, cx) || dock.placed.len() < if geo.merged { 2 } else { 3 } {
         log::error!("dock: the islands could not be opened on {}", d.name);
         close_windows(&mut dock, cx);
         reopen_later(cx);
@@ -2632,6 +2944,8 @@ fn close_dock(name: &str, cx: &mut App) {
 }
 
 fn close_windows(dock: &mut Dock, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if let Some(strip) = dock.edge_strip.take() { strip.close(cx); }
     for p in dock.placed.drain(..) {
         p.glass.borrow_mut().release();
         let _ = p.handle.update(cx, |_, window, _| window.remove_window());
@@ -2693,38 +3007,177 @@ fn start_windows(setup: Vec<Setup>, dark: bool) {
 
 /// Opens the three windows of a dock. The home dock gets the weather source; a secondary one has no weather. False when no island could
 /// be opened.
-fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::clock::ClockLines, city: &str, locate: bool, cx: &mut App) -> bool {
+fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::clock::ClockLines, city: &str, locate: bool, edge: DockEdge, cx: &mut App) -> bool {
     let mon = dock.id;
     let content = dock.content;
+    let monitor_rect = dock.monitor.rect;
     let display = cx.primary_display().map(|d| d.id());
+    #[cfg(target_os = "linux")]
+    let display = super::linux::display_for(dock.name.as_deref(), cx).or(display);
     let (middle_glass, right_glass) = (Rc::new(RefCell::new(IslandGlass::new())), Rc::new(RefCell::new(IslandGlass::new())));
     let left_glass = if geo.merged { middle_glass.clone() } else { Rc::new(RefCell::new(IslandGlass::new())) };
     let left = cx.new(|cx| LeftIsland::new(left_glass.clone(), mon, city, locate, content, cx));
     if geo.merged {
         dock.left = Some(left);
-    } else if let Some(placed) = open_left_window(mon, geo, left_glass, left.clone(), cx) {
+    } else if let Some(placed) = open_left_window(mon, monitor_rect, edge, geo, display, left_glass, left.clone(), cx) {
         dock.placed.push(placed);
         dock.left = Some(left);
     }
     let mg = middle_glass.clone();
-    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, move |_, cx| cx.new(|cx| MiddleIsland::new(mg, mon, cx)), cx);
+    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, geo.merged, monitor_rect, edge, move |_, cx| cx.new(|cx| MiddleIsland::new(mg, mon, cx)), cx);
     let (rg, right_lines) = (right_glass.clone(), lines.clone());
-    let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, true, move |_, cx| cx.new(|cx| RightIsland::new(rg, mon, right_lines, content, cx)), cx);
+    let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, geo.merged, monitor_rect, edge, move |_, cx| cx.new(|cx| RightIsland::new(rg, mon, right_lines, content, cx)), cx);
     if let Some((handle, hwnd, entity)) = middle {
-        dock.placed.push(Placed { kind: Kind::Middle, handle, hwnd, glass: middle_glass });
+        dock.placed.push(Placed::new(Kind::Middle, handle, hwnd, middle_glass));
         dock.middle = Some(entity);
     }
     if let Some((handle, hwnd, entity)) = right {
-        dock.placed.push(Placed { kind: Kind::Right, handle, hwnd, glass: right_glass });
+        dock.placed.push(Placed::new(Kind::Right, handle, hwnd, right_glass));
         dock.right = Some(entity);
     }
     !dock.placed.is_empty()
 }
 
-fn open_left_window(mon: MonId, geo: &Geo, glass: Rc<RefCell<IslandGlass>>, view: Entity<LeftIsland>, cx: &mut App) -> Option<Placed> {
-    let display = cx.primary_display().map(|d| d.id());
-    let (handle, hwnd, _) = open_island(geo.placements.left.window, geo.scale, display, mon, Kind::Left, true, move |_, _| view, cx)?;
-    Some(Placed { kind: Kind::Left, handle, hwnd, glass })
+#[allow(clippy::too_many_arguments)]
+fn open_left_window(mon: MonId, monitor_rect: Rect, edge: DockEdge, geo: &Geo, display: Option<DisplayId>, glass: Rc<RefCell<IslandGlass>>, view: Entity<LeftIsland>, cx: &mut App) -> Option<Placed> {
+    let (handle, hwnd, _) = open_island(geo.placements.left.window, geo.scale, display, mon, Kind::Left, geo.merged, monitor_rect, edge, move |_, _| view, cx)?;
+    Some(Placed::new(Kind::Left, handle, hwnd, glass))
+}
+
+fn should_quit_on_islands_closed(wayland: bool) -> bool {
+    !wayland
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn wayland_reanchor_scope(has_displays: bool, home_changed: bool, home_missing: bool, secondary_missing: bool) -> Option<bool> {
+    if !has_displays {
+        return None;
+    }
+    if secondary_missing {
+        return Some(false);
+    }
+    if home_changed || home_missing {
+        return Some(true);
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn closed_islands(cx: &App) -> (bool, bool) {
+    let live: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+    let Some(host) = cx.try_global::<Host>() else { return (false, false) };
+    if host.prefs.desktop_only {
+        return (false, false);
+    }
+    let mut home_missing = false;
+    let mut secondary_missing = false;
+    for d in &host.docks {
+        let missing = d.placed.is_empty() || d.placed.iter().any(|p| !live.contains(&p.handle.window_id()))
+            || d.edge_strip.as_ref().is_some_and(|s| !live.contains(&s.handle.window_id()));
+        if missing {
+            if d.id.is_home() {
+                home_missing = true;
+            } else {
+                secondary_missing = true;
+            }
+        }
+    }
+    (home_missing, secondary_missing)
+}
+
+#[cfg(target_os = "linux")]
+fn schedule_wayland_island_recovery(cx: &mut App) {
+    if cx.displays().is_empty() {
+        return;
+    }
+    let Some(layout_gen) = host_mut(cx).and_then(|h| {
+        if h.wayland_recover_tried_gen == Some(h.wayland_layout_gen) {
+            return None;
+        }
+        h.wayland_recover_tried_gen = Some(h.wayland_layout_gen);
+        Some(h.wayland_layout_gen)
+    }) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        let _ = cx.update(|cx| {
+            if cx.try_global::<Host>().is_none_or(|h| h.wayland_layout_gen != layout_gen) || cx.displays().is_empty() {
+                return;
+            }
+            let (home_missing, secondary_missing) = closed_islands(cx);
+            if home_missing || secondary_missing {
+                publish_linux_displays(cx);
+                reanchor_layers(!secondary_missing, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Changing an output or edge requires a new layer surface. Keep the views (pins, running
+/// windows, clock and subscriptions) and replace only their native hosts (#4875).
+#[cfg(target_os = "linux")]
+fn reanchor_layers(home_only: bool, cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    if host.prefs.desktop_only {
+        return;
+    }
+    let desktop_only = host.prefs.desktop_only;
+    let edge = host.prefs.position;
+    let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
+    let pending: Vec<_> = host.docks.iter().filter(|d| !home_only || d.id.is_home()).filter_map(|d| {
+        let display = super::linux::display_for(d.name.as_deref(), cx)?;
+        let mon_info = host.area_of(d)?.0;
+        Some((d.id, mon_info, display, host.compute_geo(d)?, d.left.clone()?, d.middle.clone()?, d.right.clone()?))
+    }).collect();
+    for (mon, mon_info, display, geo, left, middle, right) in pending {
+        let mut windows = Vec::new();
+        macro_rules! rehost {
+            ($kind:expr, $view:ident) => {
+                if let Some((handle, hwnd, _)) = open_island(geo.placement($kind).window, geo.scale, Some(display),
+                    mon, $kind, geo.merged, mon_info.rect, edge, move |_, _| $view, cx)
+                {
+                    windows.push(($kind, handle, hwnd));
+                }
+            };
+        }
+        if !geo.merged {
+            rehost!(Kind::Left, left);
+        }
+        rehost!(Kind::Middle, middle);
+        rehost!(Kind::Right, right);
+        let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { continue };
+        let mut previous = Vec::new();
+        for (kind, handle, hwnd) in windows {
+            if let Some(old) = dock.placed.iter_mut().find(|p| p.kind == kind) {
+                old.glass.borrow_mut().release();
+                previous.push(std::mem::replace(&mut old.handle, handle));
+                old.hwnd = hwnd;
+                old.requested = None;
+            }
+        }
+        dock.geo = Some(geo);
+        dock.monitor = mon_info;
+        let setup = setup_jobs(dock, &geo, desktop_only);
+        // The reveal strip belongs to the old output even if its size and
+        // position are unchanged after sleep (#4875).
+        if let Some(strip) = dock.edge_strip.take() { strip.close(cx); }
+        for handle in previous {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        on_message_loop(cx, move || start_windows(setup, dark));
+    }
+    // A vertical search button becomes a wider field when moved back to the bottom.
+    for island in left_islands(cx) {
+        island.update(cx, |v, cx| v.search_setting_changed(cx));
+    }
+    for island in right_islands(cx) {
+        island.update(cx, |v, cx| v.drives_changed(cx));
+    }
+    request_layout(cx);
+    apply_layer_zones(cx);
+    cx.defer(sync_edge_strips);
 }
 
 /// Only the leading row changes windows (issue 1939); keep its weather and pins, and leave the right and app windows alone.
@@ -2735,11 +3188,11 @@ fn rehost_left(cx: &mut App) {
     let edge = host.prefs.position;
     let jobs: Vec<_> = host.docks.iter()
         .filter(|d| d.geo.is_some_and(|g| g.merged != merged))
-        .filter_map(|d| Some((d.id, host.compute_geo_for(d, merged)?, d.left.clone()?)))
+        .filter_map(|d| Some((d.id, d.monitor.rect, host.compute_geo_for(d, merged)?, d.left.clone()?)))
         .collect();
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     let mut setup = Vec::new();
-    for (mon, geo, view) in jobs {
+    for (mon, monitor_rect, geo, view) in jobs {
         if geo.merged {
             let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { continue };
             let Some(glass) = dock.placed_of(Kind::Middle).map(|p| p.glass.clone()) else { continue };
@@ -2758,7 +3211,10 @@ fn rehost_left(cx: &mut App) {
         } else {
             let glass = Rc::new(RefCell::new(IslandGlass::new()));
             let show = cx.try_global::<Host>().and_then(|h| Some((h.dock(mon)?, h.prefs.desktop_only))).is_some_and(|(d, desktop_only)| stands_on_screen(desktop_only, d.fullscreen, d.tucked));
-            let Some(placed) = open_left_window(mon, &geo, glass.clone(), view.clone(), cx) else { continue };
+            let display = cx.primary_display().map(|d| d.id());
+            #[cfg(target_os = "linux")]
+            let display = super::linux::display_for(monitor_name_on(mon, cx).as_deref(), cx).or(display);
+            let Some(placed) = open_left_window(mon, monitor_rect, edge, &geo, display, glass.clone(), view.clone(), cx) else { continue };
             let pl = geo.placements.left;
             glass.borrow_mut().set_shape(pl.glass_in_window());
             // (a dock parked for a full-screen program keeps its new island parked too, and shown past the screens with the
@@ -2838,9 +3294,37 @@ pub(super) fn screen_key(mon: MonId, cx: &App) -> Option<String> {
 
 const MAIN_SCREEN: &str = "main";
 
+// Keep one enter target across each auto-hidden output, even between the
+// islands. A full-screen app gets an uninterrupted edge (#4875).
+#[cfg(target_os = "linux")]
+fn sync_edge_strips(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let edge = host.prefs.position;
+    let changes: Vec<_> = host.docks.iter().filter_map(|d| {
+        let wanted = !d.fullscreen && !host.prefs.desktop_only && host.prefs.hides_on(d.name.as_deref());
+        let monitor = if wanted { host.area_of(d).map(|(m, _)| m) } else { None };
+        let same = d.edge_strip.as_ref().map(|s| (s.monitor, s.edge)) == monitor.map(|m| (m, edge));
+        (!same).then(|| (d.id, d.name.clone(), monitor))
+    }).collect();
+    for (id, name, monitor) in changes {
+        if let Some(old) = host_mut(cx).and_then(|h| h.dock_mut(id)).and_then(|d| d.edge_strip.take()) {
+            old.close(cx);
+        }
+        if let Some(strip) = monitor.and_then(|m| super::linux::EdgeStrip::open(name.as_deref(), m, edge, cx)) {
+            if let Some(d) = host_mut(cx).and_then(|h| h.dock_mut(id)) {
+                d.edge_strip = Some(strip);
+            } else {
+                strip.close(cx);
+            }
+        }
+    }
+}
+
 /// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
 /// has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up.
 fn sync_autohide(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if super::linux::local_pointer() { sync_edge_strips(cx); }
     let Some(host) = cx.try_global::<Host>() else { return };
     // a screen just set to "always shown" brings its dock back up
     let back: Vec<MonId> = host.docks.iter().filter(|d| d.tucked && !host.prefs.hides_on(d.name.as_deref())).map(|d| d.id).collect();
@@ -2883,7 +3367,15 @@ fn sync_autohide(cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(AUTOHIDE_EVERY).await;
-            if !cx.update(autohide_step) {
+            #[cfg(target_os = "linux")]
+            let pointer = if super::linux::local_pointer() {
+                None
+            } else {
+                cx.background_executor().spawn(async { rf_win::dock::panel::cursor() }).await
+            };
+            #[cfg(not(target_os = "linux"))]
+            let pointer = cursor_px();
+            if !cx.update(|cx| autohide_step(pointer, cx)) {
                 break;
             }
         }
@@ -2929,6 +3421,18 @@ fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
             (p.hwnd, r)
         })
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn local_slide(mon: MonId, kind: Kind, cx: &App) -> Option<(f32, f32)> {
+    let host = cx.try_global::<Host>()?;
+    let dock = host.dock(mon)?;
+    if !dock.sliding || !super::linux::local_pointer() { return None; }
+    let handle = dock.placed_of(kind)?.hwnd;
+    let p = dock.slide_each.iter().find(|(h, _)| *h == handle)?.1;
+    let scale = dock.geo?.scale;
+    let (dx, dy) = slide_offset(host.prefs.position, host.area_of(dock)?.0.rect, &island_windows(dock), p);
+    Some((dx as f32 / scale, dy as f32 / scale))
 }
 
 /// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along
@@ -3005,6 +3509,10 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     // (its own switch alone decides, not `animations()`: with the Dock's performance mode or Windows' animation effects off the
     // slide played up to 1.3.3 and was asked for by turning it on, #5701)
     let on = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_slide);
+    #[cfg(target_os = "linux")]
+    let local = super::linux::local_pointer();
+    #[cfg(not(target_os = "linux"))]
+    let local = false;
     // (the slide's own clock runs at the chosen speed; one that changes meanwhile counts from the next slide on)
     let speed = f32::from(super::plan::animation_speed(cx.try_global::<Settings>())) / 100.0;
     let active = cx.try_global::<Host>().map(|h| h.active_dock().id);
@@ -3017,7 +3525,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     // Past this monitor's edge may be another monitor's screen: there the islands would stand on the neighbour for the
     // slide's length, so the dock goes at once, as without the slide.
     let others: Vec<Rect> = if on { monitors::displays().iter().map(|d| d.info.rect).filter(|r| Some(*r) != screen).collect() } else { Vec::new() };
-    let blocked = on && screen.is_some_and(|s| slide_enters_other(edge, s, &wins, &others));
+    let blocked = on && !local && screen.is_some_and(|s| slide_enters_other(edge, s, &wins, &others));
     let Some(dock) = host.dock_mut(mon) else { return };
     let (Some(screen), true, false, false, false) = (screen, on, wins.is_empty(), dock.fullscreen, blocked) else {
         apply_visibility(mon, cx);
@@ -3034,6 +3542,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     let began = Instant::now();
     dock.slide_gen = dock.slide_gen.wrapping_add(1);
     dock.sliding = true;
+    if local { dock.slide_each.clone_from(&from); }
     let this_slide = dock.slide_gen;
     let init_p = from.first().map_or(start, |(_, p)| *p);
     dock.slide_offset = if unified { slide_offset(edge, screen, &wins, init_p) } else { (0, 0) };
@@ -3047,12 +3556,14 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                 (*h, Rect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy))
             })
             .collect();
-        on_message_loop(cx, move || {
-            for (h, r) in at {
-                island::place(h, r);
-                island::set_visible(h, true);
-            }
-        });
+        if !local {
+            on_message_loop(cx, move || {
+                for (h, r) in at {
+                    island::place(h, r);
+                    island::set_visible(h, true);
+                }
+            });
+        }
         notify_right_island(mon, cx);
     } else if active == Some(mon) {
         // a panel above a sliding island would float on its own
@@ -3116,6 +3627,21 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                         (*h, if done { 1.0 - start } else { slide_at(down, p0, t - late) })
                     })
                     .collect();
+                #[cfg(target_os = "linux")]
+                if local {
+                    dock.slide_each = each;
+                    // Moving a layer surface would move its exclusive zone.
+                    // Draw inside the existing windows and update their hit
+                    // regions with the same offset, also on XWayland (#4875).
+                    let handles: Vec<_> = dock.placed.iter().map(|p| p.handle).collect();
+                    for handle in handles {
+                        let _ = handle.update(cx, |_, window, _| {
+                            if done && !down { window.set_input_region(None); }
+                            window.refresh();
+                        });
+                    }
+                    return !done;
+                }
                 let to: Vec<(isize, Rect, Rect)> = wins
                     .iter()
                     .map(|(h, r)| {
@@ -3188,18 +3714,29 @@ fn edge_held(since: Option<Instant>, now: Instant, wait: Duration) -> bool {
 
 /// The pointer's place on the screen in device px.
 fn cursor_px() -> Option<(i32, i32)> {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
-    Some((p.x, p.y))
+    #[cfg(windows)]
+    {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
+        Some((p.x, p.y))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// One look at the pointer for auto-hide (see [`autohide_decision`]). False when the watch is to stop.
-fn autohide_step(cx: &mut App) -> bool {
+fn autohide_step(pointer: Option<(i32, i32)>, cx: &mut App) -> bool {
     let Some(host) = cx.try_global::<Host>() else { return false };
     if !host.prefs.autohide {
         return false;
     }
-    let Some((x, y)) = cursor_px() else { return true };
+    #[cfg(target_os = "linux")]
+    let local = super::linux::local_pointer();
+    #[cfg(not(target_os = "linux"))]
+    let local = false;
+    if pointer.is_none() && !local { return true; }
     let active = host.active_dock().id;
     let busy = super::panel::is_open(cx)
         || super::app_menu::is_open(cx)
@@ -3240,12 +3777,21 @@ fn autohide_step(cx: &mut App) -> bool {
     // (issue 4667). Without that setting every dock already counts as covered above.
     let now = Instant::now();
     let mut changed = Vec::new();
+    #[cfg(target_os = "linux")]
+    let over: Vec<_> = if local {
+        let handles: Vec<_> = host.docks.iter().flat_map(|d| {
+            d.placed.iter().map(|p| (d.id, p.handle)).chain(d.edge_strip.iter().map(|s| (d.id, s.handle)))
+        }).collect();
+        handles.into_iter().filter_map(|(id, handle)| {
+            handle.update(cx, |_, w, _| super::linux::pointer_over(w)).unwrap_or(false).then_some(id)
+        }).collect()
+    } else { Vec::new() };
     let Some(h) = host_mut(cx) else { return false };
     for (id, r, band, covered, searching) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
-        let (x, y) = logical_point((x, y), edge);
+        let (x, y) = logical_point(pointer.unwrap_or_default(), edge);
         let in_x = x >= r.left && x < r.right;
         // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
         // `y >= bottom - band` also matches every point of the next monitor below, so the upper
@@ -3256,6 +3802,8 @@ fn autohide_step(cx: &mut App) -> bool {
             in_x && in_y && y >= r.bottom - band - 16,
             (busy && id == active) || wanting || searching,
         );
+        #[cfg(target_os = "linux")]
+        let (at_edge, near) = if local { (over.contains(&id), over.contains(&id)) } else { (at_edge, near) };
         // Only the pointer is made to wait: the Start panel opened by the Windows key (`kept`) still brings the dock up at once.
         d.edge_since = if at_edge { Some(d.edge_since.unwrap_or(now)) } else { None };
         let at_edge = edge_held(d.edge_since, now, reveal_after);
@@ -3335,6 +3883,7 @@ pub(super) fn sync_plain(cx: &mut App) {
 /// Watches for active incoming remote-desktop sessions (#1046) only while the Dock uses HyperGlass. When a remote session
 /// connects and HyperGlass hides windows from screen capture (`WDA_EXCLUDEFROMCAPTURE`), the Dock switches temporarily to its
 /// solid fill so it stays visible in the stream, and restores HyperGlass once the session disconnects.
+#[cfg(windows)]
 fn sync_remote_watch(cx: &mut App) {
     let Some((want, running, was_remote_plain)) = cx.try_global::<Host>().map(|h| {
         (
@@ -3629,6 +4178,14 @@ fn reload(cx: &mut App) {
     .detach();
 }
 
+// Saving from the dock itself skips process sync. Apply its menu changes
+// now, retaining the stamp so a concurrent file edit is still seen (#4875).
+#[cfg(target_os = "linux")]
+pub(super) fn menu_changed(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    apply_reloaded(Some(cx.global::<Settings>().clone()), host.settings_stamp, cx);
+}
+
 /// Whether a host that last read the Dock's switch as `was_on` stops now that it reads `now_on`: only when the switch went from on
 /// to off under it.
 ///
@@ -3692,7 +4249,20 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     fresh.apply_side_effects();
     let new = Prefs::of(&fresh);
+    #[cfg(target_os = "linux")]
+    {
+        rf_win::tasklist::set_sway_scratchpad(fresh.dock_sway_scratchpad);
+        super::linux_counts::set_enabled(fresh.dock_app_badges, cx);
+        // Do not keep the desktop awake after the user hides the only
+        // button that can end this dock's request (#4875).
+        let can_release = |s: &Settings| s.dock_own_control_centre
+            && !s.dock_cc_hidden.iter().any(|key| matches!(key.as_str(), "quick" | "quick.awake"));
+        if can_release(cx.global::<Settings>()) && !can_release(&fresh) {
+            cx.background_spawn(async { rf_win::sysstatus::toggles::set_awake(false) }).detach();
+        }
+    }
     rf_win::dock::attention::set_ignored(fresh.dock_ignore_attention);
+    let start_icon_changed = cx.global::<Settings>().dock_start_icon != fresh.dock_start_icon;
     cx.set_global(fresh);
     // The desktop follows the file manager's font, even while a dock panel has its own input theme.
     if super::parts::runs(cx.global::<Settings>(), super::parts::Part::Desktop) {
@@ -3710,6 +4280,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
     sync_tone_watch(cx);
+    #[cfg(windows)]
     sync_remote_watch(cx);
     // the published calendar's events follow its address (fetched again only when it changed)
     super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
@@ -3727,6 +4298,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         || new.app_theme
         || host.prefs.text_color != new.text_color
         || host.prefs.active_accent != new.active_accent
+        || start_icon_changed
         || host.prefs.weather_colors != new.weather_colors
         // (the search field on the island)
         || host.prefs.panel_corners != new.panel_corners
@@ -3762,6 +4334,12 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     if rehost {
         rehost_left(cx);
+    }
+    // The layer hosting Start must accept keyboard input, including when
+    // it moves onto the app strip while the dock is running (#4875).
+    #[cfg(target_os = "linux")]
+    if (ch.position || rehost) && super::linux::wayland() {
+        reanchor_layers(false, cx);
     }
     if ch.size {
         // A size from the file: everything at once (what a drag does step by step and at its end).
@@ -4037,6 +4615,8 @@ pub fn shutdown(cx: &mut App) {
     crate::shell::live::stop(cx);
     // the tray host's window goes next: Explorer's tray window is the first again and programs are asked to add their icons again
     crate::shell::trayhost::stop(cx);
+    #[cfg(target_os = "linux")]
+    super::linux_counts::set_enabled(false, cx);
     // the desktop cover goes next: its windows close and Explorer's desktop is simply visible again
     crate::shell::cover::stop(cx);
     super::thin::shutdown(cx);
@@ -4064,11 +4644,17 @@ fn open_island<V: Render + 'static>(
     display: Option<DisplayId>,
     mon: MonId,
     kind: Kind,
-    framed: bool,
+    _merged: bool,
+    _monitor_rect: Rect,
+    _edge: DockEdge,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, isize, Entity<V>)> {
     let (x, y, w, h) = plan::logical(rect, scale);
+    #[cfg(target_os = "linux")]
+    let window_kind = super::linux::island(kind, rect, _monitor_rect, _edge, scale, _merged);
+    #[cfg(not(target_os = "linux"))]
+    let window_kind = WindowKind::PopUp;
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
         // Allow compact/scaled islands (e.g. 50% side islands) to shrink below Windows' default SM_CXMINTRACK / SM_CYMINTRACK.
@@ -4078,7 +4664,10 @@ fn open_island<V: Render + 'static>(
         focus: false,
         // (shown by `start_windows`, in its place: see `stands_on_screen`)
         show: false,
-        kind: WindowKind::PopUp,
+        kind: window_kind,
+        // Ask before mapping too, so composited X11 desktops never flash a title bar (#4875).
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -4095,24 +4684,83 @@ fn open_island<V: Render + 'static>(
     let handle = match cx.open_window_sync(opts, move |window, cx| {
         let view = build(window, cx);
         *slot.borrow_mut() = Some(view.clone());
-        cx.new(|_| Frame { inner: view, mon, kind, inset: framed })
+        cx.new(|_| Frame { inner: view, mon, kind, inset: kind != Kind::Middle, #[cfg(target_os = "linux")] last_clip: Vec::new() })
     }) {
         Ok(h) => h,
         Err(e) => {
+            #[cfg(target_os = "linux")]
+            if e.chain().any(|c| c.to_string().contains("zwlr_layer_shell")) {
+                log::error!("dock: compositor has no wlr-layer-shell");
+                return None;
+            }
             log::error!("dock: cannot open an island: {e:#}");
             return None;
         }
     };
-    let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok()?;
+    let hwnd = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)).ok()?;
     let entity = inner.borrow_mut().take()?;
     Some((handle.into(), hwnd, entity))
 }
 
+/// Gives the Linux platform layer the displays GPUI knows about (device px rectangles and the primary one). On X11 GPUI reports
+/// one screen; on Wayland `primary_display` is absent, so the first reported display stands in as the home monitor.
+#[cfg(target_os = "linux")]
+fn publish_linux_displays(cx: &App) -> bool {
+    use super::linux::rect_of;
+    // Wayland has no primary display. Keep the same one across output list reordering.
+    let old = monitors::displays().into_iter().find(|d| d.primary).map(|d| d.name);
+    let primary = cx.primary_display().map(|d| d.id());
+    let mut list: Vec<(String, Rect, Rect, bool)> = cx
+        .displays()
+        .into_iter()
+        .map(|d| {
+            let id = d.id();
+            let name = super::linux::display_name(d.as_ref());
+            let logical = rf_win::dock::system::wayland_bounds(&name);
+            (name, logical.unwrap_or_else(|| rect_of(d.bounds())), logical.unwrap_or_else(|| rect_of(d.visible_bounds())), primary.is_some_and(|p| p == id))
+        })
+        .collect();
+    let changed = select_home_output(old.as_deref(), &mut list);
+    rf_win::dock::monitors::set_displays(list);
+    changed
+}
+
+#[cfg(target_os = "linux")]
+fn select_home_output(old: Option<&str>, list: &mut [(String, Rect, Rect, bool)]) -> bool {
+    if !list.is_empty() && !list.iter().any(|(_, _, _, primary)| *primary) {
+        if let Some(d) = list.iter_mut().find(|d| Some(d.0.as_str()) == old) {
+            d.3 = true;
+        } else {
+            list.sort_by_key(|d| (d.1.left, d.1.top, d.0.clone()));
+            list[0].3 = true;
+        }
+    }
+    // Sway can remove the last output without closing its layers. Even if
+    // the same monitor returns, those live handles belong to the old output.
+    list.iter().any(|d| d.3 && Some(d.0.as_str()) != old)
+}
+
 /// The dock process's start (called once, with the settings loaded, after the application is running).
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    super::linux::watch_icons(cx);
     // (this process is started with NUL standard handles, and every program it starts would inherit them: issue 5824)
     #[cfg(windows)]
     rf_win::stdhandles::drop_null_std_handles();
+    #[cfg(target_os = "linux")]
+    {
+        publish_linux_displays(cx);
+        rf_win::tasklist::set_sway_scratchpad(cx.global::<Settings>().dock_sway_scratchpad);
+        super::linux_counts::set_enabled(cx.global::<Settings>().dock_app_badges, cx);
+        cx.background_spawn(async { rf_win::dock::power::prepare() }).detach();
+        cx.on_app_quit(|cx| cx.background_spawn(async { rf_win::tasklist::stop_dock() })).detach();
+        cx.observe_displays(|_, cx| {
+            if cx.has_global::<Host>() {
+                super::linux::outputs_changed(cx);
+                on_system_event(SystemEvent::LayoutChanged, cx);
+            }
+        }).detach();
+    }
     let prefs = Prefs::of(cx.global::<Settings>());
     // (before the islands are made: each glass takes the switch and opacity when it is made)
     super::look::set_follows_app_theme(prefs.app_theme);
@@ -4147,8 +4795,17 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let Some((monitor, area)) = area else {
         log::error!("dock: this session has no monitor to put the dock on");
         crate::shell::exits::log_exit(crate::shell::exits::Exit::NoMonitor, "");
-        cx.quit();
-        return;
+        #[cfg(target_os = "linux")]
+        {
+            cx.quit();
+            // With no window ever opened GPUI's Linux loop can sit waiting forever; the dock has nothing to show here.
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cx.quit();
+            return;
+        }
     };
     let scale = monitor.scale();
     let size = fitted_factor(&prefs, &monitor, true);
@@ -4160,12 +4817,18 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None, None);
     let widths = Widths { left, middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
     let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left);
+    #[cfg(target_os = "linux")]
+    let geo = geo.styled(&prefs, area, monitor.rect, linux_bar::DEFAULT_STEP);
 
     let mut home = Dock {
         id: MonId::HOME,
         name: None,
         monitor,
         placed: Vec::new(),
+        #[cfg(target_os = "linux")]
+        edge_strip: None,
+        #[cfg(target_os = "linux")]
+        bar_step: linux_bar::DEFAULT_STEP,
         left: None,
         middle: None,
         right: None,
@@ -4193,13 +4856,22 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         told_bands: Vec::new(),
     };
     let (city, locate) = (prefs.city.clone(), prefs.location);
-    if !make_islands(&mut home, &geo, scale, &lines, &city, locate, cx) || (geo.merged && home.placed.len() != 2) {
+    if !make_islands(&mut home, &geo, scale, &lines, &city, locate, prefs.position, cx) || (geo.merged && home.placed.len() != 2) {
         close_windows(&mut home, cx);
         log::error!("dock: could not open its islands");
         crate::shell::exits::log_exit(crate::shell::exits::Exit::NoIsland, "");
         drop(system);
-        cx.quit();
-        return;
+        #[cfg(target_os = "linux")]
+        {
+            cx.quit();
+            // The compositor refused every island (for example no wlr-layer-shell): do not stay in an empty loop.
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cx.quit();
+            return;
+        }
     }
     // (one line per start, for reading a slow sign-in from the log: see `dock::control::start_early`)
     log::info!(
@@ -4230,8 +4902,13 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         autohide_watch: None,
         last_primary: rf_win::dock::primary_monitor(),
         wake_gen: 0,
+        #[cfg(target_os = "linux")]
+        wayland_layout_gen: 0,
+        #[cfg(target_os = "linux")]
+        wayland_recover_tried_gen: None,
         tone_watch: None,
         remote_plain: false,
+        #[cfg(windows)]
         remote_watch: None,
     };
     // the first styling, placing, region and glass, from the message loop (the windows exist now but are still being set up). Each glass
@@ -4266,7 +4943,9 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // what the right island's symbols follow all the time (sound, network)
     if let Some(right) = sys_right {
         // (the bell's badge: a count of the notifications, followed only with the setting on)
-        super::notif_state::init(right.clone(), cx);
+        if !cfg!(target_os = "linux") {
+            super::notif_state::init(right.clone(), cx);
+        }
         super::sysstate::start(right, cx);
     }
     let dark = env.dark;
@@ -4279,6 +4958,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     sync_autohide(cx);
     // adaptive tone's watch (nothing runs while the setting is off)
     sync_tone_watch(cx);
+    #[cfg(windows)]
     sync_remote_watch(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
@@ -4398,6 +5078,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     Command::ToggleNotifications => cx.update(|cx| super::panel::toggle_notifications_on(MonId::HOME, cx)),
                     Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
                     Command::ToggleStart => cx.update(|cx| super::panel::toggle_start_on(MonId::HOME, cx)),
+                    #[cfg(target_os = "linux")]
+                    Command::Shortcut(key) => cx.update(|cx| super::panel::shortcut(key, cx)),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
                     Command::Nothing => {}
                 }
@@ -4407,6 +5089,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     }
 
     // the glass of each island: looked at often until it runs, then now and then (a glass lost later is noticed)
+    #[cfg(not(target_os = "linux"))]
     cx.spawn(async move |cx| {
         loop {
             let wait = cx.update(|cx| {
@@ -4452,11 +5135,45 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     })
     .detach();
 
+    // Some compositors leave keyboard focus on the layer rather than its child popup (#4875).
+    // Forward only events addressed to our islands. A popup that already has focus gets keys once.
+    #[cfg(target_os = "linux")]
+    if super::linux::wayland() {
+        cx.intercept_keystrokes(|event, window, cx| {
+            let source = window.window_handle().window_id();
+            let Some(host) = cx.try_global::<Host>() else { return };
+            if host.active_dock().placed.iter().any(|p| p.handle.window_id() == source) {
+                super::linux::popup_key(event.keystroke.clone(), cx);
+            }
+        }).detach();
+    }
+
     // all islands gone for some other reason: nothing left to run
-    cx.on_window_closed(|cx, _| {
-        if super::panel::only_panels_left(cx) {
+    cx.on_window_closed(|cx, _id| {
+        #[cfg(target_os = "linux")]
+        let wayland = super::linux::wayland();
+        #[cfg(not(target_os = "linux"))]
+        let wayland = false;
+        #[cfg(target_os = "linux")]
+        if cx.has_global::<Host>() && wayland {
+            super::linux::closed(_id, cx);
+        }
+        let only_panels = super::panel::only_panels_left(cx);
+        if only_panels && should_quit_on_islands_closed(wayland) {
             crate::shell::exits::log_exit(crate::shell::exits::Exit::IslandsClosed, "");
             shutdown(cx);
+        } else {
+            #[cfg(target_os = "linux")]
+            if wayland && cx.has_global::<Host>() {
+                if only_panels {
+                    super::panel::close(rf_win::dock::panel::CloseCause::LayoutChanged, cx);
+                    log::info!("dock: Wayland layer surfaces closed; keeping host alive until an output is available");
+                }
+                let (hm, sm) = closed_islands(cx);
+                if (hm || sm) && !cx.displays().is_empty() {
+                    schedule_wayland_island_recovery(cx);
+                }
+            }
         }
     })
     .detach();
@@ -4464,8 +5181,45 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Geo, Kind, MiddleRegion, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, side_drop, slide_at, slide_delay, slide_enters_other, slide_offset, spring, stands_on_screen, switch_stops, HIDE_FOR, SHOW_FOR, STAGGER};
+    use super::{Changes, Geo, Kind, MiddleRegion, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, should_quit_on_islands_closed, side_drop, slide_at, slide_delay, slide_enters_other, slide_offset, spring, stands_on_screen, switch_stops, wayland_reanchor_scope, HIDE_FOR, SHOW_FOR, STAGGER};
     use super::DockEdge;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wayland_layer_can_undo_a_resize_before_the_compositor_answers() {
+        let mut last = None;
+        for (width, send) in [(189., true), (158., true), (158., false), (189., true), (189., false)] {
+            assert_eq!(super::request_layer_size(&mut last, gpui::size(gpui::px(width), gpui::px(47.))), send);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_output_after_sleep_gets_new_layers_even_without_a_close_event() {
+        let output = |name: &str, x| {
+            let r = super::Rect::new(x, 0, x + 1280, 720);
+            (name.to_owned(), r, r, false)
+        };
+        assert!(!super::select_home_output(Some("DP-1"), &mut []));
+        let mut awake = [output("DP-1", 0)];
+        assert!(super::select_home_output(None, &mut awake));
+        assert!(awake[0].3);
+        let mut reordered = [output("DP-2", 0), output("DP-1", 1280)];
+        assert!(!super::select_home_output(Some("DP-1"), &mut reordered));
+        assert!(reordered[1].3);
+        assert!(super::select_home_output(Some("DP-1"), &mut [output("DP-2", 0)]));
+    }
+
+    #[test]
+    fn wayland_stays_alive_when_layer_surfaces_close_and_reanchors_on_wake() {
+        assert!(!should_quit_on_islands_closed(true));
+        assert!(should_quit_on_islands_closed(false));
+        assert_eq!(wayland_reanchor_scope(false, true, true, true), None);
+        assert_eq!(wayland_reanchor_scope(true, false, true, false), Some(true));
+        assert_eq!(wayland_reanchor_scope(true, false, false, true), Some(false));
+        assert_eq!(wayland_reanchor_scope(true, true, false, false), Some(true));
+        assert_eq!(wayland_reanchor_scope(true, false, false, false), None);
+    }
 
     /// A dock hides for a full-screen program, except in the moment after it was brought up over one for the Start panel.
     #[test]
@@ -4787,6 +5541,25 @@ mod tests {
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
         rf_win::dock::MonitorInfo { handle: 0, rect, work, dpi: 96 }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wayland_dock_keeps_room_for_the_current_logical_screen_size() {
+        let mut p = prefs(true, "");
+        p.position = DockEdge::Right;
+        let zone = |p: &Prefs, name, width, height| {
+            let r = Rect::new(1200, 0, 1200 + width, height);
+            super::layer_zone(p, &monitor(r, r), name, false)
+        };
+        // A 1200 × 800 output initially reported at 2×, then at its actual 125% scale.
+        let first = zone(&p, Some("second"), 600, 400);
+        let actual = zone(&p, Some("second"), 960, 640);
+        assert!(actual > first && first > 0.);
+        p.autohide = true;
+        p.shown_on.push("second".into());
+        assert_eq!(zone(&p, None, 1200, 800), -1.);
+        assert_eq!(zone(&p, Some("second"), 960, 640), actual);
     }
 
     /// The band a secondary dock keeps is put back into its area whether or not our hide of Explorer's taskbar is in force: a shown
@@ -5217,7 +5990,7 @@ mod tests {
     fn geo(monitor: Rect, work: Rect, scale: f32) -> Geo {
         let widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
         let islands = layout::islands(work, scale, widths);
-        Geo { scale, unit: scale, side_unit: scale, islands, placements: layout::placements(&islands, monitor, scale, false), growth_px: layout::growth_room(&islands, scale), slack_px: 0, merged: false, area_width: work.width() }
+        Geo { #[cfg(target_os = "linux")] bar: None, scale, unit: scale, side_unit: scale, islands, placements: layout::placements(&islands, monitor, scale, false), growth_px: layout::growth_room(&islands, scale), slack_px: 0, merged: false, area_width: work.width() }
     }
 
     /// The Start panel (its real size, `START_SIZE`: 642 x 720) over the left island and the control centre (360 x 400) over the right one, placed from the glass.

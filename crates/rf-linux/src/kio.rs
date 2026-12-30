@@ -20,7 +20,7 @@ const MOUNT_PREFIX: &str = "kio-fuse-";
 const MOUNT_LIMIT: Duration = Duration::from_secs(300);
 
 /// Whether this desktop is KDE, whose own tools are then asked first.
-fn on_kde() -> bool {
+pub(crate) fn on_kde() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("KDE")))
 }
 

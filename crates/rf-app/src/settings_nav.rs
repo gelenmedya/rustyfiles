@@ -199,8 +199,14 @@ pub static SUBS: [SubInfo; 60] = [
     s(Sub::DockGeneral, Cat::Shell, L::PanelBottom, "Dock", "Dock'u açma, neleri üstlendiği, boyutu, yeri, gizlenmesi", true),
     // (the 48-row Dock page split in two, design 1.3.2: its look and its behaviour)
     s(Sub::DockLook, Cat::Shell, L::Palette, "Dock'un görünüşü", "Dock tarzı, simgelerin boyutu ve büyümesi, köşeler, yazılar, hareket", true),
+    #[cfg(not(target_os = "linux"))]
     s(Sub::DockLeft, Cat::Shell, L::PanelLeft, "Başlat ve arama", "Başlat menüsü, arama kutusu, Windows tuşu, hava durumu", true),
+    #[cfg(target_os = "linux")]
+    s(Sub::DockLeft, Cat::Shell, L::PanelLeft, "Başlat ve arama", "Başlat menüsü, arama kutusu, arama geçmişi ve hava durumu", true),
+    #[cfg(not(target_os = "linux"))]
     s(Sub::DockMiddle, Cat::Shell, L::LayoutGrid, "Uygulamalar", "Çalışan ve sabitlenmiş uygulamalar, önizlemeler, HyperIsland", true),
+    #[cfg(target_os = "linux")]
+    s(Sub::DockMiddle, Cat::Shell, L::LayoutGrid, "Uygulamalar", "Çalışan ve sabitlenmiş uygulamalar, pencere önizlemeleri", true),
     s(Sub::DockRight, Cat::Shell, L::PanelRight, "Tepsi, saat ve denetim merkezi", "Tepsi simgeleri, ağ ve ses simgeleri, saat, takvim, bildirimler", true),
     // (FAQ #7: about twenty people looked through every page for the switcher's settings)
     s(Sub::DockAltTab, Cat::Shell, L::AppWindow, "Alt+Tab", "rustyfiles'ın pencere değiştiricisi ya da Windows'unki", true),
@@ -242,14 +248,13 @@ pub fn cat_of(sub: Sub) -> Cat {
     info(sub).cat
 }
 
-/// Whether a sub-page has something on this system. On Linux the Dock and the rustyfiles desktop do not exist yet (they are
-/// Windows' shell), and their pages were empty: they are left out of the list, the search and the links to them.
+/// Only pages with working controls appear in navigation, search and deep links.
 /// An add-on's page is there only while the add-on is installed (design 1.10: the store's row says what it adds).
 pub fn on_this_system(sub: Sub) -> bool {
     if crate::addons_page::id_of_page(sub).is_some() {
         return crate::addons_page::has_page(sub);
     }
-    !(cfg!(target_os = "linux") && matches!(sub, Sub::DockGeneral | Sub::DockLook | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::DockAltTab | Sub::Desktop))
+    !(cfg!(target_os = "linux") && matches!(sub, Sub::DockAltTab | Sub::Desktop))
 }
 
 /// A category's sub-pages that are ready, in order.
@@ -562,17 +567,18 @@ mod tests {
             let want = MOVED.iter().find(|m| m.0 == pair).map_or(i.sub, |m| m.1);
             assert_eq!(place_from_arg(&pair).place, Some(Place::sub(want)), "{:?}", i.sub);
         }
-        // every category has at least one sub-page that is ready (else it would be an empty entry in the list); on Linux the Dock
-        // and desktop's category has none since its Windows page left for "rustyfiles ve Windows" (M14), and the list leaves it out
         for (cat, _, _) in CATS {
-            assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs | Cat::ContextMenu) || (cfg!(target_os = "linux") && cat == Cat::Shell), "{cat:?} has nothing ready");
+            assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs | Cat::ContextMenu), "{cat:?} has nothing ready");
         }
     }
 
     #[test]
-    fn the_dock_and_desktop_pages_are_left_out_on_linux_only() {
+    fn the_dock_is_available_on_linux_without_the_windows_shell_pages() {
         let shell: Vec<Sub> = subs(Cat::Shell).iter().map(|i| i.sub).collect();
-        for sub in [Sub::DockGeneral, Sub::DockLook, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight, Sub::DockAltTab, Sub::Desktop] {
+        for sub in [Sub::DockGeneral, Sub::DockLook, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight] {
+            assert!(shell.contains(&sub), "{sub:?}");
+        }
+        for sub in [Sub::DockAltTab, Sub::Desktop] {
             assert_eq!(shell.contains(&sub), !cfg!(target_os = "linux"), "{sub:?}");
         }
         // (the Windows pages are a category of their own on every system: setting the default file manager works on Linux too)
@@ -774,7 +780,6 @@ mod tests {
             assert_eq!(place_from_arg(page.address()).place, Some(Place::sub(sub)), "{}", page.address());
         }
         for (old, new, now, whole) in OLD_ARGS.iter().copied() {
-            // (the Dock's pages on Linux: left out of the list, opened as their category by `open_place`)
             if on_this_system(now) {
                 assert_eq!(place_from_arg(old), Target { place: Some(Place::sub(now)), id: None }, "--settings={old}");
             }

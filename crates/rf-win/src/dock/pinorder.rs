@@ -141,7 +141,7 @@ mod tests {
     fn a_pin_the_island_does_not_show_keeps_its_place() {
         // "H" is in the file but its program is gone: the island shows A, B, C
         let mut f = file(&["A", "H", "B", "C"]);
-        let exists = |p: &Path| !p.ends_with("h.exe");
+        let exists = |p: &Path| !p.to_string_lossy().to_ascii_lowercase().ends_with("h.exe");
         let before = shown_names(&f, exists);
         assert_eq!(before, ["A", "B", "C"]);
         assert!(f.apply_order(&existing(&[2, 1, 0]), &before, exists));
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn a_new_pin_goes_among_the_shown_ones_and_leaves_the_hidden_ones_alone() {
         let mut f = file(&["H", "A", "B"]);
-        let exists = |p: &Path| !p.ends_with("h.exe");
+        let exists = |p: &Path| !p.to_string_lossy().to_ascii_lowercase().ends_with("h.exe");
         let before = shown_names(&f, exists);
         assert!(f.apply_order(&[Placed::New(Box::new(app("New", false))), Placed::Existing(0), Placed::Existing(1)], &before, exists));
         assert_eq!(names(&f), ["H", "New", "A", "B"]);

@@ -118,6 +118,7 @@ pub fn bounds(parts: &[Part]) -> Option<Rect> {
 /// window. No pieces: an empty region, the window takes no pointer at all. Call it on the thread that owns the window and from outside
 /// any update of the app (like every call that changes a GPUI window, see `rf-app`'s `dock/host.rs`). Returns whether the system took
 /// it. The system owns the region from then on; a region it did not take is freed here.
+#[cfg(windows)]
 pub fn set_region(hwnd: isize, parts: &[Part]) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, OffsetRgn, RGN_OR, SetWindowRgn};
@@ -163,6 +164,7 @@ pub fn set_region(hwnd: isize, parts: &[Part]) -> bool {
 
 /// Where the client area's top-left corner is inside the window's own rectangle, device px ((0, 0) for a window with no frame, and
 /// when the window cannot be asked).
+#[cfg(windows)]
 pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -182,6 +184,7 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 ///
 /// Returns `None` if `hwnd` is 0 or the cursor position cannot be queried. Used to reconcile dock magnification when Windows
 /// drops `WM_MOUSELEAVE` mid-animation after `SetWindowRgn` updates under a moving pointer (issue 6338).
+#[cfg(windows)]
 pub fn pointer_over_window(hwnd: isize) -> Option<bool> {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint};
@@ -200,6 +203,22 @@ pub fn pointer_over_window(hwnd: isize) -> Option<bool> {
         let target = HWND(hwnd as *mut _);
         Some(hit == target || GetAncestor(hit, GA_ROOT) == target)
     }
+}
+
+// Linux uses the compositor's window geometry, without Win32 window regions (#4875).
+#[cfg(not(windows))]
+pub fn set_region(_hwnd: isize, _parts: &[Part]) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn client_origin_in_window(_hwnd: isize) -> (i32, i32) {
+    (0, 0)
+}
+
+#[cfg(not(windows))]
+pub fn pointer_over_window(_hwnd: isize) -> Option<bool> {
+    None
 }
 
 /// Whether the magnification bell should collapse based on the island's state and the OS pointer's window (issue 6338).

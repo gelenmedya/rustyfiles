@@ -39,6 +39,7 @@ const PAD: f32 = 6.0;
 const WATCH_EVERY: Duration = Duration::from_millis(50);
 
 /// Explorer's Run dialog, for when ours can't be opened.
+#[cfg(windows)]
 const RUN_DIALOG: &str = "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
 
 /// What a row does.
@@ -103,6 +104,32 @@ pub fn rows() -> Vec<Row> {
         r(t!("Çalıştır"), L::Play, Act::Run, 2),
         r(t!("Güç"), L::Power, Act::Power, 3),
     ]
+}
+
+fn visible_rows() -> Vec<Row> {
+    let rows = rows();
+    #[cfg(target_os = "linux")]
+    let rows = linux_rows(rows, rf_win::dock::desktop::system_monitor().is_some(), rf_win::dock::desktop::has_page)
+        .into_iter().filter(|r| r.act != Act::Power || super::start::power_available()).collect();
+    rows
+}
+
+#[cfg(target_os = "linux")]
+fn linux_rows(mut rows: Vec<Row>, monitor: bool, has_page: impl Fn(&str) -> bool) -> Vec<Row> {
+    for row in &mut rows {
+        match row.act {
+            Act::Uri("ms-settings:") => row.label = t!("Ayarlar"),
+            Act::Open("ncpa.cpl") => row.act = Act::Uri("ms-settings:network"),
+            _ => {}
+        }
+    }
+    rows.retain(|r| match r.act {
+        Act::Open(_) | Act::TerminalAdmin | Act::Run => false,
+        Act::TaskManager => monitor,
+        Act::Uri(uri) => has_page(uri),
+        _ => true,
+    });
+    rows
 }
 
 /// The row Windows' own Win+X menu reaches with this letter (its English access keys, which people type blind: Win+X, U, U shuts
@@ -297,13 +324,15 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
         Some(m) => m,
         None => {
             let Some((_, _, near)) = popup_win::anchor_basis(cx) else { return };
+            #[cfg(target_os = "linux")]
+            let near = host::visible_glass_rect_on(mon, Kind::Left, cx).unwrap_or(near);
             let display = cx.primary_display().map(|d| d.id());
             let isl = glass.clone();
-            let Some(handle) = popup_win::open_hidden((MIN_WIDTH, 300.0), display, near, basis.scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx) else {
+            let Some(handle) = popup_win::open_hidden(true, (MIN_WIDTH, 300.0), display, near, basis.scale, on_window_close, move |window, cx| MenuView::new(isl, window, cx), cx) else {
                 log::warn!("dock: cannot make the Start menu's pop-up window");
                 return;
             };
-            let Some(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).ok().filter(|h| *h != 0) else { return };
+            let Some(hwnd) = handle.update(cx, |_, window, _| super::popup_win::hwnd_of(window)).ok().filter(|h| *h != 0) else { return };
             host_g(cx).made = Some(Made { handle, hwnd, window: handle.window_id() });
             (handle, hwnd)
         }
@@ -336,7 +365,7 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
-        geo::show_at(hwnd, rect);
+        super::popup_win::show_at(hwnd, rect, cx);
         rf_win::window::bring_to_front_quietly(hwnd);
         cx.update(|cx| {
             let _ = handle.update(cx, |v, window, cx| v.on_shown(dark, window, cx));
@@ -363,8 +392,8 @@ fn reposition_to(size: (f32, f32), cx: &mut App) {
         return;
     }
     cx.global_mut::<MenuHost>().rect = rect;
-    cx.spawn(async move |_| {
-        geo::show_at(hwnd, rect);
+    cx.spawn(async move |cx| {
+        super::popup_win::show_at(hwnd, rect, cx);
     })
     .detach();
 }
@@ -425,7 +454,7 @@ pub fn close(cause: CloseCause, cx: &mut App) {
             return;
         }
         let fg = rf_win::dock::foreground_root();
-        geo::hide(hwnd);
+        super::popup_win::hide(hwnd, cx);
         cx.update(|cx| {
             let _ = handle.update(cx, |v, _, cx| v.on_hidden(cx));
         });
@@ -462,7 +491,7 @@ impl MenuView {
     fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         MenuView {
             island,
-            hwnd: crate::look::window::hwnd_of(window),
+            hwnd: super::popup_win::hwnd_of(window),
             popup: None,
             _watch: None,
             shown: false,
@@ -470,7 +499,7 @@ impl MenuView {
             anim: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            rows: rows(),
+            rows: visible_rows(),
             hot: 0,
             power: PowerMenu::Closed,
             power_items: Vec::new(),
@@ -483,7 +512,7 @@ impl MenuView {
 
     fn on_open(&mut self, island: Rc<RefCell<IslandGlass>>, cx: &mut Context<Self>) {
         self.island = island;
-        self.rows = rows();
+        self.rows = visible_rows();
         self.hot = 0;
         self.power = PowerMenu::Closed;
         self.power_items.clear();
@@ -642,9 +671,12 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Run => {
-                rf_win::look::win::allow_any_foreground();
-                if !rf_win::shell::open_run_dialog() {
-                    Self::open_in_shell(PathBuf::from(RUN_DIALOG));
+                #[cfg(windows)]
+                {
+                    rf_win::look::win::allow_any_foreground();
+                    if !rf_win::shell::open_run_dialog() {
+                        Self::open_in_shell(PathBuf::from(RUN_DIALOG));
+                    }
                 }
                 self.finish_chosen(cx);
             }
@@ -659,7 +691,7 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Power => {
-                self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
+                self.power_items = super::start::power_actions();
                 self.power_hi = 1;
                 self.set_power(PowerMenu::Open, window, cx);
             }
@@ -977,6 +1009,14 @@ mod tests {
     // (not `super::*`: the toolkit's glob brings a `test` macro that would shadow `#[test]`)
     use super::{Act, PAD, SEPARATOR_H, height, letter_act, letter_power, rows, scroll_child_index, step_index};
     use rf_win::dock::power::Action as PowerAction;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_only_offers_the_desktop_tools_it_can_launch() {
+        let rows = super::linux_rows(rows(), false, |uri| uri == "ms-settings:network");
+        let actions: Vec<_> = rows.iter().map(|r| r.act).collect();
+        assert_eq!(actions, [Act::Uri("ms-settings:network"), Act::Terminal, Act::OwnSettings, Act::Files, Act::Power]);
+    }
 
     #[test]
     fn windows_access_keys_reach_their_rows_and_u_u_shuts_down() {

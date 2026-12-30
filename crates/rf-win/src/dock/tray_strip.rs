@@ -1027,6 +1027,7 @@ pub fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
 /// allows a program to bring a no-activate window forward when it has just had input). Unlike the panels' `bring_to_front_quietly` it
 /// does nothing else if Windows says no: that function's last resort takes the window out of the topmost layer, which an island must
 /// never leave. Returns whether the window has the foreground now.
+#[cfg(windows)]
 pub fn take_keyboard(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
@@ -1038,6 +1039,11 @@ pub fn take_keyboard(hwnd: isize) -> bool {
         let _ = SetForegroundWindow(h);
         GetForegroundWindow() == h
     }
+}
+/// On X11/Wayland an island takes the keyboard through its window system integration; no SetForegroundWindow.
+#[cfg(not(windows))]
+pub fn take_keyboard(_hwnd: isize) -> bool {
+    false
 }
 
 #[cfg(test)]

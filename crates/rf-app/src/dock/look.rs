@@ -205,7 +205,7 @@ fn tint_of(c: Hsla) -> Tint {
 
 fn fallback_fill_for(dark: bool, glass_available: bool, plain: bool, opacity: Option<u8>) -> Tint {
     let rgb = if dark { 0x1C1C1E } else { 0xF5F5F7 };
-    if plain {
+    if plain || (cfg!(target_os = "linux") && opacity.is_some()) {
         let alpha = opacity.map_or(1.0, |v| f32::from(v.min(100)) / 100.0);
         return Tint::new(rgb, alpha);
     }
@@ -390,6 +390,19 @@ mod tests {
         assert_eq!(fallback_fill_for(true, true, true, Some(40)), Tint::new(0x1C1C1E, 0.40));
         assert_eq!(fallback_fill_for(false, true, true, Some(0)), Tint::new(0xF5F5F7, 0.0));
         assert_eq!(fallback_fill_for(true, false, false, None), Tint::new(0x1C1C1E, 1.0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_draws_the_chosen_opacity_without_a_capture_engine() {
+        assert_eq!(fallback_fill_for(false, true, false, None).alpha, 0.78);
+        assert_eq!(fallback_fill_for(true, true, false, None).alpha, 0.72);
+        for dark in [true, false] {
+            for accelerated in [true, false] {
+                assert_eq!(fallback_fill_for(dark, accelerated, false, Some(35)).alpha, 0.35);
+                assert_eq!(fallback_fill_for(dark, accelerated, false, Some(255)).alpha, 1.0);
+            }
+        }
     }
 
     #[test]

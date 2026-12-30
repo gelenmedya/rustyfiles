@@ -216,7 +216,7 @@ impl PopupGlass {
     }
 
     fn flat_or(hwnd: isize, glassy: impl FnOnce() -> PopupGlass) -> PopupGlass {
-        if crate::dock::look::plain() || crate::dock::look::popup_no_glass() {
+        if cfg!(target_os = "linux") || crate::dock::look::plain() || crate::dock::look::popup_no_glass() {
             return Self::without_glass(hwnd);
         }
         glassy()

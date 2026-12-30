@@ -1,24 +1,34 @@
 //! Mandarin sort names for the Start index, not display names. Use Windows' ICU so Start can
 //! put 小米互联服务 under X even when the system's display language is not Chinese.
 
+#[cfg(windows)]
 use std::ffi::c_void;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+#[cfg(windows)]
 use windows::core::{s, w};
 
+#[cfg(windows)]
 type Open = unsafe extern "C" fn(*const u16, i32, i32, *const u16, i32, *mut c_void, *mut i32) -> *mut c_void;
+#[cfg(windows)]
 type Convert = unsafe extern "C" fn(*const c_void, *mut u16, *mut i32, i32, i32, *mut i32, *mut i32);
+#[cfg(windows)]
 type Close = unsafe extern "C" fn(*mut c_void);
 
+#[cfg(windows)]
 struct Library(HMODULE);
 
+#[cfg(windows)]
 impl Drop for Library {
     fn drop(&mut self) {
         let _ = unsafe { FreeLibrary(self.0) };
     }
 }
 
+#[cfg(windows)]
 pub(super) struct Pinyin {
     handle: *mut c_void,
     convert: Convert,
@@ -26,6 +36,7 @@ pub(super) struct Pinyin {
     _library: Library,
 }
 
+#[cfg(windows)]
 impl Pinyin {
     pub(super) fn new() -> Option<Self> {
         // The split ICU DLL was used on older Windows 10. Loading it dynamically keeps Start
@@ -68,12 +79,30 @@ impl Pinyin {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Pinyin {
     fn drop(&mut self) {
         unsafe { (self.close)(self.handle) };
     }
 }
 
+#[cfg(windows)]
 fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3007 | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f | 0x30000..=0x323af)
+}
+
+/// On Linux there is no ICU sort table here: sorting falls back to the desktop's alphabetical order.
+#[cfg(not(windows))]
+pub(super) struct Pinyin;
+
+#[cfg(not(windows))]
+impl Pinyin {
+    pub(super) fn new() -> Option<Self> {
+        None
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn name(&self, _name: &str) -> Option<String> {
+        None
+    }
 }

@@ -20,6 +20,7 @@ pub(super) struct PinFolder {
 /// which has the window a field needs).
 pub(super) struct OpenFolder {
     pub tile: usize,
+    pub slot: usize,
     pub name: String,
     pub input: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
@@ -32,6 +33,25 @@ const FOLDER_PAD: f32 = 16.0;
 const FOLDER_HEAD: f32 = 44.0;
 /// Breathing room between the open folder's card and the search field or footer.
 const FOLDER_GAP: f32 = 12.0;
+
+// The folder is one scrollable grid. Use the same short last row and
+// left/right movement as the pinned page underneath it (#4875).
+fn folder_step(slot: usize, len: usize, key: &str) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let mv = match key {
+        "home" => return Some(0),
+        "end" => return Some(last),
+        "left" => Move::Left,
+        "right" => Move::Right,
+        "up" => Move::Up,
+        "down" => Move::Down,
+        _ => return None,
+    };
+    match page::step_home_in(FOLDER_COLS, Some(Spot::Pin(slot)), mv, 0, len, len, 0) {
+        Some(Spot::Pin(i)) => Some(i),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FolderLayout {
@@ -138,8 +158,34 @@ impl StartView {
         let Some(f) = self.folder_at(i) else { return };
         let name = f.name.clone();
         self.app_menu = None;
-        self.folder = Some(OpenFolder { tile: i, name, input: None, scroll: ScrollHandle::new(), _sub: None });
+        self.spot = Some(Spot::Pin(i));
+        self.cursor = None;
+        self.folder = Some(OpenFolder { tile: i, slot: 0, name, input: None, scroll: ScrollHandle::new(), _sub: None });
         cx.notify();
+    }
+
+    pub(super) fn folder_key(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(f) = &self.folder else { return false };
+        let Some(group) = self.folder_at(f.tile) else { return false };
+        if let Some(slot) = folder_step(f.slot, group.apps.len(), key) {
+            if let Some(f) = &mut self.folder {
+                f.slot = slot;
+                f.scroll.scroll_to_item(slot / FOLDER_COLS);
+            }
+            cx.notify();
+            return true;
+        }
+        let Some(app) = group.apps.get(f.slot).and_then(|&a| self.pin_apps.get(a)).cloned() else { return false };
+        match key {
+            "enter" => self.activate_app(app, if m.control { How::ShowInFolder } else { How::Open }, cx),
+            "menu" | "f10" if key == "menu" || m.shift => {
+                if let Some(at) = self.folder_tile_origin(f.slot) {
+                    self.open_menu_in_folder(app, at + point(px(CELL_W / 2.), px(page::TILE_H / 2.)), cx);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// The open folder's name field, made once the window is at hand (the frame after the folder opened).
@@ -235,10 +281,13 @@ impl StartView {
     /// click opens its menu.
     fn folder_app_tile(&mut self, folder_tile: usize, slot: usize, a: usize, app: &AppEntry, pal: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover = pal.hover_fill().hsla();
+        let selected = self.folder.as_ref().is_some_and(|f| f.slot == slot);
+        let theme = theme_of(pal);
         let icon = self.app_picture(app, page::TILE_ICON, pal, cx);
         let (a1, a2, a3) = (app.clone(), app.clone(), app.clone());
         v_flex()
             .id(("folder-app", a))
+            .relative()
             .w(px(CELL_W))
             .h(px(page::TILE_H))
             .flex_shrink_0()
@@ -247,7 +296,8 @@ impl StartView {
             .gap(px(6.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(move |s| s.bg(hover))
+            .when(selected, |d| d.bg(theme.selection).child(theme::selection_pill(&theme)))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .child(icon)
             .child(div().w_full().min_w_0().h(px(30.)).px(px(6.)).text_size(px(12.)).line_height(px(15.)).text_center().overflow_hidden().line_clamp(2).text_ellipsis().child(app.name.clone()))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,6 +315,9 @@ impl StartView {
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
+                if let Some(f) = &mut this.folder {
+                    f.slot = slot;
+                }
                 this.open_menu_in_folder(a2.clone(), ev.position, cx)
             }))
     }
@@ -366,6 +419,18 @@ impl StartView {
 #[cfg(test)]
 mod tests {
     use super::{FOLDER_HEAD, FOLDER_PAD, folder_card_layout, page};
+
+    #[test]
+    fn the_folder_cursor_stays_on_a_tile_even_after_removing_the_last_app() {
+        use super::folder_step;
+        assert_eq!(folder_step(3, 6, "down"), Some(5));
+        assert_eq!(folder_step(5, 6, "up"), Some(1));
+        assert_eq!(folder_step(0, 24, "end"), Some(23));
+        assert_eq!(folder_step(23, 23, "right"), Some(22));
+        assert_eq!(folder_step(23, 23, "home"), Some(0));
+        assert_eq!(folder_step(0, 0, "home"), None);
+        assert_eq!(folder_step(1, 3, "a"), None);
+    }
 
     #[test]
     fn folder_card_stays_between_search_and_footer_and_shows_whole_rows() {

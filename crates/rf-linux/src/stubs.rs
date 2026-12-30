@@ -14,13 +14,142 @@ pub mod app_icon {
     pub fn apply_to_windows(_wanted: Option<&str>) -> usize { 0 }
 }
 
-pub mod apps_direct {}
+pub mod apps_direct {
+    use std::path::{Path, PathBuf};
+    pub fn start_menu_roots() -> Vec<PathBuf> { Vec::new() }
+    /// Whether two paths name the same program (the Linux side compares them as written, ignoring case like Windows).
+    pub fn same_target(a: &Path, b: &Path) -> bool {
+        !a.as_os_str().is_empty() && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+    /// `System.Link.Arguments` of an AppsFolder item: none on Linux in stage 1.
+    pub fn arguments_of(_parsing: &str) -> Option<String> { None }
+}
 
 pub mod appvolume {
-    pub fn wheel_lines() -> u32 { 3 }
-    pub fn notches_of_lines(lines: f32, lines_per_notch: u32) -> f32 {
-        lines / lines_per_notch.max(1) as f32
+    use std::path::{Path, PathBuf};
+
+    pub const STEP: i32 = 5;
+
+    /// An app's level: 0.0 to 1.0, and whether it is muted.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Level {
+        pub volume: f32,
+        pub muted: bool,
     }
+
+    impl Level {
+        pub fn percent(&self) -> i32 {
+            (self.volume.clamp(0.0, 1.0) * 100.0).round() as i32
+        }
+    }
+
+    /// The level after `notches` of the wheel (up is positive), `step` hundredths each.
+    pub fn stepped(now: Level, notches: i32, step: i32) -> Level {
+        if notches == 0 {
+            return now;
+        }
+        let step = step.clamp(1, 100);
+        let cur = now.percent();
+        let grid = if notches > 0 { cur.div_euclid(step) } else { (cur + step - 1).div_euclid(step) };
+        let next = ((grid + notches) * step).clamp(0, 100);
+        Level { volume: next as f32 / 100.0, muted: now.muted && notches < 0 }
+    }
+
+    /// One level for an app with several sessions: the loudest of them, and muted only when all are.
+    pub fn combined(levels: &[Level]) -> Option<Level> {
+        let first = *levels.first()?;
+        Some(levels.iter().skip(1).fold(first, |a, l| Level { volume: a.volume.max(l.volume), muted: a.muted && l.muted }))
+    }
+
+    pub fn take_notches(rest: &mut f32, turned: f32) -> i32 {
+        if !turned.is_finite() {
+            return 0;
+        }
+        *rest += turned;
+        let whole = rest.trunc();
+        *rest -= whole;
+        whole.clamp(-20.0, 20.0) as i32
+    }
+
+    pub fn notch_lines_of_pages(pages: f32) -> f32 {
+        pages * 3.0
+    }
+
+    pub fn notches_of_lines(lines: f32, lines_per_notch: u32) -> f32 {
+        let per = if (1..=100).contains(&lines_per_notch) { lines_per_notch } else { 3 };
+        lines / per as f32
+    }
+
+    pub fn wheel_lines() -> u32 {
+        3
+    }
+
+    /// A program's sound as the mixer lists it.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MixerApp {
+        pub name: String,
+        pub exe: Option<PathBuf>,
+        pub package: Option<String>,
+        pub system: bool,
+        pub level: Level,
+    }
+
+    /// One output device in the mixer.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MixerDevice {
+        pub id: String,
+        pub name: String,
+        pub default: bool,
+        pub level: Level,
+        pub apps: Vec<MixerApp>,
+    }
+
+    pub fn mixer_name(exe: Option<&Path>, pid: u32) -> String {
+        exe.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("#{pid}"))
+    }
+
+    pub fn mixer_rows(sessions: Vec<(String, MixerApp)>) -> Vec<(String, MixerApp)> {
+        let mut rows: Vec<(String, MixerApp, Vec<Level>)> = Vec::new();
+        for (device, app) in sessions {
+            match rows.iter_mut().find(|(d, a, _)| *d == device && a.name == app.name && a.system == app.system) {
+                Some((_, have, levels)) => {
+                    levels.push(app.level);
+                    if have.exe.is_none() {
+                        have.exe = app.exe;
+                    }
+                    if have.package.is_none() {
+                        have.package = app.package;
+                    }
+                }
+                None => {
+                    let level = app.level;
+                    rows.push((device, app, vec![level]));
+                }
+            }
+        }
+        let mut out: Vec<(String, MixerApp)> = rows
+            .into_iter()
+            .filter_map(|(device, mut app, levels)| {
+                app.level = combined(&levels)?;
+                Some((device, app))
+            })
+            .collect();
+        out.sort_by_key(|(_, a)| (!a.system, a.name.to_lowercase()));
+        out
+    }
+
+    pub fn mixer_devices(mut devices: Vec<MixerDevice>, rows: Vec<(String, MixerApp)>) -> Vec<MixerDevice> {
+        for (device, app) in rows {
+            if let Some(d) = devices.iter_mut().find(|d| d.id == device) {
+                d.apps.push(app);
+            }
+        }
+        devices.retain(|d| d.default || d.apps.iter().any(|a| !a.system));
+        devices.sort_by_key(|d| (!d.default, d.name.to_lowercase()));
+        devices
+    }
+
+    pub use crate::sysstatus::mixer::{mixer, nudge, set_device_level, set_mixer_level};
 }
 
 pub mod bench {
@@ -404,10 +533,12 @@ pub mod desktop {
     pub mod cover {
         pub fn is_cover(_hwnd: isize) -> bool { false }
         pub fn activate(_hwnd: isize) {}
+        pub fn is_raised(_hwnd: isize) -> bool { false }
+        pub fn set_raised(_hwnd: isize, _raised: bool) {}
+        pub fn reinsert_all() {}
     }
     pub mod binwatch {
-        use std::path::PathBuf;
-        pub fn existing_bin_dirs() -> Vec<PathBuf> { Vec::new() }
+        pub use crate::recycle::existing_bin_dirs;
     }
     pub mod explorer_icons {
         use std::path::Path;
@@ -425,6 +556,62 @@ pub mod desktop {
     pub mod shared_delete {
         pub const ARG: &str = "--delete-shared-desktop";
         pub fn helper_main(_args: &[String]) -> i32 { 0 }
+    }
+    pub mod items {
+        use std::path::PathBuf;
+        pub fn profile_dir() -> Option<PathBuf> { dirs::home_dir() }
+        pub fn user_desktop_dir() -> Option<PathBuf> { dirs::home_dir().map(|h| h.join("Desktop")) }
+        pub fn public_desktop_dir() -> Option<PathBuf> { None }
+    }
+    pub mod monitors {
+        use rf_core::desktop::geom::{Rect, Size};
+        use rf_core::desktop::layout::MonitorSpec;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct MonitorInfo {
+            pub device_key: String,
+            pub adapter_name: String,
+            pub rect: Rect,
+            pub work: Rect,
+            pub primary: bool,
+            pub dpi: u32,
+            pub scale_percent: u32,
+        }
+
+        impl MonitorInfo {
+            pub fn spec(&self) -> MonitorSpec {
+                MonitorSpec {
+                    device: self.device_key.clone(),
+                    size: Size::new(self.rect.width().max(0) as u32, self.rect.height().max(0) as u32),
+                    scale_percent: self.scale_percent,
+                    work: self.work.offset(-self.rect.left, -self.rect.top).intersect(&Rect::from_size(0, 0, self.rect.width().max(0) as u32, self.rect.height().max(0) as u32)),
+                    primary: self.primary,
+                    rect: self.rect,
+                }
+            }
+        }
+
+        pub fn ensure_unique_keys(_monitors: &mut [MonitorInfo]) {}
+
+        /// The displays the dock knows about, primary first.
+        pub fn list() -> Vec<MonitorInfo> {
+            crate::dock::monitors::displays()
+                .into_iter()
+                .map(|d| {
+                    let r = d.info.rect;
+                    let w = d.info.work;
+                    MonitorInfo {
+                        device_key: d.name.clone(),
+                        adapter_name: d.name,
+                        rect: Rect::new(r.left, r.top, r.right, r.bottom),
+                        work: Rect::new(w.left, w.top, w.right, w.bottom),
+                        primary: d.primary,
+                        dpi: d.info.dpi,
+                        scale_percent: (d.info.dpi * 100 + 48) / 96,
+                    }
+                })
+                .collect()
+        }
     }
 }
 
@@ -645,7 +832,28 @@ pub mod engine_guard {
     pub fn not_run_without_shell(_name: &str) -> bool { false }
 }
 
-pub mod ethernet {}
+pub mod ethernet {
+    pub use crate::sysstatus::wired::{Adapter, adapters, set_enabled};
+
+    const IF_TYPE_ETHERNET: u32 = 6;
+    const NCF_PHYSICAL: u32 = 0x4;
+
+    pub fn is_wired_card(if_type: Option<u32>, characteristics: Option<u32>) -> bool {
+        if_type == Some(IF_TYPE_ETHERNET) && characteristics.is_some_and(|c| c & NCF_PHYSICAL != 0)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Outcome {
+        Done,
+        Declined,
+        Failed,
+    }
+
+    pub fn netsh_args(name: &str, on: bool) -> String {
+        let name: String = name.chars().filter(|c| *c != '"').collect();
+        format!("interface set interface name=\"{name}\" admin={}", if on { "enabled" } else { "disabled" })
+    }
+}
 
 pub mod everything {
     use std::collections::HashMap;
@@ -748,21 +956,80 @@ pub mod glass {
     impl LookParams {
         pub const DEFAULT: Self = Self { frost: 0.0, tint: 0.0, refraction: 0.0, saturation: 1.0 };
     }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Shadow {
+        pub opacity: f32,
+        pub dy: f32,
+        pub blur: f32,
+    }
+    impl Shadow {
+        pub const SOFT: Shadow = Shadow { opacity: 0.26, dy: 4.0, blur: 22.0 };
+        pub fn sanitized(self) -> Option<Shadow> {
+            let ok = self.opacity.is_finite() && self.dy.is_finite() && self.blur.is_finite();
+            (ok && self.opacity > 0.0 && self.blur > 0.0).then_some(Shadow { opacity: self.opacity.min(1.0), ..self })
+        }
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct GlassOptions {
+        pub dark: bool,
+        pub radius_px: Option<f32>,
+        pub cut_corners: bool,
+        pub shape: Option<[f32; 4]>,
+        pub shadow: Option<Shadow>,
+        pub notch_ear: Option<[f32; 2]>,
+    }
+    impl GlassOptions {
+        pub const fn window(dark: bool) -> GlassOptions {
+            GlassOptions { dark, radius_px: None, cut_corners: false, shape: None, shadow: None, notch_ear: None }
+        }
+        pub fn sanitized(self) -> GlassOptions {
+            let radius_px = match self.radius_px {
+                Some(r) if !r.is_finite() => None,
+                Some(r) => Some(r.max(0.0)),
+                None => None,
+            };
+            let shape = self.shape.map(|s| if s.iter().all(|v| v.is_finite()) { [s[0], s[1], s[2].max(0.0), s[3].max(0.0)] } else { [0.0; 4] });
+            let shadow = self.shadow.and_then(Shadow::sanitized);
+            let notch_ear = self.notch_ear.and_then(|e| {
+                if e[0].is_finite() && e[1].is_finite() && e[0] > 1.0 { Some([e[0], e[1]]) } else { None }
+            });
+            GlassOptions { radius_px, shape, shadow, notch_ear, ..self }
+        }
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct GlassEffects {
+        pub rim_edges: [f32; 4],
+        pub clip_rect: Option<[f32; 4]>,
+        pub opacity: f32,
+        pub acrylic: f32,
+        pub blur_under: f32,
+        pub blur_under_dark: f32,
+    }
+    impl Default for GlassEffects {
+        fn default() -> Self {
+            Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0 }
+        }
+    }
     pub fn capture_mode() -> CaptureMode { CaptureMode::Off }
     pub fn state(_hwnd: isize) -> GlassState { GlassState::Off }
     pub fn attach(_hwnd: isize, _dark: bool) -> bool { false }
+    pub fn attach_with(_hwnd: isize, opts: GlassOptions) -> bool { let _ = opts.sanitized(); false }
     pub fn detach(_hwnd: isize) {}
     pub fn set_opening(_hwnd: isize, _on: bool) {}
     pub fn warm() {}
     pub fn set_dark(_hwnd: isize, _dark: bool) {}
+    pub fn set_options(_hwnd: isize, opts: GlassOptions) { let _ = opts.sanitized(); }
+    pub fn set_effects(_hwnd: isize, _effects: GlassEffects) {}
     pub fn set_look(_look: LookParams) {}
     pub fn set_freezable(_hwnd: isize, _on: bool) {}
     pub fn set_freeze_when_behind(_on: bool) {}
     pub fn set_flat_maximized(_on: bool) {}
     pub fn set_tint_opacity_override(_opacity: Option<f32>) {}
     pub fn pointer_over(_hwnd: isize) {}
+    pub fn present_seq(_hwnd: isize) -> u64 { 0 }
+    pub fn backdrop_luma(_hwnd: isize) -> Option<f32> { None }
+    pub fn exclude_from_capture(_hwnd: isize, _on: bool) {}
 }
-
 pub mod hotkey {
     pub const DOUBLE_CTRL: &str = "ctrl ctrl";
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -783,10 +1050,90 @@ pub mod hotkey {
 }
 
 pub mod inputlang {
+    use std::path::PathBuf;
     pub const SETTINGS_ARG: &str = "--ime-settings";
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ImeMode {
+        Hiragana,
+        FullKatakana,
+        FullAlpha,
+        HalfKatakana,
+        HalfAlpha,
+        Direct,
+    }
+    impl ImeMode {
+        pub const ALL: [ImeMode; 6] = [ImeMode::Hiragana, ImeMode::FullKatakana, ImeMode::FullAlpha, ImeMode::HalfKatakana, ImeMode::HalfAlpha, ImeMode::Direct];
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct ImeTool {
+        pub name: String,
+        pub clsid: String,
+        pub profile: String,
+        pub lang: u16,
+        pub icon: Option<(PathBuf, i32)>,
+        pub layout: isize,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Current {
+        pub layouts: usize,
+        pub methods: usize,
+        pub ime_layout: bool,
+        pub no_window: bool,
+        pub code: String,
+        pub has_ime: bool,
+        pub ime: String,
+        pub mode: Option<ImeMode>,
+        pub tool: Option<ImeTool>,
+    }
+    impl Current {
+        pub fn shown(&self) -> bool {
+            self.languages() || self.has_ime
+        }
+        pub fn languages(&self) -> bool {
+            self.methods >= 2
+        }
+    }
+    pub fn lang_id(layout: isize) -> u16 {
+        (layout as usize & 0xFFFF) as u16
+    }
+    pub fn is_ime_language(_layout: isize) -> bool { false }
+    pub fn ime_mode(open: bool, _conv: u32) -> ImeMode { if open { ImeMode::Hiragana } else { ImeMode::Direct } }
+    pub fn with_mode(conv: u32, _mode: ImeMode) -> Option<u32> { Some(conv) }
+    pub fn ime_symbol(_lang: u16, _open: bool, _conv: u32) -> &'static str { "" }
+    pub fn short_code(iso3: &str, locale_name: &str) -> String {
+        let iso = iso3.trim();
+        let text = if iso.is_empty() { locale_name.split(['-', '_']).next().unwrap_or("").trim() } else { iso };
+        text.chars().take(3).collect::<String>().to_uppercase()
+    }
+    pub fn methods_of(layouts: &[isize], _tools: &[ImeTool], name_of: impl Fn(isize) -> String) -> Vec<ImeTool> {
+        layouts.iter().map(|&layout| ImeTool { name: name_of(layout), layout, lang: lang_id(layout), ..Default::default() }).collect()
+    }
+    pub fn active_method(methods: &[ImeTool], layout: isize) -> Option<usize> {
+        methods.iter().position(|m| m.layout == layout)
+    }
+    pub fn language_name(lang: u16) -> String {
+        format!("{lang:04X}")
+    }
+    pub fn layout_name(_layout: isize) -> String { String::new() }
+    pub fn ime_tools() -> Vec<ImeTool> { Vec::new() }
+    pub fn ime_tools_cached() -> Vec<ImeTool> { Vec::new() }
+    pub fn active_tool(_tools: &[ImeTool]) -> Option<usize> { None }
+    pub fn tool_of_profile(_tools: &[ImeTool], _clsid: &str, _profile: &str) -> Option<usize> { None }
+    pub fn session_profile() -> Option<Option<(String, String)>> { None }
+    pub fn japanese_ime_of_foreground() -> Option<(isize, ImeMode)> { None }
+    pub fn set_ime_mode(_focus: isize, _mode: ImeMode) -> bool { false }
+    pub fn toggled(_lang: u16, _open: bool, conv: u32) -> (bool, u32) { (false, conv) }
+    pub fn toggle_foreground_ime() -> bool { false }
+    pub fn layouts() -> Vec<isize> { Vec::new() }
+    pub fn of_foreground() -> Option<(isize, isize)> { None }
+    pub fn code(_layout: isize) -> String { String::new() }
+    pub fn current() -> Current { Current::default() }
+    pub fn activate_tool(_tool: &ImeTool) -> bool { false }
+    pub fn settings_args(tool: &ImeTool) -> Vec<String> {
+        vec![SETTINGS_ARG.to_string(), tool.clsid.clone(), format!("{:04x}", tool.lang), tool.profile.clone()]
+    }
     pub fn settings_helper_main(_args: &[String]) -> i32 { 0 }
 }
-
 pub mod internet_shortcut {
     use std::path::Path;
     #[derive(Debug, Clone, Default)]
@@ -833,8 +1180,120 @@ pub mod jumplist {
     pub fn set(_exe: &Path, _tasks: &[(&str, &str)], _categories: &[Category]) -> anyhow::Result<()> { Ok(()) }
 }
 
-pub mod jumplists {}
+pub mod jumplists {
+    use std::path::PathBuf;
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AppKey {
+        pub aumid: Option<String>,
+        pub exe: Option<PathBuf>,
+    }
+    impl AppKey {
+        pub fn from_aumid(aumid: impl Into<String>) -> Self {
+            AppKey { aumid: Some(aumid.into()), exe: None }
+        }
+        pub fn from_exe(exe: impl Into<PathBuf>) -> Self {
+            AppKey { aumid: None, exe: Some(exe.into()) }
+        }
+        pub fn from_pin(p: &crate::dock::model::PinnedApp) -> Self {
+            AppKey { aumid: p.aumid.clone(), exe: p.exe.as_ref().map(PathBuf::from) }
+        }
+        pub fn from_dock_app(a: &crate::dock::model::DockApp) -> Self {
+            use crate::dock::model::Launch;
+            let mut k = AppKey::default();
+            let key = a.key.trim();
+            if key.starts_with("pid:") || key.is_empty() {
+            } else if key.contains('\\') || key.contains('/') {
+                k.exe = Some(PathBuf::from(key));
+            } else {
+                k.aumid = Some(key.to_string());
+            }
+            if let Some(Launch::Exe { path, .. }) = &a.launch
+                && k.exe.as_ref().is_none_or(|e| e.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase())
+            {
+                k.exe = Some(path.clone());
+            }
+            k
+        }
+        pub fn is_empty(&self) -> bool {
+            self.aumid.is_none() && self.exe.is_none()
+        }
+    }
 
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum Which {
+        #[default]
+        Unknown,
+        Neither,
+        Recent,
+        Frequent,
+        Both,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum JumpTarget {
+        File(PathBuf),
+        Link { program: PathBuf, arguments: String, working_dir: Option<PathBuf>, aumid: Option<String> },
+        Separator,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct JumpItem {
+        pub title: String,
+        pub icon: Option<crate::dock::model::IconSource>,
+        pub target: JumpTarget,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct JumpCategory {
+        pub name: String,
+        pub items: Vec<JumpItem>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct JumpList {
+        pub tasks: Vec<JumpItem>,
+        pub custom: Vec<JumpCategory>,
+        pub pinned: Vec<JumpItem>,
+        pub recent: Vec<JumpItem>,
+        pub frequent: Vec<JumpItem>,
+        pub which: Which,
+    }
+
+    impl JumpList {
+        pub fn is_empty(&self) -> bool {
+            self.tasks.is_empty() && self.custom.iter().all(|c| c.items.is_empty()) && self.pinned.is_empty() && self.recent.is_empty() && self.frequent.is_empty()
+        }
+
+        pub fn automatic(&self) -> &[JumpItem] {
+            match self.which {
+                Which::Frequent => &self.frequent,
+                Which::Neither => &[],
+                Which::Unknown | Which::Recent | Which::Both => &self.recent,
+            }
+        }
+    }
+
+    /// The Linux equivalent of the task section is the launcher's desktop actions (#4875).
+    pub fn read(app: &AppKey, limit: usize) -> JumpList {
+        use crate::dock::model::IconSource;
+        let Some(id) = app.exe.as_deref().and_then(|p| p.to_str()).or(app.aumid.as_deref()) else { return JumpList::default() };
+        let tasks = crate::apps::actions(id).into_iter().take(limit).map(|action| JumpItem {
+            title: action.name,
+            icon: (!action.icon.is_empty()).then(|| IconSource::Shell(action.icon)),
+            target: JumpTarget::Link { program: id.into(), arguments: action.id, working_dir: None, aumid: None },
+        }).collect();
+        JumpList { tasks, ..Default::default() }
+    }
+
+    pub fn open(item: &JumpItem) -> anyhow::Result<()> {
+        if let JumpTarget::Link { program, arguments, .. } = &item.target
+            && let Some(id) = program.to_str()
+        {
+            return crate::apps::launch_action(id, arguments);
+        }
+        anyhow::bail!("not a desktop action")
+    }
+}
 pub mod keys {
     pub fn shift_down() -> bool { false }
     pub fn left_button_down() -> bool { false }
@@ -896,6 +1355,7 @@ pub mod neighbours {
 pub mod netprobe {}
 
 pub mod network {
+    pub fn restore_remembered_drives() -> Vec<(char, u32)> { Vec::new() }
     use std::path::{Path, PathBuf};
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum LinkType { Wifi, Ethernet, Other }
@@ -1288,6 +1748,11 @@ pub mod shell_switch {
     pub fn set(_guard: &Path, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn guard_next_to(_exe: &Path) -> Option<PathBuf> { None }
     pub fn has_shell_app_runtime() -> bool { false }
+    pub fn explorer_is_shell() -> bool { false }
+    pub fn guard_running() -> bool { false }
+    pub fn allow_ctrl_c() {}
+    pub fn start_guard(_guard: &Path) -> std::io::Result<()> { Ok(()) }
+    pub fn undo_for_uninstall() -> bool { false }
 }
 
 pub mod shell_window {
@@ -1340,15 +1805,30 @@ pub mod shellfolder {
 pub mod shellhost {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ShellMode {
-        Explorer,
+        Beside,
         Shell,
     }
     pub mod mode {
-        use super::ShellMode;
-        pub fn detect() -> ShellMode { ShellMode::Explorer }
+        pub use super::ShellMode;
+        pub fn detect() -> ShellMode { ShellMode::Beside }
     }
     pub mod ready {
         pub const VAR: &str = "RUSTYFILES_SHELL_READY_EVENT";
+        pub fn signal_if_asked() -> Result<bool, String> { Ok(false) }
+    }
+    pub mod appcmd {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Shell {
+            Explorer,
+            Foreign,
+            Nobody,
+        }
+        /// Who owns the shell window now. On Linux stage 1 nobody does.
+        pub fn shell_now() -> Shell { Shell::Nobody }
+    }
+    pub mod shellhook {
+        /// Tells where each minimized window's icon is. No-op on Linux in stage 1.
+        pub fn set_min_targets(_island: u32, _targets: Vec<(isize, [i32; 4])>) {}
     }
 }
 
@@ -1381,6 +1861,9 @@ pub mod shortcut {
     pub fn create(link_path: &Path, target: &Path) -> anyhow::Result<()> {
         std::os::unix::fs::symlink(target, link_path)?;
         Ok(())
+    }
+    pub fn create_for_item(_link_path: &Path, _item: &str) -> anyhow::Result<()> {
+        anyhow::bail!("not supported on Linux yet")
     }
     pub fn details(_path: &Path) -> anyhow::Result<Details> { Ok(Details::default()) }
     pub fn save(_path: &Path, _d: &Details) -> anyhow::Result<()> { Ok(()) }
@@ -1432,21 +1915,97 @@ pub mod statepipe {
     pub fn ask(_wait: Duration) -> Option<String> { None }
 }
 
-pub mod stayup {}
+pub mod stayup {
+    /// Asks a minimized window to come back. False on Linux in stage 1.
+    pub fn bring_back(_hwnd: isize) -> bool { false }
+    pub fn forget(_hwnd: isize) {}
+}
 
+// The dock and the switcher order the same windows and fit the same previews (#4875).
+#[path = "../../rf-win/src/switcher"]
 pub mod switcher {
+    pub mod mru;
+    pub mod rules;
+    pub mod layout;
     pub mod activate {
         pub trait ActivateOps {}
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Outcome { Done, Gone, Flashed }
         pub struct Win32Ops;
         impl ActivateOps for Win32Ops {}
-        pub fn activate(_ops: &mut dyn ActivateOps, _hwnd: isize) -> Outcome { Outcome::Gone }
+        pub fn activate(_ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
+            if crate::tasklist::activate_window(hwnd) { Outcome::Done } else { Outcome::Gone }
+        }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn activating_a_gone_window_reports_gone() {
+                let mut ops = Win32Ops;
+                assert_eq!(activate(&mut ops, 0), Outcome::Gone);
+                assert_eq!(activate(&mut ops, 0x7FFF_FFF1), Outcome::Gone);
+            }
+        }
     }
     pub mod source {
         use std::path::PathBuf;
         pub fn exe_of(_pid: u32) -> Option<PathBuf> { None }
         pub fn launch_may_use(_h: isize) -> bool { true }
+    }
+    pub mod thumbs {
+        use crate::dock::layout::Rect;
+        /// What the picture of a card is.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Picture {
+            Live(Rect),
+            Icon,
+        }
+        pub trait ThumbApi {
+            fn register(&mut self, dest: isize, source: isize) -> anyhow::Result<isize>;
+            fn source_size(&mut self, thumb: isize) -> Option<(i32, i32)>;
+            fn place(&mut self, thumb: isize, rect: Rect) -> anyhow::Result<()>;
+            fn unregister(&mut self, thumb: isize);
+        }
+        pub struct Dwm;
+        impl ThumbApi for Dwm {
+            fn register(&mut self, _dest: isize, _source: isize) -> anyhow::Result<isize> { anyhow::bail!("not supported on Linux yet") }
+            fn source_size(&mut self, _thumb: isize) -> Option<(i32, i32)> { None }
+            fn place(&mut self, _thumb: isize, _rect: Rect) -> anyhow::Result<()> { anyhow::bail!("not supported on Linux yet") }
+            fn unregister(&mut self, _thumb: isize) {}
+        }
+        pub const MIN_SOURCE: i32 = 64;
+        pub fn usable_size(size: Option<(i32, i32)>, minimized: bool) -> Option<(i32, i32)> {
+            let (w, h) = size?;
+            if w <= 0 || h <= 0 || (minimized && (w < MIN_SOURCE || h < MIN_SOURCE)) { None } else { Some((w, h)) }
+        }
+        pub fn probe_size<A: ThumbApi>(_api: &mut A, _dest: isize, _source: isize, _minimized: bool) -> Option<(i32, i32)> {
+            None
+        }
+        pub struct ThumbSet<A: ThumbApi> {
+            api: A,
+            _dest: isize,
+            origin: (i32, i32),
+            registered: Vec<isize>,
+        }
+        impl<A: ThumbApi> ThumbSet<A> {
+            pub fn new(api: A, dest: isize) -> ThumbSet<A> {
+                ThumbSet { api, _dest: dest, origin: (0, 0), registered: Vec::new() }
+            }
+            pub fn with_origin(mut self, origin: (i32, i32)) -> ThumbSet<A> {
+                self.origin = origin;
+                self
+            }
+            pub fn show(&mut self, cards: &[(isize, bool, Rect)]) -> Vec<Picture> {
+                let _ = &self.api;
+                let _ = self.origin;
+                cards.iter().map(|_| Picture::Icon).collect()
+            }
+            pub fn count(&self) -> usize { self.registered.len() }
+            pub fn clear(&mut self) { for t in self.registered.drain(..) { self.api.unregister(t); } }
+        }
+        impl<A: ThumbApi> Drop for ThumbSet<A> {
+            fn drop(&mut self) { self.clear(); }
+        }
     }
 }
 
@@ -1474,17 +2033,25 @@ pub mod sysparams {
     pub fn put_pointer_in(_hwnd: isize, _x: i32, _y: i32) -> bool { false }
 }
 
-pub mod sysstatus {}
+
 pub mod taskbar_autohide {
     pub const NOTE_FILE: &str = "taskbar-autohide-before";
     pub const RELEASE_ARG: &str = "--release-taskbar-autohide";
 }
-pub mod taskbar_hide {}
+pub mod taskbar_hide {
+    use std::path::{Path, PathBuf};
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Fault {
+        GuardMissing,
+        GuardNotConfirmed,
+        GuardLost,
+        RecordNotSaved,
+    }
+    pub fn guard_next_to_exe() -> PathBuf { PathBuf::from("rustyfiles-shellguard") }
+    pub fn stale_record_present(_state_dir: &Path) -> bool { false }
+}
 
 pub use crate::dbus::taskbar_progress;
-
-pub mod tasklist {}
-pub mod toasts {}
 
 pub mod tray {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1507,9 +2074,6 @@ pub mod tray {
         let _ = std::process::Command::new("notify-send").args(["--app-name=RustyFiles", title, body]).spawn();
     }
 }
-
-pub mod tray_wire {}
-pub mod trayhost {}
 
 pub mod ui_watch {
     pub fn start(_what: &'static str) {}
@@ -1547,11 +2111,7 @@ pub mod vfiles {
     pub fn keep_dropped(paths: Vec<PathBuf>) -> Vec<PathBuf> { paths }
 }
 
-pub mod weather {}
 
-pub mod weather_location {
-    pub fn windows_permission_cached() -> bool { false }
-}
 
 pub mod winkey {}
 pub mod workfit {}

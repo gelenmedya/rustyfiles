@@ -15,6 +15,11 @@ pub fn dir() -> Option<PathBuf> {
 /// The recent local items, newest first, each once: (path, when it was last used in ms since 1970).
 pub fn items(limit: usize) -> Vec<(PathBuf, i64)> {
     let Some(file) = dir().map(|d| d.join("recently-used.xbel")) else { return Vec::new() };
+    items_at(&file, limit)
+}
+
+/// The recent local items of one xbel file, newest first, each once.
+pub(crate) fn items_at(file: &Path, limit: usize) -> Vec<(PathBuf, i64)> {
     let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
     let mut out = parse(&text);
     out.sort_by(|a, b| b.1.cmp(&a.1));
@@ -272,6 +277,29 @@ mod tests {
         assert_eq!(items[0], (PathBuf::from("/home/u/Documents"), 1_759_927_089_638));
         assert_eq!(items[1], (PathBuf::from("/home/u/a b&c/ф.txt"), 2_500));
         assert_eq!(items[2], (PathBuf::from("/home/u/it's&more.txt"), 951_868_799_000));
+    }
+
+    #[test]
+    fn items_at_reads_newest_first_once_each_and_honors_the_limit() {
+        let d = std::env::temp_dir().join(format!("rf-recent-items-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("used.xbel");
+        let text = r#"<?xml version="1.0"?><xbel version="1.0">
+  <bookmark href="file:///tmp/old.txt" modified="2025-01-01T00:00:00Z"/>
+  <bookmark href="file:///tmp/new.txt" modified="2025-01-02T00:00:00Z"/>
+  <bookmark href="file:///tmp/old.txt" modified="2025-01-03T00:00:00Z"/>
+</xbel>"#;
+        std::fs::write(&file, text).unwrap();
+        let old = parse_time("2025-01-03T00:00:00Z").unwrap();
+        let new = parse_time("2025-01-02T00:00:00Z").unwrap();
+        assert_eq!(
+            items_at(&file, 2),
+            vec![(PathBuf::from("/tmp/old.txt"), old), (PathBuf::from("/tmp/new.txt"), new)]
+        );
+        assert_eq!(items_at(&file, 1).len(), 1);
+        assert!(items_at(&d.join("missing.xbel"), 40).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

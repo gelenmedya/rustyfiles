@@ -167,6 +167,111 @@ pub(crate) fn intro() -> &'static str {
 
 /// Every dock setting that has a control, in the order of the page.
 pub(crate) fn entries() -> Vec<Entry> {
+    // The same table drives navigation, search and reset. Only offer controls that the
+    // Linux islands implement. The desktop, global shortcuts and Alt+Tab belong to the compositor.
+    let mut all = catalog();
+    #[cfg(target_os = "linux")]
+    let sway = rf_win::tasklist::sway_session();
+    #[cfg(not(target_os = "linux"))]
+    let sway = false;
+    if !sway { all.retain(|e| e.field != "dock_sway_scratchpad"); }
+    if cfg!(target_os = "linux") {
+        #[cfg(target_os = "linux")]
+        let (external, desktop, monitor) = (
+            rf_win::sysstatus::brightness::supports_external(), rf_win::dock::desktop::can_show_desktop(),
+            rf_win::dock::desktop::system_monitor().is_some(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (external, desktop, monitor) = (false, false, false);
+        // wlr-foreign-toplevel does not report workspaces (#4875).
+        let workspaces = sway || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+            || std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':')
+                .any(|d| d.eq_ignore_ascii_case("KDE") || d.eq_ignore_ascii_case("GNOME"));
+        all.retain(|e| matches!(e.field,
+            "dock_enabled" | "dock_size" | "dock_position" | "dock_all_monitors" | "dock_reserve"
+            | "dock_merge_left" | "dock_side_tall" | "dock_edge_gap" | "dock_apps_left" | "dock_left_centre_space" | "dock_left_width"
+            | "dock_pins_main_only" | "dock_places_main_only" | "dock_start_main_only" | "dock_autohide_keep_room"
+            | "dock_autohide" | "dock_autohide_delay" | "dock_reveal_delay" | "dock_autohide_slide" | "dock_animation_speed"
+            | "dock_autohide_windows" | "dock_ignore_attention" | "dock_apps_where" | "dock_sway_scratchpad"
+            | "dock_thin_when_maximized" | "dock_keep_thin_on_hover" | "dock_thin_when_idle" | "dock_compact_when_thin" | "dock_middle_low"
+            | "dock_backdrop_always" | "dock_window_titles" | "dock_window_title_size" | "dock_bar_app_theme"
+            | "dock_corner_radius" | "dock_panel_radius" | "dock_icon_gap" | "dock_magnify" | "dock_lock_icons" | "dock_start_grow"
+            | "dock_labels" | "dock_text_color" | "dock_active_accent" | "dock_lively" | "dock_opacity"
+            | "dock_start_size" | "dock_start_app_overview" | "dock_search"
+            | "dock_start_icon" | "dock_start_recommended" | "dock_search_history" | "dock_search_home" | "dock_search_radius"
+            | "dock_weather_city" | "dock_weather_colors"
+            | "dock_attention_bounce" | "dock_app_badges" | "dock_pins_left" | "dock_recent_apps" | "dock_ignored_apps"
+            | "dock_hover_previews" | "dock_preview_size" | "dock_preview_close_ms"
+            | "dock_preview_open_ms" | "dock_preview_switch_ms" | "dock_preview_near" | "dock_preview_controls" | "dock_preview_middle_close" | "dock_middle_click_close" | "dock_click_next_window"
+            | "dock_hide_recycle_bin" | "dock_hide_downloads" | "dock_running_divider"
+            | "dock_own_control_centre" | "dock_scroll_volume" | "dock_scroll_volume_step" | "dock_volume_mixer" | "dock_volume_right_click_menu"
+            | "dock_volume_preview_sound"
+            | "dock_clock_seconds" | "dock_clock_hide_date" | "dock_calendar_weeks"
+            | "dock_battery_level" | "dock_battery_block" | "dock_network_speed"
+            | "dock_volume_bar" | "dock_network_brightness"
+            | "shell_tray_host" | "dock_tray_all_icons" | "dock_tray_compact"
+            | "dock_tray_two_rows" | "dock_tray_chevron_left"
+        ) || (workspaces && matches!(e.field, "dock_all_desktops" | "dock_open_on_clicked_monitor"))
+            || (external && e.field == "dock_monitor_brightness")
+            || (monitor && e.field == "dock_show_task_manager")
+            || (desktop && e.field == "dock_show_desktop"));
+        for row in &mut all {
+            if row.field == "dock_all_monitors" {
+                row.desc = Some(t!("Dock'u tüm ekranlarda gösterir. Hava durumu, tepsi simgeleri, ağ ve ses düğmeleri ana ekranda kalır."));
+            }
+            if row.field == "dock_active_accent" {
+                row.desc = Some(t!("Etkin uygulamanın simgesinin altındaki çizgi için vurgu rengini kullanır."));
+            }
+            if row.field == "dock_backdrop_always" {
+                row.desc = Some(t!("Adaları ayrı ayrı, birleşik veya ekran boyunca tek çubuk olarak gösterin. Çubuk için ekranda yer ayrılır."));
+            }
+            if row.field == "dock_bar_app_theme" {
+                row.desc = Some(t!("Tek çubuk ve panelleri rustyfiles temasının renklerini kullanır."));
+            }
+            if row.field == "dock_start_grow" {
+                row.desc = Some(t!("Paneller, açıldıkları adadan ekrana doğru büyür ve kapanırken geri küçülür. Animasyonlar kapalıysa hemen açılır."));
+            }
+            if row.field == "dock_panel_radius" {
+                row.desc = Some(t!("Başlat, denetim merkezi, takvim ve gizli simgeler panelinin köşeleri."));
+            }
+            if row.field == "dock_ignored_apps" {
+                row.title = t!("Dock'ta gizlenecek uygulamalar (ad veya masaüstü kimliği)");
+            }
+            if row.field == "dock_hover_previews" {
+                row.desc = Some(t!("Pencereleri görmek için simgenin üzerinde bekleyin. Wayland pencerelerinin başlıkları gösterilir. X11'de canlı önizlemeler de gösterilebilir."));
+            }
+            if row.field == "dock_show_task_manager" {
+                row.title = t!("Dock'ta sistem izleyici");
+                row.desc = Some(t!("Uygulama simgelerinin sonuna sistem izleyiciyi ekler."));
+            }
+            if row.field == "dock_app_badges" {
+                row.needs = Needs::DockOn;
+                row.desc = Some(t!("Destekleyen uygulamaların bildirdiği okunmamış ileti sayısını simgelerinde gösterir."));
+            }
+            if row.field == "dock_start_icon" {
+                row.desc = Some(t!("Başlat düğmesi için bir resim seçin. Sıfırla düğmesi rustyfiles logosuna döner."));
+            }
+            if row.field == "dock_merge_left" {
+                row.desc = Some(t!("Başlat ve arama, uygulamalarla aynı adada görünür. Sağ ada ayrı kalır."));
+            }
+            if row.field == "dock_own_control_centre" {
+                row.desc = Some(t!("Ağ, ses ve pil simgeleri rustyfiles panelini açar. Kapalıyken varsa masaüstünün ilgili ayarlar sayfası açılır."));
+            }
+            if matches!(row.field, "shell_tray_host" | "dock_tray_all_icons" | "dock_tray_two_rows" | "dock_volume_preview_sound"
+                | "dock_all_desktops" | "dock_preview_middle_close" | "dock_middle_click_close" | "dock_ignore_attention") {
+                // These descriptions refer to the Windows shell or controls absent on Linux (#4875).
+                row.desc = None;
+            }
+        }
+        if let Some(switch) = all.iter_mut().find(|e| e.field == "dock_enabled") {
+            switch.desc = Some(t!("Dock, oturum açtığınızda kendiliğinden başlar."));
+        }
+    }
+    all
+}
+
+/// All controls, including the shell and taskbar controls available only on Windows.
+pub(crate) fn catalog() -> Vec<Entry> {
     let mut all = dock_rows();
     all.extend(look_rows());
     all.extend(start_rows());
@@ -534,6 +639,8 @@ fn look_rows() -> Vec<Entry> {
             Some(t!("Masaüstünde yalnızca adalar görünür (saydam); büyütülmüş bir pencere varken tam genişlikte çubuk ve adalar opak olur. Bir arka plan stili seçili ve \"Pencereler dock'un altına girmesin\" açık olmalı.")),
             Control::Switch(|s| s.dock_backdrop_hide_maximized, |s, v| s.dock_backdrop_hide_maximized = v),
         ),
+        #[cfg(target_os = "linux")]
+        opacity_row(Look),
         e(
             "dock-corner-radius",
             "dock_corner_radius",
@@ -1022,6 +1129,9 @@ fn apps_rows() -> Vec<Entry> {
             dock,
             L::Play,
             t!("Önizlemede uygulama düğmeleri"),
+            #[cfg(target_os = "linux")]
+            Some(t!("Tek penceresi açık olan uygulamalarda oynatıcı eşleşirse medya düğmelerini gösterir.")),
+            #[cfg(not(target_os = "linux"))]
             Some(t!("Uygulamanın araç çubuğunu veya Windows medya denetimlerini gösterir. Araç çubuğu için sistem tepsisi açık olmalıdır. Uygulamayı yeniden başlatmanız gerekebilir.")),
             Control::Switch(|s| s.dock_preview_controls, |s, v| s.dock_preview_controls = v),
         ),
@@ -1140,6 +1250,16 @@ fn apps_rows() -> Vec<Entry> {
             t!("Tüm masaüstlerindeki pencereleri göster"),
             Some(t!("Dock, diğer sanal masaüstlerinde açık olan uygulamaları da gösterir; birine tıklayınca Windows onun masaüstüne geçer. Kapalıyken yalnızca bulunduğunuz masaüstündekiler görünür.")),
             Control::Switch(|s| s.dock_all_desktops, |s, v| s.dock_all_desktops = v),
+        ),
+        e(
+            "dock-sway-scratchpad",
+            "dock_sway_scratchpad",
+            Apps,
+            dock,
+            L::Layers,
+            t!("Sway'de pencereleri scratchpad'e küçült"),
+            Some(t!("Etkin pencereyi gizlemek için simgesine tıklayın. Yeniden tıklayınca pencere geri gelir. Karmaşık döşeme düzenlerinde pencerenin yeri değişebilir.")),
+            Control::Switch(|s| s.dock_sway_scratchpad, |s, v| s.dock_sway_scratchpad = v),
         ),
         e(
             "dock-recent-apps",
@@ -1560,6 +1680,25 @@ fn alt_tab_rows() -> Vec<Entry> {
     ]
 }
 
+// Linux has no HyperGlass page. Keep the slider, search and reset together
+// on Dock look there (#4875).
+fn opacity_row(section: Section) -> Entry {
+    e(
+        "dock-opacity",
+        "dock_opacity",
+        section,
+        Needs::DockOn,
+        L::Sun,
+        t!("Dock saydamlığı"),
+        Some(if cfg!(target_os = "linux") {
+            t!("Adaların arka plan saydamlığını ayarlar. Sıfırla düğmesi temanın varsayılan değerine döner.")
+        } else {
+            t!("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Değiştirilmedikçe cam ve düz arka plan varsayılan görünümünü korur.")
+        }),
+        Control::Opacity(|s| s.dock_opacity, |s, v| s.dock_opacity = v),
+    )
+}
+
 /// The rows of the Glass page: the Dock's glass and transparency settings.
 fn glass_rows() -> Vec<Entry> {
     use Section::*;
@@ -1576,16 +1715,8 @@ fn glass_rows() -> Vec<Entry> {
             Some(t!("Adalar cam yerine düz, opak bir zeminle çizilir: hareketli bir duvar kâğıdında ya da pencerelerin önünde simgeler daha kolay seçilir.")),
             Control::Switch(|s| s.dock_opaque, |s, v| s.dock_opaque = v),
         ),
-        e(
-            "dock-opacity",
-            "dock_opacity",
-            Glass,
-            dock,
-            L::Sun,
-            t!("Dock saydamlığı"),
-            Some(t!("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Değiştirilmedikçe cam ve düz arka plan varsayılan görünümünü korur.")),
-            Control::Opacity(|s| s.dock_opacity, |s, v| s.dock_opacity = v),
-        ),
+        #[cfg(not(target_os = "linux"))]
+        opacity_row(Glass),
         e(
             "dock-adaptive-tone",
             "dock_adaptive_tone",
@@ -1720,19 +1851,23 @@ fn displayed_opacity_of(s: &Settings, opacity: Option<u8>) -> u8 {
     opacity.map_or_else(|| if s.dock_opaque || s.dock_performance { 100 } else { 50 }, |v| v.min(100))
 }
 
-fn displayed_opacity(s: &Settings) -> u8 {
+fn displayed_opacity(s: &Settings, dark: bool) -> u8 {
+    if cfg!(target_os = "linux") && s.dock_opacity.is_none() {
+        return if s.dock_opaque || s.dock_performance || !settings::glass_available() { 100 } else if dark { 72 } else { 78 };
+    }
     displayed_opacity_of(s, s.dock_opacity)
 }
 
 pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     /// Slider ID (0..=4 are HyperGlass, 5 is `dock_size`, 6 is `dock_side_size`).
     const DOCK_OPACITY_SLIDER_ID: usize = 7;
-    let val = displayed_opacity(s);
+    let dark = p.dark;
+    let val = displayed_opacity(s, dark);
     let spec = SliderSpec {
         id: DOCK_OPACITY_SLIDER_ID,
         max: 100,
         big: 10,
-        get: std::rc::Rc::new(|cx| displayed_opacity(cx.global::<Settings>())),
+        get: std::rc::Rc::new(move |cx| displayed_opacity(cx.global::<Settings>(), dark)),
         apply: std::rc::Rc::new(|v, cx| {
             let v = v.min(100);
             if cx.global::<Settings>().dock_opacity != Some(v) {
@@ -1816,6 +1951,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             }
             // what the one switch brings, each part with its own switch mirrored from its home (design 1.3.1, 6.1, M28): where the
             // file holds a part off, its switch shows it off (the "Turn all on" line these replace)
+            #[cfg(windows)]
             if e.field == "dock_enabled" {
                 out.extend(takes_over(p, s, shell_holds_dock));
             }
@@ -1839,7 +1975,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             // the right island's own buttons, their order and which are shown: a list, so a card of its own (`dock/status_card.rs`) at
             // the end of the right island's section; dimmed and inert with its line while the Dock is off, like the entries
             // (the last entry of the section: the language at the caret, after the clock's seconds)
-            if e.field == "dock_language_hint" {
+            if e.field == "dock_language_hint" || (cfg!(target_os = "linux") && e.field == "dock_network_brightness") {
                 let live = Needs::DockOn.met(s);
                 out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(reason_line(p, Needs::DockOn))).into_any_element());
             }
@@ -1860,7 +1996,7 @@ pub(crate) fn rows_of(p: &Palette, s: &Settings, sec: Section) -> Vec<AnyElement
 /// Whether a running Dock draws HyperGlass with these settings (its islands are glass): what the Glass page asks before it dims the
 /// HyperGlass sliders, which the Dock reads too. Here so that the Dock's fields are read by this table's code alone.
 pub(crate) fn draws_glass(s: &Settings) -> bool {
-    Needs::Glass.met(s)
+    cfg!(windows) && Needs::Glass.met(s)
 }
 
 /// The shell session does not change before sign-out. Cache the answer so drawing Settings does not scan processes each time.
@@ -1877,7 +2013,7 @@ fn row_state(e: &Entry, s: &Settings, shell_holds_dock: bool) -> RowState {
 fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_holds_dock: bool, changes: &Changes) -> AnyElement {
     let state = row_state(e, s, shell_holds_dock);
     let desc: Option<String> = match e.control {
-        Control::City(get, _) => Some(city_line(get(s), s.dock_weather_location)),
+        Control::City(get, _) => Some(city_line(get(s), cfg!(windows) && s.dock_weather_location)),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
         Control::Calendar(get, _) => {
             let feeds = crate::dock::cal_feed::parse_urls(get(s)).len();
@@ -2490,7 +2626,13 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => {
             // (two rows use this control: each has a clear button and an example of its own)
-            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
+            let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" {
+                ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe")
+            } else if cfg!(target_os = "linux") {
+                ("dock-ignored-apps-clear", "org.gnome.Calculator, Spotify")
+            } else {
+                ("dock-ignored-apps-clear", "chrome.exe, Spotify")
+            };
             text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
         }
         Control::Calendar(get, set) => text_editor(
@@ -2713,6 +2855,7 @@ pub(crate) fn run_mode_words(s: &Settings) -> &'static str {
     // mode says "Dock beside Explorer", issue 6009)
     match crate::shell::live::current().unwrap_or_else(rf_win::shellhost::mode::detect) {
         rf_win::shellhost::mode::ShellMode::Shell => "shell mode",
+        _ if cfg!(target_os = "linux") && s.dock_enabled => "Linux Dock",
         _ if s.dock_enabled => "Dock beside Explorer",
         _ => "file manager",
     }
@@ -2722,8 +2865,11 @@ pub(crate) fn run_mode_words(s: &Settings) -> &'static str {
 mod tests {
     use std::collections::HashSet;
 
+    // Exercise the complete settings schema on both systems. Rendering, search and reset
+    // use the controls available on the current system (super::entries).
+    use super::catalog as entries;
     // Explicit imports keep GPUI's test attribute from shadowing #[test].
-    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, group_heading, grouped, intro, magnify_choices, maximized_backdrop_choices, page, reset_entry, row_menu, row_state, search_choices, value_words, while_turkish};
+    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, group_heading, grouped, intro, magnify_choices, maximized_backdrop_choices, page, reset_entry, row_menu, row_state, search_choices, value_words, while_turkish};
     use crate::settings_spec::{Changes, changed_tip, path_words, reset_label};
     use crate::dock::parts::{self, Part};
     use crate::dock::size_pref::DockSizePref;
@@ -2794,6 +2940,14 @@ mod tests {
         let d = Settings::default();
         let dock: Vec<&str> = entries().iter().map(|e| e.field).collect();
         let desktop: Vec<&str> = crate::desktop_page::entries().iter().map(|e| e.field).collect();
+        if cfg!(target_os = "linux") {
+            for p in Part::ALL {
+                assert!(!desktop.contains(&p.field()));
+                // The Linux tray uses StatusNotifierItem without taking over the desktop's tray (#4875).
+                assert_eq!(super::switch_of(&d, p.field()).is_some(), p == Part::TrayHost, "{p:?}");
+            }
+            return;
+        }
         for p in Part::ALL {
             let f = p.field();
             let homes = dock.iter().filter(|x| **x == f).count() + desktop.iter().filter(|x| **x == f).count();
@@ -2939,10 +3093,10 @@ mod tests {
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
         assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
-        assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_panel_radius", "dock_search_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
-        assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
+        assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", #[cfg(target_os = "linux")] "dock_opacity", "dock_corner_radius", "dock_panel_radius", "dock_search_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
+        assert_eq!(ids(Section::Glass), ["dock_opaque", #[cfg(not(target_os = "linux"))] "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_search_history", "dock_search_home", "dock_weather_city", "dock_weather_colors"]);
-        assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_close_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_click_next_window", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
+        assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_close_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_click_next_window", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_sway_scratchpad", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
         assert_eq!(ids(Section::HyperTask), ["dock_hypertask"]);
@@ -3447,17 +3601,82 @@ mod tests {
         let s = Settings { dock_enabled: true, ..Default::default() };
         // (the HyperTask add-on's row is drawn on its add-on page, the two shell keys on Shortcuts everywhere, not on the Dock's; a
         // section that opens with a group shows that group's heading instead of its own)
+        let all = super::entries();
         let dock_pages = |e: &Entry| !matches!(e.section, Section::HyperTask | Section::Keys);
         let sections = grouped(&all).iter().filter(|(sec, rows)| !matches!(sec, Section::HyperTask | Section::Keys) && group_heading(rows[0].field).is_none()).count() + all.iter().filter(|e| group_heading(e.field).is_some()).count();
         let all: Vec<Entry> = all.into_iter().filter(dock_pages).collect();
         // (+ "What the Dock takes over": its heading and its card under the one switch, M28; + the card of the icons' menu rows;
         // + the Glass section's line under its heading)
-        let extras = 2 + crate::dock::weather_card::cards(&p, &s).len() + 3 + 1;
+        // Linux has separate temperature unit, control centre and status cards, even when the dock is off.
+        let extras = if cfg!(windows) { 2 + crate::dock::weather_card::cards(&p, &s).len() + 3 + 1 } else { 3 * usize::from(cfg!(target_os = "linux")) };
         let ungrouped = 1 + sections + all.len() + extras;
         assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let off_extras = 2 + crate::dock::weather_card::cards(&p, &off).len() + 3 + 1;
+        let off_extras = if cfg!(windows) { 2 + crate::dock::weather_card::cards(&p, &off).len() + 3 + 1 } else { 3 * usize::from(cfg!(target_os = "linux")) };
         assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sway_minimizing_is_opt_in_and_only_offered_in_sway() {
+        let e = entries().into_iter().find(|e| e.field == "dock_sway_scratchpad").unwrap();
+        let Control::Switch(get, set) = e.control else { panic!("a switch") };
+        let mut s = Settings::default();
+        assert!(!get(&s));
+        set(&mut s, true);
+        assert!(s.dock_sway_scratchpad);
+        assert_eq!(super::entries().iter().any(|row| row.field == e.field), rf_win::tasklist::sway_session());
+        assert_eq!(crate::settings_view::row_of_id(e.field).unwrap().1.as_deref(), Some(e.title));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shows_the_session_switch_and_only_the_working_dock_pages() {
+        let rows = super::entries();
+        let sections: Vec<_> = grouped(&rows).into_iter().map(|(section, _)| section).collect();
+        assert_eq!(sections, [Section::Dock, Section::Look, Section::Start, Section::Apps, Section::Tray]);
+        assert!(rows.iter().all(|e| crate::settings_nav::on_this_system(e.section.sub())));
+        assert!(rows.iter().any(|e| e.field == "dock_network_speed"));
+        assert!(rows.iter().any(|e| e.field == "dock_volume_bar"));
+        assert!(rows.iter().any(|e| e.field == "dock_network_brightness"));
+        assert!(rows.iter().all(|e| e.field != "dock_clock_clips"));
+        assert!(rows.iter().any(|e| e.field == "dock_autohide"));
+        assert!(rows.iter().any(|e| e.field == "dock_reveal_delay"));
+        assert!(rows.iter().any(|e| e.field == "dock_autohide_slide"));
+        assert!(rows.iter().any(|e| e.field == "dock_animation_speed"));
+        for field in ["dock_pins_main_only", "dock_places_main_only", "dock_start_main_only", "dock_autohide_keep_room",
+            "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_close",
+            "dock_merge_left", "dock_side_tall", "dock_edge_gap", "dock_apps_left", "dock_left_centre_space", "dock_left_width",
+            "dock_compact_when_thin", "dock_middle_low", "dock_labels", "dock_active_accent", "dock_text_color", "dock_lively",
+            "dock_opacity", "dock_start_icon", "dock_search_radius", "dock_start_recommended", "dock_search_history", "dock_search_home", "dock_click_next_window",
+            "dock_weather_city", "dock_weather_colors",
+            "dock_attention_bounce", "dock_app_badges", "dock_pins_left", "dock_recent_apps", "dock_ignored_apps", "dock_panel_radius", "dock_start_grow",
+            "dock_backdrop_always", "dock_window_titles", "dock_window_title_size", "dock_bar_app_theme"]
+        {
+            assert!(rows.iter().any(|e| e.field == field), "{field}");
+        }
+        assert_eq!(rows.iter().any(|e| e.field == "dock_monitor_brightness"), rf_win::sysstatus::brightness::supports_external());
+        assert_eq!(rows.iter().any(|e| e.field == "dock_show_desktop"), rf_win::dock::desktop::can_show_desktop());
+        assert_eq!(rows.iter().any(|e| e.field == "dock_show_task_manager"), rf_win::dock::desktop::system_monitor().is_some());
+        assert!(rows.iter().any(|e| e.field == "shell_tray_host"));
+        assert!(rows.iter().any(|e| e.field == "dock_tray_all_icons"));
+        for key in ["dock_own_control_centre", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_scroll_volume", "dock_scroll_volume_step", "dock_volume_preview_sound"] {
+            assert!(rows.iter().any(|e| e.field == key));
+        }
+        assert!(rows.iter().all(|e| !matches!(e.field, "dock_windows_font" | "dock_win_search")));
+        let mut s = Settings::default();
+        let [switch] = rows.iter().filter(|e| e.field == "dock_enabled").collect::<Vec<_>>()[..] else { panic!("one switch") };
+        let Control::Switch(get, set) = switch.control else { panic!("the session switch") };
+        assert!(!get(&s));
+        set(&mut s, true);
+        assert!(get(&s));
+        assert!(super::changed_rows(&s).iter().any(|r| r.3.contains(&"dock_enabled")));
+        assert!(!get(&super::reset_field(&s, "dock_enabled").unwrap()));
+        while_turkish(|| {
+            let rows = super::entries();
+            let desc = rows.iter().find(|e| e.field == "dock_enabled").unwrap().desc.unwrap();
+            assert!(crate::i18n_en::EN.iter().any(|&(k, text)| k == desc && text.contains("sign in")));
+        });
     }
 
     /// The bar's look was lost by a look at the islands: Blurred, then "Three islands", then one bar again gave the merged glass.

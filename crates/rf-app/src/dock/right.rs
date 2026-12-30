@@ -37,6 +37,7 @@ use rf_win::sysstatus::network::NetworkSnapshot;
 
 use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
+#[cfg(windows)]
 use super::clip_strip::{self, ClipStrip, Phase};
 use super::level_bar::{Kind as Bar, LevelBar};
 use super::look::Palette;
@@ -88,6 +89,7 @@ pub struct RightIsland {
     bar_serial: u64,
     bright: Bright,
     /// The clipboard history on the island, while the wheel is turned over the clock (`clip_strip.rs`).
+    #[cfg(windows)]
     clips: Clips,
     /// The network's speed as last read (`dock_network_speed`): `None` with the setting off, before the second reading and while no
     /// network card is up.
@@ -167,7 +169,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), #[cfg(windows)] clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
@@ -412,9 +414,23 @@ impl RightIsland {
         .detach();
     }
 
+    #[cfg(target_os = "linux")]
+    fn status_buttons(&self, cx: &App) -> Vec<Status> {
+        if !self.mon.is_home() {
+            return Vec::new();
+        }
+        let removable = !super::eject_view::drives(cx).is_empty();
+        let battery = super::sysstate::has_battery(cx);
+        match cx.try_global::<crate::settings::Settings>() {
+            Some(s) => linux_status_buttons(&s.dock_status_order, &s.dock_status_hidden, removable, battery),
+            None => linux_status_buttons(&[], &[], removable, battery),
+        }
+    }
+
     /// The island's own buttons to draw now, in the user's order and without the ones the user hid (the settings `dock_status_order`
     /// and `dock_status_hidden`; `status_order::drawn`: the IME's mode with the input language). Safe removal is among them only while
     /// there is something to remove. They are the primary monitor's: a secondary monitor's island has none.
+    #[cfg(not(target_os = "linux"))]
     fn status_buttons(&self, cx: &App) -> Vec<Status> {
         if !self.mon.is_home() {
             return Vec::new();
@@ -651,7 +667,7 @@ impl RightIsland {
         }
         let clock_w = self.clock_width();
         if self.mon.is_home() {
-            plan::SIDE_PAD + plan::status_block_of(&self.status_widths(cx)) + clock_w + plan::RIGHT_GAP + plan::BUTTON + plan::SIDE_PAD + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::SIDE_PAD + plan::status_block_of(&self.status_widths(cx)) + clock_w + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + plan::SIDE_PAD + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(clock_w, self.content.bell)
         }
@@ -677,6 +693,8 @@ impl RightIsland {
     /// The host's layout may have changed what this island holds (the bell, by the monitor's width): true when it did.
     fn sync_content(&mut self, cx: &App) -> bool {
         let content = super::host::content_on(self.mon, cx);
+        #[cfg(target_os = "linux")]
+        let content = Content { bell: content.bell && rf_win::dock::desktop::has_notifications(), ..content };
         std::mem::replace(&mut self.content, content) != content
     }
 
@@ -829,7 +847,10 @@ impl RightIsland {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { self.clock_width() };
         if self.mon.is_home() {
             let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
-            // the "Show desktop" strip after the bell (the last box), the island's full height
+            if !self.content.bell {
+                c.pop();
+            }
+            // the "Show desktop" strip after the last box, the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
             {
@@ -953,6 +974,19 @@ impl RightIsland {
 /// that app, the network and the volume symbol open the control centre. (The input language is the island's own:
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
 fn run_status(which: Status, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if !own_control_centre(cx) {
+        let uri = match which {
+            Status::Network => Some("ms-settings:network"),
+            Status::Battery => Some("ms-settings:powersleep"),
+            Status::Volume => Some("ms-settings:sound"),
+            _ => None,
+        };
+        if let Some(uri) = uri.filter(|uri| rf_win::dock::desktop::has_page(uri)) {
+            super::panel_parts::open_uri(uri);
+            return;
+        }
+    }
     match which {
         Status::Eject => super::panel::toggle_eject(cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
@@ -1284,7 +1318,7 @@ fn own_notifications(cx: &App) -> bool {
 
 /// What a click on the clock does: our calendar, or Windows' notification centre and calendar (Win+N) as before.
 fn open_calendar(mon: MonId, cx: &mut App) {
-    if own_calendar(cx) {
+    if cfg!(target_os = "linux") || own_calendar(cx) {
         super::panel::toggle_calendar_on(mon, cx);
     } else {
         rf_win::dock::triggers::notification_center();
@@ -1293,7 +1327,7 @@ fn open_calendar(mon: MonId, cx: &mut App) {
 
 /// What a click on the bell does: our notification panel, or Windows' notification centre (Win+N) as before.
 fn open_notifications(mon: MonId, cx: &mut App) {
-    if own_notifications(cx) {
+    if cfg!(target_os = "linux") || own_notifications(cx) {
         super::panel::toggle_notifications_on(mon, cx);
     } else {
         rf_win::dock::triggers::notification_center();
@@ -1325,6 +1359,8 @@ fn without_date(lines: ClockLines, hide_date: bool) -> ClockLines {
 
 /// The setting "Masaüstünü göster şeridi" (issue 127).
 pub(super) fn show_desktop_on(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    if !rf_win::dock::desktop::can_show_desktop() { return false; }
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_show_desktop)
 }
 
@@ -1576,7 +1612,11 @@ impl RightIsland {
         })
         .detach();
     }
+}
 
+// The history lives in the Windows clipboard panel. Other desktops keep the clock as a calendar button (#4875).
+#[cfg(windows)]
+impl RightIsland {
     /// The wheel was turned over the clock, or anywhere on the island once the strip is on it: the next copied entry, or the one before.
     fn clock_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         if !cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_clock_clips) {
@@ -1786,7 +1826,9 @@ impl RightIsland {
         })
         .into_any_element()
     }
+}
 
+impl RightIsland {
     fn close_bar(&mut self, cx: &mut Context<Self>) {
         if let Some(bar) = self.bar.as_mut().filter(|b| b.is_open()) {
             bar.close(super::backdrop::now_ms(), crate::settings::animations());
@@ -1878,6 +1920,7 @@ impl RightIsland {
 }
 
 /// The clipboard history on the island (`clip_strip.rs`).
+#[cfg(windows)]
 #[derive(Default)]
 struct Clips {
     strip: Option<ClipStrip<crate::clip_panel::Row>>,
@@ -1891,6 +1934,7 @@ struct Clips {
 }
 
 /// "5 min ago" for an entry copied at `at_ms`, in the file list's words.
+#[cfg(windows)]
 fn copied_ago(at_ms: u64) -> String {
     use rf_core::format::{Relative, ago};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -2005,7 +2049,9 @@ fn volume_after_notches(volume: f32, notches: i32, step: u8) -> f32 {
 
 /// What a click on the network or the volume symbol does (the symbols are the primary monitor's).
 fn open_controls(cx: &mut App) {
-    if own_control_centre(cx) {
+    // A minimal session may not ship a settings app. Keep the controls
+    // reachable there even if the preference came from another desktop.
+    if cfg!(target_os = "linux") || own_control_centre(cx) {
         super::panel::toggle_control_centre_on(MonId::HOME, cx);
     } else {
         rf_win::dock::triggers::quick_settings();
@@ -2022,7 +2068,10 @@ fn volume_opens_mixer(cx: &App) -> bool {
 /// open: a user who had EarTrumpet for that wanted it in the one button he already clicks. The wheel over the symbol is the
 /// system's volume either way (`RightIsland::volume_scrolled`).
 fn open_volume(cx: &mut App) {
-    if own_control_centre(cx) && volume_opens_mixer(cx) {
+    let mixer = own_control_centre(cx) && volume_opens_mixer(cx);
+    #[cfg(target_os = "linux")]
+    let mixer = mixer && rf_win::dock::desktop::has_mixer();
+    if mixer {
         super::panel::toggle_mixer_on(MonId::HOME, cx);
     } else {
         open_controls(cx);
@@ -2043,6 +2092,11 @@ fn volume_right_click_menu(setting: Option<bool>) -> bool {
 /// A right click on the volume symbol with the menu switch off: the output devices, to choose the one Windows plays to (issue 22).
 /// Our control centre opens with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
 fn open_output_devices(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if !rf_win::dock::desktop::has_page("ms-settings:sound") {
+        super::panel::show_output_devices_on(MonId::HOME, cx);
+        return;
+    }
     if own_control_centre(cx) {
         super::panel::show_output_devices_on(MonId::HOME, cx);
     } else {
@@ -2060,6 +2114,8 @@ impl Render for RightIsland {
             self.desktop_hold = None;
         }
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
+        #[cfg(target_os = "linux")]
+        let fallback = fallback && super::host::bar_part(self.mon, super::host::Kind::Right, cx).is_none();
         // While a panel's glass has grown out of this island (grow_host.rs) the island's own glass is put away and the whole row stays on
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
         let grown = super::grow_host::island_fade(self.mon, Kind::Right, cx);
@@ -2150,9 +2206,9 @@ impl Render for RightIsland {
             })
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
-            .on_click(move |_, _, cx| open_calendar(mon, cx))
-            // the wheel over it, with its switch on: the clipboard history
-            .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.clock_scrolled(ev, cx)));
+            .on_click(move |_, _, cx| open_calendar(mon, cx));
+        #[cfg(windows)]
+        let clock = clock.on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.clock_scrolled(ev, cx)));
 
         // the island as one bar (`level_bar.rs`): its look now, and another frame while it moves. A panel that grows out of the
         // island, or a dock that went to a side edge, ends it at once
@@ -2169,23 +2225,29 @@ impl Render for RightIsland {
         let bar_el = bar.map(|(l, b)| self.bar_element(&b, &l, (network_icon, volume_icon), pal, k, cx));
 
         // the clipboard history in the row's place (`clip_strip.rs`), ended by the same things
-        if self.clips.strip.as_ref().is_some_and(|s| s.gone(bar_now) || vertical || grown.is_some()) {
-            self.clips.strip = None;
-        }
-        // (taken for the drawing and put back: every entry would be copied for every frame otherwise)
-        let clips = self.clips.strip.take().map(|s| (s.pages(bar_now), s));
-        if clips.as_ref().is_some_and(|(_, s)| s.moving(bar_now)) {
-            window.request_animation_frame();
-        }
-        // (how far the row is up its strip, in island heights, and how opaque it still is)
-        let row_at = clips.as_ref().map(|(pages, _)| pages.iter().find(|p| p.page == 0).map_or((-1.0, 0.0), |p| (p.below, p.alpha)));
-        let row_alpha = row_alpha * row_at.map_or(1.0, |(_, a)| a);
-        let row_top = row_at.map(|(below, _)| below * super::host::side_height_on(self.mon, cx) * k);
-        let clips_el = clips.map(|(pages, s)| {
-            let el = self.clips_element(&s, &pages, bar_now, pal, k, cx);
-            self.clips.strip = Some(s);
-            el
-        });
+        #[cfg(windows)]
+        let (row_alpha, row_top, clips_el) = {
+            if self.clips.strip.as_ref().is_some_and(|s| s.gone(bar_now) || vertical || grown.is_some()) {
+                self.clips.strip = None;
+            }
+            // (taken for the drawing and put back: every entry would be copied for every frame otherwise)
+            let clips = self.clips.strip.take().map(|s| (s.pages(bar_now), s));
+            if clips.as_ref().is_some_and(|(_, s)| s.moving(bar_now)) {
+                window.request_animation_frame();
+            }
+            // (how far the row is up its strip, in island heights, and how opaque it still is)
+            let row_at = clips.as_ref().map(|(pages, _)| pages.iter().find(|p| p.page == 0).map_or((-1.0, 0.0), |p| (p.below, p.alpha)));
+            let row_alpha = row_alpha * row_at.map_or(1.0, |(_, a)| a);
+            let row_top = row_at.map(|(below, _)| below * super::host::side_height_on(self.mon, cx) * k);
+            let clips_el = clips.map(|(pages, s)| {
+                let el = self.clips_element(&s, &pages, bar_now, pal, k, cx);
+                self.clips.strip = Some(s);
+                el
+            });
+            (row_alpha, row_top, clips_el)
+        };
+        #[cfg(not(windows))]
+        let (row_top, clips_el) = (None::<f32>, None::<gpui::AnyElement>);
 
         // The island's own buttons with a gap between two of them. One that is being dragged is faint, and a thin mark in the accent
         // colour stands where it would land (as in the tray strip beside them).
@@ -2215,6 +2277,13 @@ impl Render for RightIsland {
                         .on_hover(cx.listener(move |me, on: &bool, _, cx| me.own_hover(OwnTip::Status(which), *on, cx)))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |me, e: &MouseDownEvent, _, cx| {
                             super::tray_tip::press(cx);
+                            // Wayland only reports pointer events on our surfaces. Polling a global
+                            // cursor position would discard the press before it reaches the button.
+                            #[cfg(target_os = "linux")]
+                            if super::linux::local_pointer() {
+                                cx.defer(move |cx| run_status(which, cx));
+                                return;
+                            }
                             me.status_down(which, e.click_count, cx)
                         }))
                         // a right click on the volume symbol with its menu switch off: the output devices, to choose from
@@ -2346,6 +2415,32 @@ fn classify_home_hit(hit: usize, visible_tray: usize, has_chevron: bool, buttons
         Some(i) if i == buttons.len() + 1 => Some(Spot::Bell),
         // (the "Show desktop" strip)
         Some(_) => for_menu.then_some(Spot::Glass),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn linux_status_buttons(order: &[String], hidden: &[String], removable: bool, battery: bool) -> Vec<Status> {
+    // Windows Security and the input language have no source on Linux; safe removal stays while a removable drive is present.
+    status_order::drawn(order, hidden, removable, false, false, battery)
+        .into_iter()
+        .filter(|s| !matches!(s, Status::Security | Status::Language | Status::ImeMode))
+        .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_status_tests {
+    use super::linux_status_buttons;
+    use rf_win::dock::status_order::Status;
+
+    #[test]
+    fn linux_status_buttons_show_network_volume_battery_and_eject_only_when_present() {
+        assert_eq!(linux_status_buttons(&[], &[], true, true), [Status::Eject, Status::Network, Status::Volume, Status::Battery]);
+        assert_eq!(linux_status_buttons(&[], &[], false, false), [Status::Network, Status::Volume]);
+        let hidden = ["volume".to_string()];
+        assert!(!linux_status_buttons(&[], &hidden, false, true).contains(&Status::Volume));
+        for s in linux_status_buttons(&[], &[], true, true) {
+            assert!(!matches!(s, Status::Security | Status::Language | Status::ImeMode));
+        }
     }
 }
 

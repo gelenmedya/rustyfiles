@@ -261,12 +261,18 @@ fn sure_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     })
 }
 
+/// A bare `.desktop` entry id names an installed app on Linux, not a file to test for existence.
+pub(super) fn is_desktop_id(path: &Path) -> bool {
+    path.to_str().is_some_and(|name| !name.contains(['/', '\\', '\0'])) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("desktop"))
+}
+
 /// The indices of the pins of `list` whose program or shortcut still exists.
 fn alive_in(list: &[OwnPin], exists: impl Fn(&Path) -> bool) -> Vec<usize> {
     list.iter()
         .enumerate()
         .filter(|(_, p)| match &p.launch {
-            LaunchRec::Link { path } | LaunchRec::Exe { path, .. } => exists(path),
+            LaunchRec::Link { path } => exists(path),
+            LaunchRec::Exe { path, .. } => (cfg!(not(windows)) && is_desktop_id(path)) || exists(path),
             LaunchRec::Packaged { .. } => true,
         })
         .map(|(i, _)| i)
@@ -937,6 +943,16 @@ mod tests {
         d
     }
 
+    /// The file name of a shortcut path, whatever separator the test's Windows path uses.
+    fn shortcut_name(p: &Path) -> PathBuf {
+        PathBuf::from(p.to_string_lossy().rsplit(['/', '\\']).next().unwrap_or("").to_string())
+    }
+
+    /// The folder the copies of the dock's pins go to in these tests.
+    fn copy_dir() -> PathBuf {
+        if cfg!(windows) { PathBuf::from(r"D:\cfg\dock-pins") } else { PathBuf::from("cfg").join("dock-pins") }
+    }
+
     #[test]
     fn only_a_plain_store_exe_pin_is_repaired_and_the_original_start_pin_wins() {
         let id = "Demo_publisher!App";
@@ -1159,6 +1175,7 @@ mod tests {
         assert_eq!(f.pins.iter().map(|p| (p.name.as_str(), p.screen.as_deref())).collect::<Vec<_>>(), [("A", Some("left")), ("B", None)]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn pins_that_start_the_same_program_another_way_are_not_one_pin() {
         // issue 4373: shortcuts that start the same program with different arguments are three pins. The program alone
@@ -1200,6 +1217,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     fn write_shortcut(path: &Path, target: &str, args: &str) {
         use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
         use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -1237,19 +1255,20 @@ mod tests {
         pkg.launch = Launch::Packaged("a_b!c".into());
         let taskbar = vec![pinned("A", None, Some("a.exe")), exe_pin.clone(), pkg.clone(), pinned("NoCopy", None, Some("n.exe"))];
         let mut asked: Vec<PathBuf> = Vec::new();
+        let dir = copy_dir();
         let local = localize_links(taskbar, |f| {
             asked.push(f.to_path_buf());
-            (!f.to_string_lossy().contains("NoCopy")).then(|| PathBuf::from(r"D:\cfg\dock-pins").join(f.file_name().unwrap()))
+            (!f.to_string_lossy().contains("NoCopy")).then(|| dir.join(shortcut_name(f)))
         });
         assert_eq!(asked.len(), 2, "only shortcuts are copied");
-        assert_eq!(local[0].launch, Launch::Link(PathBuf::from(r"D:\cfg\dock-pins\A.lnk")));
+        assert_eq!(local[0].launch, Launch::Link(dir.join("A.lnk")));
         assert_eq!(local[1], exe_pin, "a program pin is left alone");
         assert_eq!(local[2], pkg, "a package pin is left alone");
         assert_eq!(local[3].launch, Launch::Link(PathBuf::from(r"C:\pins\NoCopy.lnk")), "a failed copy keeps the original");
         // and the copies are what the island checks for existence
         let mut f = PinFile::default();
         f.seed(&local);
-        let shown = f.alive(|p| p.starts_with(r"D:\cfg\dock-pins"));
+        let shown = f.alive(|p| p.starts_with(&dir));
         assert_eq!(shown.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["A", "Store"], "the copy exists; the original and the program pin do not; a package pin always does");
     }
 
@@ -1566,7 +1585,8 @@ mod tests {
             || Some(vec![pinned("A", None, Some("a.exe")), pinned("B", None, Some("b.exe"))]),
             |p| {
                 asked.borrow_mut().extend(p.iter().map(|x| x.name.clone()));
-                localize_links(p, |f| Some(PathBuf::from(r"D:\cfg\dock-pins").join(f.file_name().unwrap())))
+                let dir = copy_dir();
+                localize_links(p, |f| Some(dir.join(shortcut_name(f))))
             },
             |f| f.unpin(&dock_app("A", "a.exe", None, true)),
         );
@@ -1574,7 +1594,7 @@ mod tests {
         assert_eq!(*asked.borrow(), vec!["B".to_string()], "only the pin that stays is copied");
         let shown = own(effective(&path, |_| true));
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].launch, Launch::Link(PathBuf::from(r"D:\cfg\dock-pins\B.lnk")));
+        assert_eq!(shown[0].launch, Launch::Link(copy_dir().join("B.lnk")));
         // a later change does not copy again
         let again = change(&path, || panic!("seeded already"), |_| panic!("not seeded by this change"), |f| f.pin(&dock_app("C", "c.exe", Some(Launch::Exe { path: PathBuf::from("c.exe"), args: String::new() }), false)));
         assert_eq!(again, Ok(Changed::Written));
@@ -1615,17 +1635,21 @@ mod relocate_tests {
 
     #[test]
     fn a_program_that_moved_to_a_newer_version_folder_is_found_there() {
-        let base = Path::new(r"C:\Users\u\AppData\Local\Discord");
+        #[cfg(windows)]
+        let base = Path::new(r"C:\Users\u\AppData\Local\Discord").to_path_buf();
+        #[cfg(not(windows))]
+        let base = PathBuf::from("Users").join("u").join("AppData").join("Local").join("Discord");
         let dirs = vec![base.join("app-1.0.9120"), base.join("app-1.0.9130"), base.join("app-1.0.10"), base.join("packages")];
+        let old = base.join("app-1.0.9120").join("Discord.exe");
         let have = |f: &Path| f.ends_with("Discord.exe") && !f.starts_with(base.join("app-1.0.9120"));
-        let found = relocated(&base.join(r"app-1.0.9120\Discord.exe"), |_| dirs.clone(), have);
-        assert_eq!(found, Some(base.join(r"app-1.0.9130\Discord.exe")), "the newest, numbers compared as numbers");
+        let found = relocated(&old, |_| dirs.clone(), have);
+        assert_eq!(found, Some(base.join("app-1.0.9130").join("Discord.exe")), "the newest, numbers compared as numbers");
         // not a versioned folder: nothing is guessed
-        let plain = Path::new(r"C:\Program Files\App\bin\app.exe");
-        assert_eq!(relocated(plain, |_| vec![PathBuf::from(r"C:\Program Files\App\bin2")], |_| true), None);
+        let plain = Path::new("Program Files").join("App").join("bin").join("app.exe");
+        assert_eq!(relocated(&plain, |_| vec![PathBuf::from("Program Files").join("App").join("bin2")], |_| true), None);
         // another kind of folder beside it is not taken for a version of it
         let other = vec![base.join("packages"), base.join("tools-2.0")];
-        assert_eq!(relocated(&base.join(r"app-1.0.9120\Discord.exe"), |_| other.clone(), |_| true), None);
+        assert_eq!(relocated(&old, |_| other.clone(), |_| true), None);
     }
 
     #[test]

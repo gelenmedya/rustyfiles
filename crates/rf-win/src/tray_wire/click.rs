@@ -296,6 +296,7 @@ mod tests {
     const OFF: ClickOptions = ClickOptions { rich_popups: false };
     const RICH: ClickOptions = ClickOptions { rich_popups: true };
 
+    #[cfg(windows)]
     #[test]
     fn numbers_match_windows() {
         use windows::Win32::UI::Shell as sh;

@@ -42,11 +42,50 @@ pub enum Command {
     ToggleCalendar,
     /// A test run only (as `ToggleNotifications`): open or close Start, whose button follows the real pointer too.
     ToggleStart,
+    #[cfg(target_os = "linux")]
+    Shortcut(Shortcut),
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
 
+// Let the desktop handle global shortcuts. Only these actions can be
+// forwarded from the command line to the dock's control socket (#4875).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Start,
+    Search,
+    Controls,
+    Calendar,
+    App(usize),
+}
+
+#[cfg(target_os = "linux")]
+fn shortcut(key: &str) -> Option<Shortcut> {
+    match key {
+        "start" => Some(Shortcut::Start),
+        "search" => Some(Shortcut::Search),
+        "controls" => Some(Shortcut::Controls),
+        "calendar" => Some(Shortcut::Calendar),
+        "0" => Some(Shortcut::App(9)),
+        _ => match key.as_bytes() {
+            [n @ b'1'..=b'9'] => Some(Shortcut::App(usize::from(*n - b'1'))),
+            _ => None,
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn shortcut_message(args: &[String]) -> Option<String> {
+    let [flag, key] = args else { return None };
+    (flag == super::ARG && shortcut(key).is_some()).then(|| format!("shortcut {key}"))
+}
+
 pub fn parse_command(line: &str) -> Command {
+    #[cfg(target_os = "linux")]
+    if let Some(key) = line.strip_prefix("shortcut ").and_then(shortcut) {
+        return Command::Shortcut(key);
+    }
     match line.trim() {
         "stop" => Command::Stop,
         "restart" => Command::Restart,
@@ -114,18 +153,23 @@ pub fn is_running() -> bool {
 
 /// Starts the process. It outlives this one (its own process group, no console).
 fn start_process() -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
-        .arg(super::ARG)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(|_| ())
+    let mut command = std::process::Command::new(exe);
+    command.arg(super::ARG).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // its own process group so closing the main app does not take the dock down
+        command.process_group(0);
+    }
+    command.spawn().map(|_| ())
 }
 
 /// One decision at a time (the start-up thread and the settings thread may both come here).
@@ -327,6 +371,7 @@ pub struct Keys {
     pub pins_main_only: bool,
     /// The other virtual desktops' windows too: the running dock lists its apps again.
     pub all_desktops: bool,
+    pub sway_scratchpad: bool,
     /// The middle island's places, ignored apps and line between pinned and running apps: the island is built again when they change.
     pub middle_shape: (bool, bool, bool, String, bool, bool, bool),
     /// What the Task Manager place starts, and so its icon (issue 6649).
@@ -515,6 +560,7 @@ impl Keys {
             task_manager: (s.dock_hypertask, s.dock_task_manager_program.clone()),
             pins_main_only: s.dock_pins_main_only,
             all_desktops: s.dock_all_desktops,
+            sway_scratchpad: s.dock_sway_scratchpad,
             shell: super::parts::run_flags(s),
             desktop_only: s.desktop_only,
             corner_radius: s.dock_corner_radius,
@@ -760,6 +806,8 @@ pub struct MenuSettings {
     tray_chevron_left: bool,
     tray_all_icons: bool,
     autohide: bool,
+    #[serde(default)]
+    shown_on: Vec<String>,
     lock_icons: bool,
     labels: bool,
     magnify: crate::settings::DockMagnify,
@@ -778,6 +826,7 @@ impl MenuSettings {
             tray_chevron_left: s.dock_tray_chevron_left,
             tray_all_icons: s.dock_tray_all_icons,
             autohide: s.dock_autohide,
+            shown_on: s.dock_autohide_shown_on.clone(),
             lock_icons: s.dock_lock_icons,
             labels: s.dock_labels,
             magnify: s.dock_magnify,
@@ -795,6 +844,7 @@ impl MenuSettings {
         s.dock_tray_chevron_left = self.tray_chevron_left;
         s.dock_tray_all_icons = self.tray_all_icons;
         s.dock_autohide = self.autohide;
+        s.dock_autohide_shown_on = self.shown_on;
         s.dock_lock_icons = self.lock_icons;
         s.dock_labels = self.labels;
         s.dock_magnify = self.magnify;
@@ -855,6 +905,7 @@ mod tests {
         let mut dock = Settings::default();
         dock.dock_magnify = crate::settings::DockMagnify::Full;
         dock.dock_autohide = !dock.dock_autohide;
+        dock.dock_autohide_shown_on = vec!["screen".into()];
         dock.dock_labels = !dock.dock_labels;
         dock.dock_status_hidden = vec!["network".to_string()];
         let msg = MenuSettings::of(&dock).encode();
@@ -866,6 +917,25 @@ mod tests {
         assert_eq!(main.dock_enabled, !dock.dock_enabled, "a setting the menu does not change stays the main app's");
         assert_eq!(MenuSettings::decode("C:\\Users\\x"), None, "a folder to open is not this message");
         assert_eq!(MenuSettings::decode(&format!("{MENU_SETTINGS_PREFIX}{{broken")), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn desktop_shortcuts_only_open_panels_and_numbered_apps() {
+        use super::{shortcut, shortcut_message, Shortcut::*};
+        for (key, action) in [("start", Start), ("search", Search), ("controls", Controls), ("calendar", Calendar), ("1", App(0)), ("9", App(8)), ("0", App(9))] {
+            assert_eq!(shortcut(key), Some(action));
+            let message = shortcut_message(&["--dock".into(), key.into()]).unwrap();
+            assert_eq!(parse_command(&message), Command::Shortcut(action));
+        }
+        assert_eq!(shortcut_message(&["--dock".into()]), None);
+        assert_eq!(shortcut_message(&["--shell".into(), "1".into()]), None);
+        assert_eq!(shortcut_message(&["--dock".into(), "1".into(), "2".into()]), None);
+        for key in ["stop", "reload", "pin-path x", "00", "10", "-1", "1\nstop", "start\n", ""] {
+            assert_eq!(shortcut(key), None);
+            assert_eq!(shortcut_message(&["--dock".into(), key.into()]), None);
+            assert_eq!(parse_command(&format!("shortcut {key}")), Command::Nothing);
+        }
     }
 
     #[test]
@@ -938,12 +1008,29 @@ mod tests {
             |s| s.hg_saturation = 0,
             |s| s.dock_magnify = crate::settings::DockMagnify::Off,
             |s| s.animations = crate::settings::AnimPref::Off,
+            |s| s.dock_animation_speed = 125,
+            |s| s.dock_lively = true,
+            |s| s.dock_attention_bounce = true,
+            |s| s.dock_ignore_attention = true,
+            |s| s.dock_opacity = Some(35),
+            |s| s.dock_start_icon = "logo.svg".into(),
+            |s| s.dock_left_width = 155.,
+            |s| s.dock_autohide = true,
+            |s| s.dock_autohide_windows = true,
+            |s| s.dock_autohide_delay = 5,
+            |s| s.dock_reveal_delay = 10,
+            |s| s.dock_autohide_slide = false,
             |s| s.dock_own_start = false,
             |s| s.emoji_panel = true,
             |s| s.emoji_panel_stay_open = true,
             |s| s.shell_clip_panel = true,
             |s| s.dock_own_control_centre = false,
+            |s| s.dock_cc_hidden.push("quick.dark".into()),
             |s| s.dock_volume_mixer = true,
+            |s| s.dock_scroll_volume = false,
+            |s| s.dock_scroll_volume_overall = true,
+            |s| s.dock_scroll_volume_step = 5,
+            |s| s.dock_volume_right_click_menu = true,
             |s| s.dock_own_calendar = false,
             |s| s.dock_calendar_weeks = true,
             |s| s.dock_own_notifications = false,
@@ -991,6 +1078,8 @@ mod tests {
             |s| s.dock_apps_where = crate::settings::DockAppsWhere::Window,
             |s| s.dock_pins_main_only = true,
             |s| s.dock_all_desktops = true,
+            |s| s.dock_sway_scratchpad = true,
+            |s| s.dock_open_on_clicked_monitor = true,
             // the right island's own buttons (their order, a hidden one) and the side islands' height
             |s| s.dock_status_order = vec!["volume".into(), "network".into()],
             |s| s.dock_status_hidden = vec!["security".into()],

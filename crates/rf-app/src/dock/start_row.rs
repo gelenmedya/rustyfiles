@@ -115,7 +115,7 @@ impl StartView {
                     .items_center()
                     .child(self.account(head.avatar, head.name_text, head.name_gap, pal))
                     .child(gear)
-                    .child(power),
+                    .when(crate::dock::start::power_available(), |row| row.child(power)),
             )
             // the hairline: the header's last pixel row, across the whole glass
             .child(div().absolute().left_0().right_0().top(px(head.line_y)).h(px(page::DIVIDER_H)).bg(pal.separator().hsla()))

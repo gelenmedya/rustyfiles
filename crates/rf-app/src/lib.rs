@@ -12,10 +12,10 @@ mod linux_stubs;
 #[cfg(target_os = "linux")]
 mod xwayland;
 #[cfg(target_os = "linux")]
-pub use linux_stubs::{dock, shell, video_thumb};
+pub use linux_stubs::{shell, video_thumb};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_stubs::{
-    admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
+    admin_helper, convert_video_helper, cursor_blur, desktop_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
     taskbar_preview, update_splash, video_thumb_helper,
 };
@@ -75,11 +75,9 @@ mod ctx_menu;
 mod nav_anim;
 mod disk_dupes;
 mod disk_usage;
-#[cfg(windows)]
 pub mod dock;
 #[cfg(windows)]
 mod desktop_page;
-#[cfg(windows)]
 mod dock_page;
 mod fluent_menu;
 mod flyout;
@@ -1624,7 +1622,10 @@ fn run_ui(interface: rf_ui::Interface, launch: impl FnOnce(&mut App) + 'static) 
     // (before the first swap chain of the process, or it does nothing: issue 6053)
     #[cfg(windows)]
     rf_win::vblank::follow_real_rate();
-    gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
+    let app = gpui_platform::application();
+    #[cfg(target_os = "linux")]
+    let app = if background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) { xwayland::dock_application(app) } else { app };
+    app.with_assets(rf_ui::IconAssets).run(move |cx| {
         // (the shell's launches go off this thread: see rf_win::shell::off_ui)
         rf_win::shell::mark_ui_thread();
         start_mark("app running");
@@ -2638,4 +2639,13 @@ fn shell_restart_cli(rest: Vec<String>) -> i32 {
         }
     }
     if rf_win::single_instance::send_to(dock::control::APP, "restart") { 0 } else { 1 }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_host_arg_tests {
+    #[test]
+    fn is_host_arg_recognizes_dock() {
+        assert!(crate::shell::is_host_arg(Some(crate::dock::ARG)));
+        assert!(!crate::shell::is_host_arg(Some("--not-dock")));
+    }
 }

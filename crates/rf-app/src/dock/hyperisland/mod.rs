@@ -105,7 +105,7 @@ fn start(cx: &mut App) {
     }
     let Some((scale, _)) = host::monitor_work(cx) else { return };
     let near = host::visible_glass_rect(Kind::Middle, cx).unwrap_or(Rect::new(0, 0, 1, 1));
-    let Some(window) = super::popup_win::open_hidden(frame_size(), None, near, scale, |cx| apply(Event::Collapse, cx), |window, cx| HyperView::new(window, cx), cx) else {
+    let Some(window) = super::popup_win::open_hidden(false, frame_size(), None, near, scale, |cx| apply(Event::Collapse, cx), |window, cx| HyperView::new(window, cx), cx) else {
         return;
     };
     let hwnd = window.read_with(cx, |v, _| v.hwnd()).unwrap_or(0);

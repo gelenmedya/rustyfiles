@@ -145,6 +145,15 @@ fn face(act: Act, kind: Kind) -> (L, &'static str) {
     }
 }
 
+// Keep the keyboard and the visible result pane in the same order.
+fn available_actions(kind: Kind, facts: Facts) -> Vec<Act> {
+    let mut actions = pane::actions(kind, facts);
+    if cfg!(target_os = "linux") {
+        actions.retain(|a| !matches!(a, Act::Admin | Act::Uninstall));
+    }
+    actions
+}
+
 fn web_engine_name(engine: crate::settings::WebSearch) -> &'static str {
     use crate::settings::WebSearch;
     match engine {
@@ -174,6 +183,7 @@ impl StartView {
         }
         self.detail = Detail { key: key.clone(), ..Default::default() };
         self.pane_cursor = None;
+        self.pane_scroll.set_offset(point(px(0.), px(0.)));
         self._detail = None;
         let Some(entry) = entry else { return };
         // (nothing to read for a link, a web search, a settings page: they are "loaded" as they are)
@@ -238,7 +248,7 @@ impl StartView {
     /// The rows the keyboard goes through: the actions, then the jump list's lines.
     fn pane_rows(&self) -> Vec<PaneRow> {
         let Some(entry) = self.entries.get(self.sel_ix) else { return Vec::new() };
-        let mut rows: Vec<PaneRow> = pane::actions(kind_of(entry), self.pane_facts(entry)).into_iter().map(PaneRow::Act).collect();
+        let mut rows: Vec<PaneRow> = available_actions(kind_of(entry), self.pane_facts(entry)).into_iter().map(PaneRow::Act).collect();
         rows.extend(self.pane_jump().into_iter().map(|(_, e)| PaneRow::Jump(e.action)));
         rows
     }
@@ -248,11 +258,14 @@ impl StartView {
         match self.pane_cursor {
             None => match key {
                 "tab" if !m.shift && in_field && !self.pane_rows().is_empty() => {
+                    self.selection = super::Selection::at(&self.entries, self.sel_ix);
                     self.pane_cursor = Some(0);
+                    self.reveal_pane = true;
                     cx.notify();
                     true
                 }
                 // (Windows' own: Ctrl+Shift+Enter starts the selected app as administrator)
+                #[cfg(windows)]
                 "enter" if pane::enter_act(m.control, m.shift) == Act::Admin => {
                     self.pane_do(Act::Admin, cx);
                     true
@@ -262,6 +275,7 @@ impl StartView {
             Some(at) => match key {
                 "up" | "down" => {
                     self.pane_cursor = Some(pane::step(at, key == "up", self.pane_rows().len()));
+                    self.reveal_pane = true;
                     cx.notify();
                     true
                 }
@@ -296,7 +310,7 @@ impl StartView {
             return;
         }
         let Some(entry) = self.entries.get(self.sel_ix).cloned() else { return };
-        if !pane::actions(kind_of(&entry), self.pane_facts(&entry)).contains(&act) {
+        if !available_actions(kind_of(&entry), self.pane_facts(&entry)).contains(&act) {
             return;
         }
         let app = match &entry {
@@ -457,16 +471,26 @@ impl StartView {
         let kind = kind_of(&entry);
         let (secondary, hover, sep, sel_fill) = (pal.text_secondary().hsla(), pal.hover_fill().hsla(), pal.separator().hsla(), theme.selection);
         let (title, picture, sub) = self.pane_head(&entry, pal, cx);
-        let acts = pane::actions(kind, self.pane_facts(&entry));
+        let acts = available_actions(kind, self.pane_facts(&entry));
         let cursor = self.pane_cursor;
         let keys_fit = self.dims.w - pane::list_w(self.dims.w) >= pane::KEYS_MIN_W;
 
-        let mut col = v_flex().w_full().px(px(14.)).pt(px(20.)).pb(px(12.));
+        // On small displays the last actions can be below the fold. Count
+        // titles and separators too, but only scroll on a key press (#4875).
+        let reveal = std::mem::take(&mut self.reveal_pane);
+        let mut extra = 1;
+        let mut col = v_flex().size_full().px(px(14.)).pt(px(20.)).pb(px(12.));
         col = col.child(
             v_flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(4.))
                 .pb(px(14.))
+                .when_some(super::result_app(&entry), |d, app| {
+                    d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.open_menu(app.clone(), ev.position, cx);
+                    }))
+                })
                 .child(div().size(px(pane::ICON)).mb(px(6.)).flex().items_center().justify_center().child(picture))
                 .child(div().w_full().px(px(6.)).text_center().text_base().font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().child(title))
                 .when_some(sub, |d, s| d.child(div().w_full().px(px(6.)).text_center().text_xs().text_color(secondary).line_clamp(3).text_ellipsis().child(s))),
@@ -485,18 +509,24 @@ impl StartView {
                         .child(div().flex_1().min_w_0().line_clamp(2).child(value)),
                 );
             }
-            col = col.child(block);
+            col = col.child(block.flex_shrink_0());
+            extra += 1;
         }
         for (i, act) in acts.iter().copied().enumerate() {
             if pane::starts_group(&acts, i) {
-                col = col.child(div().mx(px(10.)).my(px(5.)).h(px(1.)).bg(sep));
+                col = col.child(div().mx(px(10.)).my(px(5.)).h(px(1.)).flex_shrink_0().bg(sep));
+                extra += 1;
             }
             let (icon, label) = face(act, kind);
             let on = cursor == Some(i);
+            if on && reveal {
+                self.pane_scroll.scroll_to_item(i + extra);
+            }
             col = col.child(
                 h_flex()
                     .id(("start-pane-act", i))
                     .h(px(pane::ROW_H))
+                    .flex_shrink_0()
                     .px(px(10.))
                     .gap(px(10.))
                     .items_center()
@@ -516,9 +546,13 @@ impl StartView {
         let mut row = acts.len();
         for (heading, e) in self.pane_jump() {
             if let Some(h) = heading {
-                col = col.child(div().px(px(10.)).pt(px(14.)).pb(px(4.)).text_xs().text_color(secondary).child(h));
+                col = col.child(div().px(px(10.)).pt(px(14.)).pb(px(4.)).flex_shrink_0().text_xs().text_color(secondary).child(h));
+                extra += 1;
             }
             let on = cursor == Some(row);
+            if on && reveal {
+                self.pane_scroll.scroll_to_item(row + extra);
+            }
             let picture = match &e.icon {
                 Some(src) => self.picture(format!("jump:{}", e.action.0.to_lowercase()), src.clone(), &e.title, 18.0, pal, cx),
                 None => Icon::new(L::File).size(icon::MD).text_color(secondary).into_any_element(),
@@ -528,6 +562,7 @@ impl StartView {
                 h_flex()
                     .id(("start-pane-jump", row))
                     .h(px(pane::ROW_H - 2.0))
+                    .flex_shrink_0()
                     .px(px(10.))
                     .gap(px(10.))
                     .items_center()
@@ -541,7 +576,7 @@ impl StartView {
             );
             row += 1;
         }
-        div().id("start-pane").size_full().overflow_y_scroll().child(col).into_any_element()
+        col.id("start-pane").overflow_y_scroll().track_scroll(&self.pane_scroll).into_any_element()
     }
 }
 
