@@ -255,6 +255,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The two panes of tab `ix` become two tabs (issue 7625): the first one keeps the tab with its name and pin, the second one gets a tab
+    /// right after it (behind the pinned ones). Both keep their history and selection, and the pane in use is the tab in front.
+    pub(super) fn panes_to_tabs(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(ix).is_none_or(|t| t.right.is_none()) {
+            return;
+        }
+        // (a tab behind comes to the front the usual way first, so the search or address typed in the one before it ends there)
+        if ix != self.active {
+            self.activate(ix, window, cx);
+        }
+        let tab = &mut self.tabs[ix];
+        let Some(second) = tab.right.take() else { return };
+        let second_in_use = std::mem::take(&mut tab.right_active);
+        for v in [&tab.left, &second] {
+            v.update(cx, |v, _| v.leave_split());
+        }
+        let at = beside_slot::<()>(&self.pinned_flags(), &[], ix, &());
+        self.tabs.insert(at, Tab::new(second));
+        self.tab_scrolled_to = None;
+        self.activate(if second_in_use { at } else { ix }, window, cx);
+        cx.notify();
+    }
+
     /// Forgets where a dragged tab was once the drag is over: one that ended elsewhere, or with Escape, sends no last move.
     pub(super) fn end_tab_drag_hints(&mut self, cx: &App) {
         if !cx.has_active_drag() {

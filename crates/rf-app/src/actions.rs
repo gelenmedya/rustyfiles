@@ -140,6 +140,8 @@ gpui::actions!(
         SplitPaneSideBySide,
         SplitPaneStacked,
         CloseActivePane,
+        /// The two panes of the tab become two tabs (issue 7625).
+        PanesToTabs,
         /// The folder of the pane in use in the other pane too (issue 2881).
         ShowInOtherPane,
         /// The selected folder (or browsable archive) in the other pane; a tab with one pane is split for it. It has no key until

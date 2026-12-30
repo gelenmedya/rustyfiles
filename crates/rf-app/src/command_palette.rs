@@ -120,6 +120,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),
         cmd!("Etkin bölmeyi kapat", "Ctrl+Shift+W", L::X, CloseActivePane),
+        cmd!("Panelleri sekmelere ayır", "", L::PanelTop, PanesToTabs),
         cmd!("Klasörü diğer panelde göster", "", L::Columns2, ShowInOtherPane),
         cmd!("Seçili klasörü diğer panelde aç", "", L::Columns2, OpenSelectedInOtherPane),
         cmd!("Önizleme paneli", "Alt+P", L::PanelRight, TogglePreview),

@@ -5989,6 +5989,12 @@ impl Workspace {
         // the saved sessions: each opens in a new window; a second list removes one
         let saved: Vec<String> = cx.global::<crate::settings::Settings>().saved_sessions.iter().map(|s| s.name.clone()).collect();
         let mut items = items;
+        // (only while the tab is split, right under "Dual pane", which closes one of the two panes: issue 7625)
+        if self.tabs.get(ix).is_some_and(|t| t.right.is_some())
+            && let Some(dual) = items.iter().position(|i| matches!(i, Item::Separator))
+        {
+            items.insert(dual, Item::action(t!("Panelleri sekmelere ayır"), MenuIcon::Lucide(L::PanelTop), act(|ws, ix, w, cx| ws.panes_to_tabs(ix, w, cx))));
+        }
         // the tab's folder in a terminal, as the tab's own small button does (a Discord request, 2026-12-04: with that button
         // switched off in Settings there was no way to it from the tab)
         if let Some(dir) = self.tabs.get(ix).and_then(|t| tab_terminal_dir(t.view().read(cx).location())) {
@@ -17053,6 +17059,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SplitPaneSideBySide, window, cx| this.split_pane(true, window, cx)))
             .on_action(cx.listener(|this, _: &SplitPaneStacked, window, cx| this.split_pane(false, window, cx)))
             .on_action(cx.listener(|this, _: &CloseActivePane, window, cx| this.close_active_pane(window, cx)))
+            .on_action(cx.listener(|this, _: &PanesToTabs, window, cx| this.panes_to_tabs(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &ShowInOtherPane, window, cx| this.show_in_other_pane(window, cx)))
             .on_action(cx.listener(|this, _: &OpenTerminalAdmin, _, cx| {
                 if let Some(dir) = this.active_tab().read(cx).location().path().map(Path::to_path_buf) {
