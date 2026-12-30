@@ -835,7 +835,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { tabRenames(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2973,6 +2973,61 @@ enum SelfTest {
         }
         next([(.details, "a/b.txt", "a name with a slash"), (.columns, String(repeating: "x", count: 300) + ".txt", "a name that is too long"),
               (.tiles, "taken.txt", "another file's name")])
+    }
+
+    /// Tab and Shift+Tab while renaming: the name is applied and the next (previous) one is edited, round the ends; after a name
+    /// that is refused no other is.
+    private static func tabRenames(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("tab-renames"), fm = FileManager.default, grouped = withoutGroups()
+        func names() -> [String] { ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() }
+        @MainActor func run(_ modes: ArraySlice<ViewMode>) {
+            guard let mode = modes.first else { grouped(); return done() }
+            try? fm.removeItem(at: dir)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for f in ["a.txt", "b.txt", "c.txt"] { fm.createFile(atPath: dir.appendingPathComponent(f).path, contents: Data(f.utf8)) }
+            let (list, window) = dropList(dir, mode)
+            var error: String?
+            list.onError = { error = $0 }
+            list.onReload = { [weak list] names, rename in
+                guard let list, let now = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: false) else { return }
+                list.show(now, at: dir, selecting: names)
+                if rename { list.beginRename() }
+            }
+            /// Types `stem` over the selected part of the name (nil: nothing) and presses Tab.
+            @MainActor func tab(_ stem: String?, back: Bool = false) {
+                guard let editor = window.firstResponder as? NSTextView, let field = list.nameField(list.selectedRows.first ?? 0, make: false) else { return }
+                if let stem { editor.insertText(stem, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+                _ = list.control(field, textView: editor, doCommandBy: back ? #selector(NSResponder.insertBacktab(_:)) : #selector(NSResponder.insertTab(_:)))
+            }
+            /// The name being edited with only its stem selected, else "".
+            @MainActor func edited() -> String {
+                guard list.isRenaming, let editor = window.firstResponder as? NSTextView, editor.selectedRange() == NSRange(location: 0, length: 1) else { return "" }
+                return editor.string
+            }
+            @MainActor func later(_ ready: @escaping @MainActor () -> Bool, _ tries: Int = 60, _ then: @escaping @MainActor () -> Void) {
+                if tries == 0 || ready() { return then() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { later(ready, tries - 1, then) } }
+            }
+            if let folder = list.folder { list.show(folder, at: dir, selecting: ["a.txt"]) }
+            list.beginRename()
+            tab(nil, back: true)
+            check(edited() == "c.txt", "\(mode): Shift+Tab on the first name edits the last (got \(edited()))")
+            tab(nil)
+            check(edited() == "a.txt", "\(mode): Tab on the last name edits the first (got \(edited()))")
+            // (the new name sorts last: the next is still the one that followed)
+            tab("z")
+            later({ edited() == "b.txt" }) {
+                check(edited() == "b.txt" && names() == ["b.txt", "c.txt", "z.txt"], "\(mode): Tab applies the name and edits the next (got \(edited()), \(names()))")
+                tab("c")
+                later({ error != nil }) {
+                    check(error != nil && !list.isRenaming && list.selectedNames == ["b.txt"] && names() == ["b.txt", "c.txt", "z.txt"],
+                          "\(mode): after a name that is taken Tab edits no other (got \(list.selectedNames), \(names()))")
+                    window.orderOut(nil)
+                    run(modes.dropFirst())
+                }
+            }
+        }
+        run([.details, .columns, .tiles])
     }
 
     /// The keys that edit text stay with a name being edited: as menu shortcuts they came to the files first, and

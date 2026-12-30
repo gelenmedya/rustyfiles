@@ -1767,7 +1767,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private struct RenameStep {
         let directory: URL
         let name: String
-        let position: RenamePosition
+        /// nil: the name without its extension is selected, as a rename begins.
+        let position: RenamePosition?
     }
     private var pendingStep: RenameStep?
     private var renaming: (row: Int, original: String)?
@@ -1835,8 +1836,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         field.superview?.layoutSubtreeIfNeeded()
         table.window?.makeFirstResponder(field)
         // the name without its extension is selected, as on Windows
-        if let step, step.directory == url, step.name == item.name, viewMode == .details {
-            let at = step.position.offset(in: item.name, directory: item.isDir)
+        if let position = step?.position, step?.directory == url, step?.name == item.name, viewMode == .details {
+            let at = position.offset(in: item.name, directory: item.isDir)
             field.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
         } else {
             let stem = RenamePosition.stem(item.name, directory: item.isDir)
@@ -1896,6 +1897,28 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return true
     }
 
+    /// Tab and Shift+Tab while a name is edited, as on Windows: the name is applied and the next (previous) item's name is
+    /// edited, round the ends of the list. The next name opens only once this one is applied: after one that is refused, or
+    /// whose new extension is not wanted, no other is being edited. In an archive and in results from several folders the name
+    /// is just applied.
+    private func tabRename(_ editor: NSTextView, forward: Bool) {
+        guard let edit = renaming, archive == nil, !isGathered, let folder, let url,
+              folder.item(row: UInt32(edit.row))?.name == edit.original else { return endRename(commit: true) }
+        let count = Int(folder.count()), stride = forward ? 1 : count - 1
+        var row = (edit.row + stride) % count
+        while row != edit.row, foldedRows.contains(row) { row = (row + stride) % count }
+        guard row != edit.row, let target = folder.item(row: UInt32(row)) else { return endRename(commit: true) }
+        let next = RenameStep(directory: url, name: target.name, position: nil)
+        let value = editor.string, clean = value.trimmingCharacters(in: .whitespaces)
+        if clean.isEmpty || clean == edit.original {
+            endRename(commit: false)
+            selectRows(IndexSet(integer: row), scrollToFirst: true)
+            beginRename()
+        } else {
+            endRename(commit: true, movingTo: next, editorValue: value)
+        }
+    }
+
     private func endRename(commit: Bool, movingTo step: RenameStep? = nil, editorValue: String? = nil) {
         guard let (row, original) = renaming else { return }
         renaming = nil
@@ -1952,7 +1975,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             FileUndo.shared.record(.moves([(from: made, to: from)]), title: String(localized: "Rename"))
             guard let self else { return }
             if step != nil && (self.url != url || self.renaming != nil) { return }
-            if let step, self.selectedNames == [original], self.viewMode == .details {
+            if let step, self.selectedNames == [original], self.viewMode == .details || step.position == nil {
                 self.pendingStep = step
                 self.reloadSelecting([step.name], rename: true)
             } else {
@@ -1977,6 +2000,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             endRename(commit: true)
+            return true
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+            tabRename(textView, forward: selector == #selector(NSResponder.insertTab(_:)))
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             endRename(commit: false)
