@@ -204,6 +204,7 @@ mod run_mode;
 mod seer;
 mod run_names;
 mod settings_rows;
+mod ai_search;
 mod search_kinds;
 mod search_pipe;
 mod hotkey_field;

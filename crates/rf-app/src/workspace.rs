@@ -7510,6 +7510,30 @@ impl Workspace {
         }));
     }
 
+    fn search_with_ollama(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.active_tab();
+        let here = view.read(cx).location().clone();
+        if self.picker.is_some() || here.cloud_address().is_some() || !matches!(here, Location::Path(_) | Location::Search { .. } | Location::Library { .. } | Location::Home) {
+            return crate::prompt::notice(t!("Ollama ile yapay zekâ destekli arama"), t!("Aramak için bir klasör açın.").into(), window, cx);
+        }
+        let id = view.entity_id();
+        let initial = if self.search_mode { self.search.read(cx).value().to_string() } else { String::new() };
+        let everywhere = self.search_mode && self.search_everywhere;
+        self.live_search = None;
+        let me = cx.entity().downgrade();
+        crate::ai_search::show(initial, std::rc::Rc::new(move |q, window, cx| {
+            me.update(cx, |ws, cx| {
+                if ws.active_tab().entity_id() != id || *ws.active_tab().read(cx).location() != here {
+                    return Err(t!("Klasör değişti. Aramayı yeniden başlatın.").to_string());
+                }
+                ws.search_everywhere = everywhere;
+                ws.search.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                ws.run_search(q, window, cx);
+                Ok(())
+            }).unwrap_or(Ok(()))
+        }), window, cx);
+    }
+
     /// Searches the active tab's folder and its subfolders for `q`, and remembers the search.
     fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
         // (a page that is no folder, Home: every indexed drive, the empty root; it searched nothing at all before, issue 377)
@@ -10248,6 +10272,9 @@ impl Workspace {
             .children(suggestions)
             .children(chip)
             .when(!chrome.compact, |d| d.child(div().w(px(1.)).h(px(18.)).mx_1().bg(p.divider)))
+            .when(searching && self.picker.is_none() && !chrome.compact, |d| {
+                d.child(mode_btn("omni-ollama", L::Sparkles, false, t!("Ollama ile yapay zekâ destekli arama"), "", cx, Self::search_with_ollama))
+            })
             // (issue 736: while searching, the globe widens the scope to every indexed drive —
             // the scope a search on Home already has; the chip of a live everywhere-search is the same thing)
             .when(searching, |d| {
@@ -17244,6 +17271,7 @@ impl Render for Workspace {
                     this.toggle_filter_bar(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &SearchWithOllama, window, cx| this.search_with_ollama(window, cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if search_key_is_for_settings(this.active_tab().read(cx).location()) {
                     crate::settings_view::focus_search(window, cx);

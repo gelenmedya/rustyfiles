@@ -10,6 +10,7 @@ installing or operating it. The connections it can make are listed here, each wi
 
 | Connection | When | What is sent | How to control it |
 |---|---|---|---|
+| **AI search with Ollama** (`127.0.0.1:11434`) | Opening AI search lists installed models. “Suggest filter” checks the chosen model and asks it for a name filter. | The model name, fixed instructions and the description you submit. No folder path, file list or file contents are added. | Optional. Ordinary searches never contact Ollama. |
 | **Updates** from GitHub (`api.github.com`, `github.com`) | About 30 seconds after startup and every two hours with automatic checks on, or when you press "Check for updates" | A request for releases, then a download if needed | In Settings › System › Updates turn off "Check for and download updates automatically" (on by default). The Microsoft Store manages updates for its edition. |
 | **Add-on and theme catalogue** (`raw.githubusercontent.com`, `api.github.com`, `github.com` and hosts in the catalogue) | When you open Settings › Add-ons or install or update an item | Requests for lists, pictures, stars and download counts, then the chosen download | Avoid the page for manual requests. See the next row for background checks. |
 | **Installed add-ons** | With add-ons installed, about 30 seconds after startup and every six hours | A request for the add-on list to compare versions, then any automatic downloads | "Update add-ons automatically" is off by default. It controls installation. Background checks continue while you have add-ons installed. |

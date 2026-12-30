@@ -49,6 +49,7 @@ gpui::actions!(
         SelectTab9,
         FocusAddress,
         FocusSearch,
+        SearchWithOllama,
         ToggleHidden,
         ToggleFileExtensions,
         ToggleThumbnails,
