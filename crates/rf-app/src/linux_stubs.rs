@@ -18,6 +18,12 @@ pub mod gpui_platform_windows {
         pub fn clear() {}
         pub fn set_virtual_reader(_f: fn(*mut std::ffi::c_void, bool) -> Option<Vec<std::path::PathBuf>>) {}
         pub fn set_drop_keeper(_f: fn(Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>) {}
+        pub struct DeferredDrop;
+        impl DeferredDrop {
+            pub async fn wait(self) -> Option<Vec<std::path::PathBuf>> { None }
+        }
+        pub fn enable_deferred_drops() {}
+        pub fn take_deferred() -> Option<DeferredDrop> { None }
     }
 
     pub mod hybrid {

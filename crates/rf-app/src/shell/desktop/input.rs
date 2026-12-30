@@ -682,6 +682,34 @@ impl DesktopView {
         if paths.is_empty() {
             return;
         }
+        if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+            // (issue #7579: capture target, keys, and allowed effects at drop time while WinRAR / virtual-file extraction runs off-thread)
+            let keys = self.drop_keys();
+            let allowed = self.drop_allowed();
+            let right_button = gpui_platform_windows::dnd_hint::right_button();
+            let me = cx.entity().downgrade();
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
+                let Some(real) = deferred.wait().await else { return };
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = me.update(cx, |v, cx| {
+                        v.asked_allowed = Some(allowed);
+                        let (action, _, _) = v.plan_external(&real, over.clone(), pt);
+                        let takes = matches!(action, DropAction::TakeIn | DropAction::HandTo { accepts: Accepts::Folder, .. });
+                        if takes && right_button {
+                            v.ask_drop(real, over, pt, window, cx);
+                        } else {
+                            v.asked_keys = Some(keys);
+                            v.drop_external(real, over, pt, window, cx);
+                            v.asked_keys = None;
+                        }
+                        v.asked_allowed = None;
+                    });
+                });
+            })
+            .detach();
+            return;
+        }
         let (action, ids, _) = self.plan_external(&paths, over.clone(), pt);
         // let go with the right button: asked first, as in a folder window and in Explorer (issue 6396)
         let takes = matches!(action, DropAction::TakeIn | DropAction::HandTo { accepts: Accepts::Folder, .. });
@@ -716,18 +744,20 @@ impl DesktopView {
         use gpui_platform_windows::dnd_hint;
         use rf_ui::IconName as L;
         let me = cx.entity().downgrade();
+        // (what the source allows is known only while the drop is handled)
+        let allowed = self.drop_allowed();
         let row = |label: &'static str, icon: L, keys: (bool, bool, bool)| {
             let (me, paths, over) = (me.clone(), paths.clone(), over.clone());
             Item::action(label, MenuIcon::Lucide(icon), move |window, cx| {
                 let _ = me.update(cx, |v, cx| {
                     v.asked_keys = Some(keys);
+                    v.asked_allowed = Some(allowed);
                     v.drop_external(paths.clone(), over.clone(), pt, window, cx);
                     v.asked_keys = None;
+                    v.asked_allowed = None;
                 });
             })
         };
-        // (what the source allows is known only while the drop is handled)
-        let allowed = dnd_hint::allowed();
         let mut items = vec![row(crate::t!("Buraya kopyala"), L::Copy, (true, false, false))];
         if allowed & dnd_hint::MOVE != 0 {
             items.push(row(crate::t!("Buraya taşı"), L::Scissors, (false, true, false)));

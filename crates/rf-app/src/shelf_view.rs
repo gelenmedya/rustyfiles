@@ -4,6 +4,8 @@
 //!
 //! The view only holds the list; the workspace performs the transfer (it knows the active folder).
 
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -357,6 +359,18 @@ impl Render for ShelfView {
             .when(!self.dragging, |d| d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).border_color(drop_line)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if this.dragging {
+                    return;
+                }
+                if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+                    // (issue #7579: WinRAR / virtual-file drops finish extracting on a background STA thread)
+                    cx.spawn(async move |shelf, cx| {
+                        let Some(real) = deferred.wait().await else { return };
+                        let _ = shelf.update(cx, |this, cx| {
+                            let added = this.add(real, cx);
+                            log::info!("shelf: {added} dropped item(s) added");
+                        });
+                    })
+                    .detach();
                     return;
                 }
                 // (the shelf keeps files that exist; items still inside an archive are extracted first, issue 5819)

@@ -2312,6 +2312,8 @@ pub fn main() {
     gpui_platform_windows::dnd_hint::set_virtual_reader(rf_win::vfiles::drag_paths);
     // (issue 590: files another program makes in %TEMP% for a drag and takes away after it are kept at the drop)
     gpui_platform_windows::dnd_hint::set_drop_keeper(rf_win::vfiles::keep_dropped);
+    // (issue #7579: WinRAR and virtual/async drops fetch their files on a background STA thread so the window stays responsive)
+    gpui_platform_windows::dnd_hint::enable_deferred_drops();
     // (what draws the first window, the card or the CPU: asked before the window layer makes its devices)
     // the app's window keeps its active look under Windows' own menus, as under ours
     #[cfg(windows)]

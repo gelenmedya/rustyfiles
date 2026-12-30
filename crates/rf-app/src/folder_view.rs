@@ -19469,6 +19469,22 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
         }
         if is_dir {
             crate::workspace::drop_files(paths, target.clone(), cx);
+        } else if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+            // (issue #7579: wait for WinRAR / virtual-file extraction off the UI thread, keeping the target and keys from drop time)
+            let (ctrl, shift, alt) = crate::ops::drop_keys();
+            let allowed = gpui_platform_windows::dnd_hint::allowed();
+            let (target, window) = (target.clone(), window.window_handle());
+            cx.spawn(async move |cx| {
+                let Some(real) = deferred.wait().await else { return };
+                let _ = window.update(cx, |_, window, cx| {
+                    if program {
+                        crate::ops::drop_on_program_with(target, real, ctrl, shift, alt, allowed, window, cx);
+                    } else {
+                        crate::ops::drop_on_handler(target, real, window, cx);
+                    }
+                });
+            })
+            .detach();
         } else if crate::archive_view::dropped_from_inside(paths.paths()) {
             // (a program is given files it can open, not paths inside an archive)
             let (target, window) = (target.clone(), window.window_handle());

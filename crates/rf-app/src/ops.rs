@@ -3332,9 +3332,15 @@ pub(crate) fn drop_keys() -> (bool, bool, bool) {
 /// Moving them anyway took the source's own files away, and Windows refused the drop outright before the GPUI fork chose an effect
 /// the source allows: a file dragged from an archive onto the desktop did nothing (2026-11-18).
 pub(crate) fn drop_transfer(sources: &[std::path::PathBuf], dest: &std::path::Path, ctrl: bool, shift: bool) -> rf_win::fileops::Transfer {
+    drop_transfer_with_allowed(sources, dest, ctrl, shift, gpui_platform_windows::dnd_hint::allowed())
+}
+
+/// [`drop_transfer`] with `allowed` captured at drop time (issue #7579: deferred drops run after
+/// `IDropTarget::Drop` has returned and cleared `dnd_hint::allowed()`).
+pub(crate) fn drop_transfer_with_allowed(sources: &[std::path::PathBuf], dest: &std::path::Path, ctrl: bool, shift: bool, allowed: u32) -> rf_win::fileops::Transfer {
     use gpui_platform_windows::dnd_hint;
     let kind = rf_win::dnd::default_transfer(sources, dest, ctrl, shift);
-    if kind == rf_win::fileops::Transfer::Move && dnd_hint::allowed() & dnd_hint::MOVE == 0 { rf_win::fileops::Transfer::Copy } else { kind }
+    if kind == rf_win::fileops::Transfer::Move && allowed & dnd_hint::MOVE == 0 { rf_win::fileops::Transfer::Copy } else { kind }
 }
 
 /// Files dropped on a file whose type has a drop handler (`program_launch::takes_drops`): the shell's handler gets them, as Explorer
@@ -3355,9 +3361,14 @@ pub(crate) fn drop_on_handler(target: PathBuf, files: Vec<PathBuf>, window: &mut
 pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     // (the keys and the source's allowed effects are read now, at the drop: `dnd_hint::allowed` is cleared once the drop returns)
     let (ctrl, shift, alt) = drop_keys();
+    drop_on_program_with(program, files, ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed(), window, cx);
+}
+
+/// [`drop_on_program`] with modifier keys and `allowed` captured at drop time (issue #7579).
+pub(crate) fn drop_on_program_with(program: PathBuf, files: Vec<PathBuf>, ctrl: bool, shift: bool, alt: bool, allowed: u32, window: &mut Window, cx: &mut App) {
     // a shortcut to a folder takes the files as that folder does: Alt or Ctrl+Shift makes shortcuts there (issue 862)
-    let links = drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed());
-    let ctrl = ctrl || gpui_platform_windows::dnd_hint::allowed() & gpui_platform_windows::dnd_hint::MOVE == 0;
+    let links = drop_makes_links(ctrl, shift, alt, allowed);
+    let ctrl = ctrl || allowed & gpui_platform_windows::dnd_hint::MOVE == 0;
     let window = window.window_handle();
     let (tx, rx) = futures::channel::oneshot::channel();
     // COM work must not queue behind the shell STA's own modal drag.
@@ -3414,6 +3425,20 @@ mod drag_order_tests {
         // not among them, or not known: the order stays
         assert_eq!(from_grabbed(vec![2, 5, 7], Some(&9)), vec![2, 5, 7]);
         assert_eq!(from_grabbed(vec![2, 5, 7], None), vec![2, 5, 7]);
+    }
+
+    #[test]
+    fn drop_transfer_with_allowed_forces_copy_for_copy_only_sources() {
+        use gpui_platform_windows::dnd_hint::{COPY, MOVE};
+        use rf_win::fileops::Transfer;
+        use std::path::{Path, PathBuf};
+        // Same-drive drop defaults to Move, but a copy-only source (e.g. WinRAR) must stay Copy
+        // even after `dnd_hint::allowed()` has been cleared (issue #7579).
+        let src = vec![PathBuf::from(r"C:\Temp\Rar$DRa0\a.txt")];
+        let dest = Path::new(r"C:\Users\Alp\Desktop");
+        assert_eq!(super::drop_transfer_with_allowed(&src, dest, false, false, COPY), Transfer::Copy);
+        assert_eq!(super::drop_transfer_with_allowed(&src, dest, false, true, COPY), Transfer::Copy);
+        assert_eq!(super::drop_transfer_with_allowed(&src, dest, false, false, COPY | MOVE), Transfer::Move);
     }
 }
 

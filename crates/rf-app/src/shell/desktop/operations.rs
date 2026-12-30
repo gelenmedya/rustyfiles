@@ -59,15 +59,20 @@ impl DesktopView {
     }
 
     /// Ctrl, Shift and Alt for the drop being carried out: what its menu chose (a drop with the right button), else the keys held.
-    fn drop_keys(&self) -> (bool, bool, bool) {
+    pub(super) fn drop_keys(&self) -> (bool, bool, bool) {
         self.asked_keys.unwrap_or_else(crate::ops::drop_keys)
+    }
+
+    /// Effects allowed by the drag source for the drop being carried out (issue #7579).
+    pub(super) fn drop_allowed(&self) -> u32 {
+        self.asked_allowed.unwrap_or_else(gpui_platform_windows::dnd_hint::allowed)
     }
 
     /// Where `sources` would go when dropped on the folder item `target`, and what the rules say about it: read-only, the Public
     /// Desktop, copy or move (`policy::into_folder`). One answer for the pointer while dragging and for the drop itself.
     pub(super) fn drop_target_folder(&self, target: &ItemId, sources: &[PathBuf], ctrl: bool, shift: bool) -> Option<(PathBuf, Result<Transfer, Refusal>)> {
         let dest = self.path_of(target)?;
-        let default = crate::ops::drop_transfer(sources, &dest, ctrl, shift);
+        let default = crate::ops::drop_transfer_with_allowed(sources, &dest, ctrl, shift, self.drop_allowed());
         let dest_public = self.public_dir().is_some_and(|p| policy::is_under(&dest, &p));
         let verdict = policy::into_folder(self.read_only(), self.under_public(sources), dest_public, default);
         Some((dest, verdict))
@@ -335,14 +340,15 @@ impl DesktopView {
         }
         let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) else { return };
         let (ctrl, shift, alt) = self.drop_keys();
+        let allowed = self.drop_allowed();
         // Alt or Ctrl+Shift, as in Explorer and the file list (issue 862): a shortcut to each item, made here, not the items themselves
-        if !paths.is_empty() && crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
+        if !paths.is_empty() && crate::ops::drop_makes_links(ctrl, shift, alt, allowed) {
             return self.make_links(paths, dir, Style::Pasted, Some(at), cx);
         }
         if paths.is_empty() || rf_win::dnd::is_invalid_drop(&paths, &dir) {
             return;
         }
-        let kind = crate::ops::drop_transfer(&paths, &dir, ctrl, shift);
+        let kind = crate::ops::drop_transfer_with_allowed(&paths, &dir, ctrl, shift, allowed);
         let this = cx.entity().downgrade();
         crate::workspace::transfer_dropped(cx, kind, paths, dir, move |arrived, cx| select_arrived(&this, arrived, Some(at), cx));
     }
@@ -352,7 +358,7 @@ impl DesktopView {
     /// held, and the icons move as before.
     pub(super) fn links_on_desktop(&mut self, paths: Vec<PathBuf>, at: (i32, i32), cx: &mut Context<Self>) -> bool {
         let (ctrl, shift, alt) = self.drop_keys();
-        if paths.is_empty() || !crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
+        if paths.is_empty() || !crate::ops::drop_makes_links(ctrl, shift, alt, self.drop_allowed()) {
             return false;
         }
         if let Err(why) = policy::add_to_desktop(self.read_only()) {
@@ -734,7 +740,7 @@ impl DesktopView {
                 // Alt or Ctrl+Shift (issue 862): a shortcut to each item, made in the folder, where a copy would be allowed (never in
                 // the read-only preview or the Public Desktop); a shortcut beside its own item is made, one in the folder it points at
                 // (or below it) is not
-                if crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
+                if crate::ops::drop_makes_links(ctrl, shift, alt, self.drop_allowed()) {
                     if rf_win::dnd::is_invalid_drop_as(&sources, &dest, Transfer::Copy) {
                         return;
                     }
@@ -780,7 +786,7 @@ impl DesktopView {
                     // a shortcut that turns out to point at a folder is such a folder: it follows the same rules as one (the keys and the
                     // source's allowed effects are read now, at the drop)
                     let (ctrl, shift, alt) = self.drop_keys();
-                    let links = crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed());
+                    let links = crate::ops::drop_makes_links(ctrl, shift, alt, self.drop_allowed());
                     let rules = FolderRules { read_only: self.read_only(), public_dir: self.public_dir(), sources_public: self.under_public(&sources), ctrl, shift, links };
                     give_to_program(program, sources, rules, cx);
                 }

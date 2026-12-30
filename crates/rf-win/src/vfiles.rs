@@ -1011,9 +1011,14 @@ fn delayed_paths(data: &IDataObject, later: &IDataObjectAsyncCapability, fetch: 
     }
     // SAFETY: COM calls on the drag's live data object; the medium says its union holds a global block with a `DROPFILES`
     unsafe {
-        if let Err(e) = later.StartOperation(None) {
-            log::warn!("a drop of files made at the drop: {e}");
-            return None;
+        // When the drop target already started the async operation on the UI thread before
+        // marshaling `data` to a background thread (issue #7579), leave Start/EndOperation to it.
+        let already_in_op = later.InOperation().is_ok_and(|b| b.as_bool());
+        if !already_in_op {
+            if let Err(e) = later.StartOperation(None) {
+                log::warn!("a drop of files made at the drop: {e}");
+                return None;
+            }
         }
         let got = ask(data, CF_HDROP.0, -1, TYMED_HGLOBAL.0 as u32).map(|m| {
             let drop = HDROP(m.0.u.hGlobal.0);
@@ -1027,8 +1032,10 @@ fn delayed_paths(data: &IDataObject, later: &IDataObjectAsyncCapability, fetch: 
         });
         // (kept before the source hears that all is well: it may take its files away at that word, issue 590)
         let got = got.map(|paths| keep_under(paths, &std::env::temp_dir(), root));
-        let result = got.as_ref().map_or_else(|e| e.code(), |_| windows::core::HRESULT(0));
-        let _ = later.EndOperation(result, None, DROPEFFECT_COPY.0);
+        if !already_in_op {
+            let result = got.as_ref().map_or_else(|e| e.code(), |_| windows::core::HRESULT(0));
+            let _ = later.EndOperation(result, None, DROPEFFECT_COPY.0);
+        }
         got.inspect_err(|e| log::warn!("a drop of files made at the drop: {e}")).ok().filter(|paths| !paths.is_empty())
     }
 }
@@ -1822,6 +1829,12 @@ mod tests {
         assert!(!started.load(Ordering::Relaxed), "nothing is asked for while the drag is only over the window");
         assert_eq!(drag_paths_under(&data, true, &root), Some(vec![PathBuf::from(r"C:\Temp\chrome_drag1\Teklif.pdf")]));
         assert!(!started.load(Ordering::Relaxed), "the operation is ended");
+
+        // Issue #7579: when the drop target already called StartOperation before marshaling to a
+        // background thread, drag_paths_under must not end the operation prematurely.
+        started.store(true, Ordering::Relaxed);
+        assert_eq!(drag_paths_under(&data, true, &root), Some(vec![PathBuf::from(r"C:\Temp\chrome_drag1\Teklif.pdf")]));
+        assert!(started.load(Ordering::Relaxed), "caller still owns EndOperation");
     }
 
     /// An `IStream` that yields `first_chunk` on the first `Read`, then blocks on `gate` until released (simulating a

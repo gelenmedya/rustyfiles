@@ -360,6 +360,8 @@ pub struct DesktopView {
     pub(super) menu_at: super::menupoint::MenuPoint,
     /// What the menu of a right-button drop chose, as the keys that ask for it (Ctrl, Shift, Alt); only while that drop is carried out.
     pub(super) asked_keys: Option<(bool, bool, bool)>,
+    /// Allowed drop effects captured at drop time for right-button menus and deferred drops (issue #7579).
+    pub(super) asked_allowed: Option<u32>,
     /// The last picture of each system icon, drawn while the one for its new state (the Recycle Bin filled or emptied) is on its way.
     last_virtual: HashMap<VirtualKind, Arc<RenderImage>>,
     pub(super) wheel: f32,
@@ -546,6 +548,7 @@ impl DesktopView {
             near: None,
             menu_at: super::menupoint::MenuPoint::default(),
             asked_keys: None,
+            asked_allowed: None,
             last_virtual: HashMap::new(),
             wheel: 0.0,
             wheel_ms: 0,

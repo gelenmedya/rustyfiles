@@ -14909,6 +14909,34 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     // The ways that are over at once (FileZilla's stand-in folder, the Recycle Bin) ran it right there, and GPUI closed the program:
     // "cannot update FolderView while it is already being updated" (issue 5064).
     let after = move |arrived: Vec<PathBuf>, cx: &mut App| cx.defer(move |cx| after(arrived, cx));
+    // Capture modifier keys, allowed effects, and right-button state now at drop time (issue #7579):
+    // for deferred drops (WinRAR, virtual/async sources), the files arrive on a background STA
+    // thread after `IDropTarget::Drop` has returned and cleared `dnd_hint`.
+    let allowed = gpui_platform_windows::dnd_hint::allowed();
+    #[cfg(windows)]
+    let right_button = gpui_platform_windows::dnd_hint::right_button();
+    #[cfg(windows)]
+    let (ctrl, shift, alt) = unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+        (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
+    };
+    #[cfg(not(windows))]
+    let (ctrl, shift, alt) = (false, false, false);
+    if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+        cx.spawn(async move |cx| {
+            let Some(real) = deferred.wait().await else { return };
+            cx.update(|cx| {
+                #[cfg(windows)]
+                if right_button {
+                    ask_drop_with_allowed(real, dest, allowed, Box::new(after), cx);
+                    return;
+                }
+                drop_with_keys_allowed(real, dest, ctrl, shift, alt, allowed, after, cx);
+            });
+        })
+        .detach();
+        return;
+    }
     // Members dragged out of an archive arrive as the copies they were extracted to in TEMP, so the check for a drop into the items'
     // own folder (`drop_with_keys`) did not know them: let go in the archive folder they came from, they were added to it a second
     // time as "x (2)". Told by the members themselves, such a drop does nothing, as it does for files in a plain folder.
@@ -14929,33 +14957,25 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     }
     // dragged with the right button: asked first, as File Explorer asks (discussion 528)
     #[cfg(windows)]
-    if gpui_platform_windows::dnd_hint::right_button() {
-        ask_drop(sources, dest, Box::new(after), cx);
+    if right_button {
+        ask_drop_with_allowed(sources, dest, allowed, Box::new(after), cx);
         return;
     }
-    #[cfg(windows)]
-    let (ctrl, shift, alt) = unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-        (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
-    };
-    #[cfg(not(windows))]
-    let (ctrl, shift, alt) = (false, false, false);
-    drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
+    drop_with_keys_allowed(sources, dest, ctrl, shift, alt, allowed, after, cx);
 }
 
 /// What a right-button drop asks for, File Explorer's choices: Copy here, Move here, Create shortcuts here, Cancel. The menu opens
 /// where the items were let go; the source's allowed effects are kept for the choice (a copy-only source cannot be moved).
 #[cfg(windows)]
-fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(Vec<PathBuf>, &mut App)>, cx: &mut App) {
+fn ask_drop_with_allowed(sources: Vec<PathBuf>, dest: PathBuf, allowed: u32, after: Box<dyn FnOnce(Vec<PathBuf>, &mut App)>, cx: &mut App) {
     use crate::fluent_menu::{self, MenuIcon};
-    let allowed = gpui_platform_windows::dnd_hint::allowed();
     let after = std::rc::Rc::new(std::cell::RefCell::new(Some(after)));
     let item = |label: &'static str, icon: L, keys: (bool, bool, bool)| {
         let (sources, dest, after) = (sources.clone(), dest.clone(), after.clone());
         fluent_menu::Item::action(label, MenuIcon::Lucide(icon), move |_, cx| {
             let Some(after) = after.borrow_mut().take() else { return };
             let (ctrl, shift, alt) = keys;
-            drop_with_keys(sources.clone(), dest.clone(), ctrl, shift, alt, after, cx);
+            drop_with_keys_allowed(sources.clone(), dest.clone(), ctrl, shift, alt, allowed, after, cx);
         })
     };
     let mut items = vec![item(t!("Buraya kopyala"), L::Copy, (true, false, false))];
@@ -15134,17 +15154,18 @@ fn window_under_cursor(cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)>
     fallback
 }
 
-/// [`drop_files_then`] with the keys decided: Ctrl copies, Shift moves, Alt (or Ctrl+Shift) makes shortcuts, none: the usual rule.
-fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool, alt: bool, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static, cx: &mut App) {
+/// [`drop_files_then`] with the keys and source's `allowed` effects decided: Ctrl copies, Shift moves, Alt (or Ctrl+Shift) makes
+/// shortcuts, none: the usual rule.
+fn drop_with_keys_allowed(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool, alt: bool, allowed: u32, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static, cx: &mut App) {
     // (let go before the drag's copies were extracted: extracted now, then the drop goes on with them)
     if crate::archive_view::dropped_from_inside(&sources) {
         // (boxed: the call below would make a new closure type of itself without end)
         let after: Box<dyn FnOnce(Vec<PathBuf>, &mut App)> = Box::new(after);
-        crate::archive_view::extract_dropped(cx, sources, move |real, cx| drop_with_keys(real, dest, ctrl, shift, alt, after, cx));
+        crate::archive_view::extract_dropped(cx, sources, move |real, cx| drop_with_keys_allowed(real, dest, ctrl, shift, alt, allowed, after, cx));
         return;
     }
     // Alt or Ctrl+Shift: shortcuts to the items, made in the folder (a phone's or an FTP folder takes no shortcut: the items go as usual)
-    if crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) && !rf_win::ftp::is_remote(&dest) && dest.is_dir() {
+    if crate::ops::drop_makes_links(ctrl, shift, alt, allowed) && !rf_win::ftp::is_remote(&dest) && dest.is_dir() {
         cx.spawn(async move |cx| {
             if let Err(e) = cx.background_spawn(async move { crate::ops::make_shortcuts(&sources, &dest) }).await {
                 crate::ops::tell_new_item_failed(e, cx);
@@ -15154,11 +15175,11 @@ fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool,
         .detach();
         return;
     }
+    let kind = crate::ops::drop_transfer_with_allowed(&sources, &dest, ctrl, shift, allowed);
     // (a copy into the items' own folder is a duplicate of them, issue 219; a move there is nothing)
-    if rf_win::dnd::is_invalid_drop_as(&sources, &dest, crate::ops::drop_transfer(&sources, &dest, ctrl, shift)) {
+    if rf_win::dnd::is_invalid_drop_as(&sources, &dest, kind) {
         return;
     }
-    let kind = crate::ops::drop_transfer(&sources, &dest, ctrl, shift);
     transfer_dropped(cx, kind, sources, dest, after);
 }
 

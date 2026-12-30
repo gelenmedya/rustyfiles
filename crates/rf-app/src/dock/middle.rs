@@ -1594,11 +1594,24 @@ impl MiddleIsland {
         // files let go on the Recycle Bin go into it, as on Explorer's desktop and the macOS Dock (discussion 1287). Windows' own engine,
         // so its undo (Ctrl+Z in a file manager) and its prompts are the usual ones; off this thread, the engine can take a while.
         if let Some(DockItem::Place(Place::RecycleBin)) = self.items.get(ix) {
-            std::thread::spawn(move || {
-                if let Err(e) = rf_win::fileops::delete(&files, false) {
-                    log::warn!("dock: the files dropped on the Recycle Bin could not be moved there: {e:#}");
-                }
-            });
+            if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+                // (issue #7579: wait for WinRAR / virtual-file extraction off the UI thread, keeping the Recycle Bin target from drop time)
+                cx.spawn(async move |_, _| {
+                    let Some(real) = deferred.wait().await else { return };
+                    std::thread::spawn(move || {
+                        if let Err(e) = rf_win::fileops::delete(&real, false) {
+                            log::warn!("dock: the files dropped on the Recycle Bin could not be moved there: {e:#}");
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                std::thread::spawn(move || {
+                    if let Err(e) = rf_win::fileops::delete(&files, false) {
+                        log::warn!("dock: the files dropped on the Recycle Bin could not be moved there: {e:#}");
+                    }
+                });
+            }
             cx.notify();
             return;
         }
@@ -1609,11 +1622,24 @@ impl MiddleIsland {
         });
         let Some(launch) = launch else { return };
         let name = app.name.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = rf_win::dock::launch::open_files(&launch, &files) {
-                log::warn!("dock: {name} could not open the dropped files: {e:#}");
-            }
-        });
+        if let Some(deferred) = gpui_platform_windows::dnd_hint::take_deferred() {
+            // (issue #7579: capture the app target at drop time and open the files once background extraction finishes)
+            cx.spawn(async move |_, _| {
+                let Some(real) = deferred.wait().await else { return };
+                std::thread::spawn(move || {
+                    if let Err(e) = rf_win::dock::launch::open_files(&launch, &real) {
+                        log::warn!("dock: {name} could not open the dropped files: {e:#}");
+                    }
+                });
+            })
+            .detach();
+        } else {
+            std::thread::spawn(move || {
+                if let Err(e) = rf_win::dock::launch::open_files(&launch, &files) {
+                    log::warn!("dock: {name} could not open the dropped files: {e:#}");
+                }
+            });
+        }
         cx.notify();
     }
 
