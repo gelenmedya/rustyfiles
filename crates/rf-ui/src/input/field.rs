@@ -89,8 +89,8 @@ impl RenderOnce for Input {
         let s = state.read(cx);
         debug_assert!(s.rows.is_none());
         let focused = s.focus.is_focused(window);
-        let theme = cx.global::<Theme>();
-        let mut frame = frame(&state, self.menu, cx)
+        let theme = Theme::of(window, cx);
+        let mut frame = frame(&state, self.menu, window, cx)
             .gap(space::BADGE_X).px(input::FIELD_X).py(input::FIELD_Y).h(input::FIELD_HEIGHT)
             .when(self.frame, |d| d.rounded(radius::SMALL).bg(theme.card).border(BORDER)
                 .border_color(if focused { theme.accent } else { theme.border })
@@ -131,8 +131,8 @@ impl RenderOnce for Input {
 }
 
 // Padding and glyphs belong to one hit target, even when a dialog supplies the border.
-pub(super) fn frame(state: &Entity<InputState>, menu: Menu, cx: &App) -> Stateful<Div> {
-    let theme = cx.global::<Theme>();
+pub(super) fn frame(state: &Entity<InputState>, menu: Menu, window: &Window, cx: &App) -> Stateful<Div> {
+    let theme = Theme::of(window, cx);
     let mouse = state.clone();
     let menu_enabled = state.read(cx).menu_enabled;
     h_flex().id(("field", state.entity_id())).w_full().min_w_0()

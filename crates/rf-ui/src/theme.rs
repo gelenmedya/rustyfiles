@@ -1,7 +1,9 @@
 //! Shared window colours and type. The material choice is shared, but whether
 //! glass is actually showing belongs to each window.
 
-use gpui::{App, Global, Hsla, SharedString, WindowAppearance, font};
+use std::collections::HashMap;
+
+use gpui::{App, Global, Hsla, SharedString, Window, WindowAppearance, WindowId, font};
 
 use crate::look::Material;
 use crate::tokens::window;
@@ -21,7 +23,38 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// The windows that have a look of their own (hyperdownload's list can be light while the program is dark). The fields, hints and
+/// scrollbars in them read it too, or a light window had the dark theme's white text in its search field.
+#[derive(Default)]
+struct WindowThemes(HashMap<WindowId, Theme>);
+
+impl Global for WindowThemes {}
+
 impl Theme {
+    /// The colours of this window: its own when it has them, else the program's.
+    pub fn of<'a>(window: &Window, cx: &'a App) -> &'a Self {
+        cx.try_global::<WindowThemes>().and_then(|own| own.0.get(&window.window_handle().window_id()))
+            .unwrap_or_else(|| cx.global::<Self>())
+    }
+
+    /// Gives one window its own colours, or takes them back with `None`. Windows that are gone are forgotten on the way.
+    pub fn set_for(window: &Window, own: Option<Self>, cx: &mut App) {
+        let id = window.window_handle().window_id();
+        let same = match (cx.try_global::<WindowThemes>().and_then(|w| w.0.get(&id)), &own) {
+            (Some(old), Some(new)) => old.same_appearance(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if same { return; }
+        let open: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+        let all = &mut cx.default_global::<WindowThemes>().0;
+        all.retain(|w, _| *w == id || open.contains(w));
+        match own {
+            Some(own) => { all.insert(id, own); }
+            None => { all.remove(&id); }
+        }
+    }
+
     /// Settings publishes changes to unrelated switches too. Leave the window
     /// styles in place when their inputs have not changed.
     pub fn same_appearance(&self, other: &Self) -> bool {

@@ -332,8 +332,13 @@ impl Palette {
     }
 
     pub fn for_window(window: &Window) -> Self {
-        let mut p = Self::for_appearance(crate::settings::theme_override(), || window.appearance());
-        let explorer_look = crate::settings::windows_file_explorer_theme();
+        // (hyperdownload's windows can have a look of their own: a theme chosen there is that theme as it is, without the Explorer
+        // look and the theme folder)
+        let own = crate::hd_look::of(window);
+        let own_theme = own.and_then(|o| o.theme);
+        let theme = own_theme.unwrap_or_else(crate::settings::theme_override);
+        let mut p = Self::for_appearance(theme, || window.appearance());
+        let explorer_look = own_theme.is_none() && crate::settings::windows_file_explorer_theme();
         // with Explorer's measures, its black text (the classic File Explorer draws names in black, not 1A1A1A)
         if explorer_look && !p.dark && crate::settings::explorer_metrics() {
             p.text = hex(0x000000);
@@ -342,10 +347,11 @@ impl Palette {
             let material = light_explorer_uses_material();
             apply_explorer_light(&mut p, window.is_window_active(), material);
         }
-        if crate::settings::solid_backdrop() {
+        let solid = own.and_then(|o| o.background).map_or_else(crate::settings::solid_backdrop, |b| b == crate::settings::BackdropPref::Solid);
+        if solid {
             // "Solid" material: Windows 11's plain window color instead of Mica. The Black theme stays pure black:
             // its bars and rail are clear, so a grey window ground showed through them as a tinted band (issue 2768)
-            p.window_bg = solid_window_bg(&p, crate::settings::theme_override() == crate::settings::ThemePref::Black);
+            p.window_bg = solid_window_bg(&p, theme == crate::settings::ThemePref::Black);
         }
         // Linux (issue 2): no Mica or Acrylic is painted behind the window there; the window is see-through and the compositor's blur
         // (Hyprland, KWin) shows through it instead, so the window's own tint carries the material: nearly opaque for Mica, clearer
@@ -367,8 +373,15 @@ impl Palette {
             p.window_bg = Hsla { a, ..hex(base) };
         }
         // the user's theme folder: its colours over these (issues 93 and 94)
-        crate::themes::apply(&mut p);
-        if crate::settings::theme_override() == crate::settings::ThemePref::Black {
+        if own_theme.is_none() {
+            crate::themes::apply(&mut p);
+        }
+        if let Some(color) = own.and_then(|o| o.accent) {
+            let shade = crate::hd_look::accent_shade(color, p.dark);
+            p.accent = hex(shade);
+            p.selection_border = hexa(shade, 0.55);
+        }
+        if theme == crate::settings::ThemePref::Black {
             // (opaque black whatever the material: no glass, no washes)
             return p;
         }
@@ -597,7 +610,7 @@ impl Palette {
         }
     }
 
-    fn ui_theme(&self, font_family: SharedString, material: rf_ui::look::Material) -> rf_ui::Theme {
+    pub(crate) fn ui_theme(&self, font_family: SharedString, material: rf_ui::look::Material) -> rf_ui::Theme {
         rf_ui::Theme {
             dark: self.dark, material, card: self.popup_fill(Popup::Card, None), text: self.text,
             text_secondary: self.text_secondary, border: self.border, accent: self.accent,

@@ -1234,6 +1234,8 @@ struct LevelView {
     focus: FocusHandle,
     /// The glass behind this level's window, in the liquid look.
     glass: Option<PopupGlass>,
+    /// The look of hyperdownload's window, for a menu that opened from it.
+    _look: Option<crate::hd_look::Member>,
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -1276,13 +1278,15 @@ impl LevelView {
         }
         let glass = surface.glass().then(|| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, surface, passive, focus, glass, _watch: watch, _subs: subs }
+        let look = host(cx).and_then(|h| crate::hd_look::Member::like(h.main, window));
+        Self { menu, level, surface, passive, focus, glass, _look: look, _watch: watch, _subs: subs }
     }
 }
 
 impl Render for LevelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        crate::hd_look::fields(&p, window, cx);
         let level = self.level;
         let vh = f32::from(window.viewport_size().height);
         let panel = self.menu.update(cx, |m, cx| {

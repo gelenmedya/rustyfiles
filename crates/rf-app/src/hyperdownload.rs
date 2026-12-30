@@ -300,7 +300,7 @@ pub fn download_folder(s: &crate::settings::Settings) -> Option<PathBuf> {
 }
 
 /// Where the add-on keeps its lists, its torrent session and `rpc.json`.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     crate::settings::local_data_dir().map(|d| d.join("hyperdownload"))
 }
 
