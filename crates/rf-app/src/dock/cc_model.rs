@@ -1229,6 +1229,13 @@ pub fn slider_fraction_at(x: f32, left: f32, width: f32) -> f32 {
     ((x - left - thumb / 2.0) / run).clamp(0.0, 1.0)
 }
 
+/// Whether slider `which` shows its thumb held: a drag of it is running now. A press that has not become a drag yet shows held
+/// through the press state, and a drag that ended without its mouse up reaching the slider must not leave the thumb held
+/// (issue 7997).
+pub fn slider_held(drag: Option<usize>, which: usize, active_drag: bool) -> bool {
+    active_drag && drag == Some(which)
+}
+
 /// What a keyboard or wheel step on the volume slider should do about the preview chime, given how many ms ago the last one played:
 /// `None` means play right away; `Some(wait_ms)` means wait `wait_ms` before playing a single trailing chime so rapid steps do not
 /// stutter over each other and the final volume is still heard.
@@ -2099,6 +2106,14 @@ mod tests {
         }
         // a box narrower than the thumb does not divide by zero
         assert!(slider_fraction_at(5.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn a_slider_thumb_is_held_only_while_its_drag_runs() {
+        assert!(slider_held(Some(0), 0, true));
+        assert!(!slider_held(Some(0), 0, false), "a drag that ended without its mouse up leaves the thumb at rest");
+        assert!(!slider_held(Some(1), 0, true), "another slider is being dragged");
+        assert!(!slider_held(None, 0, true));
     }
 
     #[test]

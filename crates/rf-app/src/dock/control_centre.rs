@@ -1747,7 +1747,8 @@ impl CcView {
     fn slider_of(&self, which: usize, frac: f32, width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let width = width.max(crate::liquid::SL_REST_W + 2.0 * crate::liquid::SL_BORDER);
         let group: SharedString = format!("cc-slider-{which}").into();
-        let dragging = self.drag == Some(which);
+        // (held only while the drag runs: a drag that ended without its mouse up reaching here left the thumb enlarged, issue 7997)
+        let dragging = cc_model::slider_held(self.drag, which, cx.has_active_drag());
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let probe = bounds.clone();
         let (b_down, b_drag) = (bounds.clone(), bounds);
@@ -1854,15 +1855,16 @@ impl CcView {
         for side in sides.iter().copied() {
             let is_open = side == open;
             let share = if sides.len() > 1 && moving { self.sound_swap.share(side, now) } else { f32::from(u8::from(is_open)) };
-            let (id, icon, tip, frac, which) = if side == 0 {
+            let (id, icon, tip, frac, which, muted) = if side == 0 {
                 let tip = if !is_open { t!("Hoparlör") } else if speaker.muted { t!("Sesi aç") } else { t!("Sessize al") };
-                ("cc-mute", cc_model::volume_icon(audio::glyph(&speaker)), tip, audio::volume_to_slider(self.vol_drag.unwrap_or(speaker.volume)), SL_VOLUME)
+                ("cc-mute", cc_model::volume_icon(audio::glyph(&speaker)), tip, audio::volume_to_slider(self.vol_drag.unwrap_or(speaker.volume)), SL_VOLUME, speaker.muted)
             } else {
                 let tip = if !is_open { t!("Mikrofon") } else if mic.muted { t!("Mikrofonu aç") } else { t!("Mikrofonu kapat") };
-                ("cc-mic-mute", if mic.muted { L::MicOff } else { L::Mic }, tip, audio::volume_to_slider(self.mic_drag.unwrap_or(mic.volume)), SL_MIC)
+                ("cc-mic-mute", if mic.muted { L::MicOff } else { L::Mic }, tip, audio::volume_to_slider(self.mic_drag.unwrap_or(mic.volume)), SL_MIC, mic.muted)
             };
             let stop = self.stop(id, 0, cx);
-            let head = self.round_button(id, icon, cc_model::HEAD, false, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| this.press_sound_head(side, cx)));
+            // (a muted side fills its button with the accent, so mute is clear at a glance and not only in the glyph: issue 7997)
+            let head = self.round_button(id, icon, cc_model::HEAD, muted, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| this.press_sound_head(side, cx)));
             let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().overflow_hidden().child(head);
             // (a side that is only its button has no slider to stop at with the keyboard)
             if share > 0.02 {
