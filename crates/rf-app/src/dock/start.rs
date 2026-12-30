@@ -1014,7 +1014,7 @@ impl StartView {
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
         // (the pinned shortcuts are in no app list: they are looked through beside it, issue 4730)
         let pinned: Vec<AppEntry> = self.pin_apps.iter().filter(|a| startpins::own_link(&a.id).is_some()).cloned().collect();
-        let work = cx.background_spawn(async move { quick_search::search_local_with(&query, engine, bookmarks, &pinned) });
+        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned) });
         self._search = Some(cx.spawn(async move |this, cx| {
             let local = work.await;
             let _ = this.update(cx, |me, cx| {

@@ -166,6 +166,17 @@ pub fn snip_backup_wanted(role: Role, win_key: bool, mode: Option<ShellMode>, s:
     }
 }
 
+/// Whether Win+X is ours beside Explorer: the taskbar we hide is where Explorer opens its own menu, so the chord did nothing there
+/// (issue 8067). Depends on the Windows key part and hidden taskbar, not on `dock_own_start`. With no Explorer it is among the chords
+/// of [`combos_wanted`].
+fn system_menu_wanted(role: Role, dock_enabled: bool, mode: Option<ShellMode>, s: &Settings) -> bool {
+    role == Role::Dock
+        && dock_enabled
+        && mode == Some(ShellMode::Beside)
+        && crate::dock::parts::runs(s, Part::WinKey)
+        && crate::dock::parts::runs(s, Part::Taskbar)
+}
+
 /// Whether Windows' own Alt+Tab switcher should handle the foreground window instead of ours.
 /// Exclusive D3D apps stand down only beside Explorer; full-screen Store (UWP) apps in immersive
 /// bands stand down in Shell mode too, because a Store app can only enter immersive full screen
@@ -938,6 +949,7 @@ fn apply(cx: &mut App, role: Role) {
     let mode = if role == Role::Dock { super::live::current() } else { probes.mode };
     let dock_enabled = dock_in_charge(role, crate::dock::parts::host_wanted(s), probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
+    let system_menu = system_menu_wanted(role, dock_enabled, mode, s);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
     let search_tap = search_tap_wanted(role, s, dock_enabled);
     // (desktop only: there is no Dock to show the volume, so Windows' pop-up stays)
@@ -951,7 +963,7 @@ fn apply(cx: &mut App, role: Role) {
         cx.set_global(PanelOwner { _claim: claim });
     }
     let owner = cx.has_global::<PanelOwner>();
-    if !win && !alt && !win_e && !task_manager && !search_tap && !volume && !owner {
+    if !win && !alt && !win_e && !system_menu && !task_manager && !search_tap && !volume && !owner {
         stop_because(cx, "no shortcuts wanted");
         if role == Role::Dock { note_hook(win, alt, true); }
         return;
@@ -989,6 +1001,7 @@ fn apply(cx: &mut App, role: Role) {
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(digits_wanted(role, win, dock_enabled, leave_digits));
     shared.set_search(dock_keys && win_search);
+    shared.set_system_menu(system_menu && host.installed);
     shared.set_panels(dock_keys && own_cc, dock_keys && own_notes);
     // (the chords above each have a switch of their own: only the tap comes with `search_tap`)
     shared.set_wanted((win || search_tap) && host.installed, alt && host.installed);
@@ -1000,9 +1013,13 @@ fn apply(cx: &mut App, role: Role) {
             line = line.replace("Win+E, Win+D", "Win+D");
             line = if win || alt { format!("{line}; Win+E opens rustyfiles (the default file manager)") } else { "keys: ready - Win+E opens rustyfiles (the default file manager)".to_string() };
         }
+        if system_menu {
+            let what = "Win+X opens the dock's system tools menu";
+            line = if win || alt || win_e { format!("{line}; {what}") } else { format!("keys: ready - {what}") };
+        }
         if task_manager {
             // (Ctrl+Shift+Esc needs no other switch: the line says it, whatever else is on)
-            line = if win || alt || win_e { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
+            line = if win || alt || win_e || system_menu { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
         }
         if emoji || history {
             let routes = match (emoji, history) {
@@ -1014,14 +1031,14 @@ fn apply(cx: &mut App, role: Role) {
                 line = line.replace("Win+. and Win+V ask for the Windows input panel", routes);
             } else {
                 line = line.replace(", Win+Shift+S, Win+. and Win+V are left to Explorer", " and Win+Shift+S are left to Explorer");
-                if win || alt || win_e || task_manager { line.push_str("; "); }
+                if win || alt || win_e || system_menu || task_manager { line.push_str("; "); }
                 line.push_str(routes);
             }
         }
         if search_tap {
             line = if win {
                 line.replace("a tap of the Windows key opens our Start panel", "a tap of the Windows key opens HyperSearch")
-            } else if alt || win_e || task_manager || emoji || history {
+            } else if alt || win_e || system_menu || task_manager || emoji || history {
                 format!("{line}; a tap of the Windows key opens HyperSearch")
             } else {
                 "keys: ready - a tap of the Windows key opens HyperSearch".to_string()
@@ -1034,17 +1051,17 @@ fn apply(cx: &mut App, role: Role) {
         }
         if volume {
             let what = "the volume keys are ours, without Windows' pop-up";
-            line = if win || alt || win_e || task_manager || emoji || history || search_tap { format!("{line}; {what}") } else { format!("keys: ready - {what}") };
+            line = if win || alt || win_e || system_menu || task_manager || emoji || history || search_tap { format!("{line}; {what}") } else { format!("keys: ready - {what}") };
         }
         if line != host.last_ready {
             log::info!("{line}");
             host.last_ready = line;
         }
         if role == Role::Dock {
-            note_hook(win, alt, true);
+            note_hook(win || system_menu, alt, true);
         }
     } else if role == Role::Dock {
-        note_hook(win, alt, false);
+        note_hook(win || system_menu, alt, false);
     }
     crate::emoji_panel::settings_changed(cx);
     crate::clip_panel::sync(cx);
@@ -1084,6 +1101,7 @@ fn stop_because(cx: &mut App, why: &str) {
     if let Some(shared) = &host.shared {
         shared.set_wanted(false, false);
         shared.set_win_e(false);
+        shared.set_system_menu(false);
         shared.set_task_manager(false);
         shared.set_volume(false);
     }
@@ -1806,6 +1824,25 @@ mod tests {
         assert!(!combos_wanted(true, Some(Beside)), "Explorer answers them itself");
         assert!(!combos_wanted(true, None), "the host has not looked yet: left to Windows");
         assert!(!combos_wanted(false, Some(Shell)), "the switch is off");
+    }
+
+    #[test]
+    fn win_x_is_ours_beside_explorer_only_while_its_taskbar_is_hidden() {
+        use super::{Role, system_menu_wanted};
+        use rf_win::shellhost::ShellMode::{Beside, Shell};
+        let hidden = Settings { dock_enabled: true, shell_hide_taskbar: true, shell_win_key: true, ..Default::default() };
+        let windows_start = Settings { dock_own_start: false, ..hidden.clone() };
+        let win_key_off = Settings { shell_win_key: false, ..hidden.clone() };
+        let shown = Settings { shell_hide_taskbar: false, ..hidden.clone() };
+        let desktop_only = Settings { desktop_only: true, ..hidden.clone() };
+        assert!(system_menu_wanted(Role::Dock, true, Some(Beside), &hidden));
+        assert!(system_menu_wanted(Role::Dock, true, Some(Beside), &windows_start), "still ours with Windows' own Start kept");
+        assert!(!system_menu_wanted(Role::Dock, true, Some(Beside), &win_key_off), "Windows key part is off");
+        assert!(!system_menu_wanted(Role::Dock, true, Some(Beside), &shown), "Explorer opens its own");
+        assert!(!system_menu_wanted(Role::Dock, true, Some(Beside), &desktop_only), "no Dock in desktop-only mode");
+        assert!(!system_menu_wanted(Role::Dock, true, Some(Shell), &hidden), "one of the shell's chords there");
+        assert!(!system_menu_wanted(Role::Main, true, Some(Beside), &hidden));
+        assert!(!system_menu_wanted(Role::Dock, true, None, &hidden));
     }
 
     #[test]

@@ -611,6 +611,16 @@ pub fn download_torrent(file: PathBuf, dir: PathBuf, cx: &mut gpui::App) {
     download_source(Source::TorrentFile(file), dir, cx)
 }
 
+/// Whether a download was paused (`true`) or resumed elsewhere, from what the add-on said the last time and says now. Only a change
+/// counts: right after the card's own button the answer can still be the old one. Pure.
+fn changed_elsewhere(last: &str, now: &str, paused: bool) -> Option<bool> {
+    match now {
+        "paused" if !paused && last != now => Some(true),
+        "active" | "waiting" if paused && last == "paused" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
     let label = match &source {
         Source::Link(u) => label_of(u),
@@ -676,6 +686,7 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
             .map_err(anyhow::Error::msg)?;
             let gid = gid.as_str().unwrap_or_default().to_string();
             let mut paused = false;
+            let mut last_status = String::new();
             let mut asked = false;
             let mut offered = false;
             let mut told_start = false;
@@ -717,6 +728,13 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
                 };
                 silent = None;
                 let s = seen(&v);
+                // paused or resumed on the Downloads page or in the add-on's own window: the card says so too, and its button does the
+                // right thing (it went on showing "downloading", and its first click paused what was paused)
+                if let Some(now) = changed_elsewhere(&last_status, &s.status, paused) {
+                    let _ = t.paused.compare_exchange(paused, now, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+                    paused = now;
+                }
+                last_status.clone_from(&s.status);
                 t.bytes.set(s.done, s.total.max(s.done));
                 // the card shows this same speed as the Downloads page (issue 5687)
                 t.bytes.report_speed(s.speed);
@@ -1063,5 +1081,20 @@ mod e2e {
         std::thread::sleep(Duration::from_millis(800));
         unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_card_follows_a_pause_made_elsewhere_and_not_its_own() {
+        // paused and resumed on the page
+        assert_eq!(changed_elsewhere("active", "paused", false), Some(true));
+        assert_eq!(changed_elsewhere("paused", "active", true), Some(false));
+        assert_eq!(changed_elsewhere("paused", "waiting", true), Some(false));
+        // it was paused before the card was made
+        assert_eq!(changed_elsewhere("", "paused", false), Some(true));
+        // the card's own button, before and after the add-on says so
+        assert_eq!(changed_elsewhere("active", "active", true), None);
+        assert_eq!(changed_elsewhere("active", "paused", true), None);
+        assert_eq!(changed_elsewhere("paused", "paused", false), None);
+        assert_eq!(changed_elsewhere("active", "complete", false), None);
     }
 }

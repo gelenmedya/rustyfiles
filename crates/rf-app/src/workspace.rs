@@ -3424,6 +3424,17 @@ mod pane_card_tests {
     }
 }
 
+#[cfg(all(test, windows))]
+mod editor_start_tests {
+    /// Issue 8031: only a starter's console is hidden: a batch file's, and that of Sublime Text's `subl.exe`.
+    #[test]
+    fn a_batch_starter_is_told_from_a_program() {
+        assert!(super::hides_console(r"C:\x\code.cmd") && super::hides_console(r"C:\x\Subl.BAT"));
+        assert!(!super::hides_console(r"C:\x\nvim.exe") && !super::hides_console(r"C:\a.cmd\x.exe"));
+        assert!(super::hides_console(r"C:\Program Files\Sublime Text\subl.exe") && !super::hides_console(r"C:\Program Files\Sublime Text\sublime_text.exe"));
+    }
+}
+
 #[cfg(test)]
 mod duplicate_tab_tests {
     use super::duplicate_tabs;
@@ -7239,7 +7250,7 @@ impl Workspace {
         }
     }
 
-    fn hwnd(window: &Window) -> Option<isize> {
+    pub(crate) fn hwnd(window: &Window) -> Option<isize> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
@@ -9257,6 +9268,8 @@ impl Workspace {
             const PIN: u32 = 3;
             const DISK_USAGE: u32 = 4;
             let row = |id: u32, label: &str| rf_win::ctxmenu::ExtraItem { id, label: label.to_string(), enabled: true };
+            let mp = &cx.global::<crate::settings::Settings>().menu;
+            let hidden = crate::ctx_menu::native_hidden_filter(mp, std::slice::from_ref(&path), path.parent().unwrap_or(&path));
             let mut extra = if crate::ctx_menu::can_open_terminal(&path) {
                 let (open, admin) = crate::ctx_menu::terminal_labels();
                 vec![row(TERMINAL, open), row(TERMINAL_ADMIN, admin)]
@@ -9298,7 +9311,7 @@ impl Workspace {
                 if let Some(item) = usage.filter(|_| !rf_win::localized::is_network(&p2)) {
                     extra.push(item);
                 }
-                match rf_win::ctxmenu::show_for_one(owner, &p2, pos, true, &extra) {
+                match rf_win::ctxmenu::show_for_one(owner, &p2, pos, true, &extra, hidden.as_deref()) {
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(p2.clone()),
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(p2.clone()),
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(id)) => {
@@ -9430,9 +9443,13 @@ impl Workspace {
         // Windows' own Map / Disconnect network drive, on a drive's row (discussion 1063: they were in the command palette only, and
         // were looked for here, as in File Explorer's This PC). Not on Linux, where there is no such window and the row did nothing.
         if !cfg!(target_os = "linux") && path.parent().is_none() {
-            items.push(Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
+            items.push(Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, p, w, _| {
                 let owner = Self::hwnd(w).unwrap_or(0);
-                std::thread::spawn(move || rf_win::network::map_drive_dialog(owner));
+                // (a share pinned in the sidebar: its address is filled in, issue 1666)
+                std::thread::spawn(move || match rf_win::network::share_root(&p) {
+                    Some(share) => rf_win::network::map_share_dialog(owner, &share),
+                    None => rf_win::network::map_drive_dialog(owner),
+                });
             })));
             if rf_win::localized::is_network(&path) {
                 items.push(Item::action(t!("Ağ sürücüsü bağlantısını kes…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
@@ -11312,6 +11329,8 @@ impl Workspace {
         let drive_menu = cx.global::<crate::settings::Settings>().drive_menu_on_path_click;
         let first_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
         let mut prev_dir: Option<PathBuf> = None;
+        // (what "…" leaves out is read from its tooltip: the whole path of the folder shown, issue 8091)
+        let whole_path = hidden.as_ref().and_then(|_| loc.path()).map(|p| SharedString::from(p.display().to_string()));
         let last_dir = crumbs.last().and_then(|(_, t)| t.path().map(Path::to_path_buf));
         for (i, (label, target)) in crumbs.into_iter().enumerate() {
             if i == usize::from(!tight) {
@@ -11333,6 +11352,7 @@ impl Workspace {
                             .text_color(p.text_secondary)
                             .hover(|s| s.bg(p.hover).text_color(p.text))
                             .child("…")
+                            .when_some(whole_path.clone(), |d, path| d.tooltip(move |_, cx| rf_ui::tooltip::text(path.clone(), cx)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.navigate(h.clone(), window, cx);
@@ -14777,6 +14797,14 @@ mod code_on_path_tests {
     }
 }
 
+/// Whether the chosen editor is only a starter with a console of its own, which is hidden (issue 8031): a batch file (`code.cmd`) or
+/// Sublime Text's command line helper. Any other program is left as it is: an editor that lives in a terminal needs its console.
+#[cfg(windows)]
+fn hides_console(program: &str) -> bool {
+    let name = program.trim().to_ascii_lowercase();
+    name.ends_with(".cmd") || name.ends_with(".bat") || name.rsplit(['\\', '/']).next() == Some("subl.exe")
+}
+
 /// Drop onto a sidebar entry / breadcrumb segment: Explorer rules (same volume = move).
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String, window: &Window, cx: &mut App) {
@@ -14816,7 +14844,13 @@ pub fn open_in_ide(dir: PathBuf, ide: String, window: &Window, cx: &mut App) {
                 },
             }
         } else {
-            std::process::Command::new(&ide).args(folder_args(std::path::Path::new(&ide), &dir)).spawn()
+            let mut command = std::process::Command::new(&ide);
+            command.args(folder_args(std::path::Path::new(&ide), &dir));
+            #[cfg(windows)]
+            if hides_console(&ide) {
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+            command.spawn()
         };
         if let Err(e) = r {
             log::warn!("open in editor: {e}");
@@ -17046,6 +17080,14 @@ impl Render for Workspace {
                 this.toggle_preview(cx);
             }))
             .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| this.duplicate_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &RenameTab, window, cx| this.rename_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTabPin, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active) {
+                    this.set_tab_pinned(this.active, !tab.pinned, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| this.detach_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseDuplicateTabs, window, cx| this.close_duplicate_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| this.close_other_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| this.close_all_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTabsToRight, window, cx| this.close_tabs_to_side(this.active, true, window, cx)))

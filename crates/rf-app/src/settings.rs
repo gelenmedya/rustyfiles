@@ -382,6 +382,11 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         crate::hyperdrive::apply(s.hyperdrive_enabled, cx);
     }
     s.apply_side_effects();
+    // GPUI's own animations (the message windows) ask GPUI, not `animations()`, and it was told only when a tab was opened: until then
+    // a change of Settings > Animations did nothing to them.
+    if s.animations != old.animations {
+        cx.set_reduce_motion(!animations());
+    }
     if window_changed {
         apply_window_theme(cx);
     }

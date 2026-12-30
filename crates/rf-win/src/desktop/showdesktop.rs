@@ -236,22 +236,35 @@ impl WindowOps for SystemOps {
     }
 }
 
-/// Puts `top_to_bottom` in that order, each right under the one before it, and activates the first. Windows that are gone or hung
-/// are passed over (`SWP_ASYNCWINDOWPOS`: a window that does not answer holds nothing up).
+/// Puts `top_to_bottom` in that order and activates the first. Windows that are gone or hung are passed over
+/// (`SWP_ASYNCWINDOWPOS`: a window that does not answer holds nothing up).
 pub fn order_now(top_to_bottom: &[Hwnd]) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOP, IsWindow, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
     let hwnds: Vec<HWND> = top_to_bottom.iter().map(|&h| HWND(h as *mut _)).filter(|&h| unsafe { IsWindow(Some(h)) }.as_bool()).collect();
     let Some(&top) = hwnds.first() else { return };
+    stack(&hwnds);
+    let _ = unsafe { SetForegroundWindow(top) };
+}
+
+/// Puts the windows under one another, the always-on-top ones and the others each among themselves.
+///
+/// WHY APART (issue 8032): Windows changes a window that is placed next to one of the other kind. A normal window right under an
+/// always-on-top one, with another such window (the Dock) further down, becomes always-on-top itself and stays so until its program
+/// is started again; an always-on-top one placed under a normal one stops being it. `HWND_TOP` keeps each in its own kind.
+fn stack(top_to_bottom: &[windows::Win32::Foundation::HWND]) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+    };
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-    unsafe {
-        let _ = SetWindowPos(top, Some(HWND_TOP), 0, 0, 0, 0, flags);
-        for pair in hwnds.windows(2) {
-            let _ = SetWindowPos(pair[1], Some(pair[0]), 0, 0, 0, 0, flags);
+    let (above, normal): (Vec<_>, Vec<_>) =
+        top_to_bottom.iter().partition(|&&h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0);
+    for kind in [above, normal] {
+        let mut under = HWND_TOP;
+        for h in kind {
+            let _ = unsafe { SetWindowPos(h, Some(under), 0, 0, 0, 0, flags) };
+            under = h;
         }
-        let _ = SetForegroundWindow(top);
     }
 }
 
@@ -283,6 +296,27 @@ mod tests {
         SystemOps.wait_for(&[h], true);
         assert!(started.elapsed() < std::time::Duration::from_millis(500), "nobody waits for it to be minimized");
         let _ = unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// Issue 8032: a game window beside an always-on-top one came back always-on-top itself.
+    #[test]
+    fn a_window_keeps_its_kind_when_the_order_is_set() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, WINDOW_EX_STYLE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+        };
+        // (never shown: made without WS_VISIBLE)
+        let made = |ex: WINDOW_EX_STYLE| {
+            unsafe { CreateWindowExW(ex, windows::core::w!("STATIC"), None, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, None, None, None, None) }.expect("a window")
+        };
+        let is_topmost = |h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        // the Dock's stand-in: an always-on-top window that is not in the list and stands below `above`
+        let dock = made(WS_EX_TOPMOST);
+        let (above, normal, below, last) = (made(WS_EX_TOPMOST), made(WINDOW_EX_STYLE(0)), made(WS_EX_TOPMOST), made(WINDOW_EX_STYLE(0)));
+        stack(&[above, normal, below, last]);
+        assert_eq!([above, normal, below, last].map(is_topmost), [true, false, true, false]);
+        for h in [dock, above, normal, below, last] {
+            let _ = unsafe { DestroyWindow(h) };
+        }
     }
 
     /// A fake desktop: windows with a state, and a log of what was done to them.

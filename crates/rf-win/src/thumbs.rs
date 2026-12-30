@@ -1025,7 +1025,8 @@ fn hbitmap_to_bgra(hbmp: HBITMAP, icon_or_folder: bool) -> anyhow::Result<Bgra> 
         let n = GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<DIBSECTION>() as i32, Some(&mut ds as *mut _ as *mut _));
         anyhow::ensure!(n as usize >= std::mem::size_of::<BITMAP>(), "GetObject failed");
         let bm = ds.dsBm;
-        anyhow::ensure!(!bm.bmBits.is_null() && bm.bmBitsPixel == 32, "unsupported bitmap");
+        // (`bmBits` is null for a bitmap that came from another process, issue 8080: `GetDIBits` below reads that one as well)
+        anyhow::ensure!(bm.bmBitsPixel == 32, "unsupported bitmap");
         let w = bm.bmWidth as u32;
         let h = bm.bmHeight.unsigned_abs();
         // Let GDI hand the rows over top-down: the DIB's own row order can't be trusted (for
@@ -2126,6 +2127,11 @@ impl ThumbPool {
         }
     }
 
+    /// The newest request goes first. Do not put a neighbour ahead of a waiting preview.
+    pub fn urgent_waiting(&self) -> bool {
+        self.lane.get().is_some_and(|lane| !lane.queue.lock().is_empty())
+    }
+
     fn request_urgent(&self, req: Request) {
         let lane = self.lane.get_or_init(|| Lane::spawn(self.on_done.clone()));
         let mut q = lane.queue.lock();
@@ -2454,6 +2460,26 @@ mod tests {
         assert_eq!(icon_step(300), 300, "bigger than any step: as asked");
     }
 
+    /// Issue 8080: a thumbnail handler that runs in a program of its own (Proton Drive) hands over a bitmap without a pointer to its
+    /// pixels, because COM copies it from one process to the other.
+    #[test]
+    fn a_bitmap_from_another_process_is_a_picture_too() {
+        use windows::Win32::Graphics::Gdi::{BITMAP, CreateBitmap, DeleteObject, GetObjectW, HGDIOBJ};
+        let pixels: Vec<u8> = (0..6u8).flat_map(|i| [i, 100 + i, 200 + i, 255]).collect();
+        // SAFETY: 2 x 3 pixels of 4 bytes are what `pixels` holds; the bitmap is deleted once it has been read.
+        let (bits, picture) = unsafe {
+            let hbmp = CreateBitmap(2, 3, 1, 32, Some(pixels.as_ptr() as *const _));
+            let mut bm = BITMAP::default();
+            GetObjectW(HGDIOBJ(hbmp.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
+            let picture = super::hbitmap_to_bgra(hbmp, false);
+            let _ = DeleteObject(HGDIOBJ(hbmp.0));
+            (bm.bmBits, picture)
+        };
+        assert!(bits.is_null(), "a bitmap like the one COM hands over");
+        let picture = picture.unwrap();
+        assert_eq!((picture.width, picture.height, picture.data), (2, 3, pixels));
+    }
+
     #[test]
     fn straight_icon_edges_keep_their_colour() {
         // Recycle Bin and Explorer at 48 px, with a darker pixel that would also be brightened.
@@ -2703,9 +2729,11 @@ mod tests {
             assert_eq!(t.entered.recv_timeout(WAIT).unwrap(), key, "the lane thread took it");
         }
         // (the lane is now full of work: nothing below can start)
+        assert!(!t.pool.urgent_waiting());
         for key in 100..110u64 {
             t.ask(key, true);
         }
+        assert!(t.pool.urgent_waiting());
         let mut dropped = Vec::new();
         for _ in 0..(10 - URGENT_KEEP) {
             let s = t.seen.recv_timeout(WAIT).unwrap();

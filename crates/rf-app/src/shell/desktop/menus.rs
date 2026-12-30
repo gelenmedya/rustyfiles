@@ -245,13 +245,18 @@ impl DesktopView {
         if should_use_classic(menu_set.always_classic, menu_set.shift_classic, shift) {
             if let Some(target) = self.item_shell_target(&ids, user_only, single) {
                 let pt = cursor();
+                let hidden = match &target {
+                    ShellTarget::One(p) => crate::ctx_menu::native_hidden_filter(menu_set, std::slice::from_ref(p), p.parent().unwrap_or(p)),
+                    ShellTarget::Items(paths) => crate::ctx_menu::native_hidden_filter(menu_set, paths, paths.first().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(""))),
+                    ShellTarget::Background(dir) | ShellTarget::Desktop(dir) => crate::ctx_menu::native_hidden_filter(menu_set, &[], dir),
+                };
                 let (tx, rx) = oneshot::channel();
                 rf_win::sta::run_menu(move |owner| {
                     let r = match &target {
-                        ShellTarget::One(p) => rf_win::ctxmenu::show_for_one(owner, p, pt, shift, &[]),
-                        ShellTarget::Items(paths) => rf_win::ctxmenu::show_for_items(owner, paths, pt, shift, &[]),
-                        ShellTarget::Background(dir) => rf_win::ctxmenu::show_for_background(owner, dir, pt, shift, &[]),
-                        ShellTarget::Desktop(dir) => rf_win::ctxmenu::show_for_desktop(owner, dir, pt, shift, &[], &[]),
+                        ShellTarget::One(p) => rf_win::ctxmenu::show_for_one(owner, p, pt, shift, &[], hidden.as_deref()),
+                        ShellTarget::Items(paths) => rf_win::ctxmenu::show_for_items(owner, paths, pt, shift, &[], hidden.as_deref()),
+                        ShellTarget::Background(dir) => rf_win::ctxmenu::show_for_background(owner, dir, pt, shift, &[], hidden.as_deref()),
+                        ShellTarget::Desktop(dir) => rf_win::ctxmenu::show_for_desktop(owner, dir, pt, shift, &[], &[], hidden.as_deref()),
                     };
                     if let Err(e) = &r {
                         log::warn!("desktop native item menu: {e:#}");
@@ -367,9 +372,10 @@ impl DesktopView {
                     ExtraItem { id: DESKTOP_MENU_OPEN_IN_RF, label: t!("rustyfiles'ta aç").into(), enabled: true },
                 ];
                 let (subs, does) = classic_subs(&ctx, &LayoutNow { size, room, sort: sort.key, descending: sort.descending, align, auto, shown });
+                let hidden = crate::ctx_menu::native_hidden_filter(menu_set, &[], &dir);
                 let (tx, rx) = oneshot::channel();
                 rf_win::sta::run_menu(move |owner| {
-                    let r = rf_win::ctxmenu::show_for_desktop(owner, &dir, pt, shift, &extra, &subs);
+                    let r = rf_win::ctxmenu::show_for_desktop(owner, &dir, pt, shift, &extra, &subs, hidden.as_deref());
                     if let Err(e) = &r {
                         log::warn!("desktop native background menu: {e:#}");
                     }
@@ -666,6 +672,13 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
             Ok(Some(MenuOutcome::Rename)) => v.rename_from_menu(cx),
             // what the shell did (a deletion, a new item) is seen by the folder watcher; a list again does no harm
             Ok(Some(MenuOutcome::Invoked(_))) => v.refresh(cx),
+            // (a kind of New that Windows makes: its rename box opens once the watcher has told of it, as for a text file, issue 7966)
+            Ok(Some(MenuOutcome::NewFile(path))) => {
+                if crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>()) {
+                    v.want_rename = path.file_name().map(|n| (ItemId::user(&n.to_string_lossy()), std::time::Instant::now()));
+                }
+                v.refresh(cx);
+            }
             // a shortcut's "Open file location": its target in a rustyfiles window, selected (Windows' own opened File Explorer first)
             Ok(Some(MenuOutcome::OpenLocation(target))) => {
                 crate::dock::actions::run_rustyfiles(crate::dock::actions::show_in_folder_args(&target));

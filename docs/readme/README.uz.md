@@ -82,6 +82,7 @@
 > [!IMPORTANT]
 > **rustyfiles dasturini faqat shu repozitoriyning [Releases](https://github.com/gelenmedya/rustyfiles/releases) sahifasidan, [rustyfiles.com](https://rustyfiles.com) saytidan (u ham shu yerga yoʻnaltiradi), uning [Scoop bucketidan](https://github.com/gelenmedya/scoop-rustyfiles) yoki [SourceForge saytidagi zaxira sahifasidan](https://sourceforge.net/projects/rustyfiles/) oling.**
 > Oʻrnatilgan nusxalar Releases sahifasidan oʻzi yangilanadi. rustyfiles.org kabi saytlar va bu repozitoriyning boshqa akkauntlardagi nusxalari menga tegishli emas, rustyfiles.org taklif qilgan yuklama ham bizning faylimiz emas edi. rustyfiles jamoasidan hech kim sizdan dasturni oʻrnatish yoki tuzatish uchun PowerShell yoki Run oynasiga buyruq yozishni soʻramaydi. Shunday izoh yoki xabar kelsa, ishonmang: uni zararli dastur oʻrnatmoqchi boʻlgan firibgarlar yuborgan. GitHub har bir reliz faylining yonida uning SHA-256 qiymatini koʻrsatadi, har bir relizning izohlari esa VirusTotal tekshiruvlari bilan tugaydi.
+> rustyfiles dasturining Telegramda guruhi ham, kanali ham yoʻq: u yerda "beta" taklif qilayotgan guruh bizniki emas. GitHubdan tashqari bizni [Discord](https://discord.gg/rustyfiles), [X](https://x.com/rustyfilesapp), [Reddit](https://www.reddit.com/r/rustyfilesapp/) va [YouTube](https://www.youtube.com/@rustyfilesapp) orqali topasiz.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles Trendshiftda: kun repozitoriysi" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -334,6 +335,7 @@ Bular boshida oʻchiq turadi va har biri alohida yoqiladi. Dock va ish stoli end
 - **Emoji paneli va almashuv buferi tarixi.** <kbd>Win</kbd>+<kbd>.</kbd> emoji, kaomoji va belgilar bor oʻz panelimizni ochadi. Unda oʻz tilingizda qidirish mumkin, koʻrinishi esa siz tanlagan mavzu va oyna foniga mos boʻladi. Shell rejimida <kbd>Win</kbd>+<kbd>V</kbd> avval nusxa olgan narsalaringizni koʻrsatadi, rasmlar kichik koʻrinishda chiqadi. Ularni Settings › Keyboard and mouse › Shortcuts everywhere orqali yoqing.
 - **Qobiq (shell) sifatida ishlaganda.** Explorer boʻlmasa ham <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> va <kbd>Win</kbd>+<kbd>Space</kbd> ishlaydi, Windows sozlamalari ochiladi. Ekran rasmini <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, boshqaruv markazidagi tugma yoki `rustyfiles --snip` bilan olasiz. Shundan keyin chiqadigan bildirishnoma orqali rasmdagi matndan nusxa olish mumkin, matnni Windowsning oʻz OCR xizmati taniydi.
 - **HyperMouse** (boshida oʻchiq turadi): sichqoncha koʻrsatkichi harakatlanganda ortidan xira iz qoldiradi, sichqonchani silkitsangiz, koʻrsatkich kattalashadi.
+  Harakat xiraligi [zox](https://github.com/Tcpzox) gʻoyasidan ilhomlangan.
 - **Har bir monitor yorqinligini sozlash.** Windows faqat noutbukning oʻz ekrani yorqinligini sozlay oladi, Dockning boshqaruv markazida esa har bir monitor uchun alohida surgich bor. Tashqi monitorlar DDC/CI orqali boshqariladi: soʻnggi oʻn besh yilda chiqqan deyarli hamma stol monitorlari uni DisplayPort, HDMI va DVI orqali qoʻllab-quvvatlaydi. Monitoringiz uchun surgich chiqmasa, monitorning oʻz menyusida DDC/CI yoqilganini tekshiring. Ayrim dok-stansiyalar, KVM qurilmalari va adapterlar uni oʻtkazmaydi.
 
 </details>
@@ -507,6 +509,7 @@ rustyfiles hali yangi dastur, muallifi uni har kuni Explorer oʻrnida ishlatadi.
 ## Kataloglarda
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), File Explorerga muqobil sifatida
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), Productivity boʻlimida
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), File manager boʻlimida
 - [Scoop](https://scoop.sh), oʻz bucketidan ([Oʻrnatish](#install) boʻlimiga qarang)

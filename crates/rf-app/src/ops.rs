@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::folder_view::{FolderView, RenameInput};
-use rf_win::ctxmenu::ExtraItem;
+use rf_win::ctxmenu::{ExtraItem, MENU_NEW_FOLDER, MENU_NEW_TEXT};
 
 #[cfg(windows)]
 use crate::hyperdrive::transfer::edit::{self, Edit};
@@ -135,8 +135,6 @@ const MENU_NEW_TAB: u32 = 1;
 const MENU_PIN: u32 = 2;
 const MENU_COPY_PATH: u32 = 3;
 const MENU_TERMINAL: u32 = 4;
-const MENU_NEW_FOLDER: u32 = 5;
-const MENU_NEW_TEXT: u32 = 6;
 const MENU_PASTE: u32 = 7;
 const MENU_TAG_BASE: u32 = 100;
 const MENU_EXTRACT_HERE: u32 = 10;
@@ -2053,6 +2051,7 @@ impl FolderView {
         // the rows switched off in Settings › Context menu stay off here too (issue 620)
         let mp = cx.global::<crate::settings::Settings>().menu.clone();
         extra.retain(|i| classic_extra_shown(i.id, background, &mp));
+        let hidden = crate::ctx_menu::native_hidden_filter(&mp, &items, &dir);
         // (no terminal rows where no terminal can start, as in the right-click menu)
         if !crate::ctx_menu::can_open_terminal(&target_dir) {
             extra.retain(|i| i.id != MENU_TERMINAL && i.id != MENU_TERMINAL_ADMIN);
@@ -2081,9 +2080,9 @@ impl FolderView {
             #[cfg(not(windows))]
             let pos = (0, 0);
             let r = if background {
-                rf_win::ctxmenu::show_for_background(owner, &dir, pos, extended, &extra)
+                rf_win::ctxmenu::show_for_background(owner, &dir, pos, extended, &extra, hidden.as_deref())
             } else {
-                rf_win::ctxmenu::show_for_items(owner, &items, pos, extended, &extra)
+                rf_win::ctxmenu::show_for_items(owner, &items, pos, extended, &extra, hidden.as_deref())
             };
             let r = r.unwrap_or_else(|e| {
                 log::warn!("context menu: {e:#}");

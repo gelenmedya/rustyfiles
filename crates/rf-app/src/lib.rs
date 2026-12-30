@@ -1831,6 +1831,15 @@ pub fn main() {
     // tray menu, `dock/dock` from the Dock, `system/diagnostics#action:speed_test` for the speed test; the old names
     // (`directlook`, `dock`, `speed`, `shell/dockright`...) still open what they opened
     let settings_arg = std::env::args().nth(1).and_then(|a| a.strip_prefix("--settings=").map(str::to_string));
+    // `--link rustyfiles://addon/<id>`: a link on a web page, by the scheme `after_install_or_update` registers. It opens the add-on's
+    // card; a link that names none opens the store
+    #[cfg(windows)]
+    let settings_arg = settings_arg.or_else(|| {
+        (std::env::args().nth(1).as_deref() == Some(rf_win::link_scheme::ARG)).then(|| {
+            let link = std::env::args().nth(2).unwrap_or_default();
+            rf_win::link_scheme::addon_of(&link).map_or_else(|| "addons".to_string(), |id| format!("addons#{}{id}", settings_view::ADDON_ID))
+        })
+    });
     let open_look_settings = settings_arg.is_some();
     // `--pick <pipe>`: an app's Open/Save dialog (rustyfiles_dialog.dll) asks for a file
     let pick = (std::env::args().nth(1).as_deref() == Some("--pick")).then(|| std::env::args().nth(2)).flatten();
@@ -2451,6 +2460,14 @@ pub fn main() {
         }
         // (every process with a file window looks, not only the first one: its menus have the row as well)
         cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
+        // (asked before a menu needs it: the first convert menu after a start had no HEVC and AV1, because opening it was what asked.
+        // A few seconds later, so that it takes nothing from the start itself (issue 7987).)
+        let later = cx.background_executor().timer(std::time::Duration::from_secs(3));
+        cx.background_spawn(async move {
+            later.await;
+            rf_win::convert_video::encoders_cached();
+        })
+        .detach();
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {

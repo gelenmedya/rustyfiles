@@ -2079,6 +2079,25 @@ fn cursor_entry_in(visible: &[u32], selected: &HashSet<u32>, cursor: Option<usiz
         .or_else(|| (selected.len() == 1).then(|| *selected.iter().next().unwrap()))
 }
 
+/// Entry numbers opened by Enter or the menu's Open: the cursor item during a Ctrl+arrow walk or
+/// when it is the only selection, otherwise the acted-on selection in the list's order.
+fn open_entries_in(
+    visible: &[u32],
+    selected: &HashSet<u32>,
+    cursor: Option<usize>,
+    focus_walk: bool,
+    tc_on: bool,
+) -> Vec<u32> {
+    match cursor_entry_in(visible, selected, cursor, focus_walk) {
+        Some(c) if selected.len() <= 1 => vec![c],
+        // (in the list's order: a player plays them in the order it gets them, issues 5142 and 5250)
+        _ => {
+            let under_cursor = cursor.and_then(|c| visible.get(c)).copied();
+            acted_on_of(selected, tc_on, under_cursor, visible)
+        }
+    }
+}
+
 fn preview_entry_in(visible: &[u32], selected: &HashSet<u32>, cursor: Option<usize>, focus_walk: bool, entries: &[Entry]) -> Option<u32> {
     cursor_entry_in(visible, selected, cursor, focus_walk).or_else(|| {
         let row = selected_picture_row(visible, selected, entries)?;
@@ -2375,7 +2394,7 @@ pub struct FolderView {
     content_width: Pixels,
     /// The list's height at its last paint (the convert ring is kept inside it, `convert_ring::fit_center`).
     content_height: Pixels,
-    /// The window's size at the list's last paint (the convert ring is kept inside the window).
+    /// The window's size at the list's last drawing (the convert ring is kept inside the window, and `content_width` follows its change).
     viewport: Size<Pixels>,
     /// Where the item area starts on screen (the probe's corner): the Column view's band is drawn from there (issue 263).
     content_origin: Point<Pixels>,
@@ -3757,6 +3776,16 @@ impl FolderView {
         }
     }
 
+    /// The line under [`Self::empty_text`]: text typed in the search box only filters the open folder until Enter is pressed, and
+    /// with nothing found here the search looked broken (issue 8000). Not for the filter bar, whose Enter searches nothing.
+    fn empty_hint(&self) -> &'static str {
+        if enter_searches_on(self.location(), &self.filter.query, self.query_by_filter) {
+            t!("Alt klasörlerde de aramak için Enter'a basın")
+        } else {
+            ""
+        }
+    }
+
     /// The rows a side column showed of the list's folder, while the list itself is still being read and has none.
     fn rows_until_read(&self) -> Option<Arc<Vec<Entry>>> {
         if self.view_mode != ViewMode::Columns || !self.loading || !self.visible.is_empty() {
@@ -4121,7 +4150,7 @@ impl FolderView {
                         .p_1(),
                 )
                 .when(count == 0 && !self.loading, |d| {
-                    d.child(div().absolute().inset_0().child(empty_state(p, L::FolderOpen, self.empty_text().to_string(), "")))
+                    d.child(div().absolute().inset_0().child(empty_state(p, L::FolderOpen, self.empty_text().to_string(), self.empty_hint())))
                 })
                 // the thin scrollbar of the other layouts (issue 560)
                 .when(count > 0, |d| d.child(Scrollbar::list("col-cur-scrollbar", &self.scroll, scrollbar_mode())))
@@ -6683,6 +6712,37 @@ impl FolderView {
         crate::layouts::set_default(&p, crate::layouts::FolderDefault { layout: self.layout_now(), columns }, cx);
     }
 
+    /// Make the existing default reach previously visited subfolders, after asking what to forget.
+    pub fn reset_subfolder_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::prompt::{Button, Kind};
+        let Some(p) = own_layout_key(self.location()) else { return };
+        let n = crate::layouts::subfolder_override_count(&p, cx);
+        if n == 0 {
+            crate::prompt::notice(t!("Varsayılanı alt klasörlerde kullan"), t!("Bu varsayılanı engelleyen kayıtlı bir alt klasör düzeni yok.").to_string(), window, cx);
+            return;
+        }
+        let message = crate::organizer::plural(
+            n,
+            t!("1 alt klasörün kayıtlı görünümü, boyutları, sıralaması ve gruplaması sıfırlanır. Yeniden açıldığında varsayılanı kullanır. Bu işlem geri alınamaz. Bu klasör, sabitlenmiş düzenler, diğer klasör varsayılanları ve sütunlar değişmez."),
+            t!("{n} alt klasörün kayıtlı görünümü, boyutları, sıralaması ve gruplaması sıfırlanır. Yeniden açıldıklarında varsayılanı kullanırlar. Bu işlem geri alınamaz. Bu klasör, sabitlenmiş düzenler, diğer klasör varsayılanları ve sütunlar değişmez."),
+        );
+        crate::prompt::show(
+            t!("Varsayılanı alt klasörlerde kullan"),
+            Some(message),
+            None,
+            vec![
+                Button::new(t!("Uygula"), Kind::Danger, move |_, window, cx| {
+                    crate::layouts::forget_subfolder_overrides(&p, cx);
+                    window.refresh();
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// "Remove folder default" (issue 3590): drops this folder's default, and with it every
     /// subfolder's inheritance from it. A subfolder's own remembered layout and any default a
     /// deeper folder handed down are left as they are.
@@ -7113,7 +7173,10 @@ impl FolderView {
             !e.is_dir() && matches!(icons::category(e), icons::Category::Image | icons::Category::Video)
         };
         let aspect = |vi: usize| aspects.get(&entries[visible[vi] as usize].name).copied().unwrap_or(1.);
-        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target));
+        let by_name = !self.props.sort_active() && matches!(self.sort.key, SortKey::Name | SortKey::Path);
+        let folders_first = self.sort.dirs_first && (by_name || !rf_core::sort::folders_first_by_name_only());
+        let leading_folder = |vi: usize| folders_first && entries[visible[vi] as usize].is_dir();
+        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), leading_folder, is_pic, aspect, width.floor(), target));
         self.photo_layout = Some((key, l.clone()));
         l
     }
@@ -9137,6 +9200,7 @@ impl FolderView {
                     this.bump_selection();
                     this.cursor = Some(vi);
                     this.anchor = Some(vi);
+                    this.focus_walk = false;
                     // (nothing of an earlier press on this item is left for a release to act on)
                     this.drag_origin = None;
                     this.first_click = None;
@@ -10870,7 +10934,7 @@ impl FolderView {
         Some([-1isize, 1].map(|delta| {
             let index = *self.visible.get(row.checked_add_signed(delta)?)?;
             let e = self.entries.get(index as usize)?;
-            if !prefetchable_jpeg(e)
+            if !prefetchable_picture(e)
                 || self.path_of(index)? != selected.parent()?.join(&*e.name) { return None; }
             Some(e.clone())
         }))
@@ -11496,6 +11560,9 @@ impl FolderView {
             if !self.selected.contains(&ei) {
                 self.select_only(vi);
                 self.reveal_item(vi);
+            } else {
+                // Right-clicking a selected item acts on the selection, not a prior Ctrl+arrow walk target.
+                self.focus_walk = false;
             }
         }
         cx.notify();
@@ -11829,11 +11896,7 @@ impl FolderView {
         if self.home_enter(cx) {
             return;
         }
-        let sel: Vec<u32> = match self.cursor.and_then(|c| self.visible.get(c)).copied() {
-            Some(c) if self.selected.len() <= 1 => vec![c],
-            // (in the list's order: a player plays them in the order it gets them, issues 5142 and 5250)
-            _ => self.acted_on(),
-        };
+        let sel = open_entries_in(&self.visible, &self.selected, self.cursor, self.focus_walk, self.tc_on);
         if sel.is_empty() {
             // Enter on nothing in an Open/Save window: its OK button, as in Windows' own (issue 1237: a folder picker took Enter
             // only after a click on "Select Folder")
@@ -13342,7 +13405,7 @@ impl FolderView {
             let text = self.search_stage.map_or_else(|| t!("Yükleniyor…").to_string(), |s| s.text().to_string());
             empty_state(p, L::LoaderCircle, text, "").into_any_element()
         } else if shown == 0 && !self.loading && !empty_keeps_columns(self.view_mode, self.current_dir().is_some()) {
-            empty_state(p, L::FolderOpen, self.empty_text().to_string(), "").into_any_element()
+            empty_state(p, L::FolderOpen, self.empty_text().to_string(), self.empty_hint()).into_any_element()
         } else if self.view_mode == ViewMode::Columns {
             self.render_columns(p, cx)
         } else if self.column_list(cx) {
@@ -13425,8 +13488,7 @@ impl FolderView {
                 let changed = this.update(cx, |v, cx| {
                     v.content_origin = bounds.origin;
                     v.content_height = bounds.size.height;
-                    v.viewport = window.viewport_size();
-                    let changed = v.content_width != bounds.size.width;
+                    let changed = other_width(v.content_width, bounds.size.width);
                     if changed {
                         v.content_width = bounds.size.width;
                         LAST_CONTENT_WIDTH.with(|w| w.set(bounds.size.width));
@@ -14727,6 +14789,9 @@ impl FolderView {
                                 rf_win::ctxmenu::ExtraItem { id: 1, label: t!("Son kullanılanlardan kaldır").to_string(), enabled: true },
                             ];
                             let remove_path = path.clone();
+                            let hidden = crate::ctx_menu::native_hidden_filter(
+                                &cx.global::<crate::settings::Settings>().menu, std::slice::from_ref(&path), path.parent().unwrap_or(&path),
+                            );
                             let (tx, rx) = futures::channel::oneshot::channel::<rf_win::ctxmenu::MenuOutcome>();
                             rf_win::sta::run(move |owner| {
                                 #[cfg(windows)]
@@ -14739,7 +14804,7 @@ impl FolderView {
                                 };
                                 #[cfg(not(windows))]
                                 let pos = (0, 0);
-                                let outcome = rf_win::ctxmenu::show_for_one(owner, &path, pos, shift, &extra).unwrap_or_else(|e| {
+                                let outcome = rf_win::ctxmenu::show_for_one(owner, &path, pos, shift, &extra, hidden.as_deref()).unwrap_or_else(|e| {
                                     log::warn!("recent item menu: {e:#}");
                                     rf_win::ctxmenu::MenuOutcome::Dismissed
                                 });
@@ -14889,7 +14954,7 @@ impl FolderView {
                 let changed = this.update(cx, |v, cx| {
                     // (where this pane starts: the drive list of Alt+F2 opens over the right pane's Home too, not at the window's corner)
                     v.content_origin = bounds.origin;
-                    let changed = v.content_width != bounds.size.width;
+                    let changed = other_width(v.content_width, bounds.size.width);
                     if changed {
                         v.content_width = bounds.size.width;
                         LAST_CONTENT_WIDTH.with(|w| w.set(bounds.size.width));
@@ -15143,6 +15208,17 @@ fn occupied_grid_cols(visible: usize, capacity: usize, units: Option<&[GridUnit]
         if widest >= capacity { return capacity; }
     }
     widest
+}
+
+/// How wide a list of `content` px is when its window went from `was` to `now` px (0: not drawn yet): it takes the whole change, as what
+/// stands beside it keeps its width. A guess, for two panes side by side a wrong one: the list is measured after it, and drawn again then.
+fn width_after_resize(content: Pixels, was: Pixels, now: Pixels) -> Pixels {
+    if was <= px(0.) || now <= px(0.) { content } else { (content + now - was).max(px(0.)) }
+}
+
+/// Whether a measured width is another one than the list was laid out with (and not the same, added up with other roundings).
+fn other_width(laid_out: Pixels, measured: Pixels) -> bool {
+    (f32::from(laid_out) - f32::from(measured)).abs() > 0.01
 }
 
 fn centered_grid_offset(avail: f32, width: f32, cols: usize, gap: f32) -> f32 {
@@ -15586,6 +15662,20 @@ mod tile_tests {
             assert!(row <= avail && avail - row < cols as f32, "{cols} tiles: {row} of {avail} px");
         }
     }
+    #[test]
+    fn the_list_takes_the_change_of_the_window_s_width() {
+        use super::{other_width, width_after_resize};
+        use gpui::px;
+        assert_eq!(width_after_resize(px(700.), px(1000.), px(1040.)), px(740.), "wider");
+        assert_eq!(width_after_resize(px(700.), px(1000.), px(960.)), px(660.), "narrower");
+        assert_eq!(width_after_resize(px(700.), px(1000.), px(200.)), px(0.), "never less than nothing");
+        assert_eq!(width_after_resize(px(700.), px(0.), px(960.)), px(700.), "a list not drawn yet");
+        // 0.8 px a step (one pixel at 125 %), 300 steps out: still the width that is measured, no second drawing
+        let guessed = (0..300).fold(px(700.), |w, i| width_after_resize(w, px(1000. + 0.8 * i as f32), px(1000. + 0.8 * (i + 1) as f32)));
+        assert!(!other_width(guessed, px(940.)), "{guessed:?}");
+        assert!(other_width(px(700.), px(700.8)), "a real pixel is another width");
+    }
+
     #[test]
     fn centered_grid_accounts_for_gaps_and_marquee() {
         use super::{centered_grid_offset, marquee_cols};
@@ -17128,6 +17218,15 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The width is measured after the list was laid out with it: without this every new size of the window was laid out with the
+        // width before it, and then drawn a second time.
+        let now = window.viewport_size();
+        let width = width_after_resize(self.content_width, self.viewport.width, now.width);
+        if width != self.content_width {
+            self.content_width = width;
+            LAST_CONTENT_WIDTH.with(|w| w.set(width));
+        }
+        self.viewport = now;
         // A hidden tab may have missed both disabling and enabling the add-on.
         #[cfg(windows)]
         if self.cloud_generation.is_some_and(|g| !crate::hyperdrive::is_current(g)) {
@@ -17362,6 +17461,7 @@ impl Render for FolderView {
                 this.focus_walk = false;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &SelectSameType, _, cx| this.select_same_type(cx)))
             .on_action(cx.listener(|this, _: &ToggleAllGroups, _, cx| this.toggle_all_groups(cx)))
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
                 if matches!(this.location(), Location::RecycleBin) {
@@ -19299,6 +19399,8 @@ mod same_type_tests {
     fn the_same_type_is_the_extension_in_any_case_and_folders_are_one_kind() {
         assert_eq!(same_type_key("a.JPG", false), same_type_key("b.jpg", false));
         assert_ne!(same_type_key("a.jpg", false), same_type_key("a.jpeg", false));
+        assert_eq!(same_type_key("IMG_001.CR3", false), same_type_key("IMG_002.cr3", false));
+        assert_ne!(same_type_key("IMG_001.CR3", false), same_type_key("IMG_001.xmp", false));
         assert_eq!(same_type_key("Makefile", false), Some(String::new()));
         assert_eq!(same_type_key("photos.2024", true), None, "a folder's dot is no extension");
         assert_eq!(same_type_key("archive.tar.gz", false), Some("gz".into()));
@@ -19682,6 +19784,27 @@ const PHOTO_ROW_STEP: isize = 1 << 20;
 /// waited for to its end.
 const WSEARCH_SILENCE: Duration = Duration::from_secs(8);
 
+/// Whether Enter would look further than the list does now: `query` came from the search box (`by_filter` false) and filters a folder.
+fn enter_searches_on(loc: &Location, query: &str, by_filter: bool) -> bool {
+    !query.trim().is_empty() && !by_filter && matches!(loc, Location::Path(_) | Location::Library { .. })
+}
+
+#[cfg(test)]
+mod empty_hint_tests {
+    use super::{Location, enter_searches_on};
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_hint_is_for_the_search_box_in_a_folder_only() {
+        let dir = Location::Path(PathBuf::from(r"C:\files"));
+        assert!(enter_searches_on(&dir, "report", false));
+        assert!(!enter_searches_on(&dir, "report", true), "the filter bar");
+        assert!(!enter_searches_on(&dir, " ", false), "an empty folder");
+        let searched = Location::Search { root: PathBuf::from(r"C:\files"), query: "report".into() };
+        assert!(!enter_searches_on(&searched, "report", false), "the subfolders were searched already");
+    }
+}
+
 /// The folders of a library to search, without those that lie inside another of them: their files would be found twice.
 fn separate_folders(folders: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
@@ -19896,6 +20019,31 @@ mod selected_picture_tests {
         // Three non-image files with the cursor outside the selection are neither a compare pair nor a single preview target.
         let three_files: HashSet<u32> = [0, 1, 2].into_iter().collect();
         assert!(!super::can_preview_entries(&visible, &three_files, Some(3), false, &entries, path_of, no_archive));
+    }
+
+    #[test]
+    fn enter_opens_the_selected_item_and_not_a_deselected_cursor() {
+        use std::collections::HashSet;
+
+        let visible = [2, 1, 0];
+        let one: HashSet<u32> = [0].into_iter().collect();
+        let none: HashSet<u32> = HashSet::new();
+        let two: HashSet<u32> = [0, 2].into_iter().collect();
+
+        // Deselecting item 1 leaves only item 0 selected while the cursor stays on row 1 (entry 1).
+        assert_eq!(super::open_entries_in(&visible, &one, Some(1), false, false), vec![0]);
+        // Clearing the selection (Esc, unchecking the last box, right-clicking empty space) opens nothing.
+        assert_eq!(super::open_entries_in(&visible, &none, Some(1), false, false), Vec::<u32>::new());
+        // A Ctrl+arrow focus walk still opens the focused item under the cursor.
+        assert_eq!(super::open_entries_in(&visible, &none, Some(1), true, false), vec![1]);
+        assert_eq!(super::open_entries_in(&visible, &one, Some(1), true, false), vec![1]);
+        // With Total Commander's keys, nothing marked still opens the item under the cursor.
+        assert_eq!(super::open_entries_in(&visible, &none, Some(1), false, true), vec![1]);
+        // Multiple selected items open in the order the list shows them, whatever the cursor is on.
+        assert_eq!(super::open_entries_in(&visible, &two, Some(1), false, false), vec![2, 0]);
+        assert_eq!(super::open_entries_in(&visible, &two, Some(1), true, false), vec![2, 0]);
+        // A single selected item hidden by the filter still opens instead of whatever row the cursor holds.
+        assert_eq!(super::open_entries_in(&[2, 1], &one, Some(0), false, false), vec![0]);
     }
 }
 
@@ -20860,23 +21008,31 @@ mod selection_summary_cache_tests {
 mod group_cache_tests;
 
 #[cfg(windows)]
-fn prefetchable_jpeg(e: &Entry) -> bool {
-    !e.is_dir() && !e.is_symlink() && !e.is_cloud_placeholder()
-        && (1..=32 << 20).contains(&e.size)
-        && (e.ext.eq_ignore_ascii_case("jpg") || e.ext.eq_ignore_ascii_case("jpeg"))
+fn prefetchable_picture(e: &Entry) -> bool {
+    // (a PNG holds the same picture in several times as many bytes as a JPEG, a 16-bit one in 4K about 40 MB)
+    let most = if e.ext.eq_ignore_ascii_case("png") { 64 << 20 } else { 32 << 20 };
+    !e.is_dir() && !e.is_symlink() && !e.is_cloud_placeholder() && (1..=most).contains(&e.size) && is_photo(&e.ext)
+}
+
+/// The pictures the pane can make ready before they are selected.
+#[cfg(windows)]
+pub(crate) fn is_photo(ext: &str) -> bool {
+    ["jpg", "jpeg", "png"].iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 #[cfg(all(test, windows))]
 mod adjacent_tests {
-    use super::prefetchable_jpeg;
+    use super::prefetchable_picture;
     #[test]
-    fn jpeg_prefetch_skips_placeholders_and_large_files() {
+    fn prefetch_skips_placeholders_and_large_files() {
         use rf_core::{Entry, EntryKind};
         let file = |name: &str, size, attrs| Entry::new(name, EntryKind::File, size, 0, 0, attrs);
-        assert!(prefetchable_jpeg(&file("a.JpEg", 32 << 20, 0)));
-        assert!(!prefetchable_jpeg(&file("a.jpg", (32 << 20) + 1, 0)));
-        assert!(!prefetchable_jpeg(&file("a.jpg", 1, 0x0040_0000)));
-        assert!(!prefetchable_jpeg(&file("a.png", 1, 0)));
-        assert!(!prefetchable_jpeg(&file("a.jpg", 0, 0)));
+        assert!(prefetchable_picture(&file("a.JpEg", 32 << 20, 0)));
+        assert!(!prefetchable_picture(&file("a.jpg", (32 << 20) + 1, 0)));
+        assert!(!prefetchable_picture(&file("a.jpg", 1, 0x0040_0000)));
+        assert!(prefetchable_picture(&file("a.PNG", 64 << 20, 0)));
+        assert!(!prefetchable_picture(&file("a.png", (64 << 20) + 1, 0)));
+        assert!(!prefetchable_picture(&file("a.psd", 1, 0)));
+        assert!(!prefetchable_picture(&file("a.jpg", 0, 0)));
     }
 }

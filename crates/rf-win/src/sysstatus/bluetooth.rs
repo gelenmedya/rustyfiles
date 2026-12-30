@@ -134,6 +134,15 @@ enum Msg {
 }
 
 const BURST: Duration = Duration::from_millis(200);
+/// The longest a burst is waited out: a headset that reports something several times a second (its battery, its signal) never lets it
+/// end, and the list then went on showing it as connected long after it was switched off (issue 8002).
+const BURST_MOST: Duration = Duration::from_secs(1);
+
+/// How long to wait for the next word of a burst that has gone on for `burst`; `None` when it is time to read.
+fn burst_wait(burst: Duration) -> Option<Duration> {
+    let left = BURST_MOST.saturating_sub(burst);
+    (!left.is_zero()).then(|| left.min(BURST))
+}
 
 /// How often the list is read again while it is followed with the panel open.
 const REFRESH: Duration = Duration::from_secs(3);
@@ -253,8 +262,8 @@ pub fn subscribe_paced(pace: Pace, callback: impl Fn(&BluetoothSnapshot) + Send 
                 break;
             }
             heard = Instant::now();
-            loop {
-                match rx.recv_timeout(BURST) {
+            while let Some(wait) = burst_wait(heard.elapsed()) {
+                match rx.recv_timeout(wait) {
                     Ok(Msg::Quit) => {
                         keep.stop();
                         return;
@@ -479,6 +488,15 @@ fn poke(wake: &Sender<Msg>) -> impl Fn() + Send + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 8002: words that never stop coming do not put the reading off for good.
+    #[test]
+    fn a_burst_that_does_not_end_is_read_after_a_second() {
+        assert_eq!(burst_wait(Duration::ZERO), Some(BURST));
+        assert_eq!(burst_wait(Duration::from_millis(900)), Some(Duration::from_millis(100)));
+        assert_eq!(burst_wait(BURST_MOST), None);
+        assert_eq!(burst_wait(Duration::from_secs(40)), None);
+    }
 
     #[test]
     fn a_device_gets_its_battery_and_its_sound_by_its_address() {

@@ -79,6 +79,7 @@ pub mod indexer;
 pub mod inputlang;
 pub mod known;
 pub mod libraries;
+pub mod link_scheme;
 pub mod ftp;
 pub mod remote;
 pub mod sftp;

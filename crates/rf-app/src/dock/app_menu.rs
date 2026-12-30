@@ -599,17 +599,25 @@ impl MenuView {
             }
             RowId::Fixed(Fixed::Open) => super::actions::middle_click_app(&a.app, super::open_here::wish(a.mon, &a.app, cx)),
             RowId::Fixed(Fixed::RunAsAdmin) => {
-                if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {
-                    // Windows shows its consent prompt: the user asked for it with this row. (A shortcut brings its arguments
-                    // along; a bare program is started without any.)
-                    std::thread::spawn(move || {
-                        if let Err(e) = rf_win::dock::startapps::launch_file_as_admin(&file)
-                            && !rf_win::dock::startapps::is_cancelled(&e)
-                        {
-                            log::warn!("dock: starting as administrator failed: {e:#}");
-                        }
-                    });
-                }
+                // Windows shows its consent prompt: the user asked for it with this row. (A shortcut brings its arguments
+                // along; a bare program is started without any; a packaged app like Notepad goes through its place in
+                // "All apps", issue 8108.)
+                let launch = a.app.launch.clone();
+                std::thread::spawn(move || {
+                    let started = match &launch {
+                        Some(rf_win::dock::Launch::Packaged(id)) => rf_win::dock::startapps::launch_packaged_as_admin(id),
+                        Some(l) => match l.file() {
+                            Some(file) => rf_win::dock::startapps::launch_file_as_admin(file),
+                            None => return,
+                        },
+                        None => return,
+                    };
+                    if let Err(e) = started
+                        && !rf_win::dock::startapps::is_cancelled(&e)
+                    {
+                        log::warn!("dock: starting as administrator failed: {e:#}");
+                    }
+                });
             }
             RowId::Fixed(Fixed::OpenLocation) => {
                 if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {

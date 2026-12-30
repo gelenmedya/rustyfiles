@@ -107,9 +107,10 @@ fn unit(name: &str) -> Option<&'static Unit> {
 /// "100 miles to km" (also with "in"): the amount in the other unit, with that unit behind it. The amount may be a sum of its own.
 fn convert(query: &str) -> Option<String> {
     // (every place the word stands is tried from the back: "5 in in cm" has "in" as a unit as well)
+    let lower = query.to_ascii_lowercase();
     let (from, to) = [" to ", " in "].iter().find_map(|word| {
-        // (not lower-cased as a whole: that may change a text's length)
-        query.rmatch_indices(word).find_map(|(at, _)| Some((&query[..at], unit(&query[at + word.len()..])?)))
+        // (ASCII letters only: lower-casing the others may change a text's length, and the places are used in `query`)
+        lower.rmatch_indices(word).find_map(|(at, _)| Some((&query[..at], unit(&query[at + word.len()..])?)))
     })?;
     // the unit starts at the first letter, or at the degree sign
     let split = from.find(|c: char| c.is_alphabetic() || c == '°')?;
@@ -310,6 +311,8 @@ mod tests {
         for (query, expected) in [
             ("100 miles to km", "160.9344 km"),
             ("100 Miles to KM", "160.9344 km"),
+            ("100 MILES TO KM", "160.9344 km"),
+            ("100 miles IN km", "160.9344 km"),
             ("=5 ft in cm", "152.4 cm"),
             ("5 in in cm", "12.7 cm"),
             ("5 in to cm", "12.7 cm"),

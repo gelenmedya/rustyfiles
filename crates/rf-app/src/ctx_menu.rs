@@ -870,6 +870,13 @@ impl FolderView {
             }
             None => {}
         }
+        // a server's share, in the short menu too: Windows' own window with the address filled in (issue 1666)
+        if single_dir && let Some(share) = rf_win::network::share_root(&target_dir) {
+            v.push(Item::action(t!("Ağ sürücüsüne bağlan…"), icon(L::Network), move |w, _| {
+                let (owner, share) = (crate::workspace::Workspace::hwnd(w).unwrap_or(0), share.clone());
+                std::thread::spawn(move || rf_win::network::map_share_dialog(owner, &share));
+            }));
+        }
         // a folder of the user's own in the sidebar's Drives section (issue 408)
         if full && single_dir && crate::archive_view::split(&target_dir).is_none() && target_dir.parent().is_some() {
             let d = target_dir.clone();
@@ -1687,6 +1694,7 @@ impl FolderView {
                         icon(L::Files),
                         act(&me, |v, _, cx| v.select_same_type(cx)),
                     )
+                    .hint(crate::keymap_editor::given_keys("SelectSameType", cx))
                     .enabled(!none)),
                     ("", Item::Separator),
                     ("props", Item::action(
@@ -1739,6 +1747,7 @@ impl FolderView {
                     v.push(Item::action(t!("Alt klasörler için varsayılan yap"), icon(L::FolderTree), act(&me, |v, _, cx| v.make_folder_default(cx))));
                     if let Some(p) = self.location().path() {
                         if crate::layouts::own_default(p, cx).is_some() {
+                            v.push(Item::action(t!("Varsayılanı alt klasörlerde kullan"), icon(L::CopyCheck), act(&me, |v, window, cx| v.reset_subfolder_layouts(window, cx))));
                             v.push(Item::action(t!("Klasör varsayılanını kaldır"), icon(L::FolderX), act(&me, |v, _, cx| v.remove_folder_default(cx))));
                         }
                     }
@@ -1855,7 +1864,7 @@ fn select_items(me: &Me, has_selection: bool, compared: bool, cx: &App) -> Vec<I
         Item::action(t!("Hiçbirini seçme"), icon(L::Square), act(me, |v, _, cx| v.select_no_items(cx))).enabled(has_selection),
         Item::action(t!("Seçimi tersine çevir"), icon(L::ArrowLeftRight), act(me, |v, _, cx| v.invert_selected_items(cx))),
         // (discussion 906)
-        Item::action(t!("Aynı türdekileri seç"), icon(L::Files), act(me, |v, _, cx| v.select_same_type(cx))).enabled(has_selection),
+        Item::action(t!("Aynı türdekileri seç"), icon(L::Files), act(me, |v, _, cx| v.select_same_type(cx))).hint(crate::keymap_editor::given_keys("SelectSameType", cx)).enabled(has_selection),
     ];
     if compared {
         v.push(Item::action(t!("Farklı olanları seç"), icon(L::ListChecks), act(me, |v, _, cx| v.select_compare_differences(cx))));
@@ -2999,6 +3008,95 @@ fn without_name(title: &str, name: &str, mark: char) -> Option<String> {
     (from > 0).then(|| out + &title[from..])
 }
 
+/// Match hidden commands in the classic Windows menu with the same keys as the Fluent menu (issue 2081).
+pub(crate) fn native_hidden_filter(
+    prefs: &crate::settings::MenuPrefs,
+    items: &[PathBuf],
+    dir: &std::path::Path,
+) -> Option<Box<rf_win::ctxmenu::HiddenLabelFilter>> {
+    if prefs.hidden_commands.is_empty() {
+        return None;
+    }
+    let hidden: Vec<String> = prefs.hidden_commands.iter()
+        .map(|key| native_menu_key(&plain_title(rf_win::ctxmenu::readable_label(key))))
+        .collect();
+    let names = variable_names(items, dir);
+    Some(Box::new(move |raw| {
+        let (title, _, _) = rf_win::ctxmenu::parse_label(raw);
+        if title.is_empty() {
+            return false;
+        }
+        // As in is_hidden_command, also try the whole caption: its words might happen to be
+        // the selected file's name (e.g. "Include in library" for a folder called "library").
+        hidden.contains(&native_menu_key(&command_key(&title, &names).0))
+            || hidden.contains(&native_menu_key(&plain_title(&title)))
+    }))
+}
+
+/// Shell and packaged implementations sometimes use different dash glyphs and spacing (including
+/// the non-breaking spaces used by Windows). Match the same words, not substrings or a stale
+/// punctuation variant of the saved key.
+fn native_menu_key(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            '\u{2010}'..='\u{2014}' => '-',
+            _ => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod native_hidden_filter_tests {
+    use super::{command_key, native_hidden_filter, variable_names};
+    use crate::settings::MenuPrefs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn classic_native_labels_use_existing_hidden_command_keys() {
+        let dir = Path::new("C:/test-folder");
+        let items = [PathBuf::from("C:/test-folder/new.zip")];
+        let saved_names = variable_names(&[PathBuf::from("C:/test-folder/old.zip")], dir);
+        let mut prefs = MenuPrefs::default();
+        assert!(native_hidden_filter(&prefs, &items, dir).is_none());
+        prefs.hidden_commands = vec![
+            command_key("MediaInfo", &[]).0,
+            command_key("TreeSize Free...", &[]).0,
+            command_key("Compress to old.zip", &saved_names).0,
+            "move to onedrive - personal".into(),
+            "scan\u{202f}with defender".into(),
+        ];
+        let hide = native_hidden_filter(&prefs, &items, dir).unwrap();
+        assert!(hide("&MediaInfo\tCtrl+M"));
+        assert!(hide("TREESIZE FREE..."));
+        assert!(hide("Compress to new.zip"));
+        assert!(hide("Move to OneDrive \u{2013} Personal"));
+        assert!(hide("Scan with Defender..."));
+        assert!(!hide("Move to OneDrive \u{2013} Business"));
+        assert!(!hide("MediaInfo details"));
+        assert!(!hide("PowerShell 7"));
+        assert!(!hide("7-Zip"));
+        assert!(!hide(""));
+    }
+
+    #[test]
+    fn classic_native_labels_keep_whole_caption_fallback_and_legacy_names() {
+        let dir = Path::new("C:/test-folder");
+        let items = [PathBuf::from("C:/test-folder/library")];
+        let mut prefs = MenuPrefs::default();
+        prefs.hidden_commands = vec!["include in library".into(), "�� emeditor ��".into(), "restore previous versions".into()];
+        let hide = native_hidden_filter(&prefs, &items, dir).unwrap();
+        assert!(hide("Include in &library"));
+        assert!(hide("EmEditor"));
+        assert!(hide("�� EmEditor ��"));
+        assert!(hide("Restore previous versions"));
+        assert!(!hide("Open library"));
+        assert!(!hide("EmEditor settings"));
+    }
+}
+
 /// The programs' commands seen in menus since rustyfiles started (Settings › Menu lists them to be hidden): (plain name, name as
 /// shown, its menu), in plain name order.
 pub(crate) fn seen_commands() -> Vec<(String, String, CommandOrigin)> {
@@ -3637,7 +3735,7 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
             log::warn!("shell command: {e:#}");
         }
         // (a command of Windows' own changes the folder behind our back: as in `show_native_menu`)
-        let touched = matches!(r, Ok(MenuOutcome::Invoked(_))).then(|| dir.map(|d| crate::status_center::within(&[d]))).flatten();
+        let touched = matches!(r, Ok(MenuOutcome::Invoked(_) | MenuOutcome::NewFile(_))).then(|| dir.map(|d| crate::status_center::within(&[d]))).flatten();
         let _ = tx.send((r.ok(), touched));
     });
     let me = me.clone();
@@ -3660,6 +3758,12 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
                 // what the shell did on a device (a deletion, a new folder) isn't watched: list again
                 Ok(Some(MenuOutcome::Invoked(_) | MenuOutcome::Rename)) if shell_folder => v.refresh(cx),
                 Ok(Some(MenuOutcome::OpenLocation(target))) => v.show_location(&target, cx),
+                // New > Word document and the other kinds Windows makes: selected, and its rename box as for a text file (issue 7966).
+                // Not when the menu was another folder's, or this view went elsewhere meanwhile.
+                Ok(Some(MenuOutcome::NewFile(path))) if path.parent().is_some_and(|d| v.current_dir().is_some_and(|c| c == d)) => {
+                    let open_rename = crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>());
+                    v.expect_new_item(path.file_name().map(|n| n.to_string_lossy().into_owned()), open_rename, cx);
+                }
                 _ => {}
             }
         });

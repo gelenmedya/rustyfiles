@@ -1267,6 +1267,11 @@ impl ImageCache {
         self.thumbnail_as(dir, e, size, None, false, Some(box_px), false, cx).0
     }
 
+    #[cfg(windows)]
+    pub fn picture_waiting(&self) -> bool {
+        self.pool.urgent_waiting()
+    }
+
     /// A local photo already in memory should appear even during key repeat.
     #[cfg(windows)]
     pub fn pane_photo_cached(&self, dir: &Path, e: &Entry, size: u32) -> bool {

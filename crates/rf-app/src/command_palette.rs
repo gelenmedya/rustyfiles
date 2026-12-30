@@ -22,6 +22,17 @@ struct Cmd {
     action: fn() -> Box<dyn Action>,
 }
 
+impl Cmd {
+    // Settings still needs the built-in shortcut to restore it. Show the current one only in the palette (issue 6326).
+    fn shown_keys(&self, bindings: &crate::settings::keybindings::Keybindings) -> SharedString {
+        match bindings.keys_of((self.action)().name()) {
+            Some(keys) if crate::keymap_editor::is_cleared(keys) => SharedString::default(),
+            Some(keys) => crate::keymap_editor::pretty(keys).into(),
+            None => self.keys.into(),
+        }
+    }
+}
+
 macro_rules! cmd {
     ($label:expr, $keys:expr, $icon:expr, $act:expr) => {
         Cmd { label: crate::i18n::t($label), source: $label, keys: $keys, icon: $icon, action: || Box::new($act) }
@@ -54,6 +65,10 @@ fn commands() -> Vec<Cmd> {
         cmd!("Son kullanım sırasına göre sonraki sekme", "", L::ChevronRight, NextRecentTab),
         cmd!("Son kullanım sırasına göre önceki sekme", "", L::ChevronLeft, PrevRecentTab),
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
+        cmd!("Sekmeyi yeniden adlandır", "", L::Pencil, RenameTab),
+        cmd!("Sekmeyi sabitle veya sabitlemeyi kaldır", "", L::Pin, ToggleTabPin),
+        cmd!("Sekmeyi yeni pencereye taşı", "", L::AppWindow, MoveTabToNewWindow),
+        cmd!("Yinelenen sekmeleri kapat", "", L::X, CloseDuplicateTabs),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
         // (no key of their own: in the list so that Settings › Keyboard shortcuts can give them one, issue 3950)
@@ -133,6 +148,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Yeni pencerede aç", "Ctrl+Alt+Enter", L::AppWindow, OpenInNewWindow),
         cmd!("Yeni sekmede aç", "Shift+Enter", L::SquarePlus, OpenSelectedInNewTab),
         cmd!("Tümünü seç", "Ctrl+A", L::SquareCheck, SelectAll),
+        cmd!("Aynı türdekileri seç", "", L::Files, SelectSameType),
         cmd!("Seçimi tersine çevir", "", L::ArrowLeftRight, InvertSelection),
         cmd!("Tüm grupları daralt / genişlet", "Ctrl+Shift+G", L::ChevronsDownUp, ToggleAllGroups),
         cmd!("Öğeyi seç/bırak", "Ctrl+Space", L::SquareCheck, ToggleSelection),
@@ -474,7 +490,7 @@ impl Render for CommandPalette {
             let (icon, label, keys): (L, String, SharedString) = match r {
                 Row::Cmd(ci) => {
                     let c = &self.cmds[ci];
-                    (c.icon, c.label.to_string(), c.keys.into())
+                    (c.icon, c.label.to_string(), c.shown_keys(&cx.global::<crate::settings::Settings>().keybindings))
                 }
                 Row::Folder(path) => (
                     L::Folder,
@@ -611,6 +627,38 @@ mod tests {
 
     fn folders(rows: &[Row]) -> Vec<String> {
         rows.iter().filter_map(|r| if let Row::Folder(p) = r { Some(p.to_string_lossy().into_owned()) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_palette_shows_changed_shortcuts_and_hides_cleared_ones() {
+        let cmds = commands();
+        let find = |name: &str| cmds.iter().find(|c| (c.action)().name().rsplit("::").next() == Some(name)).unwrap();
+        let refresh = find("Refresh");
+        let close = find("CloseDuplicateTabs");
+        let mut bindings = crate::settings::keybindings::Keybindings::default();
+        assert_eq!(&*refresh.shown_keys(&bindings), "F5");
+        assert!(close.shown_keys(&bindings).is_empty());
+        bindings.record("f8", "Refresh");
+        bindings.record("alt-shift-k", "rustyfiles::CloseDuplicateTabs");
+        assert_eq!(&*refresh.shown_keys(&bindings), "F8");
+        assert_eq!(&*close.shown_keys(&bindings), "Alt+Shift+K");
+        bindings.record(&crate::keymap_editor::cleared_key("Refresh"), "Refresh");
+        assert!(refresh.shown_keys(&bindings).is_empty());
+        bindings.remove("Refresh");
+        assert_eq!(&*refresh.shown_keys(&bindings), "F5");
+    }
+
+    #[test]
+    fn tab_menu_commands_can_be_given_shortcuts_but_start_without_keys() {
+        let palette = commands();
+        let shortcuts = super::shortcut_entries();
+        for name in ["RenameTab", "ToggleTabPin", "MoveTabToNewWindow", "CloseDuplicateTabs"] {
+            let count = palette.iter().filter(|c| (c.action)().name().rsplit("::").next() == Some(name)).count();
+            assert_eq!(count, 1, "{name} in the palette");
+            let keys: Vec<_> = shortcuts.iter().filter(|row| row.2 == name).map(|row| row.1).collect();
+            assert_eq!(keys, [""], "{name} in Keyboard shortcuts");
+            assert!(!super::english_name(name).is_empty(), "{name} has an English search term");
+        }
     }
 
     #[test]
