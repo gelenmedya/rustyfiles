@@ -61,7 +61,7 @@ pub enum Act {
     OwnSettings,
     /// A rustyfiles window.
     Files,
-    /// The power submenu (lock, sleep, sign out, restart, shut down).
+    /// The power submenu (lock, sleep, sign out, restart, shut down; the action used last first).
     Power,
 }
 
@@ -659,7 +659,11 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Power => {
-                self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
+                self.power_items = power::items_with_last(
+                    power::hibernate_offered(),
+                    power::switch_user_offered(),
+                    super::power_memory::remembered(),
+                );
                 self.power_hi = 1;
                 self.set_power(PowerMenu::Open, window, cx);
             }
@@ -687,7 +691,9 @@ impl MenuView {
     fn run_power(&mut self, step: PowerStep, cx: &mut Context<Self>) {
         if let PowerStep::Run(action) = step {
             rf_win::look::win::allow_any_foreground();
+            super::power_memory::mark(action);
             cx.background_spawn(async move {
+                super::power_memory::save(action);
                 if let Err(e) = power::perform(action) {
                     log::warn!("dock: power action failed: {e:#}");
                 }
@@ -697,8 +703,8 @@ impl MenuView {
         }
     }
 
-    /// A letter typed in the menu, as in Windows' Win+X menu: a row's access key chooses that row, and in the power submenu an
-    /// action's key chooses that action (its confirmation, when that is on, still asks).
+    /// A letter typed in the menu, as in Windows' Win+X menu: a row's access key chooses that row, in the power submenu an
+    /// action's key chooses that action (its confirmation, when that is on, still asks), and in the question Y answers yes and N no.
     fn letter(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
         if !self.live() {
             return;
@@ -714,7 +720,11 @@ impl MenuView {
                     self.choose_power(action, window, cx);
                 }
             }
-            PowerMenu::Confirming(_) => {}
+            PowerMenu::Confirming(_) => {
+                if let Some(yes) = power::answer_key(key) {
+                    self.answer_power(yes, window, cx);
+                }
+            }
         }
     }
 

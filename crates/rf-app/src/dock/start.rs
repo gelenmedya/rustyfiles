@@ -14,7 +14,8 @@
 //!   over a pipe: `search_pipe`). Local rows appear within a frame of the keystroke; the files arrive after them without moving the row
 //!   the user is on (`search.rs`).
 //! * Bottom: the user's account picture and name, the gear (Windows' Settings) and the power button (Kilitle, Uyku, Oturumu kapat,
-//!   Yeniden başlat, Bilgisayarı kapat; the last two ask "Emin misiniz?" first, in the panel). (In the grown panel they are the header.)
+//!   Yeniden başlat, Bilgisayarı kapat, with the action used last first; the last two ask "Emin misiniz?" first, in the panel, where
+//!   Y answers yes and N no). (In the grown panel they are the header.)
 //!
 //! Keyboard: typing goes to the field wherever the pointer was last clicked; the arrows move through the grid, the recommended entries
 //! and the list (or the results), Page Up and Page Down turn the grid's pages, Tab goes field, Tümü (Geri), gear, power; Enter starts
@@ -1564,7 +1565,8 @@ impl StartView {
         let before = self.power;
         self.power = menu;
         if menu == PowerMenu::Open && before == PowerMenu::Closed {
-            self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
+            self.power_items =
+                power::items_with_last(power::hibernate_offered(), power::switch_user_offered(), super::power_memory::remembered());
         }
         if matches!(menu, PowerMenu::Confirming(_)) {
             if before != menu {
@@ -1611,7 +1613,15 @@ impl StartView {
     fn run_power(&mut self, step: PowerStep, cx: &mut Context<Self>) {
         if let PowerStep::Run(action) = step {
             // the real call, and only here: the user's click (or Enter) on the item, after the question where it has one
-            self.run_then_close(|_| t!("Bu işlem yapılamadı. Yeniden deneyin.").to_string(), move || power::perform(action), cx);
+            super::power_memory::mark(action);
+            self.run_then_close(
+                |_| t!("Bu işlem yapılamadı. Yeniden deneyin.").to_string(),
+                move || {
+                    super::power_memory::save(action);
+                    power::perform(action)
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -1691,7 +1701,7 @@ impl StartView {
                         self.choose_power(action, cx);
                     }
                 }
-                // the question: the keyboard starts on "Hayır"; Enter answers what it is on
+                // the question: the keyboard starts on "Hayır"; Enter answers what it is on; Y answers yes and N no
                 (PowerMenu::Confirming(_), "left" | "right" | "tab") => {
                     self.confirm_yes = !self.confirm_yes;
                     cx.stop_propagation();
@@ -1700,6 +1710,12 @@ impl StartView {
                 (PowerMenu::Confirming(_), "enter") => {
                     cx.stop_propagation();
                     self.answer_power(self.confirm_yes, cx);
+                }
+                (PowerMenu::Confirming(_), key) if !m.control && !m.alt && !m.platform => {
+                    if let Some(yes) = power::answer_key(key) {
+                        cx.stop_propagation();
+                        self.answer_power(yes, cx);
+                    }
                 }
                 _ => {}
             }

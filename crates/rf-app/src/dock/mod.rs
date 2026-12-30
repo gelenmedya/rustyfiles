@@ -91,6 +91,7 @@ pub(crate) mod parts_status;
 mod panel;
 pub(crate) use panel::panel_theme;
 pub(crate) mod panel_parts;
+mod power_memory;
 pub(crate) mod plan;
 pub(crate) mod popup_win;
 mod recent_apps;
@@ -162,6 +163,7 @@ pub fn acquire() -> Option<(rf_win::single_instance::InstanceGuard, UnboundedRec
 
 /// Runs the dock in this (already started) application: opens the islands and keeps them up to date until told to stop.
 pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
+    power_memory::preload(cx);
     host::run(messages, cx);
 }
 

@@ -34,12 +34,53 @@ impl Action {
     pub fn needs_confirmation(self) -> bool {
         matches!(self, Action::Restart | Action::Shutdown)
     }
+
+    /// The stable name of this action in the file that remembers the one used last.
+    pub fn key(self) -> &'static str {
+        match self {
+            Action::Lock => "lock",
+            Action::Sleep => "sleep",
+            Action::Hibernate => "hibernate",
+            Action::SwitchUser => "switch_user",
+            Action::SignOut => "sign_out",
+            Action::Restart => "restart",
+            Action::Shutdown => "shutdown",
+        }
+    }
+
+    /// The action named by [`Action::key`], or `None` for anything else.
+    pub fn from_key(key: &str) -> Option<Action> {
+        Self::ALL.into_iter().find(|a| a.key() == key)
+    }
 }
 
 /// The items of the menu on this PC, top to bottom: Hibernate only when `hibernate` (see [`hibernate_offered`]), Switch user only when
 /// `switch_user` (see [`switch_user_offered`]).
 pub fn items(hibernate: bool, switch_user: bool) -> Vec<Action> {
     Action::ALL.into_iter().filter(|a| (hibernate || *a != Action::Hibernate) && (switch_user || *a != Action::SwitchUser)).collect()
+}
+
+/// The items as Windows' Alt+F4 box remembers its last choice: the action used last stands first, still offered, followed by the
+/// others in their usual order. A missing or unavailable last action leaves the usual order.
+pub fn items_with_last(hibernate: bool, switch_user: bool, last: Option<Action>) -> Vec<Action> {
+    let mut items = items(hibernate, switch_user);
+    if let Some(last) = last.and_then(|a| items.iter().position(|&x| x == a)) {
+        let action = items.remove(last);
+        items.insert(0, action);
+    }
+    items
+}
+
+/// The answer a letter key gives in the confirmation: `Some(true)` for Y, `Some(false)` for N (either case). Other keys are not
+/// answers.
+pub fn answer_key(key: &str) -> Option<bool> {
+    if key.eq_ignore_ascii_case("y") {
+        Some(true)
+    } else if key.eq_ignore_ascii_case("n") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Whether Windows itself offers Switch user here: not when the policy "Hide entry points for Fast User Switching" is on
@@ -411,6 +452,42 @@ mod tests {
         assert!(!Action::Hibernate.needs_confirmation(), "Windows' own Hibernate does not ask either");
         // read-only
         eprintln!("hibernate offered here: {}", hibernate_offered());
+    }
+
+    #[test]
+    fn the_last_used_action_stands_first_when_it_is_still_offered() {
+        let usual = items(true, true);
+        assert_eq!(items_with_last(true, true, None), usual);
+        for last in Action::ALL {
+            let mut want = vec![last];
+            want.extend(usual.iter().copied().filter(|&a| a != last));
+            assert_eq!(items_with_last(true, true, Some(last)), want, "{last:?}");
+        }
+        assert_eq!(
+            items_with_last(false, false, Some(Action::Hibernate)),
+            items(false, false),
+            "an unavailable action cannot be put first"
+        );
+        assert_eq!(items_with_last(false, false, Some(Action::Shutdown)).first(), Some(&Action::Shutdown));
+    }
+
+    #[test]
+    fn every_action_key_round_trips() {
+        for action in Action::ALL {
+            assert_eq!(Action::from_key(action.key()), Some(action));
+        }
+        assert_eq!(Action::from_key("other"), None);
+        assert_eq!(Action::from_key(""), None);
+    }
+
+    #[test]
+    fn y_means_yes_and_n_means_no_in_the_question() {
+        assert_eq!(answer_key("y"), Some(true));
+        assert_eq!(answer_key("Y"), Some(true));
+        assert_eq!(answer_key("n"), Some(false));
+        assert_eq!(answer_key("N"), Some(false));
+        assert_eq!(answer_key("enter"), None);
+        assert_eq!(answer_key("x"), None);
     }
 
     /// Issue 5826: Switch user, above Sign out as in Windows' own box, unless a policy hides it or the session is a remote one.
