@@ -44,7 +44,7 @@ pub fn register_host() {
 fn host_file(settings: &crate::settings::Settings, data: &Path, me: Option<&Path>) -> Value {
     let downloads = download_folder(settings).unwrap_or_else(|| data.to_path_buf());
     // (askFirst: a web download from a browser waits until rustyfiles has looked where it goes, see `before_start`)
-    json!({ "data": data, "downloads": downloads, "rustyfiles": me, "askFirst": settings.hd_ask_existing })
+    json!({ "data": data, "downloads": downloads, "rustyfiles": me, "askFirst": settings.hd_ask_existing || !settings.hd_categories.is_empty() })
 }
 
 /// [`register_host`] with the settings as they are NOW.
@@ -601,14 +601,25 @@ async fn ask_taken(q: AskTaken, cx: &mut gpui::AsyncApp) {
 /// Looks at a web download that was added paused before it starts, and starts it. `Ok(false)`: the user cancelled it. `ours`: it was
 /// added here, so when the add-on does not know the wait (an older one, or a download that goes on with an unfinished file) it is
 /// started here all the same, and one the user paused in the browser stays paused. Blocking.
-fn before_start(rpc: &Rpc, gid: &str, ours: bool, ask: Option<&futures::channel::mpsc::UnboundedSender<AskTaken>>, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+fn before_start(rpc: &Rpc, gid: &str, ours: bool, categories: &[crate::settings::HdCategory], ask: Option<&futures::channel::mpsc::UnboundedSender<AskTaken>>, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
     let v = rpc.call("aria2.tellStatus", vec![json!(gid)])?;
     let waits = v["status"] == "paused" && v["hdAwaitingDir"] == true;
-    if waits && let Some(ask) = ask {
+    if waits && (ask.is_some() || !categories.is_empty()) {
         // (the server says the name and the size; without an answer the link's own name is all there is, and nothing is asked)
         let v = rpc.call("hd.probe", vec![json!(gid)]).unwrap_or(v);
-        let there = v.pointer("/files/0/path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from);
-        if let Some(there) = there.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())) {
+        let mut there = v.pointer("/files/0/path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from);
+        let text = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or_default();
+        let link = text("/files/0/uris/0/uri");
+        let name = there.as_ref().and_then(|p| p.file_name()).map_or_else(|| label_of(link), |n| n.to_string_lossy().into_owned());
+        if let Some(folder) = crate::hd_categories::folder_for(categories, &name, &[link, text("/hdReferer")]) {
+            match rpc.call("aria2.changeOption", vec![json!(gid), json!({ "dir": folder.display().to_string() })]) {
+                Ok(_) => there = there.map(|p| folder.join(p.file_name().unwrap_or_default())),
+                // (a drive that is not there: it goes to the usual folder rather than nowhere)
+                Err(e) => log::warn!("hyperdownload: {}: {e}", folder.display()),
+            }
+        }
+        if let Some(ask) = ask
+            && let Some(there) = there.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())) {
             let (reply, answer) = std::sync::mpsc::channel();
             let size = v["totalLength"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
             let asked = ask.unbounded_send(AskTaken { there: there.clone(), size, reply }).is_ok();
@@ -772,9 +783,11 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
     .detach();
     let card_of_thread = card.clone();
     // (read here, on the interface thread: the download's own thread has no settings of its own)
-    let (notices, ask_existing) = {
+    let (notices, ask_existing, categories) = {
         let s = cx.global::<crate::settings::Settings>();
-        (s.hd_torrent_notices, s.hd_ask_existing)
+        // (a link pasted into a folder goes to that folder)
+        let usual = download_folder(s).is_some_and(|d| d == dir);
+        (s.hd_torrent_notices, s.hd_ask_existing, if usual { s.hd_categories.clone() } else { Vec::new() })
     };
     let (taken_tx, mut taken_rx) = futures::channel::mpsc::unbounded::<AskTaken>();
     cx.spawn(async move |cx| {
@@ -795,7 +808,7 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
                 Err(Unavailable::NoAnswer(e)) => anyhow::bail!("{e}"),
             };
             let mut options = json!({ "dir": dir.display().to_string() });
-            let looks_first = ask_existing && matches!(&source, Source::Link(u) if u.starts_with("http://") || u.starts_with("https://"));
+            let looks_first = (ask_existing || !categories.is_empty()) && matches!(&source, Source::Link(u) if u.starts_with("http://") || u.starts_with("https://"));
             if looks_first {
                 (options["pause"], options["hd-ask-dir"]) = (json!("true"), json!("true"));
             }
@@ -812,7 +825,7 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
             // (one from a browser may wait although the setting was switched off since: it is started then)
             if looks_first || matches!(source, Source::Follow(_)) {
                 let stop = || t.cancel.load(std::sync::atomic::Ordering::Relaxed);
-                match before_start(&rpc, &gid, looks_first, ask_existing.then_some(&taken_tx), &stop) {
+                match before_start(&rpc, &gid, looks_first, &categories, ask_existing.then_some(&taken_tx), &stop) {
                     Ok(true) => {}
                     Ok(false) => return Ok(false),
                     Err(e) if is_forgotten(&e) => return Ok(false),

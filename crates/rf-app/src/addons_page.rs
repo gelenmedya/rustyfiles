@@ -1488,6 +1488,7 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 Some(t!("Windows bildirimi gösterir: videoysa İzle düğmesiyle, bitince Klasörde göster ile")),
                 crate::settings_view::switch("hd-torrent-notices", p, notices, move |_, cx| crate::settings::update(cx, |s| s.hd_torrent_notices = !notices)),
             ));
+            out.extend(crate::hd_categories::cards(p, cx));
             let hd_ask_existing = cx.global::<crate::settings::Settings>().hd_ask_existing;
             out.push(card(
                 p,
