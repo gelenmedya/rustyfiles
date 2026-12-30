@@ -2500,7 +2500,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             set,
             "dock-calendar-clear",
             e.title,
-            Some(format!("{}\n\n{}", t!("Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır. Birden fazla takvim için her satıra bir adres yazın; etkinlikler aynı panelde birleştirilir."), t!("Bir takvimin rengini seçmek için adresinden sonra bir boşluk bırakıp rengi yazın, örneğin: #30D158"))),
+            Some(format!("{}\n\n{}\n\n{}", t!("Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır. Birden fazla takvim için her satıra bir adres yazın; etkinlikler aynı panelde birleştirilir."), t!("Bir takvimin rengini seçmek için adresinden sonra bir boşluk bırakıp rengi yazın, örneğin: #30D158"), t!("Parola isteyen bir takvim için adrese kullanıcı adını ekleyin (https://kullanici@sunucu/…) ve parolayı Windows Kimlik Bilgileri Yöneticisi'ne genel kimlik bilgisi olarak kaydedin; adı: rustyfiles:calendar:kullanici@sunucu"))),
             "https://calendar.google.com/calendar/ical/…/basic.ics".to_string(),
             true,
         ),

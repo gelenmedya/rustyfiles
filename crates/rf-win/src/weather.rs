@@ -211,6 +211,69 @@ fn host_and_port(authority: &str) -> Option<(&str, u16)> {
     }
 }
 
+/// `user@host[:port]` taken apart; `None` when no user is written. The last `@` divides them: a user name can be a mail address.
+/// `%40` and the like in the user name are read as the character.
+fn split_user(authority: &str) -> (Option<String>, &str) {
+    match authority.rsplit_once('@') {
+        Some((user, host)) => (Some(percent_decode(user)), host),
+        None => (None, authority),
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |at: usize| b.get(at).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The header line of HTTP Basic authentication (RFC 7617).
+fn basic_header(user: &str, password: &str) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::from("Authorization: Basic ");
+    for chunk in format!("{user}:{password}").as_bytes().chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &c)| n | u32::from(c) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { SET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// The password of a generic credential in Windows' Credential Manager, so that none is written into the settings file.
+fn stored_password(target: &str) -> Option<String> {
+    use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
+    let target = crate::wide::wide(target);
+    let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+    unsafe {
+        CredReadW(windows::core::PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found).ok()?;
+        let c = &*found;
+        // (Windows keeps a typed password as UTF-16 without an ending zero)
+        let password = if c.CredentialBlob.is_null() {
+            None
+        } else {
+            let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+            String::from_utf16(&units).ok()
+        };
+        CredFree(found as *const _);
+        password
+    }
+}
+
 /// A closed-on-drop WinHTTP handle.
 struct Handle(*mut std::ffi::c_void);
 
@@ -237,14 +300,26 @@ pub fn http_get(url: &str, timeout_ms: u32) -> anyhow::Result<String> {
 }
 
 /// [`http_get`] with a body of at most `max_body` bytes (a published calendar of several years is bigger than a forecast).
+/// An address with a user name (`https://user@host/...`) signs in with the password of the generic credential
+/// `rustyfiles:calendar:user@host` (a calendar that is not published, for example Nextcloud's).
 pub fn http_get_limited(url: &str, timeout_ms: u32, max_body: usize) -> anyhow::Result<String> {
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     };
     use windows::core::{PCWSTR, w};
-    let (host, path) = split_https(url).and_then(|(authority, path)| Some((host_and_port(authority)?, path))).ok_or_else(|| anyhow::anyhow!("the address is not a usable https:// one"))?; // (never the address itself in a log: a calendar's can hold its key)
-    let (host, port) = host;
+    let (authority, path) = split_https(url).ok_or_else(|| anyhow::anyhow!("the address is not a usable https:// one"))?; // (never the address itself in a log: a calendar's can hold its key)
+    let (user, authority) = split_user(authority);
+    let (host, port) = host_and_port(authority).ok_or_else(|| anyhow::anyhow!("the address is not a usable https:// one"))?;
+    let header: Option<Vec<u16>> = match &user {
+        Some(user) => {
+            let password = stored_password(&format!("rustyfiles:calendar:{user}@{authority}"))
+                .ok_or_else(|| anyhow::anyhow!("no password for {host} in Windows' Credential Manager"))?;
+            Some(basic_header(user, &password).encode_utf16().collect())
+        }
+        None => None,
+    };
     let (host_w, path_w) = (crate::wide::wide(host), crate::wide::wide(path));
     let started = std::time::Instant::now();
     unsafe {
@@ -262,7 +337,11 @@ pub fn http_get_limited(url: &str, timeout_ms: u32, max_body: usize) -> anyhow::
             WinHttpOpenRequest(connection.0, w!("GET"), PCWSTR(path_w.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE),
             "WinHttpOpenRequest",
         )?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
+        if header.is_some() {
+            // the password goes to the written host only: a redirect could carry the header elsewhere
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        }
+        WinHttpSendRequest(request.0, header.as_deref(), None, 0, 0, 0)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let mut status = 0u32;
         let mut len = size_of::<u32>() as u32;
@@ -594,5 +673,24 @@ mod tests {
         assert_eq!(o(-40.0).text_in(true), "-40°");
         assert_eq!(o(20.0).text_in(true), "68°");
         assert_eq!(o(-17.8).text_in(true), "0°");
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::{basic_header, split_user};
+
+    #[test]
+    fn a_user_name_is_taken_from_the_address() {
+        assert_eq!(split_user("cloud.example:8443"), (None, "cloud.example:8443"));
+        assert_eq!(split_user("anna@cloud.example"), (Some("anna".into()), "cloud.example"));
+        assert_eq!(split_user("anna%40mail.example@cloud.example"), (Some("anna@mail.example".into()), "cloud.example"));
+    }
+
+    #[test]
+    fn the_header_is_as_rfc_7617_writes_it() {
+        assert_eq!(basic_header("Aladdin", "open sesame"), "Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+        assert_eq!(basic_header("a", "b"), "Authorization: Basic YTpi");
+        assert_eq!(basic_header("a", "bc"), "Authorization: Basic YTpiYw==");
     }
 }
