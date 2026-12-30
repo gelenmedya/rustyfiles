@@ -483,11 +483,45 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
         );
     }
 
-    let accent = if v.paused { p.text_tertiary } else { p.accent };
-    let pct = v.frac.map(|f| crate::i18n::pct(f * 100.0)).unwrap_or_default();
-    let speed = v.pace.speed.filter(|s| *s >= 1.0 && fit.speed).map(speed_text);
-    let eta = v.pace.eta_secs.filter(|_| fit.eta).map(eta_text);
-    let text = if v.paused { format!("{} · {}", v.words, t!("Duraklatıldı")) } else { v.words.clone() };
+    // When multiple operations run together, aggregate progress, speed and ETA across all running items
+    // instead of displaying just one item's numbers beside a "+N" chip.
+    let (agg_frac, agg_speed, agg_eta, agg_paused, agg_text) = if others > 0 {
+        let running: Vec<&OpView> = views.iter().filter(|x| x.phase == OpPhase::Running).collect();
+        let all_paused = !running.is_empty() && running.iter().all(|x| x.paused);
+        let all_have_bytes = !running.is_empty() && running.iter().all(|x| x.bytes.is_some());
+        let (done_sum, total_sum) = running.iter().fold((0u64, 0u64), |(d, tot), x| match x.bytes {
+            Some((xd, xt)) => (d.saturating_add(xd.min(xt)), tot.saturating_add(xt)),
+            None => (d, tot),
+        });
+        let speed_sum: f64 = running
+            .iter()
+            .filter(|x| !x.paused)
+            .filter_map(|x| x.pace.speed)
+            .filter(|s| *s >= 1.0 && s.is_finite())
+            .sum();
+        let frac = if all_have_bytes && total_sum > 0 {
+            Some((done_sum.min(total_sum) as f64 / total_sum as f64) as f32)
+        } else {
+            v.frac
+        };
+        let speed = (!all_paused && speed_sum >= 1.0).then_some(speed_sum);
+        let eta = if all_have_bytes && total_sum > done_sum {
+            speed.and_then(|sp| xfer::eta_secs(total_sum - done_sum, Some(sp)))
+        } else {
+            None
+        };
+        let label = format!("{} {} · {}", running.len(), t!("öğe"), v.words);
+        let text = if all_paused { format!("{label} · {}", t!("Duraklatıldı")) } else { label };
+        (frac, speed, eta, all_paused, text)
+    } else {
+        let text = if v.paused { format!("{} · {}", v.words, t!("Duraklatıldı")) } else { v.words.clone() };
+        (v.frac, v.pace.speed.filter(|s| *s >= 1.0), v.pace.eta_secs, v.paused, text)
+    };
+    let accent = if agg_paused { p.text_tertiary } else { p.accent };
+    let pct = agg_frac.map(|f| crate::i18n::pct(f * 100.0)).unwrap_or_default();
+    let speed = agg_speed.filter(|_| fit.speed).map(speed_text);
+    let eta = agg_eta.filter(|_| fit.eta).map(eta_text);
+    let text = agg_text;
     let pause = {
         let ops = ops.clone();
         icon_button(
@@ -532,7 +566,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
             .child(
                 main(t!("Durum Merkezi").to_string())
                     .when(fit.text, |d| d.child(words(text, p.text)))
-                    .child(bar(p, v.frac, accent, Some(96.)))
+                    .child(bar(p, agg_frac, accent, Some(96.)))
                     .child(div().w(px(36.)).flex_shrink_0().text_right().text_color(p.text).child(pct))
                     // (fixed widths: the speed and the time change every moment, and the strip must not shake)
                     .children(speed.map(|s| div().w(px(xfer::SPEED_W)).flex_shrink_0().text_right().whitespace_nowrap().child(s)))
