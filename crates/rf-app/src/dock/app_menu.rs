@@ -450,6 +450,8 @@ impl MenuView {
         };
         // rustyfiles' Start: the app's pin there too, when Start is ours and the app is in its "All apps" (issue 174)
         let fixed = model::with_start_row(fixed, super::start::dock_pin_state(&app, cx));
+        let is_recent = !app.pinned && windows.is_empty() && super::recent_apps::contains(&app.key);
+        let fixed = model::with_recent_row(fixed, is_recent);
         // with a dock on every monitor: the pin can be this screen's only (the dock that was clicked is the active one by now)
         let mon = host::active(cx);
         let fixed = model::with_screen_row(fixed, host::middle_island_on(mon, cx).and_then(|m| m.read(cx).pin_screen(&app, cx)));
@@ -597,17 +599,25 @@ impl MenuView {
             }
             RowId::Fixed(Fixed::Open) => super::actions::middle_click_app(&a.app, super::open_here::wish(a.mon, &a.app, cx)),
             RowId::Fixed(Fixed::RunAsAdmin) => {
-                if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {
-                    // Windows shows its consent prompt: the user asked for it with this row. (A shortcut brings its arguments
-                    // along; a bare program is started without any.)
-                    std::thread::spawn(move || {
-                        if let Err(e) = rf_win::dock::startapps::launch_file_as_admin(&file)
-                            && !rf_win::dock::startapps::is_cancelled(&e)
-                        {
-                            log::warn!("dock: starting as administrator failed: {e:#}");
-                        }
-                    });
-                }
+                // Windows shows its consent prompt: the user asked for it with this row. (A shortcut brings its arguments
+                // along; a bare program is started without any; a packaged app like Notepad goes through its place in
+                // "All apps", issue 8108.)
+                let launch = a.app.launch.clone();
+                std::thread::spawn(move || {
+                    let started = match &launch {
+                        Some(rf_win::dock::Launch::Packaged(id)) => rf_win::dock::startapps::launch_packaged_as_admin(id),
+                        Some(l) => match l.file() {
+                            Some(file) => rf_win::dock::startapps::launch_file_as_admin(file),
+                            None => return,
+                        },
+                        None => return,
+                    };
+                    if let Err(e) = started
+                        && !rf_win::dock::startapps::is_cancelled(&e)
+                    {
+                        log::warn!("dock: starting as administrator failed: {e:#}");
+                    }
+                });
             }
             RowId::Fixed(Fixed::OpenLocation) => {
                 if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {
@@ -640,6 +650,7 @@ impl MenuView {
             RowId::Fixed(Fixed::PinEverywhere) => super::own_pins::set_pinned(a.app.clone(), true, cx),
             RowId::Fixed(Fixed::PinStart) => super::start::pin_dock_app(a.app.clone(), true, cx),
             RowId::Fixed(Fixed::UnpinStart) => super::start::pin_dock_app(a.app.clone(), false, cx),
+            RowId::Fixed(Fixed::RemoveRecent) => super::recent_apps::remove(&a.app.key, cx),
             RowId::Fixed(Fixed::MoveToMonitor(number)) => {
                 // (the window used last, as "close window" takes it; moving sends the program messages: never on the UI thread)
                 if let Some(w) = a.windows.first().copied() {
@@ -823,6 +834,7 @@ pub(super) fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
         Fixed::PinEverywhere => (Some(L::Pin), t!("Her ekrana sabitle").to_string()),
         Fixed::PinStart => (Some(L::Pin), t!("Başlat'a sabitle").to_string()),
         Fixed::UnpinStart => (Some(L::PinOff), t!("Başlat'tan kaldır").to_string()),
+        Fixed::RemoveRecent => (Some(L::X), t!("Son uygulamalardan kaldır").to_string()),
         Fixed::CloseWindow => (Some(L::X), t!("Pencereyi kapat").to_string()),
         Fixed::CloseAll(n) => (Some(L::X), format!("{} ({n})", t!("Tüm pencereleri kapat"))),
         Fixed::EndTask => (Some(L::CircleSlash), t!("Görevi sonlandır").to_string()),

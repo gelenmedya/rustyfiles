@@ -11,8 +11,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     CMF_ASYNCVERBSTATE, CMF_CANRENAME, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL, CMIC_MASK_PTINVOKE,
     CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, FOLDERVIEWMODE, FVTEXTTYPE, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3, IFolderView, IFolderView2,
-    IFolderView2_Impl, IFolderView_Impl, ILFindLastID, IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList,
-    SHCreateShellItemArrayFromShellItem, SHParseDisplayName, SORTCOLUMN, SORTDIRECTION, SORT_ASCENDING, SORT_DESCENDING, SVGIO_SELECTION, SVGIO_TYPE_MASK, _SVGIO,
+    FOLDERID_Desktop, IFolderView2_Impl, IFolderView_Impl, ILFindLastID, IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList,
+    SHCreateShellItemArrayFromShellItem, SHGetDesktopFolder, SHGetKnownFolderIDList, SHParseDisplayName, SORTCOLUMN, SORTDIRECTION, SORT_ASCENDING, SORT_DESCENDING, SVGIO_SELECTION, SVGIO_TYPE_MASK, _SVGIO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetForegroundWindow, GetWindowThreadProcessId, HMENU, InsertMenuW, IsWindowVisible,
@@ -57,6 +57,10 @@ pub struct ExtraItem {
     pub enabled: bool,
 }
 
+/// Folder background commands that Windows also offers under New (issue 7936).
+pub const MENU_NEW_FOLDER: u32 = 5;
+pub const MENU_NEW_TEXT: u32 = 6;
+
 /// A row of a submenu of our own ([`ExtraSub`]).
 #[derive(Debug, Clone)]
 pub enum SubRow {
@@ -84,6 +88,10 @@ pub struct ExtraSub {
     pub rows: Vec<SubRow>,
 }
 
+/// A caller-supplied predicate for the shell's visible row labels. The app supplies its own
+/// command-key normalization; rf-win does not know about the app's settings.
+pub type HiddenLabelFilter = dyn Fn(&str) -> bool + Send;
+
 const EXTRA_BASE: u32 = 0x9000;
 
 pub(crate) struct Pidl(pub(crate) *mut ITEMIDLIST);
@@ -96,6 +104,7 @@ impl Drop for Pidl {
 }
 
 pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
+    crate::fileops::refuse_look_alike(path)?;
     let w = crate::wide::shell_name(path);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     match unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None) } {
@@ -423,9 +432,25 @@ impl Drop for AttachedSite {
     }
 }
 
+/// The desktop itself, which is the root of everything the shell shows, and not the folder its files are in.
+pub(crate) fn desktop_root() -> anyhow::Result<Pidl> {
+    Ok(Pidl(unsafe { SHGetKnownFolderIDList(&FOLDERID_Desktop, 0, None)? }))
+}
+
 fn menu_for_background(owner: HWND, dir: &Path) -> anyhow::Result<(IContextMenu, Option<AttachedSite>)> {
     let pidl = parse(dir)?;
     let sf: IShellFolder = unsafe { SHBindToObject(None, pidl.0, None)? };
+    background_menu_of(owner, pidl, sf)
+}
+
+/// The menu of the empty desktop. WHY not [`menu_for_background`] with the desktop's folder: some programs put their row only on the
+/// desktop and look at what the menu is for. For the folder, NVIDIA App stayed away (issue 6696); measured with the same extensions,
+/// Windows gives its row for the root and not for the folder.
+fn menu_for_desktop(owner: HWND) -> anyhow::Result<(IContextMenu, Option<AttachedSite>)> {
+    background_menu_of(owner, desktop_root()?, unsafe { SHGetDesktopFolder()? })
+}
+
+fn background_menu_of(owner: HWND, pidl: Pidl, sf: IShellFolder) -> anyhow::Result<(IContextMenu, Option<AttachedSite>)> {
     let cm: IContextMenu = unsafe { sf.CreateViewObject(owner)? };
     let mut attached = None;
     if let Ok(item) = unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0) }
@@ -446,11 +471,12 @@ pub fn show_for_items(
     screen: (i32, i32),
     extended: bool,
     extra: &[ExtraItem],
+    hidden: Option<&HiddenLabelFilter>,
 ) -> anyhow::Result<MenuOutcome> {
     let target = ShellTarget::Items(items.to_vec());
     let watch = crate::menuskip::watch(&target);
     let cm = menu_for_items(owner, items)?;
-    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), items, screen, extended, true, extra, &[])
+    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), items, screen, extended, Place::Items, extra, &[], hidden)
 }
 
 /// Menu for one item (used by the sidebar).
@@ -460,12 +486,13 @@ pub fn show_for_one(
     screen: (i32, i32),
     extended: bool,
     extra: &[ExtraItem],
+    hidden: Option<&HiddenLabelFilter>,
 ) -> anyhow::Result<MenuOutcome> {
     let target = ShellTarget::One(item.to_path_buf());
     let watch = crate::menuskip::watch(&target);
     let cm = menu_for_one(owner, item)?;
     // no inline rename from the sidebar
-    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, &[])
+    run_menu(owner, &cm, watch, working_dir(&target).as_deref(), &[item.to_path_buf()], screen, extended, Place::Other, extra, &[], hidden)
 }
 
 /// Background (empty space) menu of a folder.
@@ -475,8 +502,9 @@ pub fn show_for_background(
     screen: (i32, i32),
     extended: bool,
     extra: &[ExtraItem],
+    hidden: Option<&HiddenLabelFilter>,
 ) -> anyhow::Result<MenuOutcome> {
-    show_for_background_with(owner, dir, screen, extended, extra, &[])
+    show_for_background_with(owner, dir, screen, extended, extra, &[], hidden)
 }
 
 /// [`show_for_background`] with submenus of our own at the top.
@@ -487,10 +515,26 @@ pub fn show_for_background_with(
     extended: bool,
     extra: &[ExtraItem],
     subs: &[ExtraSub],
+    hidden: Option<&HiddenLabelFilter>,
 ) -> anyhow::Result<MenuOutcome> {
     let watch = crate::menuskip::watch(&ShellTarget::Background(dir.to_path_buf()));
     let (cm, _site) = menu_for_background(owner, dir)?;
-    run_menu(owner, &cm, watch, Some(dir), &[], screen, extended, false, extra, subs)
+    run_menu(owner, &cm, watch, Some(dir), &[], screen, extended, Place::Other, extra, subs, hidden)
+}
+
+/// The empty desktop's classic menu, with rows and submenus of our own at the top; `dir` is the folder its commands run in.
+pub fn show_for_desktop(
+    owner: HWND,
+    dir: &Path,
+    screen: (i32, i32),
+    extended: bool,
+    extra: &[ExtraItem],
+    subs: &[ExtraSub],
+    hidden: Option<&HiddenLabelFilter>,
+) -> anyhow::Result<MenuOutcome> {
+    let watch = crate::menuskip::watch(&ShellTarget::Desktop(dir.to_path_buf()));
+    let (cm, _site) = menu_for_desktop(owner)?;
+    run_menu(owner, &cm, watch, Some(dir), &[], screen, extended, Place::Desktop, extra, subs, hidden)
 }
 
 // ---------- the shell menu as data (rendered by the app's own Fluent menu) ----------
@@ -504,6 +548,8 @@ pub enum ShellTarget {
     One(PathBuf),
     /// The empty area of a folder.
     Background(PathBuf),
+    /// The empty desktop, with the folder its files are in ([`menu_for_desktop`]).
+    Desktop(PathBuf),
 }
 
 /// A menu bitmap as top-down BGRA rows (premultiplied, as the shell hands them out).
@@ -626,7 +672,7 @@ fn working_dir(target: &ShellTarget) -> Option<PathBuf> {
         },
         // (a drive root has no parent and is its own folder: metadata says so, as for any folder)
         ShellTarget::One(item) => one(item),
-        ShellTarget::Background(dir) => Some(dir.clone()),
+        ShellTarget::Background(dir) | ShellTarget::Desktop(dir) => Some(dir.clone()),
     }
 }
 
@@ -639,7 +685,7 @@ fn open_with_ext(target: &ShellTarget) -> Option<String> {
             items.iter().all(|p| ext(p).as_ref() == Some(&first)).then_some(first)
         }
         ShellTarget::One(item) => ext(item),
-        ShellTarget::Background(_) => None,
+        ShellTarget::Background(_) | ShellTarget::Desktop(_) => None,
     }
 }
 
@@ -719,13 +765,17 @@ fn unplate_app_icons(items: &mut [ShellItem], ext: &str) {
     }
 }
 
-fn context_menu_for(owner: HWND, target: &ShellTarget) -> anyhow::Result<(IContextMenu, bool, Option<AttachedSite>)> {
+fn context_menu_for(owner: HWND, target: &ShellTarget) -> anyhow::Result<(IContextMenu, Place, Option<AttachedSite>)> {
     Ok(match target {
-        ShellTarget::Items(items) => (menu_for_items(owner, items)?, true, None),
-        ShellTarget::One(item) => (menu_for_one(owner, item)?, false, None),
+        ShellTarget::Items(items) => (menu_for_items(owner, items)?, Place::Items, None),
+        ShellTarget::One(item) => (menu_for_one(owner, item)?, Place::Other, None),
         ShellTarget::Background(dir) => {
             let (cm, site) = menu_for_background(owner, dir)?;
-            (cm, false, site)
+            (cm, Place::Other, site)
+        }
+        ShellTarget::Desktop(_) => {
+            let (cm, site) = menu_for_desktop(owner)?;
+            (cm, Place::Desktop, site)
         }
     })
 }
@@ -851,17 +901,34 @@ fn trim_separators(items: &mut Vec<ShellItem>) {
     }
 }
 
+/// What a menu is opened on, as far as its flags go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Items of a file list, which can be renamed there.
+    Items,
+    /// A single item without a rename box (the sidebar), or a folder's empty area.
+    Other,
+    /// The empty desktop.
+    Desktop,
+}
+
 /// Flags for `IContextMenu::QueryContextMenu`.
 ///
 /// `CMF_ASYNCVERBSTATE` is only passed on Windows 11: Explorer asks for it so Windows omits commands registered for Windows 11's
 /// new menu (e.g. Bandizip's "Bandizip >" over its own classic rows). On Windows 10 there is no new menu, so omitting the flag
 /// lets `DefContextMenu` compute `IExplorerCommand` states synchronously without putting items in greyed out first.
-fn query_flags(can_rename: bool, extended: bool, is_win11: bool) -> u32 {
-    let mut flags = CMF_NORMAL | CMF_EXPLORE;
+///
+/// `CMF_EXPLORE` says the menu is for a window that shows folders. The desktop is not one, and Explorer's own desktop menu is asked
+/// without it: with it NVIDIA App leaves its row out (issue 6696, measured with every other flag the same).
+fn query_flags(place: Place, extended: bool, is_win11: bool) -> u32 {
+    let mut flags = CMF_NORMAL;
+    if place != Place::Desktop {
+        flags |= CMF_EXPLORE;
+    }
     if is_win11 {
         flags |= CMF_ASYNCVERBSTATE;
     }
-    if can_rename {
+    if place == Place::Items {
         flags |= CMF_CANRENAME;
     }
     if extended {
@@ -872,11 +939,11 @@ fn query_flags(can_rename: bool, extended: bool, is_win11: bool) -> u32 {
 
 fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
     let _watch = crate::menuskip::watch(target);
-    let (cm, can_rename, site) = context_menu_for(owner, target)?;
+    let (cm, place, site) = context_menu_for(owner, target)?;
     unsafe {
         let hmenu = CreatePopupMenu()?;
         let is_win11 = crate::osver::is_win11();
-        let flags = query_flags(can_rename, extended, is_win11);
+        let flags = query_flags(place, extended, is_win11);
         if let Err(e) = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags).ok() {
             let _ = DestroyMenu(hmenu);
             return Err(e.into());
@@ -924,7 +991,8 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
     let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };
-    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false);
+    // (a row of New in the app's own menu, "Word document": the caller opens the new file's rename box, as for a text file, issue 7966)
+    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false, true);
     drop(s);
     crate::extpin::pin_loaded();
     r
@@ -933,6 +1001,19 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
 /// Drops the live session `session` (menu closed without choosing a shell command).
 pub fn release(session: u64) {
     drop(take_session(session));
+}
+
+/// Whether a verb starts something Windows asks permission for (UAC): "Run as administrator" and the installers' own rows. Pure.
+fn asks_permission(verb: &str) -> bool {
+    ["runas", "runasuser", "install", "repair", "uninstall"].iter().any(|v| v.eq_ignore_ascii_case(verb.trim()))
+}
+
+/// The window a command is run in the name of. `owner` is the shell thread's hidden window, and a permission question asked for a
+/// window that is not in front opens minimized (see `shell::asking_window`; Discord, 1.3.5-beta.3: "Run as administrator" from a
+/// folder), so those commands name the window in front.
+fn asker(owner: HWND, verb: &str) -> HWND {
+    let front = if asks_permission(verb) { crate::shell::asking_window() } else { HWND::default() };
+    if front.is_invalid() { owner } else { front }
 }
 
 /// Invokes a canonical verb ("properties", "Windows.ModernShare", "openas"…) on `target`
@@ -951,7 +1032,7 @@ pub fn invoke_verb(owner: HWND, target: &ShellTarget, verb: &str, screen: (i32, 
         let info = CMINVOKECOMMANDINFOEX {
             cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-            hwnd: owner,
+            hwnd: asker(owner, verb),
             lpDirectory: dir_a.as_ref().map_or(PCSTR::null(), |d| PCSTR(d.as_ptr() as *const u8)),
             lpDirectoryW: dir_w.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
             lpVerb: PCSTR(verb_a.as_ptr() as *const u8),
@@ -1005,7 +1086,7 @@ fn invoke_default_on(owner: HWND, cm: &IContextMenu, dir: Option<&Path>) -> anyh
         let r = if id == u32::MAX || id == 0 {
             Err(anyhow::anyhow!("the shell menu has no default command"))
         } else {
-            invoke_offset(owner, cm, dir, &[], id - 1, (0, 0), false).map(|_| ())
+            invoke_offset(owner, cm, dir, &[], id - 1, (0, 0), false, false).map(|_| ())
         };
         let _ = DestroyMenu(hmenu);
         crate::extpin::pin_loaded();
@@ -1048,7 +1129,7 @@ fn target_items(target: &ShellTarget) -> Vec<PathBuf> {
     match target {
         ShellTarget::Items(v) => v.clone(),
         ShellTarget::One(p) => vec![p.clone()],
-        ShellTarget::Background(_) => Vec::new(),
+        ShellTarget::Background(_) | ShellTarget::Desktop(_) => Vec::new(),
     }
 }
 
@@ -1082,11 +1163,11 @@ fn new_folder_is_ours(verb: &str, items: &[PathBuf], own_rows: bool) -> bool {
 }
 
 /// The extension of the file a command makes when it is an item of the shell's New menu that makes a file, chosen in a folder's menu
-/// that the app added its own rows to (as [`new_folder_is_ours`]). Windows gives those items the extension as their verb (".txt",
+/// whose caller wants to know the new file (`tell`): the app's own menu, or Windows' with the app's rows added to it. Windows gives those items the extension as their verb (".txt",
 /// ".docx"; the folder and the shortcut wizard are "NewFolder" and "NewLink"; measured on Windows 11 26300).
-fn new_file_ext<'a>(verb: &'a str, items: &[PathBuf], own_rows: bool) -> Option<&'a str> {
+fn new_file_ext<'a>(verb: &'a str, items: &[PathBuf], tell: bool) -> Option<&'a str> {
     let ext = verb.strip_prefix('.')?;
-    (own_rows && items.is_empty() && !ext.is_empty() && !ext.contains(['.', '/', '\\'])).then_some(ext)
+    (tell && items.is_empty() && !ext.is_empty() && !ext.contains(['.', '/', '\\'])).then_some(ext)
 }
 
 /// The names of the files in `dir` that end in `.ext`, in any letter case (none when the folder cannot be read).
@@ -1114,7 +1195,7 @@ fn wallpaper_is_ours<'a>(verb: &str, items: &'a [PathBuf]) -> Option<&'a Path> {
     }
 }
 
-fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), own_rows: bool) -> anyhow::Result<MenuOutcome> {
+fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), own_rows: bool, tell_new_file: bool) -> anyhow::Result<MenuOutcome> {
     let verb = verb_of(cm, offset as usize);
     if verb.eq_ignore_ascii_case("rename") {
         return Ok(MenuOutcome::Rename);
@@ -1144,7 +1225,7 @@ fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[Pa
         lpDirectoryW: dir_w.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
         fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-        hwnd: owner,
+        hwnd: asker(owner, &verb),
         lpVerb: PCSTR(offset as usize as *const u8),
         lpVerbW: PCWSTR(offset as usize as *const u16),
         nShow: SW_SHOWNORMAL.0,
@@ -1153,7 +1234,7 @@ fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[Pa
     };
     // A New item that makes a file: the names before the command, to find the file it makes. Windows makes it before InvokeCommand
     // returns (measured), and names it in the user's language ("New Text Document.txt", "... (2).txt"), so it is found, not guessed.
-    let new_file = dir.zip(new_file_ext(&verb, items, own_rows)).map(|(d, ext)| (d, ext.to_owned(), names_with_ext(d, ext)));
+    let new_file = dir.zip(new_file_ext(&verb, items, tell_new_file)).map(|(d, ext)| (d, ext.to_owned(), names_with_ext(d, ext)));
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }?;
     if let Some((d, ext, before)) = new_file
         && let Some(name) = made_file(&before, names_with_ext(d, &ext))
@@ -1180,7 +1261,7 @@ pub fn parse_label(raw: &str) -> (String, Option<String>, Option<char>) {
                 out.push('&');
             } else if mnemonic.is_none()
                 && let Some(&next) = chars.peek()
-                && next.is_alphanumeric()
+                && (next.is_alphanumeric() || next.is_ascii_punctuation())
             {
                 mnemonic = next.to_lowercase().next();
             }
@@ -1494,20 +1575,32 @@ fn run_menu(
     items: &[PathBuf],
     (x, y): (i32, i32),
     extended: bool,
-    can_rename: bool,
+    place: Place,
     extra: &[ExtraItem],
     subs: &[ExtraSub],
+    hidden: Option<&HiddenLabelFilter>,
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
-        let flags = query_flags(can_rename, extended, crate::osver::is_win11());
+        let flags = query_flags(place, extended, crate::osver::is_win11());
         if let Err(e) = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags).ok() {
             let _ = DestroyMenu(hmenu);
             return Err(e.into());
         }
         // (Windows has answered: from here the menu waits for the user)
         drop(watch);
-        insert_extras(hmenu, extra);
+        // (among our own rows on the desktop already)
+        if place == Place::Desktop {
+            remove_verbs(hmenu, cm, |v| v.eq_ignore_ascii_case("display") || v.eq_ignore_ascii_case("personalize"));
+        }
+        // Unlike the Fluent menu, the native IContextMenu rows are still raw HMENU entries here.
+        // Apply the same user-hidden labels before adding our own rows. We do not alter any command
+        // IDs, so the shell still receives the offset it assigned in QueryContextMenu.
+        if let Some(hide) = hidden {
+            remove_hidden_labels(hmenu, hide);
+        }
+        let has_new = items.is_empty() && place == Place::Other && !extra.is_empty() && has_new_submenu(hmenu, |offset| verb_of(cm, offset));
+        insert_extras(hmenu, extra, has_new);
         insert_subs(hmenu, subs);
         // inalterm chosen as rustyfiles' terminal: Windows Terminal's own "Open in Terminal" goes, our row (named inalterm) stays
         // (user, 2026-12-23: "the old context menu should not show Terminal when inalterm is the default, inalterm instead")
@@ -1548,7 +1641,7 @@ fn run_menu(
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
-            invoke_offset(owner, cm, dir, items, id - 1, (x, y), !extra.is_empty())
+            invoke_offset(owner, cm, dir, items, id - 1, (x, y), !extra.is_empty(), !extra.is_empty())
         };
         let _ = DestroyMenu(hmenu);
         // (submenus filled while it was open and the command itself may have loaded more)
@@ -1568,6 +1661,60 @@ pub fn extras_not_in(extra: &[ExtraItem], existing: &[String]) -> Vec<ExtraItem>
     extra.iter().filter(|it| !existing.contains(&plain_label(&it.label))).cloned().collect()
 }
 
+/// Windows fills New only when it opens. Its verb is already available, whatever the menu language (issue 7936).
+fn has_new_submenu(hmenu: HMENU, verb: impl Fn(usize) -> String) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_DISABLED, MIIM_ID, MIIM_STATE, MIIM_SUBMENU};
+    // SAFETY: the live menu belongs to this thread. Only the id, state and submenu handle are requested.
+    let n = unsafe { GetMenuItemCount(Some(hmenu)) };
+    (0..n).any(|i| {
+        let mut row = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_ID | MIIM_STATE | MIIM_SUBMENU,
+            ..Default::default()
+        };
+        unsafe { GetMenuItemInfoW(hmenu, i as u32, true, &mut row) }.is_ok()
+            && !row.hSubMenu.is_invalid()
+            && !row.fState.contains(MFS_DISABLED)
+            && (1..=0x7FFF).contains(&row.wID)
+            && verb((row.wID - 1) as usize).eq_ignore_ascii_case("New")
+    })
+}
+
+/// Remove only matching, readable top-level shell rows. Unnamed/owner-drawn rows and submenus
+/// without a readable caption stay intact rather than guessing what a handler meant.
+/// The hidden-command list is likewise populated from top-level rows in the Fluent menu.
+fn remove_hidden_labels(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, hide: &HiddenLabelFilter) {
+    use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetMenuItemCount, GetMenuStringW, MF_BYPOSITION};
+    let mut changed = false;
+    // SAFETY: the live menu belongs to this shell STA thread; reverse iteration keeps the other row
+    // positions stable. The returned command IDs and the surviving submenus are never rewritten.
+    unsafe {
+        let n = GetMenuItemCount(Some(hmenu)).max(0);
+        for pos in (0..n).rev() {
+            let mut buf = [0u16; 1024];
+            let len = GetMenuStringW(hmenu, pos as u32, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+            // Do not match a truncated label or an empty separator/owner-drawn item.
+            if len == 0 || len >= buf.len() - 1 {
+                continue;
+            }
+            if hide(&String::from_utf16_lossy(&buf[..len])) {
+                changed |= DeleteMenu(hmenu, pos as u32, MF_BYPOSITION).is_ok();
+            }
+        }
+        if changed {
+            // Removing a whole command group must not leave doubled or dangling separators.
+            let seps = separators_of(hmenu);
+            let first = seps.iter().position(|s| !s);
+            let last = seps.iter().rposition(|s| !s);
+            for (i, &sep) in seps.iter().enumerate().rev() {
+                if sep && (first.is_none_or(|f| i < f) || last.is_none_or(|l| i > l) || (i > 0 && seps[i - 1])) {
+                    let _ = DeleteMenu(hmenu, i as u32, MF_BYPOSITION);
+                }
+            }
+        }
+    }
+}
+
 /// The words of every row of a menu, as [`plain_label`] gives them.
 fn labels_of(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Vec<String> {
     use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuStringW, MF_BYPOSITION};
@@ -1583,8 +1730,11 @@ fn labels_of(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Vec<Strin
 }
 
 /// Puts our own entries into Windows' menu (see [`extras_place`] for where), less those it already has (see [`extras_not_in`]).
-fn insert_extras(hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU, extra: &[ExtraItem]) {
-    let extra = extras_not_in(extra, &labels_of(hmenu));
+fn insert_extras(hmenu: HMENU, extra: &[ExtraItem], has_new: bool) {
+    let mut extra = extras_not_in(extra, &labels_of(hmenu));
+    if has_new {
+        extra.retain(|it| !matches!(it.id, MENU_NEW_FOLDER | MENU_NEW_TEXT));
+    }
     if extra.is_empty() {
         return;
     }
@@ -1721,7 +1871,60 @@ pub fn show_simple(owner: HWND, screen: (i32, i32), items: &[ExtraItem]) -> Opti
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn native_hidden_labels_keep_remaining_command_ids_and_clean_separators() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemID, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING};
+        use windows::core::PCWSTR;
+        // Real Win32 HMENU, no shell extension or file is invoked.
+        unsafe {
+            let menu = CreatePopupMenu().unwrap();
+            let rows = [
+                (0, ""), (10, "&Open"), (0, ""), (42, "MediaInfo"), (0, ""),
+                (77, "7-Zip"), (99, "MediaInfo details"), (0, ""), (0, ""),
+            ];
+            for (pos, (id, label)) in rows.into_iter().enumerate() {
+                let text = crate::wide::wide(label);
+                let flags = MF_BYPOSITION | if id == 0 { MF_SEPARATOR } else { MF_STRING };
+                InsertMenuW(menu, pos as u32, flags, id, PCWSTR(text.as_ptr())).unwrap();
+            }
+            super::remove_hidden_labels(menu, &|_| false);
+            assert_eq!(GetMenuItemCount(Some(menu)), rows.len() as i32);
+            super::remove_hidden_labels(menu, &|raw| raw == "MediaInfo");
+            assert_eq!(super::labels_of(menu), ["open", "", "7-zip", "mediainfo details"]);
+            assert_eq!(GetMenuItemID(menu, 0), 10);
+            assert_eq!(GetMenuItemID(menu, 2), 77);
+            assert_eq!(GetMenuItemID(menu, 3), 99);
+            super::remove_hidden_labels(menu, &|raw| raw == "MediaInfo");
+            assert_eq!(GetMenuItemCount(Some(menu)), 4);
+            DestroyMenu(menu).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_hidden_labels_remove_only_named_parent_submenu() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemID, InsertMenuW, MF_BYPOSITION, MF_POPUP, MF_STRING};
+        use windows::core::PCWSTR;
+        unsafe {
+            let menu = CreatePopupMenu().unwrap();
+            let sub = CreatePopupMenu().unwrap();
+            let label = crate::wide::wide("Tools");
+            InsertMenuW(menu, 0, MF_BYPOSITION | MF_POPUP, sub.0 as usize, PCWSTR(label.as_ptr())).unwrap();
+            let keep = crate::wide::wide("Open");
+            InsertMenuW(menu, 1, MF_BYPOSITION | MF_STRING, 20, PCWSTR(keep.as_ptr())).unwrap();
+            super::remove_hidden_labels(menu, &|raw| raw == "Tools");
+            assert_eq!(GetMenuItemCount(Some(menu)), 1);
+            assert_eq!(GetMenuItemID(menu, 0), 20);
+            DestroyMenu(menu).unwrap();
+        }
+    }
+
     /// Issue 2544: the shell's New > Folder is the app's only in a folder's menu (no items) where the app has rows of its own.
+    #[test]
+    fn only_the_commands_windows_asks_about_name_the_window_in_front() {
+        assert!(["runas", "RunAs", "runasuser", "install", "repair", "uninstall"].iter().all(|v| asks_permission(v)));
+        assert!(["", "open", "properties", "paste", "print", "Windows.ModernShare"].iter().all(|v| !asks_permission(v)));
+    }
+
     #[test]
     fn the_shells_new_folder_is_ours_only_in_a_folders_own_menu() {
         let none: [std::path::PathBuf; 0] = [];
@@ -1763,14 +1966,22 @@ mod tests {
 
     #[test]
     fn query_flags_uses_async_verb_state_only_on_win11() {
-        let win10 = super::query_flags(false, false, false);
+        let win10 = super::query_flags(super::Place::Other, false, false);
         assert_eq!(win10 & super::CMF_ASYNCVERBSTATE, 0);
         assert_ne!(win10 & super::CMF_EXPLORE, 0);
 
-        let win11 = super::query_flags(true, true, true);
+        let win11 = super::query_flags(super::Place::Items, true, true);
         assert_ne!(win11 & super::CMF_ASYNCVERBSTATE, 0);
         assert_ne!(win11 & super::CMF_CANRENAME, 0);
         assert_ne!(win11 & super::CMF_EXTENDEDVERBS, 0);
+    }
+
+    /// Issue 6696: with CMF_EXPLORE, NVIDIA App leaves its row out of the desktop's menu.
+    #[test]
+    fn the_desktop_is_not_asked_for_as_a_folder_window() {
+        let flags = super::query_flags(super::Place::Desktop, false, true);
+        assert_eq!(flags & (super::CMF_EXPLORE | super::CMF_CANRENAME), 0);
+        assert_ne!(flags & super::CMF_ASYNCVERBSTATE, 0);
     }
 
     #[test]
@@ -1809,6 +2020,57 @@ mod tests {
 
     use super::{ExtraItem, extras_not_in, plain_label};
 
+    #[test]
+    fn the_classic_menu_keeps_our_new_rows_only_without_a_usable_new_submenu() {
+        use windows::Win32::UI::WindowsAndMessaging::{InsertMenuItemW, MENUITEMINFOW, MFS_DISABLED, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU};
+        use windows::core::PWSTR;
+
+        let row = |id, label: &str| ExtraItem { id, label: label.into(), enabled: true };
+        let ours = [row(MENU_NEW_FOLDER, "Yeni klasör\tCtrl+Shift+N"), row(MENU_NEW_TEXT, "Yeni metin belgesi"), row(3, "Yolu kopyala")];
+        for (verb, submenu, enabled, hidden, keep) in [
+            ("NeW", true, true, false, false),
+            ("Other", true, true, false, true),
+            ("New", false, true, false, true),
+            ("New", true, false, false, true),
+            ("New", true, true, true, true),
+        ] {
+            // SAFETY: the menu owns the submenu. The label lives until both are destroyed.
+            unsafe {
+                let menu = CreatePopupMenu().unwrap();
+                let mut label = wide("新建(&W)");
+                let mut item = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_ID | MIIM_STATE | MIIM_STRING | MIIM_SUBMENU,
+                    dwTypeData: PWSTR(label.as_mut_ptr()),
+                    wID: 18,
+                    ..Default::default()
+                };
+                if submenu {
+                    item.hSubMenu = CreatePopupMenu().unwrap();
+                    // The placeholder Windows puts there until the submenu opens.
+                    InsertMenuW(item.hSubMenu, 0, MF_BYPOSITION | MF_STRING, 21, PCWSTR(label.as_ptr())).unwrap();
+                }
+                if !enabled {
+                    item.fState = MFS_DISABLED;
+                }
+                InsertMenuItemW(menu, 0, true, &item).unwrap();
+                if hidden {
+                    super::remove_hidden_labels(menu, &|raw| raw == "新建(&W)");
+                }
+                let has_new = has_new_submenu(menu, |offset| {
+                    assert_eq!(offset, 17);
+                    verb.into()
+                });
+                insert_extras(menu, &ours, has_new);
+                let labels = labels_of(menu);
+                DestroyMenu(menu).unwrap();
+                assert_eq!(labels.contains(&plain_label(&ours[0].label)), keep);
+                assert_eq!(labels.contains(&plain_label(&ours[1].label)), keep);
+                assert!(labels.contains(&plain_label(&ours[2].label)));
+            }
+        }
+    }
+
     /// Issue 446: Windows Terminal's "Open in &Terminal" is already in the menu, so ours ("Open in terminal") is not added again;
     /// the other rows are.
     #[test]
@@ -1835,6 +2097,8 @@ mod tests {
         assert_eq!(parse_label("Save && Close"), ("Save & Close".to_string(), None, None));
         assert_eq!(parse_label("Rock & Roll"), ("Rock  Roll".to_string(), None, None));
         assert_eq!(parse_label("Trailing&"), ("Trailing".to_string(), None, None));
+        // Punctuation can be an access key too. Issue 7219 is the backtick.
+        assert_eq!(parse_label("Tool(&`)"), ("Tool(`)".to_string(), None, Some('`')));
     }
 
     #[test]
@@ -1923,7 +2187,7 @@ mod tests {
                 InsertMenuW(hmenu, i as u32, f, i + 1, PCWSTR(w.as_ptr())).unwrap();
             }
             let extra = [ExtraItem { id: 1, label: "Copy path".into(), enabled: true }, ExtraItem { id: 2, label: "Tag...".into(), enabled: true }];
-            insert_extras(hmenu, &extra);
+            insert_extras(hmenu, &extra, false);
             assert_eq!(rows(hmenu), ["Install", "Repair", "Uninstall", "-", "Copy path", "Tag...", "-", "Open with", "-", "Properties"]);
             // the desktop's own submenus: above all of it, and not a second one of a name that is there already
             let row = |id, label: &str, mark| SubRow::Item { id, label: label.into(), enabled: true, mark };
@@ -2736,7 +3000,7 @@ mod background_cascading_menus {
                         }
                     }
                     let out = match txt {
-                        Some(id) => Some(super::invoke_offset(owner, &cm, Some(&dir), &[], id - 1, (0, 0), true)?),
+                        Some(id) => Some(super::invoke_offset(owner, &cm, Some(&dir), &[], id - 1, (0, 0), false, true)?),
                         None => None,
                     };
                     let _ = DestroyMenu(hmenu);

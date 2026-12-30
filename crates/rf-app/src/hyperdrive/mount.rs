@@ -363,7 +363,7 @@ fn drain(generation: u64, name: &str, cx: &mut App) {
                 }
             }
         }
-        if ok && !uncertain { crate::workspace::release_drive(letter, cx); }
+        if ok && !uncertain { crate::workspace::drive_gone(letter, cx); }
         changed(generation, cx);
     })));
     if id == 0 {
@@ -506,7 +506,7 @@ fn session_check(ending: bool) -> Option<String> {
         }
     }
     if total > 0 {
-        Some(t!("hyperdrive {n} dosya yüklüyor").replace("{n}", &total.to_string()))
+        Some(crate::organizer::plural(usize::try_from(total).unwrap_or(usize::MAX), t!("hyperdrive 1 dosya yüklüyor"), t!("hyperdrive {n} dosya yüklüyor")))
     } else if unknown {
         Some(t!("hyperdrive bekleyen yüklemeleri doğrulayamadı.").into())
     } else {
