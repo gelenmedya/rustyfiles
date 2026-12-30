@@ -287,6 +287,19 @@ fn next_data(from: &std::fs::File, at: u64) -> std::io::Result<Option<(u64, u64)
     }
 }
 
+/// Lets the new file share the blocks of the original, on a file system that can (Btrfs, XFS): the copy is there at once whatever its
+/// size, and takes space only for what is changed later. `cp` and other file managers do the same. `false`: copy the bytes.
+fn share_blocks(from: &std::fs::File, to: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a plain call on two files that stay open.
+    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) } == 0 {
+        return true;
+    }
+    // (one that stopped halfway leaves nothing behind)
+    let _ = to.set_len(0);
+    false
+}
+
 fn write_part(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &std::fs::Metadata, run: &mut Run, verify: Verify) -> std::io::Result<bool> {
     use std::io::{Seek, SeekFrom};
     let mut buf = vec![0u8; 1 << 20];
@@ -300,7 +313,21 @@ fn write_part(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &s
     let mut data_end: u64 = 0;
     let mut written: u64 = 0;
     let mut behind = WriteBehind::new();
-    loop {
+    if run.cancelled() {
+        return Ok(false);
+    }
+    let shared = share_blocks(&from, &to);
+    if shared {
+        copied = md.len();
+        run.drop_bytes(copied);
+        // (nothing went through the engine, but the file is still named, at once, and Cancel and Pause are still heard)
+        run.last_report = None;
+        run.add_chunk(0, src);
+        if run.cancelled() {
+            return Ok(false);
+        }
+    }
+    while !shared {
         if run.cancelled() {
             return Ok(false);
         }
@@ -964,6 +991,30 @@ mod tests {
         std::fs::File::create(d.join("new.img")).unwrap().set_len(5 << 20).unwrap();
         assert!(transfer(Transfer::Copy, &[d.join("new.img")], &d.join("out"), &tracker()).unwrap());
         assert!(std::fs::read(d.join("out/new.img")).unwrap() == vec![0u8; 5 << 20]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Where the temporary folder is on Btrfs or XFS the copy shares the blocks of the original until one of the two changes.
+    #[test]
+    fn a_copy_stays_as_it_is_when_the_original_changes() {
+        let d = scratch("shared");
+        std::fs::create_dir(d.join("out")).unwrap();
+        let old = vec![7u8; 3 << 20];
+        std::fs::write(d.join("film"), &old).unwrap();
+        let shares = share_blocks(&std::fs::File::open(d.join("film")).unwrap(), &std::fs::File::create(d.join("probe")).unwrap());
+        for verify in [Verify::Off, Verify::Quick, Verify::Full] {
+            std::fs::write(d.join("film"), &old).unwrap();
+            let mut t = tracker();
+            t.set_verify(verify);
+            assert!(transfer(Transfer::Copy, &[d.join("film")], &d.join("out"), &t).unwrap(), "{verify:?}");
+            assert_eq!(t.bytes.get().1, if shares { 0 } else { old.len() as u64 }, "{verify:?}: what was read and written");
+            let mut film = std::fs::OpenOptions::new().write(true).open(d.join("film")).unwrap();
+            film.write_all(b"changed").unwrap();
+            film.sync_all().unwrap();
+            assert!(std::fs::read(d.join("out/film")).unwrap() == old, "{verify:?}");
+            assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 1, "no part is left behind");
+            std::fs::remove_file(d.join("out/film")).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1711,6 +1762,11 @@ mod tests {
         let big = d.join("big.bin");
         let size = (2 << 20) as u64;
         std::fs::write(&big, vec![0xAB; size as usize]).unwrap();
+        // (where the blocks are shared no copy is ever half done)
+        if share_blocks(&std::fs::File::open(&big).unwrap(), &std::fs::File::create(d.join("probe")).unwrap()) {
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
         let bytes = Arc::new(crate::fileops::ByteProgress::default());
         let chunk_reports = Arc::new(std::sync::Mutex::new(Vec::<(u32, u32, Option<String>, (u64, u64))>::new()));
         let seen_chunks = chunk_reports.clone();
