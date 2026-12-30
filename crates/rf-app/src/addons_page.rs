@@ -1471,13 +1471,18 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 crate::settings_view::switch("hd-own-window", p, own, move |_, cx| crate::settings::update(cx, |s| s.hd_own_window = !own)),
             ));
             if has_window_exe {
-                let in_tab = cx.global::<crate::settings::Settings>().hd_downloads_in_tab;
+                let s = cx.global::<crate::settings::Settings>();
+                let in_tab = s.hd_downloads_in_tab;
                 out.push(card(
                     p,
-                    L::PanelTop,
-                    t!("İndirilenler rustyfiles sekmesinde açılsın"),
-                    Some(t!("Kenar çubuğundaki hyperdownload satırı, hyperdownload'ın kendi penceresi yerine rustyfiles'ın sayfasını açar")),
-                    crate::settings_view::switch("hd-in-tab", p, in_tab, move |_, cx| crate::settings::update(cx, |s| s.hd_downloads_in_tab = !in_tab)),
+                    L::Repeat,
+                    t!("İndirme penceresi"),
+                    Some(t!("Kenar çubuğundaki hyperdownload satırı seçtiğiniz pencereyi açar. Seçilen pencere hemen açılır")),
+                    h_flex()
+                        .gap_1p5()
+                        .child(chip(p, "hd-window-own", "hyperdownload", !in_tab).on_click(|_, _, cx| crate::downloads_view::switch_to_own_window(cx)))
+                        .child(chip(p, "hd-window-page", "rustyfiles", in_tab).on_click(|_, _, cx| crate::downloads_view::switch_to_page(cx)))
+                        .into_any_element(),
                 ));
             }
             let notices = cx.global::<crate::settings::Settings>().hd_torrent_notices;

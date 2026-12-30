@@ -2981,6 +2981,10 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
         crate::snip::start(cx);
         return RouteStep::Done(true);
     }
+    if msg.trim() == crate::downloads_view::PAGE_ARG {
+        crate::downloads_view::switch_to_page(cx);
+        return RouteStep::Done(true);
+    }
     if msg.trim() == crate::downloads_view::LAUNCH_ARG {
         if !cx.global::<crate::settings::Settings>().hd_downloads_in_tab && crate::hyperdownload::open_window(Vec::new(), cx) {
             return RouteStep::Done(true);

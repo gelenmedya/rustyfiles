@@ -27,6 +27,8 @@ use crate::theme::{self, Palette};
 
 /// The start argument (and the message to a running rustyfiles) that opens HyperDownload's window.
 pub const LAUNCH_ARG: &str = "--downloads";
+/// The same, for a switch in HyperDownload's own window: this page is the one that opens from now on.
+pub const PAGE_ARG: &str = "--downloads-page";
 
 /// How often the add-on is asked.
 const EVERY: Duration = Duration::from_millis(600);
@@ -940,6 +942,27 @@ impl Render for DownloadsWindow {
             .child(div().flex_1().min_h_0().child(self.view.clone()))
             // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
             .children(crate::prompt::current(window, cx))
+    }
+}
+
+/// This page is the downloads window from now on, and it opens.
+pub fn switch_to_page(cx: &mut App) {
+    if !cx.global::<crate::settings::Settings>().hd_downloads_in_tab {
+        crate::settings::update(cx, |s| s.hd_downloads_in_tab = true);
+    }
+    open_window(cx);
+}
+
+/// HyperDownload's own window is the downloads window from now on, and it opens in place of this page's. Nothing changes when it is
+/// not there to open.
+pub fn switch_to_own_window(cx: &mut App) {
+    if !crate::hyperdownload::open_window(Vec::new(), cx) {
+        return;
+    }
+    crate::settings::update(cx, |s| s.hd_downloads_in_tab = false);
+    if let Some(h) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+        cx.set_global(OpenWindow(None));
+        let _ = h.update(cx, |_, window, _| window.remove_window());
     }
 }
 
