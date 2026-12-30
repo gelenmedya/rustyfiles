@@ -555,6 +555,16 @@ pub enum Source {
     Follow(String),
 }
 
+/// Whether a finished download is an archive to unpack by itself, by its name. A document or program that is a zip inside is not, and
+/// nor is a part of a split archive, whose other parts may still be on their way. Pure.
+fn unpacks(file: &Path) -> bool {
+    let name = file.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    let part = stem.rsplit_once(".part").is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !part && matches!(ext, "zip" | "7z" | "rar" | "tar" | "tgz" | "tbz2" | "txz" | "tzst")
+        || ["gz", "bz2", "xz", "zst"].contains(&ext) && stem.ends_with(".tar")
+}
+
 /// Where a finished download came from, kept for the Downloads page's tooltip. A download the browser extension handed over is
 /// followed by its GID, so its address is the one the add-on's status names; the GID itself was kept before, and the tooltip
 /// showed `0000000000000006` (hyperdownload issue 8). Pure.
@@ -653,7 +663,13 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
     .detach();
     let card_of_thread = card.clone();
     // (read here, on the interface thread: the download's own thread has no settings of its own)
-    let notices = cx.global::<crate::settings::Settings>().hd_torrent_notices;
+    let (notices, unpack) = {
+        let s = cx.global::<crate::settings::Settings>();
+        (s.hd_torrent_notices, s.hd_unpack)
+    };
+    // (the finished file, for what comes after it)
+    let finished = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+    let finished_here = finished.clone();
     let id = crate::status_center::start_with_id(
         cx,
         title,
@@ -832,6 +848,12 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
                             });
                         }
                         let _ = rpc.call("aria2.removeDownloadResult", vec![json!(gid)]);
+                        // (a torrent's files stay as they are: they are still shared)
+                        if let Some(p) = s.path.as_ref().filter(|_| !torrent)
+                            && let Ok(mut finished) = finished_here.lock()
+                        {
+                            *finished = Some(p.clone());
+                        }
                         if let Some(p) = s.path {
                             t.results.lock().unwrap().push((PathBuf::from(&url), p));
                         }
@@ -846,7 +868,12 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
         },
         Some(Box::new(move |_ok, cx| {
             // (the folder the file came into shows it at once: it is watched, as after a copy)
-            let _ = (&shown_dir, cx);
+            let _ = &shown_dir;
+            // the same extraction as from the file list: a card of its own, a password is asked for, and "Recycle the archive after
+            // extracting" holds here too
+            if let Some(p) = finished.lock().ok().and_then(|mut f| f.take()).filter(|p| unpack && unpacks(p)) {
+                crate::status_center::extract_to(cx, vec![p], crate::status_center::ExtractTo::Smart);
+            }
         })),
     );
     card.store(id, std::sync::atomic::Ordering::Relaxed);
@@ -888,6 +915,16 @@ mod tests {
         assert!(manifest_allows_all(&json!({ "allowed_origins": all })));
         assert!(!manifest_allows_all(&json!({})));
         assert!(EXTENSION_IDS.iter().all(|id| id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))), "an extension id is 32 letters a to p");
+    }
+
+    #[test]
+    fn only_a_whole_archive_is_unpacked_by_itself() {
+        for yes in ["a.zip", "A.ZIP", "b.7z", "c.rar", "d.tar.gz", "e.tgz", "f.tar.zst", "my.partner.zip"] {
+            assert!(super::unpacks(Path::new(yes)), "{yes}");
+        }
+        for no in ["a", "a.docx", "a.jar", "a.iso", "log.gz", "b.part1.rar", "b.part02.rar", "c.7z.001", "c.z01", "d.exe"] {
+            assert!(!super::unpacks(Path::new(no)), "{no}");
+        }
     }
 
     /// HyperDownload issue 1: the host file says the folder the settings HAVE, not the one a file read back a moment later had.

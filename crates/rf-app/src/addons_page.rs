@@ -1488,6 +1488,14 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 Some(t!("Windows bildirimi gösterir: videoysa İzle düğmesiyle, bitince Klasörde göster ile")),
                 crate::settings_view::switch("hd-torrent-notices", p, notices, move |_, cx| crate::settings::update(cx, |s| s.hd_torrent_notices = !notices)),
             ));
+            let hd_unpack = cx.global::<crate::settings::Settings>().hd_unpack;
+            out.push(card(
+                p,
+                L::FileArchive,
+                t!("İnen arşivleri çıkar"),
+                Some(t!("İnternetten inen zip, 7z, rar ve tar arşivlerini iner inmez bulundukları klasöre çıkarır")),
+                crate::settings_view::switch("hd-unpack", p, hd_unpack, move |_, cx| crate::settings::update(cx, |s| s.hd_unpack = !hd_unpack)),
+            ));
             if let Some(info) = info {
                 out.extend(extension_card(info, p, cx));
             }
