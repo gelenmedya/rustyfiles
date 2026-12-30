@@ -9,10 +9,8 @@
 
 use std::time::{Duration, Instant};
 
-use std::ffi::c_void;
-
 use crossbeam_channel::Receiver;
-use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, LUID, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, LUID, RECT};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
@@ -22,9 +20,6 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
     DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, IDXGIAdapter1, IDXGIFactory1,
     IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
-};
-use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
 use windows::core::Interface;
 
@@ -36,7 +31,7 @@ use super::wgc::{Exclusion, Power, SessionMonitor};
 type R<T> = windows::core::Result<T>;
 
 /// How long a duplication may stay broken (mode change, a driver that refuses...) before the windows on that monitor give up. The time
-/// the input desktop is not the user's own (lock screen, UAC prompt) does not count: see `input_desktop_is_ours`.
+/// the input desktop is not the user's own (lock screen, UAC prompt) does not count: see `input_desktop_ready`.
 const BROKEN_LIMIT: Duration = Duration::from_secs(10);
 const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_secs(1);
@@ -107,20 +102,6 @@ pub(super) fn dup_frame_rotation(tex_w: u32, tex_h: u32, mode_w: u32, mode_h: u3
         Some(rot)
     } else {
         None
-    }
-}
-
-/// Whether the desktop that takes the user's input is the normal one. On the lock screen, the Ctrl+Alt+Del screen and a UAC prompt it is
-/// Winlogon's: a process of the user cannot open it, and Desktop Duplication answers ACCESS_LOST or E_ACCESSDENIED for as long as it
-/// stays. That is a pause, not a failure: a PC that was locked for a minute must come back with its glass.
-fn input_desktop_is_ours() -> bool {
-    unsafe {
-        let Ok(desk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return false };
-        let mut name = [0u16; 64];
-        let got = GetUserObjectInformationW(HANDLE(desk.0), UOI_NAME, Some(name.as_mut_ptr() as *mut c_void), size_of_val(&name) as u32, None);
-        let _ = CloseDesktop(desk);
-        // opened but unnamed: nothing says it is not ours
-        got.is_err() || String::from_utf16_lossy(&name).trim_end_matches('\0').eq_ignore_ascii_case("Default")
     }
 }
 
@@ -219,14 +200,8 @@ impl Dirty {
     /// Adds what `other` changed.
     pub(super) fn merge(&mut self, other: Dirty) {
         match (&mut *self, other) {
-            (Dirty::All, _) => {}
-            (me, Dirty::All) => *me = Dirty::All,
-            (Dirty::Rects(a), Dirty::Rects(b)) => {
-                a.extend(b);
-                if a.len() > MAX_DIRTY_RECTS {
-                    *self = Dirty::All;
-                }
-            }
+            (Dirty::Rects(a), Dirty::Rects(b)) if a.len() + b.len() <= MAX_DIRTY_RECTS => a.extend(b),
+            _ => *self = Dirty::All,
         }
     }
 
@@ -274,18 +249,18 @@ impl Monitor {
 
     /// A capture session on the monitor that leaves out the windows of `ex` from its first frame on. `Err` is the reason it cannot be had.
     pub(super) unsafe fn open_session(g: &Gpu, hmon: isize, power: Power, ex: &super::wgc::Exclusion) -> Result<Monitor, String> {
-        // #2385: on a laptop with two GPUs a session of a monitor on the other adapter makes the system copy every full frame across
-        // GPUs (DWM at 25-50%, a stuttering cursor). Refuse it like the duplication does; the engine opens each monitor on its own
-        // adapter's device instead (#4114).
-        let l = locate(hmon).map_err(|e| format!("the monitor is not among the DXGI outputs: {e}"))?;
-        let al = l.adapter.GetDesc1().map_err(|e| format!("adapter description: {e}"))?.AdapterLuid;
-        let dl = g.dev.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.GetDesc());
-        if let Ok(d) = dl {
-            if !same_adapter(al, d.AdapterLuid) {
-                return Err(ANOTHER_ADAPTER.into());
-            }
+        // The diagnostic tools create a device without going through the engine's adapter check (#4114).
+        let desc = g.dev.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.GetDesc())
+            .map_err(|e| format!("device adapter: {e}"))?;
+        Self::open_session_on(g, AdapterId::from_luid(desc.AdapterLuid), hmon, power, ex)
+    }
+
+    pub(super) unsafe fn open_session_on(g: &Gpu, adapter: AdapterId, hmon: isize, power: Power, ex: &super::wgc::Exclusion) -> Result<Monitor, String> {
+        // The monitor can move to another GPU while the device is being made (#2385, #4114).
+        if adapter_of(hmon)? != adapter {
+            return Err(ANOTHER_ADAPTER.into());
         }
-        SessionMonitor::open(g, hmon, power, ex).map(|s| Monitor::Session(Box::new(s), AdapterId::from_luid(al)))
+        SessionMonitor::open(g, hmon, power, ex).map(|s| Monitor::Session(Box::new(s), adapter))
     }
 
     /// The graphics adapter this monitor's capture and mirror texture live on.
@@ -403,24 +378,28 @@ impl Monitor {
 /// not say clearly is `Dirty::All`: no metadata for a frame that was presented, an error, nothing reported, too many rectangles.
 unsafe fn frame_dirty(dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO) -> Dirty {
     let total = info.TotalMetadataBufferSize as usize;
-    if total == 0 {
+    if total == 0 || total > MAX_DIRTY_RECTS * size_of::<DXGI_OUTDUPL_MOVE_RECT>() {
         return Dirty::All;
     }
-    let mut rects: Vec<RECT> = Vec::new();
-    let mut dirty = vec![RECT::default(); (total / size_of::<RECT>()).max(1)];
+    let mut rects = vec![RECT::default(); (total / size_of::<RECT>()).max(1)];
     let mut needed = 0u32;
-    if dup.GetFrameDirtyRects((dirty.len() * size_of::<RECT>()) as u32, dirty.as_mut_ptr(), &mut needed).is_err() {
+    if dup.GetFrameDirtyRects((rects.len() * size_of::<RECT>()) as u32, rects.as_mut_ptr(), &mut needed).is_err() {
         return Dirty::All;
     }
-    dirty.truncate(needed as usize / size_of::<RECT>());
-    rects.extend(dirty);
-    let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); (total / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).max(1)];
-    if dup.GetFrameMoveRects((moves.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32, moves.as_mut_ptr(), &mut needed).is_err() {
+    let count = needed as usize / size_of::<RECT>();
+    if count > MAX_DIRTY_RECTS {
         return Dirty::All;
     }
-    moves.truncate(needed as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>());
+    rects.truncate(count);
+    if needed as usize == total {
+        return Dirty::Rects(rects).or_all_if_empty();
+    }
+    let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); MAX_DIRTY_RECTS];
+    if dup.GetFrameMoveRects(size_of_val(&moves) as u32, moves.as_mut_ptr(), &mut needed).is_err() {
+        return Dirty::All;
+    }
     // what moved is new where it landed; the area it left is reported as dirty by the system itself
-    rects.extend(moves.iter().map(|m| m.DestinationRect));
+    rects.extend(moves.iter().take(needed as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).map(|m| m.DestinationRect));
     if rects.len() > MAX_DIRTY_RECTS { Dirty::All } else { Dirty::Rects(rects).or_all_if_empty() }
 }
 
@@ -465,7 +444,6 @@ pub(super) struct DupMonitor {
     fresh: bool,
     retry_at: Instant,
     backoff: Duration,
-    last_error: String,
     /// The least time between two frames taken (zero: as fast as the display makes them). Desktop Duplication has no minimum update
     /// interval of its own, so a window that is seen but not in front gets this gap instead (`rest.rs`).
     gap: Duration,
@@ -535,7 +513,6 @@ impl DupMonitor {
             fresh: false,
             retry_at: Instant::now(),
             backoff: BACKOFF_FIRST,
-            last_error: String::new(),
             gap: Duration::ZERO,
             last_taken: None,
         })
@@ -560,16 +537,14 @@ impl DupMonitor {
     /// user's (`access_refused`: the error is the kind the lock screen and a UAC prompt cause).
     fn broken(&mut self, why: String, now: Instant, access_refused: bool) -> Result<Pumped, MonError> {
         self.dup = None;
-        if access_refused && !input_desktop_is_ours() {
+        if access_refused && !super::engine::input_desktop_ready(true) {
             self.broken_since = None; // the clock starts when the desktop is back
-            self.last_error = why;
             self.retry_at = now + BACKOFF_MAX;
             return Ok(Pumped::NoWait);
         }
         let since = *self.broken_since.get_or_insert(now);
-        self.last_error = why;
         if now.duration_since(since) > BROKEN_LIMIT {
-            return Err(MonError::Monitor(format!("screen capture stayed unavailable for {} s: {}", BROKEN_LIMIT.as_secs(), self.last_error)));
+            return Err(MonError::Monitor(format!("screen capture stayed unavailable for {} s: {why}", BROKEN_LIMIT.as_secs())));
         }
         self.retry_at = now + self.backoff;
         self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
@@ -608,27 +583,21 @@ impl DupMonitor {
             if dd.DesktopImageInSystemMemory.as_bool() {
                 return Err(MonError::Monitor("the desktop image is in system memory (a software or remote display), which the glass cannot read".into()));
             }
+            // Only the first desktop frame tells us the actual colour format and rotation. A guessed BGRA mirror can waste
+            // a full screen texture on HDR displays (#4114).
             let rot = rotation_from_dxgi(dd.Rotation);
+            if (self.mode_w, self.mode_h, self.rotation) != (dd.ModeDesc.Width, dd.ModeDesc.Height, rot) {
+                self.has_image = false;
+                self.mirror = None;
+            }
             self.rotation = rot;
             self.mode_w = dd.ModeDesc.Width;
             self.mode_h = dd.ModeDesc.Height;
-            let (mw, mh) = if rot.swaps_axes() { (self.mode_h, self.mode_w) } else { (self.mode_w, self.mode_h) };
-            if self.mirror.as_ref().is_none_or(|m| (m.w, m.h, m.rotation) != (mw, mh, rot)) {
-                match Source::new(g, mw, mh, None) {
-                    Ok(mut s) => {
-                        s.rotation = rot;
-                        self.mirror = Some(s);
-                        self.has_image = false;
-                    }
-                    Err(e) if is_device_lost(&e) => return Err(MonError::Device(format!("device lost: {e}"))),
-                    Err(e) => return Err(MonError::Monitor(format!("the mirror texture of {mw}x{mh} px could not be made: {e}"))),
-                }
-            }
             // broken_since stays: a duplication that is made and lost again at once must still run into the limit
             self.dup = Some(d);
             self.fresh = true;
         }
-        let Some(dup) = self.dup.clone() else { return Ok(Pumped::NoWait) };
+        let Some(dup) = self.dup.as_ref() else { return Ok(Pumped::NoWait) };
         // Seen but not in front: leave the frames alone for a while. The duplication keeps the newest picture and the changes since
         // the last one taken, so nothing is lost by not asking; the engine waits for the rest of the gap (`throttled_for`).
         if self.throttled_for(now).is_some() {
@@ -648,7 +617,7 @@ impl DupMonitor {
                     // uninitialized black surface on Windows 10 when Desktop Duplication first starts.
                     let want = dup_has_desktop_image(info.LastPresentTime, info.AccumulatedFrames);
                     let mut image = false;
-                    let mut bad: Option<String> = None;
+                    let mut bad = None;
                     // the first picture of a monitor, or of a duplication made anew, says nothing about what changed
                     let whole = !self.has_image || self.fresh;
                     if want {
@@ -662,10 +631,10 @@ impl DupMonitor {
                                 let hdr = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
                                 let eff_rot = dup_frame_rotation(td.Width, td.Height, self.mode_w, self.mode_h, self.rotation);
                                 if !(hdr || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) || eff_rot.is_none() {
-                                    bad = Some(format!(
+                                    bad = Some(MonError::Monitor(format!(
                                         "the duplicated frame is {}x{} {:?}, not {}x{} B8G8R8A8 or FP16",
                                         td.Width, td.Height, td.Format, self.mode_w, self.mode_h
-                                    ));
+                                    )));
                                 } else {
                                     let eff_rot = eff_rot.unwrap();
                                     if self.mirror.as_ref().is_none_or(|m| (m.w, m.h, m.hdr.is_some(), m.rotation) != (td.Width, td.Height, hdr, eff_rot)) {
@@ -675,7 +644,8 @@ impl DupMonitor {
                                                 m.rotation = eff_rot;
                                                 self.mirror = Some(m);
                                             }
-                                            Err(e) => bad = Some(format!("the mirror for this desktop's colour format could not be made: {e}")),
+                                            Err(e) if is_device_lost(&e) => bad = Some(MonError::Device(format!("device lost: {e}"))),
+                                            Err(e) => bad = Some(MonError::Monitor(format!("the mirror for this desktop's colour format could not be made: {e}"))),
                                         }
                                     }
                                     if bad.is_none()
@@ -690,13 +660,13 @@ impl DupMonitor {
                                 }
                             }
                             // frames that arrive but never become a picture would leave the window "starting" for ever
-                            None => bad = Some("Desktop Duplication delivered a frame without a GPU texture".into()),
+                            None => bad = Some(MonError::Monitor("Desktop Duplication delivered a frame without a GPU texture".into())),
                         }
                     }
                     drop(res);
                     // where it changed: only while the frame is still held, and only for a frame that became the picture
                     let m_rot = self.mirror.as_ref().map_or(Rotation::Identity, |m| m.rotation);
-                    let dirty = match dup_dirty(image, whole, info.AccumulatedFrames, || frame_dirty(&dup, &info)) {
+                    let dirty = match dup_dirty(image, whole, info.AccumulatedFrames, || frame_dirty(dup, &info)) {
                         Dirty::Rects(rs) if m_rot != Rotation::Identity => {
                             let (tw, th) = self.mirror.as_ref().map_or((0, 0), |m| (m.w as i32, m.h as i32));
                             Dirty::Rects(rs.into_iter().map(|r| unrotate_rect(r, m_rot, tw, th)).collect())
@@ -704,8 +674,8 @@ impl DupMonitor {
                         other => other,
                     };
                     let _ = dup.ReleaseFrame();
-                    if let Some(why) = bad {
-                        return Err(MonError::Monitor(why));
+                    if let Some(error) = bad {
+                        return Err(error);
                     }
                     self.broken_since = None;
                     self.backoff = BACKOFF_FIRST;

@@ -657,7 +657,8 @@ fn send(mut cmd: Cmd) -> bool {
 
 /// Sends a command only if the engine thread is running (a detach must not start it). Whether it was sent.
 fn send_if_running(cmd: Cmd) -> bool {
-    engine().as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    let sender = engine().clone();
+    sender.is_some_and(|tx| tx.send(cmd).is_ok())
 }
 
 /// Engine side: the window now has glass (only if the app has not detached it in the meantime).
@@ -958,16 +959,12 @@ pub(crate) fn set_not_front(set: BTreeSet<isize>) -> bool {
     true
 }
 
-/// Whether a window is one of those the engine last saw as not in front.
-fn is_not_front(hwnd: isize) -> bool {
-    NOT_FRONT.lock().unwrap_or_else(|p| p.into_inner()).contains(&hwnd)
-}
-
 /// The app tells that the pointer came over this window (the window's own hover, one event when it enters, nothing while it moves):
 /// the engine then gives the window the full rate and thaws it if it was frozen, without looking on a clock. Cheap from any thread, and
 /// nothing is sent for a window that is in front already (or has no glass), so calling it on every enter costs a lookup.
 pub fn pointer_over(hwnd: isize) {
-    if is_not_front(hwnd) {
+    // If the engine is publishing a new set, wake it rather than making the pointer wait (#4114).
+    if NOT_FRONT.try_lock().map_or(true, |set| set.contains(&hwnd)) {
         send_if_running(Cmd::CareChanged);
     }
 }
