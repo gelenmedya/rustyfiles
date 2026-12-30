@@ -418,9 +418,41 @@ impl DownloadsView {
     fn live_context_menu(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
         // (as the page shows it now: a download that ended meanwhile has no menu)
         let Some(d) = self.live.iter().flatten().find(|d| d.gid == gid).cloned() else { return };
+        // a torrent's menu has its files, which the page does not keep: they are asked for first
+        let Some(rpc) = self.rpc.clone().filter(|_| d.torrent && !d.searching && !d.choosing) else {
+            return self.show_live_menu(d, TorrentFiles::default(), window.mouse_position(), window, cx);
+        };
+        let at = window.mouse_position();
+        cx.spawn_in(window, async move |this, cx| {
+            let files = cx.background_spawn(async move { rpc.call("aria2.tellStatus", vec![json!(gid)]).map(|v| files_of(&v)).unwrap_or_default() }).await;
+            let _ = this.update_in(cx, |v, window, cx| v.show_live_menu(d, files, at, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_live_menu(&mut self, d: Live, files: TorrentFiles, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
         let mut items = Vec::new();
         if d.torrent {
+            if files.list.len() > 1 {
+                let (choose, gid, name, list) = (me.clone(), d.gid.clone(), d.name.clone(), files.list.clone());
+                items.push(Item::action(t!("Dosyaları seç…"), MenuIcon::Lucide(L::ListChecks), move |_, cx| {
+                    let _ = choose.update(cx, |v, cx| v.choose_files(gid.clone(), name.clone(), &list, cx));
+                }));
+                if files.has_priorities && !d.seeding {
+                    items.push(Item::sub(t!("Önce indir"), MenuIcon::Lucide(L::ArrowUp), first_items(&d.gid, &files.list, &me)));
+                }
+            }
+            if let Some(on) = files.in_order.filter(|_| !d.seeding) {
+                let (order, gid) = (me.clone(), d.gid.clone());
+                let row = Item::action(t!("Sırayla indir"), MenuIcon::None, move |window, cx| {
+                    let _ = order.update(cx, |v, cx| v.ask_addon("hd.setSequential", vec![json!(gid), json!(!on)], t!("Sırayla indir"), window, cx));
+                });
+                items.push(row.checked(on));
+            }
+            if !items.is_empty() {
+                items.push(Item::Separator);
+            }
             let (add, gid) = (me.clone(), d.gid.clone());
             items.push(Item::action(t!("İzleyici ekle…"), MenuIcon::Lucide(L::Plus), move |window, cx| {
                 let _ = add.update(cx, |v, cx| v.ask_trackers(gid.clone(), window, cx));
@@ -437,7 +469,26 @@ impl DownloadsView {
             // (the add-on takes another link only while nothing is being fetched by the old one)
             items.push(fresh.enabled(matches!(d.status.as_str(), "paused" | "error")));
         }
-        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+        fluent_menu::show(Menu { quick: Vec::new(), items }, at, window, cx);
+    }
+
+    /// The file list a new torrent asks with, again: what is ticked is what is downloaded.
+    fn choose_files(&mut self, gid: String, name: String, files: &[TorrentFile], cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let was: Vec<usize> = (0..files.len()).filter(|&i| files[i].chosen).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::hyperdownload::ask_files(name, files.iter().map(|f| (f.path.clone(), f.size)).collect(), was.clone(), tx, cx);
+        // (a thread of its own: it waits for as long as the list is open)
+        std::thread::spawn(move || {
+            let Ok(Some(now)) = rx.recv() else { return };
+            if now.is_empty() || now == was {
+                return;
+            }
+            let numbers = now.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(",");
+            if let Err(why) = rpc.call("aria2.changeOption", vec![json!(gid), json!({ "select-file": numbers })]) {
+                log::warn!("downloads: the torrent's files were not changed: {why}");
+            }
+        });
     }
 
     /// Another link for the same file, for a download whose link ran out: what is there already stays, and it goes on.
@@ -751,6 +802,62 @@ fn section_title(name: &'static str, beside: Option<String>, right: Option<(Opti
 /// The numbers' columns: fixed widths, right-aligned, so they do not dance while they change.
 fn col(w: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
     div().w(px(w)).flex_shrink_0().text_right().text_xs().text_color(color).whitespace_nowrap().child(text.into())
+}
+
+/// One of a torrent's files, as the row's menu needs it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TorrentFile {
+    path: String,
+    size: u64,
+    chosen: bool,
+    first: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TorrentFiles {
+    list: Vec<TorrentFile>,
+    /// The add-on can fetch some files before others, or the pieces in order (`None`: it is older and cannot).
+    has_priorities: bool,
+    in_order: Option<bool>,
+}
+
+/// A torrent's files from its status. Pure.
+fn files_of(v: &Value) -> TorrentFiles {
+    let files = v.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    TorrentFiles {
+        list: files
+            .iter()
+            .map(|f| TorrentFile {
+                path: f.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                size: num(f, "length"),
+                chosen: f.get("selected").and_then(Value::as_str) != Some("false"),
+                first: num(f, "hdPriority") == 2,
+            })
+            .collect(),
+        has_priorities: files.first().is_some_and(|f| f.get("hdPriority").is_some()),
+        in_order: v.get("hdSequential").and_then(Value::as_bool),
+    }
+}
+
+/// The chosen files, to be ticked as the ones to fetch first. The largest ones when there are many: a menu is no list of hundreds.
+fn first_items(gid: &str, files: &[TorrentFile], me: &WeakEntity<DownloadsView>) -> Vec<Item> {
+    const MOST: usize = 25;
+    let mut at: Vec<usize> = (0..files.len()).filter(|&i| files[i].chosen).collect();
+    at.sort_by_key(|&i| (!files[i].first, std::cmp::Reverse(files[i].size)));
+    at.truncate(MOST);
+    at.sort();
+    at.into_iter()
+        .map(|i| {
+            let (gid, me, first) = (gid.to_string(), me.clone(), files[i].first);
+            let name = files[i].path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+            Item::action(name, MenuIcon::None, move |window, cx| {
+                let change = vec![json!(gid), json!([[i + 1, if first { 1 } else { 2 }]])];
+                let _ = me.update(cx, |v, cx| v.ask_addon("hd.setFilePriorities", change, t!("Önce indir"), window, cx));
+            })
+            .checked(first)
+            .hint(format::size(files[i].size))
+        })
+        .collect()
 }
 
 /// A link one file comes from (not a magnet). Pure.
@@ -1229,5 +1336,17 @@ mod source_tip_tests {
     fn a_fresh_link_is_a_web_link() {
         assert!(super::is_web_link("https://example.com/f.zip?token=2") && super::is_web_link(" HTTP://example.com/f "));
         assert!(!super::is_web_link("magnet:?xt=urn:btih:abc") && !super::is_web_link("example.com/f.zip") && !super::is_web_link(""));
+    }
+
+    #[test]
+    fn a_torrents_files_are_read_with_and_without_the_newer_answers() {
+        use super::{TorrentFile, files_of};
+        use serde_json::json;
+        let old = files_of(&json!({ "files": [{ "path": "a/b.mkv", "length": "5", "selected": "true" }, { "path": "c.txt", "length": "1", "selected": "false" }] }));
+        assert_eq!(old.list, [TorrentFile { path: "a/b.mkv".into(), size: 5, chosen: true, first: false }, TorrentFile { path: "c.txt".into(), size: 1, chosen: false, first: false }]);
+        assert!(!old.has_priorities && old.in_order.is_none());
+        let new = files_of(&json!({ "hdSequential": true, "files": [{ "path": "a", "length": "5", "selected": "true", "hdPriority": 2 }] }));
+        assert!(new.has_priorities && new.list[0].first && new.in_order == Some(true));
+        assert!(files_of(&json!({})).list.is_empty());
     }
 }
