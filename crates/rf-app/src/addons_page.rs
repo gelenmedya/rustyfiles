@@ -1488,6 +1488,19 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 Some(t!("Windows bildirimi gösterir: videoysa İzle düğmesiyle, bitince Klasörde göster ile")),
                 crate::settings_view::switch("hd-torrent-notices", p, notices, move |_, cx| crate::settings::update(cx, |s| s.hd_torrent_notices = !notices)),
             ));
+            let hd_ask_existing = cx.global::<crate::settings::Settings>().hd_ask_existing;
+            out.push(card(
+                p,
+                L::Copy,
+                t!("İndirilen dosya zaten varsa sor"),
+                Some(t!("Eskisini Geri Dönüşüm Kutusu'na taşıyıp yenisini indirir, ikisini de tutar ya da vazgeçer. Kapalıyken yeni dosya numara alır")),
+                crate::settings_view::switch("hd-ask-existing", p, hd_ask_existing, move |_, cx| {
+                    crate::settings::update(cx, |s| s.hd_ask_existing = !hd_ask_existing);
+                    // (the browsers' downloads wait for the question only when the add-on is told; off this thread, as for the folder)
+                    let now = cx.global::<crate::settings::Settings>().clone();
+                    cx.background_spawn(async move { crate::hyperdownload::register_host_with(&now) }).detach();
+                }),
+            ));
             if let Some(info) = info {
                 out.extend(extension_card(info, p, cx));
             }
