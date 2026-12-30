@@ -488,11 +488,15 @@ fn existing_names(archive: &Path, opts: &Options) -> Result<(HashSet<String>, Ve
     let mut taken = HashSet::new();
     let mut raw = Vec::new();
     for e in super::list_with(archive, opts)? {
-        let n = norm(&e.path);
+        let mut n = norm(&e.path);
         let mut acc = String::new();
         for comp in n.split('/') {
             acc = join(&acc, comp);
             taken.insert(acc.to_lowercase());
+        }
+        // Keep a folder distinct from a file of the same name even when stored without a slash.
+        if e.is_dir {
+            n.push('/');
         }
         raw.push(n);
     }
@@ -500,7 +504,8 @@ fn existing_names(archive: &Path, opts: &Options) -> Result<(HashSet<String>, Ve
 }
 
 /// Renames the file or folder `from` (`/` separated inner path) to `to_name` (new last
-/// component only). A folder rename moves every entry below it. Errors: "Geçersiz ad",
+/// component only). A folder rename moves every entry below it. A name shared by a file
+/// and a folder cannot be renamed by path alone. Errors: "Geçersiz ad",
 /// "Öğe bulunamadı", "Bu adda bir öğe zaten var" (case-insensitive; a case-only change of the
 /// same item is allowed). `EditStats::renamed` counts the renamed entries. Same formats and
 /// encryption behaviour as [`add`] / [`delete`].
@@ -520,11 +525,10 @@ pub fn rename(
         bail!(crate::tr::tr("Öğe bulunamadı"));
     }
     let (taken, raw) = existing_names(archive, opts)?;
-    let exists = |path: &str| {
-        let prefix = format!("{path}/");
-        raw.iter().any(|n| n == path || n.starts_with(&prefix))
-    };
-    if !exists(&from) {
+    let prefix = format!("{from}/");
+    let file = raw.contains(&from);
+    let folder = raw.iter().any(|n| n.starts_with(&prefix));
+    if !file && !folder {
         bail!(crate::tr::tr("Öğe bulunamadı"));
     }
     let parent = from.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -532,14 +536,21 @@ pub fn rename(
     if new_from == from {
         return Ok(EditStats { archive_bytes: fs::metadata(archive).map(|m| m.len()).unwrap_or(0), ..Default::default() });
     }
+    if file && folder {
+        bail!(crate::tr::tr("Arşivde “{path}” adında hem dosya hem klasör var. Hiçbir öğe yeniden adlandırılmadı. İki öğeyi ayrı gösteren bir program kullanın.").replace("{path}", &from));
+    }
     // Docs and docs can both be there (#5103), even with no entries of their own.
     // A change of case must not merge one folder into the other.
     let key = new_from.to_lowercase();
-    let occupied = if key == from.to_lowercase() { exists(&new_from) } else { taken.contains(&key) };
+    let occupied = if key == from.to_lowercase() {
+        let new_prefix = format!("{new_from}/");
+        raw.iter().any(|n| n == &new_from || n.starts_with(&new_prefix))
+    } else {
+        taken.contains(&key)
+    };
     if occupied {
         bail!(crate::tr::tr("Bu adda bir öğe zaten var"));
     }
-    let prefix = format!("{from}/");
     let mapper = |name: &str| -> Option<String> {
         let n = norm(name);
         // (a folder's entry may end in the `\` some Windows tools write: without a separator it would be written as a file)
@@ -1954,15 +1965,13 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
-    #[test]
-    fn deleting_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
-        let out = tmp("delete-shared-name");
+    fn archives_with_shared_names(out: &Path) {
         let files = ["Photos", "Photos/Trip/one.jpg", "Empty", "Notes", "notes/keep.txt", "Old/remove.txt"];
         let mut zw = zip::ZipWriter::new(File::create(out.join("both.zip")).unwrap());
         let options = zip::write::SimpleFileOptions::default();
         zw.add_directory("Empty/", options).unwrap();
         let mut sw = sevenz_rust2::ArchiveWriter::create(out.join("both.7z")).unwrap();
-        let empty = sevenz_rust2::ArchiveEntry::from_path(&out, "Empty".to_string());
+        let empty = sevenz_rust2::ArchiveEntry::from_path(out, "Empty".to_string());
         sw.push_archive_entry::<&[u8]>(empty, None).unwrap();
         let mut tar = tar_entry(tar::Header::new_gnu(), tar::EntryType::Directory, b"Empty", b"");
         for name in files {
@@ -1975,6 +1984,12 @@ mod tests {
         sw.finish().unwrap();
         tar.extend([0; 1024]);
         fs::write(out.join("both.tar"), tar).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
+        let out = tmp("delete-shared-name");
+        archives_with_shared_names(&out);
         for ext in ["zip", "7z", "tar"] {
             let arch = out.join(format!("both.{ext}"));
             let before = fs::read(&arch).unwrap();
@@ -1987,6 +2002,28 @@ mod tests {
             }
             assert_eq!(run_delete(&arch, &["Notes", "Old"]).removed, 2);
             let kept = list_with(&arch, &opts(None)).unwrap();
+            assert!(kept.iter().any(|e| e.path == "notes/keep.txt"));
+            assert!(kept.iter().any(|e| e.path == "Photos/Trip/one.jpg"));
+        }
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn renaming_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
+        let out = tmp("rename-shared-name");
+        archives_with_shared_names(&out);
+        for ext in ["zip", "7z", "tar"] {
+            let arch = out.join(format!("both.{ext}"));
+            let before = fs::read(&arch).unwrap();
+            for name in ["Photos", "Empty"] {
+                let error = err(run_rename(&arch, name, "Saved", &opts(None)));
+                assert!(error.contains(name), "{ext}: {error}");
+                assert_eq!(fs::read(&arch).unwrap(), before);
+                assert!(!part_path(&arch).exists());
+            }
+            assert_eq!(run_rename(&arch, "Notes", "Draft", &opts(None)).unwrap().renamed, 1);
+            let kept = list_with(&arch, &opts(None)).unwrap();
+            assert!(kept.iter().any(|e| e.path == "Draft"));
             assert!(kept.iter().any(|e| e.path == "notes/keep.txt"));
             assert!(kept.iter().any(|e| e.path == "Photos/Trip/one.jpg"));
         }

@@ -101,20 +101,14 @@ impl History {
             Replay::Redo => self.redo.pop()?,
             Replay::Superseded => return None,
         };
-        if matches!(
-            entry.op,
-            UndoOp::Recycled { .. } | UndoOp::Renamed { .. } | UndoOp::RenamedAll { .. } | UndoOp::Flattened { .. } | UndoOp::Transferred { .. }
-        ) {
+        // Only creation has no Redo. For every other operation the worker tells us what it did.
+        if matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
+            self.begun_born = entry.born;
+        } else {
             self.pending = Some(action);
             self.begun = entry.drives;
             self.begun_born = entry.born;
             self.begun_at = self.changes;
-        } else if matches!(action, Replay::Redo) {
-            self.push_undo(entry.clone());
-        } else if matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
-            self.begun_born = entry.born;
-        } else {
-            self.redo.push(entry.clone());
         }
         Some(entry.op)
     }
@@ -739,6 +733,26 @@ mod tests {
     }
 
     #[test]
+    fn the_organizer_can_only_recycle_restored_files_and_undo_uses_the_new_bin_names() {
+        use crate::organizer::Record;
+        let mut h = History::default();
+        let item = recycled("one", "$RA");
+        let mut row = Record { token: 7, recycled: vec![item.clone(), recycled("two", "$RB")], ..Default::default() };
+        h.push(UndoOp::Organized { rec: row.clone() });
+        h.begin(Replay::Undo).unwrap();
+        assert!(h.begin(Replay::Redo).is_none(), "wait for the restore");
+        h.publish(Some(UndoOp::Organized { rec: Record { token: 7, recycled: vec![item.clone()], ..Default::default() } }));
+        let Some(UndoOp::Organized { rec }) = h.begin(Replay::Redo) else { panic!() };
+        assert_eq!(rec.recycled, vec![item]);
+        let again = recycled("one", "$RC");
+        h.publish(Some(UndoOp::Organized { rec: Record { token: 7, recycled: vec![again.clone()], ..Default::default() } }));
+        assert_eq!(h.organizer_row(&mut row), Some(true));
+        assert_eq!(row.recycled, vec![again]);
+        h.publish(None);
+        assert!(h.begin(Replay::Redo).is_none(), "a failed restore cannot delete a replacement");
+    }
+
+    #[test]
     fn a_failed_redelete_does_not_undo_a_consumed_bin_entry() {
         let mut h = History::default();
         let a = recycled("one", "$RA");
@@ -1220,16 +1234,59 @@ mod tests {
     }
 }
 
-/// Takes one folder organizer run off the undo stack (the "Geri al" button of its Status Center row
-/// undoes it itself) and keeps it for Ctrl+Y. False when it is not on the stack: it ran by itself, or
-/// 50 newer operations have pushed it off, or it was undone already.
-pub fn forget_organized(token: u64) -> bool {
-    let mut h = HISTORY.lock();
-    let Some(i) = h.undo.iter().rposition(|e| matches!(&e.op, UndoOp::Organized { rec } if rec.token == token)) else { return false };
-    let entry = h.undo.remove(i);
-    h.redo.push(entry);
-    h.changes += 1;
-    true
+impl History {
+    /// The Status Center row still has the first run. After Redo its files can have new names in the Recycle Bin.
+    fn organizer_row(&mut self, row: &mut crate::organizer::Record) -> Option<bool> {
+        let Some(i) = self.undo.iter().rposition(|e| matches!(&e.op, UndoOp::Organized { rec } if rec.token == row.token)) else {
+            return Some(false);
+        };
+        if self.pending.is_some() || self.asking {
+            return None;
+        }
+        let entry = self.undo.remove(i);
+        self.undo.push(entry);
+        self.changes += 1;
+        let UndoOp::Organized { rec } = self.begin(Replay::Undo)? else { unreachable!() };
+        *row = rec;
+        Some(true)
+    }
+}
+
+/// A run started by a rule has a row but no entry in the keyboard history.
+pub(crate) struct OrganizerReplay {
+    pub tracked: bool,
+    pub done: crate::organizer::Record,
+    born: Born,
+}
+
+impl OrganizerReplay {
+    pub(crate) fn keyboard() -> Self {
+        Self { tracked: true, done: Default::default(), born: std::mem::take(&mut HISTORY.lock().begun_born) }
+    }
+
+    pub(crate) fn row(rec: &mut crate::organizer::Record) -> Option<Self> {
+        let tracked = HISTORY.lock().organizer_row(rec)?;
+        Some(Self { tracked, done: Default::default(), born: Born(None) })
+    }
+
+    pub(crate) fn restored(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
+        self.born = Born::restored(&pairs.iter().map(|(orig, _)| orig.clone()).collect::<Vec<_>>());
+        self.done.recycled = pairs;
+    }
+
+    pub(crate) fn leave_others(&self, paths: &mut Vec<PathBuf>) -> Option<String> {
+        self.born.leave_others(paths, None)
+    }
+}
+
+impl Drop for OrganizerReplay {
+    fn drop(&mut self) {
+        if self.tracked {
+            let mut h = HISTORY.lock();
+            h.begun_born = std::mem::take(&mut self.born);
+            h.publish((self.done.count() > 0).then(|| UndoOp::Organized { rec: std::mem::take(&mut self.done) }));
+        }
+    }
 }
 
 /// (where an item is, where it goes) pairs by the folder they go to, with the new name of each item that does not go there under
@@ -1415,7 +1472,7 @@ fn undo_op(op: UndoOp, cx: &mut App) {
             }, Some(Box::new(move |_, cx| crate::places::pins_return(cx, &back.lock()))));
         }
         UndoOp::Flattened { dir, rec } => replay_flatten(t!("Geri alınıyor: düzleştirme →"), dir, rec, true, cx),
-        UndoOp::Organized { rec } => crate::organizer::undo_run(rec, None, cx),
+        UndoOp::Organized { rec } => crate::organizer::undo_run(rec, OrganizerReplay::keyboard(), None, cx),
     }
 }
 

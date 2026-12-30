@@ -118,6 +118,9 @@ const FROZEN_NET: Duration = Duration::from_millis(1000);
 /// The pauses before a capture session that could not be opened again (after it had worked in this run) is tried once more. A failure
 /// after the last of them is a real one: the process goes over to Desktop Duplication.
 const REOPEN_PAUSES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
+/// How long a capture session may owe a frame for a new exclusion list before it is replaced, and the longest that wait grows to.
+const SILENT_AFTER: Duration = Duration::from_secs(2);
+const SILENT_AFTER_MAX: Duration = Duration::from_secs(60);
 const POWER_CHECK_EVERY: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(5);
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -1129,6 +1132,35 @@ impl Reopen {
     }
 }
 
+/// After Remote Desktop a capture session can stop sending frames without an error or `Closed` (#7892). A still desktop sends none
+/// either, but a working session answers a new exclusion list with one: a list without an answer tells the two apart.
+#[derive(Default)]
+struct Silent {
+    replaced: BTreeMap<isize, u32>,
+}
+
+impl Silent {
+    /// The wait doubles each time: with the display off a new session sends no frames either.
+    fn replace(&mut self, hmon: isize, unanswered: Option<Instant>, now: Instant) -> bool {
+        let n = self.replaced.get(&hmon).copied().unwrap_or(0);
+        let wait = SILENT_AFTER.saturating_mul(1 << n.min(5)).min(SILENT_AFTER_MAX);
+        if unanswered.is_none_or(|t| now.saturating_duration_since(t) < wait) {
+            return false;
+        }
+        self.replaced.insert(hmon, n.saturating_add(1));
+        true
+    }
+
+    fn picture(&mut self, hmon: isize) {
+        self.replaced.remove(&hmon);
+    }
+}
+
+fn remote_session() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
 struct Engine {
     rx: Receiver<Cmd>,
     /// One D3D11 + DirectComposition device per graphics adapter, so a hybrid-GPU laptop captures and draws every monitor on its own GPU (#4114).
@@ -1184,6 +1216,8 @@ struct Engine {
     last_fg_rect: Option<Rc>,
     /// Capture sessions that cannot be opened again are tried again after a pause (see `Reopen`).
     reopen: Reopen,
+    silent: Silent,
+    remote: bool,
     /// A capture session was opened in this run, so the backend works here and a failure to open one again is probably a transient one.
     session_worked: bool,
     /// How long Desktop Duplication still leaves its frames alone (`rest.rs`), as of the last `pump`: the turn waits that long.
@@ -1278,6 +1312,8 @@ impl Engine {
             dwm: BTreeMap::new(),
             last_fg_rect: None,
             reopen: Reopen::default(),
+            silent: Silent::default(),
+            remote: remote_session(),
             session_worked: false,
             throttle: None,
             session_retry: None,
@@ -2249,6 +2285,7 @@ impl Engine {
         let mut waited = false;
         let mut errors: Vec<(isize, AdapterId, MonError)> = vec![];
         let mut fresh: Vec<(isize, Dirty)> = vec![];
+        let mut silent: Vec<isize> = vec![];
         for (&hmon, m) in self.mons.iter_mut().filter(|(h, _)| in_use.contains(h)) {
             let adapter = m.adapter();
             let Some(gfx) = self.gfxs.get(&adapter) else { continue };
@@ -2269,11 +2306,19 @@ impl Engine {
                         w.stats.with_image += image as u32;
                     }
                     if image {
+                        self.silent.picture(hmon);
                         fresh.push((hmon, dirty));
+                    } else if self.rx.is_empty() && self.silent.replace(hmon, m.unanswered_since(), Instant::now()) {
+                        // (with a command waiting, the pump ends before it looks for frames: such a turn doesn't count)
+                        silent.push(hmon);
                     }
                 }
                 Err(e) => errors.push((hmon, adapter, e)),
             }
+        }
+        for hmon in silent {
+            log::warn!("glass: the capture session of monitor {hmon:#x} sends no frames any more; it is replaced");
+            self.mons.remove(&hmon);
         }
         // a Desktop Duplication monitor that is leaving its frames alone says for how long: the turn then waits exactly that
         if !waited {
@@ -2450,6 +2495,11 @@ impl Engine {
             for (id, why) in lost {
                 self.fail_adapter(id, &why);
             }
+            // Without a new list, a Dock that nobody opens a menu on would never notice that its session is silent (#7892).
+            let remote = remote_session();
+            if std::mem::replace(&mut self.remote, remote) != remote {
+                self.excl.nudge();
+            }
         }
         if self.mode == CaptureMode::Session
             && let Some(why) = self.access_tick(now, wgc::access)
@@ -2595,6 +2645,7 @@ impl Engine {
         self.mons.clear();
         self.parked = Parking::default();
         self.reopen = Reopen::default();
+        self.silent = Silent::default();
         self.session_worked = false;
         self.session_retry = None;
         self.reveal_until = None;
@@ -3143,6 +3194,24 @@ mod tests {
         assert_eq!(r.failed(3, t0), Retry::Later);
         assert_eq!(r.failed(3, t0 + Duration::from_secs(1)), Retry::Later);
         assert_eq!(r.failed(3, t0 + Duration::from_secs(3)), Retry::Later, "three failures are still not enough after a success");
+    }
+
+    #[test]
+    fn a_capture_session_that_does_not_answer_a_new_list_is_replaced() {
+        let t0 = Instant::now();
+        let after = |s: u64| t0 + Duration::from_secs(s);
+        let mut s = Silent::default();
+        assert!(!s.replace(1, None, after(3600)), "a still desktop is no reason");
+        assert!(!s.replace(1, Some(t0), t0 + Duration::from_millis(1900)), "it gets a moment to answer");
+        assert!(s.replace(1, Some(t0), after(2)));
+        assert!(!s.replace(1, Some(t0), after(3)) && s.replace(1, Some(t0), after(4)), "the next one gets twice the time");
+        assert!(s.replace(2, Some(t0), after(2)), "monitors count apart");
+        for _ in 0..40 {
+            assert!(s.replace(1, Some(t0), after(60)), "the wait never grows past a minute");
+        }
+        assert!(!s.replace(1, Some(t0), after(59)));
+        s.picture(1);
+        assert!(s.replace(1, Some(t0), after(2)), "a picture starts the count again");
     }
 
     /// Only a picture that touched some glass is activity. A frame that changed something else on the monitor (a caret that blinks, a

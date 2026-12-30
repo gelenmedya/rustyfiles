@@ -4353,6 +4353,7 @@ impl Settings {
 
     /// Brings settings written by older versions up to date.
     pub fn migrate(&mut self) {
+        keep_recent(&mut self.settings_recent, |a, b| a.0 == b.0 && a.1 == b.1);
         // older files: "restore_session = false" means "start with a new tab"
         if !self.restore_session && self.startup == StartupPref::Continue {
             self.startup = StartupPref::NewTab;
@@ -4464,20 +4465,15 @@ impl Settings {
         } else {
             Vec::new()
         };
-        let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
-        // A file that is valid as a whole (nearly every file) needs ONE deserialization. The key-by-key loop below costs a full
-        // deserialization and two table clones per key (about 170 keys in a real file, twice before the first paint), and is only
-        // needed to find which key is the bad one.
-        {
-            let mut whole = base.clone();
-            for (k, v) in &table {
-                whole.insert(k.clone(), v.clone());
-            }
-            if let Ok(mut s) = Settings::deserialize(toml::Value::Table(whole)) {
-                s.parts_unnamed_in_old_file = unnamed;
-                return Ok(s);
-            }
+        // Almost every file reads in one go. Only a bad value needs a second copy of the defaults and the file.
+        let mut whole = toml::Table::try_from(Settings::default()).unwrap_or_default();
+        whole.extend(table);
+        if let Ok(mut s) = Settings::deserialize(toml::Value::Table(whole)) {
+            s.parts_unnamed_in_old_file = unnamed;
+            return Ok(s);
         }
+        let table: toml::Table = toml::from_str(text)?;
+        let mut base = toml::Table::try_from(Settings::default()).unwrap_or_default();
         // Only a value that already failed is taken apart: a table that cannot be read as a whole is tried field by field against
         // the defaults already in `base`, so one bad nested value does not take its valid neighbours down with it. Anything that
         // is not a table (an array included) stays whole: it is kept as written or falls back as written, never padded or cut.
@@ -4643,12 +4639,24 @@ impl Settings {
         });
     }
 
+    fn save_table(&self) -> Result<toml::Table, toml::ser::Error> {
+        let mut mine = toml::Table::try_from(self)?;
+        // A caller may have added records since the file was read. Keep the same list on disk as on the next load.
+        if let Some(toml::Value::Array(rows)) = mine.get_mut("settings_recent") {
+            keep_recent(rows, |a, b| match (a.as_array(), b.as_array()) {
+                (Some(a), Some(b)) if a.len() == 3 && b.len() == 3 => a[..2] == b[..2],
+                _ => false,
+            });
+        }
+        Ok(mine)
+    }
+
     fn save_as(&self, order: u64) {
         // One writer at a time inside this process (saves come from several threads), and never an older one after a newer; other
         // processes are kept apart by the file lock.
         static NEWEST: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
         let Some(p) = path() else { return };
-        let mine = match toml::Table::try_from(self) {
+        let mine = match self.save_table() {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("settings save: {e}");
@@ -4659,6 +4667,22 @@ impl Settings {
         // next one carries the same changes again)
         crate::merge::save_in_order(&NEWEST, order, &BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
     }
+}
+
+// The list is newest first. Keep the first copy of each Undo, even when the same value was recorded at another time.
+// Only the first twenty distinct records matter, so even an oversized file needs no extra storage.
+fn keep_recent<T>(rows: &mut Vec<T>, same: impl Fn(&T, &T) -> bool) {
+    let mut kept = 0;
+    for i in 0..rows.len() {
+        if !rows[..kept].iter().any(|row| same(row, &rows[i])) {
+            rows.swap(kept, i);
+            kept += 1;
+            if kept == 20 {
+                break;
+            }
+        }
+    }
+    rows.truncate(kept);
 }
 
 /// The next place in the order of this process's saves (see [`Settings::save_in_background`]).

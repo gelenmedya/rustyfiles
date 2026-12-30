@@ -227,7 +227,7 @@
     {
       "id": "rustyisland",
       "name": "rustyisland",
-      "version": "1.0.1",
+      "version": "1.0.4",
       "license": "MIT",
       "by": "community",
       "author": "CHEYCKIT",
@@ -236,9 +236,9 @@
       "icon": "https://raw.githubusercontent.com/CHEYCKIT/rustyisland/main/assets/rustyisland.svg",
       "files": {
         "x64": {
-          "url": "https://github.com/CHEYCKIT/rustyisland/releases/download/v1.0.1/rustyisland-1.0.1-x64.zip",
-          "sha256": "26ec3c6c6dd6da93eb988f6c223f54c40f69bcdaa5e9e0b03e7a0ca00fd82390",
-          "size": 7222129
+          "url": "https://github.com/CHEYCKIT/rustyisland/releases/download/v1.0.4/rustyisland-1.0.4-x64.zip",
+          "sha256": "ef7a5af0280e0499ebc74f14847380c0f60fa6e8925a65dbb2c662d59f71125f",
+          "size": 7245691
         }
       },
       "summary": "A notch at the top of the screen: Windows notifications, music controls and a clipboard history",
@@ -567,41 +567,41 @@
     {
       "id": "wyspa",
       "name": "Ripple Island",
-      "version": "0.3.10",
+      "version": "0.3.12",
       "license": "MIT",
       "by": "community",
       "author": "DrQwerciaks",
       "experimental": true,
       "source": "https://github.com/DrQwerciaks/wyspa",
-      "icon": "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/ripple-256.png",
+      "icon": "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/ripple-256.png",
       "files": {
         "x64": {
-          "url": "https://github.com/DrQwerciaks/wyspa/releases/download/v0.3.10/wyspa-0.3.10-x64.zip",
-          "sha256": "181ccb329fc9baa4ea067d697c8ed0b0e6fa04729b8ed4efeff949fe7f8e9e46",
-          "size": 3062006
+          "url": "https://github.com/DrQwerciaks/wyspa/releases/download/v0.3.12/wyspa-0.3.12-x64.zip",
+          "sha256": "9aed384e6204c944b272eedcf04f0540c97251c375a8e187411a330adde1de83",
+          "size": 3059893
         }
       },
       "uninstall": "--uninstall",
       "summary": "An island at the top of the screen in rustyfiles' own look: music with lyrics, your drives and folders, running copies and downloads, alarms, shelf, clipboard and more",
-      "description": "A small pill at the top edge of the screen that opens when you hover it. It takes rustyfiles' colours, accent, font, text size, language and HyperGlass, and follows them while it runs. Music has a large cover, volume and synced lyrics; while a music player or a music website plays, the closed island comes out a little with how far the song is, the cover and title, the lyrics flowing along as they are sung, and bars that move to that app's sound (nothing of it is kept), and it can take the cover's colour, which flows into the next song's; it can show on every screen; pushed up, the island stays away as a thin line until you pull it back; Files shows the drives, your pinned folders (they open in rustyfiles), the files opened last and how far a running copy or a HyperDownload download is; files dragged onto the island go to a folder or a drive, or stay on the shelf; the Clock tab has alarms (the island has to run for them to ring), the time and temperature in other cities, a stopwatch and a timer; then a shelf for files, clipboard history, calendar, notes, weather, screenshots and conversions, notifications by date or by app and quick controls. Its tabs can be dragged into your order, its animations can be calmer or quicker, it can stay hidden until the pointer rests at the top edge, and it asks before it deletes. More tabs can be turned on in its Settings, among them a terminal, which runs what you type in PowerShell or cmd with the rights of your account. It hides while a program is full screen. It goes online only for lyrics (title and artist, to LRCLIB), the weather in the Widgets and Clock tabs (the places you type, to Open-Meteo), calendars you add by link and, if you turn that tab on, wallpapers (Bing, Wallhaven, Lorem Picsum). Called Wyspa up to 0.1.0. Ideas and testing for most of 0.3.0: IAmSympathy. Built on PixelPerch by Rover1218 (MIT).",
+      "description": "A small pill at the top edge of the screen that opens when you hover it. It takes rustyfiles' colours, accent, font, text size, language and HyperGlass, and follows them while it runs. Music has a large cover, volume and synced lyrics; while a music player or a music website plays, the closed island comes out a little with how far the song is, the cover and title, the lyrics flowing along as they are sung, and bars that move to that app's sound (nothing of it is kept), and it can take the cover's colour, which flows into the next song's; it can show on every screen; pushed up, the island stays away as a thin line until you pull it back; Files shows the drives, your pinned folders (they open in rustyfiles), the files opened last and how far a running copy or a HyperDownload download is; files dragged onto the island go to a folder or a drive, or stay on the shelf; the Clock tab has alarms (the island has to run for them to ring), the time and temperature in other cities, a stopwatch and a timer; then a shelf for files, clipboard history, calendar, notes, weather, screenshots and conversions, notifications by date or by app and quick controls. Its tabs can be dragged into your order, its animations can be calmer or quicker, it can stay hidden until the pointer rests at the top edge, and it asks before it deletes. More tabs can be turned on in its Settings, among them a terminal, which runs what you type in PowerShell or cmd with the rights of your account. It hides while a program is full screen. It goes online only for lyrics (title and artist, to LRCLIB), the weather in the Widgets and Clock tabs (the places you type, to Open-Meteo), calendars you add by link and, if you turn that tab on, wallpapers (Bing, Wallhaven, Lorem Picsum). The Translator tab, off until you switch it on, sends what you translate to MyMemory, which keeps it. Called Wyspa up to 0.1.0. Ideas and testing for most of 0.3.0: IAmSympathy. Built on PixelPerch by Rover1218 (MIT).",
       "usage": "Install it, then Open it. Hover the top edge of the screen. The gear at the right of its tabs opens its Settings, as does opening it again; starting with Windows is there too and off at first. Settings and data are in %APPDATA%\\Wyspa.",
       "screenshots": [
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/music.png",
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/files.png",
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/clock.png",
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/popup.png",
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/clipboard.png",
-        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.10/assets/shelf.png"
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/music.png",
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/files.png",
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/clock.png",
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/popup.png",
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/clipboard.png",
+        "https://raw.githubusercontent.com/DrQwerciaks/wyspa/v0.3.12/assets/shelf.png"
       ],
       "locales": {
         "zh-Hans": {
           "summary": "贴合 rustyfiles 风格的顶部灵动岛：音乐歌词、磁盘与文件夹、传输进度、文件中转架、剪贴板等",
-          "description": "位于屏幕顶部的胶囊浮窗，鼠标悬停即可展开。会实时同步 rustyfiles 的配色、主题色、字体、字号、语言与 HyperGlass 效果。音乐页带大尺寸封面、音量与同步歌词；文件页展示磁盘驱动器、置顶文件夹（点击在 rustyfiles 中打开）及进行中的复制进度；此外还提供文件中转架、剪贴板历史、日历、笔记、天气与计时器、截图与格式转换、通知以及快捷控制，更多标签页可在设置中开启。\n\n全屏程序运行时自动隐藏。联网仅用于：向 LRCLIB 查询歌词（标题与艺人）、在“Widgets”标签页向 Open-Meteo 查询你输入的地点天气、通过链接订阅的日历，以及手动开启壁纸标签页时的壁纸拉取（Bing、Wallhaven、Lorem Picsum）。基于 Rover1218 的 PixelPerch（MIT）构建。",
+          "description": "位于屏幕顶部的胶囊浮窗，鼠标悬停即可展开。会实时同步 rustyfiles 的配色、主题色、字体、字号、语言与 HyperGlass 效果。音乐页带大尺寸封面、音量与同步歌词；文件页展示磁盘驱动器、置顶文件夹（点击在 rustyfiles 中打开）及进行中的复制进度；此外还提供文件中转架、剪贴板历史、日历、笔记、天气与计时器、截图与格式转换、通知以及快捷控制，更多标签页可在设置中开启。\n\n全屏程序运行时自动隐藏。联网仅用于：向 LRCLIB 查询歌词（标题与艺人）、在“Widgets”标签页向 Open-Meteo 查询你输入的地点天气、通过链接订阅的日历，以及手动开启壁纸标签页时的壁纸拉取（Bing、Wallhaven、Lorem Picsum）。默认关闭的翻译页开启后，会把要翻译的内容发送到 MyMemory，并由其保存。基于 Rover1218 的 PixelPerch（MIT）构建。",
           "usage": "安装后点击“打开”，将鼠标悬停在屏幕顶部边缘即可展开。右键点击浮岛或再次点击“打开”可进入设置，其中也包含随 Windows 启动选项（默认关闭）。设置与数据保存在 %APPDATA%\\Wyspa。"
         },
         "ko-KR": {
           "summary": "rustyfiles의 모양을 따르는 화면 상단의 아일랜드: 가사와 음악, 드라이브와 폴더, 복사 작업, 파일 선반, 클립보드 등",
-          "description": "화면 상단 가장자리의 작은 알약 모양 영역에 포인터를 올리면 펼쳐집니다. rustyfiles의 색상, 강조 색, 글꼴, 텍스트 크기, 언어 및 HyperGlass 설정을 가져오고 실행 중 변경 사항을 따릅니다. 음악 페이지는 큰 앨범 표지, 볼륨 및 동기화된 가사를 표시합니다. 파일 페이지는 드라이브, 고정한 폴더(rustyfiles에서 열림), 복사 작업의 진행 상황을 표시합니다. 다른 기능으로는 파일 선반, 클립보드 기록, 일정, 메모, 날씨와 타이머, 화면 캡처와 변환, 알림 및 빠른 제어가 있습니다. 자체 설정에서 더 많은 탭을 켤 수 있습니다. 프로그램이 전체 화면이면 숨겨집니다. 온라인 연결은 가사(제목과 아티스트 정보를 LRCLIB에 전송), Widgets 탭의 날씨(입력 위치 정보를 Open-Meteo에 전송), 링크로 추가한 일정 및 해당 탭을 켠 경우 배경 화면(Bing, Wallhaven, Lorem Picsum)에만 사용됩니다. Rover1218의 PixelPerch(MIT)를 기반으로 제작되었습니다.",
+          "description": "화면 상단 가장자리의 작은 알약 모양 영역에 포인터를 올리면 펼쳐집니다. rustyfiles의 색상, 강조 색, 글꼴, 텍스트 크기, 언어 및 HyperGlass 설정을 가져오고 실행 중 변경 사항을 따릅니다. 음악 페이지는 큰 앨범 표지, 볼륨 및 동기화된 가사를 표시합니다. 파일 페이지는 드라이브, 고정한 폴더(rustyfiles에서 열림), 복사 작업의 진행 상황을 표시합니다. 다른 기능으로는 파일 선반, 클립보드 기록, 일정, 메모, 날씨와 타이머, 화면 캡처와 변환, 알림 및 빠른 제어가 있습니다. 자체 설정에서 더 많은 탭을 켤 수 있습니다. 프로그램이 전체 화면이면 숨겨집니다. 온라인 연결은 가사(제목과 아티스트 정보를 LRCLIB에 전송), Widgets 탭의 날씨(입력 위치 정보를 Open-Meteo에 전송), 링크로 추가한 일정 및 해당 탭을 켠 경우 배경 화면(Bing, Wallhaven, Lorem Picsum)에만 사용됩니다. 번역기 탭은 기본적으로 꺼져 있으며, 켜면 번역하는 글을 MyMemory로 보내고 MyMemory가 보관합니다. Rover1218의 PixelPerch(MIT)를 기반으로 제작되었습니다.",
           "usage": "설치 후 열기를 누르세요. 화면 상단 가장자리에 포인터를 올리세요. 아일랜드를 마우스 오른쪽 버튼으로 클릭하거나 다시 열기를 누르면 설정이 열립니다. Windows와 함께 시작하는 옵션도 있으며 처음에는 꺼져 있습니다. 설정과 데이터는 %APPDATA%\\Wyspa에 저장됩니다."
         }
       }
@@ -1174,31 +1174,31 @@
     {
       "id": "perchwalls",
       "name": "PerchWalls",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "license": "MIT",
       "by": "community",
       "author": "lenase0077",
       "experimental": true,
       "source": "https://github.com/lenase0077/perchwalls",
-      "icon": "https://raw.githubusercontent.com/lenase0077/perchwalls/v0.1.1/assets/icon-256.png",
+      "icon": "https://raw.githubusercontent.com/lenase0077/perchwalls/v0.1.2/assets/icon-256.png",
       "files": {
         "x64": {
-          "url": "https://github.com/lenase0077/perchwalls/releases/download/v0.1.1/perchwalls-0.1.1-x64.zip",
-          "sha256": "0d5fdbacbe2ecb64e795ac2025dd56fa603b9bed314ef7b0a9d6604ce652639b",
-          "size": 393310
+          "url": "https://github.com/lenase0077/perchwalls/releases/download/v0.1.2/perchwalls-0.1.2-x64.zip",
+          "sha256": "bb88a964f141f0176b8f2bbcaf4019e5c57c5ef1504d3c4f39dae46338dcb8f2",
+          "size": 424887
         },
         "arm64": {
-          "url": "https://github.com/lenase0077/perchwalls/releases/download/v0.1.1/perchwalls-0.1.1-arm64.zip",
-          "sha256": "de5bd928a19277db58bb625a766db0f57d92ade42b4b8ab62d854bdda73c1dbc",
-          "size": 379191
+          "url": "https://github.com/lenase0077/perchwalls/releases/download/v0.1.2/perchwalls-0.1.2-arm64.zip",
+          "sha256": "d25d8c1aa3ab8473a89d628ff8ad61049cc81c67ddd4bc1a8778f50edf53ff0c",
+          "size": 408141
         }
       },
       "uninstall": "--uninstall",
       "summary": "Daily wallpaper picker with 9 sections, one-click backup and automatic accent colors (adapted from PixelPerch)",
-      "description": "PerchWalls brings PixelPerch's Wallpapers module (MIT, by Rover1218) to rustyfiles as a lightweight native add-on (~0.8 MB). Browse 9 daily-rotating sections (Calm, Anime, Ghibli, Nature, Space, City, Minimal, Today, Photos), crop images automatically to your largest monitor, keep a backup of your original wallpaper (\"Your wallpaper\") for one-click restore, and optionally turn on Daily auto-change. Follows rustyfiles' look.json (theme, colors, accent, font, text size, 13 languages: en, es, pt-BR, de, fr, tr, ru, ja, ko, vi, hi, zh-Hans, zh-Hant) and uses rf-glass for HyperGlass with automatic Mica/Acrylic/Solid fallback. Network requests only go to bing.com, wallhaven.cc (SFW only), and picsum.photos when browsing or refreshing.",
-      "usage": "Install it, then click Open. Pick a section, click any wallpaper to apply it, click \"Your wallpaper\" to restore your original one, or toggle Daily on the active section. Press F5 or R to refresh and Esc to close. Settings and cache are stored in %APPDATA%\\PerchWalls; no Run keys or shell hooks are registered, and --uninstall exits cleanly.",
+      "description": "PerchWalls brings PixelPerch's Wallpapers module (MIT, by Rover1218) to rustyfiles as a lightweight native add-on (~0.8 MB). Browse 9 daily-rotating sections (Calm, Anime, Ghibli, Nature, Space, City, Minimal, Today, Photos), crop images automatically to your largest monitor, keep a backup of your original wallpaper (\"Your wallpaper\") for one-click restore, and optionally turn on Daily auto-change (registers a limited-privilege Windows Scheduled Task, PerchWallsDaily, running --daily silently once a day with no window or console; removed when toggled off or on --uninstall). Follows rustyfiles' look.json (theme, colors, accent, font, text size, 13 languages: en, es, pt-BR, de, fr, tr, ru, ja, ko, vi, hi, zh-Hans, zh-Hant) and uses rf-glass for HyperGlass with automatic Mica/Acrylic/Solid fallback. Network requests only go to bing.com, wallhaven.cc (SFW only), and picsum.photos when browsing or refreshing.",
+      "usage": "Install it, then click Open. Pick a section, click any wallpaper to apply it, click \"Your wallpaper\" to restore your original one, or toggle Daily on the active section (off by default; when turned on, creates the PerchWallsDaily scheduled task pointing at the current junction so updates keep it valid). Press F5 or R to refresh and Esc to close. Settings and cache are stored in %APPDATA%\\PerchWalls; --uninstall removes the scheduled task and exits cleanly.",
       "screenshots": [
-        "https://raw.githubusercontent.com/lenase0077/perchwalls/v0.1.1/assets/screenshot.png"
+        "https://raw.githubusercontent.com/lenase0077/perchwalls/v0.1.2/assets/screenshot.png"
       ]
     },
     {
@@ -1232,7 +1232,7 @@
     {
       "id": "rustytouchpad",
       "name": "RustyTouchpad",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "license": "MIT",
       "by": "community",
       "author": "zaremohammadtaha-hub",
@@ -1240,26 +1240,26 @@
       "source": "https://github.com/zaremohammadtaha-hub/rustytouchpad",
       "files": {
         "x64": {
-          "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-x64.zip",
-          "sha256": "27f667f3a70d6f07130a0b37d80ce03f9a7bd0b2b49464e9953bdd200d6ca219",
-          "size": 355268
+          "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.5.0/rustytouchpad-0.5.0-x64.zip",
+          "sha256": "40b7cacd10ceaec2e55f45e1da35600c2e208bfee43e82caa8a9e5cbf29a61d4",
+          "size": 431835
         },
         "arm64": {
-          "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.4.0/rustytouchpad-0.4.0-arm64.zip",
-          "sha256": "f8b16625691a1368162d32e913aaf881dea697d73b7e0bfaedea98328e350319",
-          "size": 337095
+          "url": "https://github.com/zaremohammadtaha-hub/rustytouchpad/releases/download/v0.5.0/rustytouchpad-0.5.0-arm64.zip",
+          "sha256": "3ae55b2a5bdd2940148bc3b014684c6aea871eea77756d81a18d0b9314e1a368",
+          "size": 414562
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/rustytouchpad-256.png",
+      "icon": "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/rustytouchpad-256.png",
       "summary": "Touchpad gestures for rustyfiles: a launcher to customise every swipe and tap of two, three and four fingers, smooth volume and brightness, HUD themes and materials",
       "description": "Touchpad gestures read straight from the precision touchpad's raw HID reports, with a launcher where every slot is customisable — two-, three- and four-finger taps, double taps and swipes in all four directions (eighteen slots) — and each can run one of some forty actions: Show Desktop, last window, next window, minimise/maximise/close window, lock the PC, open rustyfiles, Explorer, Terminal, Settings or a screenshot, tab and navigation shortcuts, editing, media keys, and smooth volume/brightness steps. Tuning sliders set the swipe distances, the level step (1–10%), tap time and the double-tap window shared by two, three and four fingers, with inverted axes and unmute switches. The HUD capsule sits at the bottom centre (or top/corners) and can use rustyfiles' look.json live (theme, colours, accent, font, text size, material), the Windows theme, or Light/Dark/Black, with Auto, HyperGlass, Glass, Solid, Mica or Acrylic materials and a live preview. Volume and brightness show the same capsule; when rustyfiles is the shell and its HyperIsland is on, a built-in panel brightness step puts rustyfiles' own HyperIsland capsule away for the moment so only this capsule is seen. It sends nothing over the network and asks for no administrator rights.",
       "usage": "Install it, then Open it or click its tray icon to open the launcher. On the Gestures page pick an action for every tap, double tap and swipe of two, three and four fingers; on Tuning change the distances, the step size and the tap times; on Appearance choose the HUD's theme, material and position; on General turn on Start with Windows or reset the settings. Everything applies at once. Two-finger swipes, two-finger double tap and four-finger double tap do nothing until you give them an action, so two-finger scrolling keeps working. Set Windows' own 3- and 4-finger touchpad gestures to Nothing so they do not act on the same swipes. --uninstall removes the start-with-Windows entry and the add-on's own settings and log.",
       "screenshots": [
-        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-gestures.png",
-        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-tuning.png",
-        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-appearance.png",
-        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/hud-volume.png"
+        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-gestures.png",
+        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-tuning.png",
+        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/launcher-appearance.png",
+        "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.5.0/assets/hud-volume.png"
       ]
     },
     {
@@ -1287,6 +1287,64 @@
         "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/docs/screenshots/subnet.png",
         "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/docs/screenshots/compare.png"
       ]
+      "id": "rustyfences",
+      "name": "RustyFences",
+      "version": "0.1.0",
+      "by": "community",
+      "author": "MakotoPD",
+      "license": "AGPL-3.0-only",
+      "experimental": true,
+      "source": "https://github.com/MakotoPD/RustyFences",
+      "files": {
+        "x64": {
+          "url": "https://github.com/MakotoPD/RustyFences/releases/download/v0.1.0/rustyfences-0.1.0-x64.zip",
+          "sha256": "dd0b99fc179b220dce83d852ef09b23b76e2c81cd02d6b73e164ddea851e0015",
+          "size": 6513759
+        },
+        "arm64": {
+          "url": "https://github.com/MakotoPD/RustyFences/releases/download/v0.1.0/rustyfences-0.1.0-arm64.zip",
+          "sha256": "431ce99e01bc18653c6d4c1a1297cebfb46b2c31a8763683d664661a525c8965",
+          "size": 6154093
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://github.com/MakotoPD/RustyFences/releases/download/v0.1.0/rustyfences.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/MakotoPD/RustyFences/8fd1df4bd74b645166a5d439eaf665cef587fb26/assets/showcase/liquid-glass-dark.png",
+        "https://raw.githubusercontent.com/MakotoPD/RustyFences/8fd1df4bd74b645166a5d439eaf665cef587fb26/assets/showcase/liquid-glass-light.png"
+      ],
+      "summary": "Organize your Windows desktop with tabbed fences and live folder views.",
+      "description": "Group file references, browse folders and search loaded items. RustyFences can hide grouped files on your personal desktop using the Windows Hidden attribute. Folder portals can change files when file operations are enabled. Settings and layouts stay on your computer. RustyFiles handles catalog updates. RustyFences sends no telemetry. Opening a network folder or running a user-selected script can access the network.",
+      "usage": "Use the tray icon to create a fence, open Settings or enable Windows startup. Drop files onto a group to add references. Desktop settings control whether grouping hides desktop files. Removing the add-on clears its startup shortcut and restores the file visibility it changed. Your saved layouts stay in your profile."
+    },
+    {
+      "id": "rustyviewer",
+      "name": "rustyviewer",
+      "version": "0.2.1",
+      "license": "MIT",
+      "source": "https://github.com/imczars-exe/rustyviewer",
+      "by": "community",
+      "author": "imczars-exe",
+      "experimental": true,
+      "files": {
+        "x64": {
+          "url": "https://github.com/imczars-exe/rustyviewer/releases/download/v0.2.1/rustyviewer-0.2.1-x64.zip",
+          "sha256": "f9fd34408caa0156f5f47f6e5fe7bc05c262a7da0e6ff67df7e81345ad769a2a",
+          "size": 284867
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/imczars-exe/rustyviewer/v0.2.1/assets/icono.png",
+      "summary": "A small, fast photo and video viewer",
+      "description": "Opens JPG, PNG, GIF, WebP, BMP, MP4, MKV, MOV, AVI and WebM with the codecs in Windows and follows the live appearance. No network requests, no settings, no registry changes. 10-bit H.264 and MKV with AC3 audio do not open.",
+      "usage": "Open it to browse your Pictures folder, or drop a file on the window. Removing it leaves nothing behind.",
+      "locales": {
+        "es-419": {
+          "summary": "Visor de fotos y videos pequeño y rápido"
+        },
+        "es-ES": {
+          "summary": "Visor de fotos y vídeos pequeño y rápido"
+        }
+      }
     }
   ]
 }

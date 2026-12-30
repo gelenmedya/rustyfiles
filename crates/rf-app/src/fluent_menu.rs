@@ -1154,6 +1154,13 @@ fn made_with(surface: Popup, background: WindowBackgroundAppearance) -> WindowBa
     if surface.glass() { background } else { surface.background(false) }
 }
 
+/// Whether a level's window is an opaque card that Windows 11 rounds: the popup fill is then painted square under the rounded
+/// card, because the white clear of the opaque window showed in the corners where Windows' rounding and the card's own rounded
+/// edge do not meet (issue 4333).
+fn needs_square_fill(surface: Popup, os_corners: bool) -> bool {
+    surface == Popup::Card && os_corners
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_level(
     view: Entity<MenuView>,
@@ -1214,7 +1221,7 @@ fn open_level(
         if !focus {
             rf_win::window::look_active(hwnd);
         }
-        cx.new(|cx| LevelView::new(view, level, surface, dark, passive, w, cx))
+        cx.new(|cx| LevelView::new(view, level, surface, dark, passive, os_corners, w, cx))
     });
     match r {
         Ok(h) => Some(h.into()),
@@ -1234,6 +1241,8 @@ struct LevelView {
     focus: FocusHandle,
     /// The glass behind this level's window, in the liquid look.
     glass: Option<PopupGlass>,
+    /// The popup fill painted square under the rounded card (see [`needs_square_fill`]).
+    square_fill: bool,
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -1245,6 +1254,7 @@ impl LevelView {
         surface: Popup,
         dark: bool,
         passive: bool,
+        os_corners: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1276,7 +1286,8 @@ impl LevelView {
         }
         let glass = surface.glass().then(|| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, surface, passive, focus, glass, _watch: watch, _subs: subs }
+        let square_fill = needs_square_fill(surface, os_corners);
+        Self { menu, level, surface, passive, focus, glass, square_fill, _watch: watch, _subs: subs }
     }
 }
 
@@ -1295,9 +1306,10 @@ impl Render for LevelView {
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
-        self.surface.panel(div(), p.border)
+        let fill = p.popup_fill(self.surface, self.glass.as_ref());
+        let card = self.surface.panel(div(), p.border)
             .size_full()
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
+            .bg(fill)
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
@@ -1306,7 +1318,10 @@ impl Render for LevelView {
                 this.menu.update(cx, |m, cx| m.on_key(ev, window, cx));
             }))
             .children(rf_ui::wheel_pan::in_window(window, cx))
-            .children(panel)
+            .children(panel);
+        // The opaque window clears to white, and Windows' rounded window corners and the card's own rounded edge do not quite
+        // meet: without the square fill the white clear showed through along the corners (issue 4333).
+        div().size_full().when(self.square_fill, |d| d.bg(fill)).child(card)
     }
 }
 
@@ -2841,6 +2856,19 @@ mod tests {
         assert!(!windows_rounds(Popup::Card, false, 22631));
         assert!(!windows_rounds(Popup::Acrylic, false, 22631));
         assert!(!windows_rounds(Popup::Plain, false, 19045));
+    }
+
+    /// Issue 4333: an opaque card menu (Solid with ClearType text on Windows 11) clears its window to white, and the white showed
+    /// along the corners between Windows' rounded window and the card's own rounded edge. The square fill covers it; a see-through
+    /// card, the square plain menu and the system materials need none.
+    #[test]
+    fn only_the_opaque_card_menu_fills_behind_its_rounded_corners() {
+        use super::needs_square_fill;
+        use rf_ui::look::Popup;
+        assert!(needs_square_fill(Popup::Card, true));
+        assert!(!needs_square_fill(Popup::Card, false));
+        assert!(!needs_square_fill(Popup::Plain, true));
+        assert!(!needs_square_fill(Popup::Acrylic, true));
     }
 
     /// Issue 1877: the opaque panel's `border_1` sits inside its popup window, so a window opened at `level_height`

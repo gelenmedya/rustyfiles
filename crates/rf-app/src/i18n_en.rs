@@ -2258,6 +2258,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sıkıştırılacak öğe yok", "Nothing to compress"),
     ("Silinecek öğe yok", "Nothing to delete"),
     ("Arşivde “{path}” adında hem dosya hem klasör var. Hiçbir şey silinmedi. İki öğeyi ayrı gösteren bir program kullanın.", "The archive has a file and a folder named “{path}”. Nothing was deleted. Use a program that shows the two items separately."),
+    ("Arşivde “{path}” adında hem dosya hem klasör var. Hiçbir öğe yeniden adlandırılmadı. İki öğeyi ayrı gösteren bir program kullanın.", "The archive has a file and a folder named “{path}”. Nothing was renamed. Use a program that shows the two items separately."),
     ("yazıcı durdu", "the writer stopped"),
     ("Yazma hatası", "Write error"),
     ("Güvensiz arşiv girdisi (geçersiz ad)", "Unsafe archive entry (invalid name)"),

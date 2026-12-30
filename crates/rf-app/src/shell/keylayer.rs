@@ -166,6 +166,12 @@ pub fn snip_backup_wanted(role: Role, win_key: bool, mode: Option<ShellMode>, s:
     }
 }
 
+/// Whether Win+X is ours beside Explorer: the taskbar we hide is where Explorer opens its own menu, so the chord did nothing there
+/// (issue 8067). With no Explorer it is among the chords of [`combos_wanted`].
+fn system_menu_wanted(role: Role, win_key: bool, dock_enabled: bool, mode: Option<ShellMode>, s: &Settings) -> bool {
+    role == Role::Dock && win_key && dock_enabled && mode == Some(ShellMode::Beside) && crate::dock::parts::runs(s, crate::dock::parts::Part::Taskbar)
+}
+
 /// Whether Windows' own Alt+Tab switcher should handle the foreground window instead of ours.
 /// Exclusive D3D apps stand down only beside Explorer; full-screen Store (UWP) apps in immersive
 /// bands stand down in Shell mode too, because a Store app can only enter immersive full screen
@@ -972,6 +978,7 @@ fn apply(cx: &mut App, role: Role) {
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
     // (a window manager's workspaces on Win+1 .. Win+0: discussion 1622)
     let leave_digits = cx.try_global::<Settings>().is_some_and(|s| s.dock_leave_digits);
+    let system_menu = cx.try_global::<Settings>().is_some_and(|s| system_menu_wanted(role, win, dock_enabled, mode, s));
     let answers = cx.global::<KeysHost>().shared.is_some() && !cx.global::<KeysHost>().log_only;
     let dock_shell = combos && dock_enabled && answers;
     hold_backup_chords(&backup_chords(dock_shell, win_search, own_cc, own_notes, digits_wanted(role, win, dock_enabled, leave_digits)), cx);
@@ -989,6 +996,7 @@ fn apply(cx: &mut App, role: Role) {
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(digits_wanted(role, win, dock_enabled, leave_digits));
     shared.set_search(dock_keys && win_search);
+    shared.set_system_menu(system_menu);
     shared.set_panels(dock_keys && own_cc, dock_keys && own_notes);
     // (the chords above each have a switch of their own: only the tap comes with `search_tap`)
     shared.set_wanted((win || search_tap) && host.installed, alt && host.installed);
@@ -1806,6 +1814,20 @@ mod tests {
         assert!(!combos_wanted(true, Some(Beside)), "Explorer answers them itself");
         assert!(!combos_wanted(true, None), "the host has not looked yet: left to Windows");
         assert!(!combos_wanted(false, Some(Shell)), "the switch is off");
+    }
+
+    #[test]
+    fn win_x_is_ours_beside_explorer_only_while_its_taskbar_is_hidden() {
+        use super::{Role, system_menu_wanted};
+        use rf_win::shellhost::ShellMode::{Beside, Shell};
+        let hidden = Settings { dock_enabled: true, shell_hide_taskbar: true, ..Default::default() };
+        let shown = Settings { shell_hide_taskbar: false, ..hidden.clone() };
+        assert!(system_menu_wanted(Role::Dock, true, true, Some(Beside), &hidden));
+        assert!(!system_menu_wanted(Role::Dock, true, true, Some(Beside), &shown), "Explorer opens its own");
+        assert!(!system_menu_wanted(Role::Dock, true, true, Some(Shell), &hidden), "one of the shell's chords there");
+        assert!(!system_menu_wanted(Role::Dock, false, true, Some(Beside), &hidden), "the switch is off");
+        assert!(!system_menu_wanted(Role::Main, true, true, Some(Beside), &hidden));
+        assert!(!system_menu_wanted(Role::Dock, true, true, None, &hidden));
     }
 
     #[test]

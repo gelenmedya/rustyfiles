@@ -5348,7 +5348,7 @@ pub mod organize {
     }
 
     #[derive(Debug, Clone, Default)]
-    pub struct UndoReport { pub restored: usize, pub failed: Vec<Failure> }
+    pub struct UndoReport { pub restored: usize, pub failed: Vec<Failure>, pub done: Record }
     pub fn undo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
     pub fn redo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
     pub fn scan(_root: &Path, _subfolders: bool, _classify: fn(&str) -> FileKind, _protected: &ProtectedPaths, _cancelled: &dyn Fn() -> bool) -> Vec<FileFact> {

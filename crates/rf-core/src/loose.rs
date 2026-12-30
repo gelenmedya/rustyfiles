@@ -97,11 +97,11 @@ impl Loose {
     fn pieces(&self, t: &Text) -> Option<i32> {
         let (q, n) = (&self.letters, self.letters.len());
         // for every number of letters placed so far, the earliest place in the name where the last piece ends
-        let mut ends = vec![usize::MAX; n + 1];
+        let mut ends = [usize::MAX; MAX_LETTERS + 1];
         ends[0] = 0;
         for count in 1..=MAX_PIECES {
-            let mut next = vec![usize::MAX; n + 1];
-            for (i, &from) in ends.iter().enumerate().filter(|(_, e)| **e != usize::MAX) {
+            let mut next = [usize::MAX; MAX_LETTERS + 1];
+            for (i, &from) in ends[..n].iter().enumerate().filter(|(_, e)| **e != usize::MAX) {
                 for &s in t.starts.iter().filter(|s| **s >= from) {
                     let same = q[i..].iter().zip(&t.letters[s..]).take_while(|(a, b)| a == b).count();
                     for len in PIECE..=same {
@@ -124,29 +124,36 @@ impl Loose {
         }
         let q = &self.letters;
         let mut best = self.typos + 1;
+        // A query has at most 40 letters and allows at most two extra letters in the name.
+        let mut rows = [[0; MAX_LETTERS + 3]; 3];
         for &s in t.starts.iter().filter(|s| t.letters[**s] == q[0]) {
             let part = &t.letters[s..t.letters.len().min(s + q.len() + self.typos)];
-            // rows over the text, columns over the name's part (optimal string alignment)
+            if part.len() + self.typos < q.len() {
+                continue;
+            }
             let w = part.len() + 1;
-            let mut two = vec![0; w];
-            let mut one: Vec<usize> = (0..w).collect();
+            let [mut two, mut one, mut row] = rows.each_mut().map(|r| &mut r[..w]);
+            for (j, d) in one.iter_mut().enumerate() { *d = j; }
+            let mut distance = best;
             for i in 1..=q.len() {
-                let mut row = vec![i; w];
-                for j in 1..w {
+                // A larger difference in length alone costs more than the allowed typos.
+                let first = i.saturating_sub(self.typos).max(1);
+                let last = (i + self.typos).min(part.len());
+                row[first - 1] = if first == 1 { i } else { best };
+                if last + 1 < w { row[last + 1] = best; }
+                distance = best;
+                for j in first..=last {
                     row[j] = (one[j] + 1).min(row[j - 1] + 1).min(one[j - 1] + usize::from(q[i - 1] != part[j - 1]));
                     if i > 1 && j > 1 && q[i - 1] == part[j - 2] && q[i - 2] == part[j - 1] {
                         row[j] = row[j].min(two[j - 2] + 1);
                     }
+                    distance = distance.min(row[j]);
                 }
-                if row.iter().all(|&d| d >= best) {
-                    one = row;
-                    break;
-                }
-                two = one;
-                one = row;
+                if distance == best { break; }
+                (two, one, row) = (one, row, two);
             }
-            // (the name may go on after it: any end will do)
-            best = best.min(one.into_iter().min().unwrap_or(best));
+            best = distance;
+            if best == 0 { break; }
         }
         (best <= self.typos).then(|| 90 - 15 * best as i32 + self.at_start(t))
     }
@@ -220,6 +227,16 @@ mod tests {
 
     fn rank(q: &str, name: &str) -> Option<i32> {
         Loose::new(q)?.rank(name)
+    }
+
+    #[test]
+    fn a_query_at_the_limit_allows_two_extra_letters_and_retries_later_words() {
+        let q = "abcdefgh".repeat(5);
+        let near = Loose::new(&q).unwrap();
+        assert!(Loose::new(&format!("{q}z")).is_none());
+        assert_eq!(near.rank(&format!("axby{}", &q[2..])), Some(65));
+        assert_eq!(near.rank(&format!("ab {q}")), Some(95));
+        assert_eq!(near.rank("abcdefg"), None);
     }
 
     #[test]

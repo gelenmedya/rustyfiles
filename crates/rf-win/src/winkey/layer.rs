@@ -486,6 +486,7 @@ impl KeyLayer {
                             || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
                             || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                             || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
+                            || (c == super::machine::Combo::SystemMenu && win_key && self.shared.system_menu_on())
                             || (win_key && self.shared.panel_on(c)) =>
                     {
                         // A failed post must leave both halves of the shortcut to Windows.
@@ -2523,6 +2524,18 @@ mod tests {
         beside.win_down(VK_LWIN);
         assert!(!beside.feed.push_raw(VK_X, SCAN_X, 0, true));
         assert!(!beside.feed.push_raw(VK_X, SCAN_X, 0, false));
+        beside.win_up(VK_LWIN);
+        assert_eq!(beside.posted(), vec![]);
+        // with Explorer's taskbar hidden its menu does not come up, so ours does (issue 8067); the other chords stay Explorer's
+        beside.shared.set_system_menu(true);
+        beside.win_down(VK_LWIN);
+        assert!(beside.feed.push_raw(VK_X, SCAN_X, 0, true));
+        assert!(beside.feed.push_raw(VK_X, SCAN_X, 0, false));
+        beside.win_up(VK_LWIN);
+        assert_eq!(beside.posted(), vec![Posted::WinCombo(Combo::SystemMenu)]);
+        beside.win_down(VK_LWIN);
+        assert!(!beside.feed.push_raw(VK_R, 0x13, 0, true));
+        assert!(!beside.feed.push_raw(VK_R, 0x13, 0, false));
         beside.win_up(VK_LWIN);
         assert_eq!(beside.posted(), vec![]);
     }
