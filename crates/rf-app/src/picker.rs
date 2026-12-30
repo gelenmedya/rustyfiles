@@ -35,6 +35,9 @@ pub struct PickSession {
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    /// How many of `req.filters` are the app's own; the ones after them are these "Convert to …" types (see save_convert).
+    app_types: usize,
+    convert_types: Vec<crate::save_convert::ConvertType>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -68,6 +71,12 @@ impl PickSession {
         self.req.filters.get(self.filter_ix.get().saturating_sub(1) as usize).map(|f| f.spec.clone()).unwrap_or_default()
     }
 
+    /// The chosen type as the app knows it: one of its own, or for a "Convert to …" type the one it asked for (it writes that).
+    fn app_filter_index(&self) -> u32 {
+        let ix = self.filter_ix.get();
+        if ix as usize <= self.app_types { ix } else { self.req.filter_index }
+    }
+
     pub fn folders_only(&self) -> bool {
         self.req.mode == Mode::Folder
     }
@@ -98,7 +107,7 @@ impl Drop for PickSession {
     /// Whatever closed the window, the app must not wait forever: an unanswered request is
     /// cancelled.
     fn drop(&mut self) {
-        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.filter_ix.get(), windows: false });
+        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.app_filter_index(), windows: false });
     }
 }
 
@@ -130,14 +139,18 @@ pub fn begin(pipe: String, cx: &mut App) {
     cx.spawn(async move |cx| match task.await {
         Ok((f, req)) => {
             let candidates = cx.update(|cx| start_folder_candidates(&req, cx));
+            // a video saved with "Convert to …" types: the PC's HEVC and AV1 encoders are asked here, off the UI thread and before the
+            // type list is made (see save_convert::needs_encoders)
+            let ask_encoders = cx.update(|cx| convert_on(cx)) && crate::save_convert::needs_encoders(&req);
             // Resolve directory existence off the UI thread so slow/offline shares never stall the app.
-            let start = cx
+            let (start, encoders) = cx
                 .background_spawn(async move {
-                    resolve_start_folder(candidates, |p, limit| crate::is_dir_bounded(p.to_path_buf(), limit))
+                    let encoders = if ask_encoders { rf_win::convert_video::encoders() } else { rf_convert::Encoders::default() };
+                    (resolve_start_folder(candidates, |p, limit| crate::is_dir_bounded(p.to_path_buf(), limit)), encoders)
                 })
                 .await;
             cx.update(|cx| {
-                if !open_window(f, req, start, cx) && crate::background::one_shot() {
+                if !open_window(f, req, start, encoders, cx) && crate::background::one_shot() {
                     crate::last_window::settle(cx, true);
                 }
             });
@@ -213,7 +226,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             }
         });
     }
-    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
+    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.app_filter_index(), windows: true });
     Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
@@ -650,7 +663,17 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool {
+/// Whether a Save dialog lists "Convert to …" types (only when asked for in Settings, as the maintainer wanted for a new behaviour of
+/// the dialog).
+fn convert_on(cx: &App) -> bool {
+    cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dialog_convert_types)
+}
+
+fn open_window(pipe: File, mut req: Request, start: Location, encoders: rf_convert::Encoders, cx: &mut App) -> bool {
+    // a file saved in the app's format can be written as another one: the converter's targets follow the app's own types
+    let app_types = req.filters.len();
+    let convert_types = if convert_on(cx) { crate::save_convert::convert_types(&req, encoders) } else { Vec::new() };
+    req.filters.extend(convert_types.iter().map(|t| t.filter.clone()));
     crate::preview_trace::process_facts("picker: window requested");
     let title = {
         let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { req.title.clone() };
@@ -737,6 +760,8 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                app_types,
+                convert_types,
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
@@ -1189,7 +1214,7 @@ fn recent_name_after_type_change(ws: &Workspace, window: &mut Window, cx: &mut A
     }
 }
 
-fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(s) = ws.picker() {
         let key = app_key(&s.req);
         if let Some(dir) = finished_folder(s.req.mode, &paths).filter(|_| !key.is_empty()) {
@@ -1197,11 +1222,53 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
                 st.dialog_last_folders.insert(key, dir.display().to_string());
             });
         }
-        s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
+        let resp = Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.app_filter_index(), windows: false };
+        // "Convert to …": the app writes its own format under the chosen name, and a job of ours converts it there once written. The
+        // job is started off this thread (it looks at the file that is there, on what may be a slow drive), and the app is answered
+        // only after that look, so that what it writes is never taken for the file that was there before; until then the window is
+        // hidden but kept, as rustyfiles started only for the dialog quits with it.
+        let chosen = (s.filter_ix.get() as usize).checked_sub(s.app_types + 1).and_then(|i| s.convert_types.get(i));
+        if let (Some(to), Some(from), [wanted]) = (chosen, crate::save_convert::app_ext(&s.req), paths.as_slice())
+            && crate::save_convert::converts(wanted, to)
+        {
+            let (wanted, word) = (wanted.clone(), to.word.clone());
+            // a picture taken from a video asks first where in it, and how big, as Shift+click on the menu's row does; Cancel goes
+            // back to the dialog
+            if let Some(target) = to.asks {
+                let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::convert_video::ask_options(target, name, move |options, window, cx| {
+                    let extra = crate::convert_video::cli_args(target, &options);
+                    convert_and_close(s.clone(), resp.clone(), wanted.clone(), from.clone(), word.clone(), extra, window, cx);
+                }, window, cx);
+                return;
+            }
+            convert_and_close(s, resp, wanted, from, word, Vec::new(), window, cx);
+            return;
+        }
+        s.answer(resp);
     }
     Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
+}
+
+/// Starts the job that converts what the app writes to `wanted`, answers the app, and closes the window. The job is started off this
+/// thread (it looks at the file that is there, on what may be a slow drive), and the app is answered only after that look, so that
+/// what it writes is never taken for the file that was there before; until then the window is hidden but kept, as rustyfiles started
+/// only for the dialog quits with it.
+#[allow(clippy::too_many_arguments)]
+fn convert_and_close(s: Rc<PickSession>, resp: Response, wanted: PathBuf, from: String, word: String, extra: Vec<String>, window: &mut Window, cx: &mut App) {
+    Workspace::hide_window(window);
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().spawn(async move { crate::save_convert::start(&wanted, &from, &word, &extra) }).await;
+            s.answer(resp);
+            let _ = cx.update(|window, _| {
+                Workspace::release_preview_host(window);
+                window.remove_window();
+            });
+        })
+        .detach();
 }
 
 pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
@@ -1214,7 +1281,7 @@ pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
 /// The window is closing anyway (X, Alt+F4): just tell the app.
 pub(crate) fn answer_cancel(ws: &mut Workspace) {
     if let Some(s) = ws.picker() {
-        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.app_filter_index(), windows: false });
     }
 }
 

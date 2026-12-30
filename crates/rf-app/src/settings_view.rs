@@ -10090,6 +10090,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         window.refresh();
     });
     let (pp, see_through, rail, placement, auto_jump, open_tabs) = (*p, s.picker_see_through, s.picker_sidebar_rail, s.dialog_placement, s.dialog_auto_jump, s.dialog_open_tabs);
+    let convert_types = s.dialog_convert_types;
     // (the Open / Save window is matte unless it shows the window's own material, and Mica is never matte: the switch does something
     // only while the window is HyperGlass or Acrylic, `workspace::picker_matte`)
     let glass_window = matches!(s.backdrop_in_use(), BackdropPref::Glass | BackdropPref::Acrylic);
@@ -10162,6 +10163,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     t!("Açık rustyfiles klasörleri Aç / Kaydet penceresine sekme olarak gelsin"),
                     Some(t!("Kapalıyken pencerede yalnızca başladığı sekme olur.")),
                     switch("dialog-open-tabs", &pp, open_tabs, move |_, cx| settings::update(cx, |s| s.dialog_open_tabs = !open_tabs)),
+                )),
+                // a file saved from another program in another format (issue 4279)
+                Kid::of(sub(
+                    &pp,
+                    t!("Kaydet penceresinde \"Dönüştür\" dosya türleri"),
+                    Some(t!("Açıkken Kaydet penceresinin dosya türü listesinde, programın türünün altında \"Dönüştür\" türleri de olur: tarayıcıdan WebP olarak gelen bir resim JPEG, bir sayfa PDF olarak kaydedilir. Dönüştürme, program dosyayı yazdıktan sonra yapılır.")),
+                    switch("dialog-convert-types", &pp, convert_types, move |_, cx| settings::update(cx, |s| s.dialog_convert_types = !convert_types)),
                 )),
             ];
             // the folders some apps' Open / Save windows always start in (set with the pin button of the dialog)

@@ -259,7 +259,7 @@ fn outcome_line(o: &rf_win::convert::Outcome) -> (bool, String) {
 /// The lines (ok or not) of the whole job: every file is said. A video goes to the video family whatever word asked for it (`mp3`
 /// gives its sound, `png` a frame); the rest to the family the word names, with the families that share a word (`md` for text and
 /// tables, `png` for pictures and PDF pages, `txt` for text and documents) told apart by the file.
-fn convert_all(job: &Job, files: &[PathBuf]) -> Vec<(bool, String)> {
+pub(crate) fn convert_all(job: &Job, files: &[PathBuf]) -> Vec<(bool, String)> {
     let never = AtomicBool::new(false);
     let ext = |f: &PathBuf| rf_convert::ext_of(f);
     let mut lines = Vec::new();

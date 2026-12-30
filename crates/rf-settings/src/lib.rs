@@ -1374,6 +1374,9 @@ pub struct Settings {
     pub dialog_auto_jump: bool,
     /// The folders open in rustyfiles' windows come into our Open / Save window as tabs (issue 226). Off: only the tab it starts in (issue 7446).
     pub dialog_open_tabs: bool,
+    /// A Save dialog lists "Convert to …" types after the app's own: what the converter makes of a file of the app's type (a WebP
+    /// saved from a browser as a JPEG, a page as a PDF). Off by default.
+    pub dialog_convert_types: bool,
     pub sidebar_open: bool,
     /// The sidebar as a narrow strip of icons (drag it narrow to get there).
     pub sidebar_rail: bool,
@@ -3189,6 +3192,7 @@ impl Default for Settings {
             dialog_placement: DialogPlacement::default(),
             dialog_auto_jump: false,
             dialog_open_tabs: true,
+            dialog_convert_types: false,
             sidebar_open: true,
             sidebar_rail: false,
             sidebar_rail_opens_on_hover: true,
@@ -4948,6 +4952,20 @@ mod preview_pdf_tests {
     fn an_html_file_is_shown_as_a_page_only_when_asked_for() {
         assert!(!toml::from_str::<Settings>("").unwrap().preview_html_page, "nor in a file written before the setting");
         assert!(toml::from_str::<Settings>("preview_html_page = true").unwrap().preview_html_page);
+    }
+}
+
+#[cfg(test)]
+mod dialog_convert_types_tests {
+    use super::Settings;
+
+    #[test]
+    fn dialog_convert_types_defaults_off_and_round_trips() {
+        assert!(!Settings::default().dialog_convert_types);
+        assert!(!Settings::parse_lenient("").unwrap().dialog_convert_types);
+        let s = Settings { dialog_convert_types: true, ..Default::default() };
+        let saved = toml::to_string_pretty(&s).unwrap();
+        assert!(Settings::parse_lenient(&saved).unwrap().dialog_convert_types);
     }
 }
 

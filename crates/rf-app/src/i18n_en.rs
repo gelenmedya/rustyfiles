@@ -645,6 +645,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Dönüştürülüyor:", "Converting:"),
     ("Resimleri dönüştür", "Convert pictures"),
     ("Burada {format} biçimine dönüştürülecek resim yok", "There are no pictures here to convert to {format}"),
+    ("{} biçimine dönüştür", "Convert to {}"),
+    ("{} dönüştürülemedi", "{} could not be converted"),
+    ("Programın kaydettiği biçimde kaldı: {}", "Kept in the format the program saved: {}"),
     ("Tarayıcıda aç", "Open in browser"),
     ("Tarayıcı uzantısı", "Browser extension"),
     ("Tarayıcının indirmelerini hyperdownload'a verir. Henüz mağazalarda değil, elle yüklenir: tarayıcınızın düğmesine basın (klasör hazırlanır, yolu panoya kopyalanır, tarayıcı açılır). Tarayıcıda adres çubuğuna chrome://extensions yazın (Edge: edge://extensions, Brave: brave://extensions), Geliştirici modunu açın, \"Paketlenmemiş öğe yükle\"ye basın ve klasör kutusuna yolu yapıştırın.", "Hands the browser's downloads to hyperdownload. It is not in the stores yet and is loaded by hand: press your browser's button (the folder is put ready, its path is copied to the clipboard, the browser opens). In the browser type chrome://extensions into the address bar (Edge: edge://extensions, Brave: brave://extensions), switch on Developer mode, press \"Load unpacked\" and paste the path into the folder box."),
@@ -4589,6 +4592,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Açık rustyfiles klasörleri Aç / Kaydet penceresine sekme olarak gelsin", "Open rustyfiles folders come into the Open / Save window as tabs"),
     ("Kapalıyken pencerede yalnızca başladığı sekme olur.", "When off, the window has only the tab it starts in."),
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
+    ("Kaydet penceresinde \"Dönüştür\" dosya türleri", "\"Convert to\" file types in Save dialogs"),
+    ("Açıkken Kaydet penceresinin dosya türü listesinde, programın türünün altında \"Dönüştür\" türleri de olur: tarayıcıdan WebP olarak gelen bir resim JPEG, bir sayfa PDF olarak kaydedilir. Dönüştürme, program dosyayı yazdıktan sonra yapılır.", "When on, a Save dialog's file type list also has \"Convert to\" types under the program's own: a picture a browser has as WebP is saved as a JPEG, a page as a PDF. The conversion is done after the program has written the file."),
     ("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless a folder is pinned for the app. Pre-filled file names in Save dialogs are preserved."),
     // The interface's icon set
     ("Arayüz simgeleri", "Interface icons"),

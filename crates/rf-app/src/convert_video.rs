@@ -207,7 +207,7 @@ pub fn targets(items: &[PathBuf]) -> Vec<VideoTarget> {
 }
 
 /// The name of a target in the menu: the formats' own names, and the pictures and the sound said in the interface's language.
-fn label(target: VideoTarget) -> String {
+pub(crate) fn label(target: VideoTarget) -> String {
     match target {
         VideoTarget::FramePng => t!("PNG (bir kare)").to_string(),
         VideoTarget::FrameJpeg => t!("JPEG (bir kare)").to_string(),
@@ -270,6 +270,13 @@ pub fn options_from_rows(res: usize, quality: usize, fps: usize, side: usize, ti
 
 /// Shift+click on a target: the options that matter for it, then the conversion.
 fn options_dialog(items: Vec<PathBuf>, target: VideoTarget, window: &mut Window, cx: &mut App) {
+    let message = format!("{}: {}", t!("Seçili"), crate::i18n::items(items.len()));
+    ask_options(target, message, move |options, _, cx| crate::status_center::convert_videos(cx, items.clone(), target, options), window, cx);
+}
+
+/// The options that matter for `target` (kept ones filled in, as the menu keeps them), then `go` with what was chosen; nothing on
+/// Cancel. Also asked by a Save dialog's "Convert to …" types (`picker`).
+pub(crate) fn ask_options(target: VideoTarget, message: String, go: impl Fn(VideoOptions, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
     use crate::prompt::{Button, Choice, Kind};
     use std::cell::Cell;
     use std::rc::Rc;
@@ -298,16 +305,40 @@ fn options_dialog(items: Vec<PathBuf>, target: VideoTarget, window: &mut Window,
         choices.push(row(&t!("Zaman"), options, &time));
     }
     let title = t!("{format} biçimine dönüştür").replace("{format}", &label(target));
-    let message = format!("{}: {}", t!("Seçili"), crate::i18n::items(items.len()));
-    let go = Button::new(t!("Dönüştür"), Kind::Primary, move |_, _, cx| {
+    let go = Button::new(t!("Dönüştür"), Kind::Primary, move |_, window, cx| {
         if keep.get() {
             crate::convert_defaults::save(cx, &key, &[&res, &quality, &fps, &side, &time]);
         }
-        crate::status_center::convert_videos(cx, items.clone(), target, options_from_rows(res.get(), quality.get(), fps.get(), side.get(), time.get()));
+        go(options_from_rows(res.get(), quality.get(), fps.get(), side.get(), time.get()), window, cx);
         Ok(())
     });
     let cancel = Button::new(t!("İptal"), Kind::Normal, |_, _, _| Ok(()));
     crate::prompt::show_with_checks(title, Some(message), choices, vec![check], vec![go, cancel], reset, window, cx);
+}
+
+/// `options` as the arguments of `rustyfiles convert --to <target>`, for the options the dialog asks for that target (the others
+/// stay the converter's usual).
+pub(crate) fn cli_args(target: VideoTarget, options: &VideoOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(side) = options.short_side {
+        args.extend(["--res".to_string(), side.to_string()]);
+    }
+    if matches!(target, VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 | VideoTarget::M4a | VideoTarget::Mp3 | VideoTarget::FrameJpeg) {
+        // (the CLI's 1-100 scale: VideoQuality::from_percent reads 0-40 as low, 41-90 as medium, above as high)
+        let percent = match options.quality {
+            VideoQuality::Low => 30,
+            VideoQuality::Medium => 90,
+            VideoQuality::High => 100,
+        };
+        args.extend(["--quality".to_string(), percent.to_string()]);
+    }
+    if target == VideoTarget::Gif {
+        args.extend(["--fps".to_string(), options.fps.to_string(), "--max".to_string(), options.gif_side.to_string()]);
+    }
+    if target.is_frame() {
+        args.extend(["--at".to_string(), options.at_secs.to_string()]);
+    }
+    args
 }
 
 #[cfg(test)]
@@ -366,6 +397,26 @@ mod tests {
             fs::remove_file(temp).unwrap();
         }
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn the_dialogs_options_go_to_the_converter_as_they_were_chosen() {
+        for (target, rows) in [(VideoTarget::FrameJpeg, (2, 2, 1, 1, 3)), (VideoTarget::FramePng, (1, 0, 1, 1, 4)), (VideoTarget::Gif, (0, 1, 3, 0, 0)), (VideoTarget::Mp4H264, (3, 0, 1, 1, 0))] {
+            let options = options_from_rows(rows.0, rows.1, rows.2, rows.3, rows.4);
+            let mut args = vec!["x.mp4".to_string(), "--to".into(), target.key().into()];
+            args.extend(cli_args(target, &options));
+            let job = crate::convert_cli::parse(&args).unwrap_or_else(|e| panic!("{target:?} {args:?}: {e}"));
+            let v = job.video;
+            if target.is_frame() {
+                assert_eq!((v.short_side, v.at_secs), (options.short_side, options.at_secs), "{args:?}");
+            }
+            if target == VideoTarget::FrameJpeg || target == VideoTarget::Mp4H264 {
+                assert_eq!(v.quality, options.quality, "{args:?}");
+            }
+            if target == VideoTarget::Gif {
+                assert_eq!((v.fps, v.gif_side), (options.fps, options.gif_side), "{args:?}");
+            }
+        }
     }
 
     #[test]
