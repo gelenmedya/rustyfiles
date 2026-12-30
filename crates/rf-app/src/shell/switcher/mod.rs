@@ -20,6 +20,7 @@
 //! the window that was in front before its place back.
 
 pub mod keys;
+mod plate;
 mod view;
 
 use std::rc::Rc;
@@ -133,6 +134,8 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        // (opened by the hook it is never the active window, and GPUI would draw it at 30 frames a second: the selection slides)
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let hooked = req.hooked;
@@ -160,6 +163,9 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
         rf_win::switcher::mark_shell_window(hwnd);
+        // (it stands there cloaked until its glass and its pictures are drawn: `SwitcherView::reveal_when_drawn`)
+        rf_win::glass::set_opening(hwnd, true);
+        rf_win::window::set_cloaked(hwnd, true);
         geo::show_at(hwnd, plan.window);
         // Again: on a monitor whose scale is not the one the window was made at, the first move changes the window's DPI, and the
         // size Windows suggests for the new DPI (which GPUI takes) is the old one scaled, so the cards were cut off (issue 282:

@@ -18,10 +18,11 @@
 //! * the "same app" key is found by its SCAN CODE (the key above Tab, 0x29, on any layout), not by `VK_OEM_3`, which sits on a
 //!   typing key of other layouts; and a key pressed with Ctrl down is not the chord's: AltGr is reported as a right Alt plus a
 //!   Ctrl that Windows makes up, so AltGr + a letter must never open the switcher or be swallowed;
-//! * `mask_alt` means "one harmless key must go in before this Alt release" (see `chord.rs`). The callback below hands the whole
-//!   [`Reaction`] to the host, which decides how (`SendInput` of `VK_E8` down and up is the usual way; it comes back to the hook as
-//!   an injected event, which the chord ignores). Whether such a key sent from inside the hook lands BEFORE the release being
-//!   processed is not known (UNV); the host's first live test settles it. Nothing here sends a key.
+//! * `mask_alt` means "one harmless key must go in now", before an Alt or a Shift comes up (see `chord.rs`). The callback below hands
+//!   the whole [`Reaction`] to the host, which decides how (`SendInput` of `VK_E8` down and up is the usual way; it comes back to the
+//!   hook as an injected event, which the chord ignores). Sent from inside the callback of a release it landed before that release
+//!   in a test with a hook and keys sent by a program; with a key of a real keyboard that is not known (UNV), so the chord asks
+//!   for it at an earlier press wherever there is one. Nothing here sends a key.
 //! * the thread, and with it the hook, is stopped by posting `WM_QUIT`, and a hook that was removed by Windows is noticed by a
 //!   heartbeat (an event the hook itself generates) and installed again: that part belongs to the host, not here.
 //!
@@ -103,6 +104,7 @@ pub fn key_of(vk: u32, scan: u32) -> Key {
         VK_ESCAPE => Key::Escape,
         VK_DELETE | VK_W => Key::Close,
         VK_MENU | VK_LMENU | VK_RMENU => Key::Alt,
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Key::Shift,
         _ => Key::Other,
     }
 }
@@ -143,6 +145,16 @@ impl Mods {
 
     pub fn ctrl(&self) -> bool {
         self.lctrl || self.rctrl
+    }
+
+    pub fn clear_shift(&mut self) {
+        self.lshift = false;
+        self.rshift = false;
+    }
+
+    pub fn clear_ctrl(&mut self) {
+        self.lctrl = false;
+        self.rctrl = false;
     }
 }
 
@@ -215,21 +227,21 @@ pub struct LowLevelHook {
 /// (`SeqCst`), so at least one of them sees the other: either the starter finds the id and ends the thread, or the thread finds the
 /// flag and ends itself.
 #[derive(Default)]
-struct Handshake {
+pub(crate) struct Handshake {
     id: std::sync::atomic::AtomicU32,
     abandoned: std::sync::atomic::AtomicBool,
 }
 
 impl Handshake {
     /// The hook thread has its hook and its queue. False: the starter gave up, the thread must remove its hook and end.
-    fn publish(&self, id: u32) -> bool {
+    pub(crate) fn publish(&self, id: u32) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.id.store(id, SeqCst);
         !self.abandoned.load(SeqCst)
     }
 
     /// The starter gives up waiting. Some(id): the thread is already up and must be told to quit; None: it will see the flag.
-    fn abandon(&self) -> Option<u32> {
+    pub(crate) fn abandon(&self) -> Option<u32> {
         use std::sync::atomic::Ordering::SeqCst;
         self.abandoned.store(true, SeqCst);
         let id = self.id.load(SeqCst);
@@ -238,7 +250,7 @@ impl Handshake {
 }
 
 /// Asks a hook thread to end (its message loop leaves on `WM_QUIT`, removes the hook and returns).
-fn post_quit(thread_id: u32) {
+pub(crate) fn post_quit(thread_id: u32) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
     unsafe {
@@ -276,6 +288,13 @@ fn async_down(vk: u32) -> bool {
 pub(crate) fn is_tracked_late(vk: u32, flags: u32) -> bool {
     let own_mask = vk == 0xE8 && flags & LLKHF_INJECTED != 0;
     !own_mask && matches!(vk, VK_LMENU | VK_RMENU | VK_MENU | 0x5B | 0x5C)
+}
+
+/// Whether an event arriving while the callback is busy (re-entered during `SendInput` of the mask key) must be deferred and
+/// replayed to the layer afterwards: all tracked keys (`is_tracked_late`), plus any physical key release so a quick shortcut key-up
+/// (such as `D` up on a fast `Win+D`) is not dropped and left stuck in the layer's swallowed-key tracking.
+pub(crate) fn is_deferred_late(vk: u32, flags: u32, down: bool) -> bool {
+    is_tracked_late(vk, flags) || (!down && flags & LLKHF_INJECTED == 0)
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
@@ -321,7 +340,7 @@ unsafe extern "system" fn hook_proc(code: i32, wp: windows::Win32::Foundation::W
                 // the watchdog read that as a lost hook and installed it again, five times in a minute, and the layer was off for five
                 // minutes (Discord, 1.3.0-beta.1). Our own mask key still passes untouched; a Windows key or Alt event is kept and
                 // told to the layer when the callback is done.
-                if is_tracked_late(raw.vk, raw.flags) {
+                if is_deferred_late(raw.vk, raw.flags, raw.down) {
                     DEFERRED.with(|d| d.borrow_mut().push(raw));
                 }
                 false
@@ -633,6 +652,27 @@ mod tests {
     }
 
     #[test]
+    fn physical_key_releases_during_send_input_reentry_are_deferred_but_presses_and_mask_keys_are_not() {
+        // Physical release of a shortcut key (for example D up during Win+D mask SendInput) is deferred so combo_down clears.
+        assert!(is_deferred_late(0x44 /* D */, 0, false));
+        assert!(is_deferred_late(VK_TAB, 0, false));
+        // Physical press of a non-tracked key is not deferred (it already passed to the system).
+        assert!(!is_deferred_late(0x44 /* D */, 0, true));
+        // Synthetic non-tracked releases (IME / remote input) are not deferred so they cannot clear physical tracking.
+        assert!(!is_deferred_late(0x44 /* D */, LLKHF_INJECTED, false));
+        // Our own mask key is never deferred, press or release.
+        assert!(!is_deferred_late(0xE8, LLKHF_INJECTED, true));
+        assert!(!is_deferred_late(0xE8, LLKHF_INJECTED, false));
+        // Tracked keys (Win / Alt) are still deferred on both press and release, physical or injected.
+        for vk in [VK_LMENU, VK_RMENU, VK_MENU, 0x5B, 0x5C] {
+            assert!(is_deferred_late(vk, 0, true), "{vk:#x} down");
+            assert!(is_deferred_late(vk, 0, false), "{vk:#x} up");
+            assert!(is_deferred_late(vk, LLKHF_INJECTED, true), "{vk:#x} inj down");
+            assert!(is_deferred_late(vk, LLKHF_INJECTED, false), "{vk:#x} inj up");
+        }
+    }
+
+    #[test]
     fn virtual_keys_map_to_the_chords_keys() {
         assert_eq!(key_of(VK_TAB, 0x0F), Key::Tab);
         assert_eq!(key_of(VK_LMENU, 0x38), Key::Alt);
@@ -655,7 +695,7 @@ mod tests {
         // and VK_OEM_3 on some other physical key (a typing key of another layout) is not it
         assert_eq!(key_of(0xC0, 0x27), Key::Other);
         // a modifier is never taken for it
-        assert_eq!(key_of(VK_LSHIFT, SCAN_ABOVE_TAB), Key::Other);
+        assert_eq!(key_of(VK_LSHIFT, SCAN_ABOVE_TAB), Key::Shift);
     }
 
     #[test]

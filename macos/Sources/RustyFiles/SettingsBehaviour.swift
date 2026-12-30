@@ -92,6 +92,11 @@ extension AppSettings {
         set { store(newValue, "slowClickRename") }
     }
 
+    static var renameKeepCaret: Bool {
+        get { flag("renameKeepCaret", false) }
+        set { store(newValue, "renameKeepCaret") }
+    }
+
     /// Letters typed in a folder go to the filter box instead of selecting the item they start (Windows' type_to_filter).
     static var typeToFilter: Bool {
         get { flag("typeToFilter", false) }
@@ -111,6 +116,13 @@ extension AppSettings {
         set { store(newValue, "lastTabClose") }
     }
 
+    /// New tabs stand right after the current one; off: at the end of the strip (Windows'
+    /// new_tabs_beside, which is off there: issue 6078).
+    static var newTabsBeside: Bool {
+        get { flag("newTabsBeside", true) }
+        set { store(newValue, "newTabsBeside") }
+    }
+
     /// A tab opened from a menu ("Open in new tab") becomes the active one.
     static var switchToNewTab: Bool {
         get { flag("switchToNewTab", true) }
@@ -122,6 +134,13 @@ extension AppSettings {
     static var externalInNewWindow: Bool {
         get { flag("externalInNewWindow", true) }
         set { store(newValue, "externalInNewWindow") }
+    }
+
+    /// Files and folders opened from other apps go to a tab that already shows the folder
+    /// (Windows' reuse_existing_tab, issue 5602).
+    static var reuseExistingTab: Bool {
+        get { flag("reuseExistingTab", false) }
+        set { store(newValue, "reuseExistingTab") }
     }
 
     // MARK: General › Right-click menu
@@ -367,7 +386,15 @@ enum Sessions {
     struct Window: Codable {
         var tabs: [String]
         var active: Int
+        /// Where Back and Forward go in each tab, and the tabs closed (⇧⌘T), newest last. Not there in a
+        /// session an older version wrote.
+        var back: [[String]]?
+        var forward: [[String]]?
+        var closed: [String]?
     }
+
+    /// The most places kept of one tab's Back or Forward, and the most closed tabs: the session is written on every step.
+    static let historyMost = 50
 
     private static let key = "lastSession"
 
@@ -387,6 +414,10 @@ enum Sessions {
         guard FileManager.default.fileExists(atPath: s, isDirectory: &isDir), isDir.boolValue else { return nil }
         return URL(fileURLWithPath: s)
     }
+
+    /// A place in a tab's history: not looked up on the disk, which many of them on a slow share would hold up the
+    /// start for. One that is gone says so when it is gone back to.
+    nonisolated static func past(_ s: String) -> URL? { s.hasPrefix("rustyfiles:") ? URL(string: s) : URL(fileURLWithPath: s, isDirectory: true) }
 
     static func string(_ u: URL) -> String { u.isFileURL ? u.path : u.absoluteString }
 }
