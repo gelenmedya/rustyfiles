@@ -66,6 +66,7 @@ pub enum SortColumn {
     Name,
     Modified,
     Created,
+    Added,
     Size,
     Kind,
 }
@@ -76,6 +77,8 @@ impl From<SortColumn> for SortKey {
             SortColumn::Name => SortKey::Name,
             SortColumn::Modified => SortKey::Modified,
             SortColumn::Created => SortKey::Created,
+            // (the Mac's own, sorted in `arrange`: the shared sort only breaks its ties, by name)
+            SortColumn::Added => SortKey::Name,
             SortColumn::Size => SortKey::Size,
             SortColumn::Kind => SortKey::Type,
         }
@@ -94,6 +97,9 @@ pub struct FileItem {
     /// Unix time in milliseconds, 0 = unknown.
     pub modified_ms: i64,
     pub created_ms: i64,
+    /// When the item came into its folder (Finder's "Date Added"); 0 until `read_dates_added`.
+    #[uniffi(default = 0)]
+    pub added_ms: i64,
     pub hidden: bool,
     /// A symbolic link (shown with the alias arrow).
     pub link: bool,
@@ -110,6 +116,7 @@ impl From<&Entry> for FileItem {
             size: e.size,
             modified_ms: e.modified_ms,
             created_ms: e.created_ms,
+            added_ms: 0,
             hidden: e.is_hidden(),
             link: e.link,
             unread: is_unread(e),
@@ -129,6 +136,8 @@ pub struct Folder {
     homes: Vec<PathBuf>,
     /// The folders' sizes worked out so far, by name: sorting by size uses them (issue 1348).
     dir_sizes: RwLock<std::collections::HashMap<String, u64>>,
+    /// When each entry was added to its folder; not set until somebody asks for it.
+    added: std::sync::OnceLock<Vec<i64>>,
     /// The type-ahead text and when its last letter landed (issue 2347): one folder's typing,
     /// gone after 900 ms idle and when the listing is re-arranged (a new folder, a re-sort).
     typeahead: RwLock<(String, std::time::Instant)>,
@@ -140,6 +149,8 @@ impl Folder {
         Folder {
             path, entries, order: RwLock::new(Vec::new()), homes: Vec::new(),
             dir_sizes: Default::default(), typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+            // (an archive does not know it)
+            added: Vec::new().into(),
         }
     }
 }
@@ -155,8 +166,11 @@ impl Folder {
         let entries = list(&path)?;
         let folder = Folder {
             path, entries, order: RwLock::new(Vec::new()), homes: Vec::new(), dir_sizes: Default::default(),
-            typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+            typeahead: RwLock::new((String::new(), std::time::Instant::now())), added: Default::default(),
         };
+        if column == SortColumn::Added {
+            folder.read_dates_added();
+        }
         folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
         Ok(Arc::new(folder))
     }
@@ -184,8 +198,11 @@ impl Folder {
         let (homes, entries): (Vec<PathBuf>, Vec<Entry>) = found.into_iter().unzip();
         let folder = Folder {
             path: PathBuf::from(label), entries, order: RwLock::new(Vec::new()), homes, dir_sizes: Default::default(),
-            typeahead: RwLock::new((String::new(), std::time::Instant::now())),
+            typeahead: RwLock::new((String::new(), std::time::Instant::now())), added: Default::default(),
         };
+        if column == SortColumn::Added {
+            folder.read_dates_added();
+        }
         folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
         Arc::new(folder)
     }
@@ -206,7 +223,7 @@ impl Folder {
 
     pub fn item(&self, row: u32) -> Option<FileItem> {
         let i = *self.order.read().unwrap().get(row as usize)?;
-        Some(FileItem::from(&self.entries[i as usize]))
+        Some(FileItem { added_ms: self.added_ms(i), ..FileItem::from(&self.entries[i as usize]) })
     }
 
     pub fn child_path(&self, row: u32) -> Option<String> {
@@ -284,6 +301,24 @@ impl Folder {
         *self.dir_sizes.write().unwrap() = sizes;
     }
 
+    /// Reads when each item was added to its folder, once. It is one more look at every item, so
+    /// only a list that shows or sorts by it asks. Blocks on the disk: call it off the main thread.
+    pub fn read_dates_added(&self) {
+        self.added.get_or_init(|| {
+            let one = |(i, e): (usize, &Entry)| date_added(&self.homes.get(i).unwrap_or(&self.path).join(&*e.name));
+            // (a short gathered list on this thread, as in `gathered`)
+            if !self.homes.is_empty() && self.entries.len() <= 2000 {
+                self.entries.iter().enumerate().map(one).collect()
+            } else {
+                self.entries.par_iter().enumerate().map(one).collect()
+            }
+        });
+    }
+
+    pub fn has_dates_added(&self) -> bool {
+        self.added.get().is_some()
+    }
+
     /// Re-sorts and re-filters in memory; the disk is not read again. `filter` keeps the items
     /// whose name contains it, ignoring case (Turkish-aware: "I" matches "ı"); "" keeps all.
     /// `then_column` (a grouped list): the items `column` cannot tell apart (one group's) are
@@ -325,8 +360,18 @@ impl Folder {
         let sizes = self.dir_sizes.read().unwrap().clone();
         let by_size = matches!(column, SortColumn::Size) && !sizes.is_empty();
         let size_of = |e: &Entry| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) };
+        // an item without a date added (some network drives keep none) goes last, whichever way
+        let by_added = |a: u32, b: u32, ascending: bool| match (self.added_ms(a), self.added_ms(b)) {
+            (0, 0) => std::cmp::Ordering::Equal,
+            (0, _) => std::cmp::Ordering::Greater,
+            (_, 0) => std::cmp::Ordering::Less,
+            (x, y) => if ascending { x.cmp(&y) } else { y.cmp(&x) },
+        };
         let cmp = |&a: &u32, &b: &u32| -> std::cmp::Ordering {
             let (ea, eb) = (&self.entries[a as usize], &self.entries[b as usize]);
+            if column == SortColumn::Added && !(folders_first && ea.is_dir() != eb.is_dir()) {
+                return by_added(a, b, ascending).then_with(|| spec.compare(ea, eb));
+            }
             // an unknown size goes last too
             if matches!(column, SortColumn::Size) && is_unread(ea) != is_unread(eb)
                 && !(folders_first && ea.is_dir() != eb.is_dir())
@@ -346,6 +391,9 @@ impl Folder {
                 return o.then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase()));
             }
             match &then {
+                Some(t) if then_column == Some(SortColumn::Added) => {
+                    spec.compare_key(ea, eb).then_with(|| by_added(a, b, then_ascending)).then_with(|| t.compare(ea, eb))
+                }
                 Some(t) => spec.compare_key(ea, eb).then_with(|| t.compare(ea, eb)),
                 None => spec.compare(ea, eb),
             }
@@ -799,6 +847,43 @@ fn make_entry(name_str: &str, lmeta: &fs::Metadata, meta: fs::Metadata) -> Entry
     e
 }
 
+impl Folder {
+    fn added_ms(&self, entry: u32) -> i64 {
+        self.added.get().and_then(|a| a.get(entry as usize)).copied().unwrap_or(0)
+    }
+}
+
+/// When the item at `path` came into its folder, in Unix milliseconds; 0 when the disk does not
+/// keep it. macOS sets it when an item is made, copied, downloaded or moved there; a rename keeps it.
+#[cfg(target_os = "macos")]
+fn date_added(path: &Path) -> i64 {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn getattrlist(path: *const c_char, list: *mut c_void, buf: *mut c_void, size: usize, options: u32) -> c_int;
+    }
+    // <sys/attr.h>: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ADDEDTIME
+    const ADDEDTIME: u32 = 0x1000_0000;
+    // (struct attrlist: the number of attribute groups, then the common, volume, folder, file and fork ones)
+    let mut want: [u32; 6] = [5, 0x8000_0000 | ADDEDTIME, 0, 0, 0, 0];
+    // the length (4), which attributes came back (5 × 4, the common ones first), the time (a timespec: 8 + 8)
+    let mut buf = [0u8; 40];
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return 0 };
+    // SAFETY: both pointers are to live values of the sizes given; FSOPT_NOFOLLOW (1): a link's own date
+    let done = unsafe { getattrlist(path.as_ptr(), (&raw mut want).cast(), buf.as_mut_ptr().cast(), buf.len(), 1) };
+    let returned = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+    if done != 0 || returned & ADDEDTIME == 0 {
+        return 0;
+    }
+    let part = |at: usize| i64::from_ne_bytes(buf[at..at + 8].try_into().unwrap());
+    (part(24) * 1000 + part(32) / 1_000_000).max(0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn date_added(_: &Path) -> i64 {
+    0
+}
+
 #[cfg(target_os = "macos")]
 fn flags(m: &fs::Metadata) -> u32 {
     use std::os::macos::fs::MetadataExt;
@@ -905,6 +990,42 @@ mod tests {
         f.arrange(SortColumn::Kind, true, false, false, String::new(), Some(SortColumn::Modified), true);
         let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
         assert_eq!(names, ["a.dmg", "b.dmg", "c.docx", "d.docx"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_list_sorts_by_the_date_added() {
+        let d = tempfile_dir("added");
+        fs::create_dir_all(d.join("away")).unwrap();
+        for n in ["b.txt", "a.txt", "c.txt"] {
+            fs::write(d.join(n), b"x").unwrap();
+            // (its other dates say nothing: all three are as old)
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(old).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let names = |f: &Folder| (0..f.count()).map(|r| f.item(r).unwrap().name).collect::<Vec<_>>();
+        let open = |c, asc| Folder::open(d.display().to_string(), c, asc, true, false).unwrap();
+        assert_eq!(names(&open(SortColumn::Added, true)), ["away", "b.txt", "a.txt", "c.txt"]);
+        assert_eq!(names(&open(SortColumn::Added, false)), ["away", "c.txt", "a.txt", "b.txt"]);
+        // a rename keeps the date, moving out and back makes it new
+        fs::rename(d.join("c.txt"), d.join("0.txt")).unwrap();
+        fs::rename(d.join("b.txt"), d.join("away/b.txt")).unwrap();
+        fs::rename(d.join("away/b.txt"), d.join("b.txt")).unwrap();
+        // a list made without the dates gets them later
+        let f = open(SortColumn::Name, true);
+        assert!(!f.has_dates_added() && f.item(1).unwrap().added_ms == 0);
+        f.read_dates_added();
+        assert!(f.has_dates_added() && f.item(1).unwrap().added_ms > 1_700_000_000_000);
+        f.arrange(SortColumn::Added, false, true, false, String::new(), None, true);
+        assert_eq!(names(&f), ["away", "b.txt", "0.txt", "a.txt"]);
+        // grouped by type, the newest first inside the group
+        f.arrange(SortColumn::Kind, true, false, false, String::new(), Some(SortColumn::Added), false);
+        assert_eq!(names(&f)[1..], ["b.txt", "0.txt", "a.txt"]);
+        let paths = ["a.txt", "b.txt"].map(|n| d.join(n).display().to_string()).to_vec();
+        assert_eq!(names(&Folder::gathered("x".into(), paths, SortColumn::Added, false, true, false)), ["b.txt", "a.txt"]);
+        assert_eq!(super::date_added(&d.join("nothing here")), 0);
         let _ = fs::remove_dir_all(&d);
     }
 

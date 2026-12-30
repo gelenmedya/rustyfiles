@@ -2340,7 +2340,46 @@ enum SelfTest {
                     && name(0)?.lead == ListGeometry.lead + 8 && name(0)?.trailPad == 8 && name(0)?.textHeight == nil, "Details after Columns: rows as before")
                 for (key, value) in zip(keys, was) { if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) } }
                 wc.close()
-                done()
+                dateAdded(root, then: done)
+            }
+        }
+    }
+
+    /// "Date added": a list open without the dates gets them when it is sorted by them, and when the column is turned on.
+    private static func dateAdded(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("date-added")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in ["b.txt", "a.txt", "c.txt"] {
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(f).path, contents: Data("1".utf8))
+            usleep(20_000)
+        }
+        let columns = AppSettings.columns, grouped = withoutGroups()
+        AppSettings.columns = [.modified]
+        let wc = BrowserWindowController(url: dir), l = wc.leftList
+        func names() -> [String] { (0..<(l.folder?.count() ?? 0)).compactMap { l.folder?.item(row: $0)?.name } }
+        func later(_ next: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated(next) } }
+        later {
+            check(l.folder?.hasDatesAdded() == false, "a list that does not show the dates added does not read them")
+            l.sort(by: .added)
+            later {
+                check(names() == ["c.txt", "a.txt", "b.txt"], "sorted by date added, the newest is first (got \(names()))")
+                l.sort(by: .added)
+                check(names() == ["b.txt", "a.txt", "c.txt"], "and the oldest at the second click (got \(names()))")
+                l.sort(by: .name, ascending: true)
+                wc.navigate(to: root)
+                wc.goBack(nil)
+                later {
+                    let without = l.folder?.hasDatesAdded() == false
+                    AppSettings.columns = [.modified, .added]
+                    later {
+                        let at = l.table.column(withIdentifier: .init(ListColumn.added.rawValue))
+                        check(without && at > 0 && (l.folder?.item(row: 0)?.addedMs ?? 0) > 0, "the column turned on gets its dates")
+                        wc.close()
+                        AppSettings.columns = columns
+                        grouped()
+                        done()
+                    }
+                }
             }
         }
     }
