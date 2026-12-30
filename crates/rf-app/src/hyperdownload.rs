@@ -601,6 +601,66 @@ pub fn offer_pasted_link(url: String, dir: PathBuf, cx: &mut gpui::App) {
     });
 }
 
+/// What was dropped on the downloads page, sorted: the .torrent files, and the links (a link dragged out of a browser arrives as an
+/// internet shortcut, a `.url` file). Anything else is left out. Blocking: off the UI thread.
+fn sort_dropped(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    let is = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let torrents = paths.iter().filter(|p| is(p, "torrent") && p.is_file()).cloned().collect();
+    #[cfg(windows)]
+    let links = paths.iter().filter(|p| is(p, "url")).filter_map(|p| rf_win::internet_shortcut::read(p).ok()).map(|s| s.url).filter(|u| is_link(u)).collect();
+    #[cfg(not(windows))]
+    let links = Vec::new();
+    (torrents, links)
+}
+
+/// Links and .torrent files dropped on the Downloads page: the links are asked about first, the torrents start as from their own
+/// menu, in the download folder.
+pub fn dropped(paths: Vec<PathBuf>, window: &mut gpui::Window, cx: &mut gpui::App) {
+    use crate::prompt::{Button, Kind};
+    let Some(dir) = download_folder(cx.global::<crate::settings::Settings>()) else { return };
+    let win = window.window_handle();
+    cx.spawn(async move |cx| {
+        let (torrents, links) = cx.background_executor().spawn(async move { sort_dropped(&paths) }).await;
+        let _ = cx.update(|cx| {
+            let to = dir.clone();
+            let nothing = torrents.is_empty();
+            let _ = win.update(cx, move |_, window, cx| {
+                if links.is_empty() {
+                    if nothing {
+                        crate::prompt::notice(
+                            crate::t!("Bu indirilemez"),
+                            crate::t!("Buraya bir web bağlantısı, magnet bağlantısı ya da .torrent dosyası bırakın.").to_string(),
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                crate::prompt::show(
+                    crate::t!("Bağlantı bu klasöre indirilsin mi?"),
+                    Some(format!("{}\n\n{}", to.display(), links.join("\n"))),
+                    None,
+                    vec![
+                        Button::new(crate::t!("İndir"), Kind::Primary, move |_, _, cx| {
+                            for url in &links {
+                                download(url.clone(), to.clone(), cx);
+                            }
+                            Ok(())
+                        }),
+                        Button::cancel(),
+                    ],
+                    window,
+                    cx,
+                );
+            });
+            for file in torrents {
+                download_torrent(file, dir.clone(), cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Downloads `url` into `dir` as a card of the Status Center. When the add-on is missing, says so and offers its page.
 pub fn download(url: String, dir: PathBuf, cx: &mut gpui::App) {
     download_source(Source::Link(url), dir, cx)
@@ -1063,5 +1123,29 @@ mod e2e {
         std::thread::sleep(Duration::from_millis(800));
         unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drop_gives_its_links_and_torrents_and_leaves_the_rest() {
+        let dir = std::env::temp_dir().join(format!("rf-hd-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let paths = [
+            file("Page.url", "[InternetShortcut]\r\nURL=https://example.com/a.zip\r\n"),
+            file("Magnet.URL", "[InternetShortcut]\r\nURL=magnet:?xt=urn:btih:abc\r\n"),
+            file("Mail.url", "[InternetShortcut]\r\nURL=mailto:a@example.com\r\n"),
+            file("Film.torrent", "d4:infode"),
+            file("photo.png", "x"),
+            dir.join("gone.torrent"),
+        ];
+        let (torrents, links) = super::sort_dropped(&paths);
+        assert_eq!(torrents, [dir.join("Film.torrent")]);
+        assert_eq!(links, ["https://example.com/a.zip", "magnet:?xt=urn:btih:abc"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
