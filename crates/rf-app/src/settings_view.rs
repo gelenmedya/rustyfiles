@@ -10089,6 +10089,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         set_dialogs(!dialogs_on);
         window.refresh();
     });
+    let keep_both = s.dialog_keep_both;
     let (pp, see_through, rail, placement, auto_jump, open_tabs) = (*p, s.picker_see_through, s.picker_sidebar_rail, s.dialog_placement, s.dialog_auto_jump, s.dialog_open_tabs);
     // (the Open / Save window is matte unless it shows the window's own material, and Mica is never matte: the switch does something
     // only while the window is HyperGlass or Acrylic, `workspace::picker_matte`)
@@ -10155,6 +10156,12 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     t!("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın"),
                     Some(t!("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.")),
                     switch("dialog-auto-jump", &pp, auto_jump, move |_, cx| settings::update(cx, |s| s.dialog_auto_jump = !auto_jump)),
+                )),
+                Kid::of(sub(
+                    &pp,
+                    t!("Kaydederken iki dosyayı da otomatik olarak tut"),
+                    Some(t!("Değiştirme onayı isteyen programlarda, sormadan yeni dosyanın adına (1), (2) gibi bir sayı ekler.")),
+                    switch("dialog-keep-both", &pp, keep_both, move |_, cx| settings::update(cx, |s| s.dialog_keep_both = !keep_both)),
                 )),
                 // issue 7446: some want the dialog with the one tab it starts in
                 Kid::of(sub(
