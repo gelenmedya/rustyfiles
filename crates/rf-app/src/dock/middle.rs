@@ -170,6 +170,9 @@ pub struct MiddleIsland {
     /// The app icon files are being held over, and the wait after which its window comes forward (as the Windows taskbar does: the
     /// files can then be let go in the window). `None`: not over a running app.
     drag_raise: Option<(usize, gpui::Task<()>)>,
+    /// The icon that owns the hover preview a file drag feeds. The drag move reaches every icon, so only this icon's own leave
+    /// sends `icon_hover(None)`; a neighbour's leave must not clear the wait for the preview to open.
+    drag_preview: Option<usize>,
     /// The height of the bell over time (0 away, 1 over the dock).
     presence: Presence,
     /// Clock of the animation.
@@ -304,6 +307,7 @@ impl MiddleIsland {
             bell_x: None,
             drag_over: false,
             drag_raise: None,
+            drag_preview: None,
             presence: Presence::new(bell_duration(cx)),
             t0: Instant::now(),
             reported: 0.0,
@@ -1161,12 +1165,16 @@ impl MiddleIsland {
     /// 4208: while files are dragged no hover event comes to the icon; the cards then take the files, `hover_preview.rs`).
     fn drag_over_icon(&mut self, ix: usize, over: bool, cx: &mut Context<Self>) {
         const RAISE_WAIT_MS: u64 = 700;
+        let owner = self.drag_preview;
+        self.drag_preview = drag_preview_owner(owner, ix, over);
         if !over {
             if self.drag_raise.as_ref().is_some_and(|(i, _)| *i == ix) {
                 self.drag_raise = None;
             }
-            // (the files left the icon: the preview the drag opened goes, as the pointer leaving would close it)
-            hover_preview::icon_hover(None, cx);
+            // (only the icon that fed the preview closes it: the drag move reaches every icon, including ones the files are not over)
+            if owner == Some(ix) {
+                hover_preview::icon_hover(None, cx);
+            }
             return;
         }
         if self.drag_raise.as_ref().is_some_and(|(i, _)| *i == ix) {
@@ -1205,6 +1213,7 @@ impl MiddleIsland {
             self.pointer_left(cx);
         }
         self.drag_raise = None;
+        self.drag_preview = None;
         // (a preview the drag opened is an answer now: it goes, and does not come back until the pointer leaves the icon)
         hover_preview::clicked(cx);
         if files.is_empty() {
@@ -1709,6 +1718,7 @@ impl Render for MiddleIsland {
         if self.drag_over && !cx.has_active_drag() {
             self.drag_over = false;
             self.drag_raise = None;
+            self.drag_preview = None;
             hover_preview::icon_hover(None, cx);
             self.pointer_left(cx);
         }
@@ -2477,13 +2487,46 @@ fn shows_desktop(clicks: usize, glass: rf_win::dock::empty_spot::Box4, icons: &[
         })
 }
 
+/// Which icon owns the hover preview while files are dragged over the dock: an icon that has the files takes it; only the owner's own
+/// leave clears it, so the move events that reach the other icons change nothing.
+fn drag_preview_owner(owner: Option<usize>, ix: usize, over: bool) -> Option<usize> {
+    if over {
+        Some(ix)
+    } else if owner == Some(ix) {
+        None
+    } else {
+        owner
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::drag_preview_owner;
     use super::format_task_title;
     use super::nth_app;
     use super::split_idle_pins;
     use super::split_own_left;
     use super::take_idle_pins;
+
+    #[test]
+    fn only_the_icon_the_files_rest_on_owns_the_drag_preview() {
+        // files come onto icon 3: it owns the preview
+        let owner = drag_preview_owner(None, 3, true);
+        assert_eq!(owner, Some(3));
+        // the drag move also reaches icons 4 and 5, which report "not over": they must not take or clear the preview
+        assert_eq!(drag_preview_owner(owner, 4, false), Some(3));
+        assert_eq!(drag_preview_owner(owner, 5, false), Some(3));
+        // a repeated move over the same icon keeps it
+        assert_eq!(drag_preview_owner(owner, 3, true), Some(3));
+        // the files move onto icon 4: it takes the preview over
+        let owner = drag_preview_owner(owner, 4, true);
+        assert_eq!(owner, Some(4));
+        assert_eq!(drag_preview_owner(owner, 3, false), Some(4), "the icon left behind does not close the new owner's preview");
+        // icon 4's own leave clears it
+        assert_eq!(drag_preview_owner(owner, 4, false), None);
+        // a leave with no owner changes nothing
+        assert_eq!(drag_preview_owner(None, 3, false), None);
+    }
 
     #[test]
     fn the_places_are_on_the_main_docks_only_when_asked() {
