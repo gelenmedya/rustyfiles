@@ -835,7 +835,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { backInPlace(root) { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2832,6 +2832,75 @@ enum SelfTest {
                 done()
             }
         }
+    }
+
+    /// 27. a folder one comes back to is scrolled to where it was left.
+    private static func backInPlace(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("long"), fm = FileManager.default
+        for i in 100..<500 { try? fm.createDirectory(at: dir.appendingPathComponent("\(i)"), withIntermediateDirectories: true) }
+        for i in 100..<500 { fm.createFile(atPath: dir.appendingPathComponent("300/\(i).txt").path, contents: nil) }
+        let d = UserDefaults.standard, was = d.object(forKey: "viewMode"), groups = withoutGroups()
+        let wc = AppDelegate.shared.openWindow(at: dir), list = wc.leftList
+        wc.window?.setContentSize(NSSize(width: 900, height: 600))
+        func later(_ then: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated(then) } }
+        func far(_ p: NSPoint) -> CGFloat { max(p.x, p.y) }
+        func select(_ name: String) {
+            guard let row = list.folder?.rowOf(name: name).map(Int.init) else { return }
+            if list.viewMode.isGrid {
+                list.tiles.selectionIndexPaths = [list.gridPath(row)]
+                list.tiles.scrollToItems(at: [list.gridPath(row)], scrollPosition: .nearestHorizontalEdge)
+            } else {
+                list.table.selectRowIndexes([row], byExtendingSelection: false)
+                list.table.scrollRowToVisible(row)
+            }
+        }
+        typealias Way = (name: String, mode: ViewMode, back: @MainActor () -> Void)
+        let ways: [Way] = [("Back in Details", .details, { wc.goBack(nil) }), ("Up in Details", .details, { wc.goUp(nil) }),
+                           ("the path bar in Details", .details, { wc.navigate(to: dir) }), ("Back in Tiles", .tiles, { wc.goBack(nil) }),
+                           ("Up in Tiles", .tiles, { wc.goUp(nil) }), ("Back in List", .list, { wc.goBack(nil) }), ("Up in Columns", .columns, { wc.goUp(nil) })]
+        func next(_ i: Int) {
+            guard i < ways.count else {
+                list.setViewMode(.details, byHand: false)
+                // in through one folder, over to another, and up: that one is what is to be seen
+                select("100")
+                list.openSelected()
+                return later {
+                    wc.navigate(to: dir.appendingPathComponent("400"))
+                    later {
+                        wc.goUp(nil)
+                        later {
+                            let row = list.table.selectedRow
+                            check(list.selectedNames == ["400"] && list.table.visibleRect.contains(list.table.rect(ofRow: row)), "up from a folder reached another way shows that folder (\(list.selectedNames))")
+                            if let was { d.set(was, forKey: "viewMode") } else { d.removeObject(forKey: "viewMode") }
+                            groups()
+                            wc.close()
+                            done()
+                        }
+                    }
+                }
+            }
+            let way = ways[i]
+            list.setViewMode(way.mode, byHand: false)
+            select("100")
+            later {
+                select("300")
+                // (a little further, so that it is not where the selected item alone would take it)
+                let clip = (way.mode.isGrid ? list.tiles : list.table).enclosingScrollView!.contentView
+                clip.scroll(to: NSPoint(x: way.mode == .list ? clip.bounds.minX + 90 : 0, y: way.mode == .list ? 0 : clip.bounds.minY + 90))
+                let left = clip.bounds.origin
+                list.openSelected()
+                later {
+                    let inside = list.url?.lastPathComponent == "300" && far(clip.bounds.origin) <= 0
+                    way.back()
+                    later {
+                        check(inside && list.url?.lastPathComponent == "long" && far(left) >= 90 && clip.bounds.origin == left,
+                              "\(way.name) comes back to where the folder was left (\(left), \(clip.bounds.origin))")
+                        next(i + 1)
+                    }
+                }
+            }
+        }
+        later { next(0) }
     }
 
     private static func renameCaret(_ root: URL, then finish: @escaping () -> Void) {

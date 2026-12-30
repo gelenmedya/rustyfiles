@@ -984,7 +984,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: showing a folder
 
-    func show(_ folder: Folder, at url: URL, selecting names: [String], scrollTo y: CGFloat? = nil, archive: ArchiveView? = nil) {
+    func show(_ folder: Folder, at url: URL, selecting names: [String], scrollTo place: NSPoint? = nil, archive: ArchiveView? = nil) {
         setLoadingHold(false)
         let same = self.url == url
         // another folder: a rename left open here is over (its cell is reset when reused)
@@ -1027,15 +1027,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 rows = [first]
             }
         }
-        selectRows(rows, scrollToFirst: y == nil)
-        if let y {
+        selectRows(rows, scrollToFirst: place == nil)
+        if let place {
             // the place it was at, kept within the list as it is now: a list that got shorter, or a
             // place taken mid-bounce, must not leave empty space above the first row
-            let clip = (viewMode == .details ? scroll : tileScroll).contentView
-            clip.superview?.layoutSubtreeIfNeeded()
-            let place = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: y), size: clip.bounds.size)).origin
-            clip.scroll(to: place)
-            (viewMode == .details ? scroll : tileScroll).reflectScrolledClipView(clip)
+            let clip = shownScroll.contentView
+            shownScroll.layoutSubtreeIfNeeded()
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: place, size: clip.bounds.size)).origin)
+            shownScroll.reflectScrolledClipView(clip)
         } else if rows.isEmpty && !same {
             scrollToTop()
         }
@@ -1136,7 +1135,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         selectionChanged()
     }
 
-    var scrollY: CGFloat { (viewMode == .details ? scroll : tileScroll).contentView.bounds.origin.y }
+    private var shownScroll: NSScrollView { viewMode.isGrid ? tileScroll : scroll }
+    /// (List fills column by column, and goes sideways)
+    var scrolled: NSPoint { shownScroll.contentView.bounds.origin }
 
     func focus() { table.window?.makeFirstResponder(viewMode.isGrid ? tiles : table) }
 
