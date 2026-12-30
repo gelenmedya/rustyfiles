@@ -72,6 +72,13 @@ extension AppSettings {
         set { store(newValue, "dualPaneNewTabs") }
     }
 
+    /// Dual pane: the left pane is a compact list, the right one shows the same folder as tiles
+    /// sized so that every item is in view.
+    static var linkedPanes: Bool {
+        get { flag("linkedPanes", false) }
+        set { store(newValue, "linkedPanes") }
+    }
+
     /// Dual pane: each pane shows its own folder's path above it.
     static var dualPanePaths: Bool {
         get { flag("dualPanePaths", true) }

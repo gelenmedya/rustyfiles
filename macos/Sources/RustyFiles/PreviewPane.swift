@@ -191,7 +191,7 @@ final class PreviewPane: FlippedView {
                 let ms = Int64((v?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)
                 let key = ThumbnailCache.key(url.path, size: size, modifiedMs: ms)
                 let scale = window?.backingScaleFactor ?? 2
-                ThumbnailCache.shared.request(url.path, key: key, scale: scale) { [weak self] img in
+                ThumbnailCache.shared.request(url.path, key: key, side: TileMetrics.visual, scale: scale) { [weak self] img in
                     Task { @MainActor [weak self] in
                         guard let self, self.shown == url else { return }
                         self.iconView.image = img

@@ -263,7 +263,8 @@ final class ListHeaderView: HoverView {
         guard let table else { return [] }
         let n = table.tableColumns.count
         return table.tableColumns.enumerated().compactMap { i, c in
-            guard let col = ListColumn(rawValue: c.identifier.rawValue) else { return nil }
+            // (hidden ones are the last)
+            guard let col = ListColumn(rawValue: c.identifier.rawValue), !c.isHidden else { return nil }
             let r = table.rect(ofColumn: i)
             return (col, geometry.box(of: i, count: n, in: NSRect(x: r.minX, y: 0, width: r.width, height: bounds.height)))
         }
@@ -627,7 +628,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
               let list, list.displayedFolder != nil else { return [] }
         let inColumn = list.viewMode == .columns
         let count = numberOfRows
-        let rowH = inColumn ? ColumnMetrics.rowH : Metrics.rowHeight
+        let rowH = inColumn ? ColumnMetrics.rowH : list.rowHeight
         let startY = count > 0 ? rect(ofRow: count - 1).maxY : 0
         let x: CGFloat = inColumn ? 4 : 6
         let width = inColumn ? bounds.width - 9 : bounds.width - 6 - (6 + list.geometry.gutter)
@@ -666,6 +667,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
     override func keyDown(with event: NSEvent) {
         if list?.handleKey(event) == true { return }
         super.keyDown(with: event)
+        list?.onPicked?()
     }
 
     /// The keyboard came to the list with Tab (issue 38): the selected item is brought into

@@ -32,6 +32,44 @@ enum TileMetrics {
     static let padY: CGFloat = 8
 }
 
+/// The tiles of a pane that keeps every item in view: the largest size at which they all fit.
+/// Small tiles are the picture alone; under `least` they would tell nothing, so the pane scrolls.
+struct TileFit: Equatable {
+    let side: CGFloat
+    /// Everything fits: no room to scroll into is kept under the last item.
+    let all: Bool
+    static let least: CGFloat = 40, most: CGFloat = 236
+
+    var named: Bool { side >= 92 }
+    var cell: NSSize { NSSize(width: side, height: side + (named ? CGFloat(TileMetrics.nameLines) * TileMetrics.lineHeight + 4 : 0)) }
+    /// The picture is this far from the tile's edges.
+    var inset: CGFloat { named ? 6 : 3 }
+    var visual: CGFloat { side - 2 * inset }
+
+    init(counts: [Int], header: CGFloat, in area: NSSize) {
+        let gap = TileMetrics.gap, w = area.width - 2 * TileMetrics.padX
+        var s = min(Self.most, max(floor(w), Self.least))
+        while true {
+            let cell = TileFit(side: s, all: true).cell
+            let cols = max(Int((w + gap) / (cell.width + gap)), 1)
+            let height = counts.reduce(CGFloat(0)) { sum, n in
+                let rows = CGFloat((n + cols - 1) / cols)
+                return sum + header + 2 * TileMetrics.padY + max(rows * (cell.height + gap) - gap, 0)
+            }
+            if height <= area.height || s <= Self.least {
+                self.init(side: s, all: height <= area.height)
+                return
+            }
+            s = max(s - 2, Self.least)
+        }
+    }
+
+    private init(side: CGFloat, all: Bool) {
+        self.side = side
+        self.all = all
+    }
+}
+
 /// Thumbnails from Quick Look, made off the main thread. They are kept up to 256 MB, the
 /// least recently made going first (issue 324: kept for the whole session, a long one of
 /// picture folders ran into tens of GB). A file Quick Look can't picture keeps its icon.
@@ -45,8 +83,8 @@ final class ThumbnailCache {
     }()
     private var failed: Set<String> = []
     /// The paths pictures were kept for (NSCache can't be walked): `forget(under:)` finds a
-    /// folder's among them without listing the folder again (issue 1693).
-    private var keys: Set<String> = []
+    /// folder's among them without listing the folder again (issue 1693). With each, the side it was asked for at.
+    private var keys: [String: CGFloat] = [:]
     private var pending: [String: [(NSImage) -> Void]] = [:]
 
     /// What a picture is kept under: the path with the size and modification time the listing
@@ -59,30 +97,42 @@ final class ThumbnailCache {
 
     func cached(_ key: String) -> NSImage? { images.object(forKey: key as NSString) }
 
+    /// Whether the picture kept is large enough to be drawn at `side`. Pictures are asked for in a few
+    /// sizes only, so tiles that grow or shrink a little (a window being resized) keep the ones they have.
+    func has(_ key: String, side: CGFloat) -> Bool { cached(key) != nil && keys[key, default: 0] >= Self.step(side) }
+
+    static func step(_ side: CGFloat) -> CGFloat { [64, 128, 256].first { $0 >= side } ?? side }
+
+    private func keep(_ image: NSImage, _ cg: CGImage, key: String, side: CGFloat) {
+        // a smaller one that took longer does not replace the larger one
+        guard cached(key) == nil || keys[key, default: 0] < side else { return }
+        images.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+        keys[key] = side
+    }
+
     /// Calls `done` with the thumbnail of the file at `path` when there is one (not at all when
     /// there is none). `key` comes from `key(_:size:modifiedMs:)`.
-    func request(_ path: String, key: String, scale: CGFloat, done: @escaping (NSImage) -> Void) {
-        if let image = cached(key) { return done(image) }
+    func request(_ path: String, key: String, side: CGFloat, scale: CGFloat, done: @escaping (NSImage) -> Void) {
+        if has(key, side: side), let image = cached(key) { return done(image) }
         guard !failed.contains(key) else { return }
-        if pending[key] != nil {
-            pending[key]?.append(done)
+        let side = Self.step(side), slot = "\(key)\u{0}\(side)"
+        if pending[slot] != nil {
+            pending[slot]?.append(done)
             return
         }
-        pending[key] = [done]
-        let side = TileMetrics.visual
+        pending[slot] = [done]
         let request = QLThumbnailGenerator.Request(
             fileAt: URL(fileURLWithPath: path), size: CGSize(width: side, height: side), scale: scale, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
             let cg = rep?.cgImage
             Task { @MainActor in
-                let waiting = ThumbnailCache.shared.pending.removeValue(forKey: key) ?? []
+                let waiting = ThumbnailCache.shared.pending.removeValue(forKey: slot) ?? []
                 guard let cg else {
                     ThumbnailCache.shared.failed.insert(key)
                     return
                 }
                 let image = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
-                ThumbnailCache.shared.images.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
-                ThumbnailCache.shared.keys.insert(key)
+                ThumbnailCache.shared.keep(image, cg, key: key, side: side)
                 waiting.forEach { $0(image) }
             }
         }
@@ -97,26 +147,25 @@ final class ThumbnailCache {
     /// its key, so it is asked again then. A child picture replaced in place does not bump
     /// the folder's time: the old collage stays until something forgets it (issue 1976's
     /// file case has no such gap, because the file's own time changes).
-    func requestFolderPreview(_ path: String, key: String, scale: CGFloat, done: @escaping (NSImage) -> Void) {
-        if let image = cached(key) { return done(image) }
+    func requestFolderPreview(_ path: String, key: String, side: CGFloat, scale: CGFloat, done: @escaping (NSImage) -> Void) {
+        if has(key, side: side), let image = cached(key) { return done(image) }
         guard !failed.contains(key) else { return }
-        if pending[key] != nil {
-            pending[key]?.append(done)
+        let side = Self.step(side), slot = "\(key)\u{0}\(side)"
+        if pending[slot] != nil {
+            pending[slot]?.append(done)
             return
         }
-        pending[key] = [done]
-        let side = TileMetrics.visual
+        pending[slot] = [done]
         Task.detached(priority: .utility) {
             let cg = ThumbnailCache.folderCollage(path, side: side, scale: scale)
             Task { @MainActor in
-                let waiting = ThumbnailCache.shared.pending.removeValue(forKey: key) ?? []
+                let waiting = ThumbnailCache.shared.pending.removeValue(forKey: slot) ?? []
                 guard let cg else {
                     ThumbnailCache.shared.failed.insert(key)
                     return
                 }
                 let image = NSImage(cgImage: cg, size: NSSize(width: side, height: side))
-                ThumbnailCache.shared.images.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
-                ThumbnailCache.shared.keys.insert(key)
+                ThumbnailCache.shared.keep(image, cg, key: key, side: side)
                 waiting.forEach { $0(image) }
             }
         }
@@ -196,7 +245,7 @@ final class ThumbnailCache {
     func clear() {
         images.removeAllObjects()
         failed = []
-        keys = []
+        keys = [:]
     }
 
     /// Forgets a folder's thumbnails (its files changed). Only the paths kept are looked at: the
@@ -205,9 +254,10 @@ final class ThumbnailCache {
         let prefix = dir.hasSuffix("/") ? dir : dir + "/"
         // a folder's own preview is kept under its path itself, not under `dir + "/"` (issue 3249)
         let own = dir + "\u{0}"
-        let gone = keys.filter { $0.hasPrefix(prefix) || $0.hasPrefix(own) }
-        for path in gone { images.removeObject(forKey: path as NSString) }
-        keys.subtract(gone)
+        for path in keys.keys where path.hasPrefix(prefix) || path.hasPrefix(own) {
+            images.removeObject(forKey: path as NSString)
+            keys[path] = nil
+        }
         failed = failed.filter { !$0.hasPrefix(prefix) && !$0.hasPrefix(own) }
     }
 }
@@ -241,8 +291,15 @@ final class TileView: HoverView, NSViewToolTipOwner {
     /// Appearance › Alternating row colors, in List: whether the tile stands on a shaded line.
     /// Asked when the tile draws, since the line a tile is on changes with the layout.
     var onStripedLine: (() -> Bool)?
+    /// In a pane that keeps every item in view: the size its tiles have now. Nil: the chosen one.
+    var fit: (() -> TileFit?)?
     /// (a tile moved by the layout may now be on the other kind of line)
-    override var frame: NSRect { didSet { if style == .list && frame.origin != oldValue.origin { needsDisplay = true } } }
+    override var frame: NSRect {
+        didSet {
+            if style == .list && frame.origin != oldValue.origin { needsDisplay = true }
+            if frame.size != oldValue.size { needsLayout = true }
+        }
+    }
     var isThumbnail = false { didSet { picture.layer?.cornerRadius = isThumbnail ? 4 : 0 } }
     /// A small play mark on a video's picture, so it is told from a photo (Windows' video_badge).
     let badge = NSImageView()
@@ -319,24 +376,33 @@ final class TileView: HoverView, NSViewToolTipOwner {
             let top = (bounds.height - lh - 2 - fh) / 2
             label.frame = NSRect(x: x, y: top, width: w, height: lh)
             facts.frame = NSRect(x: x, y: top + lh + 2, width: w, height: fh)
+            label.isHidden = false
             return
         case .list:
             // px_2 gap_2: a 20 icon and the name
             picture.frame = NSRect(x: 8, y: (bounds.height - 20) / 2, width: 20, height: 20)
             let lh = ceil(Metrics.textSm.ascender - Metrics.textSm.descender) + 2
             label.frame = NSRect(x: 8 + 20 + 8, y: (bounds.height - lh) / 2, width: bounds.width - 44, height: lh)
+            label.isHidden = false
             return
         default: break
         }
-        let box = TileMetrics.visual + 4
+        let fit = style == .tiles ? fit?() : nil
+        let visual = fit?.visual ?? TileMetrics.visual
+        let box = visual + 4
         let boxX = (bounds.width - box) / 2
-        picture.frame = NSRect(x: boxX + 2, y: 4 + 2, width: TileMetrics.visual, height: TileMetrics.visual)
-        let b = max(16, min(28, TileMetrics.visual / 4))
+        picture.frame = NSRect(x: boxX + 2, y: fit?.inset ?? 6, width: visual, height: visual)
+        let b = max(fit?.named == false ? 12 : 16, min(28, visual / 4))
         // keep bottom-left free for the symlink arrow badge (issue 5449)
         badge.frame = NSRect(x: picture.frame.maxX - b - 4, y: picture.frame.maxY - b - 4, width: b, height: b)
         let under: CGFloat = TileMetrics.compact ? 1 : 4
         let lw = bounds.width - 8
-        if showsFullName && style == .tiles {
+        // the picture alone has no room for a name, except while it is being typed: over the tiles beside it
+        label.isHidden = fit?.named == false && !label.isEditable
+        if fit?.named == false {
+            let row = superview?.bounds ?? bounds, w = min(180, row.width)
+            label.frame = NSRect(x: min(max(frame.midX - w / 2, row.minX), row.maxX - w) - frame.minX, y: bounds.height - 22, width: w, height: 22)
+        } else if showsFullName && style == .tiles {
             // selected: no clamp, the label grows to its full height over the tiles below (issue 2586)
             label.maximumNumberOfLines = 0
             let fit = label.sizeThatFits(NSSize(width: lw, height: .greatestFiniteMagnitude)).height
@@ -379,6 +445,8 @@ final class TileItem: NSCollectionViewItem {
     /// The thumbnail asked for (`ThumbnailCache.key`): an answer for an older version of the
     /// file, arriving late, is not put over the newer one (issue 1976).
     var thumbKey = ""
+    /// Asks for the picture at the size the tile has now, when the one kept is too small.
+    var onLargerPicture: (() -> Void)?
 
     var tile: TileView { view as! TileView }
 
