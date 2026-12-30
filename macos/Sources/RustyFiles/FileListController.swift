@@ -69,7 +69,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var paneMode: ViewMode? {
         didSet {
             guard paneMode != oldValue else { return }
-            fitsTiles = paneMode == .tiles
+            fitsTiles = paneMode == .tiles && UserDefaults.standard.object(forKey: "fitTiles") as? Bool ?? true
             rowHeightChanged()
             setViewMode(paneMode ?? AppSettings.defaultView, byHand: false, remember: false)
             applyViewMode()
@@ -78,7 +78,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// The list beside the tiles is always the compact one.
     var rowHeight: CGFloat { paneMode == .details ? min(Metrics.rowHeight, 24) : Metrics.rowHeight }
     /// The tiles take the largest size at which every item is in view, until one is chosen by hand.
-    var fitsTiles = false
+    /// Which of the two is remembered, as the size itself is.
+    var fitsTiles = false { didSet { if paneMode == .tiles { UserDefaults.standard.set(fitsTiles, forKey: "fitTiles") } } }
     private(set) var tileFit: TileFit?
     var cellSize: NSSize { tileFit?.cell ?? viewMode.cellSize }
     /// The Settings page, shown in the card in place of the folder.

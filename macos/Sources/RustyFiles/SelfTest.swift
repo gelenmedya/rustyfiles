@@ -2744,6 +2744,14 @@ enum SelfTest {
                         left.mark(["a.txt"])
                         left.onPicked?()
                         check(right.selectedNames == ["a.txt"], "a file picked at the left is marked at the right (\(right.selectedNames))")
+                        let size = d.object(forKey: "tileSize")
+                        right.zoom(-1)
+                        let next = FileListController()
+                        next.paneMode = .tiles
+                        check(!right.fitsTiles && !next.fitsTiles, "a tile size chosen by hand is kept for the next window")
+                        right.setViewMode(.tiles)
+                        check(right.tileFit != nil && right.fitsTiles, "Tiles picked again brings back the size that fits")
+                        for (k, v) in [("tileSize", size), ("fitTiles", nil)] { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
                         right.onOpenFolder?(sub)
                         later {
                             check(left.url?.path == sub.path && right.url?.path == sub.path && wc.list === right, "a folder opened at the right opens at the left too, the keyboard stays at the right")
