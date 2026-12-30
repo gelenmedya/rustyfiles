@@ -403,6 +403,36 @@ impl DownloadsView {
             .detach();
     }
 
+    /// The cancel button of a row. One that has come some way is asked about first: its unfinished file goes with it, and a click
+    /// beside "pause" threw hours of downloading away.
+    fn cancel(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.live.iter().flatten().find(|d| d.gid == gid);
+        let Some(name) = row.filter(|d| asks_before_stop(d)).map(|d| d.name.clone()) else {
+            self.command("aria2.remove", gid, cx);
+            return;
+        };
+        let me = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("Etkin indirme durdurulsun mu?"),
+            Some(t!("\"{name}\" şu anda indiriliyor. İndirme durdurulup listeden kaldırılsın mı?").replace("{name}", &name)),
+            None,
+            vec![
+                crate::prompt::Button::new(t!("Durdur ve kaldır"), crate::prompt::Kind::Primary, move |_, _, cx| {
+                    let _ = me.update(cx, |v, cx| {
+                        // (it finished while the question stood there: taking it off the list would lose it from "Bitenler")
+                        if v.live.iter().flatten().any(|d| d.gid == gid && !d.seeding) {
+                            v.command("aria2.remove", gid.clone(), cx);
+                        }
+                    });
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// The last minute's total speed: thin ember columns over one hairline, the newest at the right and the brightest. The scale has
     /// room above the fastest reading (a steady download is a calm plateau, not a wall), and never less than 1 MB/s (a trickle stays
     /// low).
@@ -654,6 +684,11 @@ fn col(w: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
     div().w(px(w)).flex_shrink_0().text_right().text_xs().text_color(color).whitespace_nowrap().child(text.into())
 }
 
+/// Whether stopping it loses something: a failed one, or one that has nothing yet, just goes. Pure.
+fn asks_before_stop(d: &Live) -> bool {
+    d.status != "error" && !d.seeding && d.done > 0
+}
+
 fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
     let paused = d.status == "paused";
     let failed = d.status == "error";
@@ -705,8 +740,8 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
         let method = if paused || failed { "aria2.unpause" } else { "aria2.pause" };
         let _ = m1.update(cx, |v, cx| v.command(method, g1.clone(), cx));
     });
-    let cancel = icon_button(("dl-cancel", hash_of(&d.gid)), L::X, t!("İptal"), p).on_click(move |_, _, cx| {
-        let _ = m2.update(cx, |v, cx| v.command("aria2.remove", g2.clone(), cx));
+    let cancel = icon_button(("dl-cancel", hash_of(&d.gid)), L::X, t!("İptal"), p).on_click(move |_, window, cx| {
+        let _ = m2.update(cx, |v, cx| v.cancel(g2.clone(), window, cx));
     });
     h_flex()
         .px_2()
@@ -992,7 +1027,7 @@ impl Global for OpenWindow {}
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own)
-    use super::live_of;
+    use super::{asks_before_stop, live_of};
     use serde_json::json;
 
     #[test]
@@ -1035,6 +1070,13 @@ mod tests {
 
     /// A magnet still asking its peers for the file list is shown as searching; one waiting for the user's choice, or failed, is not.
     /// A finished torrent that seeds is told apart by its flag, so the list can move it to Finished.
+    #[test]
+    fn only_a_download_that_has_something_is_asked_about() {
+        let row = |status: &str, done: &str| live_of(&json!({ "gid": "a", "status": status, "completedLength": done, "totalLength": "100" }));
+        assert!(asks_before_stop(&row("active", "1")) && asks_before_stop(&row("paused", "1")));
+        assert!(!asks_before_stop(&row("active", "0")) && !asks_before_stop(&row("waiting", "0")) && !asks_before_stop(&row("error", "50")));
+    }
+
     #[test]
     fn a_seeding_torrent_is_marked_and_counts_its_upload() {
         let v = json!({ "gid": "x", "status": "active", "totalLength": "140", "completedLength": "140", "uploadLength": "70", "hdKind": "torrent", "hdSeeding": true, "connections": "0" });
