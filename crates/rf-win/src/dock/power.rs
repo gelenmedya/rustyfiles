@@ -100,6 +100,16 @@ pub fn yes_counts(shown_for_ms: u64) -> bool {
     shown_for_ms >= CONFIRM_GRACE_MS
 }
 
+/// The answer a letter typed at the question gives: `y`/`e` yes and `n`/`h` no, the letters the two buttons show their words in
+/// ("Evet"/"Hayır", and Windows' Y/N for the Win+X habit); `None` for any other key.
+pub fn letter_answer(key: &str) -> Option<bool> {
+    match key {
+        "y" | "e" => Some(true),
+        "n" | "h" => Some(false),
+        _ => None,
+    }
+}
+
 impl Menu {
     /// The power button itself: opens the menu, or closes it (also from the question).
     pub fn toggled(self) -> Menu {
@@ -388,6 +398,19 @@ mod tests {
         assert!(!yes_counts(CONFIRM_GRACE_MS - 1));
         assert!(yes_counts(CONFIRM_GRACE_MS));
         assert!(yes_counts(5_000));
+    }
+
+    #[test]
+    fn the_letters_on_the_buttons_answer_the_question_and_no_other_key_does() {
+        for k in ["y", "e"] {
+            assert_eq!(letter_answer(k), Some(true), "{k} says yes");
+        }
+        for k in ["n", "h"] {
+            assert_eq!(letter_answer(k), Some(false), "{k} says no");
+        }
+        for k in ["u", "r", "i", "", "escape", "enter", "Y", "E"] {
+            assert_eq!(letter_answer(k), None, "{k} is not an answer");
+        }
     }
 
     #[test]

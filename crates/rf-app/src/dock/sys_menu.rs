@@ -679,6 +679,19 @@ impl MenuView {
         if !self.live() || (yes && !self.yes_counts()) {
             return;
         }
+        self.answer_power_now(yes, window, cx);
+    }
+
+    /// A typed `y`/`e` or `n`/`h`: a letter is deliberate, so it counts at once. The wait in `yes_counts` is for the second click
+    /// of a double click and a held Enter, and would swallow the `y` of `Win X U U` -> `y`.
+    fn answer_power_typed(&mut self, yes: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.live() {
+            return;
+        }
+        self.answer_power_now(yes, window, cx);
+    }
+
+    fn answer_power_now(&mut self, yes: bool, window: &Window, cx: &mut Context<Self>) {
         let (menu, step) = self.power.answer(yes);
         self.set_power(menu, window, cx);
         self.run_power(step, cx);
@@ -714,7 +727,12 @@ impl MenuView {
                     self.choose_power(action, window, cx);
                 }
             }
-            PowerMenu::Confirming(_) => {}
+            // a typed answer: the letters on the buttons answer the question, and at typing speed
+            PowerMenu::Confirming(_) => {
+                if let Some(yes) = power::letter_answer(key) {
+                    self.answer_power_typed(yes, window, cx);
+                }
+            }
         }
     }
 
@@ -915,7 +933,7 @@ impl Render for MenuView {
             PowerMenu::Confirming(action) => {
                 let counts = self.yes_counts();
                 let yes_on = self.confirm_yes;
-                let answer = |id: &'static str, label: &'static str, yes: bool, hot: bool, faint: bool, cx: &mut Context<Self>| {
+                let answer = |id: &'static str, label: String, yes: bool, hot: bool, faint: bool, cx: &mut Context<Self>| {
                     div()
                         .id(id)
                         .flex_1()
@@ -930,8 +948,9 @@ impl Render for MenuView {
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| this.answer_power(yes, window, cx)))
                 };
-                let no_button = answer("sys-power-no", t!("Hayır"), false, !yes_on, false, cx);
-                let yes_button = answer("sys-power-yes", t!("Evet"), true, yes_on, !counts, cx);
+                // (the letter that answers the question is on the button, so `Win X U U` then `y` can be seen)
+                let no_button = answer("sys-power-no", format!("{} (N)", t!("Hayır")), false, !yes_on, false, cx);
+                let yes_button = answer("sys-power-yes", format!("{} (Y)", t!("Evet")), true, yes_on, !counts, cx);
                 v_flex()
                     .size_full()
                     .p(px(14.))
@@ -958,6 +977,11 @@ impl Render for MenuView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
+                // (a held letter repeats, and would answer the question the moment it appeared)
+                if ev.is_held && power::letter_answer(key).is_some() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if matches!(key, "escape" | "enter" | "space" | "down" | "up" | "left" | "right" | "backspace" | "tab" | "home" | "end") {
                     cx.stop_propagation();
                     this.key(key, ev.keystroke.modifiers.shift, window, cx);
