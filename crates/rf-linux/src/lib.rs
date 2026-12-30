@@ -16,6 +16,7 @@ pub mod terminal_entries;
 pub use rf_core::elf;
 pub mod desktop_icon;
 mod devices;
+pub mod transfer_disk;
 pub mod rotate_image;
 pub mod ffmpeg_audio;
 pub mod ffmpeg_video;

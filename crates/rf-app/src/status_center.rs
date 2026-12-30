@@ -1395,6 +1395,8 @@ fn transfer_now(
     let title = format!("{verb}: {} → {}", named(&sources), short(&dest));
     let s = cx.global::<crate::settings::Settings>();
     let (fast, verify, limit, queue_one) = (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20, s.copy_queue_one);
+    #[cfg(target_os = "linux")]
+    let per_disk = s.copy_queue_per_disk;
     rf_win::fastcopy::DROP_WSL_ZONE.store(s.wsl_drop_zone, std::sync::atomic::Ordering::Relaxed);
     rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
     let arrived = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
@@ -1441,13 +1443,22 @@ fn transfer_now(
     let queue_slot = transfer_queue().reserve();
     let id = start_tracked(cx, title, move |t| {
         let _queue_slot = queue_slot;
-        if queue_one && !_queue_slot.wait_turn(&t.cancel, || {
-            (t.on_progress)(0, 0, Some(t!("Sırada bekliyor…").to_string()));
-        }) {
-            if let Some(job) = replay {
-                job.not_begun();
+        if queue_one {
+            let waiting = || (t.on_progress)(0, 0, Some(t!("Sırada bekliyor…").to_string()));
+            #[cfg(target_os = "linux")]
+            let ready = if per_disk {
+                _queue_slot.wait_for_destination(&dest, &t.cancel, waiting)
+            } else {
+                Ok(_queue_slot.wait_turn(&t.cancel, waiting))
+            };
+            #[cfg(not(target_os = "linux"))]
+            let ready = Ok(_queue_slot.wait_turn(&t.cancel, waiting));
+            if !matches!(ready, Ok(true)) {
+                if let Some(job) = replay {
+                    job.not_begun();
+                }
+                return ready;
             }
-            return Ok(false);
         }
         let (mut replay, mut sources) = (replay, sources);
         let others = replay.as_mut().and_then(|job| job.leave_others(&mut sources));
@@ -4432,9 +4443,15 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
 
 /// FIFO gate used when Settings › Copy › "Queue copy and move jobs one at a time" is enabled (issue 4717).
 struct TransferQueue {
-    state: std::sync::Mutex<std::collections::VecDeque<u64>>,
+    state: std::sync::Mutex<std::collections::VecDeque<TransferTicket>>,
     cv: std::sync::Condvar,
     next: std::sync::atomic::AtomicU64,
+}
+
+struct TransferTicket {
+    id: u64,
+    // Until the worker identifies a disk, keep the original order across all disks (issue 7978).
+    disk: Option<u64>,
 }
 
 struct TransferSlot<'a> {
@@ -4445,33 +4462,57 @@ struct TransferSlot<'a> {
 impl Drop for TransferSlot<'_> {
     fn drop(&mut self) {
         let mut q = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
-        q.retain(|&x| x != self.id);
+        q.retain(|ticket| ticket.id != self.id);
         self.queue.cv.notify_all();
     }
 }
 
 impl TransferSlot<'_> {
-    /// Wait until this reserved ticket is at the front of the queue.
-    /// Returns `false` if `cancel` is set while waiting (and frees the slot immediately).
-    fn wait_turn(&self, cancel: &AtomicBool, on_wait: impl FnOnce()) -> bool {
-        let q = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
-        if q.front() == Some(&self.id) {
-            return true;
+    #[cfg(target_os = "linux")]
+    fn wait_for_destination(&self, dest: &Path, cancel: &AtomicBool, on_wait: impl FnOnce()) -> anyhow::Result<bool> {
+        // Disk lookups can block. Do both on the worker, outside the queue lock (issue 7978).
+        let target = rf_win::transfer_disk::Destination::read(dest)?;
+        if !self.wait_for_disk(target.disk, cancel, on_wait) {
+            return Ok(false);
         }
-        drop(q);
-        on_wait();
+        // Unplugging a drive can leave a writable folder at its old mount point.
+        if !target.still_there(dest) {
+            anyhow::bail!("{}", t!("Hedef klasör değişti veya artık bağlı değil. Hedefi kontrol edip yeniden deneyin."));
+        }
+        Ok(true)
+    }
+
+    fn wait_turn(&self, cancel: &AtomicBool, on_wait: impl FnOnce()) -> bool {
+        self.wait_for_disk(None, cancel, on_wait)
+    }
+
+    fn wait_for_disk(&self, disk: Option<u64>, cancel: &AtomicBool, on_wait: impl FnOnce()) -> bool {
         let mut q = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
+        if disk.is_some() {
+            let Some(ticket) = q.iter_mut().find(|t| t.id == self.id) else { return false };
+            ticket.disk = disk;
+            // A later job on a different disk may now start, even while this one is queued.
+            self.queue.cv.notify_all();
+        }
+        let mut waiting = Some(on_wait);
         loop {
             if cancel.load(Ordering::Relaxed) {
-                q.retain(|&x| x != self.id);
+                q.retain(|ticket| ticket.id != self.id);
                 self.queue.cv.notify_all();
                 return false;
             }
-            if q.front() == Some(&self.id) {
+            let mut earlier = q.iter().take_while(|t| t.id != self.id);
+            if earlier.all(|t| matches!((disk, t.disk), (Some(a), Some(b)) if a != b)) {
                 return true;
             }
-            let (next_q, _) = self.queue.cv.wait_timeout(q, std::time::Duration::from_millis(100)).unwrap_or_else(|p| p.into_inner());
-            q = next_q;
+            if let Some(notify) = waiting.take() {
+                drop(q);
+                notify();
+                q = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
+            } else {
+                let (next, _) = self.queue.cv.wait_timeout(q, Duration::from_millis(100)).unwrap_or_else(|p| p.into_inner());
+                q = next;
+            }
         }
     }
 }
@@ -4490,7 +4531,7 @@ impl TransferQueue {
     fn reserve(&self) -> TransferSlot<'_> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut q = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        q.push_back(id);
+        q.push_back(TransferTicket { id, disk: None });
         TransferSlot { queue: self, id }
     }
 }
@@ -4505,6 +4546,60 @@ mod transfer_queue_tests {
     use super::TransferQueue;
     use std::sync::{Mutex, atomic::{AtomicBool, Ordering}, mpsc};
     use std::time::Duration;
+
+    #[test]
+    fn a_busy_disk_does_not_delay_another_disk() {
+        let q = TransferQueue::new();
+        let cancel = AtomicBool::new(false);
+        let first = q.reserve();
+        let second = q.reserve();
+        let other = q.reserve();
+        assert!(first.wait_for_disk(Some(1), &cancel, || panic!("first transfer")));
+        // Start a third job while the second one is still waiting for the first disk.
+        let mut started = false;
+        assert!(second.wait_for_disk(Some(1), &cancel, || {
+            started = other.wait_for_disk(Some(2), &cancel, || panic!("disk 2 is free"));
+            drop(first);
+        }));
+        assert!(started);
+    }
+
+    #[test]
+    fn a_late_worker_identifies_its_disk_before_the_next_transfer_can_start() {
+        let q = TransferQueue::new();
+        let cancel = AtomicBool::new(false);
+        let first = q.reserve();
+        let second = q.reserve();
+        let mut waited = false;
+        assert!(second.wait_for_disk(Some(2), &cancel, || {
+            waited = true;
+            assert!(first.wait_for_disk(Some(1), &cancel, || panic!("first transfer")));
+        }));
+        assert!(waited);
+    }
+
+    #[test]
+    fn cancelling_a_queued_transfer_frees_its_place() {
+        let q = TransferQueue::new();
+        let cancel = AtomicBool::new(false);
+        let first = q.reserve();
+        let second = q.reserve();
+        assert!(first.wait_for_disk(Some(1), &cancel, || panic!("first transfer")));
+        assert!(!second.wait_for_disk(Some(1), &cancel, || cancel.store(true, Ordering::Relaxed)));
+        drop(first);
+        assert!(q.reserve().wait_for_disk(Some(1), &AtomicBool::new(false), || panic!("cancelled transfer still in line")));
+    }
+
+    #[test]
+    fn unknown_destinations_keep_the_original_order_in_both_directions() {
+        for (a, b) in [(Some(1), None), (None, Some(1))] {
+            let q = TransferQueue::new();
+            let cancel = AtomicBool::new(false);
+            let first = q.reserve();
+            assert!(first.wait_for_disk(a, &cancel, || panic!("first transfer")));
+            assert!(!q.reserve().wait_for_disk(b, &cancel, || cancel.store(true, Ordering::Relaxed)));
+        }
+    }
 
     #[test]
     fn transfer_queue_serializes_in_fifo_order() {

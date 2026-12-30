@@ -9833,6 +9833,17 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("copy-queue-one", p, s.copy_queue_one, |s, v| s.copy_queue_one = v),
         ),
     ]);
+    #[cfg(target_os = "linux")]
+    {
+        let per_disk = card(
+            p,
+            L::List,
+            t!("Her disk için ayrı sıra"),
+            Some(t!("Farklı disklere aynı anda kopyalar veya taşır. Aynı diskin bölümleri tek bir sırayı paylaşır.")),
+            sw("copy-queue-per-disk", p, s.copy_queue_per_disk, |s, v| s.copy_queue_per_disk = v),
+        );
+        out.push(needs_on(p, "copy-queue-on", s.copy_queue_one, t!("Kopyalama ve taşıma işlerini sırayla çalıştır"), per_disk, |_, cx| settings::update(cx, |s| s.copy_queue_one = true)));
+    }
     // (issues 3930 and 615)
     #[cfg(windows)]
     out.push(card(
