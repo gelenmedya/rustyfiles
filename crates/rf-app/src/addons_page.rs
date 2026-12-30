@@ -262,7 +262,7 @@ fn stats_marks(p: &Palette, s: addons::Stats, full: bool) -> AnyElement {
 }
 
 /// A choice in a row of choices (the themes' filter, the add-ons' order): a pill, tinted when it is the one chosen.
-fn chip(p: &Palette, id: &'static str, label: &str, on: bool) -> Stateful<Div> {
+pub(crate) fn chip(p: &Palette, id: &'static str, label: &str, on: bool) -> Stateful<Div> {
     let over = if on { p.accent.opacity(0.2) } else { p.pressed };
     div()
         .id(id)
