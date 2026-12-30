@@ -2338,6 +2338,8 @@ pub struct FolderView {
     list_tile_w: f32,
     /// The longest name's width in the List, and what it was measured for (see `list_fit_width`).
     list_fit: Option<(u64, f32)>,
+    /// Index into CARD_SIZES (Settings' `card_size`, read when the Cards are drawn).
+    card_size: u8,
     /// Index into GRID_SIZES.
     grid_size: u8,
     /// The height of one line of a tile's name as drawn last (`tile_name_line`): it grows with the text size, and the tiles with it.
@@ -3057,6 +3059,7 @@ impl FolderView {
             list_size: 1,
             list_tile_w: LIST_WIDTHS[1],
             list_fit: None,
+            card_size: DEFAULT_CARD_SIZE,
             grid_size: DEFAULT_GRID_SIZE,
             name_line: TILE_NAME_LINE,
             rename_rows: 0,
@@ -7864,10 +7867,14 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The measures of a card at the size chosen with the Size slider.
+    fn card(&self) -> CardSize {
+        CARD_SIZES[self.card_size as usize]
+    }
     fn grid_tile_w(&self) -> Pixels {
         match self.grid_style {
             GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].0),
-            GridStyle::Cards => px(300.),
+            GridStyle::Cards => px(self.card().width),
             GridStyle::List => px(self.list_tile_w),
             // (what is not a picture is drawn as the Grid's smallest tile)
             GridStyle::Photos => px(photos::OTHER_W),
@@ -7900,7 +7907,7 @@ impl FolderView {
                 extra_name_lines() + usize::from(crate::settings::tile_size_line()),
                 self.name_line,
             )),
-            GridStyle::Cards => px(CARD_ROW_H),
+            GridStyle::Cards => px(self.card().row),
             // (Settings › Compact spacing: lower lines, as Details' rows are; it did not touch the List, a Discord report)
             GridStyle::List => px(if crate::settings::compact_items() { LIST_ROW_COMPACT } else { LIST_ROW }),
         }
@@ -7960,6 +7967,7 @@ impl FolderView {
         match (mode, style) {
             (ViewMode::Details, _) => ROW_SIZES.len(),
             (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => GRID_SIZES.len(),
+            (ViewMode::Grid, GridStyle::Cards) => CARD_SIZES.len(),
             _ => 5,
         }
     }
@@ -7969,6 +7977,7 @@ impl FolderView {
         match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => Some(self.row_size),
             (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => Some(self.grid_size),
+            (ViewMode::Grid, GridStyle::Cards) => Some(self.card_size),
             // (the List filled column by column sizes each column by its names already: no slider there)
             (ViewMode::Grid, GridStyle::List) if self.list_rows == 0 => Some(self.list_size),
             _ => None,
@@ -8006,6 +8015,7 @@ impl FolderView {
         let max = match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => ROW_SIZES.len(),
             (_, GridStyle::List) => LIST_WIDTHS.len() + 1,
+            (_, GridStyle::Cards) => CARD_SIZES.len(),
             _ => GRID_SIZES.len(),
         } as i32 - 1;
         let next = (now as i32 + delta).clamp(0, max) as u8;
@@ -8023,6 +8033,15 @@ impl FolderView {
                 let n = n.min(LIST_WIDTHS.len() as u8);
                 self.list_size = n;
                 crate::settings::update(cx, |s| s.list_item_width = n);
+                cx.notify();
+                return;
+            }
+            (ViewMode::Grid, GridStyle::Cards) => {
+                // (one size for every folder too. Folders remember the Grid's size, and the cards never followed it: sharing it
+                // would change the cards of everyone who had moved the slider in the Grid, issue 7648)
+                let n = n.min(CARD_SIZES.len() as u8 - 1);
+                self.card_size = n;
+                crate::settings::update(cx, |s| s.card_size = n);
                 cx.notify();
                 return;
             }
@@ -8511,7 +8530,7 @@ impl FolderView {
         let style = self.grid_style;
         let visual_px = match style {
             GridStyle::Tiles | GridStyle::Photos => px(thumb_px as f32 * TILE_VISUAL),
-            GridStyle::Cards => px(60.),
+            GridStyle::Cards => px(self.card().picture),
             GridStyle::List => px(20.),
         };
         // the picture is asked for at the screen's pixels: at 150 % and more the tile shows more pixels than the size step's own,
@@ -8912,6 +8931,7 @@ impl FolderView {
                 .child(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())))
                 .into_any_element(),
         };
+        let card = self.card();
         let facts = (style == GridStyle::Cards).then(|| {
             let mut f = vec![icons::type_label(e).to_string()];
             if !e.is_dir() {
@@ -8922,7 +8942,7 @@ impl FolderView {
             f.push(format::datetime(e.modified_ms));
             f
         });
-        let fact_line = |t: String| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t);
+        let fact_line = |t: String| div().text_size(rems(card.fact / 16.)).line_height(px(card.fact_line)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t);
         // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
         let size_line = (style == GridStyle::Tiles && !renaming_here && crate::settings::tile_size_line())
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
@@ -8969,12 +8989,14 @@ impl FolderView {
                 .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child({
                 let cards = style == GridStyle::Cards;
+                // (as much taller than the name's line as on the default card: the larger names would be cut off)
+                let slot = if cards { card.rename_slot() } else { RENAME_SLOT };
                 // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
                 // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 let name_box = row_rename_frame(p.card_bg, p.accent)
                     // (on a card it stands for the name's line alone, and reaches a little above and below it)
-                    .map(|d| if cards { d.flex_none().my((px(CARD_NAME_LINE) - RENAME_SLOT) / 2.) } else { d.flex_1() })
-                    .h(RENAME_SLOT)
+                    .map(|d| if cards { d.flex_none().my((px(card.name_line) - slot) / 2.) } else { d.flex_1() })
+                    .h(slot)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // several items renamed at once: the right button inserts a number or a date (issue 435)
                     // (in the capture phase: the text box takes the right button itself; opened on the release, as the list's own menu is)
@@ -8992,7 +9014,7 @@ impl FolderView {
                     // a press anywhere else applies the new name, as in Explorer (issue 180)
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
                     .child(if cards {
-                        inp.render_in_row(RenameSize::label(list_text), px(CARD_NAME_LINE).into(), px(TILE_RENAME_LIFT - 1.))
+                        inp.render_in_row(RenameSize::label(list_text * card.text_scale()), px(card.name_line).into(), px(TILE_RENAME_LIFT - 1.))
                     } else {
                         inp.render_in_row(RenameSize::label(list_text), phi(), px(TILE_RENAME_LIFT))
                     });
@@ -9028,7 +9050,7 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(h_flex().w_full().gap_1().items_center().children(sync_mark).child(div().flex_1().min_w_0().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().when_some(name_color, |d, c| d.text_color(c)).when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).map(|d| crate::rtl::cut_name(d, name_text.clone()))))
+                        .child(h_flex().w_full().gap_1().items_center().children(sync_mark).child(div().flex_1().min_w_0().text_size(list_text * card.text_scale()).when(!crate::settings::explorer_metrics(), |d| d.font_weight(FontWeight::MEDIUM)).line_height(px(card.name_line)).whitespace_nowrap().overflow_hidden().when_some(name_color, |d, c| d.text_color(c)).when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).map(|d| crate::rtl::cut_name(d, name_text.clone()))))
                         .children(facts.unwrap_or_default().into_iter().map(fact_line)),
                 )
                 .children(mark),
@@ -13486,6 +13508,8 @@ impl FolderView {
                 let (size, ext) = (s.list_item_width.min(LIST_WIDTHS.len() as u8), ExtDisplay::from_settings(s));
                 self.list_size = size;
                 self.list_tile_w = self.list_cell_width(f32::from(avail), ext, list_chrome(cx) + self.sync_room(), window);
+            } else if self.grid_style == GridStyle::Cards {
+                self.card_size = cx.global::<crate::settings::Settings>().card_size.min(CARD_SIZES.len() as u8 - 1);
             }
             let cols = self.grid_cols_now();
             self.grid_cols = cols;
@@ -15711,11 +15735,32 @@ mod tile_tests {
     /// apart than two lines of one card: the eye has to see which lines belong together (issue 366).
     #[test]
     fn a_cards_four_lines_fit_and_stand_apart_from_the_next_cards() {
-        use super::{CARD_LINE_GAP, GRID_GAP, card_text_margin};
-        let margin = card_text_margin();
-        assert!(margin >= 4., "{margin} px above and below a card's text");
-        let between_cards = 2. * margin + f32::from(GRID_GAP);
-        assert!(between_cards >= 4. * CARD_LINE_GAP, "{between_cards} px between two cards' texts, {CARD_LINE_GAP} between two lines");
+        use super::{CARD_LINE_GAP, CARD_SIZES, GRID_GAP, card_text_margin};
+        use gpui::px;
+        for card in CARD_SIZES {
+            let margin = card_text_margin(card);
+            assert!(margin >= 4., "{margin} px above and below the text of {card:?}");
+            let between_cards = 2. * margin + f32::from(GRID_GAP);
+            assert!(between_cards >= 4. * CARD_LINE_GAP, "{between_cards} px between the texts of two {card:?}, {CARD_LINE_GAP} between two lines");
+            assert!(card.picture + 4. <= card.row - f32::from(GRID_GAP), "the picture and its frame fit in {card:?}");
+            assert!(card.rename_slot() >= px(card.name_line + 4.), "the rename box shows the whole name line of {card:?}");
+        }
+    }
+
+    /// Issue 7648: the Size slider changes the cards, and nobody's cards change until it is moved.
+    #[test]
+    fn the_size_slider_resizes_cards_and_starts_at_their_old_size() {
+        use super::{CARD_SIZES, CardSize, FolderView, GridStyle, ViewMode};
+        let saved = crate::settings::Settings::default().card_size;
+        let old = CardSize { width: 300., row: 88., picture: 60., name: 14., name_line: 20., fact: 12., fact_line: 16. };
+        assert_eq!(CARD_SIZES[saved as usize], old, "the default is the size cards always had");
+        assert_eq!(old.rename_slot(), super::RENAME_SLOT, "the default card keeps its rename box");
+        assert_eq!(FolderView::size_stops(ViewMode::Grid, GridStyle::Cards), CARD_SIZES.len(), "one stop for each size");
+        for pair in CARD_SIZES.windows(2) {
+            let (small, large) = (pair[0], pair[1]);
+            assert!(small.width < large.width && small.row < large.row && small.picture < large.picture, "{large:?} is larger than {small:?}");
+            assert!(small.name < large.name && small.fact < large.fact, "the text of {large:?} is larger than that of {small:?}");
+        }
     }
 
     /// Issue 3845: three cards in a window that has no room for a fourth take a third of the row each.
@@ -16978,21 +17023,55 @@ fn own_picture_size(w: f32, h: f32, visual: Pixels, scale: f32) -> Option<(Pixel
     (w.max(h) < f32::from(visual) * scale).then(|| (px(w / scale), px(h / scale)))
 }
 
-/// A card's lines: its name and each line of facts under it (type, size, date), at Fluent's line heights for their text sizes
-/// (14 px text on 20, 12 px text on 16), with `CARD_LINE_GAP` between them. They are set on the lines instead of left to the
-/// toolkit's default (1.618 of the text size): four default lines were 87 px in a card of 80, ran over its top and bottom, and
-/// one card's date stood right on the next card's name (issue 366).
-const CARD_NAME_LINE: f32 = 20.;
-const CARD_FACT_LINE: f32 = 16.;
+/// A card's measures at one stop of the Size slider, in px.
+///
+/// The lines (the name and the facts under it: type, size, date) have Fluent's line heights for their text sizes (14 px text on 20,
+/// 12 px text on 16), with `CARD_LINE_GAP` between them. They are set on the lines instead of left to the toolkit's default (1.618
+/// of the text size): four default lines were 87 px in a card of 80, ran over its top and bottom, and one card's date stood right on
+/// the next card's name (issue 366).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CardSize {
+    width: f32,
+    /// The height of a row of cards, with the gap between rows.
+    row: f32,
+    picture: f32,
+    /// The text sizes at the normal text size. What is drawn also follows the text size chosen in Settings.
+    name: f32,
+    name_line: f32,
+    fact: f32,
+    fact_line: f32,
+}
+
+impl CardSize {
+    /// How much larger the name is than on the default card, which writes it in the list's own text size.
+    fn text_scale(&self) -> f32 {
+        self.name / CARD_SIZES[DEFAULT_CARD_SIZE as usize].name
+    }
+
+    /// The height of the box a card's name is renamed in.
+    fn rename_slot(&self) -> Pixels {
+        RENAME_SLOT.max(px(self.name_line + 4.))
+    }
+}
+
+/// The sizes of the Cards layout (issue 7648). The picture, the text and the card grow and shrink together. On the small cards the
+/// text shrinks less than the picture, because it would be too small to read at 100 % scaling.
+const CARD_SIZES: [CardSize; 5] = [
+    CardSize { width: 190., row: 74., picture: 40., name: 12., name_line: 16., fact: 10.4, fact_line: 13. },
+    CardSize { width: 240., row: 80., picture: 48., name: 13., name_line: 18., fact: 11., fact_line: 14. },
+    CardSize { width: 300., row: 88., picture: 60., name: 14., name_line: 20., fact: 12., fact_line: 16. },
+    CardSize { width: 375., row: 109., picture: 75., name: 17.5, name_line: 25., fact: 15., fact_line: 20. },
+    CardSize { width: 450., row: 130., picture: 90., name: 21., name_line: 30., fact: 18., fact_line: 24. },
+];
+/// The size cards had before the slider could change them.
+const DEFAULT_CARD_SIZE: u8 = 2;
 const CARD_LINE_GAP: f32 = 2.;
-/// The height of a row of cards, with the gap between rows.
-const CARD_ROW_H: f32 = 88.;
 
 /// The room a card leaves above and below its text when it has all four lines (a file's): what keeps one card's text apart from
 /// the next card's.
 #[cfg(test)]
-fn card_text_margin() -> f32 {
-    (CARD_ROW_H - f32::from(GRID_GAP) - (CARD_NAME_LINE + 3. * CARD_FACT_LINE + 3. * CARD_LINE_GAP)) / 2.
+fn card_text_margin(card: CardSize) -> f32 {
+    (card.row - f32::from(GRID_GAP) - (card.name_line + 3. * card.fact_line + 3. * CARD_LINE_GAP)) / 2.
 }
 
 /// How much of a tile the picture's side is, of the thumbnail's pixels.

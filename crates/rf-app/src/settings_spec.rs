@@ -618,6 +618,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("default_sort_then", Some(FilesLayout), State),
     p("list_columns_first", Some(FilesLayout), State),
     p("list_item_width", Some(FilesLayout), State),
+    p("card_size", Some(FilesLayout), State),
     p("columns", Some(FilesLayout), Child),
     // 1.4 files/behaviour
     p("single_click", Some(FilesBehaviour), Top),
