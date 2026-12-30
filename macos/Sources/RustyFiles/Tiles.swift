@@ -478,13 +478,23 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        // (the pointer over the open preview counts as gone from here too)
+        if AppSettings.hoverPreview > 0 { HoverPreview.shared.look() }
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard AppSettings.selectOnHover else { return }
         let at = indexPathForItem(at: convert(event.locationInWindow, from: nil))
+        if AppSettings.hoverPreview > 0 {
+            HoverPreview.shared.grid = self
+            list?.hoverPreview(at)
+        }
+        guard AppSettings.selectOnHover else { return }
         guard at != hoverPath else { return }
         hoverPath = at
         hoverTimer?.invalidate()
