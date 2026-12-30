@@ -464,7 +464,15 @@ pub mod shell_view {
 }
 
 pub mod shellless {
-    pub fn op_failure_text(e: &anyhow::Error) -> String { e.to_string() }
+    pub fn op_failure_text(e: &anyhow::Error) -> String {
+        if let Some(drive) = e.downcast_ref::<rf_win::fastcopy::WrongDrive>() {
+            return crate::t!("{drive} artık başka bir sürücü. Hiçbir şey değiştirilmedi. Önceki sürücüyü takıp yeniden deneyin.").replace("{drive}", &drive.0.display().to_string());
+        }
+        if let Some(missing) = e.downcast_ref::<rf_win::fastcopy::SourceAway>() {
+            return crate::t!("{path} yerinde olmadığı için devam edilemedi. Sürücüyü takın ya da klasörü geri getirip yeniden deneyin. O zamana kadar hedefteki dosyalar eksik olabilir.").replace("{path}", &missing.at.display().to_string());
+        }
+        if e.is::<rf_win::fastcopy::Pending>() { e.root_cause().to_string() } else { e.to_string() }
+    }
 }
 
 pub mod admin_helper {

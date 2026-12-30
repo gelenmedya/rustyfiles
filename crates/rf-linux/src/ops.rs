@@ -14,6 +14,8 @@ use std::time::Duration;
 use crate::fastcopy::{Conflict, Resolve, Verify};
 use crate::fileops::{Tracker, Transfer};
 
+pub(crate) mod recovery;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Copy and move
 // ---------------------------------------------------------------------------------------------------------------------
@@ -26,18 +28,24 @@ struct Totals {
 }
 
 fn measure(p: &Path, t: &mut Totals) {
-    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+    walk(p, t, &mut |_, _| {});
+}
+
+fn walk(p: &Path, t: &mut Totals, visit: &mut impl FnMut(&Path, &std::fs::Metadata)) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return false };
+    let mut complete = true;
+    visit(p, &md);
     if md.is_dir() {
         t.items += 1;
-        if let Ok(rd) = std::fs::read_dir(p) {
-            for e in rd.flatten() {
-                measure(&e.path(), t);
-            }
+        let Ok(rd) = std::fs::read_dir(p) else { return false };
+        for entry in rd {
+            complete &= entry.is_ok_and(|e| walk(&e.path(), t, visit));
         }
     } else {
         t.items += 1;
         t.bytes += md.len();
     }
+    complete
 }
 
 /// Whether `dir` is `folder` or somewhere in it, also when a link on the way hides that. (A link is no folder: it can go anywhere.)
@@ -48,6 +56,7 @@ fn is_inside(dir: &Path, folder: &Path) -> bool {
 
 struct Run<'a> {
     tracker: &'a Tracker,
+    journal: Option<&'a mut recovery::Journal>,
     done_items: u32,
     total_items: u32,
     done_bytes: u64,
@@ -58,6 +67,9 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn cancelled(&self) -> bool {
+        if self.journal.as_ref().is_some_and(|j| j.interrupted) {
+            return true;
+        }
         // a paused operation waits here (the Status Center's pause button)
         while self.tracker.paused.load(Ordering::Relaxed) && !self.tracker.cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
@@ -93,6 +105,9 @@ impl Run<'_> {
         self.tracker.bytes.set(self.done_bytes, self.total_bytes);
     }
     fn fail(&mut self, p: &Path, e: &std::io::Error) {
+        if let Some(j) = &mut self.journal {
+            j.failed(e);
+        }
         self.tracker.failures.lock().unwrap().push((e.raw_os_error().unwrap_or(-1), Some(p.to_path_buf())));
         self.errors.push(format!("{}: {e}", p.display()));
     }
@@ -442,7 +457,12 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<
             }
         }
         match copy_file(src, dst, run) {
-            Ok(true) => run.step(src),
+            Ok(true) => {
+                if let Some(j) = &mut run.journal {
+                    j.copied(src, dst);
+                }
+                run.step(src);
+            }
             Ok(false) => return false,
             Err(e) => {
                 run.fail(src, &e);
@@ -615,14 +635,27 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
     drop(taken);
 
     let mut totals = Totals::default();
-    for (src, _) in &plan {
-        measure(src, &mut totals);
+    let mut job = recovery::start(kind, dest_dir, &plan, tracker, &mut totals);
+    let mut run = Run { tracker, journal: job.as_mut(), done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
+    let result = execute(kind, dest_dir, &mut plan, &mut replacements, &mut run);
+    match job {
+        Some(j) => j.finish(result),
+        None => result,
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
-    tracker.bytes.set(0, totals.bytes);
-    (tracker.on_progress)(totals.items.max(1), 0, None);
+}
 
-    'items: for item in &mut plan {
+fn execute(
+    kind: Transfer,
+    dest_dir: &Path,
+    plan: &mut [(PathBuf, PathBuf)],
+    replacements: &mut std::collections::HashMap<(PathBuf, PathBuf), (u64, u64)>,
+    run: &mut Run,
+) -> anyhow::Result<bool> {
+    let tracker = run.tracker;
+    tracker.bytes.set(0, run.total_bytes);
+    (tracker.on_progress)(run.total_items.max(1), 0, None);
+
+    'items: for item in plan {
         if run.cancelled() {
             return Ok(false);
         }
@@ -650,6 +683,9 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
                         measure(dst, &mut t);
                         run.drop_bytes(t.bytes);
                         run.done_items = run.done_items.saturating_add(t.items.saturating_sub(1));
+                        if let Some(j) = &mut run.journal {
+                            j.copied(src, dst);
+                        }
                         run.step(dst);
                         tracker.results.lock().unwrap().push((src.clone(), dst.clone()));
                         continue;
@@ -676,7 +712,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         };
         let before = run.errors.len();
         let mut copied = Vec::new();
-        if !copy_tree(src, dst, &mut run, move_dir.is_some().then_some(&mut copied)) {
+        if !copy_tree(src, dst, run, move_dir.is_some().then_some(&mut copied)) {
             return Ok(false);
         }
         if run.errors.len() != before {
@@ -747,7 +783,7 @@ pub fn delete_permanent(paths: &[PathBuf], tracker: &Tracker) -> anyhow::Result<
     for p in paths {
         measure(p, &mut totals);
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
+    let mut run = Run { tracker, journal: None, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
     for p in paths {
         if !delete_tree(p, &mut run) {
             return Ok(false);
@@ -766,7 +802,7 @@ fn trash_into(trash: &rf_core::freedesktop_trash::Trash, paths: &[PathBuf], trac
     for p in paths {
         measure(p, &mut totals);
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
+    let mut run = Run { tracker, journal: None, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new() };
     tracker.bytes.set(0, totals.bytes);
     (tracker.on_progress)(totals.items.max(1), 0, None);
     for p in paths {

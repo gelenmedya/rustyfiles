@@ -227,6 +227,8 @@ enum Ev {
     NoRoom(std::path::PathBuf, u64, u64, std::sync::mpsc::Sender<rf_win::fileops::NoRoom>),
     /// The work is other than the card says (see `Tracker::retitle`).
     Title(String),
+    #[cfg(target_os = "linux")]
+    Resume(rf_win::fastcopy::Interrupted),
     Done(Result<bool, String>),
 }
 
@@ -835,7 +837,13 @@ fn start_tracked(
         .spawn(move || {
             rf_win::shell::ensure_com();
             // (a failure the shell's absence causes gets a sentence that says so: shellless.rs)
-            let r = work(tracker).map_err(|e| crate::shellless::op_failure_text(&e));
+            let r = work(tracker).map_err(|e| {
+                #[cfg(target_os = "linux")]
+                if let Some(saved) = e.downcast_ref::<rf_win::fastcopy::Pending>() {
+                    let _ = tx.unbounded_send(Ev::Resume(saved.0.clone()));
+                }
+                crate::shellless::op_failure_text(&e)
+            });
             let _ = tx.unbounded_send(Ev::Done(r));
         })
         .ok();
@@ -882,6 +890,13 @@ fn start_tracked(
                                 if cur.is_some() {
                                     op.current = cur.map(progress_current);
                                 }
+                            }
+                            #[cfg(target_os = "linux")]
+                            Ev::Resume(job) => {
+                                op.action = Some((t!("Yeniden dene").to_string(), std::rc::Rc::new(move |cx| {
+                                    remove(cx, id);
+                                    resume_job(cx, job.clone());
+                                })));
                             }
                             Ev::Done(r) => {
                                 finished = true;

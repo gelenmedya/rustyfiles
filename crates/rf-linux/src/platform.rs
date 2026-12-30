@@ -1645,7 +1645,7 @@ pub mod fastcopy {
         pub done: usize,
     }
 
-    /// The two answers of a job that is carried on, as on Windows ([`resume`] does nothing here yet).
+    /// The source is away, or items went missing since the job stopped.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct SourceAway {
         pub at: PathBuf,
@@ -1671,10 +1671,7 @@ pub mod fastcopy {
     impl std::error::Error for ItemsGone {}
 
     pub fn on_wsl(_p: &Path) -> bool { false }
-    pub fn set_journal_dir(_dir: PathBuf) {}
-    pub fn interrupted() -> Vec<Interrupted> { Vec::new() }
-    pub fn discard(_journal: &Path) {}
-    pub fn resume(_journal: &Path, _tracker: Arc<Tracker>) -> anyhow::Result<bool> { Ok(false) }
+    pub use crate::ops::recovery::{discard, interrupted, resume, set_journal_dir, Pending, WrongDrive};
     pub fn set_disk_overrides(_list: Vec<(String, DiskKind)>) {}
     pub fn kind_for(_p: &Path) -> DiskKind { DiskKind::Unknown }
     pub fn threads_for_kind(_kind: DiskKind, _cores: usize) -> usize { 1 }

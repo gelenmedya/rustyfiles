@@ -271,7 +271,7 @@ pub fn parse_mountinfo(text: &str) -> Vec<Mount> {
         .collect()
 }
 
-fn udev(majmin: &str) -> HashMap<String, String> {
+pub(crate) fn udev(majmin: &str) -> HashMap<String, String> {
     read(format!("/run/udev/data/b{majmin}"))
         .lines()
         .filter_map(|l| l.strip_prefix("E:")?.split_once('='))
