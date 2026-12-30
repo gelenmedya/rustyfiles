@@ -542,6 +542,7 @@ impl CcView {
             night_light: self.night_light,
             focus: self.dnd,
             airplane: self.airplane,
+            touch: rf_win::shellhost::input_panel::has_touch_screen(),
         }
     }
 
@@ -1267,6 +1268,19 @@ impl CcView {
                     }
                 });
                 cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
+                return;
+            }
+            // (the panel goes first: the keyboard types into the window that had the focus before it)
+            Quick::Keyboard => {
+                self.closing = true;
+                cx.defer(|cx| {
+                    super::panel::close(CloseCause::Chosen, cx);
+                    std::thread::spawn(|| {
+                        if let Err(e) = rf_win::shellhost::input_panel::toggle_touch_keyboard() {
+                            log::warn!("control centre: Windows' touch keyboard did not open: {e}");
+                        }
+                    });
+                });
                 return;
             }
             Quick::NightLight | Quick::Focus | Quick::Airplane | Quick::Cast => {

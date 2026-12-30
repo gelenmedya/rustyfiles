@@ -608,6 +608,8 @@ pub enum Quick {
     Airplane,
     Project,
     Cast,
+    /// Windows' touch keyboard, on a PC with a touch screen (issue 2418).
+    Keyboard,
 }
 
 /// What the quick buttons reflect now.
@@ -623,10 +625,12 @@ pub struct QuickState {
     pub night_light: bool,
     pub focus: bool,
     pub airplane: bool,
+    /// The PC has a touch screen: without one there is no touch keyboard button.
+    pub touch: bool,
 }
 
 impl Quick {
-    pub const ALL: [Quick; 8] = [Quick::Dark, Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project, Quick::Cast];
+    pub const ALL: [Quick; 9] = [Quick::Dark, Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project, Quick::Cast, Quick::Keyboard];
 
     /// Its name in the settings' list of what is hidden.
     pub fn key(self) -> &'static str {
@@ -639,6 +643,7 @@ impl Quick {
             Quick::Airplane => "quick.airplane",
             Quick::Project => "quick.project",
             Quick::Cast => "quick.cast",
+            Quick::Keyboard => "quick.keyboard",
         }
     }
 
@@ -652,18 +657,19 @@ impl Quick {
             Quick::Airplane => "Uçak modu",
             Quick::Project => "Yansıt",
             Quick::Cast => "Yayınla",
+            Quick::Keyboard => "Dokunmatik klavye",
         })
     }
 
-    /// The page of Windows it opens; `None` for the three that switch something themselves and for "project", which is a panel of
-    /// Windows started as a program.
+    /// The page of Windows it opens; `None` for the three that switch something themselves, for "project", which is a panel of
+    /// Windows started as a program, and for the touch keyboard.
     pub fn page(self) -> Option<&'static str> {
         match self {
             Quick::NightLight => Some("ms-settings:nightlight"),
             Quick::Focus => Some("ms-settings:notifications"),
             Quick::Airplane => Some("ms-settings:network-airplanemode"),
             Quick::Cast => Some("ms-settings-connectabledevices:devicediscovery"),
-            Quick::Dark | Quick::Awake | Quick::Power | Quick::Project => None,
+            Quick::Dark | Quick::Awake | Quick::Power | Quick::Project | Quick::Keyboard => None,
         }
     }
 
@@ -692,6 +698,7 @@ impl Quick {
             Quick::Airplane => L::Plane,
             Quick::Project => L::Projector,
             Quick::Cast => L::Cast,
+            Quick::Keyboard => L::Keyboard,
         }
     }
 
@@ -740,12 +747,13 @@ pub fn part_name(key: &str, w: Words) -> &'static str {
     })
 }
 
-/// The quick buttons the bottom row shows: the ones that are not hidden, and the power mode's only where Windows tells one.
+/// The quick buttons the bottom row shows: the ones that are not hidden, the power mode's only where Windows tells one, and
+/// the touch keyboard's only on a PC with a touch screen.
 pub fn quick_buttons(hidden: &dyn Fn(&str) -> bool, s: &QuickState) -> Vec<Quick> {
     if hidden("quick") {
         return Vec::new();
     }
-    Quick::ALL.into_iter().filter(|q| !hidden(q.key()) && (*q != Quick::Power || s.power.is_some())).collect()
+    Quick::ALL.into_iter().filter(|q| !hidden(q.key()) && (*q != Quick::Power || s.power.is_some()) && (*q != Quick::Keyboard || s.touch)).collect()
 }
 
 /// The settings' list of what is hidden with `key` hidden or shown again: each name once, the parts first and then the buttons,
@@ -1788,10 +1796,13 @@ mod tests {
         for count in [1usize, 3, 8] {
             assert_eq!(bottom_buttons(count, room), (BOTTOM_H, 6.0), "{count}");
         }
-        // everything shown (eight quick buttons and the three): smaller, closer, still in one row
+        // everything shown but the touch keyboard (eight quick buttons and the three): smaller, closer, still in one row
         let (size, gap) = bottom_buttons(11, room);
         assert!(size < BOTTOM_H && size >= 24.0, "{size}");
         assert!(11.0 * size + 10.0 * gap <= room);
+        // and with it, on a PC with a touch screen (issue 2418)
+        let (size, gap) = bottom_buttons(12, room);
+        assert!(size >= 24.0 && 12.0 * size + 11.0 * gap <= room, "{size}");
         let (compact_size, compact_gap) = bottom_buttons(11, 176.0);
         assert_eq!((compact_size, compact_gap), (16.0, 0.0));
         assert!(11.0 * compact_size + 10.0 * compact_gap <= 176.0);
@@ -1804,15 +1815,17 @@ mod tests {
     #[test]
     fn the_quick_buttons_are_the_ones_not_hidden_and_say_what_they_are_at() {
         let none = |_: &str| false;
-        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced), saver: false, ..Default::default() };
+        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced), saver: false, touch: true, ..Default::default() };
         assert_eq!(quick_buttons(&none, &state), Quick::ALL);
+        // no touch screen: no touch keyboard button (issue 2418)
+        assert_eq!(quick_buttons(&none, &QuickState { touch: false, ..state }), Quick::ALL[..8]);
         // no power mode told by Windows: no such button
         let no_power = QuickState { power: None, ..state };
         assert!(!quick_buttons(&none, &no_power).contains(&Quick::Power));
-        assert_eq!(quick_buttons(&none, &no_power).len(), 7);
+        assert_eq!(quick_buttons(&none, &no_power).len(), 8);
         // hidden one by one, or the whole row
         let some = |k: &str| k == "quick.cast" || k == "quick.dark";
-        assert_eq!(quick_buttons(&some, &state), [Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project]);
+        assert_eq!(quick_buttons(&some, &state), [Quick::Awake, Quick::Power, Quick::NightLight, Quick::Focus, Quick::Airplane, Quick::Project, Quick::Keyboard]);
         assert!(quick_buttons(&|k| k == "quick", &state).is_empty());
         // lit, symbol and words
         assert!(Quick::Dark.lit(&state) && !Quick::Awake.lit(&state) && !Quick::Power.lit(&state) && !Quick::Cast.lit(&state));
