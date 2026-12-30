@@ -610,6 +610,7 @@ impl DownloadsView {
             }
         });
         let pop = (!self.windowed).then(|| icon_button("dl-window", L::PictureInPicture2, t!("Ayrı pencerede aç"), p).on_click(|_, _, cx| open_window(cx)));
+        let limits = icon_button("dl-limits", L::Gauge, t!("Hız ve proxy"), p).on_click(|_, window, cx| crate::hd_limits::open_menu(window, cx));
         let _ = cx;
         v_flex()
             .gap_2()
@@ -624,6 +625,7 @@ impl DownloadsView {
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("hyperdownload"))
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
+                    .child(limits)
                     .child(add)
                     .children(pop),
             )
