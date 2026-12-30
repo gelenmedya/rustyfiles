@@ -76,6 +76,15 @@ pub fn forget(path: &Path) {
     save(&list);
 }
 
+/// A download that was moved: its row goes with it.
+pub fn relocate(from: &Path, to: &Path) {
+    let mut list = load();
+    if let Some(e) = list.iter_mut().find(|e| e.path == from) {
+        e.path = to.to_path_buf();
+        save(&list);
+    }
+}
+
 /// Empties the list (the files stay).
 pub fn clear() {
     save(&[]);

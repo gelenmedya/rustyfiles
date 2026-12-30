@@ -450,6 +450,12 @@ impl DownloadsView {
                 });
                 items.push(row.checked(on));
             }
+            if d.seeding {
+                let (go, gid) = (me.clone(), d.gid.clone());
+                items.push(Item::action(t!("Klasöre taşı"), MenuIcon::Lucide(L::FolderInput), move |window, cx| {
+                    let _ = go.update(cx, |v, cx| v.move_torrent(gid.clone(), window, cx));
+                }));
+            }
             if !items.is_empty() {
                 items.push(Item::Separator);
             }
@@ -470,6 +476,32 @@ impl DownloadsView {
             items.push(fresh.enabled(matches!(d.status.as_str(), "paused" | "error")));
         }
         fluent_menu::show(Menu { quick: Vec::new(), items }, at, window, cx);
+    }
+
+    /// Asks for a folder and moves a shared torrent there, as a card of the Status Center.
+    fn move_torrent(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Klasöre taşı"), rf_win::dialogs::Pick::Folder));
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Some(dest)) = rx.await else { return };
+            let ready = cx.background_spawn(async move { crate::hd_move::Moving::of(rpc, gid) }).await;
+            let _ = cx.update(|window, cx| match ready {
+                Err(why) => crate::prompt::notice(t!("Klasöre taşı"), why, window, cx),
+                Ok(torrent) => {
+                    let title = format!("{} {}", t!("Taşınıyor:"), torrent.name);
+                    let work = move |t: std::sync::Arc<rf_win::fileops::Tracker>| {
+                        let Some((from, to)) = torrent.run(&dest, &t)? else { return Ok(false) };
+                        hd_history::relocate(&from, &to);
+                        Ok(true)
+                    };
+                    crate::status_center::start_with_id(cx, title, work, None);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The file list a new torrent asks with, again: what is ticked is what is downloaded.
