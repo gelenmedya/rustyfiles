@@ -883,13 +883,25 @@ pub(super) fn is_left_click(ev: &ClickEvent) -> bool {
 }
 
 /// What a click on the Start button does on `mon`'s dock: our Start panel opens or closes, or (ours switched off) Windows' Start,
-/// by the Windows key. The screen's bottom-left corner does the same (`corners.rs`).
+/// by the Windows key. A program chosen for the button takes the place of both (issue 2146). The screen's bottom-left corner does the
+/// same (`corners.rs`).
 pub(super) fn press_start(mon: MonId, cx: &mut App) {
-    if own_start(cx) {
+    if let Some(line) = cx.try_global::<crate::settings::Settings>().and_then(start_program) {
+        std::thread::spawn(move || {
+            if let Err(e) = rf_win::settingscat::open(&rf_win::settingscat::Launch::Command(line)) {
+                log::warn!("start button: its program did not start: {e}");
+            }
+        });
+    } else if own_start(cx) {
         super::panel::toggle_start_on(mon, cx);
     } else {
         rf_win::dock::triggers::start_menu();
     }
+}
+
+/// The command line of the program chosen for the Start button (`dock_start_program`); none while the setting is empty.
+fn start_program(s: &crate::settings::Settings) -> Option<String> {
+    Some(s.dock_start_program.trim()).filter(|l| !l.is_empty()).map(str::to_string)
 }
 
 /// Whether the logo and the search field open our own Start panel (the setting "rustyfiles Başlat menüsünü kullan"; on by default).

@@ -1668,6 +1668,16 @@ dock_own_notifications = 3
         assert!(Settings::parse_lenient("dock_own_start = \"nein\"\n").unwrap().dock_own_start, "a wrong value falls back to the default");
     }
 
+    /// Issue 2146.
+    #[test]
+    fn the_start_buttons_program_is_empty_unless_chosen_and_keeps_its_quotes() {
+        assert!(Settings::default().dock_start_program.is_empty());
+        assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_start_program.is_empty(), "a file from before it: none");
+        let line = r#""C:\Program Files\Open-Shell\StartMenu.exe" -toggle"#;
+        let on = Settings { dock_start_program: line.into(), ..Default::default() };
+        assert_eq!(Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap().dock_start_program, line);
+    }
+
     #[test]
     fn the_dock_settings_round_trip() {
         use super::DockPosition;

@@ -124,6 +124,8 @@ pub(crate) enum Control {
     Color(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// Custom image path for the dock's Start button (Browse + Reset).
     StartIcon(fn(&Settings) -> &str, fn(&mut Settings, String)),
+    /// A program with its arguments, written in a window of its own.
+    Command(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// A program's path (Browse + Reset).
     Program(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// Custom left-island width in dock units (`0.0`: automatic; Reset returns to automatic).
@@ -766,6 +768,16 @@ fn start_rows() -> Vec<Entry> {
             t!("rustyfiles Başlat menüsünü kullan"),
             Some(t!("Dock'taki logo ve arama alanı Windows'un Başlat menüsü yerine rustyfiles'ın kendi panelini açar. Kapalıyken Windows'un Başlat menüsü ve hızlı arama açılır.")),
             Control::Switch(|s| s.dock_own_start, |s, v| s.dock_own_start = v),
+        ),
+        e(
+            "dock-start-program",
+            "dock_start_program",
+            Start,
+            dock,
+            L::AppWindow,
+            t!("Başlat düğmesinin açacağı program"),
+            Some(t!("Başlat düğmesi, Başlat menüsü yerine bu programı açar; örneğin Open-Shell. Arama ve Windows tuşu değişmez.")),
+            Control::Command(|s| s.dock_start_program.as_str(), |s, v| s.dock_start_program = v),
         ),
         e(
             "dock-start-icon",
@@ -1879,6 +1891,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
     let desc: Option<String> = match e.control {
         Control::City(get, _) => Some(city_line(get(s), s.dock_weather_location)),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
+        Control::Command(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()).or_else(|| e.desc.map(str::to_string)),
         Control::Calendar(get, _) => {
             let feeds = crate::dock::cal_feed::parse_urls(get(s)).len();
             Some(if feeds == 0 {
@@ -2050,7 +2063,7 @@ fn value_words(e: &Entry, s: &Settings) -> Option<String> {
         Control::Search(get, _) => label_of(search_choices(), get(s)),
         Control::Color(get, _) => Some(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
         Control::LeftWidth(get, _) => Some(left_width_label(get(s))),
-        Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) | Control::Program(..) => None,
+        Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) | Control::Program(..) | Control::Command(..) => None,
     }
 }
 
@@ -2085,7 +2098,7 @@ fn reset_entry(e: &Entry, s: &mut Settings) {
         Control::PickU16(get, set, _) => set(s, get(&d)),
         Control::AppsWhere(get, set) => set(s, get(&d)),
         Control::Search(get, set) => set(s, get(&d)),
-        Control::City(get, set) | Control::Apps(get, set) | Control::Calendar(get, set) | Control::Color(get, set) | Control::StartIcon(get, set) | Control::Program(get, set) => {
+        Control::City(get, set) | Control::Apps(get, set) | Control::Calendar(get, set) | Control::Color(get, set) | Control::StartIcon(get, set) | Control::Program(get, set) | Control::Command(get, set) => {
             set(s, get(&d).to_string())
         }
         Control::LeftWidth(get, set) => set(s, get(&d)),
@@ -2493,6 +2506,10 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             let (clear_id, example) = if e.id == "dock-fullscreen-ignored-apps" { ("dock-fullscreen-ignored-apps-clear", "FL64.exe, Lightshot.exe") } else { ("dock-ignored-apps-clear", "chrome.exe, Spotify") };
             text_editor(e.id, p, get(s), set, clear_id, e.title, None, example.to_string(), false)
         }
+        Control::Command(get, set) => {
+            let example = r#""C:\Program Files\Open-Shell\StartMenu.exe" -toggle"#;
+            text_editor(e.id, p, get(s), set, "dock-start-program-clear", e.title, e.desc.map(str::to_string), example.to_string(), false)
+        }
         Control::Calendar(get, set) => text_editor(
             e.id,
             p,
@@ -2682,7 +2699,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Color(get, _) => label(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
         Control::LeftWidth(get, _) => label(left_width_label(get(s))),
-        Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) | Control::Program(..) => v_flex().into_any_element(),
+        Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) | Control::Program(..) | Control::Command(..) => v_flex().into_any_element(),
     }
 }
 
@@ -2941,7 +2958,7 @@ mod tests {
         assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_panel_radius", "dock_search_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
-        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_search_history", "dock_search_home", "dock_weather_city", "dock_weather_colors"]);
+        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_program", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_search_history", "dock_search_home", "dock_weather_city", "dock_weather_colors"]);
         assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_close_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_click_next_window", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
@@ -3115,6 +3132,10 @@ mod tests {
             Control::StartIcon(get, set) => {
                 assert_ne!(get(s), "custom.png");
                 set(s, "custom.png".to_string());
+            }
+            Control::Command(get, set) => {
+                assert_ne!(get(s), "menu.exe -toggle");
+                set(s, "menu.exe -toggle".to_string());
             }
             Control::Program(get, set) => {
                 assert_ne!(get(s), "argus.exe");

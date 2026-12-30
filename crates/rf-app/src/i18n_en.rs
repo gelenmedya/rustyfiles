@@ -4243,6 +4243,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yerinde kalır", "Stays"),
     ("Dock saydamlığı", "Dock opacity"),
     ("Dock adalarının yoğunluğunu ayarlar (%0 tamamen şeffaf, %100 tam yoğun). Değiştirilmedikçe cam ve düz arka plan varsayılan görünümünü korur.", "Adjusts how opaque the Dock islands are (0% fully clear, 100% dense). Unless changed, both glass and solid background keep their default appearance."),
+    ("Başlat düğmesinin açacağı program", "Program the Start button opens"),
+    ("Başlat düğmesi, Başlat menüsü yerine bu programı açar; örneğin Open-Shell. Arama ve Windows tuşu değişmez.", "The Start button opens this program instead of a Start menu, for example Open-Shell. Search and the Windows key stay as they are."),
     ("Başlat düğmesi simgesi", "Start button icon"),
     ("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.", "Choose a custom image for the Dock's Start button (PNG, SVG, ICO, JPG, WebP). Reset to return to the default 4-square logo."),
     ("Açık camda simgelerin altında gölge", "Shadow under icons on light glass"),
