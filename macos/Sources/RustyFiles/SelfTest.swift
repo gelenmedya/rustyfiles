@@ -2034,9 +2034,62 @@ enum SelfTest {
                 check(listed && opened, "opening a folder's alias opens the folder here (issue 2344)")
                 if let newTab { d.set(newTab, forKey: "foldersInNewTab") } else { d.removeObject(forKey: "foldersInNewTab") }
                 wc.close()
+                showsInFinder(root)
                 done()
             }
         }
+    }
+
+    /// "Show in Finder" is last under "Open with" for files, and in the menu itself for a folder. No Finder window opens here:
+    /// the test takes what the menu hands over.
+    private static func showsInFinder(_ root: URL) {
+        let fm = FileManager.default, dir = root.appendingPathComponent("show-in-finder")
+        try? fm.createDirectory(at: dir.appendingPathComponent("folder"), withIntermediateDirectories: true)
+        for n in ["notes.txt", "notes #1.txt"] { fm.createFile(atPath: dir.appendingPathComponent(n).path, contents: Data()) }
+        guard let folder = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false) else {
+            return check(false, "the folder for the Show in Finder test is listed")
+        }
+        var sent: [[URL]] = []
+        let real = MenuActions.showInFinder
+        MenuActions.showInFinder = { sent.append($0) }
+        defer { MenuActions.showInFinder = real }
+        let show = String(localized: "Show in Finder"), openWith = String(localized: "Open with")
+        func titles(_ m: NSMenu) -> [String] { m.items.map(\.title) }
+        let list = FileListController()
+        /// The menu of `names` selected, and what choosing its Show in Finder hands over.
+        func choose(_ names: [String]) -> (menu: NSMenu, under: NSMenu?, handed: [String]) {
+            list.show(folder, at: dir, selecting: names)
+            let menu = list.contextMenu(), under = menu.item(withTitle: openWith)?.submenu
+            sent = []
+            for m in [menu, under].compactMap({ $0 }) { for (i, item) in m.items.enumerated() where item.title == show { m.performActionForItem(at: i) } }
+            return (menu, under, sent.count == 1 ? sent[0].map(\.path).sorted() : ["handed over \(sent.count) times"])
+        }
+        func paths(_ names: [String]) -> [String] { names.map { dir.appendingPathComponent($0).path }.sorted() }
+        let file = choose(["notes.txt"])
+        check(file.under?.items.last?.title == show && file.under?.items.dropLast().last?.isSeparatorItem == true && !titles(file.menu).contains(show),
+              "a file's Open with ends with a line and Show in Finder (got \(file.under.map(titles)?.suffix(3) ?? []))")
+        check(file.handed == paths(["notes.txt"]), "Show in Finder hands over the selected file (got \(file.handed))")
+        let one = choose(["folder"])
+        check(one.under == nil && titles(one.menu).filter { $0 == show }.count == 1, "a folder's menu has Show in Finder once")
+        check(one.handed == paths(["folder"]), "Show in Finder hands over the selected folder (got \(one.handed))")
+        let all = ["folder", "notes.txt", "notes #1.txt"], many = choose(all)
+        check(many.handed == paths(all), "Show in Finder hands over every selected item (got \(many.handed))")
+        // Columns' own menu for the items in its other columns
+        let side = [("notes.txt", false), ("folder", true)].map { item in titles(list.sideColumnMenu(dir.appendingPathComponent(item.0), isDir: item.1, isPackage: false)).filter { $0 == show }.count }
+        check(side == [1, 1], "in Columns a file and a folder in another column have Show in Finder once (got \(side))")
+        // only the addresses are made up here: the Trash itself is not read
+        let trashed = [TrashBin.url.appendingPathComponent("notes.txt"), TrashBin.url.appendingPathComponent("folder/notes.txt")]
+        check(!trashed.contains { titles(list.sideColumnMenu($0, isDir: false, isPackage: false)).contains(show) },
+              "in Columns an item of the Trash in another column has no Show in Finder")
+        let card = HomeTile(kind: .folder(icon: "folder"), title: "folder", url: dir.appendingPathComponent("folder")) {}
+        sent = []
+        if let click = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+           let menu = card.menu(for: click), let i = menu.items.firstIndex(where: { $0.title == show }) { menu.performActionForItem(at: i) }
+        check(sent.map { $0.map(\.path) } == [paths(["folder"])], "Show in Finder on a Home card asks Finder too (got \(sent))")
+        let event = MenuActions.revealEvent(all.map(dir.appendingPathComponent)), items = event.paramDescriptor(forKeyword: keyDirectObject)
+        let named = (0..<(items?.numberOfItems ?? 0)).map { items?.atIndex($0 + 1)?.fileURLValue?.path ?? "" }
+        check(event.eventClass == AEEventClass(kAEMiscStandards) && event.eventID == AEEventID(kAEMakeObjectsVisible) && named == all.map { dir.appendingPathComponent($0).path },
+              "the request to Finder names every item, in order (got \(named))")
     }
 
     /// 20. a folder given an icon of its own in Finder shows it, a plain folder the plain icon (issue 2343).

@@ -31,8 +31,8 @@ if [ -n "$ID" ] && codesign -dv --verbose=2 "$STAGE/rustyfiles.app" 2>&1 | grep 
     echo "the app is already signed with a Developer ID (by vpk): kept as it is"
 elif [ -n "$ID" ]; then
     # the hardened runtime and a secure timestamp are what notarization asks for; the app
-    # needs no entitlements (it only receives Apple Events, and Ferry's local network use is
-    # declared in Info.plist)
+    # needs no entitlements (none is added for the Apple Event Show in Finder hands Finder,
+    # and Ferry's local network use is declared in Info.plist)
     echo "signing with $ID"
     codesign --force --options runtime --timestamp --sign "$ID" "$STAGE/rustyfiles.app"
     codesign --verify --strict --deep "$STAGE/rustyfiles.app"

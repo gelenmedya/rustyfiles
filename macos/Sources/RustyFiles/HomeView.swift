@@ -409,9 +409,7 @@ final class HomeTile: HoverView {
                 b.add(String(localized: "Disk usage"), "chart-pie") { onDiskUsage() }
             }
             b.separator()
-            b.add(String(localized: "Show in Finder"), "external-link") { [url] in
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            }
+            MenuActions.addShowInFinder([url], b)
             b.add(String(localized: "Properties"), "wrench") { [url] in PropertiesWindow.show([url]) }
         } else if let onDiskUsage {
             b.separator()
