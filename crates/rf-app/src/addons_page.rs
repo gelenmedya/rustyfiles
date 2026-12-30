@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
-use rf_ui::{h_flex, v_flex};
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use rf_ui::input::InputState;
 
@@ -86,6 +86,8 @@ struct State {
     /// Each screenshot once read, with its width over its height (`None`: it could not be read), by its address.
     shots: HashMap<String, Option<(Arc<RenderImage>, f32)>>,
     shot_loading: std::collections::HashSet<String>,
+    /// How far each add-on's row of screenshots has scrolled, by id.
+    shot_scrolls: HashMap<String, ScrollHandle>,
     /// Add-ons whose "Check for updates" is reading the list now, and those it found up to date.
     checking: std::collections::HashSet<String>,
     up_to_date: std::collections::HashSet<String>,
@@ -1999,7 +2001,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     if let Some(text) = usage(info) {
         body = body.child(part(t!("Nasıl kullanılır"))).child(div().max_w(px(720.)).text_sm().text_color(p.text_secondary).child(text));
     }
-    // its pictures, in a strip that scrolls sideways; one that could not be read is left out, one still coming holds its place
+    // its pictures, in a row with arrows ([`shots_row`]); one that could not be read is left out, one still coming holds its place
     let shots: Vec<AnyElement> = info
         .screenshots
         .iter()
@@ -2027,9 +2029,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         })
         .collect();
     if !shots.is_empty() {
-        body = body
-            .child(part(t!("Ekran görüntüleri")))
-            .child(h_flex().id(SharedString::from(format!("addon-shots-{id}"))).w_full().gap_2().pb_1().overflow_x_scroll().children(shots));
+        body = body.child(part(t!("Ekran görüntüleri"))).child(shots_row(&id, shots, cx));
     }
     // an add-on someone else makes: said plainly before it is installed (the list pins its file, but what is in it is its maker's)
     if info.maker() == addons::Maker::Community {
@@ -2048,6 +2048,119 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     }
     body = body.child(meta).child(div().pt_1().child(footer));
     frame.child(body).into_any_element()
+}
+
+/// An add-on's screenshots in one row, with an arrow at each side where the row goes on.
+fn shots_row(id: &str, shots: Vec<AnyElement>, cx: &mut App) -> AnyElement {
+    let scroll = state(cx).shot_scrolls.entry(id.to_string()).or_default().clone();
+    let hidden = shots_hidden(&scroll);
+    let more = hidden.0 || hidden.1;
+    let row = h_flex()
+        .id(SharedString::from(format!("addon-shots-{id}")))
+        .w_full()
+        .gap_2()
+        .pb_1()
+        .overflow_x_scroll()
+        // The wheel scrolls the page, not the row sideways with it (GPUI turns a vertical wheel into a sideways scroll of a box that
+        // scrolls only sideways, as in issue 560). Sideways: the arrows, Shift+wheel, a tilt wheel or a touchpad.
+        .restrict_scroll_to_axis()
+        .track_scroll(&scroll)
+        // (a row that starts at the right cannot be scrolled to its end: a long one runs from the left in every language)
+        .when(more && gpui::layout_rtl(), |d| d.flex_row_reverse())
+        .children(shots);
+    let measured = scroll.clone();
+    div()
+        .relative()
+        .w_full()
+        // a sideways turn is the row's alone: the page would take it as up and down
+        .when(more, |d| {
+            d.on_scroll(|ev, window, cx| {
+                let by = ev.delta.pixel_delta(window.line_height());
+                if by.x.abs() > by.y.abs() {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .child(row)
+        // (what is out of sight is known only once the row is laid out: when it is not what was drawn, draw again after this paint)
+        .child(
+            canvas(
+                move |_, _, cx| {
+                    if shots_hidden(&measured) != hidden {
+                        cx.defer(|cx| cx.refresh_windows());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .when(hidden.0, |d| d.child(shots_arrow(id, false, &scroll)))
+        .when(hidden.1, |d| d.child(shots_arrow(id, true, &scroll)))
+        .into_any_element()
+}
+
+/// Whether a row of screenshots goes on past its left and its right edge (less than a pixel is what the layout rounds).
+fn shots_hidden(scroll: &ScrollHandle) -> (bool, bool) {
+    let (at, most) = (-scroll.offset().x, scroll.max_offset().x);
+    (at >= px(1.), most - at >= px(1.))
+}
+
+/// The arrow over one end of a row of screenshots: the next ones (`on`, at the right) or the previous ones (at the left).
+fn shots_arrow(id: &str, on: bool, scroll: &ScrollHandle) -> AnyElement {
+    const SIDE: f32 = 32.;
+    let (icon, tip) = if on { (L::ChevronRight, t!("Sonraki")) } else { (L::ChevronLeft, t!("Önceki")) };
+    let scroll = scroll.clone();
+    let arrow = div()
+        .id(SharedString::from(format!("addon-shots-{}-{id}", if on { "next" } else { "previous" })))
+        .absolute()
+        .top(px((SHOT_H - SIDE) / 2.))
+        .size(px(SIDE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        // (over a picture of any colour, in a light and in a dark theme)
+        .bg(gpui::black().opacity(0.55))
+        .hover(|s| s.bg(gpui::black().opacity(0.75)))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.border_color(gpui::white()))
+        .cursor_pointer()
+        .tab_index(0)
+        // the picture under it does not open too; the wheel still scrolls the page
+        .block_mouse_except_scroll()
+        .tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx))
+        // (the icon turns round in a right-to-left window, the row does not)
+        .child(Icon::new(icon.along_reading(gpui::layout_rtl())).size(icon::MD).text_color(gpui::white()))
+        .on_click(move |_, window, _| {
+            let row = scroll.bounds();
+            let edges: Vec<(f32, f32)> = (0..scroll.children_count())
+                .filter_map(|i| scroll.bounds_for_item(i))
+                .map(|b| (f32::from(b.left() - row.left()), f32::from(b.right() - row.left())))
+                .collect();
+            let to = shots_after_arrow(&edges, f32::from(row.size.width), -f32::from(scroll.offset().x), on);
+            scroll.set_offset(point(px(-to), px(0.)));
+            window.refresh();
+        });
+    if on { arrow.right(px(8.)) } else { arrow.left(px(8.)) }.into_any_element()
+}
+
+/// How far a row of screenshots is scrolled after a press on its arrow, from `at`: on to the first picture its right edge cuts or
+/// hides (`on`), or back to the last one its left edge does, so that none is skipped. `edges` are the pictures' left and right in the
+/// row, `view` is the width shown.
+fn shots_after_arrow(edges: &[(f32, f32)], view: f32, at: f32, on: bool) -> f32 {
+    let to = if on {
+        edges.iter().find(|(_, right)| *right > at + view + 1.).map(|(left, _)| *left).filter(|to| *to > at + 1.)
+    } else {
+        edges.iter().rev().find(|(left, _)| *left < at - 1.).map(|(_, right)| right - view).filter(|to| *to < at - 1.)
+    };
+    // (none: a picture wider than the row, which is passed one width at a time)
+    let to = to.unwrap_or(if on { at + view } else { at - view });
+    to.clamp(0., edges.last().map_or(0., |(_, right)| (right - view).max(0.)))
 }
 
 // ---------------------------------------------------------------- themes
@@ -2577,6 +2690,25 @@ mod tests {
         assert_eq!([short(1_000), short(9_620), short(13_066), short(32_115)], ["1K", "9.6K", "13K", "32K"]);
         assert_eq!([short(999_499), short(999_500), short(1_234_567), short(25_000_000)], ["999K", "1M", "1.2M", "25M"]);
         assert_eq!([super::short_count(9_620, ','), super::short_count(1_000, ','), super::short_count(1_234_567, ',')], ["9,6K", "1K", "1,2M"]);
+    }
+
+    #[test]
+    fn the_arrows_of_the_screenshots_show_every_picture_and_stop_at_the_ends() {
+        let go = |edges: &[(f32, f32)], view, at, on| super::shots_after_arrow(edges, view, at, on);
+        // five pictures 320 wide with 8 between them, in a row 800 wide: two and a half are seen
+        let five: Vec<(f32, f32)> = (0..5).map(|i| (i as f32 * 328., i as f32 * 328. + 320.)).collect();
+        assert_eq!(go(&five, 800., 0., true), 656., "the picture that was cut comes first");
+        assert_eq!(go(&five, 800., 656., true), 832., "the last press stops at the end of the row");
+        assert_eq!(go(&five, 800., 832., false), 176., "the picture that was cut is whole again");
+        assert_eq!(go(&five, 800., 176., false), 0.);
+        assert_eq!(go(&five, 800., 0., false), 0., "nothing before the first");
+        let two_fit = [(0., 320.), (328., 648.)];
+        assert_eq!(go(&two_fit, 800., 0., true), 0., "nothing to scroll");
+        let wide = [(0., 2000.), (2008., 2100.)];
+        assert_eq!(go(&wide, 800., 0., true), 800., "a picture wider than the row is passed one width at a time");
+        assert_eq!(go(&wide, 800., 1300., false), 1200.);
+        assert_eq!(go(&wide, 800., 1200., false), 400.);
+        assert_eq!(go(&[], 800., 0., true), 0.);
     }
 
     #[test]
