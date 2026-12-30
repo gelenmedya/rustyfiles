@@ -348,8 +348,9 @@ impl DownloadsView {
         let mut items = Vec::new();
         if there {
             let open = path.clone();
+            let web = self.history.iter().any(|e| e.path == path && !e.torrent);
             items.push(Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, cx| {
-                crate::folder_view::open_in_background(open.clone(), cx);
+                open_finished(open.clone(), web, cx);
             }));
             let show = path.clone();
             items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), move |window, cx| {
@@ -835,7 +836,7 @@ fn remove_entry(history: &mut Vec<Entry>, there: &mut Vec<bool>, selected: &mut 
 fn done_row(i: usize, e: &Entry, there: bool, selected: bool, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
     let (select, open, show, forget, menu_path) = (e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone());
     let (me_click, me_menu, me_forget) = (me.clone(), me.clone(), me);
-    let when = format::datetime(e.finished_ms);
+    let (when, web) = (format::datetime(e.finished_ms), !e.torrent);
     h_flex()
         .id(("dl-done", i))
         .relative()
@@ -850,7 +851,7 @@ fn done_row(i: usize, e: &Entry, there: bool, selected: bool, p: &Palette, me: W
         .on_click(move |ev, window, cx| {
             let _ = me_click.update(cx, |v, cx| v.select_row(select.clone(), window, cx));
             if there && ev.click_count() >= 2 {
-                crate::folder_view::open_in_background(open.clone(), cx);
+                open_finished(open.clone(), web, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
@@ -941,6 +942,30 @@ impl Render for DownloadsWindow {
             // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
             .children(crate::prompt::current(window, cx))
     }
+}
+
+/// Opens a finished download: a web video in DirectLook when hyperdownload is told so ("hd-directlook"), else with its program.
+fn open_finished(file: PathBuf, web: bool, cx: &mut App) {
+    if !web || !rf_convert::is_video(&rf_convert::ext_of(&file)) {
+        return crate::folder_view::open_in_background(file, cx);
+    }
+    cx.spawn(async move |cx| {
+        let look = cx
+            .background_executor()
+            .spawn(async {
+                crate::hyperdownload::look_at_watching(crate::hyperdownload::running().as_ref());
+                crate::hyperdownload::watching().directlook
+            })
+            .await;
+        cx.update(|cx| {
+            if look {
+                crate::look::ipc::send(crate::look::ipc::Msg::Show(file, crate::look::ShowOpts::default()), true);
+            } else {
+                crate::folder_view::open_in_background(file, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// HyperDownload's own window (the page's button); one at a time: a second ask brings the first forward.

@@ -1062,6 +1062,109 @@ fn open_url(url: String) {
     });
 }
 
+/// One of several answers, as a button that shows whether it is the one.
+fn choice(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, on: bool, run: impl Fn(&mut App) + 'static) -> AnyElement {
+    let hover = p.hover;
+    div()
+        .id(id)
+        .h(px(26.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .rounded(crate::theme::RADIUS_SM)
+        .border_1()
+        .border_color(if on { p.accent.opacity(0.75) } else { p.border })
+        .bg(if on { p.accent.opacity(0.16) } else { p.hover.opacity(0.45) })
+        .text_xs()
+        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .text_color(if on { p.accent } else { p.text_secondary })
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(label.into())
+        .on_click(move |_, _, cx| run(cx))
+        .into_any_element()
+}
+
+/// How a torrent's video is watched: hyperdownload's own options; its own window shows them too.
+fn player_cards(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
+    use crate::hyperdownload::{change_options, look_at_watching};
+    static LOOKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+            *looked = Some(std::time::Instant::now());
+            cx.spawn(async move |cx| {
+                if cx.background_spawn(async { look_at_watching(crate::hyperdownload::running().as_ref()) }).await {
+                    cx.update(|cx| {
+                        crate::settings_view::pages_changed(cx);
+                        cx.refresh_windows();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+    let now = crate::hyperdownload::watching();
+    let mut players = h_flex().gap_1p5().flex_wrap().items_center();
+    let own = [("built-in".to_string(), t!("Yerleşik").to_string())];
+    let found = now.players.clone().unwrap_or_default();
+    // (chosen, and not found or not looked for yet: it shows all the same, or nothing would look chosen)
+    let gone = (!own.iter().chain(&found).any(|x| x.0 == now.player)).then(|| (now.player.clone(), now.player.clone()));
+    for (ix, (id, name)) in own.into_iter().chain(found).chain(gone).enumerate() {
+        let on = id == now.player;
+        players = players.child(choice(("hd-player", ix), p, name, on, move |cx| {
+            if !on {
+                change_options(serde_json::json!({ "hd-player": id }), cx);
+            }
+        }));
+    }
+    // (hyperdownload knows which players are there, and it is not started only because this page is open)
+    if now.players.is_none() {
+        players = players.child(choice("hd-player-find", p, t!("Diğer oynatıcıları bul"), false, |cx| {
+            cx.spawn(async move |cx| {
+                cx.background_spawn(async { look_at_watching(crate::hyperdownload::connect().ok().as_ref()) }).await;
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+        }));
+    }
+    let toggle = |id: &'static str, key: &'static str, on: bool| {
+        crate::settings_view::switch(id, p, on, move |_, cx| change_options(serde_json::json!({ key: !on }), cx))
+    };
+    let language = now.language.clone();
+    let language_btn = crate::settings_view::button("hd-subtitle-language", p, now.language.to_uppercase(), move |window, cx| {
+        crate::prompt::show(
+            t!("Altyazı dili"),
+            Some(t!("İki ya da üç harfli dil kodu (ör. tr, en):").to_string()),
+            Some((language.clone(), "tr".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Uygula"), crate::prompt::Kind::Primary, |text, _, cx| {
+                    let code = text.unwrap_or_default().trim().to_ascii_lowercase();
+                    if !crate::hyperdownload::is_language(&code) {
+                        return Err(t!("tr ya da en gibi iki ya da üç harfli bir dil kodu girin").to_string());
+                    }
+                    change_options(serde_json::json!({ "hd-subtitle-language": code }), cx);
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    });
+    vec![
+        heading(p, t!("Oynatıcı ayarları"), None),
+        card(p, L::Play, t!("Torrent oynatıcısı"), Some(t!("Bir torrentin videosunu İzle düğmesiyle açan oynatıcı")), players.into_any_element()),
+        card(p, L::Languages, t!("Altyazı dili"), Some(t!("Oynatıcı bu dildeki altyazıyı seçer")), language_btn),
+        card(p, L::Clock, t!("Kaldığım yeri hatırla"), Some(t!("Yerleşik oynatıcı videoyu kaldığınız yerden sürdürür")),
+            toggle("hd-remember-position", "hd-remember-position", now.remember)),
+        card(p, L::Volume2, t!("mpv için sesi doğrudan aktar"), Some(t!("Desteklenen sesi çözmeden alıcınıza gönderir")),
+            toggle("hd-passthrough", "hd-passthrough", now.passthrough)),
+        card(p, L::Eye, t!("İnen videoları DirectLook'ta aç"), Some(t!("Tamamlanan web indirmeleri içindir. Kapalıyken Windows'un varsayılan programı açar")),
+            toggle("hd-directlook", "hd-directlook", now.directlook)),
+    ]
+}
+
 /// HyperDownload's folder for what the browsers hand it (HyperDownload issues 1 and 3). The browser's helper reads it from
 /// `host.json`, written again at each change, so it holds from the next download on.
 fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
@@ -1488,6 +1591,9 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 Some(t!("Windows bildirimi gösterir: videoysa İzle düğmesiyle, bitince Klasörde göster ile")),
                 crate::settings_view::switch("hd-torrent-notices", p, notices, move |_, cx| crate::settings::update(cx, |s| s.hd_torrent_notices = !notices)),
             ));
+            if has_window_exe {
+                out.extend(player_cards(p, cx));
+            }
             if let Some(info) = info {
                 out.extend(extension_card(info, p, cx));
             }
