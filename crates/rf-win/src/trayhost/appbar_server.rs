@@ -13,8 +13,9 @@ const ABE_LEFT: u32 = 0;
 const ABE_TOP: u32 = 1;
 const ABE_RIGHT: u32 = 2;
 const ABE_BOTTOM: u32 = 3;
-/// `ABS_*`: what `ABM_GETSTATE` answers.
-const ABS_AUTOHIDE: isize = 1;
+/// `ABS_ALWAYSONTOP`: what `ABM_GETSTATE` answers, as Explorer's taskbar does. Never `ABS_AUTOHIDE`, also while the Dock hides by itself:
+/// Chrome and Electron programs then keep two pixels free along the taskbar's edge so that the pointer can reach it, and take the left
+/// edge when no place is given ([`band_of`] has none then). The Dock reads the pointer's place and needs no free edge.
 const ABS_ALWAYSONTOP: isize = 2;
 
 /// The band a reserved bar leaves between a monitor and its work area, as (edge, rectangle). `None`: the work area is the whole
@@ -34,11 +35,6 @@ pub fn band_of(monitor: Rect, work: Rect) -> Option<(u32, Rect)> {
     }
 }
 
-/// What `ABM_GETSTATE` answers: always on top, as Explorer's taskbar says, and hidden by itself when it holds no band. Pure.
-pub fn state_of(band: Option<(u32, Rect)>) -> isize {
-    ABS_ALWAYSONTOP | if band.is_none() { ABS_AUTOHIDE } else { 0 }
-}
-
 /// The two things only the window code can do (it talks to Windows; this module does not, see `scans` in mod.rs).
 pub trait AppBarServer {
     /// The primary monitor's band ([`band_of`] of its monitor and work area).
@@ -55,7 +51,7 @@ pub fn answer(server: &dyn AppBarServer, req: &AppBarRequest) -> Option<isize> {
             let (edge, rect) = server.band()?;
             server.write(req, edge, rect).then_some(1)
         }
-        AbMessage::GetState => Some(state_of(server.band())),
+        AbMessage::GetState => Some(ABS_ALWAYSONTOP),
         _ => None,
     }
 }
@@ -107,12 +103,15 @@ mod tests {
         assert_eq!(answer(&s, &request(AbMessage::New)), None, "a registration is not ours to answer");
         let none = Fake(None, Default::default());
         assert_eq!(answer(&none, &request(AbMessage::GetTaskbarPos)), None, "no band: nothing to tell");
-        assert_eq!(answer(&none, &request(AbMessage::GetState)), Some(ABS_ALWAYSONTOP | ABS_AUTOHIDE));
+        assert_eq!(answer(&none, &request(AbMessage::GetState)), Some(ABS_ALWAYSONTOP));
     }
 
+    /// Chrome and Electron programs keep two pixels free for a taskbar that says it hides by itself, at the left edge when it does not
+    /// say where it is.
     #[test]
-    fn the_state_says_auto_hide_only_without_a_band() {
-        assert_eq!(state_of(Some((ABE_BOTTOM, MON))), ABS_ALWAYSONTOP);
-        assert_eq!(state_of(None), ABS_ALWAYSONTOP | ABS_AUTOHIDE);
+    fn a_hidden_dock_does_not_ask_programs_to_keep_an_edge_free() {
+        let none = Fake(None, Default::default());
+        let state = answer(&none, &request(AbMessage::GetState)).unwrap();
+        assert_eq!(state & 1, 0, "ABS_AUTOHIDE");
     }
 }
