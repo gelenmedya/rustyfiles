@@ -1,5 +1,6 @@
 //! What a Linux / Android / embedded program says about itself (ELF header, program headers and
 //! the dynamic section), for DirectLook's info card. Reads the first part of the file only.
+//! Shared by the Windows and the Linux app.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -36,6 +37,10 @@ pub enum Kind {
 }
 
 pub fn is_elf(path: &Path) -> bool {
+    // (opening a named pipe waits for somebody to write to it)
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
     let mut m = [0u8; 4];
     std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut m)).is_ok() && m == *b"\x7fELF"
 }
@@ -125,6 +130,8 @@ pub fn parse(b: &[u8]) -> Option<ElfInfo> {
         _ => Kind::Unknown,
     };
     if let Some((off, size)) = dynamic {
+        const FLAGS_1: u64 = 0x6fff_fffb;
+        const PIE: u64 = 0x0800_0000;
         let ent = if bits == 64 { 16 } else { 8 };
         let (mut strtab, mut needed, mut soname) = (None, Vec::new(), None);
         for k in 0..(size / ent).min(4096) {
@@ -135,6 +142,8 @@ pub fn parse(b: &[u8]) -> Option<ElfInfo> {
                 1 => needed.push(val),
                 5 => strtab = Some(val),
                 14 => soname = Some(val),
+                // a program with all its libraries inside has no loader, only this mark tells it from a library
+                FLAGS_1 if val & PIE != 0 && out.kind == Kind::Shared => out.kind = Kind::Executable,
                 _ => {}
             }
         }
@@ -221,8 +230,36 @@ mod tests {
         assert_eq!(i.interpreter.as_deref(), Some("/lib64/ld-linux-x86-64.so.2"));
         assert_eq!(i.needed, ["libc.so.6", "libm.so.6"]);
         assert_eq!(i.soname.as_deref(), Some("libornek.so.1"));
+        // without a loader it is a library, unless it is marked as a program (a static one, as Rust makes for musl)
+        b[64..68].fill(0);
+        assert_eq!(parse(&b).map(|i| i.kind), Some(Kind::Shared));
+        b[0x2C0..0x2C8].copy_from_slice(&0x6fff_fffbu64.to_le_bytes());
+        b[0x2C8..0x2D0].copy_from_slice(&0x0800_0001u64.to_le_bytes());
+        assert_eq!(parse(&b).map(|i| (i.kind, i.interpreter)), Some((Kind::Executable, None)));
         // cut short: no panic, still the header
         assert_eq!(parse(&b[..80]).map(|i| i.machine), Some("x86-64".into()));
         assert!(parse(b"MZ\x90\0").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_a_real_program_and_leaves_other_files_alone() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(is_elf(&exe));
+        let i = info(&exe).unwrap();
+        assert_eq!(i.bits, if cfg!(target_pointer_width = "64") { 64 } else { 32 });
+        assert_eq!(i.little_endian, cfg!(target_endian = "little"));
+        if cfg!(target_arch = "x86_64") {
+            assert_eq!(i.machine, "x86-64");
+        } else if cfg!(target_arch = "aarch64") {
+            assert_eq!(i.machine, "AArch64");
+        }
+        // (a text file, and a file that is not there)
+        let text = std::env::temp_dir().join(format!("rf-elf-{}.txt", std::process::id()));
+        std::fs::write(&text, "not a program").unwrap();
+        assert!(!is_elf(&text));
+        assert!(info(&text).is_none());
+        let _ = std::fs::remove_file(&text);
+        assert!(!is_elf(&text));
     }
 }

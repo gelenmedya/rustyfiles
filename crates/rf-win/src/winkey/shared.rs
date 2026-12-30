@@ -116,6 +116,8 @@ pub struct Shared {
     /// Win+A (bit 0) and Win+N (bit 1) are ours: they open the dock's control centre and notifications instead of Windows' Quick
     /// Settings and notification panel, which Explorer answers beside the dock.
     panels_on: AtomicU8,
+    /// Win+X is ours beside Explorer too: with its taskbar hidden, Explorer's own menu does not come up (issue 8067).
+    system_menu_on: AtomicBool,
     /// The low 48 bits hold the panel deadline in ms (zero when closed). The high 16 bits
     /// distinguish an emoji session from the clipboard list, whose lease the heartbeat renews.
     clip_until: AtomicU64,
@@ -143,6 +145,10 @@ pub struct Shared {
     believed: AtomicU8,
     /// Set when the interface closes a held chord after seeing Alt up on the keyboard: the callback clears its held Alt flags on its next event.
     forget_alt: AtomicBool,
+    /// Set when the heartbeat sees both Windows keys up while the layer believed one remained down (released in an out-of-reach
+    /// window, on the secure desktop, or in an upstream hook): the callback clears its held Win state on its next event without
+    /// reinstalling and reordering the hook chain.
+    forget_win: AtomicBool,
     /// The chord is open as a HELD one (the layer believes Alt is down and a switcher is up): written by the callback after each
     /// event, read at the beats, which compare it with the keyboard's own state of Alt.
     chord_held: AtomicBool,
@@ -170,6 +176,7 @@ impl Shared {
             delivery_failed: AtomicBool::new(false),
             digits_on: AtomicBool::new(false),
             search_on: AtomicBool::new(false),
+            system_menu_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
             volume_on: AtomicBool::new(false),
@@ -185,6 +192,7 @@ impl Shared {
             open_seq: AtomicU32::new(0),
             believed: AtomicU8::new(0),
             forget_alt: AtomicBool::new(false),
+            forget_win: AtomicBool::new(false),
             chord_held: AtomicBool::new(false),
             mask_failed: AtomicU32::new(0),
             hook_events: AtomicU64::new(0),
@@ -249,6 +257,13 @@ impl Shared {
         self.believed.fetch_and(!2, Ordering::Relaxed);
         self.forget_alt.store(true, Ordering::Release);
         self.chord_closed(((n & 0xFFFF) as u16).max(1));
+    }
+
+    /// Clears a stale believed-down Windows key from the heartbeat side without reinstalling the hook (the callback clears its
+    /// internal Windows-key state on its next event).
+    pub fn release_stale_win(&self) {
+        self.believed.fetch_and(!1, Ordering::Relaxed);
+        self.forget_win.store(true, Ordering::Release);
     }
 
     /// Whether the chord is open as a held one, as the callback last left it.
@@ -321,6 +336,15 @@ impl Shared {
     /// Win+S and Win+Q are to be taken ([`Shared::search_on`]).
     pub fn set_search(&self, on: bool) {
         self.search_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn system_menu_on(&self) -> bool {
+        self.system_menu_on.load(Ordering::Relaxed)
+    }
+
+    /// Win+X is to be taken ([`Shared::system_menu_on`]).
+    pub fn set_system_menu(&self, on: bool) {
+        self.system_menu_on.store(on, Ordering::Relaxed);
     }
 
     /// Whether the chord `c` of the dock's panels (Win+A, Win+N) is to be taken.
@@ -545,6 +569,10 @@ impl Shared {
 
     pub fn take_forget_alt(&self) -> bool {
         self.forget_alt.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_forget_win(&self) -> bool {
+        self.forget_win.swap(false, Ordering::AcqRel)
     }
 
     pub fn set_chord_held(&self, held: bool) {
