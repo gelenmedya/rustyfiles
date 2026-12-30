@@ -32,6 +32,7 @@ use rf_win::dock::panel as geo;
 use rf_win::dock::status_order::{self, Status};
 use rf_win::dock::tray_strip::{self as ts, PointerButton, Press, Step};
 use rf_win::sysstatus::brightness::BrightnessSnapshot;
+use rf_win::sysstatus::hardware::Readings;
 use rf_win::sysstatus::netspeed;
 use rf_win::sysstatus::network::NetworkSnapshot;
 
@@ -649,7 +650,7 @@ impl RightIsland {
             let clock = plan::vertical_height(&self.lines, self.clock_room(cx)).max(plan::CLOCK_H);
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
-        let clock_w = self.clock_width();
+        let clock_w = self.clock_width() + hardware_width(super::host::hardware(cx));
         if self.mon.is_home() {
             plan::SIDE_PAD + plan::status_block_of(&self.status_widths(cx)) + clock_w + plan::RIGHT_GAP + plan::BUTTON + plan::SIDE_PAD + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
@@ -815,7 +816,11 @@ impl RightIsland {
         let down = (height - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
         let hit = controls.iter().position(|b| point.0 >= b[0] && point.0 < b[0] + b[2] && point.1 >= b[1] + down && point.1 < b[1] + down + b[3])?;
         if !self.mon.is_home() {
-            return Some(if hit == 0 { Spot::Clock } else { Spot::Bell });
+            return match hit {
+                0 => Some(Spot::Clock),
+                1 if self.content.bell => Some(Spot::Bell),
+                _ => for_menu.then_some(Spot::Glass),
+            };
         }
         let shape = super::tray_strip::shape(cx);
         let visible = shape.map_or(0, |s| s.visible);
@@ -825,20 +830,39 @@ impl RightIsland {
     }
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
+    fn clock_controls(&self, cx: &App) -> (Vec<[f32; 4]>, usize, Option<[f32; 4]>) {
+        let width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { self.clock_width() };
+        let (mut controls, first) = if self.mon.is_home() {
+            let shape = super::tray_strip::shape(cx);
+            let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
+            (super::empty::right_controls_with(width, shape, self.tray_extra, &self.status_widths(cx)), cells)
+        } else {
+            (super::empty::right_controls_secondary(width, self.content.bell), 0)
+        };
+        let extra = hardware_width(super::host::hardware(cx));
+        let meter = (extra > 0.0).then(|| {
+            let clock = if self.mon.is_home() { controls.len() - 2 } else { 0 };
+            let [x, y, _, h] = controls[clock];
+            for rect in &mut controls[clock..] {
+                rect[0] += extra;
+            }
+            [x, y, extra, h]
+        });
+        (controls, first, meter)
+    }
+
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { self.clock_width() };
+        let (mut c, _, meter) = self.clock_controls(cx);
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
             {
                 c.push([bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]);
             }
-            c
-        } else {
-            super::empty::right_controls_secondary(clock_width, self.content.bell)
         }
+        c.extend(meter);
+        c
     }
 
     /// Files are held over the "Show desktop" strip (`over`) or have left it. After [`DESKTOP_HOLD`] there the desktop is shown and the
@@ -889,14 +913,7 @@ impl RightIsland {
         let edge = super::host::dock_edge(cx).upright();
         let logical = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, edge);
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { self.clock_width() };
-        let (controls, first_button) = if self.mon.is_home() {
-            let shape = super::tray_strip::shape(cx);
-            let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
-            (super::empty::right_controls_with(clock_w, shape, self.tray_extra, &self.status_widths(cx)), cells)
-        } else {
-            (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
-        };
+        let (controls, first_button, _) = self.clock_controls(cx);
         let buttons = self.status_buttons(cx);
         let clock_ix = if self.mon.is_home() { first_button + buttons.len() } else { 0 };
         let (ix, text) = match which {
@@ -2050,6 +2067,44 @@ fn open_output_devices(cx: &mut App) {
     }
 }
 
+pub(super) fn hardware_width(values: Readings) -> f32 {
+    if values == Readings::default() {
+        return 0.0;
+    }
+    let text = if values.gpu.is_some() && values.celsius.is_some() { 108.0 } else { 72.0 };
+    text + plan::RIGHT_SEP_GAP
+}
+
+fn hardware_block(values: Readings, pal: Palette, k: f32, separator: bool) -> Option<gpui::AnyElement> {
+    let width = hardware_width(values);
+    if width == 0.0 {
+        return None;
+    }
+    let line = |label: &'static str, load: Option<u8>, celsius: Option<u8>| {
+        (load.is_some() || celsius.is_some()).then(|| {
+            h_flex()
+                .h(px(plan::CLOCK_DATE_LINE * k))
+                .text_size(px(plan::CLOCK_DATE_SIZE * k))
+                .line_height(px(plan::CLOCK_DATE_LINE * k))
+                .whitespace_nowrap()
+                .text_color(pal.text().hsla())
+                .child(div().w(px(30.0 * k)).flex_shrink_0().text_color(pal.text_secondary().hsla()).child(label))
+                .when_some(load, |d, p| d.child(div().w(px(38.0 * k)).flex_shrink_0().child(crate::i18n::pct(f32::from(p)))))
+                .when_some(celsius, |d, t| d.child(format!("{t}°C")))
+        })
+    };
+    Some(v_flex()
+        .flex_shrink_0()
+        .w(px(width * k))
+        .h(px(plan::CLOCK_H * k))
+        .when(separator, |d| d.pl(px(plan::RIGHT_SEP_GAP * k)))
+        .overflow_hidden()
+        .justify_center()
+        .children(line("CPU", values.cpu, None))
+        .children(line("GPU", values.gpu, values.celsius))
+        .into_any_element())
+}
+
 impl Render for RightIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
@@ -2300,6 +2355,7 @@ impl Render for RightIsland {
                 .when(!buttons.is_empty(), |d| {
                     d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
+                .children(hardware_block(super::host::hardware(cx), pal, k, !buttons.is_empty()))
                 .child(clock)
                 .when(self.content.bell, |d| {
                     d.child(
