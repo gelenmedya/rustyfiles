@@ -511,6 +511,13 @@ pub mod dock {
         pub fn rect(_hwnd: isize) -> Option<Rect> { None }
     }
 
+    pub mod power {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Action { Sleep, Hibernate, Shutdown }
+        pub fn hibernate_offered() -> bool { false }
+        pub fn perform(_action: Action) -> anyhow::Result<()> { anyhow::bail!("not on Linux yet") }
+    }
+
     pub mod startlist {
         use std::cmp::Ordering;
         pub fn compare(a: &str, b: &str, _turkish: bool) -> Ordering {

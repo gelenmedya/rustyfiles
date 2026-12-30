@@ -796,7 +796,8 @@ impl DownloadsView {
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
                     .children(chosen)
-                    .child(when_done)
+                    // (rf-linux has no power actions yet)
+                    .children(cfg!(windows).then_some(when_done))
                     .child(add)
                     .children(pop),
             )
