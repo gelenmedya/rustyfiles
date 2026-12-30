@@ -299,6 +299,7 @@ enum SelfTest {
                   "a folder collage skips online-only children and still uses local ones (issue 7622)")
             check(ThumbnailCache.childThumbnail(pics.appendingPathComponent("a.png").path, side: 96, scale: 2, onlineOnly: { _ in true }) == nil,
                   "childThumbnail never probes an online-only file (issue 7622)")
+            aviPictures(root)
             check(ItemDisplay.isPackageDirectory(named: "Demo.app", extraExtensions: [])
                     && !ItemDisplay.isPackageDirectory(named: "Demo", extraExtensions: []),
                   "a package is detected as one, so its tile keeps the package icon (issue 3249)")
@@ -1817,6 +1818,33 @@ enum SelfTest {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// An AVI with MPEG-4 video has a picture, though Quick Look gives none.
+    private static func aviPictures(_ root: URL) {
+        func number(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) } }
+        func chunk(_ id: String, _ d: Data) -> Data { Data(id.utf8) + number(d.count) + d + Data(count: d.count % 2) }
+        func list(_ id: String, _ d: Data) -> Data { chunk("LIST", Data(id.utf8) + d) }
+        let stream = Data("vidsFMP4".utf8) + Data(count: 12) + number(1) + number(25) + Data(count: 28)
+        let format = number(40) + number(64) + number(48) + Data([1, 0, 24, 0]) + Data("FMP4".utf8) + Data(count: 20)
+        // 64 × 48, red on the left and blue on the right: the first picture of a plain film, and of one made with B-frames
+        let films = [("plain", "AAABsAEAAAG1iRMAAAEAAAABIADEjYgAzQIEBhRDAAABswAQBwAAAbYQYRGKG2EIG1G238YrbYHwBLxtt+8AAKIRihthCBtRtt/GK22B8AS8bbfvAADCEYobYQgbUbbfxittgfAEvG237w=="),
+                     ("B-frame", "AAABsPEAAAG1qRMAAAEAAAABIAjUjQgAzQIEBhQQPwAAAbMAEAcAAAG2EGERihthCBtRtt/GK22B8AS8bbfvAACiEYobYQgbUbbfxittgfAEvG237wAAwhGKG2EIG1G238YrbYHwBLxtt+8=")]
+        for (what, picture) in films {
+            let file = root.appendingPathComponent("film-\(what).avi")
+            let film = chunk("RIFF", Data("AVI ".utf8) + list("hdrl", list("strl", chunk("strh", stream) + chunk("strf", format)))
+                + list("movi", chunk("00dc", Data(base64Encoded: picture)!)))
+            try? film.write(to: file)
+            let cg = ThumbnailCache.childThumbnail(file.path, side: 32, scale: 1)
+            let colors = cg.map { NSBitmapImageRep(cgImage: $0) }.map { r in [4, 27].map { r.colorAt(x: $0, y: 12)?.usingColorSpace(.deviceRGB) } }
+            check(cg?.width == 32 && cg?.height == 24 && (colors?[0]?.redComponent ?? 0) > 0.7 && (colors?[1]?.blueComponent ?? 0) > 0.7,
+                  "a \(what) MPEG-4 AVI shows its picture (got \(cg.map { "\($0.width) × \($0.height)" } ?? "none"))")
+            // cut off anywhere: no picture, or the one that is there, but never a crash
+            for cut in stride(from: 0, to: film.count, by: 7) {
+                try? film.prefix(cut).write(to: file)
+                _ = AviPicture.first(of: file.path, side: 32)
             }
         }
     }
