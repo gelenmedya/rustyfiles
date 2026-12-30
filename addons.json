@@ -1261,6 +1261,31 @@
         "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/launcher-appearance.png",
         "https://raw.githubusercontent.com/zaremohammadtaha-hub/rustytouchpad/v0.4.0/assets/hud-volume.png"
       ]
+    },
+    {
+      "id": "rustyconverter",
+      "name": "RustyConverter",
+      "version": "0.1.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "pham-noah",
+      "experimental": true,
+      "source": "https://github.com/pham-noah/rustyconverter",
+      "files": {
+        "x64": {
+          "url": "https://github.com/pham-noah/rustyconverter/releases/download/v0.1.0/rustyconverter-0.1.0-x64.zip",
+          "sha256": "3e1ecb885bccba968dc72b7f70ae608460881fd3a661ae92ccbc97665e29709e",
+          "size": 14033499
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/pham-noah/rustyconverter/v0.1.0/assets/rustyconverter-256.png",
+      "summary": "Converts pictures, video, sound, documents, tables, YAML and TOML, PDF pages and archives from one small window, with a queue, a watched folder and a command line",
+      "description": "RustyConverter turns one file or a whole folder into another format: pictures (PNG, JPEG, WebP, AVIF, JPEG XL, TIFF, BMP, GIF, ICO, QOI, SVG and camera RAW) into any other picture format, video into MP4, MP3, M4A, WAV or GIF, sound into MP3, M4A, FLAC or WAV, text and documents into PDF, DOCX, Markdown, HTML or TXT, tables into CSV, TSV, XLSX, ODS, JSON, HTML or Markdown, YAML and TOML into JSON and each other, PDF pages into pictures, and pictures into one multi-page PDF. Drop files or folders on the window, pick the formats and press Enter. A queue shows how far each file got, with a Cancel that stops between files and inside one where the encoder can stop, and a Retry on a failed row. A folder is walked eight folders deep, results land beside the source or in one folder that mirrors the tree, and an overwrite policy (keep both, replace, recycle bin) decides a taken name. A watched folder converts new arrivals, the queue and the choices come back at the next launch, and a long batch can end with a Windows toast. Camera notes are stripped, kept without the location or kept whole, and the camera's EXIF turn is always applied. The command line covers the same options plus --dry-run, --json and --quiet. Its look follows rustyfiles: theme (system, light, dark or black), accent, font, text size and HyperGlass. It makes no network requests; settings, the session and the kept defaults live in %APPDATA%\\rustyconverter, and the notification identity is registered once under HKCU for its own toasts. Version 0.1.0 is the current release.",
+      "usage": "Install it, then Open it: drop files or folders on the window or press Ctrl+O, pick one or more formats under Convert to, then press Enter. Settings in the footer holds the theme, the folder results go to, the overwrite policy, the watched folder, notifications and saved presets. From a terminal: rustyconverter --to jpg photo.png; add -r for folders, --out <dir> for a folder of results, --combine for one PDF from several pictures, or --dry-run to see what would be written. Settings live in %APPDATA%\\rustyconverter; Remove deletes the installation and leaves that folder alone.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/pham-noah/rustyconverter/v0.1.0/docs/readme/dark.png",
+        "https://raw.githubusercontent.com/pham-noah/rustyconverter/v0.1.0/docs/readme/light.png"
+      ]
     }
   ]
 }
