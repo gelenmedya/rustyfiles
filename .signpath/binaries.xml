@@ -23,6 +23,8 @@
       <include path="arm64/rustyfiles-elevated.exe" />
       <include path="arm64/rustyfiles-launcher.exe" />
       <include path="arm64/rustyfiles_dialog.dll" />
+      <include path="arm64/rustyfiles_dialog_arm64.dll" />
+      <include path="arm64/rustyfiles_dialog_x64.dll" />
       <for-each>
         <authenticode-sign />
       </for-each>

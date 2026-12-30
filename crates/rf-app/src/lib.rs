@@ -562,6 +562,35 @@ mod dialog_copy_tests {
     }
 
     #[test]
+    fn both_dialog_dlls_follow_the_bridge_on_install_and_update() {
+        let dir = std::env::temp_dir().join(format!("rf-arm-dialog-{}", std::process::id()));
+        let root = dir.join("registered");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join(rf_win::dialog_reg::DLL_NAME);
+        std::fs::write(&src, b"bridge").unwrap();
+        let arm = "rustyfiles_dialog_arm64.dll";
+        let x64 = "rustyfiles_dialog_x64.dll";
+        std::fs::write(dir.join(arm), b"arm").unwrap();
+        std::fs::write(dir.join(x64), b"x64").unwrap();
+        super::stage_dialog_bundle(&root, &src, "app").unwrap();
+        assert_eq!(std::fs::read(root.join(arm)).unwrap(), b"arm");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(root.join(x64)).unwrap();
+        std::fs::write(dir.join(x64), b"new").unwrap();
+        super::stage_dialog_bundle(&root, &src, "app").unwrap();
+        assert_eq!(std::fs::read(root.join(x64)).unwrap(), b"new");
+        drop(held);
+
+        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join(rf_win::dialog_reg::DLL_NAME)).unwrap();
+        std::fs::write(&src, b"bridge2").unwrap();
+        let fallback = std::path::PathBuf::from(super::stage_dialog_bundle(&root, &src, "app").unwrap());
+        assert_ne!(fallback.parent(), Some(root.as_path()));
+        assert_eq!(std::fs::read(fallback.with_file_name(arm)).unwrap(), b"arm");
+        assert_eq!(std::fs::read(fallback.with_file_name(x64)).unwrap(), b"new");
+        drop(locked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn non_renamable_stable_dll_falls_back_to_versioned_copy() {
         let root = std::env::temp_dir().join(format!("rf-dlgfallback-{}", std::process::id()));
         let src_dir = std::env::temp_dir().join(format!("rf-dlgfallback-src-{}", std::process::id()));
@@ -609,7 +638,33 @@ fn dialog_copy(root: &std::path::Path) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let src = exe.with_file_name(rf_win::dialog_reg::DLL_NAME);
     let exe_text = rf_win::package::launch_path(&exe).display().to_string();
-    stage_dialog_dll(root, &src, &exe_text)
+    stage_dialog_bundle(root, &src, &exe_text)
+}
+
+// On Windows on Arm both kinds of app load the same DLL. Keep its two
+// implementations beside the copy COM will load, even if a locked file
+// made us use a versioned folder (#7896).
+fn stage_dialog_bundle(root: &std::path::Path, src: &std::path::Path, exe_text: &str) -> Option<String> {
+    let path = stage_dialog_dll(root, src, exe_text)?;
+    #[cfg(any(target_arch = "aarch64", test))]
+    for name in ["rustyfiles_dialog_arm64.dll", "rustyfiles_dialog_x64.dll"] {
+        let from = src.with_file_name(name);
+        let to = std::path::Path::new(&path).with_file_name(name);
+        if !from.is_file() || files_identical(&from, &to) {
+            continue;
+        }
+        let part = to.with_extension("dll.part");
+        std::fs::copy(&from, &part).ok()?;
+        // A running app may still have the previous DLL mapped. Windows
+        // lets us rename it. The next cleanup removes the retired folder.
+        if to.exists() {
+            let retired = unique_retired_dir(root, std::fs::metadata(&to).ok()?.len(), 0);
+            std::fs::create_dir(&retired).ok()?;
+            std::fs::rename(&to, retired.join(name)).ok()?;
+        }
+        std::fs::rename(&part, &to).ok()?;
+    }
+    Some(path)
 }
 
 fn files_identical(a: &std::path::Path, b: &std::path::Path) -> bool {
