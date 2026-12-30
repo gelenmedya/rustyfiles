@@ -12038,7 +12038,7 @@ impl FolderView {
         let hash = take(c.git_hash && repo, w[10]);
         let modified_age = heat_column(cx.global::<crate::settings::Settings>()) && self.view_mode == ViewMode::Details;
         // (durations come from Windows property handlers, so the column is offered only where they run)
-        let duration = take(c.duration && self.view_mode == ViewMode::Details && self.props_local(), w[DURATION_COL]);
+        let duration = take(c.duration && self.view_mode == ViewMode::Details && self.props_local(cx), w[DURATION_COL]);
         Cols { modified, modified_age, created, kind, size, duration, tags, git, sync, commit: [message, author, date, hash] }
     }
 

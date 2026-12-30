@@ -2046,6 +2046,9 @@ pub struct Settings {
     /// 5179). Off by default: the folders stay where they are.
     pub folders_follow_sort: bool,
     pub columns: ColumnPrefs,
+    /// Read file properties (Date taken, dimensions, duration and other columns) on network drives and shares too (issue 7928).
+    /// Off by default, because reading them opens each file over the network.
+    pub properties_on_network: bool,
 
     // ---- Files & folders
     pub show_system_files: bool,
@@ -3447,6 +3450,7 @@ impl Default for Settings {
             files_first: false,
             folders_follow_sort: false,
             columns: ColumnPrefs::default(),
+            properties_on_network: false,
             show_system_files: false,
             show_dot_files: true,
             hide_names: false,

@@ -209,9 +209,9 @@ pub(super) struct PropState {
     group_job: Option<JobHandle>,
     next_job: u64,
     notice: Option<(SharedString, Instant)>,
-    /// Whether the open folder is a plain local one, for the path it was asked about (a drive type is
-    /// asked of the system once per folder, not once per frame).
-    local: std::cell::RefCell<Option<(std::path::PathBuf, bool)>>,
+    /// Whether the open folder's properties can be read, for the path and `properties_on_network`
+    /// setting it was asked about (a drive type is asked of the system once per folder, not once per frame).
+    local: std::cell::RefCell<Option<(std::path::PathBuf, bool, bool)>>,
     last_refresh: Option<Instant>,
     refresh_pending: bool,
 }
@@ -249,25 +249,28 @@ impl PropState {
 // ------------------------------------------------------------------ the columns
 
 impl FolderView {
-    /// Property columns belong to the Details view of a plain folder: not archives, FTP, search results,
-    /// libraries, tags or the shell's virtual folders (their files are not at a path the property
-    /// system opens).
-    fn props_applicable(&self) -> bool {
-        self.view_mode == ViewMode::Details && self.props_local()
+    /// Property columns belong to the Details view of a folder whose properties can be read: not
+    /// archives, FTP, search results, libraries, tags or the shell's virtual folders (their files
+    /// are not at a path the property system opens).
+    fn props_applicable(&self, cx: &App) -> bool {
+        self.view_mode == ViewMode::Details && self.props_local(cx)
     }
 
-    /// Whether the properties of this folder's files are read at all (a local folder): what a sort by a property needs, in any layout.
-    pub(super) fn props_local(&self) -> bool {
+    /// Whether the properties of this folder's files are read at all (a local folder, or a network
+    /// folder when `properties_on_network` is on): what a sort by a property needs, in any layout.
+    pub(super) fn props_local(&self, cx: &App) -> bool {
         let Location::Path(p) = self.location() else { return false };
         if rf_core::hyperdrive::is_cloud(p) { return false }
-        // (network shares are left out: a handler opening files over the network is slow, and the
-        // reader's attribute check has no time limit of its own. Asked once per folder, not per frame.)
+        let on_network = cx.global::<crate::settings::Settings>().properties_on_network;
+        // (network shares are left out unless `properties_on_network` is on: a handler opening files
+        // over the network is slow, and the reader's attribute check has no time limit of its own.
+        // Asked once per folder and setting value, not per frame.)
         let mut memo = self.props.local.borrow_mut();
         match &*memo {
-            Some((path, local)) if path.as_path() == p.as_path() => *local,
+            Some((path, net, local)) if path.as_path() == p.as_path() && *net == on_network => *local,
             _ => {
-                let local = plain_local_path(p);
-                *memo = Some((p.clone(), local));
+                let local = props_readable_path(p, on_network);
+                *memo = Some((p.clone(), on_network, local));
                 local
             }
         }
@@ -277,7 +280,7 @@ impl FolderView {
     /// none is chosen.
     fn props_chosen(&self, cx: &App) -> ChosenColumns {
         let s = &self.col_prefs(cx).properties;
-        if s.is_empty() || !self.props_applicable() {
+        if s.is_empty() || !self.props_applicable(cx) {
             return ChosenColumns::default();
         }
         let mut c = ChosenColumns::from_setting(s);
@@ -686,7 +689,7 @@ impl FolderView {
     /// A click on a property column's header: sort by it (a second click flips the direction). The
     /// list stays as it is while every file's value is read; the new order is applied once.
     fn props_header_click(&mut self, name: &Arc<str>, cx: &mut Context<Self>) {
-        if self.loading || !self.props_applicable() {
+        if self.loading || !self.props_applicable(cx) {
             return;
         }
         let dir = match &self.props.sort {
@@ -708,7 +711,7 @@ impl FolderView {
 
     /// Sort by a property from the Sort menu, in the menu's direction (`self.sort.dir`), in any layout.
     pub(crate) fn props_sort_by(&mut self, name: Arc<str>, cx: &mut Context<Self>) {
-        if self.loading || !self.props_local() {
+        if self.loading || !self.props_local(cx) {
             return;
         }
         self.reveal_after_sort = true;
@@ -722,7 +725,7 @@ impl FolderView {
     /// (pictures: Date taken, dimensions, camera; music: artist, album...; `pc::common_of`), then the property columns added to it.
     /// The user's idea (2026-12-06): a folder's own content decides its extra sort and group choices, as Explorer's folder types do.
     fn menu_properties(&self, cx: &App) -> Vec<String> {
-        if !self.props_local() {
+        if !self.props_local(cx) {
             return Vec::new();
         }
         // (a sample is enough to know a folder's kind: a menu must not wait on a walk of 100 000 names)
@@ -740,7 +743,7 @@ impl FolderView {
     /// of them now (the fixed keys then show no check mark). Nothing outside a local folder.
     pub(crate) fn property_sort_items(&self, me: &WeakEntity<FolderView>, cx: &App) -> (Vec<Item>, bool) {
         let sorting = self.props.sort.is_some();
-        if !self.props_local() {
+        if !self.props_local(cx) {
             return (Vec::new(), sorting);
         }
         let names = self.menu_properties(cx);
@@ -764,7 +767,7 @@ impl FolderView {
 
     /// Group by a property (the Group menu): the same, with the groups made once every value is in.
     pub(crate) fn props_group_by(&mut self, name: Arc<str>, cx: &mut Context<Self>) {
-        if self.loading || !self.props_local() {
+        if self.loading || !self.props_local(cx) {
             return;
         }
         self.props.group = Some(PropGroup { name, keys: None, carry: None });
@@ -1087,7 +1090,7 @@ impl FolderView {
         }
         items.push(fixed(if search { t!("Konum") } else { t!("Tür") }, c.kind, |c| c.kind = !c.kind));
         items.push(fixed(t!("Boyut"), c.size, |c| c.size = !c.size));
-        if self.props_local() {
+        if self.props_local(cx) {
             items.push(fixed(t!("Süre"), c.duration, |c| c.duration = !c.duration));
         }
         let chosen = self.props_chosen(cx);
@@ -1117,7 +1120,7 @@ impl FolderView {
         }));
         // (property columns belong to local disk folders only; offering the chooser on a phone or other virtual folder saved
         // columns that never show, issue 1084)
-        if self.props_local() {
+        if self.props_local(cx) {
             // (opened after the menu has closed, so the chooser takes the focus the menu gives back)
             let chooser_for = me.clone();
             items.push(Item::action(t!("Diğer sütunlar…"), MenuIcon::Lucide(L::Columns3), move |window, cx| {
@@ -1303,9 +1306,12 @@ fn follows_property_sort(spec: SortSpec, current: SortSpec) -> bool {
     spec != current && spec.key == current.key
 }
 
-/// The open folder is one whose files the property system can read without a network round trip.
-pub(super) fn plain_local_path(p: &Path) -> bool {
-    !crate::archive_view::is_browsable_path(p) && !rf_win::ftp::is_remote(p) && !rf_win::localized::is_network(p)
+/// The open folder is one whose files the property system can read: local folders always, and
+/// network folders only when `on_network` is turned on (issue 7928).
+pub(super) fn props_readable_path(p: &Path, on_network: bool) -> bool {
+    !crate::archive_view::is_browsable_path(p)
+        && !rf_win::ftp::is_remote(p)
+        && (on_network || !rf_win::localized::is_network(p))
 }
 
 #[cfg(test)]
@@ -1320,7 +1326,7 @@ mod tests {
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
     use super::{
-        BACKOFF_CAP, Backoff, JobHandle, PropState, duration_clock, follows_property_sort, plain_local_path,
+        BACKOFF_CAP, Backoff, JobHandle, PropState, duration_clock, follows_property_sort, props_readable_path,
         prune_needed, spec_of_property_sort, visible_hash,
     };
     // Only the Windows batch reader uses FakeSource and its test fixtures (#5071).
@@ -1497,10 +1503,17 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_local_folders_get_property_columns() {
-        assert!(!plain_local_path(Path::new(r"\\server\share\music")));
-        assert!(!plain_local_path(Path::new(r"\\?\UNC\server\share\music")));
-        assert!(plain_local_path(&std::env::temp_dir()));
+    fn only_plain_local_folders_get_property_columns_unless_network_reading_is_on() {
+        let unc = Path::new(r"\\server\share\music");
+        let unc_long = Path::new(r"\\?\UNC\server\share\music");
+        assert!(!props_readable_path(unc, false));
+        assert!(!props_readable_path(unc_long, false));
+        assert!(props_readable_path(unc, true));
+        assert!(props_readable_path(unc_long, true));
+        assert!(props_readable_path(&std::env::temp_dir(), false));
+        assert!(props_readable_path(&std::env::temp_dir(), true));
+        assert!(!props_readable_path(Path::new("/tmp/photos.zip/sub"), true));
+        assert!(!props_readable_path(Path::new("ftp://example.com/photos"), true));
     }
 
     #[test]

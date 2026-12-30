@@ -618,6 +618,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("list_columns_first", Some(FilesLayout), State),
     p("list_item_width", Some(FilesLayout), State),
     p("columns", Some(FilesLayout), Child),
+    p("properties_on_network", Some(FilesLayout), Top),
     // 1.4 files/behaviour
     p("single_click", Some(FilesBehaviour), Top),
     p("double_click_up", Some(FilesBehaviour), Top),
@@ -1483,6 +1484,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("default_view", "Yeni klasörlerin düzeni", Shown::Name),
     ("folders_first", "Önce klasörler", Shown::Switch),
     ("folders_first_by_name_only", "Önce klasörler yalnızca ada göre sıralamada", Shown::Switch),
+    ("properties_on_network", "Ağ klasörlerinde dosya özelliklerini oku", Shown::Switch),
     ("sync_layout", "Her klasörde aynı düzen ve sıralama", Shown::Switch),
     ("address_commands", "Adres çubuğundan komut çalıştır", Shown::Switch),
     ("address_real_names", "Adres çubuğunda klasörlerin gerçek adları", Shown::Switch),
