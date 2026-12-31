@@ -8,9 +8,9 @@
 //! Properties window's edits (it opens locked). Copying, opening, the menus and handing files to a program work, and so does moving
 //! icons to other cells (that changes our own layout file only).
 //!
-//! THE PUBLIC DESKTOP AND VIRTUAL ITEMS are never changed from here (changing the Public folder asks for administrator rights, which
-//! this program never triggers) and nothing is written into a folder of the Public Desktop; they can be opened, copied and moved on
-//! the grid. The rules themselves are `super::policy`'s (pure, tested); this file only asks it and carries out the answer.
+//! VIRTUAL ITEMS are never changed from here; Public Desktop items can be cut, moved, or deleted (Windows asks for administrator
+//! rights when needed), while Rename and Properties stay locked for shared items. The rules themselves are `super::policy`'s (pure,
+//! tested); this file only asks it and carries out the answer.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -99,6 +99,19 @@ impl DesktopView {
         // an item the model no longer knows is not ours to change either
         let origins: Vec<Origin> = ids.iter().map(|i| self.item(i).map_or(Origin::Public, |it| it.origin)).collect();
         match policy::change_items(self.read_only(), &origins) {
+            Ok(()) => true,
+            Err(why) => {
+                self.refuse(why, cx);
+                false
+            }
+        }
+    }
+
+    /// Whether the selected items may be cut to the clipboard; says why not, when not.
+    fn may_cut(&mut self, ids: &[ItemId], cx: &mut Context<Self>) -> bool {
+        // an item the model no longer knows is not ours to cut either
+        let origins: Vec<Origin> = ids.iter().map(|i| self.item(i).map_or(Origin::Virtual(rf_core::desktop::virtuals::VirtualKind::ThisPc), |it| it.origin)).collect();
+        match policy::cut_items(self.read_only(), self.is_scratch(), &origins) {
             Ok(()) => true,
             Err(why) => {
                 self.refuse(why, cx);
@@ -238,7 +251,7 @@ impl DesktopView {
 
     pub(super) fn copy_selection(&mut self, kind: Transfer, cx: &mut Context<Self>) {
         let ids = self.selection_ids();
-        if ids.is_empty() || (kind == Transfer::Move && !self.may_change(&ids, cx)) {
+        if ids.is_empty() || (kind == Transfer::Move && !self.may_cut(&ids, cx)) {
             return;
         }
         let paths = self.paths_of(&ids);
@@ -732,7 +745,7 @@ impl DesktopView {
                 let (ctrl, shift, alt) = self.drop_keys();
                 let Some((dest, verdict)) = self.drop_target_folder(target, &sources, ctrl, shift) else { return };
                 // Alt or Ctrl+Shift (issue 862): a shortcut to each item, made in the folder, where a copy would be allowed (never in
-                // the read-only preview or the Public Desktop); a shortcut beside its own item is made, one in the folder it points at
+                // the read-only preview); a shortcut beside its own item is made, one in the folder it points at
                 // (or below it) is not
                 if crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
                     if rf_win::dnd::is_invalid_drop_as(&sources, &dest, Transfer::Copy) {
@@ -755,7 +768,7 @@ impl DesktopView {
                 if rf_win::dnd::is_invalid_drop(&sources, &dest) {
                     return;
                 }
-                // read-only: no; into the Public Desktop: no; the Public Desktop's own files are copied, never moved out
+                // read-only: no; otherwise follows the usual copy-or-move rule (Windows/UAC handles Public Desktop permissions)
                 match verdict {
                     Ok(kind) => crate::workspace::transfer_dropped(cx, kind, sources, dest, |_, _| {}),
                     Err(why) => self.refuse(why, cx),
@@ -873,7 +886,7 @@ struct FolderRules {
 }
 
 /// A program (or a shortcut to one) is started with the files as its arguments. A shortcut to a folder takes them like a folder, by
-/// the same rules (`rules`): never in the read-only preview, never into the Public Desktop, copied out of the Public Desktop. A
+/// the same rules (`rules`): never in the read-only preview. A
 /// program that runs only as administrator is started with Windows' question, as File Explorer does (issue 7234).
 fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx: &mut Context<DesktopView>) {
     enum Outcome {

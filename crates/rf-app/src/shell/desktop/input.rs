@@ -405,7 +405,7 @@ impl DesktopView {
                 self.begin_drag(window, cx);
             }
         }
-        // a drag of icons that can only be moved on the layout (system icons, the Public Desktop's) never turns into the system's file
+        // a drag of icons that can only be moved on the layout (system icons) never turns into the system's file
         // drag: it stays here, and where the button comes up decides the monitor (see `finish_drag`)
         let layout_only = self.drag.as_ref().is_some_and(|d| self.layout_only(&d.ids));
         let Some(d) = &mut self.drag else { return };
@@ -484,11 +484,6 @@ impl DesktopView {
         if paths.is_empty() {
             return;
         }
-        // a drag out can MOVE files, and nothing is moved out of the Public Desktop from here
-        if self.under_public(&paths) {
-            self.refuse(Refusal::NotYours, cx);
-            return;
-        }
         let _ = window;
         let icons = std::mem::take(&mut self.drag_icons);
         let start = d.start;
@@ -562,14 +557,14 @@ impl DesktopView {
         Some(Over { id: id.clone(), accepts: self.accepts_of_item(it) })
     }
 
-    /// Whether these icons can only be moved on the layout, never handed to another program: a system icon has no file, and nothing is
-    /// moved or copied out of the Public Desktop from here. Only in cover mode with more than one monitor, where the other monitors are
-    /// other windows of this very desktop and a drag that leaves the window is a move to that monitor.
+    /// Whether these icons can only be moved on the layout, never handed to another program: a system icon has no file. Only in cover
+    /// mode with more than one monitor, where the other monitors are other windows of this very desktop and a drag that leaves the
+    /// window is a move to that monitor.
     fn layout_only(&self, ids: &[ItemId]) -> bool {
         if self.cover.is_none() || self.backend.as_ref().is_none_or(|b| b.specs.len() < 2) {
             return false;
         }
-        ids.iter().any(|i| self.item(i).is_some_and(|it| it.is_virtual() || it.origin == Origin::Public))
+        ids.iter().any(|i| self.item(i).is_some_and(|it| it.is_virtual()))
     }
 
     /// The icons of `d` put down on monitor `to`: only the layout changes.

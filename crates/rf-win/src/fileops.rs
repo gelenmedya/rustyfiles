@@ -221,6 +221,24 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path) -> anyhow:
     transfer_through_engine(kind, sources, dest_dir, flags, quiet_tracker())
 }
 
+/// Extra flags for the retry pass of a move after the quiet (`FOF_NOERRORUI`) pass failed, and for direct transfers
+/// (copies, or moves without an `in_use` callback): ensures Windows shows the UAC elevation prompt even when
+/// `FOF_SILENT` or `FOF_NOCONFIRMATION` is set.
+const ELEVATION_FLAGS: u32 = FOFX_SHOWELEVATIONPROMPT.0;
+
+fn run_transfer_passes(
+    kind: Transfer,
+    sources: &[PathBuf],
+    tracker: Arc<Tracker>,
+    run: impl Fn(&[PathBuf], u32, Arc<Tracker>) -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    // (a copy leaves its sources where they are, so what is left to do cannot be told from them: copies as before)
+    match kind {
+        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, ELEVATION_FLAGS, tracker, run),
+        _ => run(sources, ELEVATION_FLAGS, tracker),
+    }
+}
+
 /// The engine part of every transfer: `flags` as the caller wants them, `tracker` the one the sink reports to.
 fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, flags: u32, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
     let op_kind = if kind == Transfer::Copy { Op::Copy } else { Op::Move };
@@ -250,11 +268,7 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
             perform_tracked(&op, tracker, life)
         })
     };
-    // (a copy leaves its sources where they are, so what is left to do cannot be told from them: copies as before)
-    match kind {
-        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, 0, tracker, run),
-        _ => run(sources, 0, tracker),
-    }
+    run_transfer_passes(kind, sources, tracker, run)
 }
 
 /// The card's Pause and Stop while the items are still being looked up, before the engine runs and its sink can hear them
@@ -1625,6 +1639,52 @@ mod tests {
         assert!(declined(COPYENGINE_E_USER_CANCELLED));
         assert!(!declined(HRESULT(0x80070020_u32 as i32))); // a sharing violation: another program has the item
         assert!(!declined(HRESULT(0x80070005_u32 as i32))); // access denied: the elevation prompt is for it
+    }
+
+    #[test]
+    fn move_elevation_retry_enables_uac_prompt_and_drops_noerrorui() {
+        let file = std::env::temp_dir().join(format!("rf-move-uac-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let seen = std::sync::Mutex::new(Vec::<u32>::new());
+        let mut t = Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false)));
+        t.in_use = Some(Box::new(|_, _| false));
+        let r = run_transfer_passes(Transfer::Move, std::slice::from_ref(&file), Arc::new(t), |items, extra, t| {
+            let mut s = seen.lock().unwrap();
+            s.push(extra);
+            if s.len() == 1 {
+                t.failures.lock().unwrap().push((COPYENGINE_E_ACCESS_DENIED_SRC, Some(items[0].clone())));
+                return Ok(false);
+            }
+            Ok(true)
+        });
+        std::fs::remove_file(&file).unwrap();
+        assert!(r.unwrap());
+        let passes = seen.into_inner().unwrap();
+        assert_eq!(passes.len(), 2, "quiet pass should retry once with elevation flags");
+        assert_ne!(passes[0] & FOF_NOERRORUI.0 as u32, 0, "first pass runs with FOF_NOERRORUI");
+        assert_eq!(passes[1] & FOF_NOERRORUI.0 as u32, 0, "retry pass omits FOF_NOERRORUI");
+        assert_ne!(passes[1] & FOFX_SHOWELEVATIONPROMPT.0, 0, "retry pass requests UAC elevation prompt");
+    }
+
+    #[test]
+    fn direct_copy_and_leftover_move_enable_uac_elevation_prompt() {
+        let file = PathBuf::from(r"C:\Users\Public\Desktop\sample.lnk");
+        for (kind, with_in_use) in [(Transfer::Copy, true), (Transfer::Copy, false), (Transfer::Move, false)] {
+            let seen = std::sync::Mutex::new(Vec::<u32>::new());
+            let mut t = Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false)));
+            if with_in_use {
+                t.in_use = Some(Box::new(|_, _| false));
+            }
+            let r = run_transfer_passes(kind, std::slice::from_ref(&file), Arc::new(t), |_, extra, _| {
+                seen.lock().unwrap().push(extra);
+                Ok(true)
+            });
+            assert!(r.unwrap());
+            let passes = seen.into_inner().unwrap();
+            assert_eq!(passes.len(), 1, "{kind:?} (in_use={with_in_use}) runs directly in one pass");
+            assert_eq!(passes[0] & FOF_NOERRORUI.0 as u32, 0, "direct pass omits FOF_NOERRORUI");
+            assert_ne!(passes[0] & FOFX_SHOWELEVATIONPROMPT.0, 0, "direct pass requests UAC elevation prompt");
+        }
     }
 
     #[test]

@@ -5,9 +5,9 @@
 //!
 //! * the READ-ONLY preview (the real Desktop without `--writable`, and any request for a scratch folder that could not be used) never
 //!   changes, creates, moves in or deletes a file. Moving an icon to another cell is not here: that changes our own layout file only;
-//! * the Public Desktop and the virtual items (This PC, the Recycle Bin ...) are never changed or written into from here, in any mode
-//!   (changing the Public folder asks for administrator rights, which this program never triggers);
-//! * files that come from the Public Desktop are copied, never moved out of it.
+//! * virtual items (This PC, the Recycle Bin ...) are never changed or written into from here, in any mode;
+//! * Public Desktop items can be cut, moved, or deleted (Windows asks for administrator rights when needed); Rename and Properties
+//!   stay locked for shared items.
 
 use std::path::Path;
 
@@ -18,18 +18,31 @@ use rf_win::fileops::Transfer;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     ReadOnly,
-    /// A Public Desktop item, a virtual item, or a target in the Public Desktop.
+    /// A virtual item, or a Public Desktop item when the operation does not change shared items.
     NotYours,
     /// A scratch (test) desktop shows the user's REAL Recycle Bin; emptying it from there is not done.
     RealBin,
 }
 
-/// The items themselves change (cut, delete, rename, their properties): every one of them must be the user's own file.
+/// The items themselves change (rename, their properties): every one of them must be the user's own file.
 pub fn change_items(read_only: bool, origins: &[Origin]) -> Result<(), Refusal> {
     if read_only {
         return Err(Refusal::ReadOnly);
     }
     if origins.iter().any(|o| *o != Origin::User) {
+        return Err(Refusal::NotYours);
+    }
+    Ok(())
+}
+
+/// Cutting items to the clipboard: the user's own files and Public Desktop items (Windows asks for administrator rights on paste if
+/// needed). Never virtual items (This PC, the Recycle Bin), and never Public Desktop items from a scratch desktop.
+pub fn cut_items(read_only: bool, scratch: bool, origins: &[Origin]) -> Result<(), Refusal> {
+    if read_only {
+        return Err(Refusal::ReadOnly);
+    }
+    let shared = origins.contains(&Origin::Public);
+    if origins.iter().any(|o| !matches!(o, Origin::User | Origin::Public)) || (shared && scratch) {
         return Err(Refusal::NotYours);
     }
     Ok(())
@@ -74,19 +87,15 @@ pub fn add_to_desktop(read_only: bool) -> Result<(), Refusal> {
     if read_only { Err(Refusal::ReadOnly) } else { Ok(()) }
 }
 
-/// Files are handed to a folder (an item of the desktop, or the folder a shortcut points at): `sources_public` when any of them
-/// comes from the Public Desktop, `dest_public` when the folder is in it. `default` is the usual copy-or-move rule.
-pub fn into_folder(read_only: bool, sources_public: bool, dest_public: bool, default: Transfer) -> Result<Transfer, Refusal> {
+/// Files are handed to a folder (an item of the desktop, or the folder a shortcut points at): `default` is the usual copy-or-move
+/// rule. Public Desktop sources and destination folders follow the same rule as Explorer and let Windows/UAC decide permissions.
+pub fn into_folder(read_only: bool, _sources_public: bool, _dest_public: bool, default: Transfer) -> Result<Transfer, Refusal> {
     add_to_desktop(read_only)?;
-    if dest_public {
-        return Err(Refusal::NotYours);
-    }
-    Ok(if sources_public { Transfer::Copy } else { default })
+    Ok(default)
 }
 
-/// Shortcuts to files are made in a folder (Alt or Ctrl+Shift held at the drop, issue 862): wherever a copy would be allowed, since
-/// nothing of the items themselves changes, so also for items of the Public Desktop; never in the read-only preview or in a folder of
-/// the Public Desktop.
+/// Shortcuts to files are made in a folder (Alt or Ctrl+Shift held at the drop, issue 862): wherever a copy would be allowed, never
+/// in the read-only preview.
 pub fn links_into_folder(read_only: bool, dest_public: bool) -> Result<(), Refusal> {
     into_folder(read_only, false, dest_public, Transfer::Copy).map(|_| ())
 }
@@ -171,15 +180,29 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_takes_files_only_when_writable_and_never_in_the_public_desktop() {
+    fn public_desktop_items_can_be_cut_but_virtual_items_and_scratch_shared_cannot() {
+        assert_eq!(cut_items(false, false, &[Origin::User]), Ok(()));
+        assert_eq!(cut_items(false, false, &[Origin::Public]), Ok(()));
+        assert_eq!(cut_items(false, false, &[Origin::User, Origin::Public]), Ok(()));
+        assert_eq!(cut_items(false, false, &[VIRT]), Err(Refusal::NotYours));
+        assert_eq!(cut_items(false, false, &[Origin::Public, VIRT]), Err(Refusal::NotYours));
+        assert_eq!(cut_items(true, false, &[Origin::User]), Err(Refusal::ReadOnly));
+        assert_eq!(cut_items(true, false, &[Origin::Public]), Err(Refusal::ReadOnly), "read-only wins over other checks");
+        assert_eq!(cut_items(false, true, &[Origin::User]), Ok(()));
+        assert_eq!(cut_items(false, true, &[Origin::Public]), Err(Refusal::NotYours), "scratch desktop never cuts real Public Desktop items");
+        assert_eq!(cut_items(true, true, &[Origin::Public]), Err(Refusal::ReadOnly));
+    }
+
+    #[test]
+    fn a_folder_takes_files_when_writable_including_public_desktop_items_and_folders() {
         for default in [Transfer::Copy, Transfer::Move] {
-            assert_eq!(into_folder(false, false, false, default), Ok(default));
-            assert_eq!(into_folder(true, false, false, default), Err(Refusal::ReadOnly));
-            assert_eq!(into_folder(false, false, true, default), Err(Refusal::NotYours), "a folder of the Public Desktop is not written into");
+            for sources_public in [false, true] {
+                for dest_public in [false, true] {
+                    assert_eq!(into_folder(false, sources_public, dest_public, default), Ok(default));
+                    assert_eq!(into_folder(true, sources_public, dest_public, default), Err(Refusal::ReadOnly));
+                }
+            }
         }
-        // files from the Public Desktop are copied even when the usual rule says move
-        assert_eq!(into_folder(false, true, false, Transfer::Move), Ok(Transfer::Copy));
-        assert_eq!(into_folder(true, true, false, Transfer::Move), Err(Refusal::ReadOnly));
     }
 
     /// The route that was open before: a shortcut that points at a folder is such a folder, so it follows the same function. The
@@ -196,7 +219,7 @@ mod tests {
     fn shortcuts_go_into_a_folder_wherever_a_copy_could() {
         assert_eq!(links_into_folder(false, false), Ok(()));
         assert_eq!(links_into_folder(true, false), Err(Refusal::ReadOnly));
-        assert_eq!(links_into_folder(false, true), Err(Refusal::NotYours), "nothing is written into the Public Desktop");
+        assert_eq!(links_into_folder(false, true), Ok(()));
         assert_eq!(links_into_folder(true, true), Err(Refusal::ReadOnly), "read-only is what the status line says first");
     }
 

@@ -1494,11 +1494,11 @@ impl DesktopView {
     }
 
     /// Whether files dropped on this item would be taken by it (so that it is lit while they are over it).
-    fn takes_files(&self, it: &DesktopItem, accepts: Accepts) -> bool {
+    fn takes_files(&self, _it: &DesktopItem, accepts: Accepts) -> bool {
         match accepts {
             Accepts::Nothing => false,
             Accepts::Program => true,
-            Accepts::Folder | Accepts::RecycleBin => !self.read_only() && it.origin != Origin::Public,
+            Accepts::Folder | Accepts::RecycleBin => !self.read_only(),
         }
     }
 
