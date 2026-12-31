@@ -241,7 +241,7 @@
     {
       "id": "rustyisland",
       "name": "rustyisland",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "license": "MIT",
       "by": "community",
       "author": "CHEYCKIT",
@@ -250,9 +250,9 @@
       "icon": "https://raw.githubusercontent.com/CHEYCKIT/rustyisland/main/assets/rustyisland.svg",
       "files": {
         "x64": {
-          "url": "https://github.com/CHEYCKIT/rustyisland/releases/download/v1.0.4/rustyisland-1.0.4-x64.zip",
-          "sha256": "ef7a5af0280e0499ebc74f14847380c0f60fa6e8925a65dbb2c662d59f71125f",
-          "size": 7245691
+          "url": "https://github.com/CHEYCKIT/rustyisland/releases/download/v1.0.5/rustyisland-1.0.5-x64.zip",
+          "sha256": "04280714283f8832b6723e35f2e153f84b3ee9da67287d6c47cd8517a2087bb6",
+          "size": 7250074
         }
       },
       "summary": "A notch at the top of the screen: Windows notifications, music controls and a clipboard history",
@@ -814,7 +814,7 @@
     {
       "id": "obriva",
       "name": "Obriva",
-      "version": "0.2.0",
+      "version": "0.2.7",
       "license": "MIT",
       "by": "community",
       "author": "ItsJhonAlex",
@@ -822,13 +822,13 @@
       "source": "https://github.com/ItsJhonAlex/Obriva",
       "files": {
         "x64": {
-          "url": "https://github.com/ItsJhonAlex/Obriva/releases/download/v0.2.0/obriva-windows-x64.zip",
-          "sha256": "7ebadd88ff57701320b4d78bab5abf19b6a6ef24f6f5922eb825dc02a8d2da39",
-          "size": 6465080
+          "url": "https://github.com/ItsJhonAlex/Obriva/releases/download/v0.2.7/obriva-windows-x64.zip",
+          "sha256": "96b6afdcdf93e15c80a1869ad7824194cf153cea4e720cb65d88f8a13163e973",
+          "size": 6457696
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://github.com/ItsJhonAlex/Obriva/releases/download/v0.2.0/obriva.png",
+      "icon": "https://github.com/ItsJhonAlex/Obriva/releases/download/v0.2.7/obriva.png",
       "summary": "A local planner for tasks, projects, Kanban boards, a calendar and appointments, with reminders.",
       "description": "Obriva is a personal planner that keeps everything in a local SQLite database on your PC. Organize your work into spaces and projects, and view each project as a checklist or a Kanban board. Tasks can have priorities, due dates, tags, subtasks and repetition. Today shows what is overdue and what is coming up, the monthly calendar shows your tasks and timed appointments, and Windows notifications remind you before each appointment. Ctrl+K searches everything and runs commands, and Ctrl+Z undoes changes. It follows the rustyfiles look: theme, colours, accent, font, text size, language and window material. It saves a backup every day, and you can optionally let an assistant such as Cursor or Claude work with your data through MCP. It sends nothing over the network.",
       "usage": "Install it, then Open it. Create a space, add a project, and add tasks with Ctrl+N. Switch between Checklist and Kanban, or open Today (Ctrl+Shift+T) and Calendar (Ctrl+Shift+C). Settings (Ctrl+,) holds the language, theme, backups and assistant access. Data stays in %APPDATA%\\Obriva.",
@@ -1464,23 +1464,24 @@
     {
       "id": "rustyviewer",
       "name": "rustyviewer",
-      "version": "0.2.4",
+      "version": "0.3.5",
       "license": "MIT",
       "source": "https://github.com/imczars-exe/rustyviewer",
       "by": "community",
       "author": "imczars-exe",
       "experimental": true,
+      "uninstall": "--uninstall",
       "files": {
         "x64": {
-          "url": "https://github.com/imczars-exe/rustyviewer/releases/download/v0.2.4/rustyviewer-0.2.4-x64.zip",
-          "sha256": "f1cc441d27d134b4e7d147db828e5bddc644d366eb91a69f04f69dcd10be8daf",
-          "size": 312675
+          "url": "https://github.com/imczars-exe/rustyviewer/releases/download/v0.3.5/rustyviewer-0.3.5-x64.zip",
+          "sha256": "0443f1d69ba97d3229d0c3e778c0ba7aedb444607ab017419cddea5d846d4488",
+          "size": 2067150
         }
       },
-      "icon": "https://raw.githubusercontent.com/imczars-exe/rustyviewer/v0.2.4/assets/icono.png",
+      "icon": "https://raw.githubusercontent.com/imczars-exe/rustyviewer/v0.3.5/assets/icono.png",
       "summary": "A small, fast photo and video viewer",
-      "description": "Opens JPG, PNG, GIF, WebP, BMP, MP4, MKV, MOV, AVI and WebM with the codecs in Windows and follows the live appearance. Crops a photo and saves the copy where you choose. Moves a file to the Recycle Bin when you press Delete and confirm. No network requests, no settings, no registry changes. 10-bit H.264 and MKV with AC3 audio do not open.",
-      "usage": "Open it to browse your Pictures folder, or drop a file on the window. Removing it leaves nothing behind.",
+      "description": "Opens JPG, PNG, GIF, WebP, AVIF, BMP, HEIC, TIFF, ICO, JPEG XL, MP4, MKV, MOV, AVI and WebM and follows the live appearance. Some formats need Microsoft's free extensions. Crops, rotates, renames and shares. Delete moves the file to the Recycle Bin at once. No network requests of its own. Keeps volume and full screen in its own data folder and writes to the registry only if you register it as a viewer. 10-bit H.264 and MKV with AC3 audio do not open.",
+      "usage": "Open it to browse your Pictures folder, or drop a file on the window. Removing it deletes its registry entries and its data folder.",
       "locales": {
         "es-419": {
           "summary": "Visor de fotos y videos pequeño y rápido"
@@ -1490,46 +1491,39 @@
         },
         "fr-FR": {
           "summary": "Une petite visionneuse rapide de photos et de vidéos",
-          "description": "Ouvre les fichiers JPG, PNG, GIF, WebP, BMP, MP4, MKV, MOV, AVI et WebM avec les codecs de Windows et suit l’apparence en direct. Aucune requête réseau, aucun paramètre, aucune modification du Registre. Les vidéos H.264 10 bits et les fichiers MKV avec audio AC3 ne s’ouvrent pas.",
-          "usage": "Ouvrez-la pour parcourir votre dossier Images, ou déposez un fichier sur la fenêtre. La supprimer ne laisse rien derrière elle."
+          "description": "Ouvre les fichiers JPG, PNG, GIF, WebP, AVIF, BMP, HEIC, TIFF, ICO, JPEG XL, MP4, MKV, MOV, AVI et WebM et suit l’apparence en direct. Certains formats demandent les extensions gratuites de Microsoft. Recadre, pivote, renomme et partage. Suppr envoie aussitôt le fichier à la Corbeille. Aucune requête réseau de sa part. Garde le volume et le plein écran dans son propre dossier de données et n’écrit dans le Registre que si vous l’enregistrez comme visionneuse. Les vidéos H.264 10 bits et les fichiers MKV avec audio AC3 ne s’ouvrent pas.",
+          "usage": "Ouvrez-la pour parcourir votre dossier Images, ou déposez un fichier sur la fenêtre. La supprimer efface ses entrées du Registre et son dossier de données."
         }
       }
     },
     {
       "id": "toolbx-plus",
-      "name": "toolbx+",
-      "version": "0.6.0",
+      "name": "hasp",
+      "version": "0.7.1",
       "license": "MIT",
       "by": "community",
       "author": "UCursor",
       "experimental": true,
-      "source": "https://github.com/UCursor/toolbx-plus",
+      "source": "https://github.com/UCursor/hasp",
       "files": {
         "x64": {
-          "url": "https://github.com/UCursor/toolbx-plus/releases/download/v0.6.0/toolbx-plus-0.6.0-x64.zip",
-          "sha256": "c36ac7156395198ffdd75765163cb703092ce74e72b8fe2024b097e67bc66123",
-          "size": 536291
+          "url": "https://github.com/UCursor/hasp/releases/download/v0.7.1/toolbx-plus-x64.zip",
+          "sha256": "aed3881c9c065c4aef4a87fc28ca5ef57ef3563db10470df8946fd5ada44d45b",
+          "size": 509138
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/toolbx-plus-256.png",
-      "summary": "Offline color picker, UI-wrapping screen ruler, smooth screen zoom, hold-key shortcut guide, and app launcher for rustyfiles.",
-      "description": "A fast, lightweight, 100% offline native Rust utility add-on for rustyfiles. Includes an exact 1:1 color picker with wheel zoom and format cycling, a UI Automation screen ruler that wraps elements and measures point-to-point distances, smooth fixed-point bilinear whole-screen zoom, a translucent Ctrl/Alt hold shortcut guide showing Windows and toolbx+ shortcuts, and a searchable Start Menu app launcher with real icons. Follows rustyfiles' look.json live (Dark, Light, Black, Mica, Acrylic, Glass, accent, and font) with zero network calls, zero telemetry, and no WebView runtime.",
-      "usage": "Install it and open it from rustyfiles or the tray icon. Defaults: Alt+Q Color Picker, Alt+W Screen Ruler, Alt+E Screen Zoom, Alt+D App Launcher. Every shortcut can be rebound or turned off individually. Hold Ctrl or Alt without moving the mouse to view the shortcut guide; moving the mouse cancels it immediately. --uninstall removes the start-with-Windows entry and Start Menu shortcut; add --purge to remove saved data.",
+      "icon": "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/toolbx-plus-256.png",
+      "summary": "Fast, offline utility tools for designers and AI workflows: color picker, ruler, screen zoom, element pin, shortcut guide, and app launcher.",
+      "description": "hasp (formerly toolbx+) is a fast, 100% offline native Rust utility suite for designers and AI workflows. Includes an exact color picker, UI-wrapping screen ruler, smooth whole-screen bilinear zoom, Element Pin (multi-select UI controls with PNG crops and AI-readable uimap/1 text maps saved under %LOCALAPPDATA%\\toolbx-plus\\pins by default), a translucent Ctrl/Alt hold shortcut guide, and a searchable Start Menu app launcher. Uses a local Ctrl/Alt key hook (WH_KEYBOARD_LL) only for the hold-key shortcut guide and while the color picker is open; it stores no keys and sends nothing. Follows rustyfiles' look.json live with zero network calls, zero telemetry, and no WebView runtime.",
+      "usage": "Install it and open it from rustyfiles or the tray icon. Defaults: Alt+Q Color Picker, Alt+W Ruler, Alt+E Screen Zoom, Alt+X Element Pin, Alt+D App Launcher. Every shortcut can be rebound or turned off individually. Hold Ctrl or Alt without moving the mouse to view shortcuts. In Element Pin, click controls to pin, press N for a note, Ctrl+C or Enter to copy, or Esc / shake / triple-click for the white cancel bubble.",
       "screenshots": [
-        "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/screenshots/onboarding.png",
-        "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/screenshots/tools.png",
-        "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/screenshots/picker.png",
-        "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/screenshots/appearance.png",
-        "https://raw.githubusercontent.com/UCursor/toolbx-plus/v0.6.0/assets/screenshots/shortcuts.png"
-      ],
-      "locales": {
-        "fr-FR": {
-          "summary": "Pipette à couleurs hors ligne, règle d’écran qui entoure les éléments d’interface, zoom fluide de l’écran, guide des raccourcis par maintien d’une touche et lanceur d’applications pour rustyfiles.",
-          "description": "Un module complémentaire utilitaire natif en Rust, rapide, léger et 100 % hors ligne, pour rustyfiles. Il comprend une pipette à couleurs exacte au pixel près (1:1) avec zoom à la molette et changement de format, une règle d’écran basée sur UI Automation qui entoure les éléments et mesure les distances d’un point à un autre, un zoom fluide de tout l’écran par interpolation bilinéaire en virgule fixe, un guide des raccourcis translucide affiché en maintenant Ctrl ou Alt, qui présente les raccourcis de Windows et de toolbx+, et un lanceur d’applications du menu Démarrer avec recherche et vraies icônes. Suit en direct le fichier look.json de rustyfiles (sombre, clair, noir, Mica, Acrylic, Glass, couleur d’accentuation et police), sans aucun appel réseau, sans télémétrie et sans environnement d’exécution WebView.",
-          "usage": "Installez-le et ouvrez-le depuis rustyfiles ou l’icône de la zone de notification. Raccourcis par défaut : Alt+Q pipette à couleurs, Alt+W règle d’écran, Alt+E zoom de l’écran, Alt+D lanceur d’applications. Chaque raccourci peut être réattribué ou désactivé individuellement. Maintenez Ctrl ou Alt sans bouger la souris pour voir le guide des raccourcis ; bouger la souris l’annule immédiatement. --uninstall supprime l’entrée de lancement avec Windows et le raccourci du menu Démarrer ; ajoutez --purge pour supprimer les données enregistrées."
-        }
-      }
+        "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/screenshots/onboarding.png",
+        "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/screenshots/tools.png",
+        "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/screenshots/picker.png",
+        "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/screenshots/appearance.png",
+        "https://raw.githubusercontent.com/UCursor/hasp/v0.7.1/assets/screenshots/shortcuts.png"
+      ]
     },
     {
       "id": "rustyfiles-traffic-monitor",
@@ -1628,6 +1622,98 @@
         }
       },
       "screenshots": []
+    },
+    {
+      "id": "cmfbuds",
+      "name": "CMF Buds",
+      "version": "0.1.2",
+      "license": "MIT",
+      "source": "https://github.com/D1verlin/cmfbuds",
+      "by": "community",
+      "author": "D1verlin",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/D1verlin/cmfbuds/releases/download/v0.1.2/cmfbuds-0.1.2-x64.zip",
+          "sha256": "0247190f74a4c307755d603556d26dc8c257cb6dbe182fb2f1f57b86e17be3cd",
+          "size": 310275
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/icon-v2.svg",
+      "summary": "Battery levels and noise control for CMF Buds Pro 2 and Nothing Ear right in the rustyfiles Dock.",
+      "description": "See the battery of your left earbud, right earbud and charging case right in the rustyfiles Dock (or on the Windows taskbar when the Dock is off), and switch between ANC, Transparent and Off from a compact flyout.\n\nThe widget follows rustyfiles' theme, accent colour, font, text size and language (19 languages) while it runs, and hides automatically when a fullscreen app or a Dock panel opens over it. Everything talks directly to your paired earbuds over local Bluetooth: nothing is sent over the network. Settings stay in %APPDATA%\\cmfbuds\\settings.toml; starting with Windows is off by default and removed when you uninstall.",
+      "usage": "Press Open to show the battery widget in the Dock. Left-click it (or press Open again) to open the battery and noise control flyout. Right-click it to pick the Dock side (left or right), hide when disconnected, show or hide the case battery, or turn on starting with Windows. Removing the add-on stops it and clears the startup entry while keeping your settings in %APPDATA%\\cmfbuds.",
+      "locales": {
+        "ru-RU": {
+          "summary": "Заряд батареи и управление шумоподавлением для CMF Buds Pro 2 и Nothing Ear прямо в rustyfiles Dock.",
+          "description": "Показывает заряд левого и правого наушника, а также кейса прямо в rustyfiles Dock (или на панели задач Windows, если док выключен). По клику открывает компактную панель в стиле rustyfiles для переключения режимов шумоподавления: Активное, Прозрачность и Выкл.\n\nВиджет автоматически подстраивается под тему, акцент, шрифт, масштаб текста и язык rustyfiles (19 языков) и сам прячется под полноэкранными окнами или открытыми панелями дока. Связь с наушниками идёт напрямую по локальному Bluetooth, без сетевых запросов. Настройки хранятся в %APPDATA%\\cmfbuds\\settings.toml; автозапуск выключен по умолчанию и удаляется при удалении аддона.",
+          "usage": "Нажмите «Открыть», чтобы виджет появился в доке. ЛКМ по виджету (или повторное нажатие «Открыть») открывает панель заряда и шумоподавления. ПКМ открывает настройки: сторона дока (слева или справа), отображение кейса, скрытие при отключении и автозапуск с Windows. При удалении процесс останавливается, автозапуск очищается, а настройки остаются в %APPDATA%\\cmfbuds."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-dark.png",
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-light.png"
+      ]
+    },
+    {
+      "id": "lucid-text",
+      "name": "LUCID-TEXT",
+      "version": "0.18.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "SimplementJohn",
+      "experimental": true,
+      "source": "https://github.com/SimplementJohn/LUCID-TEXT",
+      "files": {
+        "x64": {
+          "url": "https://github.com/SimplementJohn/LUCID-TEXT/releases/download/v0.18.0/lucid-text-0.18.0-addon-x64.zip",
+          "sha256": "80ccb3deee10c04661dda5d885ae58c7f097ce3b515657d9148668ca5d837cec",
+          "size": 24216851
+        },
+        "arm64": {
+          "url": "https://github.com/SimplementJohn/LUCID-TEXT/releases/download/v0.18.0/lucid-text-0.18.0-addon-arm64.zip",
+          "sha256": "e00044bb7c66a9d070b8fe915c334ab3b5b26c91b3aeb80fe1dc65f2743540b0",
+          "size": 22873297
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/SimplementJohn/LUCID-TEXT/v0.18.0/crates/app/assets/icon/lucid-text-256.png",
+      "summary": "A very fast text editor and .drawio, .pdf and .docx viewer, also for Markdown, JSON and pictures",
+      "description": "LUCID-TEXT is a small text editor with tabs, code colours, several carets, and search and replace with regular expressions. It shows Markdown beside the text, JSON as a table, and draw.io, SVG, Word (.docx), PDF and picture files as what they are; Word, PDF and picture files are only read, and a GIF plays. Ctrl+F searches wherever there are words, and Ctrl+P prints on Windows, always on white. Texts save themselves and a text without a place is kept as a draft; both can be turned off. It takes rustyfiles' theme, colours, accent, font, text size, language and window material and follows them while it runs. Mica, Mica Alt, Acrylic and HyperGlass show behind the bars, HyperGlass with rustyfiles' own glass and its settings, and the text always has a solid ground. For HyperGlass it reads the screen behind its window; that picture stays in memory. It opens no connection by itself: no telemetry, no account, and as an add-on no update check. A link you click opens in your browser. It changes nothing in the registry. The program is not signed and still young.",
+      "usage": "Install it and press Open, then open files with Ctrl+O or drop them on the window. Ctrl+Shift+M shows the preview. Ctrl+, opens the settings, where each kind of file has its own way to open. View > Theme has other themes than rustyfiles' look, and the globe at the bottom right has the languages. Settings, recent files, kept tabs and drafts are in %APPDATA%\\Lucid Text, as plain text, and stay when you remove it. A LUCID-TEXT installed on its own shares them. Remove closes an open window first and asks about what is not saved.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/SimplementJohn/LUCID-TEXT/v0.18.0/docs/images/hero.webp",
+        "https://raw.githubusercontent.com/SimplementJohn/LUCID-TEXT/v0.18.0/docs/images/glass.webp",
+        "https://raw.githubusercontent.com/SimplementJohn/LUCID-TEXT/v0.18.0/docs/images/themes.webp",
+        "https://raw.githubusercontent.com/SimplementJohn/LUCID-TEXT/v0.18.0/docs/images/docx.webp"
+      ]
+    },
+    {
+      "id": "rustyicons",
+      "name": "Rusty Icons",
+      "version": "0.5.1",
+      "license": "MIT",
+      "source": "https://github.com/MrRealORG/rustyicons",
+      "by": "community",
+      "author": "MrRealORG",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/MrRealORG/rustyicons/releases/download/v0.5.1/rustyicons-0.5.1-x64.zip",
+          "sha256": "15fa6302bc12e328eae47530c179ac51a44153f3f4ef7c38eb3fd72c3bd27488",
+          "size": 2711118
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.5.1/logo.svg",
+      "summary": "Choose which icons to change in rustyfiles and Windows Explorer.",
+      "description": "Browse icon packs or use your own images. The gallery loads previews from Pling. Refresh contacts GNOME Look and KDE Look. Apply downloads a selected online pack from the store or its file hosts and mirrors, including DigitalOcean Spaces, GitHub, GitLab and OpenCode. Your images stay on this PC. Apply installs the RustyIcons theme and can change desktop.ini and folder attributes for five personal folders and your Explorer settings for This PC and the Recycle Bin. HyperGlass processes the desktop locally and may hide the window from screen captures.",
+      "usage": "Open All icons, choose what to change and click Apply on a pack. In Appearance, choose RustyIcons under File and folder icons once. Restore and removal undo Explorer changes and remove the generated theme. Choose Windows to switch back in rustyfiles. Your library, cached packs, backups and WebView2 data remain in %LOCALAPPDATA%\\RustyIcons.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.5.1/Explore.png",
+        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.5.1/Guide.png"
+      ]
     },
     {
       "id": "rondell-light",

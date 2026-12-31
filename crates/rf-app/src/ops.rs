@@ -1292,6 +1292,7 @@ impl FolderView {
 
     /// Deletes the selection, asking first per Settings → "Confirm before deleting".
     pub fn delete_selected(&mut self, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_slow_click();
         #[cfg(windows)]
         if self.location().cloud_address().is_some() {
             let Some(target) = self.cloud_target() else { return };

@@ -2152,10 +2152,7 @@ pub fn main() {
         Some(Location::RecycleBin) => "shell:RecycleBinFolder".to_string(),
         Some(Location::Shell { parsing, .. }) => format!("{}{parsing}", workspace::SHELL_PREFIX),
         // a search link goes on to the running window as a search link
-        Some(Location::Search { root, query }) => {
-            let enc = |s: &str| s.replace('%', "%25").replace('&', "%26");
-            format!("search-ms:query={}&crumb=location:{}", enc(query), enc(&root.to_string_lossy()))
-        }
+        Some(Location::Search { root, query }) => Location::search_ms_link(root, query),
         _ => String::new(),
     };
     // RUSTYFILES_MULTI_INSTANCE=1 skips forwarding (automated tests run several copies).

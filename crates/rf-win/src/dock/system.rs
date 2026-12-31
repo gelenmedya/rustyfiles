@@ -984,7 +984,7 @@ unsafe fn apply_reservation(hwnd: windows::Win32::Foundation::HWND, ctx: &mut Ct
     if want.is_none() {
         ctx.register_tries = 0;
     }
-    ctx.band_deferred = waits_for_fullscreen(ctx.band.registered(), want.is_some(), super::fullscreen::on_primary());
+    ctx.band_deferred = waits_for_fullscreen(ctx.band.registered(), want.is_some(), super::fullscreen::on_primary() || super::fullscreen::game_is_starting());
     if ctx.band_deferred {
         return;
     }
@@ -1514,7 +1514,9 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                         crate::workfit::front_window();
                         if ctx.band_deferred && !ctx.fullscreen.load(Ordering::Relaxed) {
                             apply_reservation(hwnd, ctx);
-                            schedule_layout(ctx);
+                            if !ctx.band_deferred {
+                                schedule_layout(ctx);
+                            }
                         }
                         ctx.ticks = ctx.ticks.wrapping_add(1);
                         // every 2 s: a DPI change does not always come with a message to a window that is not shown

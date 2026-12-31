@@ -2561,6 +2561,9 @@ pub struct FolderView {
     reselect_many: Option<(Vec<String>, Instant)>,
     /// Begin inline rename on the next render (needs a Window).
     pending_rename: bool,
+    /// The tab came back from the last session and has not been listed yet: a folder that was deleted meanwhile is left for the nearest
+    /// one above it (issue 8715).
+    pub(crate) from_session: bool,
     /// Shown by the Open/Save dialog: opening a file picks it instead.
     picking: bool,
     picker_links: picker_links::Targets,
@@ -3188,6 +3191,7 @@ impl FolderView {
             rename_after_load: false,
             reselect_many: None,
             pending_rename: false,
+            from_session: false,
             picking: false,
             picker_links: Default::default(),
             query_by_filter: false,
@@ -5920,7 +5924,11 @@ impl FolderView {
                     };
                     #[cfg(not(target_os = "linux"))]
                     let told = false;
+                    let from_session = std::mem::take(&mut self.from_session);
                     if let Err(e) = r && !told {
+                        if from_session && folder_is_gone(&e) {
+                            self.leave_for_the_folder_above(cx);
+                        }
                         if self.location().cloud_address().is_some() {
                             self.error = Some(e);
                         } else if let Some(rest) = e.strip_prefix(crate::archive_view::PASSWORD_MARK) {
@@ -9889,6 +9897,30 @@ impl FolderView {
         }
     }
 
+    /// The tab of the last session shows a folder that is no longer there: the nearest folder above it that is comes in its place, as it
+    /// does when a folder is deleted while it is shown (issue 8715). With none (its drive is not connected) the tab stays as it is.
+    fn leave_for_the_folder_above(&mut self, cx: &mut Context<Self>) {
+        let Some(gone) = self.location().path().map(Path::to_path_buf) else { return };
+        cx.spawn(async move |this, cx| {
+            let at = gone.clone();
+            let above = cx.background_spawn(async move { folder_above_that_is_there(&at) }).await;
+            let Some(above) = above else { return };
+            let _ = this.update(cx, |v, cx| {
+                if v.location().path() == Some(gone.as_path()) {
+                    v.navigate(Location::Path(above), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A delete was asked for while a second click was still waiting to become a rename: it must not. The rename box opened under the
+    /// delete question, took the keyboard and got the letters typed for the question (issue 8703).
+    pub(crate) fn forget_slow_click(&mut self) {
+        self.slow_click = None;
+        self.pending_rename = false;
+    }
+
     fn arm_slow_click(&mut self, ei: u32, cx: &mut Context<Self>) {
         self.slow_click_serial += 1;
         let serial = self.slow_click_serial;
@@ -13704,8 +13736,11 @@ impl FolderView {
                     .child({
                         let me = cx.entity().downgrade();
                         canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, cx| {
+                            // WHY a hitbox for the wheel, the pinch and the swipe below, and not `bounds`: what lies over the list keeps
+                            // the mouse from it with `.occlude()`, which only a hitbox knows of. Ctrl and the wheel changed the view of
+                            // the folder behind an open dialog (issue 8698).
+                            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal).id,
+                            move |bounds, list, window, cx| {
                                 // Follow a held press even when its first move lands over the preview pane, sidebar or outside
                                 // the window. A list-only listener missed that move, leaving the file selected but never dragged.
                                 let view = me.clone();
@@ -13770,8 +13805,8 @@ impl FolderView {
                                 // list changes nothing. The folders remember their size through the same `zoom` path Ctrl+wheel
                                 // and Ctrl+= use, so nothing about a pinch needs storing of its own.
                                 let pinch = me.clone();
-                                window.on_mouse_event(move |ev: &PinchEvent, phase, _, cx| {
-                                    if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) {
+                                window.on_mouse_event(move |ev: &PinchEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture || !list.should_handle_scroll(window) {
                                         return;
                                     }
                                     if !cx.global::<crate::settings::Settings>().pinch_zoom {
@@ -13790,7 +13825,7 @@ impl FolderView {
                                 // Keep the gesture with the pane where it started, like the mouse's Back button.
                                 if cx.global::<crate::settings::Settings>().swipe_history {
                                     let pane = me.clone();
-                                    window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                                    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
                                         use gpui::TouchPhase;
                                         use swipe::{Action, Swipe};
                                         if phase != DispatchPhase::Capture {
@@ -13799,7 +13834,7 @@ impl FolderView {
                                         let ScrollDelta::Pixels(d) = ev.delta else { return };
                                         let used = pane.update(cx, |v, cx| {
                                             let m = &ev.modifiers;
-                                            if !bounds.contains(&ev.position) || m.control || m.alt || m.shift || m.platform
+                                            if !list.should_handle_scroll(window) || m.control || m.alt || m.shift || m.platform
                                                 || matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
                                             {
                                                 v.history_swipe = Swipe::Idle;
@@ -13828,8 +13863,8 @@ impl FolderView {
                                 // Shift and the wheel, or a sideways wheel (a touchpad): the Details columns after Name scroll sideways
                                 // (issues 342, 372), when there is somewhere to go
                                 let side = me.clone();
-                                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
-                                    if phase != DispatchPhase::Capture || ev.modifiers.control || !bounds.contains(&ev.position) {
+                                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture || ev.modifiers.control || !list.should_handle_scroll(window) {
                                         return;
                                     }
                                     let (x, y) = match ev.delta {
@@ -13857,8 +13892,8 @@ impl FolderView {
                                     }
                                 });
                                 let me = me.clone();
-                                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
-                                    if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
+                                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture || !ev.modifiers.control || !list.should_handle_scroll(window) {
                                         return;
                                     }
                                     // (Settings: Ctrl+wheel only scrolls, issue 2174)
@@ -16322,9 +16357,24 @@ fn folder_is_gone(error: &str) -> bool {
     error.contains("bulunamadı") && error != rf_win::ListError::NetworkPath.to_string()
 }
 
+/// The nearest folder above `gone` that exists.
+fn folder_above_that_is_there(gone: &Path) -> Option<PathBuf> {
+    gone.ancestors().skip(1).find(|p| !p.as_os_str().is_empty() && p.is_dir()).map(Path::to_path_buf)
+}
+
 #[cfg(all(test, windows))]
 mod gone_tests {
     use rf_win::ListError;
+
+    #[test]
+    fn a_tab_whose_folder_was_deleted_goes_to_the_nearest_one_above() {
+        let dir = std::env::temp_dir().join(format!("rf-gone-above-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(super::folder_above_that_is_there(&dir.join("a").join("b")), Some(dir.clone()), "issue 8715");
+        std::fs::remove_dir(&dir).unwrap();
+        // the root itself has nothing above it
+        assert_eq!(super::folder_above_that_is_there(std::path::Path::new(r"C:\\")), None);
+    }
 
     #[test]
     fn only_a_folder_that_is_gone_is_left_for_its_parent() {
@@ -19854,6 +19904,31 @@ fn pinch_steps(acc: f32, delta: f32) -> (Vec<i32>, f32) {
         rest += PINCH_STEP;
     }
     (steps, rest)
+}
+
+#[cfg(test)]
+mod wheel_behind_dialog_tests {
+    /// Issue 8698: the list hears the wheel, the pinch and the swipe on the whole window. One that asks for the list's rectangle hears
+    /// them through an open dialog too; the hitbox is what a dialog's `.occlude()` takes them from.
+    #[test]
+    fn the_lists_wheel_and_pinch_ask_its_hitbox() {
+        let lines: Vec<&str> = include_str!("folder_view.rs").lines().collect();
+        let heard = |l: &str| l.trim().starts_with("window.on_mouse_event(move |") && (l.contains("ScrollEvent") || l.contains("PinchEvent"));
+        let (mut found, mut open) = (0, Vec::new());
+        for (n, line) in lines.iter().enumerate().filter(|(_, l)| heard(l)) {
+            // (to the line that closes it, which stands as far in as the one that opens it)
+            let end = format!("{}}});", &line[..line.len() - line.trim_start().len()]);
+            let len = lines[n..].iter().position(|l| *l == end).unwrap_or_else(|| panic!("line {}: no end of this listener", n + 1));
+            let body = lines[n..n + len].join("\n");
+            found += 1;
+            if !body.contains("should_handle_scroll(window)") || body.contains("bounds.contains(") {
+                open.push(format!("folder_view.rs:{}", n + 1));
+            }
+        }
+        assert!(open.is_empty(), "these listeners reach the list through an open dialog, they have to ask its hitbox: {open:#?}");
+        // (the wheel with Ctrl, the wheel with Shift or sideways, the swipe and the pinch)
+        assert!(found >= 4, "the list's listeners are written differently now, and this test no longer finds them ({found})");
+    }
 }
 
 #[cfg(test)]

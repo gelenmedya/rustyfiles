@@ -913,6 +913,7 @@ impl Render for BulkRename {
             format!("{} {}", crate::i18n::items(changed), t!("değişecek"))
         };
 
+        let about = format!("{}\n{status}", crate::i18n::items(self.names.len()));
         let footer = h_flex()
             .px_4()
             .py_3()
@@ -946,7 +947,7 @@ impl Render for BulkRename {
                 .children(self.errors.iter().take(6).map(|e| div().child(crate::i18n::td(e))))
         });
 
-        v_flex()
+        rf_ui::a11y::dialog(v_flex().id("bulk-rename"), t!("Toplu yeniden adlandır"), Some(about.into()))
             .overflow_hidden()
             .map(|d| match self.surface {
                 // (the window has the size, the round corners and the shadow)
