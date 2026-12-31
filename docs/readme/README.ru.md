@@ -398,6 +398,7 @@ rustyfiles ведёт индекс имён локальных дисков и �
 - **Панель эмодзи и история буфера обмена.** <kbd>Win</kbd>+<kbd>.</kbd> открывает нашу собственную панель эмодзи, каомодзи и символов с поиском на вашем языке, в вашей теме и с материалом ваших окон. В режиме оболочки <kbd>Win</kbd>+<kbd>V</kbd> показывает историю буфера обмена с маленькой миниатюрой каждого скопированного изображения. Включаются в Настройки › Клавиатура и мышь › Сочетания везде.
 - **Как оболочка.** Без Explorer работают <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> и <kbd>Win</kbd>+<kbd>Space</kbd>, открываются Параметры Windows, а снимок экрана делается по <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, кнопкой центра управления или `rustyfiles --snip`; в его уведомлении можно скопировать текст с картинки, распознанный собственным OCR Windows.
 - **HyperMouse** (по умолчанию выключен): движение указателя размывается, а указатель увеличивается, когда вы встряхиваете мышь.
+  Размытие движения вдохновлено идеей [zox](https://github.com/Tcpzox).
 - **Яркость для каждого монитора.** Windows даёт ползунок только для встроенного экрана ноутбука; в центре управления Dock
   есть ползунок для каждого монитора. Внешние мониторы настраиваются по DDC/CI, который почти все настольные мониторы
   за последние пятнадцать лет понимают по DisplayPort, HDMI и DVI. Если у монитора нет ползунка, проверьте, что DDC/CI включён
@@ -603,6 +604,7 @@ rustyfiles молод, а его автор пользуется им кажды
 ## Где представлен
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), как альтернатива File Explorer
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), в разделе Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), в разделе File manager
 - [Scoop](https://scoop.sh), из собственного бакета (см. [Установка](#установка))

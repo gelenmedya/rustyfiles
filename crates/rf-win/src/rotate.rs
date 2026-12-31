@@ -382,14 +382,24 @@ fn size_on_disk(path: &Path) -> anyhow::Result<(u32, u32)> {
     Ok((w, h))
 }
 
+/// A failed swap can leave the only copy of a picture beside the original (#5327).
+/// Reserve a new name each time, short enough even when the picture's own name is at the limit.
+fn rotation_file(path: &Path) -> std::io::Result<PathBuf> {
+    for n in 1u64.. {
+        let tmp = path.with_file_name(format!(".rf-rotate-{}-{n}.tmp", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Ok(_) => return Ok(tmp),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || tmp.is_dir() => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the loop over names only ends by returning")
+}
+
 /// WHY more than the pixels: only they were written back, so a turn lost the color profile (the colors changed on screen), the
 /// description and author, a PNG's texts (an AI picture's prompt or workflow) and a TIFF's Photoshop layers, with no way back.
 fn rotate_pixels(path: &Path, clockwise: bool) -> anyhow::Result<()> {
-    let tmp: PathBuf = {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(".rf-rotate.tmp");
-        path.with_file_name(name)
-    };
+    let tmp = rotation_file(path)?;
     let res = (|| -> anyhow::Result<(Vec<u8>, Option<u16>, (u32, u32))> {
         unsafe {
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -495,10 +505,8 @@ fn rotate_pixels(path: &Path, clockwise: bool) -> anyhow::Result<()> {
         Ok(())
     });
     if let Err(e) = res {
-        // with the original missing, a temporary file may be the only copy of the picture (kept by a failed swap), so it stays
-        if matches!(path.try_exists(), Ok(true)) {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        // Only this turn's unfinished file. A finished picture is handled by swap_in below.
+        let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     // everything was released above: swap the finished file in (keeps attributes / ACLs)
@@ -641,6 +649,25 @@ mod tests {
         std::fs::write(&tmp, b"rotated").unwrap();
         assert!(rotate(&p, true).is_err());
         assert_eq!(std::fs::read(&tmp).ok().as_deref(), Some(&b"rotated"[..]), "the picture is lost");
+    }
+
+    #[test]
+    fn turning_a_picture_again_keeps_the_copy_saved_after_a_failed_swap() {
+        let dir = TestDir::new("kept");
+        let p = dir.0.join("t.bmp");
+        let saved = dir.0.join("t.bmp.rf-rotate.tmp");
+        let other = dir.0.join(format!(".rf-rotate-{}-1.tmp", std::process::id()));
+        std::fs::write(&saved, b"earlier picture").unwrap();
+        std::fs::write(&other, b"another turn").unwrap();
+        std::fs::write(&p, b"not a picture").unwrap();
+        assert!(rotate(&p, true).is_err());
+        assert_eq!(std::fs::read(&saved).unwrap(), b"earlier picture");
+        image::RgbImage::new(3, 2).save(&p).unwrap();
+        rotate(&p, true).unwrap();
+        assert_eq!(image::image_dimensions(&p).unwrap(), (2, 3));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"earlier picture");
+        assert_eq!(std::fs::read(&other).unwrap(), b"another turn");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 
     /// A JPEG made with WIC: rotating changes only the orientation tag (pixels untouched).

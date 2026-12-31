@@ -401,6 +401,7 @@ Varsayılan olarak kapalı, her birinin kendi anahtarı var. Dock ve masaüstü 
 - **Emoji paneli ve pano geçmişi.** <kbd>Win</kbd>+<kbd>.</kbd> emoji, kaomoji ve sembollerden oluşan kendi panelimizi açar; kendi dilinizde arama yapılır, temanız ve pencere malzemeniz kullanılır. Kabuk modunda <kbd>Win</kbd>+<kbd>V</kbd> pano geçmişini, kopyalanan her görselin küçük bir resmiyle gösterir. İkisini Ayarlar › Klavye ve fare › Her yerdeki kısayollar içinden açın.
 - **Kabuk olarak.** Explorer olmadan <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> ve <kbd>Win</kbd>+<kbd>Space</kbd> çalışır, Windows Ayarları açılır, ekran alıntısı <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, denetim merkezinin düğmesi ya da `rustyfiles --snip` ile alınır; bildirimi resimdeki metni, Windows'un kendi OCR'ıyla okuyarak kopyalayabilir.
 - **HyperMouse** (varsayılan olarak kapalı): imlecin hareketi bulanıklaşır ve fareyi salladığınızda imleç büyür.
+  Hareket bulanıklığı [zox](https://github.com/Tcpzox)'un bir fikrinden esinlendi.
 - **Her monitör için parlaklık.** Windows yalnızca dizüstü bilgisayarın kendi ekranında kaydırıcı sunar; Dock'un denetim
   merkezinde her monitör için bir tane vardır. Harici monitörler, son on beş yılın hemen hemen her masaüstü monitörünün
   DisplayPort, HDMI ve DVI üzerinden konuştuğu DDC/CI ile ayarlanır. Bir monitörde kaydırıcı yoksa, DDC/CI'nin monitörün kendi
@@ -610,6 +611,7 @@ beta sürümü; bir Linux portu main'de büyüyor. Hata raporları ve pull reque
 ## Listelendiği yerler
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), File Explorer'a alternatif olarak
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), Productivity bölümünde
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), File manager bölümünde
 - [Scoop](https://scoop.sh), kendi bucket'ından ([Kurulum](#kurulum) bölümüne bakın)

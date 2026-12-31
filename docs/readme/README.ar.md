@@ -464,7 +464,7 @@ Install، ويُتحقق من SHA-256 الخاص به أولًا، ويمكن إ
   <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> أو بزر مركز التحكم أو بالأمر `rustyfiles --snip`؛ ويمكن لإشعارها
   نسخ نص الصورة، الذي يقرؤه OCR الخاص بـ Windows.
 - **HyperMouse** (معطّل افتراضيًا): تتضبّب حركة المؤشر، ويكبر المؤشر
-  عند هزّ الفأرة.
+  عند هزّ الفأرة. استُلهم ضباب الحركة من فكرة لـ [zox](https://github.com/Tcpzox).
 - **السطوع لكل شاشة.** لدى Windows شريط تمرير لشاشة الحاسوب المحمول وحدها؛ ولمركز تحكم الـ Dock
   شريط لكل شاشة. تُضبط الشاشات الخارجية عبر DDC/CI، الذي تتحدثه تقريبًا كل
   شاشة مكتبية من السنوات الخمس عشرة الماضية عبر DisplayPort وHDMI وDVI. إن لم يظهر شريط لشاشة ما،
@@ -678,6 +678,7 @@ rustyfiles ما زال فتيًّا، ويستخدمه مؤلفه كل يوم ب
 ## مُدرَج في
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/)، كبديل لمستكشف الملفات
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity)، في قسم Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager)، في قسم File manager
 - [Scoop](https://scoop.sh)، من مستودعه الخاص (انظر [التثبيت](#التثبيت))

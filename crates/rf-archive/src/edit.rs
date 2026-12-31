@@ -1,6 +1,6 @@
 //! Editing archives: [`add`] files / folders under an inner directory and [`delete`] entries.
 //!
-//! Every edit rewrites the archive into `<archive>.rustyfiles.part` next to it and atomically renames that
+//! Every edit rewrites the archive into a temporary file next to it and atomically renames that
 //! over the original on success. Errors and cancellation remove the `.part` file and leave the
 //! original untouched.
 //!
@@ -488,11 +488,15 @@ fn existing_names(archive: &Path, opts: &Options) -> Result<(HashSet<String>, Ve
     let mut taken = HashSet::new();
     let mut raw = Vec::new();
     for e in super::list_with(archive, opts)? {
-        let n = norm(&e.path);
+        let mut n = norm(&e.path);
         let mut acc = String::new();
         for comp in n.split('/') {
             acc = join(&acc, comp);
             taken.insert(acc.to_lowercase());
+        }
+        // Keep a folder distinct from a file of the same name even when stored without a slash.
+        if e.is_dir {
+            n.push('/');
         }
         raw.push(n);
     }
@@ -500,7 +504,8 @@ fn existing_names(archive: &Path, opts: &Options) -> Result<(HashSet<String>, Ve
 }
 
 /// Renames the file or folder `from` (`/` separated inner path) to `to_name` (new last
-/// component only). A folder rename moves every entry below it. Errors: "Geçersiz ad",
+/// component only). A folder rename moves every entry below it. A name shared by a file
+/// and a folder cannot be renamed by path alone. Errors: "Geçersiz ad",
 /// "Öğe bulunamadı", "Bu adda bir öğe zaten var" (case-insensitive; a case-only change of the
 /// same item is allowed). `EditStats::renamed` counts the renamed entries. Same formats and
 /// encryption behaviour as [`add`] / [`delete`].
@@ -520,11 +525,10 @@ pub fn rename(
         bail!(crate::tr::tr("Öğe bulunamadı"));
     }
     let (taken, raw) = existing_names(archive, opts)?;
-    let exists = |path: &str| {
-        let prefix = format!("{path}/");
-        raw.iter().any(|n| n == path || n.starts_with(&prefix))
-    };
-    if !exists(&from) {
+    let prefix = format!("{from}/");
+    let file = raw.contains(&from);
+    let folder = raw.iter().any(|n| n.starts_with(&prefix));
+    if !file && !folder {
         bail!(crate::tr::tr("Öğe bulunamadı"));
     }
     let parent = from.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -532,14 +536,21 @@ pub fn rename(
     if new_from == from {
         return Ok(EditStats { archive_bytes: fs::metadata(archive).map(|m| m.len()).unwrap_or(0), ..Default::default() });
     }
+    if file && folder {
+        bail!(crate::tr::tr("Arşivde “{path}” adında hem dosya hem klasör var. Hiçbir öğe yeniden adlandırılmadı. İki öğeyi ayrı gösteren bir program kullanın.").replace("{path}", &from));
+    }
     // Docs and docs can both be there (#5103), even with no entries of their own.
     // A change of case must not merge one folder into the other.
     let key = new_from.to_lowercase();
-    let occupied = if key == from.to_lowercase() { exists(&new_from) } else { taken.contains(&key) };
+    let occupied = if key == from.to_lowercase() {
+        let new_prefix = format!("{new_from}/");
+        raw.iter().any(|n| n == &new_from || n.starts_with(&new_prefix))
+    } else {
+        taken.contains(&key)
+    };
     if occupied {
         bail!(crate::tr::tr("Bu adda bir öğe zaten var"));
     }
-    let prefix = format!("{from}/");
     let mapper = |name: &str| -> Option<String> {
         let n = norm(name);
         // (a folder's entry may end in the `\` some Windows tools write: without a separator it would be written as a file)
@@ -666,6 +677,23 @@ fn archive_stamp(path: &Path) -> io::Result<((u64, u64), u64, std::time::SystemT
     Ok((volume::file_id(&file)?, meta.len(), meta.modified()?))
 }
 
+/// The queue (#5264) only knows about this process. Another copy of the app may still be writing
+/// the part beside the archive. Removing it as a leftover let one edit put the other's half file in place.
+fn edit_part(archive: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let mut part = crate::part_path(archive);
+    let mut n = 0u64;
+    loop {
+        match fs::File::create_new(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+                part = archive.with_file_name(format!("edit-{}-{n}.rustyfiles.part", std::process::id()));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Rewrites `archive` without the entries `removed` selects and with `items` appended.
 fn rewrite(
     archive: &Path,
@@ -684,8 +712,8 @@ fn rewrite(
         _ => archive.to_path_buf(),
     };
     let original = archive_stamp(&real).with_context(|| crate::tr::tr("Arşiv açılamadı: {path}").replace("{path}", &archive.display().to_string()))?;
-    let part = crate::part_path(&real);
-    let _ = fs::remove_file(&part); // stale leftover of a crashed edit
+    let (part, output) = edit_part(&real)?;
+    let part_id = volume::file_id(&output)?;
     let new_total: u64 = items.iter().map(|i| i.size).sum();
     let mut ctx = CompressCtx {
         progress,
@@ -706,11 +734,15 @@ fn rewrite(
         r
     };
     let res = match kind {
-        Kind::Zip => rewrite_zip(archive, &part, opts, removed, &map, &items, &mut ctx),
-        Kind::SevenZ => rewrite_7z(archive, &part, opts, removed, &map, &items, &mut ctx),
-        _ => rewrite_tar(kind, archive, &part, removed, &map, &items, &mut ctx),
+        Kind::Zip => rewrite_zip(archive, output, opts, removed, &map, &items, &mut ctx),
+        Kind::SevenZ => rewrite_7z(archive, output, opts, removed, &map, &items, &mut ctx),
+        _ => rewrite_tar(kind, archive, output, removed, &map, &items, &mut ctx),
     };
     let archive = real.as_path();
+    // An older copy of the app can still replace the part. Neither install nor remove its file.
+    if archive_stamp(&part).map(|s| s.0).ok() != Some(part_id) {
+        bail!(crate::tr::tr("Arşiv değişti veya okunamıyor. Değişiklikler kaydedilmedi ({path})").replace("{path}", &archive.display().to_string()));
+    }
     match res {
         Ok(n) if n == 0 && items.is_empty() && mapped.get() == 0 => {
             let _ = fs::remove_file(&part);
@@ -744,7 +776,7 @@ fn rewrite(
 
 fn rewrite_zip(
     archive: &Path,
-    part: &Path,
+    output: fs::File,
     opts: &Options,
     removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
@@ -781,7 +813,7 @@ fn rewrite_zip(
     }
     // (the same bytes as the files that are there: a second reading of the password would be a second password)
     let pw = if encrypted { super::zip_password(&mut za, opts) } else { None };
-    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, crate::create_part(part)?));
+    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, output));
     let mut n_removed = 0u64;
     for i in 0..za.len() {
         check(ctx)?;
@@ -1033,7 +1065,7 @@ fn sz_reencode<W: Write + Seek>(
 /// Copies untouched blocks as they are, so a rename writes only a new header.
 fn rewrite_7z(
     archive: &Path,
-    part: &Path,
+    output: fs::File,
     opts: &Options,
     removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
@@ -1085,8 +1117,7 @@ fn rewrite_7z(
         });
     }
 
-    let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
-    let mut sw = sevenz_rust2::ArchiveWriter::new(BufWriter::with_capacity(CHUNK, file))
+    let mut sw = sevenz_rust2::ArchiveWriter::new(BufWriter::with_capacity(CHUNK, output))
         .map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods_mt(5, pw, true, None));
     let mut src = Packed { r: BufReader::with_capacity(CHUNK, open_source(archive)?), at: None };
@@ -1135,7 +1166,7 @@ fn rewrite_7z(
 fn rewrite_tar(
     kind: Kind,
     archive: &Path,
-    part: &Path,
+    output: fs::File,
     removed: &dyn Fn(&str, bool) -> Result<bool>,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
@@ -1144,7 +1175,7 @@ fn rewrite_tar(
     let old_len = super::source_len(archive)?;
     ctx.total = ctx.total.saturating_add(old_len);
     let open = |read: Rc<Cell<u64>>| open_stream(kind, archive, read);
-    let out = BufWriter::with_capacity(CHUNK, crate::create_part(part)?);
+    let out = BufWriter::with_capacity(CHUNK, output);
     let n: u64;
     let finish: Box<dyn FnOnce() -> io::Result<()>>;
     match kind {
@@ -1565,6 +1596,40 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    #[test]
+    fn an_edit_leaves_a_part_that_someone_else_is_still_writing() {
+        for (format, name) in [(Some(Format::Zip), "a.zip"), (Some(Format::SevenZ), "a.7z"), (None, "a.tar.gz")] {
+            let (out, arch) = build(format, name, None);
+            let part = part_path(&arch);
+            fs::write(&part, b"the other edit").unwrap();
+            run_rename(&arch, "proje/a.txt", "done.txt", &opts(None)).unwrap();
+            assert!(names(&arch, &opts(None)).contains(&"proje/done.txt".to_string()));
+            assert_eq!(fs::read(&part).unwrap(), b"the other edit");
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+            let _ = fs::remove_dir_all(out);
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_original_archive_if_its_part_was_replaced() {
+        let (out, arch) = build(Some(Format::Zip), "a.zip", None);
+        let before = fs::read(&arch).unwrap();
+        let part = part_path(&arch);
+        // An older version takes the part for a leftover and starts another one at the same path.
+        let mut changed = false;
+        let edit = rename(&arch, "proje/a.txt", "done.txt", &opts(None), &mut |_| {
+            if !changed {
+                fs::rename(&part, out.join("first")).unwrap();
+                fs::write(&part, b"second edit").unwrap();
+                changed = true;
+            }
+        }, &|| false);
+        assert!(changed && edit.is_err());
+        assert_eq!(fs::read(&arch).unwrap(), before);
+        assert_eq!(fs::read(&part).unwrap(), b"second edit");
+        let _ = fs::remove_dir_all(out);
+    }
+
     fn names(arch: &Path, o: &Options) -> Vec<String> {
         let mut v: Vec<String> = list_with(arch, o).unwrap().iter().map(|e| norm(&e.path)).collect();
         v.sort();
@@ -1900,15 +1965,13 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
-    #[test]
-    fn deleting_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
-        let out = tmp("delete-shared-name");
+    fn archives_with_shared_names(out: &Path) {
         let files = ["Photos", "Photos/Trip/one.jpg", "Empty", "Notes", "notes/keep.txt", "Old/remove.txt"];
         let mut zw = zip::ZipWriter::new(File::create(out.join("both.zip")).unwrap());
         let options = zip::write::SimpleFileOptions::default();
         zw.add_directory("Empty/", options).unwrap();
         let mut sw = sevenz_rust2::ArchiveWriter::create(out.join("both.7z")).unwrap();
-        let empty = sevenz_rust2::ArchiveEntry::from_path(&out, "Empty".to_string());
+        let empty = sevenz_rust2::ArchiveEntry::from_path(out, "Empty".to_string());
         sw.push_archive_entry::<&[u8]>(empty, None).unwrap();
         let mut tar = tar_entry(tar::Header::new_gnu(), tar::EntryType::Directory, b"Empty", b"");
         for name in files {
@@ -1921,6 +1984,12 @@ mod tests {
         sw.finish().unwrap();
         tar.extend([0; 1024]);
         fs::write(out.join("both.tar"), tar).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
+        let out = tmp("delete-shared-name");
+        archives_with_shared_names(&out);
         for ext in ["zip", "7z", "tar"] {
             let arch = out.join(format!("both.{ext}"));
             let before = fs::read(&arch).unwrap();
@@ -1933,6 +2002,28 @@ mod tests {
             }
             assert_eq!(run_delete(&arch, &["Notes", "Old"]).removed, 2);
             let kept = list_with(&arch, &opts(None)).unwrap();
+            assert!(kept.iter().any(|e| e.path == "notes/keep.txt"));
+            assert!(kept.iter().any(|e| e.path == "Photos/Trip/one.jpg"));
+        }
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn renaming_a_name_shared_by_a_file_and_folder_leaves_the_archive_alone() {
+        let out = tmp("rename-shared-name");
+        archives_with_shared_names(&out);
+        for ext in ["zip", "7z", "tar"] {
+            let arch = out.join(format!("both.{ext}"));
+            let before = fs::read(&arch).unwrap();
+            for name in ["Photos", "Empty"] {
+                let error = err(run_rename(&arch, name, "Saved", &opts(None)));
+                assert!(error.contains(name), "{ext}: {error}");
+                assert_eq!(fs::read(&arch).unwrap(), before);
+                assert!(!part_path(&arch).exists());
+            }
+            assert_eq!(run_rename(&arch, "Notes", "Draft", &opts(None)).unwrap().renamed, 1);
+            let kept = list_with(&arch, &opts(None)).unwrap();
+            assert!(kept.iter().any(|e| e.path == "Draft"));
             assert!(kept.iter().any(|e| e.path == "notes/keep.txt"));
             assert!(kept.iter().any(|e| e.path == "Photos/Trip/one.jpg"));
         }

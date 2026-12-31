@@ -468,7 +468,7 @@ AirDrop: клацання правою кнопкою › **Надіслати �
   <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, кнопки в центрі керування або `rustyfiles --snip`; його
   сповіщення може скопіювати текст із зображення, прочитаний власним OCR Windows.
 - **HyperMouse** (за замовчуванням вимкнено): рух вказівника розмивається, а вказівник збільшується,
-  коли ви трясете мишу.
+  коли ви трясете мишу. Розмиття руху натхнене ідеєю [zox](https://github.com/Tcpzox).
 - **Яскравість для кожного монітора.** Windows має повзунок лише для власного екрана ноутбука; центр
   керування Dock має повзунок для кожного монітора. Зовнішні монітори налаштовуються через DDC/CI, який підтримують майже всі
   настільні монітори останніх п'ятнадцяти років через DisplayPort, HDMI та DVI. Якщо в монітора немає
@@ -687,6 +687,7 @@ rustyfiles молодий, і його автор щодня користуєт�
 ## Де згадано
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), як альтернатива Провіднику
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), у розділі Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), у розділі File manager
 - [Scoop](https://scoop.sh), із власного бакета (див. [Встановлення](#install))
