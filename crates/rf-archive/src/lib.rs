@@ -2869,11 +2869,17 @@ fn sz_entry(item: &Item) -> sevenz_rust2::ArchiveEntry {
     } else {
         e = ArchiveEntry::from_path(&item.path, item.name.clone());
     }
-    if item.mode != 0 {
+    // WHY (issue 8716): from_path writes attributes only on Unix. On Windows a folder entry
+    // carried none and PeaZip read it as a plain empty file.
+    e.has_windows_attributes = true;
+    e.windows_attributes = if item.mode != 0 {
         // as 7-Zip does: the mode is the upper half of the Windows attributes, and 0x8000 says so
-        e.has_windows_attributes = true;
-        e.windows_attributes = (item.mode << 16) | 0x8000 | if item.is_dir { 0x10 } else { 0x20 };
-    }
+        (item.mode << 16) | 0x8000 | if item.is_dir { 0x10 } else { 0x20 }
+    } else if item.is_dir {
+        0x10
+    } else {
+        0x20
+    };
     e
 }
 
@@ -3721,6 +3727,26 @@ mod tests {
     #[test]
     fn sevenz_roundtrip() {
         roundtrip(Format::SevenZ, "proje.7z");
+    }
+
+    /// Issue 8716: a folder packed into a 7z on Windows read as a plain empty file in PeaZip.
+    #[test]
+    fn a_sevenz_folder_carries_its_directory_attribute() {
+        let root = make_tree();
+        let out = tmp("sevenz_attributes");
+        let arch = out.join("proje.7z");
+        compress(&[root.clone()], &arch, Format::SevenZ, 5, &mut |_| {}, &|| false).unwrap();
+        let entries = open_7z_archive(&arch, &Options::default()).unwrap().files;
+        assert!(entries.iter().any(|e| e.is_directory));
+        for e in &entries {
+            assert!(e.has_windows_attributes, "{}", e.name);
+            assert_eq!(e.windows_attributes & 0x10 != 0, e.is_directory, "{}", e.name);
+            if !e.is_directory {
+                assert!(e.windows_attributes & 0x20 != 0, "{}", e.name);
+            }
+        }
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
