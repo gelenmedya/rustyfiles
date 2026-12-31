@@ -14547,7 +14547,12 @@ impl FolderView {
                                             .whitespace_nowrap()
                                             .text_xs()
                                             .text_color(p.text_secondary)
-                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if d.no_media {
+                                            .child(if let Some((free, total)) = crate::rtl::capacity_parts(&format::size(d.free), t!("boş"), &format::size(d.total)).filter(|_| !cloud_mount && !d.no_media && d.total > 0) {
+                                                // (the total goes under the free size when both do not fit: Arabic writes the units out, and the
+                                                // total was cut off, issue 8437)
+                                                h_flex().flex_1().flex_wrap().gap_x_1().min_w_0().overflow_hidden().child(free).child(total)
+                                            } else {
+                                                div().min_w_0().overflow_hidden().text_ellipsis().child(if d.no_media {
                                                 let status = if cfg!(target_os = "linux") { t!("Bağlanmamış") } else { t!("Sürücüde medya yok") };
                                                 if d.total > 0 { format!("{} · {}", format::size(d.total), status) } else { status.to_string() }
                                             } else if cloud_mount {
@@ -14556,7 +14561,7 @@ impl FolderView {
                                                 crate::rtl::capacity_line(&format::size(d.free), t!("boş"), &format::size(d.total))
                                             } else {
                                                 String::new()
-                                            }))
+                                            })})
                                             .when(!cloud_mount && !d.no_media && d.total > 0, |r| r.child(div().flex_shrink_0().child(crate::i18n::pct((frac * 100.).round())))),
                                     ),
                             )

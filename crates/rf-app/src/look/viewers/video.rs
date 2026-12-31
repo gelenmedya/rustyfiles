@@ -166,11 +166,14 @@ fn open_media(path: &std::path::Path) -> Opened {
         Err(e) => (Kind::Failed(format!("{e:#}")), Prepared::new((520.0, 220.0), name)),
     };
     // rustdecoder, which decodes on the graphics card: for AV1 the CPU may not keep up with, which Windows' player cannot take over
-    // (`mf_decodes`), and opt-in for the rest. What it cannot open falls back to `kind` (decided when its decoder opens, see
+    // (`mf_decodes`), for 1080p on a small processor, and opt-in for the rest. What it cannot open falls back to `kind` (decided when its decoder opens, see
     // MediaView::rd_opened)
-    let av1 = cfg!(windows) && matches!(&kind, Kind::Video(media) if media.info().video.as_ref().is_some_and(|v| av1_is_heavy(&v.codec, v.width, v.height, v.frame_rate.as_f64())));
+    let on_card = cfg!(windows) && matches!(&kind, Kind::Video(media) if media.info().video.as_ref().is_some_and(|v| {
+        let fps = v.frame_rate.as_f64();
+        av1_is_heavy(&v.codec, v.width, v.height, fps) || heavy_for_a_small_cpu(std::thread::available_parallelism().map_or(usize::MAX, |n| n.get()), &v.codec, v.width, v.height, fps)
+    }));
     match kind {
-        Kind::Video(_) | Kind::Mf(_) if av1 || rd_video::enabled() => match rd_video::probe(path) {
+        Kind::Video(_) | Kind::Mf(_) if on_card || rd_video::enabled() => match rd_video::probe(path) {
             Some(p) => {
                 log::info!("look: rustdecoder route for {}: {} {}x{}", path.display(), p.codec, p.width, p.height);
                 let size = video_window(p.width, p.height, (1, 1));
@@ -285,8 +288,28 @@ fn av1_is_heavy(codec: &str, width: u32, height: u32, fps: f64) -> bool {
     codec.contains("AV1") && too_heavy(width, height, if fps > 0.0 { fps } else { 30.0 } * 6.0)
 }
 
+/// The most threads a processor has that counts as a small one here.
+const SMALL_CPU_THREADS: usize = 4;
+
+/// What a small processor is not trusted to play: anything past 720p30. A 1080p H.264 video lagged on a laptop's i3-4030U (two cores,
+/// four threads) that plays it well on its graphics chip (Discord, 2026-12-31).
+fn heavy_for_a_small_cpu(threads: usize, codec: &str, width: u32, height: u32, fps: f64) -> bool {
+    let fps = if fps > 0.0 { fps } else { 30.0 };
+    let codec = codec.to_ascii_lowercase();
+    threads <= SMALL_CPU_THREADS && ["264", "avc", "265", "hevc"].iter().any(|c| codec.contains(c)) && width as f64 * height as f64 * fps > 1280.0 * 720.0 * 30.0 * 1.05
+}
+
 #[cfg(test)]
 mod heavy_tests {
+    #[test]
+    fn a_small_processor_leaves_1080p_to_the_graphics_card() {
+        assert!(super::heavy_for_a_small_cpu(4, "H.264 (High)", 1920, 1080, 24.0));
+        assert!(super::heavy_for_a_small_cpu(2, "HEVC (Main)", 1920, 1080, 0.0));
+        assert!(!super::heavy_for_a_small_cpu(4, "H.264 (High)", 1280, 720, 30.0));
+        assert!(!super::heavy_for_a_small_cpu(8, "H.264 (High)", 1920, 1080, 60.0));
+        assert!(!super::heavy_for_a_small_cpu(4, "MPEG-4", 1920, 1080, 30.0));
+    }
+
     #[test]
     fn av1_goes_to_the_graphics_card_much_earlier() {
         assert!(super::av1_is_heavy("AV1 (Main Profile)", 1920, 1080, 60.0));
