@@ -970,6 +970,7 @@ pub fn open_window(cx: &mut App) {
         window.set_window_title("hyperdownload");
         // it often lies over a main window: with glass behind it, the glass must not bend its picture
         crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
+        rf_win::menu_theme::follow(crate::look::window::hwnd_of(window));
         let view = cx.new(|cx| DownloadsView::new(true, cx));
         cx.new(|_| DownloadsWindow { view, glass: Default::default() })
     });

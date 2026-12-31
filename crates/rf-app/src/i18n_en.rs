@@ -425,6 +425,9 @@ pub const EN: &[(&str, &str)] = &[
     ("öğeler geri dönüşüm kutusunda bulunamadı", "items were not found in the Recycle Bin"),
     ("Yol girin", "Enter a path"),
     ("Sekmeyi çoğalt", "Duplicate tab"),
+    ("Sekmeyi yeniden adlandır", "Rename tab"),
+    ("Sekmeyi sabitle veya sabitlemeyi kaldır", "Pin or unpin tab"),
+    ("Sekmeyi yeni pencereye taşı", "Move tab to new window"),
     ("Diğer sekmeleri kapat", "Close other tabs"),
     ("Sağdaki sekmeleri kapat", "Close tabs to the right"),
     ("Oluşturma tarihi", "Date created"),
@@ -1388,6 +1391,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeni sekmeleri çift bölmeyle aç", "Open new tabs in dual pane"),
     ("Yan yana", "Side by side"),
     ("Alt alta", "Stacked"),
+    ("Menü", "Menu"),
     ("Menüdeki komutlar", "Commands in the menu"),
     ("Menüde hangi komutların görüneceği", "Which commands appear in the menu"),
     ("Sıkıştır / Çıkar", "Compress / Extract"),
@@ -1911,6 +1915,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosyaları ve klasörleri birlikte sırala", "Sort files and folders together"),
     ("Tüm klasörler için varsayılan yap", "Make default for all folders"),
     ("Alt klasörler için varsayılan yap", "Make default for subfolders"),
+    ("Varsayılanı alt klasörlerde kullan", "Use default in existing subfolders"),
+    ("Bu varsayılanı engelleyen kayıtlı bir alt klasör düzeni yok.", "No remembered subfolder layout is overriding this default."),
+    ("1 alt klasörün kayıtlı görünümü, boyutları, sıralaması ve gruplaması sıfırlanır. Yeniden açıldığında varsayılanı kullanır. Bu işlem geri alınamaz. Bu klasör, sabitlenmiş düzenler, diğer klasör varsayılanları ve sütunlar değişmez.", "Resets the saved view, sizes, sorting and grouping of 1 subfolder. It uses the default when reopened. This cannot be undone. This folder, pinned layouts, other folder defaults and columns stay unchanged."),
+    ("{n} alt klasörün kayıtlı görünümü, boyutları, sıralaması ve gruplaması sıfırlanır. Yeniden açıldıklarında varsayılanı kullanırlar. Bu işlem geri alınamaz. Bu klasör, sabitlenmiş düzenler, diğer klasör varsayılanları ve sütunlar değişmez.", "Resets the saved view, sizes, sorting and grouping of {n} subfolders. They use the default when reopened. This cannot be undone. This folder, pinned layouts, other folder defaults and columns stay unchanged."),
     ("Klasör varsayılanını kaldır", "Remove folder default"),
     ("Dosya uzantıları", "File extensions"),
     ("Uyarlanabilir düzen", "Adaptive layout"),
@@ -2988,6 +2996,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör ağacı", "Folder tree"),
     ("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler", "Adds a Folders section under the sidebar that shows the drives and the user's folder as a tree that opens and closes"),
     ("Açık klasörü izle", "Follow the open folder"),
+    ("Diğer dalları kapat", "Close the other branches"),
+    ("Açık klasörü izle seçeneği açıkken başka bir klasöre ya da sekmeye geçtiğinizde ağaçta o klasöre gitmeyen dallar kapanır", "With Follow the open folder on, going to another folder or tab closes the branches of the tree that don't lead to it."),
     ("Sabitlenen klasörleri ağaçta göster", "Reveal pinned folders in the tree"),
     ("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır", "With Follow the open folder on, opening a pinned folder selects it in the tree and scrolls it into view."),
     ("Sabitlenen klasörler yerinde açılsın", "Expand pinned folders in place"),
@@ -4035,6 +4045,7 @@ pub const EN: &[(&str, &str)] = &[
     ("{n} öğeyi Geri Dönüşüm Kutusu'na taşı ({size})", "Move {n} to the Recycle Bin ({size})"),
     ("En yenisini sakla", "Keep the newest"),
     ("En eskisini sakla", "Keep the oldest"),
+    ("Bu kopyalar Windows'un ve programların klasörlerinde (AppData da bunlardan), bu yüzden kendiliğinden işaretlenmez. İstediklerini kendin işaretleyebilirsin.", "These copies are in folders of Windows and of programs (AppData is one of them), so they are not ticked by themselves. You can tick the ones you want."),
     ("Yeniden ara", "Search again"),
     ("{size} boşaltılabilir", "{size} could be freed"),
     ("+1 sabit bağlantı", "+1 hard link"),
@@ -4648,6 +4659,13 @@ pub const EN: &[(&str, &str)] = &[
     // Click empty wallpaper to toggle Show Desktop (desktop_page.rs)
     ("Boş masaüstüne tıklayınca masaüstünü göster", "Click wallpaper to reveal desktop"),
     ("Masaüstünün boş bir yerine tek tıklamak açık pencereleri gizler; tekrar tıklamak pencereleri geri getirir.", "Clicking empty space on the desktop hides open windows; clicking again restores them."),
+
+    // Linux executable permission (issue 4512)
+    ("Çalıştırılabilir", "Executable"),
+    ("Çalıştırılabilir yap", "Make executable"),
+    ("Çalıştırma iznini kaldır", "Remove executable"),
+    ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
+    ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
 ];
 
 

@@ -174,6 +174,12 @@ fn quiet_wait_ms(mode: CaptureMode, lens_held: bool) -> u32 {
     if lens_held && mode != CaptureMode::Session { LENS_WAIT_MS } else { QUIET_WAIT_MS }
 }
 
+/// Whether `step` needs a `measure_all` pass before `pump`: always when a newly attached window has no geometry yet, and for hidden
+/// windows only after the loop slept or received `Cmd::Shown` since the `measure_all` at the end of the previous turn.
+fn needs_pre_measure(has_unmeasured: bool, has_hidden: bool, slept_since_measure: bool) -> bool {
+    has_unmeasured || (has_hidden && slept_since_measure)
+}
+
 fn hwnd_of(h: isize) -> HWND {
     HWND(h as *mut c_void)
 }
@@ -1238,6 +1244,8 @@ struct Engine {
     reveal: Option<AffinityReveal>,
     /// Safety deadline while capture exclusion is paused for an in-flight snip (`None` when idle).
     reveal_until: Option<Instant>,
+    /// Whether the loop waited or received `Cmd::Shown` since the last `measure_all` pass.
+    pre_measure: bool,
 }
 
 /// The multithreaded WinRT apartment of the engine thread: entered before any WinRT object is touched, left when the thread ends (also
@@ -1323,6 +1331,7 @@ impl Engine {
             input_desktop_waiting: false,
             reveal: None,
             reveal_until: None,
+            pre_measure: true,
         }
     }
 
@@ -1383,6 +1392,7 @@ impl Engine {
             Cmd::Shown { hwnd } => {
                 // A quick hide and show can fall between polls. Recheck the window and resend
                 // its capture exclusion before drawing the returning island (#2780).
+                self.pre_measure = true;
                 if let Some(w) = self.wins.get_mut(&hwnd) {
                     self.dwm.remove(&hwnd);
                     self.excl.set_visible(hwnd, false);
@@ -1670,6 +1680,7 @@ impl Engine {
             if !self.wait_command(wait) {
                 return false;
             }
+            self.pre_measure = true;
         }
         while let Ok(c) = self.rx.try_recv() {
             self.command(c);
@@ -1687,10 +1698,12 @@ impl Engine {
                 return self.wait_command(deadline.saturating_duration_since(now));
             }
         }
-        // The look after the wait of the last turn is still good when every window is visible and measured; only windows that are not
-        // yet known or are hidden (they may have come back) need a look now.
+        // The look after the wait of the last turn is still good when every window is visible and measured, or when the loop just
+        // measured at the end of the previous turn without sleeping; only unmeasured windows, or hidden windows after a wait or
+        // `Cmd::Shown`, need a look before `pump`.
         let mut lap = Lap::start(self.stats_on);
-        if self.wins.values().any(|w| w.geo.is_none() || !w.visible) {
+        let pre_measure = std::mem::take(&mut self.pre_measure);
+        if needs_pre_measure(self.wins.values().any(|w| w.geo.is_none()), self.wins.values().any(|w| !w.visible), pre_measure) {
             self.measure_all();
         }
         self.update_cover();
@@ -1729,12 +1742,14 @@ impl Engine {
         self.housekeeping();
         lap.mark(&mut self.turns, 4);
         if self.paced() {
+            self.pre_measure = true;
             return self.pace();
         }
         if !waited && !appeared && self.wins.values().any(|w| w.active()) {
             // no AcquireNextFrame wait happened this turn (a duplication is being rebuilt, or failed and backs off, or leaves its frames
             // alone for a while: then exactly that long): never spin
             let wait = self.throttle.take().map_or_else(|| Duration::from_millis(self.frame_wait_ms() as u64), |left| left.max(Duration::from_millis(1)));
+            self.pre_measure = true;
             return self.wait_command(wait);
         }
         true
@@ -3773,5 +3788,14 @@ mod tests {
         assert!(!e.wins.contains_key(&live));
         assert_eq!(super::super::state(live), GlassState::Failed("creating the composition target: real error".into()));
         super::super::forget(live);
+    }
+
+    #[test]
+    fn pre_measure_skips_hidden_windows_when_the_previous_turn_just_measured() {
+        assert!(!super::needs_pre_measure(false, false, false));
+        assert!(!super::needs_pre_measure(false, false, true));
+        assert!(!super::needs_pre_measure(false, true, false), "a hidden dock on another monitor does not re-measure immediately");
+        assert!(super::needs_pre_measure(false, true, true), "hidden windows are rechecked after sleeping or Cmd::Shown");
+        assert!(super::needs_pre_measure(true, false, false), "newly attached windows always measure first");
     }
 }

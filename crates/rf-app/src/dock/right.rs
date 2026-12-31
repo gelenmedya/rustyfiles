@@ -235,7 +235,7 @@ impl RightIsland {
                 let changed = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut empty = 0u8;
+                        let mut empty: u8 = if prev.no_window { 2 } else { 0 };
                         loop {
                             if !flag.load(std::sync::atomic::Ordering::Relaxed) {
                                 return None;
@@ -245,17 +245,7 @@ impl RightIsland {
                             // readings in a row it is the desktop, and the IME's mode becomes "×", as on Windows' taskbar)
                             empty = if now.no_window { empty.saturating_add(1) } else { 0 };
                             now.no_window = empty >= 2;
-                            let same = now.no_window == prev.no_window
-                                && now.layouts == prev.layouts
-                                && now.methods == prev.methods
-                                && now.has_ime == prev.has_ime
-                                && ((now.code == prev.code
-                                    && now.ime == prev.ime
-                                    && now.mode == prev.mode
-                                    && now.ime_layout == prev.ime_layout
-                                    && now.tool == prev.tool)
-                                    || now.code.is_empty());
-                            if !same {
+                            if !language_poll_same(&prev, &now) {
                                 return Some(now);
                             }
                             timers.timer(if now.shown() { LANG_EVERY } else { LANG_IDLE }).await;
@@ -265,6 +255,8 @@ impl RightIsland {
                 let Some(now) = changed else { break };
                 let Ok(kept) = this.update(cx, |me, cx| me.set_language(now, cx)) else { break };
                 last = kept;
+                // Wait before polling again so a normalisation difference in `set_language` can never turn into a 0 ms spin (#8303).
+                cx.background_executor().timer(if last.shown() { LANG_EVERY } else { LANG_IDLE }).await;
             }
         })
     }
@@ -1184,6 +1176,22 @@ fn filled_bolt(color: Hsla, size: f32) -> gpui::AnyElement {
     )
     .size(px(size))
     .into_any_element()
+}
+
+/// Whether a polled reading `now` yields the same indicator state as `prev` after [`RightIsland::set_language`]
+/// applies its normalisation: an elevated or busy foreground window that cannot answer `WM_IME_CONTROL` returns an
+/// empty `ime` which `set_language` keeps as `prev.ime` (#7520, #8303), so treating it as changed would spin the poller.
+fn language_poll_same(prev: &rf_win::inputlang::Current, now: &rf_win::inputlang::Current) -> bool {
+    let ime_kept = RightIsland::ime_mode_kept(prev, now);
+    now.no_window == prev.no_window
+        && now.layouts == prev.layouts
+        && now.methods == prev.methods
+        && now.has_ime == prev.has_ime
+        && (now.code.is_empty()
+            || (now.code == prev.code
+                && now.ime_layout == prev.ime_layout
+                && now.tool == prev.tool
+                && (ime_kept || (now.ime == prev.ime && now.mode == prev.mode))))
 }
 
 /// Whether the right island needs continuous input-language polling: HyperIsland announces a switch, over a full-screen window
@@ -2500,5 +2508,19 @@ mod tests {
         assert!(!RightIsland::ime_mode_kept(&prev, &desktop), "the desktop keeps its cross");
         let plain = rf_win::inputlang::Current { code: "ENG".into(), ..Default::default() };
         assert!(!RightIsland::ime_mode_kept(&prev, &plain), "a layout without an IME has no mode button");
+    }
+
+    #[test]
+    fn elevated_or_busy_ime_and_desktop_readings_do_not_spin_the_language_poller() {
+        let prev = rf_win::inputlang::Current { layouts: 2, methods: 2, has_ime: true, code: "CHS".into(), ime: "\u{4e2d}".into(), ime_layout: true, ..Default::default() };
+        let elevated = rf_win::inputlang::Current { ime: String::new(), ..prev.clone() };
+        assert!(super::language_poll_same(&prev, &elevated), "an elevated foreground window whose IME query fails matches prev");
+        let switched_ime = rf_win::inputlang::Current { ime: "\u{82f1}".into(), ..prev.clone() };
+        assert!(!super::language_poll_same(&prev, &switched_ime), "a real IME mode change still wakes the UI");
+        let switched_lang = rf_win::inputlang::Current { code: "ENG".into(), ime: String::new(), ime_layout: false, ..prev.clone() };
+        assert!(!super::language_poll_same(&prev, &switched_lang), "switching layout still wakes the UI");
+        let desktop_prev = rf_win::inputlang::Current { no_window: true, ime: String::new(), ..prev.clone() };
+        let desktop_now = rf_win::inputlang::Current { no_window: true, code: String::new(), ime: String::new(), ..prev.clone() };
+        assert!(super::language_poll_same(&desktop_prev, &desktop_now), "staying on the desktop does not re-trigger");
     }
 }

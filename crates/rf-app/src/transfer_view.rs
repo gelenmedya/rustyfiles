@@ -384,6 +384,12 @@ fn failure_text(v: &OpView) -> String {
     }
 }
 
+/// A failure on one line, for the strip: Linux names each item that failed on a line of its own, and the bar, one line high, showed
+/// the lower half of the first line and the upper half of the second.
+fn on_one_line(text: &str) -> String {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 // ---------------------------------------------------------------------------------------------
 // The status bar's strip
 // ---------------------------------------------------------------------------------------------
@@ -443,7 +449,7 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
                 .child(
                     main(failure_text(v))
                         .child(Icon::new(L::CircleAlert).size(icon::SM).text_color(p.danger))
-                        .child(words(failure_text(v), p.text)),
+                        .child(words(on_one_line(&failure_text(v)), p.text)),
                 )
                 .child(dismiss)
                 .into_any_element(),
@@ -749,11 +755,18 @@ fn running_card(ops: &Entity<Ops>, p: &Palette, v: &OpView, shell: Stateful<Div>
 #[cfg(test)]
 mod tests {
     // (not `use super::*`: the toolkit's glob brings an attribute named `test` that shadows the real one)
-    use super::{RingCache, Surface, bytes_text, is_primary, offered_primary, question_in_dialog, ring_picture, speed_text, surface};
+    use super::{RingCache, Surface, bytes_text, is_primary, offered_primary, on_one_line, question_in_dialog, ring_picture, speed_text, surface};
     use crate::settings::TransferProgress;
     use gpui::rgb;
     use rf_core::{format, transfer as xfer};
     use std::sync::Arc;
+
+    #[test]
+    fn a_failure_with_several_lines_is_one_line_in_the_status_bar() {
+        assert_eq!(on_one_line("Error: 2 item(s) failed:\n/a/b.txt: Permission denied\n/a/c.txt: Permission denied\n"),
+            "Error: 2 item(s) failed: /a/b.txt: Permission denied /a/c.txt: Permission denied");
+        assert_eq!(on_one_line("Error: disk full"), "Error: disk full");
+    }
 
     #[test]
     fn exactly_the_answer_the_setting_names_is_highlighted() {

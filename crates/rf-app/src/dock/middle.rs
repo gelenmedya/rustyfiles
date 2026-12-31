@@ -527,7 +527,7 @@ impl MiddleIsland {
                 let (groups, everywhere, claims) = cx
                     .background_executor()
                     .spawn(async move {
-                        let groups = super::task_feed::running_groups(shared);
+                        let mut groups = super::task_feed::running_groups(shared);
                         // the recent apps: their file is read here the first time, and every running app's key is kept before this
                         // monitor's rule leaves some out (an app running on another dock is not a recent one)
                         let everywhere: Vec<String> = if recent {
@@ -536,7 +536,7 @@ impl MiddleIsland {
                         } else {
                             Vec::new()
                         };
-                        let claims = rf_win::dock::pinargs::claims(&pins, &groups);
+                        let claims = rf_win::dock::pinargs::claims(&pins, &mut groups);
                         (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere, claims)
                     })
                     .await;
@@ -984,7 +984,7 @@ impl MiddleIsland {
         let at_once = cx.try_global::<Settings>().is_some_and(|s| s.dock_gap_click_at_once);
         self.gap_pressed = !at_once && self.press_at.is_none() && super::empty::in_gap(self.last_glass, &self.last_icons, point);
         let rooms = self.press_at.is_none() && !(self.gap_pressed && clicks > 1);
-        let edge_ix = if rooms { super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) } else { None };
+        let edge_ix = if rooms { super::empty::cell_owner(&self.last_icons, point, super::empty::rooms_top(self.last_glass), self.last_edge) } else { None };
         self.edge_pressed_ix = edge_ix;
         if let Some(ix) = edge_ix {
             self.item_pressed(ix, raw_at, cx);
@@ -1008,11 +1008,11 @@ impl MiddleIsland {
         let at = self.on_dock_axes(at, cx);
         let k = host::size_on(self.mon, cx);
         let point = (f32::from(at.x) / k, f32::from(at.y) / k);
-        let edge_release = if self.over_leading(point.0) { None } else { super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) };
+        let edge_release = if self.over_leading(point.0) { None } else { super::empty::cell_owner(&self.last_icons, point, super::empty::rooms_top(self.last_glass), self.last_edge) };
         let edge_down = self.edge_pressed_ix.take().or_else(|| {
             edge_release.filter(|ix| self.press_at.is_some_and(|(pressed_ix, _, _)| pressed_ix == *ix))
         });
-        let edge_click = edge_down.filter(|ix| super::empty::item_at(&self.last_icons, point, self.last_glass[1], self.last_edge) == Some(*ix));
+        let edge_click = edge_down.filter(|ix| super::empty::item_at(&self.last_icons, point, super::empty::rooms_top(self.last_glass), self.last_edge) == Some(*ix));
         let now = self.now_ms();
         if let Some(d) = self.drag.as_mut() {
             d.moved(f32::from(at.x) / k, f32::from(at.y) / k, self.last_glass, &self.last_slots, now);
@@ -1535,7 +1535,7 @@ impl MiddleIsland {
         // the icon's: its menu
         if super::empty::in_gap(self.last_glass, &self.last_icons, point) {
             open_glass(self, cx);
-        } else if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) {
+        } else if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, super::empty::rooms_top(self.last_glass), self.last_edge) {
             self.right_click(ix, cx);
         } else if super::empty::middle_is_empty(self.last_glass, &self.last_icons, point) {
             open_glass(self, cx);
@@ -1945,7 +1945,7 @@ impl MiddleIsland {
         if self.over_leading(point.0) {
             return;
         }
-        if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, self.last_glass[1], self.last_edge) {
+        if let Some(ix) = super::empty::cell_owner(&self.last_icons, point, super::empty::rooms_top(self.last_glass), self.last_edge) {
             self.middle_click(ix, cx);
         }
     }

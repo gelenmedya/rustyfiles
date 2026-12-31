@@ -1860,7 +1860,7 @@ impl QuickSearch {
                 this.opening = None;
                 // (an arrow key ends a composed syllable that was searched for already: a second search would put the selection back
                 // on the first row, issue 7824)
-                if this.searched.as_ref() != Some(&input.read(cx).value()) {
+                if this.searched.as_ref() != Some(&input.read(cx).search_text()) {
                     this.run_search(cx);
                 }
             }
@@ -2022,7 +2022,7 @@ impl QuickSearch {
         self.menu_requested = false;
         self.drag_press = None;
         let generation = self.generation;
-        let query = self.input.read(cx).value();
+        let query = self.input.read(cx).search_text();
         self.searched = Some(query.clone());
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
