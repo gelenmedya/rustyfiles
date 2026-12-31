@@ -7676,6 +7676,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Yalnızca içindeki her şey çıkarıldıysa. Bir dosya atlandıysa ya da sürücüde Geri Dönüşüm Kutusu yoksa arşiv yerinde kalır")),
         sw("recycle-extracted", p, s.recycle_after_extract, |s, v| s.recycle_after_extract = v),
     ));
+    v.push(card(
+        p,
+        L::Trash,
+        t!("Sıkıştırdıktan sonra kaynak dosyaları Geri Dönüşüm Kutusu'na taşı"),
+        Some(t!("Yalnızca arşiv başarıyla oluşturulduysa. Bir sürücüde Geri Dönüşüm Kutusu yoksa kaynaklar yerinde kalır")),
+        sw("recycle-compressed", p, s.recycle_after_compress, |s, v| s.recycle_after_compress = v),
+    ));
     use crate::settings::ExtractTaken as T;
     v.push(card(
         p,

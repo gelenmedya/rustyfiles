@@ -677,6 +677,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("extract_taken", Some(FilesArchives), Top),
     p("extract_on_open", Some(FilesArchives), Top),
     p("recycle_after_extract", Some(FilesArchives), Top),
+    p("recycle_after_compress", Some(FilesArchives), Top),
     p("archive_choices", Some(FilesArchives), State),
     p("convert_defaults", Some(FilesArchives), State),
     // 1.4 files/sizes
@@ -1641,6 +1642,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("extract_on_open", "Arşivleri çift tıklayınca çıkar", Shown::Switch),
     ("mount_disk_images_on_open", "Disk kalıplarını çift tıklayınca bağla", Shown::Switch),
     ("recycle_after_extract", "Çıkardıktan sonra arşivi Geri Dönüşüm Kutusu'na taşı", Shown::Switch),
+    ("recycle_after_compress", "Sıkıştırdıktan sonra kaynak dosyaları Geri Dönüşüm Kutusu'na taşı", Shown::Switch),
     ("folder_sizes_button", "Tüm klasör boyutları için düğme", Shown::Switch),
     ("preview_pdf_own", "PDF dosyalarını rustyfiles gösterir", Shown::Switch),
     ("preview_office_reader", "Office dosyalarını rustyfiles okusun", Shown::Name),
