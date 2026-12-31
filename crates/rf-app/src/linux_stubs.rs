@@ -191,6 +191,43 @@ pub mod snip {
     pub fn hand_over() -> bool { false }
     pub fn run_standalone(cx: &mut App) { cx.quit(); }
     pub fn settings_cards(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
+    pub mod text_key {
+        pub const CAPTURE_ACTION: &str = "@snip-text";
+        pub fn init(_cx: &mut gpui::App) {}
+        pub fn sync(_s: &crate::settings::Settings) {}
+        pub fn resync(_cx: &gpui::App) {}
+        pub fn release_for_capture() {}
+        pub fn problem() -> Option<rf_win::hotkey::HotkeyError> { None }
+    }
+    // (DirectLook's text of a picture or a PDF, which its menu offers on Windows only)
+    pub mod plan {
+        pub enum TextRead { Copied { first_line: String }, NotCopied }
+    }
+    pub mod notice {
+        pub async fn copy(_text: String) -> super::plan::TextRead { super::plan::TextRead::NotCopied }
+    }
+    pub mod files {
+        pub struct StopWithNotice(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for StopWithNotice {
+            fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Relaxed); }
+        }
+    }
+    pub mod pick {
+        use rf_core::desktop::geom::Rect;
+        pub struct Pick { pub area: Rect }
+        impl Pick {
+            pub fn new(_id: u64, area: Rect) -> Pick { Pick { area } }
+            pub fn set_text(&mut self, _text: rf_win::ocr::Text) {}
+            pub fn press(&mut self, _p: (i32, i32), _clicks: usize) {}
+            pub fn moved(&mut self, _p: (i32, i32)) -> bool { false }
+            pub fn release(&mut self) -> bool { false }
+            pub fn has_picked(&self) -> bool { false }
+            pub fn pick_all(&mut self) {}
+            pub fn wanted(&self) -> Option<String> { None }
+            pub fn words(&self) -> Vec<Rect> { Vec::new() }
+            pub fn marks(&self) -> Vec<Rect> { Vec::new() }
+        }
+    }
 }
 
 // (the Settings window reads the desktop's and the Dock's rows through these: on Linux there are none)

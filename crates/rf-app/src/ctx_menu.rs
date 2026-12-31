@@ -944,6 +944,11 @@ impl FolderView {
                 v.push(Item::action(right, icon(L::RotateCwSquare), act(me, |v, w, cx| v.rotate_selection(true, w, cx))));
             }
         }
+        #[cfg(windows)]
+        if !items.is_empty() && items.iter().all(|p| rf_win::filetext::readable(p) && crate::archive_view::split(p).is_none()) {
+            let files = items.to_vec();
+            v.push(Item::action(t!("Metni kopyala"), icon(L::Type), move |_, cx| crate::snip::files::copy_text_of(files.clone(), cx)));
+        }
         if items.len() == 1 {
             let p = items[0].clone();
             if rf_win::fileactions::is_image(&p) {

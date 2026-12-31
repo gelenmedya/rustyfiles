@@ -47,3 +47,17 @@ pub(crate) fn file_name(p: &std::path::Path) -> String {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
     crate::rtl::display_text(&name)
 }
+
+/// A line at the bottom of the window over what is shown: what becomes of the text that is read.
+fn said(line: String) -> gpui::AnyElement {
+    use gpui::{IntoElement, ParentElement, Styled, div, hsla, px, white};
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(14.))
+        .flex()
+        .justify_center()
+        .child(div().px_3().py_1().rounded(px(8.)).bg(hsla(0., 0., 0., 0.7)).text_color(white()).text_sm().child(line))
+        .into_any_element()
+}
