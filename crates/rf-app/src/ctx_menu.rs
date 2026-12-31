@@ -330,11 +330,13 @@ impl FolderView {
         let shift = false;
         // Shift held: our menu with every command (issue 833: the settings promised that, and Shift opened Windows' classic menu
         // instead), or the classic menu by Settings › Menu › "Shift+right-click opens Windows' classic menu"; always, by the other setting
-        let menu_set = &cx.global::<crate::settings::Settings>().menu;
-        if (shift && menu_set.shift_classic) || menu_set.always_classic {
+        let menu_set = cx.global::<crate::settings::Settings>().menu.clone();
+        if (shift && menu_set.shift_classic) || menu_set.style(rf_win::osver::build()) == crate::settings::MenuStyle::Classic {
             self.show_native_menu(background, window, cx);
             return;
         }
+        #[allow(unused_variables)]
+        let win11 = menu_set.style(rf_win::osver::build()) == crate::settings::MenuStyle::Windows11;
         let items = if background { Vec::new() } else { self.selection_paths() };
         let Some(dir) = self.menu_dir(&items) else { return };
         let background = background || items.is_empty();
@@ -360,7 +362,12 @@ impl FolderView {
         // well, no harm)
         let by_name = crate::archive_view::is_browsable_path_by_name;
         let in_archive = if background { by_name(&dir) } else { items.iter().any(|p| p.parent().is_some_and(by_name)) };
-        let menu_view = if inline_more || in_archive || rf_win::ftp::is_remote(&dir) || !cfg!(windows) {
+        let hold = inline_more || in_archive || rf_win::ftp::is_remote(&dir) || !cfg!(windows);
+        // The Windows 11 layout (issue 4413) puts the packaged commands in the first menu and its "Show more options" row
+        // always leads to the demoted rows, so there it opens with the hold when the rows may still come.
+        let menu_view = if win11 {
+            fluent_menu::show_context_windows11(menu, pos, hold.then_some("more"), window, cx)
+        } else if hold {
             fluent_menu::show_context_holding(menu, pos, "more", window, cx)
         } else {
             fluent_menu::show_context_at_once(menu, pos, act(&me, move |v, w, cx| v.show_native_menu(background, w, cx)), window, cx)
@@ -493,14 +500,18 @@ impl FolderView {
                     }
                 };
                 let _ = _open_with;
-                // (inalterm as the terminal: Windows Terminal's packaged "Open in Terminal" goes; our row, named inalterm, stays)
                 let mut packaged = packaged;
                 if rf_win::shell::is_inalterm_selected() {
                     packaged.retain(|p| !rf_win::pkgverbs::is_windows_terminal_family(&p.family));
                 }
-                let more = with_packaged(packaged, more, &cx.global::<crate::settings::Settings>().menu, &names);
+                let more = with_packaged(packaged.clone(), more, &cx.global::<crate::settings::Settings>().menu, &names);
                 let inline = cx.global::<crate::settings::Settings>().menu.effective_inline_more();
-                if let Some(m) = menu_weak.upgrade() {
+                if win11 && let Some(m) = menu_weak.upgrade() {
+                    m.update(cx, |m, cx| {
+                        m.layout_windows11(packaged_items(packaged), more, cx);
+                        m.set_pending("new", new, cx);
+                    });
+                } else if let Some(m) = menu_weak.upgrade() {
                     m.update(cx, |m, cx| {
                         m.set_pending("more", more, cx);
                         m.set_pending("new", new, cx);
@@ -676,6 +687,9 @@ impl FolderView {
         let target_dir = if single_dir { items[0].clone() } else { dir.to_path_buf() };
         let prefs = cx.global::<crate::settings::Settings>();
         let (mp, show_flatten, explorer_theme) = (prefs.menu.clone(), prefs.show_flatten, prefs.windows_file_explorer_theme);
+        // The Windows 11 layout (issue 4413): the first menu is Explorer's (its icon row, Open, the packaged commands,
+        // Copy as path, Properties, Show more options); the rest of our rows are demoted under it by `layout_windows11`.
+        let win11 = mp.windows11_layout(rf_win::osver::build());
         let mut v: Vec<Item> = Vec::new();
 
         // (Settings › "Plain icon beside Open" keeps the line icon in the Explorer look too, issue 6427; in the text's colour as the
@@ -715,7 +729,7 @@ impl FolderView {
         let mut open_row = None;
         if mp.open {
             open_row = Some(v.len());
-            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_from_menu(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
+            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_from_menu(cx))).command("open").hint(crate::keymap_editor::menu_keys("Enter", cx)));
         }
         // a shortcut's "Open file location" right under Open, as in Explorer (issue 317): its target's folder, with the target selected
         if items.len() == 1 && !in_archive && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
@@ -813,7 +827,7 @@ impl FolderView {
             // the same in quotation marks, as File Explorer's "Copy as path" gives it, beside the row (discussion 1033: pasting into a
             // terminal a path with a space in it; Ctrl+Alt+C did it already, but nothing in the menu said so)
             v.push(
-                Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx)))
+                Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).command("copyaspath")
                     .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx))
                     .side(L::Quote, t!("Tırnak içinde kopyala"), false, act(me, |v, _, cx| v.copy_path_with(true, cx)))
                     // (its keys apart from its name: as a row of its own they go to the shortcut column, issue 1400)
@@ -1181,7 +1195,7 @@ impl FolderView {
             click: None,
         });
         if explorer_theme && mp.properties {
-            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).command("properties").hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
         let mut quick = self.quick_clipboard(me, true);
         // The Properties switch in Settings (issue 5140): the Explorer look has a row for it, the default look the wrench of the
@@ -1191,7 +1205,10 @@ impl FolderView {
             L::ClipboardPaste => !explorer_theme,
             _ => true,
         });
-        if in_archive {
+        // Windows 11's icon row (issue 4413): cut, copy, rename, share, delete; paste and properties are rows instead
+        if win11 {
+            quick.retain(|q| matches!(q.icon, L::Scissors | L::Copy | L::TextCursorInput | L::Share2 | L::Trash));
+        }        if in_archive {
             // (Windows' share sheet needs real files)
             quick.retain(|q| q.icon != L::Share2);
         }
@@ -1288,12 +1305,11 @@ impl FolderView {
             v.push(Item::action(t!("Klasörü diğer panelde göster"), icon(L::Columns2), act(me, move |_, _, cx| cx.emit(FolderEvent::OpenInOtherPane(here.clone())))));
         }
         let d = dir.to_path_buf();
-        // (the switches that take these out of an item's menu take them out of the empty space's too)
         if mp.pin {
             v.push(Item::action(t!("Kenar çubuğuna sabitle"), icon(L::Pin), act(me, move |v, _, cx| v.pin(d.clone(), cx))));
         }
         if mp.copy_path {
-            v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))));
+            v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).command("copyaspath"));
             if mp.copy_name {
                 let folder = dir.to_path_buf();
                 v.push(Item::action(t!("Adı kopyala"), icon(L::TextCursorInput), move |_, cx| crate::ops::copy_folder_name(&folder, cx)));
@@ -1360,8 +1376,14 @@ impl FolderView {
         let mut quick = self.quick_clipboard(me, false);
         // (the same Properties switch as in the menu of an item, issue 5140)
         quick.retain(|q| q.icon != L::Wrench || mp.properties);
-        Menu { quick, items: v }
-    }
+        // The Windows 11 layout (issue 4413) for the folder background: View, Sort, Group, Refresh, then Show more options
+        // (New and the rest demoted). Paste stays in its row for the background in every layout.
+        let bg_quick = if mp.windows11_layout(rf_win::osver::build()) {
+            vec![Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), rf_win::clipboard::can_paste(), act(me, |v, w, cx| v.paste(w, cx))).key('p')]
+        } else {
+            quick
+        };
+        Menu { quick: bg_quick, items: v }    }
 
     /// F2 from the menu: bulk rename for several items, inline for one.
     pub(crate) fn rename_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2751,6 +2773,7 @@ fn create_shortcuts(items: Vec<PathBuf>, cx: &mut App) {
 type OwnProgram = (String, Option<rf_win::thumbs::Bgra>);
 
 /// A packaged app's command for the menu, with its icon read on the worker.
+#[derive(Clone)]
 struct Packaged {
     id: usize,
     title: String,
