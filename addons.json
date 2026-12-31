@@ -1628,6 +1628,43 @@
         }
       },
       "screenshots": []
+    },
+    {
+      "id": "usagi-island",
+      "name": "Usagi Island",
+      "version": "1.5.3",
+      "license": "MIT",
+      "by": "community",
+      "author": "usagi-dead",
+      "experimental": true,
+      "source": "https://github.com/usagi-dead/usagi-island",
+      "files": {
+        "x64": {
+          "url": "https://github.com/usagi-dead/usagi-island/releases/download/v1.5.3/usagi-island-1.5.3-x64.zip",
+          "sha256": "d90330f9e5c903bc80c861526cd940b68001b489aa64c84c635500f0c5548553",
+          "size": 3335025
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/usagi-island-256.png",
+      "summary": "Floating Dynamic Island media player, WASAPI audio visualizer, and WireGuard/WireSock VPN toggle.",
+      "description": "Native Direct3D 11 and Direct2D media island for Windows 11 with mini, popup, and fullscreen player modes, WASAPI process-loopback audio visualizers, album cover color accents, and a WireGuard / AmneziaWG / WireSock VPN toggle. Follows RustyFiles look.json live (theme, palette, accent, font, text scale, language, and HyperGlass/Mica/Acrylic materials). Toggling a WireGuard or WireSock tunnel service prompts for administrator rights via UAC. The optional Shortcuts button in Settings adds a localhost debugging port flag to Yandex Music or Spotify .lnk files for background controls, which --uninstall removes. Network access is limited to localhost for the optional browser/desktop media bridge; the standalone GitHub update check is disabled when managed by RustyFiles.",
+      "usage": "Click Open or run usagi-island.exe to place the capsule on screen. Left-click the player for the expanded card, right-click it for Usagi Studio settings, scroll the mouse wheel to adjust volume, and click the optional VPN pill to start or stop your tunnel.",
+      "locales": {
+        "ru": {
+          "summary": "Плавающий Dynamic Island медиаплеер, WASAPI-аудиовизуализатор и переключатель WireGuard/WireSock VPN.",
+          "description": "Нативный медиа-островок на Direct3D 11 и Direct2D для Windows 11 с тремя режимами (мини-плеер, всплывающая карточка и полный экран), захватом звука только из активного плеера (WASAPI Process Loopback), акцентными цветами по обложке и кнопкой WireGuard / AmneziaWG / WireSock VPN. На лету подхватывает оформление из look.json (тема, палитра, акцент, шрифт, масштаб текста, язык и материалы HyperGlass/Mica/Acrylic). Переключение службы туннеля WireGuard/WireSock запрашивает права администратора (UAC). Опциональная кнопка «Ярлыки» в настройках добавляет локальный порт отладки в .lnk Яндекс Музыки или Spotify (откатывается при --uninstall). Сетевые обращения идут только на localhost для моста с плеерами; проверка обновлений на GitHub отключена при запуске через RustyFiles.",
+          "usage": "Нажмите «Открыть», чтобы запустить мини-плеер. Левый клик открывает большую карточку плеера, правый клик открывает настройки Usagi Studio, колесо мыши меняет громкость, а клик по капсуле VPN включает или выключает выбранный туннель."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/popup-visualizer.png",
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/popup-volume.png",
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/fullscreen-split.png",
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/fullscreen-center.png",
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/studio-hyperglass.png",
+        "https://raw.githubusercontent.com/usagi-dead/usagi-island/v1.5.3/assets/screenshots/studio-mica.png"
+      ]
     }
   ]
 }
