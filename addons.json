@@ -1,6 +1,32 @@
 {
   "addons": [
     {
+      "source": "https://github.com/Ajith-Anand-R/DriveQuilt",
+      "files": {
+        "x64": {
+          "sha256": "cfc6e45c7ce5d18558efd0113b1738554b534e16639560d5173ad7474440c92a",
+          "size": 14361831,
+          "url": "https://github.com/Ajith-Anand-R/DriveQuilt/releases/download/v0.1.0/drivequilt-0.1.0-x64.zip"
+        }
+      },
+      "usage": "Open DriveQuilt directly or with --mode protection for the Protection dashboard. Settings live inside the app under Settings. Run with --uninstall to stop the running copy and remove any optional startup entry.",
+      "by": "community",
+      "author": "Alpha Innovations",
+      "uninstall": "--uninstall",
+      "name": "DriveQuilt",
+      "id": "drivequilt",
+      "description": "Protects local folders with immutable BLAKE3-verified versioned backups, point-in-time recovery, and optional loopback rclone support for 70+ cloud providers. Zero plaintext token files on disk (OS keyring only). Network requests happen strictly to user-configured cloud providers. Settings and metadata remain in %APPDATA%\\\\drivequilt and %LOCALAPPDATA%\\\\DriveQuilt after removal; user backups and files are never deleted.",
+      "experimental": true,
+      "license": "MIT OR Apache-2.0",
+      "screenshots": [
+        "https://raw.githubusercontent.com/Ajith-Anand-R/DriveQuilt/v0.1.0/docs/audit/screenshots/redesign_2026_12/dashboard_dark_1280x720.png",
+        "https://raw.githubusercontent.com/Ajith-Anand-R/DriveQuilt/v0.1.0/docs/audit/screenshots/redesign_2026_12/explorer_dual_pane_dark.png"
+      ],
+      "version": "0.1.0",
+      "icon": "https://raw.githubusercontent.com/Ajith-Anand-R/DriveQuilt/main/apps/desktop/assets/drivequilt-logo-dark.png",
+      "summary": "Independent native Rust storage protection, versioned backups, and universal cloud explorer."
+    },
+    {
       "id": "hyperdownload",
       "name": "hyperdownload",
       "version": "0.3.1",
