@@ -1380,6 +1380,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yeni sekmeleri çift bölmeyle aç", "Open new tabs in dual pane"),
     ("Yan yana", "Side by side"),
     ("Alt alta", "Stacked"),
+    ("Menü", "Menu"),
     ("Menüdeki komutlar", "Commands in the menu"),
     ("Menüde hangi komutların görüneceği", "Which commands appear in the menu"),
     ("Sıkıştır / Çıkar", "Compress / Extract"),
