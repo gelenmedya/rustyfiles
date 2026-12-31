@@ -1,0 +1,53 @@
+# Arch Linux package (nfpm: https://nfpm.goreleaser.com). Run by package.sh, which stages the
+# file tree, substitutes its path for ${STAGE} and exports VERSION and NFPM_ARCH (amd64/arm64;
+# nfpm maps those to the pacman names x86_64/aarch64).
+#
+#   packaging/linux/package.sh --formats archlinux
+name: rustyfiles
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+# semver: a pre-release sorts before the final release, as pacman expects.
+version_schema: semver
+release: 1
+section: utils
+priority: optional
+maintainer: Moses Olabhele Esangbedo <mesangbedo@gmail.com>
+homepage: https://github.com/gelenmedya/rustyfiles
+license: MIT
+description: |-
+  A file manager that never waits on the disk.
+  Tabs, dual panes, archives that open like folders and a preview on Space.
+  Written from scratch in Rust, for Windows and macOS; Linux port in progress.
+
+overrides:
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - fontconfig
+      - freetype2
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
+      - libx11
+      - vulkan-icd-loader
+      - libglvnd
+      - libbsd
+      - libmd
+    recommends:
+      - mesa
+      - vulkan-driver
+      - ttf-dejavu
+      - noto-fonts
+      - xdg-utils
+      - gvfs
+
+contents:
+  - src: ${STAGE}/usr/bin/rustyfiles
+    dst: /usr/bin/rustyfiles
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/share
+    dst: /usr/share
+    type: tree

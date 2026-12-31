@@ -1,0 +1,45 @@
+# Flatpak manifest for rustyfiles, attached to releases (packaging/linux/flatpak-bundle.sh).
+#
+# It repackages the prebuilt binary from package.sh's tarball (packaging/linux/flatpak-bundle.sh):
+# building the Rust app inside flatpak-builder would need the whole toolchain and the crates' git
+# dependencies during an offline build.
+#
+# A file manager needs the host's files; the sandbox keeps the desktop integration and GPU access
+# while the app browses the user's folders through --filesystem=host.
+id: com.rustyfiles.linux
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: rustyfiles
+finish-args:
+  # Display: Wayland first; X11 only when no Wayland compositor is running.
+  - --socket=wayland
+  - --socket=fallback-x11
+  # X11 shared memory (MIT-SHM).
+  - --share=ipc
+  # Network drives (SFTP), the update check and network locations.
+  - --share=network
+  # GPU (Vulkan, or GL as a fallback).
+  - --device=dri
+  # File manager: access to the host's files, mounts and removable drives.
+  - --filesystem=host
+  - --filesystem=/run/media
+  - --filesystem=/media
+  - --filesystem=/mnt
+  # Desktop toasts and the portal file chooser.
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.secrets
+build-options:
+  no-debuginfo: true
+modules:
+  - name: rustyfiles
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/rustyfiles /app/bin/rustyfiles
+      - install -Dm644 share/applications/com.rustyfiles.linux.desktop /app/share/applications/com.rustyfiles.linux.desktop
+      - install -Dm644 share/metainfo/com.rustyfiles.linux.metainfo.xml /app/share/metainfo/com.rustyfiles.linux.metainfo.xml
+      - mkdir -p /app/share/icons /app/share/doc && cp -R share/icons/hicolor /app/share/icons/ && cp -R share/doc/rustyfiles /app/share/doc/
+    sources:
+      - type: dir
+        path: stage

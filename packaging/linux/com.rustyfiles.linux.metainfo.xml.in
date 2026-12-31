@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.rustyfiles.linux</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>RustyFiles</name>
+  <summary>File manager that never waits on the disk</summary>
+  <description>
+    <p>
+      Tabs, dual panes, archives that open like folders, a preview on Space and a
+      background organizer. Written from scratch in Rust.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.rustyfiles.linux.desktop</launchable>
+  <url type="homepage">https://github.com/gelenmedya/rustyfiles</url>
+  <url type="bugtracker">https://github.com/gelenmedya/rustyfiles/issues</url>
+  <project_group>rustyfiles</project_group>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
