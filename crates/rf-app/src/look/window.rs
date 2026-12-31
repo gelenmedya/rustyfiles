@@ -114,6 +114,7 @@ fn opener_watch_step(front: isize, hwnd: isize, opener: isize, was_active: bool,
 
 /// Whether a plain key closes the preview. Space only when it is pressed here: held down in the list to open the preview, its
 /// repeats come to this window as soon as a click in it gives it the keyboard, and the preview closed under the pointer.
+#[cfg(test)]
 fn closes(key: &str, held: bool) -> bool {
     closes_with_key(key, held, "space")
 }
@@ -132,6 +133,7 @@ enum CloseAction {
 
 /// With the "More" menu open, Escape dismisses the menu first instead of closing the preview window.
 /// A held Escape repeat after dismissing the menu is ignored so holding the key does not also close the preview.
+#[cfg(test)]
 fn close_action(key: &str, held: bool, more_open: bool) -> CloseAction {
     close_action_with_key(key, held, more_open, "space")
 }
@@ -1060,7 +1062,7 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes};
+    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, close_action_with_key, closes, opener_watch_step, should_reload, size_changes};
 
     #[test]
     fn a_space_still_held_from_the_list_does_not_close_the_preview() {
