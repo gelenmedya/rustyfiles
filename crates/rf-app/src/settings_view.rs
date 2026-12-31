@@ -7710,6 +7710,27 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Dizinlenmiş klasörlerde dosya içerikleri de aranır ve kind:picture, size:>10MB gibi filtreler çalışır")),
         sw("search-index", p, s.search_index, |s, v| s.search_index = v),
     ));
+    v.push(card(
+        p,
+        L::Image,
+        t!("Resimleri içindeki metinle bul"),
+        Some(&picture_text_status()),
+        sw("picture-text-search", p, s.picture_text_search, |s, v| s.picture_text_search = v),
+    ));
+    #[cfg(windows)]
+    if !collecting() && crate::picture_texts::still_reading() {
+        static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !POLLING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            cx.spawn(async move |cx| {
+                while crate::picture_texts::still_reading() {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    cx.update(|cx| cx.refresh_windows());
+                }
+                POLLING.store(false, std::sync::atomic::Ordering::Relaxed);
+            })
+            .detach();
+        }
+    }
     // while a drive's first build runs, keep the status line moving: the entries counted so far
     // change every second or two, and a share can take minutes (issue 736's progress display)
     if cx.global::<Settings>().name_index && !collecting() && rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building) {
@@ -11355,6 +11376,16 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
 #[cfg(target_os = "linux")]
 fn name_index_status() -> String {
     t!("Genel aramalar varsa KDE Baloo dizinini kullanır. Klasör içi aramalar dizine bağlı değildir.").to_string()
+}
+
+/// What finding pictures by their text does, and how many pictures are read.
+fn picture_text_status() -> String {
+    let s = t!("Bir ekran görüntüsünü içindeki yazıyla bulur. Resimler, Masaüstü ve İndirilenler klasörlerindeki resimleri arka planda, yalnızca bu bilgisayarda okur. Kapatınca okunan metinler silinir.").to_string();
+    #[cfg(windows)]
+    if let Some(now) = crate::picture_texts::status() {
+        return format!("{s} · {now}");
+    }
+    s
 }
 
 #[cfg(not(target_os = "linux"))]

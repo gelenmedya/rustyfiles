@@ -295,6 +295,19 @@ fn prepared(img: &Bgra, scale: f32) -> Option<Bgra> {
     Some(Bgra { width: nw, height: nh, data: dst.into_vec() })
 }
 
+/// The words of a picture, read once by each language at one size: for searching, where one wrong letter does less harm than a slow PC.
+pub fn skim(img: &Bgra) -> Result<String, OcrError> {
+    let engines = engines(None)?;
+    let max_side = OcrEngine::MaxImageDimension().unwrap_or(2600);
+    let read = read_at(&engines, img, read_scale(img.width, img.height, max_side));
+    let mut error = None;
+    let texts: Vec<String> = read.into_iter().filter_map(|t| t.map_err(|e| error = Some(e)).ok()).map(|t| t.all()).collect();
+    match error {
+        Some(e) if texts.is_empty() => Err(e),
+        _ => Ok(texts.join("\n")),
+    }
+}
+
 /// Reads the text of a picture (B G R A, top row first). Blocks for tens to hundreds of milliseconds: a worker thread only.
 pub fn recognize(img: &Bgra) -> Result<Text, OcrError> {
     recognize_in(img, None)

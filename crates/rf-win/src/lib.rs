@@ -131,6 +131,7 @@ pub mod preview_host;
 pub mod props;
 pub mod protected;
 pub mod propcols;
+pub mod pictext;
 pub mod qr;
 pub mod recycle;
 pub mod recycle_settings;

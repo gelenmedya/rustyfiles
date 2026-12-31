@@ -2416,6 +2416,8 @@ pub struct Settings {
     pub recycle_after_extract: bool,
     /// Search through the Windows Search index (contents, AQS) where the folder is indexed.
     pub search_index: bool,
+    /// Pictures are found by the text in them too (`rf_win::pictext`): they are read in the background, on this PC.
+    pub picture_text_search: bool,
     /// Our own name index of the local drives: searching in subfolders takes milliseconds.
     pub name_index: bool,
     /// Folders left out of the name index (searching inside them walks the disk).
@@ -3608,6 +3610,7 @@ impl Default for Settings {
             open_after_extract: false,
             recycle_after_extract: false,
             search_index: true,
+            picture_text_search: false,
             name_index: true,
             index_excluded: Vec::new(),
             index_let_in: Vec::new(),

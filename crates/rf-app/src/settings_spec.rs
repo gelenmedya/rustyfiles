@@ -794,6 +794,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("quick_search_allow_fullscreen", Some(HyperSearch), Top),
     // 1.8 search/files
     p("name_index", Some(SearchFiles), Top),
+    p("picture_text_search", Some(SearchFiles), Top),
     p("index_hard_drives", Some(SearchFiles), Child),
     p("index_drives", Some(SearchFiles), Child),
     p("index_clouds", Some(SearchFiles), Child),
@@ -1589,6 +1590,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("web_search", "Web araması", Shown::Name),
     ("index_hard_drives", "Sabit diskleri de dizinle", Shown::Switch),
     ("name_index", "rustyfiles'ın ad dizini (hızlı)", Shown::Switch),
+    ("picture_text_search", "Resimleri içindeki metinle bul", Shown::Switch),
     ("search_index", "Windows Arama dizini (dosya içerikleri, kind:, size:)", Shown::Switch),
     ("catch_explorer_windows", "Explorer pencereleri rustyfiles'a taşınsın", Shown::Switch),
     ("picker_see_through", "Aç / Kaydet penceresinde de HyperGlass", Shown::Switch),
