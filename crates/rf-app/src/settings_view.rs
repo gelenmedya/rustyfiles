@@ -1192,8 +1192,7 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         let knob = if on { p.accent_text } else { p.text_secondary };
-        h_flex()
-            .id(id)
+        rf_ui::a11y::switch(h_flex().id(id), if on { t!("Açık") } else { t!("Kapalı") }, on, true)
             .w(px(40.))
             .h(px(20.))
             .px(px(3.))
