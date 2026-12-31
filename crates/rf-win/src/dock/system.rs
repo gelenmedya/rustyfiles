@@ -1511,6 +1511,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
 
                     TIMER_POLL => {
                         let _ = check_fullscreen(ctx);
+                        crate::workfit::front_window();
                         if ctx.band_deferred && !ctx.fullscreen.load(Ordering::Relaxed) {
                             apply_reservation(hwnd, ctx);
                             schedule_layout(ctx);
@@ -1520,6 +1521,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                         if ctx.ticks.is_multiple_of(4) {
                             // (one GetShellWindow call; see shellhost/watch.rs)
                             watch_shell(ctx, Cause::Tick);
+                            crate::workfit::windows_behind();
                             let now = primary_monitor();
                             if now != ctx.last_monitor && !ctx.layout_pending {
                                 ctx.last_monitor = now;

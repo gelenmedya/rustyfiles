@@ -876,6 +876,7 @@ pub mod localized {
 
 pub mod menu_theme {
     pub fn set_wanted(_dark: Option<bool>) {}
+    pub fn follow(_hwnd: isize) {}
 }
 
 pub mod mft {}
@@ -1044,6 +1045,7 @@ pub mod preview_host {
     pub fn reposition(_rect: [i32; 4]) {}
     pub fn hide() {}
     pub fn release_paths(_paths: &[std::path::PathBuf], _limit: std::time::Duration) -> bool { true }
+    pub fn keep_off(_paths: &[std::path::PathBuf]) {}
     pub fn detach_for_hide() {}
     pub fn hide_for_owner(_hwnd: isize) {}
     pub fn detach_from(_hwnd: isize) {}

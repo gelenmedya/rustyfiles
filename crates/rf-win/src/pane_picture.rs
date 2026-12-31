@@ -202,16 +202,18 @@ pub fn source_colour(path: &Path) -> Option<String> {
 }
 
 // The camera and Photoshop readers have already unpacked their pixels. Keep the source
-// precision until WIC has applied the document profile, then return straight RGBA.
+// precision until WIC has applied the document profile, then return straight RGBA. With a CMYK profile `rgb` holds four
+// 8-bit parts a pixel, 0 for no ink.
 pub(crate) fn profile_to_srgb(bytes: &[u8], width: u32, height: u32, rgb: &[u8], bits: u16) -> Option<Vec<u8>> {
-    use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat48bppRGB};
-    let format = match bits {
-        8 => GUID_WICPixelFormat24bppRGB,
-        16 => GUID_WICPixelFormat48bppRGB,
+    use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat32bppCMYK, GUID_WICPixelFormat48bppRGB};
+    let (format, pixel) = match (bytes.get(16..20)?, bits) {
+        (b"RGB ", 8) => (GUID_WICPixelFormat24bppRGB, 3),
+        (b"RGB ", 16) => (GUID_WICPixelFormat48bppRGB, 6),
+        (b"CMYK", 8) => (GUID_WICPixelFormat32bppCMYK, 4),
         _ => return None,
     };
-    let stride = width.checked_mul(3 * u32::from(bits / 8))?;
-    if !(128..=4 << 20).contains(&bytes.len()) || &bytes[16..20] != b"RGB "
+    let stride = width.checked_mul(pixel)?;
+    if !(128..=4 << 20).contains(&bytes.len())
         || rgb.is_empty() || stride.checked_mul(height)? as usize != rgb.len()
     {
         return None;

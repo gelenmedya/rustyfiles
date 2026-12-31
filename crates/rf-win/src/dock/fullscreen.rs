@@ -259,8 +259,12 @@ pub fn is_borderless_popup(style: u32) -> bool {
 /// A window that can be neither sized nor is maximised, and whose client area is the whole window: nothing is left for a title bar,
 /// whatever its style says. Longshot keeps `WS_CAPTION` without `WS_POPUP` on its full-screen window, on purpose, against a fault of a
 /// graphics driver (issue 6290). A program that paints its own title bar this way keeps the sizing frame.
+///
+/// A `WS_POPUP` counts with a sizing frame too: Minecraft with Sodium (an SDL window) keeps every bit of its window's style in
+/// borderless full screen, 0x96cf0000, and only adds `WS_POPUP` (issue 7107).
 pub fn is_frameless(style: u32, window: Rect, client: Rect) -> bool {
-    style & (WS_THICKFRAME | WS_MAXIMIZE) == 0 && client == window
+    let sized = style & WS_THICKFRAME != 0 && style & WS_POPUP == 0;
+    !sized && style & WS_MAXIMIZE == 0 && client == window
 }
 
 /// The client area on the screen. `None` when it cannot be read.
@@ -890,6 +894,10 @@ mod tests {
         // a program that paints its own title bar can be sized, or is maximised
         assert!(!is_frameless(style | WS_THICKFRAME, MON, MON));
         assert!(!is_frameless(style | WS_MAXIMIZE, MON, MON));
+        // Minecraft's borderless full screen, and the same window before it (issue 7107)
+        assert!(is_frameless(0x96cf_0000, MON, MON) && has_caption(0x96cf_0000) && !is_borderless_popup(0x96cf_0000));
+        assert!(!is_frameless(0x16cf_0000, Rect::new(-8, -31, 1928, 1088), MON));
+        assert!(!is_frameless(0x96cf_0000 | WS_MAXIMIZE, MON, MON));
         let game = Foreground { caption: true, frameless: true, ..fg(MON) };
         assert!(is_fullscreen(Some(&game), MON));
         assert!(!is_fullscreen(Some(&Foreground { frameless: false, ..game.clone() }), MON));
