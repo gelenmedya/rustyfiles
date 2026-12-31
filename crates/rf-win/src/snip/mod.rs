@@ -26,4 +26,5 @@ pub mod frame;
 pub mod geom;
 pub mod model;
 pub mod place;
+pub mod pointer;
 pub mod save;

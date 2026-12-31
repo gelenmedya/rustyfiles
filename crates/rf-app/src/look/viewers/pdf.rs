@@ -18,7 +18,7 @@ use rf_win::look::pdf::{Pdf, PdfError};
 use rf_win::thumbs::Bgra;
 
 use crate::look::config::LookSettings;
-use crate::look::viewer::{Prepared, Probe, ThemeChoice, Viewer};
+use crate::look::viewer::{MoreItem, Prepared, Probe, ThemeChoice, Viewer};
 use crate::t;
 
 /// Pages kept rendered around the one in view.
@@ -66,6 +66,7 @@ fn asks_for(want: u32, have: Option<u32>, pending: &HashSet<(u32, u32)>, page: u
 
 #[derive(Default)]
 pub struct PdfViewer {
+    path: PathBuf,
     view: Option<Entity<PdfView>>,
     /// The file opened off the UI thread (a network drive), see `Viewer::loader`.
     opened: Option<Opened>,
@@ -123,6 +124,7 @@ impl Viewer for PdfViewer {
     }
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let name = super::file_name(&f.path);
+        self.path = f.path.clone();
         let Opened { result, req: req_tx, out: out_rx } = self.opened.take().unwrap_or_else(|| open_pdf(f.path.clone(), Duration::from_secs(5)));
         let (sizes, error) = match result {
             Ok(s) if !s.is_empty() => (s, None),
@@ -147,6 +149,15 @@ impl Viewer for PdfViewer {
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
+    }
+    fn more_menu(&self, cx: &App) -> Vec<MoreItem> {
+        let Some(v) = self.view.clone().filter(|v| cfg!(windows) && v.read(cx).error.is_none()) else { return vec![] };
+        let item = |label: &'static str, whole: bool| {
+            let (v, path) = (v.clone(), self.path.clone());
+            MoreItem { label: label.into(), enabled: true, action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| v.update(cx, |v, cx| v.copy_text(path.clone(), whole, cx))) }
+        };
+        let one = item(t!("Bu sayfanın metnini kopyala"), false);
+        if v.read(cx).sizes.len() > 1 { vec![one, item(t!("Bütün PDF'in metnini kopyala"), true)] } else { vec![one] }
     }
     fn cleanup(&mut self) {
         // dropping the view closes the request channel: the worker ends
@@ -226,6 +237,9 @@ pub struct PdfView {
     pane: Option<Hsla>,
     /// The width of the view as it was last drawn: the pane is only a part of its window.
     width: Rc<Cell<f32>>,
+    /// What is said about the text that is read (`copy_text`), and what ends that with the view.
+    says: Option<String>,
+    reading: Option<crate::snip::files::StopWithNotice>,
     _task: Task<()>,
 }
 
@@ -264,7 +278,69 @@ impl PdfView {
                 }
             }
         });
-        Self { sizes, error, list, images: HashMap::new(), pending: HashSet::new(), req, window_width: None, settling: None, pane: None, width: Rc::default(), _task: task }
+        Self { sizes, error, list, images: HashMap::new(), pending: HashSet::new(), req, window_width: None, settling: None, pane: None, width: Rc::default(), says: None, reading: None, _task: task }
+    }
+
+    /// The text of the page in view, or of all pages, goes to the clipboard: the pages are read as they look (a scan has no other text).
+    fn copy_text(&mut self, path: PathBuf, whole: bool, cx: &mut Context<Self>) {
+        use rf_win::filetext::{self, Unread};
+        let page = self.page_in_view();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // (the one before ends here)
+        self.reading = Some(crate::snip::files::StopWithNotice(stop.clone()));
+        self.says = Some(t!("Metin okunuyor…").to_string());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let read = cx.background_spawn(async move {
+            filetext::read(&path, (!whole).then_some(page..page + 1), &stop, &mut |a, b| {
+                let _ = tx.unbounded_send((a, b));
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some((a, b)) = rx.next().await {
+                let line = format!("{} {}", t!("Metin okunuyor…"), t!("Sayfa {x} / {y}").replace("{x}", &a.to_string()).replace("{y}", &b.to_string()));
+                let _ = this.update(cx, |v, cx| {
+                    if b > 1 && v.reading.is_some() {
+                        v.says = Some(line);
+                        cx.notify();
+                    }
+                });
+            }
+            let says = match read.await {
+                Err(Unread::Stopped) => return,
+                Ok(t) if t.trim().is_empty() => t!("Alıntıda metin bulunamadı"),
+                Ok(t) => match crate::snip::notice::copy(t).await {
+                    crate::snip::plan::TextRead::Copied { .. } => t!("Metin panoya kopyalandı"),
+                    _ => t!("Metin kopyalanamadı"),
+                },
+                Err(Unread::NoLanguage) => t!("Windows'ta OCR dili yüklü değil"),
+                Err(e) => {
+                    log::warn!("look: the text of a pdf: {e:?}");
+                    t!("Metin okunamadı")
+                }
+            };
+            let _ = this.update(cx, |v, cx| {
+                v.says = Some(says.to_string());
+                v.reading = None;
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.reading.is_none() {
+                    v.says = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The page that has the most of the window: the one at its top, or the next when that is nearly gone.
+    fn page_in_view(&self) -> u32 {
+        let top = self.list.logical_scroll_top();
+        let next = self.list.bounds_for_item(top.item_ix + 1).is_some_and(|b| b.origin.y < self.list.viewport_bounds().center().y);
+        (top.item_ix + usize::from(next)).min(self.sizes.len().saturating_sub(1)) as u32
     }
 
     /// Real sizes of pages that were assumed to be the first page's size: only pages that differ
@@ -385,6 +461,7 @@ impl Render for PdfView {
                 .size_full(),
             )
             .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_page(ix, window, cx))).size_full())
+            .children(self.says.clone().map(super::said))
             .when(self.pane.is_some(), |d| d.child(Scrollbar::measured("pdf-scrollbar", &self.list, crate::folder_view::scrollbar_mode())))
             .into_any_element()
     }

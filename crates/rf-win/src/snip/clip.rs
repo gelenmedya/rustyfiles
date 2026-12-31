@@ -68,6 +68,17 @@ pub fn write(api: &mut dyn ClipApi, f: &Formats) -> Result<Written, String> {
     result
 }
 
+/// Puts a text on the clipboard. Waits up to half a second for a program that has it open (a worker thread only), and says so when that
+/// was not enough: the toolkit's own way gives up at once and tells nobody, and the notice said "copied" with the old content still there.
+pub fn write_text(text: &str) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let mut clip = SystemClipboard::new()?;
+    clip.open().map_err(|e| format!("the clipboard could not be opened: {e}"))?;
+    clip.empty().map_err(|e| format!("the clipboard could not be emptied: {e}"))?;
+    clip.set_id(CF_UNICODETEXT, &bytes)
+}
+
 /// How long the real clipboard is waited for when another program holds it: another program may have it open for a moment (a
 /// clipboard manager reading what just changed), and a snip that fails for that is the kind of failure a second try never needs.
 const OPEN_TRIES: u32 = 20;
@@ -95,6 +106,32 @@ impl SystemClipboard {
             return Err("the PNG clipboard format could not be registered".to_string());
         }
         Ok(SystemClipboard { owner, png, opened: false })
+    }
+}
+
+impl SystemClipboard {
+    fn set_id(&mut self, id: u32, bytes: &[u8]) -> Result<(), String> {
+        use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+        use windows::Win32::System::DataExchange::SetClipboardData;
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+        unsafe {
+            let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                let _ = GlobalFree(Some(h));
+                return Err("GlobalLock".to_string());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            let _ = GlobalUnlock(h);
+            // (after a successful SetClipboardData the memory belongs to the system; after a failed one it is still ours)
+            match SetClipboardData(id, Some(HANDLE(h.0))) {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    let _ = GlobalFree(Some(h));
+                    Err(e.to_string())
+                }
+            }
+        }
     }
 }
 
@@ -129,9 +166,6 @@ impl ClipApi for SystemClipboard {
     }
 
     fn set(&mut self, format: Format, bytes: &[u8]) -> Result<(), String> {
-        use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-        use windows::Win32::System::DataExchange::SetClipboardData;
-        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
         const CF_DIB: u32 = 8;
         const CF_DIBV5: u32 = 17;
         let id = match format {
@@ -139,24 +173,7 @@ impl ClipApi for SystemClipboard {
             Format::DibV5 => CF_DIBV5,
             Format::Dib => CF_DIB,
         };
-        unsafe {
-            let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
-            let p = GlobalLock(h) as *mut u8;
-            if p.is_null() {
-                let _ = GlobalFree(Some(h));
-                return Err("GlobalLock".to_string());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-            let _ = GlobalUnlock(h);
-            // (after a successful SetClipboardData the memory belongs to the system; after a failed one it is still ours)
-            match SetClipboardData(id, Some(HANDLE(h.0))) {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    let _ = GlobalFree(Some(h));
-                    Err(e.to_string())
-                }
-            }
-        }
+        self.set_id(id, bytes)
     }
 
     fn close(&mut self) {

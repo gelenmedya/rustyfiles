@@ -44,19 +44,21 @@ impl Source {
 pub struct Made {
     pub outcome: Outcome,
     pub png: Option<Arc<Vec<u8>>>,
+    /// Only the text of the picture was wanted, and this became of it: the notice speaks of that.
+    pub text: Option<super::plan::TextRead>,
 }
 
 impl Made {
     /// A snip that came to nothing before there was a picture: the notice says "Alıntı alınamadı". `why` goes to the log, not the user.
     pub fn failed(why: &str) -> Made {
-        Made { outcome: Outcome { size: None, copied: Err(why.to_string()), saved: None, has_png: false }, png: None }
+        Made { outcome: Outcome { size: None, copied: Err(why.to_string()), saved: None, has_png: false }, png: None, text: None }
     }
 }
 
 /// The steps. `save_dir`: `Some` writes the PNG there too (the setting that saves every snip).
 pub fn process(parts: &[Part<'_>], region: Rect, save_dir: Option<&Path>, clip: &mut dyn ClipApi, now: &LocalTime) -> Made {
     let Some(frame) = crop_parts(parts, region) else {
-        return Made { outcome: Outcome { size: None, copied: Err("the region could not be cut".into()), saved: None, has_png: false }, png: None };
+        return Made { outcome: Outcome { size: None, copied: Err("the region could not be cut".into()), saved: None, has_png: false }, png: None, text: None };
     };
     let size = (frame.width, frame.height);
     let formats = Formats::of(&frame);
@@ -68,7 +70,30 @@ pub fn process(parts: &[Part<'_>], region: Rect, save_dir: Option<&Path>, clip: 
         (Some(dir), Some(png)) => Some(save_png(dir, png, &stem(), now).map_err(|e| format!("{}: {e}", dir.display()))),
         _ => None,
     };
-    Made { outcome: Outcome { size: Some(size), copied, saved, has_png: png.is_some() }, png }
+    Made { outcome: Outcome { size: Some(size), copied, saved, has_png: png.is_some() }, png, text: None }
+}
+
+/// The area for its text only: cut and read, with the engine of one language when one is wanted. The clipboard keeps what it has, and no
+/// file is written.
+pub fn for_text(sources: &[Source], region: Rect, language: Option<&str>) -> (Made, Result<rf_win::ocr::Text, rf_win::ocr::OcrError>) {
+    let made = cut_for_text(sources, region);
+    let read = match &made.png {
+        Some(png) => rf_win::ocr::decoded(png).and_then(|img| rf_win::ocr::read_screen(&img, language)),
+        None => Err(rf_win::ocr::OcrError::Failed("there is no picture to read".into())),
+    };
+    (made, read)
+}
+
+fn cut_for_text(sources: &[Source], region: Rect) -> Made {
+    let parts: Vec<Part<'_>> = sources.iter().map(Source::part).collect();
+    let Some(frame) = crop_parts(&parts, region) else { return Made::failed("the region could not be cut") };
+    let size = (frame.width, frame.height);
+    let png = Formats::of(&frame).png;
+    if png.is_empty() {
+        return Made::failed("the picture could not be made");
+    }
+    let outcome = Outcome { size: Some(size), copied: Err("only the text is wanted".into()), saved: None, has_png: true };
+    Made { outcome, png: Some(Arc::new(png)), text: None }
 }
 
 /// A clipboard that could not even be made: every step says why.
@@ -167,6 +192,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn an_area_for_its_text_is_cut_without_a_copy_or_a_file() {
+        let src = Source::from_frame(Rect::new(0, 0, 40, 30), marked(40, 30, 7)).unwrap();
+        let made = cut_for_text(&[src], Rect::new(5, 6, 25, 16));
+        assert!(made.outcome.copied.is_err() && made.outcome.has_png && made.outcome.saved.is_none());
+        assert_eq!(made.outcome.size, Some((20, 10)));
+        let img = image::load_from_memory_with_format(&made.png.unwrap(), image::ImageFormat::Png).unwrap().to_rgb8();
+        assert_eq!((img.dimensions(), img.get_pixel(0, 0).0), ((20, 10), [7, 6, 5]), "the pixel of (5, 6)");
+        // an area without a width
+        let (none, read) = for_text(&[], Rect::new(5, 6, 5, 16), None);
+        assert!(none.png.is_none() && none.outcome.size.is_none() && read.is_err());
     }
 
     #[test]
