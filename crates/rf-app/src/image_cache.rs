@@ -1133,7 +1133,19 @@ impl ImageCache {
     /// The icon a sync program gives a mark of its own (`rf_win::syncstatus`; OneDrive's "Shared") at `px`. Few and small: kept for good.
     pub fn sync_mark(&mut self, mark: &rf_core::syncstate::SyncMark, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let (path, index) = mark.icon.clone()?;
-        let key = key_of(&[&"sync-mark", &path, &index, &px]);
+        self.icon_in_file(path, index, px, cx)
+    }
+
+    /// The icon chosen in Settings > "App icon", `px` big in the interface's pixels. `None` when none is chosen, and when its file
+    /// cannot be read.
+    pub fn chosen_app_icon_ui(&mut self, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let file = cx.try_global::<crate::settings::Settings>()?.app_icon.as_deref().map(str::trim).filter(|f| !f.is_empty())?.into();
+        self.icon_in_file(file, 0, ui_px(px), cx)
+    }
+
+    /// Icon `index` of an icon file or a program at `px`, read on a worker (`None` until it has come, or when there is none).
+    fn icon_in_file(&mut self, path: PathBuf, index: i32, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let key = key_of(&[&"icon-in-file", &path, &index, &px]);
         match self.map.get(&key) {
             Some(Slot::Ready(im, _)) => return Some(im.clone()),
             Some(_) => return None,

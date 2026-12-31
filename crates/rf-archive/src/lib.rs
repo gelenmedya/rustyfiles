@@ -431,7 +431,7 @@ pub fn formats() -> &'static [&'static str] {
 
 /// Whether `path` has an extension we can read.
 pub fn is_supported(path: &Path) -> bool {
-    kind_of(path).is_some()
+    named_kind(path).is_some()
 }
 
 /// Whether `name` looks like a supported archive by filename alone, without opening the file.
@@ -482,9 +482,18 @@ fn kind_of_name(n: &str) -> Option<Kind> {
     (d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit())).then_some(Kind::Rar)
 }
 
-/// Format of `path`: by (lowercase) name suffix; for a split set (`x.7z.001`, `x.001`) by the name
-/// before `.001`, falling back to the magic bytes of the first part. Only the first part counts.
+/// Format of `path`: [`named_kind`], and for a tar what its first bytes say about the compression.
+///
+/// WHY (issue #8543): `tar -czf backup.tar folder` makes a compressed tar that is only called `.tar`, and a web server or a browser can
+/// unpack a `.tar.gz` on the way and keep its name. tar opens both; by the name alone neither could be read.
 fn kind_of(path: &Path) -> Option<Kind> {
+    let kind = named_kind(path)?;
+    Some(if is_tar(kind) { sniff_tar(path).unwrap_or(kind) } else { kind })
+}
+
+/// By (lowercase) name suffix; for a split set (`x.7z.001`, `x.001`) by the name
+/// before `.001`, falling back to the magic bytes of the first part. Only the first part counts.
+fn named_kind(path: &Path) -> Option<Kind> {
     let n = file_name_lower(path);
     if let Some((base, num)) = volume::split_number(&n) {
         if num != 1 {
@@ -514,6 +523,21 @@ fn sniff_kind(path: &Path) -> Option<Kind> {
         Some(Kind::Rar)
     } else {
         None
+    }
+}
+
+/// How a tar is compressed, by its magic bytes; `None` when they say nothing (a tar from before the "ustar" mark has none).
+fn sniff_tar(path: &Path) -> Option<Kind> {
+    let mut b = Vec::new();
+    File::open(path).ok()?.take(262).read_to_end(&mut b).ok()?;
+    match b[..] {
+        _ if b.ends_with(b"ustar") => Some(Kind::Tar),
+        [0x1f, 0x8b, ..] => Some(Kind::TarGz),
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Some(Kind::TarZst),
+        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Some(Kind::TarXz),
+        // (with the start of its first block: an old tar can begin with a file called "BZh1.txt")
+        [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, ..] => Some(Kind::TarBz2),
+        _ => None,
     }
 }
 
@@ -2408,16 +2432,20 @@ fn collect(sources: &[PathBuf], skip: &[PathBuf]) -> Result<Vec<Item>> {
         .iter()
         .filter_map(|p| Some(fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
         .collect();
+    // WHY (issue #8542): where letter case counts, a "Data.zip" beside the "data.zip" being written is a file of its own. Taken for the
+    // archive itself, it was left out without a word.
+    let folds = skip.first().is_some_and(|p| folds_case(p));
+    let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| if folds { a.eq_ignore_ascii_case(b) } else { a == b };
     let is_skipped = |p: &Path, m: &fs::Metadata| -> bool {
         // links and junctions are left out on Windows only; a link is packed even if it leads to the archive itself
         if is_reparse(m) {
             return cfg!(windows);
         }
         let Some(n) = p.file_name() else { return false };
-        if !skip_names.iter().any(|s| s.eq_ignore_ascii_case(n)) {
+        if !skip_names.iter().any(|s| same(s, n)) {
             return false;
         }
-        fs::canonicalize(p).map(|c| skip_canon.iter().any(|s| s.as_os_str().eq_ignore_ascii_case(c.as_os_str()))).unwrap_or(false)
+        fs::canonicalize(p).map(|c| skip_canon.iter().any(|s| same(s.as_os_str(), c.as_os_str()))).unwrap_or(false)
     };
 
     fn walk(dir: &Path, prefix: &str, items: &mut Vec<Item>, is_skipped: &dyn Fn(&Path, &fs::Metadata) -> bool) -> Result<()> {
@@ -2458,10 +2486,12 @@ fn collect(sources: &[PathBuf], skip: &[PathBuf]) -> Result<Vec<Item>> {
             continue;
         }
         let base = src.file_name().map(|n| n.to_string_lossy().into_owned()).context(crate::tr::tr("Geçersiz kaynak yolu"))?;
-        // Unique top-level names so two sources called "a" do not collide inside the archive.
+        // Unique top-level names so two sources called "a" do not collide inside the archive. (Where letter case counts, "README" and
+        // "readme" are two names, as they are in a folder that is packed: one of them became "readme (2)", issue #8553.)
+        let folds = folds_case(src);
         let mut name = base.clone();
         let mut n = 2;
-        while !used.insert(name.to_lowercase()) {
+        while !used.insert(if folds { name.to_lowercase() } else { name.clone() }) {
             let (stem, ext) = split_name(&base);
             name = format!("{stem} ({n}){ext}");
             n += 1;
@@ -5800,6 +5830,57 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    /// "Data.zip" packed into a "data.zip" beside it was taken for the archive being written and left out (issue #8542).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_archive_whose_name_differs_only_in_case_is_packed_too() {
+        let dir = tmp("other-case");
+        fs::write(dir.join("notes.txt"), b"notes").unwrap();
+        for format in [Format::Zip, Format::SevenZ, Format::Tar] {
+            let arch = dir.join(format!("data.{}", format.extension()));
+            let other = dir.join(format!("Data.{}", format.extension()));
+            fs::write(&other, b"another file").unwrap();
+            let made = compress(&[other.clone(), dir.join("notes.txt")], &arch, format, 5, &mut |_| {}, &|| false).unwrap();
+            assert_eq!((made.path.clone(), made.files), (arch.clone(), 2), "{format:?}");
+            // the archive itself still never goes into itself, and the other one can be added later
+            let name = other.file_name().unwrap().to_string_lossy().into_owned();
+            delete(&arch, &[name.clone()], &Options::default(), &mut |_| {}, &|| false).unwrap();
+            let st = add(&arch, &[other, arch.clone()], "", &Options::default(), &mut |_| {}, &|| false).unwrap();
+            assert_eq!(st.added_files, 1, "{format:?}");
+            let to = dir.join("out");
+            extract(&arch, &to, &mut |_| {}, &|| false).unwrap();
+            assert_eq!(fs::read(to.join(&name)).unwrap(), b"another file", "{format:?}");
+            assert_eq!(fs::read_dir(&to).unwrap().count(), 2, "{format:?}");
+            fs::remove_dir_all(&to).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// "README" and "readme" picked together became "README" and "readme (2)" in the archive, but both kept their names when their folder
+    /// was packed (issue #8553).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn picked_files_whose_names_differ_only_in_case_keep_them_in_the_archive() {
+        let dir = tmp("letter-case");
+        fs::create_dir_all(dir.join("other")).unwrap();
+        for (name, text) in [("xt_DSCP.c", "big"), ("xt_dscp.c", "small"), ("other/xt_dscp.c", "elsewhere")] {
+            fs::write(dir.join(name), text).unwrap();
+        }
+        let picked = ["xt_DSCP.c", "xt_dscp.c", "other/xt_dscp.c"].map(|n| dir.join(n));
+        for format in [Format::Zip, Format::SevenZ, Format::Tar, Format::TarGz, Format::TarZst] {
+            let arch = dir.join(format!("picked.{}", format.extension()));
+            compress(&picked, &arch, format, 5, &mut |_| {}, &|| false).unwrap();
+            let to = dir.join("out");
+            extract(&arch, &to, &mut |_| {}, &|| false).unwrap();
+            // (two of one name from two folders still both come in, one with a number)
+            for (name, text) in [("xt_DSCP.c", "big"), ("xt_dscp.c", "small"), ("xt_dscp (2).c", "elsewhere")] {
+                assert_eq!(fs::read_to_string(to.join(name)).unwrap(), text, "{format:?} {name}");
+            }
+            fs::remove_dir_all(&to).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn edit_never_adds_archive_to_itself() {
         let root = make_tree();
@@ -5820,6 +5901,64 @@ mod tests {
         for zip in ["burp.jar", "app.APK", "pkg.1.0.nupkg", "ext.vsix"] {
             assert_eq!(kind_of(Path::new(zip)), Some(Kind::Zip), "{zip}");
         }
+    }
+
+    /// `tar -czf backup.tar folder` makes such a file, and so does a browser that unpacks a .tar.gz while it saves it (issue #8543).
+    #[test]
+    fn a_tar_opens_whatever_compression_its_name_says() {
+        let dir = tmp("tar-misnamed");
+        fs::write(dir.join("a.txt"), b"hello").unwrap();
+        fs::write(dir.join("b.txt"), b"more").unwrap();
+        let plain = dir.join("plain.tar");
+        compress(&[dir.join("a.txt")], &plain, Format::Tar, 5, &mut |_| {}, &|| false).unwrap();
+        let tar = fs::read(&plain).unwrap();
+        let packed = |kind: Kind| -> Vec<u8> {
+            match kind {
+                Kind::TarGz => {
+                    let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                    w.write_all(&tar).unwrap();
+                    w.finish().unwrap()
+                }
+                Kind::TarZst => zstd::encode_all(&tar[..], 1).unwrap(),
+                Kind::TarXz => {
+                    let mut w = lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+                    w.write_all(&tar).unwrap();
+                    w.finish().unwrap()
+                }
+                Kind::TarBz2 => {
+                    let mut w = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+                    w.write_all(&tar).unwrap();
+                    w.finish().unwrap()
+                }
+                _ => tar.clone(),
+            }
+        };
+        let kinds = [Kind::Tar, Kind::TarGz, Kind::TarZst, Kind::TarXz, Kind::TarBz2];
+        for ext in ["tar", "tgz", "tar.gz", "tar.zst", "tar.xz", "tar.bz2", "tar.001"] {
+            for kind in kinds {
+                let arch = dir.join(format!("backup.{ext}"));
+                fs::write(&arch, packed(kind)).unwrap();
+                let what = format!("{kind:?} called .{ext}");
+                let names = list(&arch).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                assert_eq!(names.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["a.txt"], "{what}");
+                let to = dir.join("out");
+                extract(&arch, &to, &mut |_| {}, &|| false).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"hello", "{what}");
+                fs::remove_dir_all(&to).unwrap();
+                if ext == "tar.001" {
+                    continue;
+                }
+                // a change keeps the compression it has
+                add(&arch, &[dir.join("b.txt")], "", &Options::default(), &mut |_| {}, &|| false).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+                assert_eq!(kind_of(&arch), Some(kind), "{what}");
+                assert_eq!(list(&arch).unwrap().len(), 2, "{what}");
+            }
+        }
+        // a tar from before the "ustar" mark says nothing: the name decides, also when a file in it is called like a bzip2 file starts
+        let old = dir.join("old.tar");
+        fs::write(&old, [&b"BZh9.txt"[..], &[0; 504]].concat()).unwrap();
+        assert_eq!(kind_of(&old), Some(Kind::Tar));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

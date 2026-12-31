@@ -587,8 +587,13 @@ pub fn minimize(hwnd: isize) {
         }
         return;
     }
-    unsafe {
-        let _ = ShowWindowAsync(h, SW_MINIMIZE);
+    // A window of a program that runs as administrator refuses this from us (error 5) and stayed in front without a word (issue 8507).
+    // The command its own title bar button sends is the second way.
+    if !unsafe { ShowWindowAsync(h, SW_MINIMIZE).as_bool() } {
+        let refused = windows::core::Error::from_thread();
+        if let Err(e) = unsafe { PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0)) } {
+            log::warn!("dock: a window cannot be minimized: {refused}; as a command: {e}");
+        }
     }
 }
 

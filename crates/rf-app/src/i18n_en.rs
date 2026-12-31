@@ -2570,6 +2570,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Bluetooth kapalı", "Bluetooth is off"),
     ("Ağlar aranıyor…", "Looking for networks…"),
     ("Ağları listelemek için Windows'ta konum izni gerekiyor", "Windows needs location access to list networks"),
+    ("Windows Wi-Fi listesi", "Windows Wi-Fi list"),
     ("Konum ayarları", "Location settings"),
     ("Bağlanıyor…", "Connecting…"),
     ("Kayıtlı", "Saved"),

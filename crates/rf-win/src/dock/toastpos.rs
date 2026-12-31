@@ -36,7 +36,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetMessageW, GetWindowLongW, GetWindowRect, MSG,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_TOPMOST,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CHILD, WS_EX_TOPMOST,
 };
 
 /// A banner is narrower and lower than this (physical px). The notification centre is higher on a high screen only: see
@@ -71,10 +71,15 @@ pub fn reaches_the_top(win: RECT, screen_top: i32) -> bool {
     win.top <= screen_top
 }
 
+fn is_core_window_utf16(units: &[u16]) -> bool {
+    const CORE: &[u8] = b"Windows.UI.Core.CoreWindow";
+    units.len() == CORE.len() && units.iter().zip(CORE).all(|(&a, &b)| a == u16::from(b))
+}
+
 fn is_core_window(hwnd: HWND) -> bool {
-    let mut buf = [0u16; 64];
+    let mut buf = [0u16; 32];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..n]) == "Windows.UI.Core.CoreWindow"
+    is_core_window_utf16(&buf[..n])
 }
 
 /// Whether the window belongs to ShellExperienceHost (the banners' host; the class alone is shared by every Store app).
@@ -107,7 +112,7 @@ pub fn is_toast_styles(style: u32, ex_style: u32) -> bool {
 
 /// The banner and notification centre are both shell overlays. Neither needs a Dock button, but only the banner may be moved.
 pub(crate) fn is_shell_overlay(hwnd: HWND, ex_style: u32) -> bool {
-    if !is_core_window(hwnd) {
+    if (ex_style & WS_EX_TOPMOST.0) == 0 || !is_core_window(hwnd) {
         return false;
     }
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
@@ -160,8 +165,9 @@ pub fn start() {
         return;
     }
     let spawned = std::thread::Builder::new().name("rf-dock-toasts".into()).spawn(|| unsafe {
-        let a = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT);
-        let b = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        let a = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, flags);
+        let b = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_event), 0, 0, flags);
         if a.is_invalid() && b.is_invalid() {
             log::warn!("dock: cannot watch Windows' notification banners");
             return;
@@ -248,5 +254,11 @@ mod tests {
         // The same banner measured live on Windows 11 (build 26300, issue 4468): WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, without
         // WS_EX_NOACTIVATE.
         assert!(is_toast_styles(0x9400_0000, 0x0020_0008));
+
+        let core: Vec<u16> = "Windows.UI.Core.CoreWindow".encode_utf16().collect();
+        let other: Vec<u16> = "Windows.UI.Core.CoreWindowX".encode_utf16().collect();
+        assert!(is_core_window_utf16(&core));
+        assert!(!is_core_window_utf16(&other));
+        assert!(!is_core_window_utf16(&core[..10]));
     }
 }

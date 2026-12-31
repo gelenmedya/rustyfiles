@@ -649,8 +649,7 @@ impl Render for SelectView {
         for (pos, &ix) in self.shown.iter().enumerate() {
             let c = &self.choices[ix];
             let disabled = c.disabled;
-            let row = h_flex()
-                .id(("opt", ix))
+            let row = rf_ui::a11y::option(h_flex().id(("opt", ix)), c.label.clone(), c.selected)
                 .flex_shrink_0()
                 .h(px(m.row_h))
                 .gap_2()
