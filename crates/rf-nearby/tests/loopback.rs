@@ -296,6 +296,36 @@ fn a_broken_transfer_goes_on_and_a_damaged_part_is_sent_again() {
 }
 
 #[test]
+fn a_folder_arrives_without_what_a_broken_transfer_left_under_other_names() {
+    let a = device("A", true);
+    let b = device("B", true);
+    b.nearby.set_visibility(Visibility::Everyone);
+    let src = tempfile::tempdir().unwrap();
+    let top = sample(src.path());
+    let dest = tempfile::tempdir().unwrap();
+    // an earlier transfer of a folder of this name broke off; the files it was at are not in the folder any more
+    let stage = dest.path().join(format!("project{}", rf_nearby::PART));
+    std::fs::create_dir_all(stage.join("sub")).unwrap();
+    std::fs::create_dir_all(stage.join("empty")).unwrap();
+    std::fs::create_dir_all(stage.join("old").join("deep")).unwrap();
+    for half in ["video.mp4", "sub/half.zip", "empty/half.txt", "old/deep/half.jpg"] {
+        std::fs::write(stage.join(half), b"half").unwrap();
+    }
+    let big = std::fs::read(top.join("sub").join("big.bin")).unwrap();
+    std::fs::write(stage.join("sub").join("big.bin"), &big[..5 << 20]).unwrap();
+
+    a.nearby.send_to_address(addr(&b), vec![top.to_string_lossy().into()]).unwrap();
+    let Ev::Offer(offer) = next(&b.events) else { panic!() };
+    b.nearby.accept(offer.id, dest.path().to_string_lossy().into());
+    let Ev::Finished(_, r) = next(&b.events) else { panic!() };
+    assert!(r.ok, "{r:?}");
+    let arrived = dest.path().join("project");
+    same_tree(&top, &arrived);
+    let count = |p: &Path| walkdir(p).len();
+    assert_eq!(count(&arrived), count(&top), "{:?}", walkdir(&arrived));
+}
+
+#[test]
 fn a_device_cannot_pile_up_offers() {
     let a = device("A", true);
     let b = device("B", true);

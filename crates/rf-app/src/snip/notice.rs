@@ -337,8 +337,7 @@ impl Render for NoticeView {
             .when(edit, |d| d.child(button("snip-notice-edit", t!("Düzenle")).on_click(cx.listener(|_, _, _, cx| cx.defer(|cx| super::leave_notice_for(cx, super::texts::open))))))
             .when(offer_text, |d| {
                 d.child(
-                    div()
-                        .id("snip-copy-text")
+                    rf_ui::a11y::button(div().id("snip-copy-text"), t!("Metni kopyala"))
                         .h(px(30.))
                         .px(px(12.))
                         .flex()
@@ -356,8 +355,7 @@ impl Render for NoticeView {
             })
             .when(offer, |d| {
                 d.child(
-                    div()
-                        .id("snip-save")
+                    rf_ui::a11y::button(div().id("snip-save"), t!("Kaydet"))
                         .h(px(30.))
                         .px(px(12.))
                         .flex()
@@ -373,8 +371,7 @@ impl Render for NoticeView {
                 )
             })
             .child(
-                div()
-                    .id("snip-notice-close")
+                rf_ui::a11y::button(div().id("snip-notice-close"), t!("Kapat"))
                     .size(px(28.))
                     .flex_shrink_0()
                     .flex()

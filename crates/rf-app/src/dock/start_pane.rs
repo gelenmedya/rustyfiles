@@ -500,8 +500,7 @@ impl StartView {
             let (icon, label) = face(act, kind);
             let on = cursor == Some(i);
             col = col.child(
-                h_flex()
-                    .id(("start-pane-act", i))
+                rf_ui::a11y::list_item(h_flex().id(("start-pane-act", i)), label, on)
                     .h(px(pane::ROW_H))
                     .px(px(10.))
                     .gap(px(10.))
@@ -531,8 +530,7 @@ impl StartView {
             };
             let action = e.action.clone();
             col = col.child(
-                h_flex()
-                    .id(("start-pane-jump", row))
+                rf_ui::a11y::list_item(h_flex().id(("start-pane-jump", row)), e.title.clone(), on)
                     .h(px(pane::ROW_H - 2.0))
                     .px(px(10.))
                     .gap(px(10.))

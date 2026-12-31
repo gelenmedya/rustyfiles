@@ -283,8 +283,9 @@ impl FolderView {
                 if self.selected.len() == 1 {
                     menu.items.push(Item::action(t!("Yeniden adlandır"), icon(L::TextCursorInput), act(&me, |v, w, cx| v.begin_rename(w, cx))).hint("F2"));
                 }
-                // (Shift held at the click deletes for good, as Shift+Del does: Discord 2026-12-25)
-                menu.items.push(Item::action(t!("Sil"), icon(L::Trash), act(&me, |v, w, cx| v.delete_selected(w.modifiers().shift, w, cx))).hint("Del"));
+                // (Shift held at the click deletes for good, as Shift+Del does: Discord 2026-12-25. The keyboard is asked too: the menu
+                // is a window of its own, and the main window behind it may not have heard of a Shift pressed after it opened)
+                menu.items.push(Item::action(t!("Sil"), icon(L::Trash), act(&me, |v, w, cx| v.delete_selected(shift_down() || w.modifiers().shift, w, cx))).hint("Del"));
             }
             if background || self.selected_is_single_dir() {
                 menu.items.push(Item::action(t!("Yapıştır"), icon(L::ClipboardPaste), act(&me, move |v, w, cx| {
@@ -366,7 +367,8 @@ impl FolderView {
             fluent_menu::show_context_at_once(menu, pos, act(&me, move |v, w, cx| v.show_native_menu(background, w, cx)), window, cx)
         };
         let kind = if background { "folder background" } else if self.selected_are_dirs() { "folders" } else { "files" };
-        menu_view.update(cx, |m, _| m.expect_rows(kind));
+        let file_type = if kind == "files" { file_type_of(&items) } else { String::new() };
+        menu_view.update(cx, |m, _| m.expect_rows(kind, file_type));
         if !background {
             self.prepare_again_after(&menu_view, items.clone(), cx);
         }
@@ -647,7 +649,7 @@ impl FolderView {
             .key('p'),
             Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, act(me, |v, w, cx| v.rename_selection(w, cx))).keys("F2").key('m'),
             Quick::new(L::Share2, t!("Paylaş"), true, act(me, |v, w, cx| v.share(w, cx))),
-            Quick::new(L::Trash, t!("Sil  (Del)"), !root, act(me, |v, w, cx| v.delete_selected(w.modifiers().shift, w, cx))).keys("Del").key('d'),
+            Quick::new(L::Trash, t!("Sil  (Del)"), !root, act(me, |v, w, cx| v.delete_selected(shift_down() || w.modifiers().shift, w, cx))).keys("Del").key('d'),
             Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.properties(cx))).keys("Alt+Enter").key('r'),
         ];
         // (Share is Windows' share sheet: Linux has none, and the button did nothing there)
@@ -687,7 +689,11 @@ impl FolderView {
                 .first()
                 .and_then(|path| {
                     let parsing = path.to_string_lossy();
-                    self.images.update(cx, |images, cx| images.shell_icon_ui(&parsing, 16, cx))
+                    self.images.update(cx, |images, cx| {
+                        // (on rustyfiles itself the icon chosen in Settings, as the Dock and the taskbar show it, issue 3416)
+                        let ours = rf_win::app_icon::points_at_us(&parsing).then(|| images.chosen_app_icon_ui(16, cx)).flatten();
+                        ours.or_else(|| images.shell_icon_ui(&parsing, 16, cx))
+                    })
                 })
                 .map(MenuIcon::Image)
                 // while that one is on its way, the icon its row shows, which is most often at hand already (issues 3393, 3571: the
@@ -3671,6 +3677,14 @@ fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
 }
 
 /// The item's own names, which programs write into their commands, as the file list's menu takes them out (`variable_names`).
+/// The extension all these files have, in small letters; empty when they differ or have none. For
+/// [`fluent_menu::MenuView::expect_rows`].
+pub(crate) fn file_type_of(items: &[PathBuf]) -> String {
+    let ext = |p: &PathBuf| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(first) = items.first().map(ext) else { return String::new() };
+    if items.iter().all(|p| ext(p) == first) { first } else { String::new() }
+}
+
 pub(crate) fn names_of_target(target: &ShellTarget) -> Vec<String> {
     match target {
         ShellTarget::One(p) | ShellTarget::Background(p) | ShellTarget::Desktop(p) => variable_names(std::slice::from_ref(p), p.parent().unwrap_or(p)),
@@ -3687,7 +3701,7 @@ pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTar
     if inline && let Some(m) = menu.upgrade() {
         m.update(cx, |m, _| m.hold_back("more"));
     }
-    let _ = menu.update(cx, |m, _| m.expect_rows("sidebar"));
+    let _ = menu.update(cx, |m, _| m.expect_rows("sidebar", String::new()));
     let names = names_of_target(&target);
     let (tx, rx) = oneshot::channel();
     rf_win::sta::run_menu(move |owner| {
@@ -3917,7 +3931,7 @@ impl FolderView {
         } else {
             fluent_menu::show_context(menu, window.mouse_position(), window, cx)
         };
-        menu_view.update(cx, |m, _| m.expect_rows(if background { "device background" } else { "device items" }));
+        menu_view.update(cx, |m, _| m.expect_rows(if background { "device background" } else { "device items" }, String::new()));
         let target = match items.as_slice() {
             [] => ShellTarget::Background(PathBuf::from(&parsing)),
             [one] => ShellTarget::One(one.clone()),

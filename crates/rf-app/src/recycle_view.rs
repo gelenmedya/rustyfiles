@@ -646,8 +646,7 @@ impl RecycleView {
     fn render_heading(&self, n: usize, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (label, count, folded) = self.groups.heading(n)?;
         Some(
-            h_flex()
-                .id(("rb-group", n))
+            rf_ui::a11y::tree_item(h_flex().id(("rb-group", n)), crate::i18n::td(label), false, Some(!folded))
                 .w_full()
                 // (every line of the list has the same height)
                 .h(theme::ROW_H)
@@ -666,8 +665,7 @@ impl RecycleView {
                     this.select_group(n, cx);
                 }))
                 .child(
-                    div()
-                        .id(("rb-fold", n))
+                    rf_ui::a11y::toggle_button(div().id(("rb-fold", n)), crate::i18n::td(label), !folded)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.fold_group(n, !folded, cx);
@@ -1090,8 +1088,7 @@ impl RecycleView {
 }
 
 fn button(id: &'static str, icon: L, label: &'static str, enabled: bool, p: &Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
+    rf_ui::a11y::menu_button(h_flex().id(id), label, enabled)
         .h(px(30.))
         .px_3()
         .gap_2()
@@ -1207,9 +1204,8 @@ fn picture_tip(images: &Entity<ImageCache>, rows: &Rows, i: usize, cx: &App) -> 
 impl RecycleView {
     /// The selection box of item `i` (issue 3096): ticked while it is selected and shown while the pointer is over its row.
     /// A press on it adds the item to the selection or takes it out. The bin has its own list so it never drew this box.
-    fn selection_check(&self, i: usize, selected: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id(("rb-chk", i))
+    fn selection_check(&self, i: usize, selected: bool, name: &str, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        rf_ui::a11y::checkbox(div().id(("rb-chk", i)), name.to_string(), selected)
             .size(px(16.))
             .flex_shrink_0()
             .flex()
@@ -1373,7 +1369,7 @@ impl RecycleView {
                 .top(b.start.y.min(b.cur.y) + off.y)
                 .w(w)
                 .h(h)
-                .bg(p.selection)
+                .bg(crate::theme::selection_box(p))
                 .border_1()
                 .border_color(p.selection_border)
                 .into_any_element(),
@@ -1414,8 +1410,7 @@ impl Render for RecycleView {
                     this.column_resize = Some(ResizeColumn { column: col, start_x: ev.position.x, width: width.unwrap_or(name_width), name_width });
                 }))
                 .on_drag(col, |_, _, _, cx| cx.new(|_| ResizeGhost));
-            let label = h_flex()
-                .id(id)
+            let label = rf_ui::a11y::toggle_button(h_flex().id(id), label, sort_col == col)
                 .size_full()
                 .pr(px(8.))
                 .gap_1()
@@ -1538,8 +1533,7 @@ impl Render for RecycleView {
                             let shell_icon = bin_icon(&images, it, cx);
                             let thumb = bin_thumb(&images, it, cx);
                             let tip = picture_tip(&images, &this.items, i, cx);
-                            let row = h_flex()
-                                .id(("rb", i))
+                            let row = rf_ui::a11y::list_item(h_flex().id(("rb", i)), it.name.clone(), sel)
                                 .group("rbrow")
                                 .relative()
                                 .when_some(tip, |d, tip| d.tooltip(tip))
@@ -1553,7 +1547,7 @@ impl Render for RecycleView {
                                 .text_sm()
                                 .when(sel, |d| d.bg(theme::selected_item(&p, cx)).child(theme::selection_pill_joined(&p, sel_above, sel_below)))
                                 .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
-                                .when(checkboxes, |d| d.child(this.selection_check(i, sel, &p, cx)))
+                                .when(checkboxes, |d| d.child(this.selection_check(i, sel, &it.name, &p, cx)))
                                 .child(
                                     div().size(px(ROW_PICTURE)).flex_shrink_0().flex().items_center().justify_center().child(match (thumb, shell_icon) {
                                         (Some(im), _) => img(im)

@@ -368,8 +368,7 @@ pub fn render(p: &Palette, cx: &App, scroll: &ScrollHandle) -> AnyElement {
     if let Some(newest) = shown.first() {
         let version = newest.version.clone();
         column = column.child(
-            h_flex()
-                .id("whats-new-notes")
+            rf_ui::a11y::link(h_flex().id("whats-new-notes"), t!("Tüm sürüm notlarını GitHub'da oku"))
                 .mt_2()
                 .px_1()
                 .gap_2()

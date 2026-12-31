@@ -2194,7 +2194,8 @@ pub(crate) fn selection_for(p: &Path) -> Option<(Location, String)> {
 
 /// What a launch message opens: a folder (or Home), and maybe a name to select there.
 pub fn parse_launch(msg: &str) -> (Location, Option<String>) {
-    let m = msg.trim();
+    // (plain spaces only, see `trim_arg`: a folder's name can be a no-break space)
+    let m = msg.trim_matches(|c: char| c.is_ascii_whitespace());
     let m = if m == WIN_E_ARG { win_e_place() } else { m };
     if let Some(rest) = m.strip_prefix(SHELL_PREFIX) {
         let (parsing, name) = rest.split_once('\t').unwrap_or((rest, ""));
@@ -7125,8 +7126,7 @@ impl Workspace {
             };
             let active = i == self.active;
             let pinned = tab.pinned;
-            let row = h_flex()
-                .id(("tab-dd-row", i))
+            let row = rf_ui::a11y::tab(h_flex().id(("tab-dd-row", i)), label.clone(), active)
                 .w_full()
                 .h(px(30.))
                 .px_2()
@@ -7150,8 +7150,7 @@ impl Workspace {
                 .when(active, |d| d.child(Icon::new(L::Check).size(icon::XS).text_color(p.text_secondary)))
                 .when(!pinned, |d| {
                     d.child(
-                        div()
-                            .id(("tab-dd-close", i))
+                        rf_ui::a11y::button(div().id(("tab-dd-close", i)), t!("Sekmeyi kapat"))
                             .size(px(22.))
                             .flex_shrink_0()
                             .flex()
@@ -7191,8 +7190,7 @@ impl Workspace {
                 });
             list = list.child(row);
         }
-        let new_row = h_flex()
-            .id("tab-dd-new")
+        let new_row = rf_ui::a11y::button(h_flex().id("tab-dd-new"), t!("Yeni sekme"))
             .w_full()
             .h(px(30.))
             .px_2()
@@ -8170,8 +8168,7 @@ impl Workspace {
                     .when_some(pane_card.zip(other_pane.clone()), |d, (card, name)| d.child(tab_pane_card(card, name, tab_w, tab_h, &p)))
                     .when_some(term_dir, |d, dir| {
                         d.child(
-                            div()
-                                .id(("tab-term", i))
+                            rf_ui::a11y::button(div().id(("tab-term", i)), t!("Terminalde aç"))
                                 .size(px(22.))
                                 .flex_shrink_0()
                                 .flex()
@@ -8199,8 +8196,7 @@ impl Workspace {
                         )
                     })
                     .when(close_buttons && !pinned, |d| d.child(
-                        div()
-                            .id(("tab-close", i))
+                        rf_ui::a11y::button(div().id(("tab-close", i)), t!("Sekmeyi kapat"))
                             .size(px(22.))
                             .flex_shrink_0()
                             .flex()
@@ -8845,8 +8841,7 @@ impl Workspace {
             })
             .when_some(term_dir.filter(|_| !collapsed), |d, dir| {
                 d.child(
-                    div()
-                        .id(("vtab-term", i))
+                    rf_ui::a11y::button(div().id(("vtab-term", i)), t!("Terminalde aç"))
                         .size(px(22.))
                         .flex_shrink_0()
                         .flex()
@@ -8872,8 +8867,7 @@ impl Workspace {
             })
             .when(close_buttons && !pinned && !collapsed, |d| {
                 d.child(
-                    div()
-                        .id(("vtab-close", i))
+                    rf_ui::a11y::button(div().id(("vtab-close", i)), t!("Sekmeyi kapat"))
                         .size(px(22.))
                         .flex_shrink_0()
                         .flex()
@@ -10196,8 +10190,7 @@ impl Workspace {
         };
         let focused = editing || searching;
         let chip = active_query.map(|q| {
-            h_flex()
-                .id("search-chip")
+            rf_ui::a11y::button(h_flex().id("search-chip"), t!("Aramayı düzenle"))
                 .when(!chrome.compact, |d| d.flex_shrink_0())
                 .when(chrome.compact, |d| d.flex_shrink(1.).min_w(px(44.)))
                 .max_w(px(220.))
@@ -10212,8 +10205,7 @@ impl Workspace {
                 .child(Icon::new(L::Search).size(icon::XS).text_color(p.accent))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(q))
                 .child(
-                    div()
-                        .id("search-chip-x")
+                    rf_ui::a11y::button(div().id("search-chip-x"), t!("Temizle"))
                         .size(px(22.))
                         .flex_shrink_0()
                         .flex()
@@ -10718,7 +10710,10 @@ impl Workspace {
                 // the devices nearby in one click, as the right-click menu's "Ferry ile gönder" (off unless asked for)
                 "ferry" => extra("ferry").then(|| drop("cb-ferry", L::Send, None, "Ferry ile gönder", ferry_sel, look("ferry"), cx, |_, _| crate::ctx_menu::BarMenu::Ferry).into_any_element()),
                 "delete" => on("delete").then(|| {
-                    cmd("cb-delete", L::Trash, "Sil  (Del)", movable_sel, look("delete"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.delete_selected(false, w, cx))).into_any_element()
+                    cmd("cb-delete", L::Trash, "Sil  (Del)", movable_sel, look("delete"), cx, |this, w, cx| {
+                        // (Shift held at the click deletes for good, as in the menu)
+                        this.with_tab(cx, |v, cx| v.delete_selected(w.modifiers().shift, w, cx))
+                    }).into_any_element()
                 }),
                 "props" => on("props").then(|| {
                     cmd("cb-props", L::Wrench, "Özellikler  (Alt+Enter)", in_folder, look("props"), cx, |this, _, cx| {
@@ -11367,8 +11362,7 @@ impl Workspace {
             let cloud = loc.cloud_address().is_some();
             // (the one after the Home button is not part of the path: it stays an arrow; a tight row has no Home button)
             let slash = slashes && (tight || id != ("crumb-chev", 0));
-            div()
-                .id(id)
+            rf_ui::a11y::menu_button(div().id(id), dir.as_ref().map_or_else(|| t!("Sürücüler").to_string(), |d| d.display().to_string()), !cloud)
                 .h(px(CRUMB_H))
                 .flex()
                 .items_center()
@@ -11408,8 +11402,7 @@ impl Workspace {
                     }
                     prev_dir = h.path().map(Path::to_path_buf);
                     row = row.child(
-                        div()
-                            .id("crumb-ellipsis")
+                        rf_ui::a11y::button(div().id("crumb-ellipsis"), whole_path.clone().map_or_else(|| "…".to_string(), |p| p.to_string()))
                             .h(px(CRUMB_H))
                             .flex()
                             .items_center()
@@ -11987,8 +11980,7 @@ impl Workspace {
             .when_some(pin_target, |d, location| {
                 let pin_title = pin_label.clone();
                 d.child(
-                    div()
-                        .id((pin_id.clone(), "unpin"))
+                    rf_ui::a11y::button(div().id((pin_id.clone(), "unpin")), t!("Sabitlemeyi kaldır"))
                         .size(px(pin_box))
                         .flex()
                         .items_center()
@@ -12013,8 +12005,7 @@ impl Workspace {
             })
             .when_some(eject_letter, |d, letter| {
                 d.child(
-                    div()
-                        .id((eject_id.clone(), "eject"))
+                    rf_ui::a11y::button(div().id((eject_id.clone(), "eject")), crate::i18n::t("Güvenle çıkar"))
                         .absolute()
                         .right(px(if windows_theme { 8. } else { 6. }))
                         .top(px(if extra_compact { 0. } else { 4. }))
@@ -12790,8 +12781,8 @@ impl Workspace {
                 let letter = d.letter;
                 let device_id = d.device_id;
                 let button_label = if is_busy { t!("Yeniden bağlanıyor…") } else { t!("Yeniden bağlan") };
-                let button = div()
-                    .id(("sb-stopped-reconnect", i))
+                let button = rf_ui::a11y::button(div().id(("sb-stopped-reconnect", i)), button_label)
+                    .aria_disabled(any_busy)
                     .flex_shrink_0()
                     .h(px((row_h - 8.).clamp(24., 28.)))
                     .px(px(8.))
@@ -12938,8 +12929,7 @@ impl Workspace {
                 let open = self.open_libraries.contains(&l.file);
                 let toggle = (!l.folders.is_empty()).then(|| {
                     let file = l.file.clone();
-                    div()
-                        .id(("sb-lib-open", i))
+                    rf_ui::a11y::toggle_button(div().id(("sb-lib-open", i)), l.name.clone(), open)
                         .size(px(20.))
                         .flex()
                         .items_center()
@@ -13317,8 +13307,7 @@ impl Workspace {
             let ide = prefs.ide_path.clone();
             (show && dir.is_some()).then(|| {
                 let dir = dir.unwrap();
-                h_flex()
-                    .id("open-ide")
+                rf_ui::a11y::button(h_flex().id("open-ide"), t!("Klasörü düzenleyicide aç"))
                     .h(px(22.))
                     .px_2()
                     .gap_1()
@@ -13353,8 +13342,7 @@ impl Workspace {
                         .children(crate::folder_view::compare::summary_chips(&marks.summary, tab.compare_tree_busy(), p))
                         .children(tab.compare_tree_chips(p))
                         .child(
-                            div()
-                                .id("cmp-end")
+                            rf_ui::a11y::button(div().id("cmp-end"), t!("Karşılaştırmayı bitir"))
                                 .p_0p5()
                                 .rounded(theme::RADIUS_SM)
                                 .cursor_pointer()
@@ -13452,9 +13440,8 @@ impl Workspace {
                         // Files-style git controls: ↑↓ (sync menu) and the branch (branch menu)
                         let view = bars.downgrade();
                         let (root, ahead, behind) = (g.root.clone(), g.ahead, g.behind);
-                        let pill = |id: &'static str| {
-                            h_flex()
-                                .id(id)
+                        let pill = |id: &'static str, label: &'static str| {
+                            rf_ui::a11y::menu_button(h_flex().id(id), label, true)
                                 .h(px(22.))
                                 .px_2()
                                 .gap_1()
@@ -13472,7 +13459,7 @@ impl Workspace {
                             .items_center()
                             .children(changes)
                             .child(
-                                pill("git-sync")
+                                pill("git-sync", t!("Çek / Gönder / Eşitle"))
                                     .tooltip(|_, cx| rf_ui::tooltip::label(t!("Çek / Gönder / Eşitle"), cx))
                                     .child(Icon::new(L::ArrowDownUp).size(icon::XS))
                                     .child(format!("{behind} / {ahead}"))
@@ -13481,7 +13468,7 @@ impl Workspace {
                                     }),
                             )
                             .child(
-                                pill("git-branch")
+                                pill("git-branch", t!("Dallar"))
                                     .tooltip(|_, cx| rf_ui::tooltip::label(t!("Dallar"), cx))
                                     .child(Icon::new(L::GitBranch).size(icon::XS))
                                     .child(g.branch.clone())
@@ -13493,8 +13480,7 @@ impl Workspace {
                     .children(ide_button)
                     // a downloaded update: one click restarts into it
                     .children(matches!(crate::installer::state(), crate::installer::State::Ready(_)).then(|| {
-                        h_flex()
-                            .id("update-ready")
+                        rf_ui::a11y::button(h_flex().id("update-ready"), t!("Yeniden başlat ve güncelle"))
                             .h(px(22.))
                             .px_2()
                             .gap_1()
@@ -13511,8 +13497,7 @@ impl Workspace {
                     }))
                     // an add-on's new version: one click installs it (Settings › Add-ons can do it by itself)
                     .children(crate::addons_page::update_waiting().map(|what| {
-                        h_flex()
-                            .id("addon-update")
+                        rf_ui::a11y::button(h_flex().id("addon-update"), t!("Eklentinin yeni sürümünü kur"))
                             .h(px(22.))
                             .px_2()
                             .gap_1()
@@ -15628,8 +15613,7 @@ fn render_backend_badge(p: &Palette) -> impl IntoElement + use<> {
         RendererMode::Cpu => t!("Sabit"),
     };
     let is_cpu = backend == "CPU";
-    h_flex()
-        .id("renderer-badge")
+    rf_ui::a11y::button(h_flex().id("renderer-badge"), format!("{backend} · {mode_label}"))
         .px_2()
         .py_0p5()
         .gap_1()
@@ -16002,6 +15986,10 @@ impl Render for Workspace {
             }
         }
         crate::image_cache::set_ui_scale(window.scale_factor());
+        // (a menu is built once: read only when it opens, the chosen app icon was missing the first time, issue 3416)
+        if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
+            self.images.update(cx, |images, cx| images.chosen_app_icon_ui(16, cx));
+        }
         // the text size (Settings > Appearance, issue 89): the window's base size, which the texts are given in
         let rem = crate::settings::text_rem();
         if f32::from(window.rem_size()) != rem {
@@ -16450,8 +16438,7 @@ impl Render for Workspace {
         let picker_footer = self.picker.clone().map(|pk| crate::picker::footer(self, &pk, &p, footer_w, window, cx));
         let star_strip = (self.picker.is_none() && crate::installer::star_due(cx.global::<crate::settings::Settings>())).then(|| {
             let action = |id: &'static str, label: &'static str, star: bool| {
-                div()
-                    .id(id)
+                rf_ui::a11y::button(div().id(id), label)
                     .px_2()
                     .py_0p5()
                     .rounded(theme::RADIUS_SM)
@@ -16504,8 +16491,7 @@ impl Render for Workspace {
             let all = crate::donate::messages(s.starts);
             let message = all[s.donate_seen as usize % all.len()].clone();
             let action = |id: &'static str, label: &'static str, kind: u8| {
-                div()
-                    .id(id)
+                rf_ui::a11y::button(div().id(id), label)
                     .px_2()
                     .py_0p5()
                     .flex_shrink_0()
@@ -16704,8 +16690,7 @@ impl Render for Workspace {
                                     .items_center()
                                     .when(i > 0, |d| d.child(div().px_0p5().text_color(p.text_tertiary).child(if slashes { "/" } else if gpui::layout_rtl() { "‹" } else { "›" })))
                                     .child(
-                                        div()
-                                            .id(("pane-step", usize::from(is_right) * 4096 + i))
+                                        rf_ui::a11y::button(div().id(("pane-step", usize::from(is_right) * 4096 + i)), name.clone())
                                             .relative()
                                             .px_1()
                                             .rounded(px(3.))
@@ -18019,6 +18004,8 @@ mod launch_tests {
         // a phone's folder named by its parsing name (the Status Center's "Open destination"): a shell place, never a disk path
         let phone = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#vid_04e8\SID-{10001,,242114080768}";
         assert_eq!(parse_launch(phone).0, Location::Shell { parsing: phone.into(), name: String::new() });
+        // (a folder named with one no-break space, not the folder above it)
+        assert_eq!(parse_launch("C:\\Desktop\\\u{a0}\r\n").0, Location::Path("C:\\Desktop\\\u{a0}".into()));
         // typed or pasted into the address box as well (issue 5694); the Control Panel stays no folder of ours
         #[cfg(windows)]
         {
@@ -19431,10 +19418,13 @@ fn dual_pane_allowed(is_picker: bool, is_settings: bool) -> bool {
     !is_picker && !is_settings
 }
 
-/// Whether the Sort & Group menu and the Filter bar apply to `loc`: disk folders and virtual shell folders such as a connected phone
-/// (issue 1084).
+/// Whether the Sort & Group menu and the Filter bar apply to `loc`: disk folders, virtual shell folders such as a connected phone
+/// (issue 1084), and a search started on Home, which has results but no folder (issue 8578).
 fn can_sort_or_filter(loc: &Location) -> bool {
-    loc.path().is_some() || loc.cloud_address().is_some() || matches!(loc, Location::Shell { .. })
+    loc.path().is_some()
+        || loc.cloud_address().is_some()
+        || matches!(loc, Location::Shell { .. })
+        || matches!(loc, Location::Search { root, .. } if root.as_os_str().is_empty())
 }
 
 /// Whether the toolbar's "Organize folder" can be pressed at `loc` (issue 1887): a folder on the disk. Not in a search, where the list
@@ -19496,7 +19486,8 @@ mod picker_single_pane_tests {
         assert!(can_sort_or_filter(&phone));
         assert!(can_sort_or_filter(&Location::Path(PathBuf::from(r"C:\Photos"))));
         assert!(can_sort_or_filter(&Location::Search { root: PathBuf::from(r"C:\Photos"), query: "jpg".into() }));
-        assert!(!can_sort_or_filter(&Location::Search { root: PathBuf::new(), query: "jpg".into() }));
+        let from_home = Location::Search { root: PathBuf::new(), query: "jpg".into() };
+        assert!(can_sort_or_filter(&from_home), "a search started on Home (issue 8578)");
         assert!(!can_sort_or_filter(&Location::Home));
         assert!(!can_sort_or_filter(&Location::RecycleBin));
         assert!(!can_sort_or_filter(&Location::Settings));
@@ -19505,6 +19496,7 @@ mod picker_single_pane_tests {
         assert!(!filter_button_enabled(false, &Location::Home));
         assert!(filter_button_enabled(true, &Location::Home));
         assert!(filter_button_enabled(false, &phone));
+        assert!(filter_button_enabled(false, &from_home));
     }
 
     /// Issue 1887: the toolbar's "Organize folder" is for a folder on the disk only.
