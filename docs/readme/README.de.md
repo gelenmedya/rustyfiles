@@ -349,6 +349,7 @@ Standardmäßig aus, jedes mit eigenem Schalter. Das Dock und der Desktop sind n
 - **Emoji-Panel und Zwischenablageverlauf.** <kbd>Win</kbd>+<kbd>.</kbd> öffnet unser eigenes Panel mit Emojis, Kaomoji und Symbolen, mit einer Suche in Ihrer Sprache, in Ihrem Thema und Fenstermaterial. Im Shell-Modus zeigt <kbd>Win</kbd>+<kbd>V</kbd> den Zwischenablageverlauf, mit einem kleinen Bild zu jedem kopierten Bild. Schalten Sie beides unter Einstellungen › Tastatur und Maus › Tastenkombinationen überall ein.
 - **Als Shell.** Ohne Explorer funktionieren <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> und <kbd>Win</kbd>+<kbd>Space</kbd>, die Windows-Einstellungen öffnen sich, und ein Bildschirmausschnitt entsteht mit <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, der Schaltfläche des Kontrollzentrums oder `rustyfiles --snip`; seine Meldung kann den Text des Bildes kopieren, gelesen von der eigenen OCR von Windows.
 - **HyperMouse** (standardmäßig aus): Die Bewegung des Mauszeigers verwischt, und der Zeiger wird größer, wenn Sie die Maus schütteln.
+  Die Bewegungsunschärfe geht auf eine Idee von [zox](https://github.com/Tcpzox) zurück.
 - **Helligkeit für jeden Monitor.** Windows hat einen Regler nur für den eigenen Bildschirm eines Laptops; das Kontrollzentrum des Docks hat einen für jeden Monitor. Externe Monitore werden über DDC/CI eingestellt, was fast jeder Desktop-Monitor der letzten fünfzehn Jahre über DisplayPort, HDMI und DVI spricht. Hat ein Monitor keinen Regler, prüfen Sie, ob DDC/CI in seinem eigenen Menü eingeschaltet ist; manche Docks, KVM-Umschalter und Adapter leiten es nicht durch.
 
 </details>
@@ -528,6 +529,7 @@ rustyfiles ist jung, und sein Autor benutzt es jeden Tag anstelle des Explorers.
 ## Gelistet bei
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), als Alternative zum File Explorer
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), im Abschnitt Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), im Abschnitt File manager
 - [Scoop](https://scoop.sh), aus dem eigenen Bucket (siehe [Installation](#installation))

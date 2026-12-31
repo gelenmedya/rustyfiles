@@ -73,6 +73,14 @@ pub fn should_mirror_prop(name: &str) -> bool {
     matches!(name, "TaskbandHWND" | "TaskbarMonitor" | "TaskbarVisible" | "IsAutoHideEnabled" | "LastAutoHideBarStuckMonitor") || name.starts_with("TaskbarDPI_")
 }
 
+/// Whether a window of this class crashes its program when `TaskbarCreated` is sent to it. Windows' own broadcast never reaches a
+/// message-only window, so such a window can hold a fault that only our direct send brings out. Logitech's Logi Plugin Service does: it
+/// lets .NET free the callback of its `Loupedeck...MessageOnlyWindow_<number>` windows, and the next message ends the process with
+/// "Unknown Hard Error" each time the Dock stops or starts, as in an update (issue 8034). They hold no tray icon.
+pub fn announcement_crashes(class: &str) -> bool {
+    class.starts_with("Loupedeck") && class.contains("MessageOnlyWindow")
+}
+
 /// Of the properties we copied onto our window (`ours`, names with their NUL), those Explorer's window no longer has: they are removed
 /// from ours, or a fact Explorer withdrew (`TaskbarVisible`) would stay on ours for good. When Explorer's list is EMPTY nothing is
 /// removed: no taskbar window has no properties, so an empty list means the enumeration failed, not that every fact went away.
@@ -221,6 +229,17 @@ mod tests {
     fn make(log: &CallLog, broadcast_on_start: bool) -> (Lifecycle<FakeWindow, FakeBroadcast>, FakeWindow) {
         let w = FakeWindow::new(log.clone());
         (Lifecycle::new(w.clone(), FakeBroadcast { log: log.clone() }, broadcast_on_start), w)
+    }
+
+    #[test]
+    fn only_logitechs_message_only_windows_miss_the_announcement() {
+        // the class names on a PC with Logi Plugin Service 6.5.0
+        assert!(announcement_crashes("LoupedeckDeviceManagementNotificationsMessageOnlyWindow_925066778"));
+        assert!(announcement_crashes("LoupedeckNativeSystemEventsNotificationsMessageOnlyWindow_165453551"));
+        // NVIDIA's icon is on a message-only window and needs it (issue 768)
+        for class in ["NotificationIconWindowClass", "WindowsForms10.Window.8.app.0.29def35_r3_ad1", "OleMainThreadWndClass", ""] {
+            assert!(!announcement_crashes(class), "{class}");
+        }
     }
 
     #[test]

@@ -48,12 +48,15 @@ const MAX_LIFT: i32 = 160;
 /// A banner's window is at least this high (the lowest measured was 152 px); lower, it is still opening.
 const MIN_H: i32 = 48;
 
+fn banner_size(win: RECT) -> bool {
+    (1..=MAX_W).contains(&(win.right - win.left)) && (MIN_H..=MAX_H).contains(&(win.bottom - win.top))
+}
+
 /// How far a banner window at `win` is moved for a work area that ends at `work_bottom` on a screen that ends at `screen_bottom`:
 /// down (more than 0) when it stands a little above the work area's bottom, up (less than 0) when it hangs below it; 0: it is left
 /// alone (not a banner, still opening, already in place, or no reserved band to stand on).
 pub fn lift_for(win: RECT, work_bottom: i32, screen_bottom: i32) -> i32 {
-    let (w, h) = (win.right - win.left, win.bottom - win.top);
-    if work_bottom >= screen_bottom || w <= 0 || h < MIN_H || w > MAX_W || h > MAX_H {
+    if work_bottom >= screen_bottom || !banner_size(win) {
         return 0;
     }
     let gap = work_bottom - win.bottom;
@@ -130,6 +133,10 @@ fn place(hwnd: HWND) {
     }
     if reaches_the_top(win, info.rcMonitor.top) {
         return;
+    }
+    // Windows can show a banner without reporting a change to the notification folder, even when the banner needs no move.
+    if banner_size(win) {
+        crate::toasts::hint::banner_shown();
     }
     let dy = lift_for(win, info.rcWork.bottom, info.rcMonitor.bottom);
     if dy != 0 {

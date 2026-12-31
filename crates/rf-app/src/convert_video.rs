@@ -94,10 +94,10 @@ fn convert_with(source: &Path, target: VideoTarget, options: &VideoOptions, run:
 }
 
 #[cfg(windows)]
-use rf_win::usn::file_id;
+pub(crate) use rf_win::usn::file_id;
 
 #[cfg(unix)]
-fn file_id(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }

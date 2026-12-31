@@ -1116,8 +1116,8 @@ pub fn encoders() -> rf_convert::Encoders {
     }
 }
 
-/// [`encoders`] without waiting: the answer once known, none until then (the first call starts the asking on a thread of its own, so
-/// a menu that is built at once shows no HEVC or AV1 entry the very first time, and one built a moment later does).
+/// [`encoders`] without waiting: the answer once known, none until then. The first call starts the asking on a thread of its own, so
+/// the app calls this once soon after it starts: a menu that asks first is built without its HEVC and AV1 entries.
 pub fn encoders_cached() -> rf_convert::Encoders {
     static ANSWER: OnceLock<rf_convert::Encoders> = OnceLock::new();
     static ASKED: Once = Once::new();

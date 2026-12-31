@@ -448,6 +448,30 @@ impl DesktopView {
         cx.notify();
     }
 
+    /// Hands off an active internal file drag to Windows OLE drag if the mouse button is still held
+    /// and the dragged items can leave the desktop. Returns true when a handoff occurred.
+    pub(crate) fn handoff_drag_to_ole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.drag.as_ref() else { return false };
+        let layout_only = self.layout_only(&d.ids);
+        let paths = self.paths_of(&d.ids);
+        let under_public = self.under_public(&paths);
+        let button_held = rf_win::dnd::held_drag_button().is_some();
+        if !should_handoff_drag(d.files && !paths.is_empty(), layout_only, self.read_only(), under_public, button_held) {
+            return false;
+        }
+        self.leave_window_with_the_drag(window, cx);
+        true
+    }
+
+    /// When the desktop window loses activation (for example on Alt+Tab), promote an active file
+    /// drag to Windows OLE drag while the mouse button is still held instead of cancelling it.
+    pub(super) fn on_window_deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handoff_drag_to_ole(window, cx) {
+            return;
+        }
+        self.cancel_pointer(cx);
+    }
+
     /// The pointer left the window with files in the drag: the system's drag takes over (as in the file list), so that other programs
     /// can receive them. Not in the read-only preview: a drag out can MOVE files.
     fn leave_window_with_the_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -776,6 +800,12 @@ impl SlowClick {
     }
 }
 
+/// Whether an active internal desktop drag should be handed off to Windows OLE drag instead of
+/// cancelled when switching away from the desktop (for example on Alt+Tab). Pure.
+pub(super) fn should_handoff_drag(has_file_drag: bool, layout_only: bool, read_only: bool, under_public: bool, button_held: bool) -> bool {
+    has_file_drag && !layout_only && !read_only && !under_public && button_held
+}
+
 /// Whether a desktop item opens on one click under the single-click setting (issue 5013): the same choices as the file
 /// list's `hand_cursor`, so "Home only" leaves the desktop on double click. Pure.
 pub(super) fn opens_on_single_click(pref: crate::settings::ClickPref, is_dir: bool) -> bool {
@@ -788,8 +818,18 @@ pub(super) fn opens_on_single_click(pref: crate::settings::ClickPref, is_dir: bo
 
 #[cfg(test)]
 mod single_click_tests {
-    use super::opens_on_single_click;
+    use super::{opens_on_single_click, should_handoff_drag};
     use crate::settings::ClickPref;
+
+    #[test]
+    fn an_active_file_drag_hands_off_to_ole_while_the_mouse_button_is_held() {
+        assert!(should_handoff_drag(true, false, false, false, true));
+        assert!(!should_handoff_drag(false, false, false, false, true), "no file drag in progress");
+        assert!(!should_handoff_drag(true, true, false, false, true), "layout-only items stay on the desktop");
+        assert!(!should_handoff_drag(true, false, true, false, true), "read-only preview never starts an OLE drag");
+        assert!(!should_handoff_drag(true, false, false, true, true), "Public Desktop items cannot be moved out");
+        assert!(!should_handoff_drag(true, false, false, false, false), "mouse button already released");
+    }
 
     #[test]
     fn the_desktop_follows_the_single_click_setting() {
