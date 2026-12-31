@@ -255,6 +255,10 @@ pub struct Keys {
     pub start_logo_round: bool,
     /// The clock without its date line: the island's width and the clock's lines follow it.
     pub clock_hide_date: bool,
+    /// The Start button hidden (issue 8332): the left island's width follows it.
+    pub hide_start: bool,
+    /// The clock hidden (issue 8332): the right island's width follows it.
+    pub hide_clock: bool,
     /// The battery's percentage and colour: the right island is drawn again.
     pub battery_level: bool,
     pub battery_block: bool,
@@ -467,6 +471,8 @@ impl Keys {
             clock_seconds: s.dock_clock_seconds,
             start_logo_round: s.dock_start_logo_round,
             clock_hide_date: s.dock_clock_hide_date,
+            hide_start: s.dock_hide_start,
+            hide_clock: s.dock_hide_clock,
             battery_level: s.dock_battery_level,
             battery_block: s.dock_battery_block,
             network_speed: s.dock_network_speed,
@@ -969,6 +975,8 @@ mod tests {
             |s| s.dock_panel_radius = 0,
             |s| s.dock_search_radius = 4,
             |s| s.dock_clock_hide_date = true,
+            |s| s.dock_hide_start = true,
+            |s| s.dock_hide_clock = true,
             |s| s.dock_text_color = "#FFFFFF".into(),
             |s| s.dock_active_accent = true,
             |s| s.font = Some("Inter".into()),

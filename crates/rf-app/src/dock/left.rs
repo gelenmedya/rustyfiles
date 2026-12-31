@@ -215,6 +215,13 @@ impl LeftIsland {
             .map(|p| (p, presence, strength));
     }
 
+    /// Whether the island shows the Start button now ("Start only on the main screen", `dock_hide_start`).
+    pub(super) fn shows_start(&self, cx: &App) -> bool {
+        let shown = plan::shown_search(self.search);
+        let more = shown.is_some() || self.weather.is_some() || super::host::leading_is_merged(self.mon, cx);
+        plan::shows_start(plan::start_hidden(), super::host::vertical(cx) || self.mon.is_home(), shown, more)
+    }
+
     fn merged_icon_size(sq_icon: f32) -> f32 {
         plan::MERGED_ICON * sq_icon.clamp(0.4, 1.0)
     }
@@ -227,7 +234,7 @@ impl LeftIsland {
         }
         let vertical = super::host::vertical(cx);
         let shown = plan::shown_search(self.search);
-        let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
+        let show_logo = self.shows_start(cx);
         let button = vertical || shown == Some(Search::Button);
         let icons = usize::from(show_logo) + usize::from(shown.is_some() && button);
         icons as f32 * (plan::MERGED_ICON - icon)
@@ -240,7 +247,7 @@ impl LeftIsland {
         }
         let vertical = super::host::vertical(cx);
         let shown = plan::shown_search(self.search);
-        let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
+        let show_logo = self.shows_start(cx);
         let button = vertical || shown == Some(Search::Button);
         let base_icon = Self::merged_icon_size(sq_icon);
         let slot_w = if compact { base_icon } else { plan::MERGED_ICON };
@@ -629,18 +636,19 @@ impl LeftIsland {
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
         let point = if vertical { (point.1, point.0) } else { point };
+        let start = self.shows_start(cx);
         let controls = if vertical {
-            let mut c = super::empty::left_controls_secondary(Search::Button);
-            let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
-            c.extend((0..self.pins_n).map(|i| [start + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
+            let mut c = super::empty::left_controls_with(Search::Button, start);
+            let first = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
+            c.extend((0..self.pins_n).map(|i| [first + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
             c
         } else {
-            let mut c = if self.mon.is_home() { super::empty::left_controls() } else { super::empty::left_controls_secondary(self.search) };
+            let search = if self.mon.is_home() { Search::Field } else { self.search };
+            let mut c = super::empty::left_controls_with(search, start);
             c.extend(self.pin_boxes(cx));
             c
         };
         // (the Start button takes the whole end of the island, see `render`)
-        let start = vertical || self.mon.is_home() || plan::secondary_logo(plan::shown_search(self.search));
         if start && point.0 < plan::SIDE_PAD + plan::LOGO {
             return false;
         }
@@ -1004,7 +1012,7 @@ impl Render for LeftIsland {
         let edge = super::host::dock_edge(cx);
         let vertical = edge.is_vertical();
         let shown = plan::shown_search(self.search);
-        let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
+        let show_logo = self.shows_start(cx);
         let button = vertical || shown == Some(Search::Button);
         let compact_thin = merged && self.shared_compact;
         let lead_pad = if merged { plan::MERGED_PAD } else { plan::SIDE_PAD };
@@ -1162,6 +1170,8 @@ impl Render for LeftIsland {
         let words = if vertical { None } else { self.condition_text() };
         let dark_glass = pal.mix < 0.5;
         let weather_colors = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_weather_colors);
+        // (nothing before it, as with the Start button and the search hidden: no gap either)
+        let weather_gap = if show_logo || shown.is_some() { plan::WEATHER_GAP } else { 0.0 };
         let weather = self.weather.map(|o| {
             // the text column is exactly as wide as the plan says (the island's width is the sum), whatever the real font makes of the
             // words: a longer one is cut with an ellipsis inside the column and never pushes into the search field
@@ -1181,8 +1191,8 @@ impl Render for LeftIsland {
                 None => text_14(div(), k).when_some(temp_color, |d, c| d.text_color(c)).child(temp).into_any_element(),
             };
             h_flex()
-                .when(!vertical, |d| d.ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
-                .when(vertical, |d| d.flex_col().mt(px(plan::WEATHER_GAP * k)).gap(px(2. * k)))
+                .when(!vertical, |d| d.ml(px(weather_gap * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
+                .when(vertical, |d| d.flex_col().mt(px(weather_gap * k)).gap(px(2. * k)))
                 .items_center()
                 .opacity(weather_alpha)
                 // (the panel's widened field lies under this part of the island's window: a press here is a press on that field)

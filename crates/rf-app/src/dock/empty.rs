@@ -13,12 +13,19 @@ use rf_win::dock::tray_strip as ts;
 use super::plan;
 
 /// The left island's controls: the logo and the search field, centred in the island's height.
+#[cfg(test)]
 pub fn left_controls() -> Vec<Box4> {
     left_controls_secondary(rf_win::dock::monitors::Search::Field)
 }
 
 /// A secondary monitor's left island's controls: the logo and the search (a field, or a button as big as the logo).
+#[cfg(test)]
 pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Box4> {
+    left_controls_with(search, true)
+}
+
+/// As [`left_controls_secondary`], without the logo's box when the island has no Start button (issue 8332).
+pub fn left_controls_with(search: rf_win::dock::monitors::Search, start: bool) -> Vec<Box4> {
     use rf_win::dock::monitors::Search;
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
     let logo = [plan::SIDE_PAD, y(plan::LOGO), plan::LOGO, plan::LOGO];
@@ -26,18 +33,24 @@ pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Bo
     let (w, h) = match plan::shown_search(search) {
         Some(Search::Field) => (plan::SEARCH_W, plan::SEARCH_H),
         Some(Search::Button) => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
-        None => return vec![logo],
+        None => return if start { vec![logo] } else { Vec::new() },
     };
+    if !start {
+        return vec![[plan::SIDE_PAD, y(h), w, h]];
+    }
     vec![logo, [plan::SIDE_PAD + plan::LOGO + plan::LOGO_GAP, y(h), w, h]]
 }
 
 /// A secondary monitor's right island's controls: the clock and, when there is one, the bell, in the order and at the distances
-/// `right.rs` builds them (padding, clock, gap, bell).
+/// `right.rs` builds them (padding, clock, gap, bell). A clock width of 0 is no clock and no box for it (issue 8332).
 pub fn right_controls_secondary(clock_width: f32, bell: bool) -> Vec<Box4> {
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let mut out = vec![[plan::SIDE_PAD, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]];
+    let mut out = Vec::new();
+    if clock_width > 0.0 {
+        out.push([plan::SIDE_PAD, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
+    }
     if bell {
-        out.push([plan::SIDE_PAD + clock_width + plan::RIGHT_GAP, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
+        out.push([plan::SIDE_PAD + plan::clock_and_bell(clock_width, true) - plan::BUTTON, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
     }
     out
 }
@@ -51,7 +64,7 @@ pub struct TrayShape {
 
 /// The right island's controls: the tray strip's cells and chevron (when there is a strip, which makes the island `tray_extra` units
 /// wider), the island's own `buttons` (network, volume, Windows Security, safe removal: as many as it shows now, whichever they are),
-/// the clock and the bell, in the order and at the distances `right.rs` builds them.
+/// the clock and the bell, in the order and at the distances `right.rs` builds them. A clock width of 0 is no clock and no box.
 pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, buttons: usize) -> Vec<Box4> {
     right_controls_with(clock_width, tray, tray_extra, &vec![plan::BUTTON; buttons])
 }
@@ -79,8 +92,10 @@ pub fn right_controls_with(clock_width: f32, tray: Option<TrayShape>, tray_extra
         at += w + plan::RIGHT_GAP;
     }
     let clock = x + plan::status_block_of(widths);
-    let bell = clock + clock_width + plan::RIGHT_GAP;
-    out.push([clock, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
+    let bell = clock + plan::clock_and_bell(clock_width, true) - plan::BUTTON;
+    if clock_width > 0.0 {
+        out.push([clock, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
+    }
     out.push([bell, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
     out
 }

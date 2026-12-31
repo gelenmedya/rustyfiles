@@ -86,13 +86,21 @@ pub fn left_width_lines(temp: Option<&str>, condition: Option<&str>) -> f32 {
 /// The left island's width for a search shown as `search` (none: hidden): the padding, the logo, the search with its gap, the
 /// weather with its gap, the padding.
 pub fn left_width_with(search: Option<rf_win::dock::monitors::Search>, temp: Option<&str>, condition: Option<&str>) -> f32 {
+    left_width_of(shows_start(start_hidden(), true, search, search.is_some() || temp.is_some()), search, temp, condition)
+}
+
+/// [`left_width_with`] with the Start button (`logo`) or without it: a gap stands only between two things that are there.
+fn left_width_of(logo: bool, search: Option<rf_win::dock::monitors::Search>, temp: Option<&str>, condition: Option<&str>) -> f32 {
     use rf_win::dock::monitors::Search;
+    let logo_part = if logo { LOGO } else { 0.0 };
     let search_part = match search {
-        Some(Search::Field) => LOGO_GAP + SEARCH_W,
-        Some(Search::Button) => LOGO_GAP + SEARCH_BUTTON,
+        Some(Search::Field) => SEARCH_W,
+        Some(Search::Button) => SEARCH_BUTTON,
         None => 0.0,
     };
-    SIDE_PAD + LOGO + search_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
+    let search_gap = if logo && search.is_some() { LOGO_GAP } else { 0.0 };
+    let weather_gap = if logo || search.is_some() { WEATHER_GAP } else { 0.0 };
+    SIDE_PAD + logo_part + search_gap + search_part + temp.map_or(0.0, |t| weather_gap + weather_width_lines(t, condition)) + SIDE_PAD
 }
 
 /// The space at the far end of the leading controls. In a shared island the app row already has its own inset (issue 1939).
@@ -112,7 +120,7 @@ pub fn merged_gap() -> f32 {
 pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, vertical: bool, merged: bool, temp: Option<&str>, condition: Option<&str>) -> f32 {
     if merged {
         let shown = shown_search(search);
-        let show_logo = vertical || home || secondary_logo(shown);
+        let show_logo = shows_start(start_hidden(), vertical || home, shown, true);
         let button = vertical || shown == Some(rf_win::dock::monitors::Search::Button);
         let logo_part = if show_logo { MERGED_ICON } else { 0.0 };
         let search_part = match shown {
@@ -123,16 +131,20 @@ pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, ve
         let weather_part = if vertical {
             if temp.is_some() { WEATHER_GAP + 36.0 } else { 0.0 }
         } else if home {
-            temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition))
+            let gap = if show_logo || shown.is_some() { WEATHER_GAP } else { 0.0 };
+            temp.map_or(0.0, |t| gap + weather_width_lines(t, condition))
         } else {
             0.0
         };
         return MERGED_PAD + logo_part + search_part + weather_part;
     }
     let full = if vertical {
-        2.0 * SIDE_PAD + LOGO
-            + if shown_search(search).is_some() { LOGO_GAP + SEARCH_BUTTON } else { 0.0 }
-            + if temp.is_some() { WEATHER_GAP + 36.0 } else { 0.0 }
+        let shown = shown_search(search);
+        let logo = shows_start(start_hidden(), true, shown, shown.is_some() || temp.is_some());
+        2.0 * SIDE_PAD
+            + if logo { LOGO } else { 0.0 }
+            + if shown.is_some() { SEARCH_BUTTON + if logo { LOGO_GAP } else { 0.0 } } else { 0.0 }
+            + if temp.is_some() { 36.0 + if logo || shown.is_some() { WEATHER_GAP } else { 0.0 } } else { 0.0 }
     } else if home {
         left_width_with(shown_search(search), temp, condition)
     } else {
@@ -193,7 +205,7 @@ pub const SEARCH_BUTTON: f32 = LOGO;
 pub fn left_width_secondary(search: rf_win::dock::monitors::Search) -> f32 {
     let shown = shown_search(search);
     match shown {
-        Some(s) if !secondary_logo(shown) => width_without_logo(s),
+        Some(s) if !shows_start(start_hidden(), false, shown, true) => width_without_logo(s),
         _ => left_width_with(shown, None, None),
     }
 }
@@ -222,6 +234,42 @@ pub fn start_main_only() -> bool {
 /// would hold nothing at all then (its search hidden too).
 pub fn secondary_logo(search: Option<rf_win::dock::monitors::Search>) -> bool {
     !start_main_only() || search.is_none()
+}
+
+/// "Show the Start button" switched off (`dock_hide_start`, issue 8332), as the dock process runs it (set from the settings by
+/// the host, like the search's mode).
+static START_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// "Show the clock" switched off (`dock_hide_clock`, issue 8332), set the same way.
+static CLOCK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_hidden_controls(start: bool, clock: bool) {
+    START_HIDDEN.store(start, std::sync::atomic::Ordering::Relaxed);
+    CLOCK_HIDDEN.store(clock, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn start_hidden() -> bool {
+    START_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn clock_hidden() -> bool {
+    CLOCK_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a left island shows the Start button. `home`: the main screen's, or a standing one; `more`: it holds something else. A
+/// hidden button still stays on an island that would hold nothing without it.
+pub fn shows_start(hidden: bool, home: bool, search: Option<rf_win::dock::monitors::Search>, more: bool) -> bool {
+    if hidden { !more } else { home || secondary_logo(search) }
+}
+
+/// Whether a right island shows the clock. A hidden one still stays on a secondary island without the bell, which would be empty.
+pub fn shows_clock(hidden: bool, home: bool, bell: bool) -> bool {
+    !hidden || (!home && !bell)
+}
+
+/// What the clock and the bell take in a right island, with the gap between the two. A clock width of 0 is no clock.
+pub fn clock_and_bell(clock_width: f32, bell: bool) -> f32 {
+    let gap = if clock_width > 0.0 && bell { RIGHT_GAP } else { 0.0 };
+    clock_width + gap + if bell { BUTTON } else { 0.0 }
 }
 
 /// A secondary left island with its search and no Start button: the padding, the search, the padding.
@@ -427,7 +475,7 @@ pub fn right_width_for(lines: &ClockLines, buttons: usize) -> f32 {
 
 /// As [`right_width_for`], with each of the island's own buttons as wide as `widths` says (the battery block's is wider).
 pub fn right_width_with(lines: &ClockLines, widths: &[f32]) -> f32 {
-    SIDE_PAD + status_block_of(widths) + clock_width(lines) + RIGHT_GAP + BUTTON + SIDE_PAD
+    SIDE_PAD + status_block_of(widths) + clock_and_bell(clock_width(lines), true) + SIDE_PAD
 }
 
 /// The battery button's width with `dock_battery_block` (a horizontal dock): the block, 32 wide, with the same room at its sides as
@@ -465,18 +513,21 @@ pub fn status_block_of(widths: &[f32]) -> f32 {
 /// A secondary monitor's right island: the clock and, when there is room, the bell. The tray strip, the network and the volume buttons
 /// and the separator after them stay on the primary monitor's. Dock units.
 pub fn right_width_secondary(clock_width: f32, bell: bool) -> f32 {
-    SIDE_PAD + clock_width + if bell { RIGHT_GAP + BUTTON } else { 0.0 } + SIDE_PAD
+    SIDE_PAD + clock_and_bell(clock_width, bell) + SIDE_PAD
 }
 
 /// The lengths along the edge of a secondary monitor's left and right island, with the search as `search` and with the bell or
 /// without (dock units). On the right edge the islands stand: the search is a button under the Start button and the clock is a
 /// block [`CLOCK_H`] high, whatever the words of the horizontal row take (issue 2192).
 pub fn secondary_lengths(vertical: bool, search: rf_win::dock::monitors::Search, clock_width: f32, bell: bool) -> (f32, f32) {
+    let clock = shows_clock(clock_hidden(), false, bell);
     if !vertical {
-        return (left_width_secondary(search), right_width_secondary(clock_width, bell));
+        return (left_width_secondary(search), right_width_secondary(if clock { clock_width } else { 0.0 }, bell));
     }
-    let button = if shown_search(search).is_some() { LOGO_GAP + SEARCH_BUTTON } else { 0.0 };
-    (2.0 * SIDE_PAD + LOGO + button, right_width_secondary(CLOCK_H, bell))
+    let shown = shown_search(search);
+    let logo = shows_start(start_hidden(), true, shown, shown.is_some());
+    let button = if shown.is_some() { SEARCH_BUTTON + if logo { LOGO_GAP } else { 0.0 } } else { 0.0 };
+    (2.0 * SIDE_PAD + if logo { LOGO } else { 0.0 } + button, right_width_secondary(if clock { CLOCK_H } else { 0.0 }, bell))
 }
 
 // ---- the middle island
@@ -738,6 +789,21 @@ pub fn initial(name: &str) -> String {
 mod tests {
     use super::*;
     use rf_win::dock::hover::slot_spans;
+
+    /// Issue 8332: the Start button and the clock can be hidden, but never leave an island empty.
+    #[test]
+    fn a_hidden_start_button_or_clock_leaves_its_room_and_stays_when_alone() {
+        use rf_win::dock::monitors::Search;
+        assert!(!shows_start(true, true, Some(Search::Field), true));
+        assert!(shows_start(true, true, None, false), "nothing else on the island");
+        assert!(shows_start(false, true, None, false));
+        assert!(!shows_clock(true, true, true));
+        assert!(!shows_clock(true, false, true));
+        assert!(shows_clock(true, false, false), "a secondary island without the bell");
+        assert_eq!(left_width_of(false, Some(Search::Field), None, None), SIDE_PAD + SEARCH_W + SIDE_PAD);
+        assert_eq!(left_width_of(false, None, Some("12°"), None), SIDE_PAD + weather_width_lines("12°", None) + SIDE_PAD);
+        assert_eq!(right_width_secondary(0.0, true), SIDE_PAD + BUTTON + SIDE_PAD);
+    }
 
     #[test]
     fn a_glass_that_begins_later_keeps_its_end_and_its_height() {
