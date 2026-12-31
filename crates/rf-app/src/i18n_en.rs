@@ -2984,6 +2984,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör ağacı", "Folder tree"),
     ("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler", "Adds a Folders section under the sidebar that shows the drives and the user's folder as a tree that opens and closes"),
     ("Açık klasörü izle", "Follow the open folder"),
+    ("Diğer dalları kapat", "Close the other branches"),
+    ("Açık klasörü izle seçeneği açıkken başka bir klasöre ya da sekmeye geçtiğinizde ağaçta o klasöre gitmeyen dallar kapanır", "With Follow the open folder on, going to another folder or tab closes the branches of the tree that don't lead to it."),
     ("Sabitlenen klasörleri ağaçta göster", "Reveal pinned folders in the tree"),
     ("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır", "With Follow the open folder on, opening a pinned folder selects it in the tree and scrolls it into view."),
     ("Sabitlenen klasörler yerinde açılsın", "Expand pinned folders in place"),
@@ -4031,6 +4033,7 @@ pub const EN: &[(&str, &str)] = &[
     ("{n} öğeyi Geri Dönüşüm Kutusu'na taşı ({size})", "Move {n} to the Recycle Bin ({size})"),
     ("En yenisini sakla", "Keep the newest"),
     ("En eskisini sakla", "Keep the oldest"),
+    ("Bu kopyalar Windows'un ve programların klasörlerinde (AppData da bunlardan), bu yüzden kendiliğinden işaretlenmez. İstediklerini kendin işaretleyebilirsin.", "These copies are in folders of Windows and of programs (AppData is one of them), so they are not ticked by themselves. You can tick the ones you want."),
     ("Yeniden ara", "Search again"),
     ("{size} boşaltılabilir", "{size} could be freed"),
     ("+1 sabit bağlantı", "+1 hard link"),
@@ -4647,6 +4650,13 @@ pub const EN: &[(&str, &str)] = &[
     // Read file properties in network folders (settings_view.rs, issue 7928)
     ("Ağ klasörlerinde dosya özelliklerini oku", "Read file properties in network folders"),
     ("Çekim tarihi, süre ve diğer sütunlarla sıralama ve gruplama ağ paylaşımlarında da çalışır. Kapalıyken bunlar yalnızca yerel sürücülerde okunur.", "Lets you sort, group and show columns by Date taken, duration and other properties on network shares too. When off, these are read on local drives only."),
+
+    // Linux executable permission (issue 4512)
+    ("Çalıştırılabilir", "Executable"),
+    ("Çalıştırılabilir yap", "Make executable"),
+    ("Çalıştırma iznini kaldır", "Remove executable"),
+    ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
+    ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
 ];
 
 

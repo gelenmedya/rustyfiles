@@ -86,6 +86,7 @@ struct State {
     /// Each screenshot once read, with its width over its height (`None`: it could not be read), by its address.
     shots: HashMap<String, Option<(Arc<RenderImage>, f32)>>,
     shot_loading: std::collections::HashSet<String>,
+    shot_strip: ShotStrip,
     /// Add-ons whose "Check for updates" is reading the list now, and those it found up to date.
     checking: std::collections::HashSet<String>,
     up_to_date: std::collections::HashSet<String>,
@@ -105,6 +106,22 @@ struct State {
     addon_first: std::collections::HashSet<String>,
     /// The words searched and the order chosen that [`Self::addon_first`] was taken for.
     addon_first_for: (String, AddonSort),
+}
+
+/// The open add-on's strip of screenshots: whose it is, how far it is scrolled, and how far it was at the last turn of the wheel.
+#[derive(Clone, Default)]
+struct ShotStrip {
+    of: String,
+    scroll: ScrollHandle,
+    seen: std::rc::Rc<std::cell::Cell<Pixels>>,
+}
+
+impl ShotStrip {
+    /// Whether the strip moved since the last call. The turn of the wheel that moved it is not the page's as well; one that did not
+    /// (the strip is at its end, or all its pictures fit) scrolls the page.
+    fn moved(&self, now: Pixels) -> bool {
+        self.seen.replace(now) != now
+    }
 }
 
 /// The order of the add-ons on the page: the list's own, or by a number of theirs (the user, 2026-12-19).
@@ -2027,9 +2044,29 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         })
         .collect();
     if !shots.is_empty() {
+        let st = state(cx);
+        if st.shot_strip.of != info.id {
+            st.shot_strip = ShotStrip { of: info.id.clone(), ..Default::default() };
+        }
+        let strip = st.shot_strip.clone();
         body = body
             .child(part(t!("Ekran görüntüleri")))
-            .child(h_flex().id(SharedString::from(format!("addon-shots-{id}"))).w_full().gap_2().pb_1().overflow_x_scroll().children(shots));
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("addon-shots-{id}")))
+                    .w_full()
+                    .gap_2()
+                    .pb_1()
+                    .overflow_x_scroll()
+                    .track_scroll(&strip.scroll)
+                    // (the strip has scrolled by the time this is called; the page behind it scrolled along)
+                    .on_scroll(move |_, _, cx| {
+                        if strip.moved(strip.scroll.offset().x) {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .children(shots),
+            );
     }
     // an add-on someone else makes: said plainly before it is installed (the list pins its file, but what is in it is its maker's)
     if info.maker() == addons::Maker::Community {
@@ -2713,6 +2750,16 @@ mod tests {
     }
 
     /// The list's pictures come from the disk while the kept copy is young enough; only a missing or an old one asks the web.
+    #[test]
+    fn a_turn_of_the_wheel_moves_the_screenshots_or_the_page_not_both() {
+        let strip = super::ShotStrip::default();
+        assert!(!strip.moved(gpui::px(0.)), "all pictures fit: the page scrolls");
+        assert!(strip.moved(gpui::px(-60.)));
+        assert!(strip.moved(gpui::px(-90.)), "the last bit up to the end");
+        assert!(!strip.moved(gpui::px(-90.)), "at the end: the page scrolls");
+        assert!(strip.moved(gpui::px(-30.)), "and back");
+    }
+
     #[test]
     fn a_kept_picture_is_used_until_it_is_old() {
         use std::time::Duration;

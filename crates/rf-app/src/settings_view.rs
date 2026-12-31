@@ -6128,6 +6128,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let net_apart = s.sidebar_network_drives_apart;
     let recycle_place = s.sidebar_recycle_place;
     let follow_pins = s.sidebar_tree_follow_pins;
+    let close_others = s.sidebar_tree_close_others;
     let (tree_on, tree_follow, pins_tree) = (s.sidebar_tree, s.sidebar_tree_follow, s.sidebar_pins_tree);
     let pp = *p;
     v.push((ag(AppearanceGroup::Sidebar), expander(
@@ -6245,6 +6246,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 })),
                 sub(&pp, t!("Açık klasörü izle"), Some(t!("Gezindikçe ağaç, açık klasöre giden dalı açar, klasörü seçili gösterir ve görünür yere kaydırır")), switch("sb-tree-follow", &pp, tree_follow, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree_follow = !tree_follow)
+                })),
+                sub(&pp, t!("Diğer dalları kapat"), Some(t!("Açık klasörü izle seçeneği açıkken başka bir klasöre ya da sekmeye geçtiğinizde ağaçta o klasöre gitmeyen dallar kapanır")), switch("sb-tree-close-others", &pp, close_others, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_tree_close_others = !close_others)
                 })),
                 sub(&pp, t!("Sabitlenen klasörleri ağaçta göster"), Some(t!("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır")), switch("sb-tree-follow-pins", &pp, follow_pins, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree_follow_pins = !follow_pins)
@@ -8159,7 +8163,7 @@ fn shortcut_group(action: &str) -> Option<usize> {
         | "DrivePickerLeft" | "DrivePickerRight" | "GoToFolderAlias" | "SearchFolderHistory" | "QuickJump" | "Refresh" | "ShowContextMenu" | "ToggleCommandPalette" => 1,
         "ToggleHidden" | "ViewDetails" | "ViewGrid" | "ViewColumns" | "ViewCards" | "ViewList" | "ViewPhotos" | "ZoomIn" | "ZoomOut" | "ToggleShelf" | "ToggleBookmarksBar"
         | "ToggleFullscreen" | "ToggleAlwaysOnTop" | "ToggleCompactOverlay" | "TogglePreview" | "ToggleSidebar" | "ToggleTheme"
-        | "ToggleAllGroups" | "ToggleSingleClick" | "ToggleToolbar" => 2,
+        | "ToggleAllGroups" | "ToggleSingleClick" | "ToggleToolbar" | "ToggleFileExtensions" | "ToggleThumbnails" => 2,
         a if a.starts_with("Sort") => 3,
         "ToggleDualPane" | "SwitchPane" | "ComparePanes" | "CompareContents" | "CompareSubfolders" | "SelectCompareDifferences"
         | "SplitPaneSideBySide" | "SplitPaneStacked" | "CloseActivePane" | "ShowInOtherPane" | "OpenSelectedInOtherPane" | "CopyToOtherPane" | "MoveToOtherPane" => 4,

@@ -230,7 +230,7 @@ fn resources(mut b: &[u8]) -> Resources {
         at += 4;
         let Some(data) = b.get(at..at + size) else { break };
         match id {
-            1039 if (128..=4 << 20).contains(&size) && &data[16..20] == b"RGB " => out.profile = Some(data.to_vec()),
+            1039 if (128..=4 << 20).contains(&size) && matches!(&data[16..20], b"RGB " | b"CMYK") => out.profile = Some(data.to_vec()),
             1041 => untagged = data.first() == Some(&1),
             1057 if data.len() >= 5 => out.merged = Some(data[4] != 0),
             1036 | 1033 => {
@@ -360,8 +360,11 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
         _ => return None,
     };
 
-    let profile = profile.filter(|_| planes == 3);
-    let wide = profile.is_some() && bytes == 2;
+    let profile = profile.filter(|icc| match &icc[16..20] {
+        b"CMYK" => planes == 4,
+        _ => planes == 3,
+    });
+    let wide = profile.is_some() && planes == 3 && bytes == 2;
     let mut out = vec![0u8; ow * oh * planes * if wide { 2 } else { 1 }];
     let mut row = vec![0u8; row_bytes];
     // The detailed path reads at most 4096 rows per plane. Keep the
@@ -411,7 +414,15 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
             }
             return Some(img);
         }
-        if let Some(rgba) = crate::pane_picture::profile_to_srgb(icc, ow as u32, oh as u32, &out, hd.depth) {
+        // CMYK without its profile came out far too vivid (issue 8377). The file has 255 for no ink, Windows 0.
+        let ink: Vec<u8>;
+        let (parts, bits) = if planes == 4 {
+            ink = out.iter().map(|v| 255 - v).collect();
+            (&ink, 8)
+        } else {
+            (&out, hd.depth)
+        };
+        if let Some(rgba) = crate::pane_picture::profile_to_srgb(icc, ow as u32, oh as u32, parts, bits) {
             return RgbaImage::from_raw(ow as u32, oh as u32, rgba);
         }
         // A damaged profile should give the same preview as an untagged image.
@@ -691,6 +702,39 @@ mod tests {
                 } else {
                     assert!(px[0].abs_diff(188) <= 2 && px[1].abs_diff(137) <= 2 && px[2].abs_diff(99) <= 2, "{px:?}");
                 }
+            }
+        }
+    }
+
+    /// Issue 8377: Windows' own print profile (RSWOP.icm) in a CMYK file. Full cyan is a dull blue there, not the screen's (0, 255, 255).
+    #[test]
+    fn merged_cmyk_uses_the_profile() {
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let Ok(icc) = std::fs::read(Path::new(&windows).join("System32/spool/drivers/color/RSWOP.icm")) else { return };
+        for (depth, tagged) in [(8u16, true), (16, true), (8, false)] {
+            let mut res = Vec::new();
+            if tagged {
+                res.extend_from_slice(b"8BIM\x04\x0f\0\0");
+                res.extend_from_slice(&(icc.len() as u32).to_be_bytes());
+                res.extend_from_slice(&icc);
+                res.resize(res.len().next_multiple_of(2), 0);
+            }
+            let mut v = small(4, 4, depth, &[]);
+            v.truncate(30);
+            v.extend((res.len() as u32).to_be_bytes());
+            v.extend(res);
+            v.extend([0; 6]); // no layers, uncompressed planes
+            // full cyan, then bare paper (255: no ink)
+            for part in [0u8, 255, 255, 255, 255, 255, 255, 255] {
+                v.extend(std::iter::repeat_n(part, depth as usize / 8));
+            }
+            let img = decode(&v).unwrap();
+            let (cyan, paper) = (img.get_pixel(0, 0).0, img.get_pixel(1, 0).0);
+            if tagged {
+                assert!(cyan[0] < 90 && (120..=200).contains(&cyan[1]) && cyan[2] > 180 && cyan[2] < 250, "{depth}: {cyan:?}");
+                assert!(paper[..3].iter().all(|c| *c > 235), "{depth}: {paper:?}");
+            } else {
+                assert_eq!((cyan, paper), ([0, 255, 255, 255], [255; 4]));
             }
         }
     }

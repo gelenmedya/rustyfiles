@@ -692,7 +692,7 @@ impl DesktopView {
     pub fn monitors_changed(&mut self, infos: Vec<rf_win::desktop::monitors::MonitorInfo>, key: &str, cx: &mut Context<Self>) {
         let Some(b) = self.backend.clone() else { return };
         let Some(canvas) = infos.iter().position(|m| m.device_key == key) else { return };
-        let next = b.with_monitors(infos, canvas);
+        let next = b.with_monitors(infos, canvas, &self.store.get());
         let old_spec = b.specs.get(b.canvas);
         let new_spec = next.specs.get(next.canvas);
         let own_geometry_changed = match (old_spec, new_spec) {
@@ -1523,12 +1523,13 @@ impl DesktopView {
             (None, None, Some(l)) => (l.clone(), p.text_secondary),
             _ => return None,
         };
-        let (w, h) = self.map.shown_size();
+        let (w, _) = self.map.shown_size();
+        let work = self.backend.as_ref().and_then(|b| b.specs.get(b.canvas)).map(|s| s.work);
         Some(
             div()
                 .absolute()
                 .left(px(0.))
-                .top(px(h - 96.0))
+                .top(px(self.map.note_top(work)))
                 .w(px(w))
                 .flex()
                 .justify_center()
@@ -1603,7 +1604,7 @@ impl Render for DesktopView {
             cx.on_blur(&self.focus, window, |_, _, cx| cx.notify()).detach();
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
-                    this.cancel_pointer(cx);
+                    this.on_window_deactivated(window, cx);
                 }
                 cx.notify();
             })

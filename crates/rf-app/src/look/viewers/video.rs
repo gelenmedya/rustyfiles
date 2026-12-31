@@ -197,6 +197,10 @@ impl Viewer for VideoViewer {
         if f.ext == "ts" && !is_transport_stream(&f.head) {
             return false;
         }
+        // Windows calls every `.mod` a video, as old camcorders wrote MPEG-2 under that name: Go's `go.mod` is text (#8351)
+        if f.ext == "mod" && !f.head.starts_with(&[0, 0, 1]) {
+            return false;
+        }
         f.is_file() && (rf_player::can_open(&f.path) || rf_win::preview_host::is_playable(&f.path))
     }
     fn loader(&self) -> Option<fn(&Probe) -> crate::look::viewer::Loaded> {

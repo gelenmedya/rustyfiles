@@ -2392,6 +2392,9 @@ pub struct FolderView {
     auto_key: Option<auto_cols::Key>,
     pub(crate) grid_style: GridStyle,
     content_width: Pixels,
+    /// What stood beside the list in the window (the sidebar, the preview pane, the other pane…) when it was drawn last, as the window
+    /// counts it: what that changes by, `content_width` changes by (see [`Self::set_beside`]).
+    beside: Option<Pixels>,
     /// The list's height at its last paint (the convert ring is kept inside it, `convert_ring::fit_center`).
     content_height: Pixels,
     /// The window's size at the list's last drawing (the convert ring is kept inside the window, and `content_width` follows its change).
@@ -3086,7 +3089,8 @@ impl FolderView {
             grid_style: GridStyle::Tiles,
             // the width last measured: a new tab drawn first at a made-up width laid Home's tiles out in other columns for one frame,
             // and they jumped to their size on the next (issue 607)
-            content_width: LAST_CONTENT_WIDTH.with(|w| w.get()),
+            content_width: LAST_CONTENT_WIDTH.with(|w| w.get()).0,
+            beside: LAST_CONTENT_WIDTH.with(|w| w.get()).1,
             content_height: px(0.),
             viewport: Size::default(),
             content_origin: Point::default(),
@@ -4739,6 +4743,25 @@ impl FolderView {
         .detach();
     }
 
+    /// A second pane at the folder `other` already shows begins with the list read there, not with an empty one and "0 items ·
+    /// Loading…" until the disk has answered. The folder is read all the same, and what it says takes the list's place.
+    pub(crate) fn start_from(&mut self, other: &Entity<Self>, cx: &mut Context<Self>) {
+        let entries = {
+            let o = other.read(cx);
+            let ready = !o.loading && o.error.is_none() && o.location().cloud_address().is_none() && same_folder(o.location(), self.location());
+            if !ready || !self.loading || o.entries.len() > STREAM_SORT_MAX {
+                return;
+            }
+            o.entries.clone()
+        };
+        let n = entries.len();
+        self.entries = entries;
+        self.entries_gen += 1;
+        // (as if its own listing had come to its end: the layout, the order and the marks of the folder follow from there)
+        self.apply(self.generation, vec![Msg::Done(Ok(n))], cx);
+        self.soft_reload(cx);
+    }
+
     /// Re-lists the current folder in the background and swaps the result in, keeping
     /// selection and scroll position (used by the folder watcher and after file operations).
     pub fn soft_reload(&mut self, cx: &mut Context<Self>) {
@@ -5099,6 +5122,74 @@ impl FolderView {
     pub(crate) fn selected_are_dirs(&self) -> bool {
         self.selected_is_single_dir()
             || self.home_target().is_none() && !self.selected.is_empty() && self.selected.iter().all(|&i| self.entries.get(i as usize).is_some_and(|e| e.is_dir()))
+    }
+
+    /// Linux: whether every selected item is a file whose execute bit is set, from metadata the listing already read
+    /// (issue 4512). `None` when the row does not apply: no selection, a folder among them, or no cached listing entry.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn selection_all_executable(&self, items: &[PathBuf], cx: &App) -> Option<bool> {
+        if items.is_empty() {
+            return None;
+        }
+        if matches!(self.location(), Location::Home) {
+            let places = self.places.read(cx);
+            let mut all = true;
+            for p in items {
+                let r = places.recent.iter().find(|r| r.target == *p)?;
+                if r.is_dir {
+                    return None;
+                }
+                all &= r.executable;
+            }
+            return Some(all);
+        }
+        let acted = self.acted_on();
+        if acted.is_empty() || acted.len() != items.len() {
+            return None;
+        }
+        let mut all = true;
+        for ei in acted {
+            let e = self.entries.get(ei as usize)?;
+            if e.is_dir() {
+                return None;
+            }
+            all &= e.executable;
+        }
+        Some(all)
+    }
+
+    /// Linux: records a changed execute bit in what the context menu reads (issue 4512), so the row is right before
+    /// the watcher lists the folder again.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn executable_changed(&mut self, paths: &[PathBuf], executable: bool, cx: &mut Context<Self>) {
+        if matches!(self.location(), Location::Home) {
+            self.places.update(cx, |p, _| {
+                for r in &mut p.recent {
+                    if !r.is_dir && paths.contains(&r.target) {
+                        r.executable = executable;
+                    }
+                }
+            });
+            return;
+        }
+        let targets: Vec<u32> =
+            self.acted_on().into_iter().filter(|&ei| self.path_of(ei).is_some_and(|p| paths.contains(&p))).collect();
+        let mut changed = false;
+        if !targets.is_empty() {
+            let entries = Arc::make_mut(&mut self.entries);
+            for ei in targets {
+                if let Some(e) = entries.get_mut(ei as usize)
+                    && !e.is_dir()
+                {
+                    e.executable = executable;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+        self.soft_reload(cx);
     }
 
     /// Settings › "rustyfiles' menu on Recent items" (issue 594): on Home, the recent item a click or a right click selected stands
@@ -5862,7 +5953,7 @@ impl FolderView {
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
         if done && self.try_install_view(view) {
             // sorted on the listing thread
-        } else if done || self.entries.len() <= 20_000 {
+        } else if done || self.entries.len() <= STREAM_SORT_MAX {
             self.rebuild_visible();
         } else if self.group != GroupBy::None {
             // A rebuild sorts and groups everything, so one per batch would freeze the window: rebuild when the count has
@@ -7173,7 +7264,10 @@ impl FolderView {
             !e.is_dir() && matches!(icons::category(e), icons::Category::Image | icons::Category::Video)
         };
         let aspect = |vi: usize| aspects.get(&entries[visible[vi] as usize].name).copied().unwrap_or(1.);
-        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target));
+        let by_name = !self.props.sort_active() && matches!(self.sort.key, SortKey::Name | SortKey::Path);
+        let folders_first = self.sort.dirs_first && (by_name || !rf_core::sort::folders_first_by_name_only());
+        let leading_folder = |vi: usize| folders_first && entries[visible[vi] as usize].is_dir();
+        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), leading_folder, is_pic, aspect, width.floor(), target));
         self.photo_layout = Some((key, l.clone()));
         l
     }
@@ -7870,6 +7964,14 @@ impl FolderView {
     /// The details list's empty strip on its right, for this list's width (see [`details_gutter`]).
     pub(crate) fn gutter(&self) -> f32 {
         details_gutter(f32::from(self.content_width))
+    }
+
+    /// The window tells before each drawing how much of its width is not this list's. The list's own width is measured only while it is
+    /// drawn, after its header was laid out with the width before: with the preview pane just closed, one frame had the header's old
+    /// columns over rows with the new ones.
+    pub(crate) fn set_beside(&mut self, beside: Pixels) {
+        self.content_width = width_beside(self.content_width, self.beside, beside);
+        self.beside = Some(beside);
     }
 
     pub fn row_h(&self) -> Pixels {
@@ -10821,19 +10923,19 @@ impl FolderView {
             // transfer and other file actions expose or operate on the URI instead of the share.
             return None;
         }
-        let name = &*self.entries.get(ei as usize)?.name;
+        let entry = self.entries.get(ei as usize)?;
         let dir = self.parent_of(ei)?;
         // a rename that has landed on the disk but not yet in the listing: the item is already under its new name (issues 580 and
         // 581: Enter pressed again at once opened the old name, "the folder does not exist")
         if let Some((old, new)) = &self.renamed
-            && **old == *name
+            && old == &entry.name
         {
             let renamed = dir.join(&**new);
             if renamed.exists() {
                 return Some(renamed);
             }
         }
-        Some(dir.join(name))
+        Some(entry.path_in(dir))
     }
 
     pub(crate) fn places_pinned_paths(&self, cx: &App) -> Vec<PathBuf> {
@@ -13488,7 +13590,7 @@ impl FolderView {
                     let changed = other_width(v.content_width, bounds.size.width);
                     if changed {
                         v.content_width = bounds.size.width;
-                        LAST_CONTENT_WIDTH.with(|w| w.set(bounds.size.width));
+                        LAST_CONTENT_WIDTH.with(|w| w.set((bounds.size.width, v.beside)));
                         cx.notify();
                     }
                     changed
@@ -13837,7 +13939,7 @@ impl FolderView {
                             && inside
                             && let Some(dir) = this.current_dir().or_else(|| this.shell_dest())
                         {
-                            show_drop_effect(ev.drag(cx).paths(), &dir);
+                            show_drop_effect(ev.drag(cx).paths(), &dir, ev.event.modifiers);
                         }
                         let speed = if inside && !ring_owns {
                             drag_edge_speed(f32::from(ev.event.position.y - ev.bounds.top()), f32::from(ev.bounds.size.height))
@@ -14954,7 +15056,7 @@ impl FolderView {
                     let changed = other_width(v.content_width, bounds.size.width);
                     if changed {
                         v.content_width = bounds.size.width;
-                        LAST_CONTENT_WIDTH.with(|w| w.set(bounds.size.width));
+                        LAST_CONTENT_WIDTH.with(|w| w.set((bounds.size.width, v.beside)));
                         cx.notify();
                     }
                     changed
@@ -15178,8 +15280,9 @@ fn recent_items_with_kind(recent: &[places::Recent], selected: &HashSet<PathBuf>
 }
 
 thread_local! {
-    /// The width of the list or page last measured in any folder view: where a new one starts (`content_width`).
-    static LAST_CONTENT_WIDTH: std::cell::Cell<Pixels> = const { std::cell::Cell::new(px(900.)) };
+    /// The width of the list or page last measured in any folder view, and what stood beside it: where a new one starts
+    /// (`content_width`, `beside`).
+    static LAST_CONTENT_WIDTH: std::cell::Cell<(Pixels, Option<Pixels>)> = const { std::cell::Cell::new((px(900.), None)) };
 }
 
 /// Columns for a row of equal cards: as many as fit at `min` width, but enough that none is
@@ -15208,9 +15311,15 @@ fn occupied_grid_cols(visible: usize, capacity: usize, units: Option<&[GridUnit]
 }
 
 /// How wide a list of `content` px is when its window went from `was` to `now` px (0: not drawn yet): it takes the whole change, as what
-/// stands beside it keeps its width. A guess, for two panes side by side a wrong one: the list is measured after it, and drawn again then.
+/// stands beside it keeps its width (and when that changes too: `width_beside`). A guess: the list is measured after it, and drawn again
+/// then if it was wrong.
 fn width_after_resize(content: Pixels, was: Pixels, now: Pixels) -> Pixels {
     if was <= px(0.) || now <= px(0.) { content } else { (content + now - was).max(px(0.)) }
+}
+
+/// How wide a list of `content` px is when what stands beside it in the window went from `was` (none: not known yet) to `now` px.
+fn width_beside(content: Pixels, was: Option<Pixels>, now: Pixels) -> Pixels {
+    was.map_or(content, |was| (content + was - now).max(px(0.)))
 }
 
 /// Whether a measured width is another one than the list was laid out with (and not the same, added up with other roundings).
@@ -15398,6 +15507,7 @@ mod tile_tests {
             is_dir,
             size: None,
             created_ms: None,
+            executable: false,
         }
     }
 
@@ -15661,12 +15771,18 @@ mod tile_tests {
     }
     #[test]
     fn the_list_takes_the_change_of_the_window_s_width() {
-        use super::{other_width, width_after_resize};
+        use super::{other_width, width_after_resize, width_beside};
         use gpui::px;
         assert_eq!(width_after_resize(px(700.), px(1000.), px(1040.)), px(740.), "wider");
         assert_eq!(width_after_resize(px(700.), px(1000.), px(960.)), px(660.), "narrower");
         assert_eq!(width_after_resize(px(700.), px(1000.), px(200.)), px(0.), "never less than nothing");
         assert_eq!(width_after_resize(px(700.), px(0.), px(960.)), px(700.), "a list not drawn yet");
+        assert_eq!(width_beside(px(700.), Some(px(500.)), px(200.)), px(1000.), "the preview pane beside it closed");
+        assert_eq!(width_beside(px(700.), Some(px(200.)), px(500.)), px(400.), "and opened");
+        assert_eq!(width_beside(px(700.), Some(px(200.)), px(2000.)), px(0.), "never less than nothing");
+        assert_eq!(width_beside(px(700.), None, px(200.)), px(700.), "not told yet: as it was measured");
+        // half of a window that got 100 px wider: the other half took 50 of them
+        assert_eq!(width_beside(width_after_resize(px(400.), px(1000.), px(1100.)), Some(px(600.)), px(650.)), px(450.));
         // 0.8 px a step (one pixel at 125 %), 300 steps out: still the width that is measured, no second drawing
         let guessed = (0..300).fold(px(700.), |w, i| width_after_resize(w, px(1000. + 0.8 * i as f32), px(1000. + 0.8 * (i + 1) as f32)));
         assert!(!other_width(guessed, px(940.)), "{guessed:?}");
@@ -16629,7 +16745,7 @@ fn static_column(
                     .map(|i| {
                         let e = &list[i];
                         let on = highlight.as_deref() == Some(&*e.name);
-                        let target = dir.join(&*e.name);
+                        let target = e.path_in(&dir);
                         let drop_path = target.clone();
                         let is_dir = e.is_dir();
                         let view = view.clone();
@@ -16955,6 +17071,14 @@ const DEFAULT_ROW_SIZE: u8 = 1;
 /// What a listing that Windows refused says (`rf_win::listing::ListError::AccessDenied`).
 const ACCESS_DENIED: &str = "Erişim reddedildi";
 
+/// The longest list that is sorted on the interface thread while it is being read.
+const STREAM_SORT_MAX: usize = 20_000;
+
+/// Whether two views show the same folder on the disk (not a search, a tag or a place of the shell: what those list is not the folder's).
+fn same_folder(a: &Location, b: &Location) -> bool {
+    matches!((a, b), (Location::Path(a), Location::Path(b)) if a == b)
+}
+
 const SLOW_LOAD: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Whether `path` is the drive root `root` ("D:\"), written with or without its backslash, in either case. Pure.
@@ -17221,7 +17345,7 @@ impl Render for FolderView {
         let width = width_after_resize(self.content_width, self.viewport.width, now.width);
         if width != self.content_width {
             self.content_width = width;
-            LAST_CONTENT_WIDTH.with(|w| w.set(width));
+            LAST_CONTENT_WIDTH.with(|w| w.set((width, self.beside)));
         }
         self.viewport = now;
         // A hidden tab may have missed both disabling and enabling the add-on.
@@ -18194,6 +18318,17 @@ mod row_press_tests {
         for fills in [false, true] {
             assert_eq!(name_own_width(Some(250.), fills, 300, true, 1000.), Some(250.));
         }
+    }
+
+    /// The second pane takes the first one's list only when both show one folder on the disk.
+    #[test]
+    fn only_the_same_folder_lends_its_list() {
+        use super::{Location, same_folder};
+        let path = |p: &str| Location::Path(p.into());
+        assert!(same_folder(&path(r"C:\Demo"), &path(r"C:\Demo")));
+        assert!(!same_folder(&path(r"C:\Demo"), &path(r"C:\Demo\Photos")));
+        let search = Location::Search { root: r"C:\Demo".into(), query: "a".into() };
+        assert!(!same_folder(&search, &search) && !same_folder(&Location::Home, &Location::Home), "their lists are made another way");
     }
 
     /// Issue 5929: a box that starts only inside the columns of the Details view.
@@ -19446,7 +19581,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
                 return;
             }
             if is_dir {
-                show_drop_effect(ev.drag(cx).paths(), &target);
+                show_drop_effect(ev.drag(cx).paths(), &target, ev.event.modifiers);
             } else {
                 gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
             }
@@ -19680,12 +19815,14 @@ mod file_drop_tests {
 /// `dir`: what the drop will do there (`rf_win::dnd::default_transfer`: the same drive moves, another drive copies). Every drop target
 /// says it for its own folder (issue 54: dragging from W: onto the tree's D: row said "Move" and copied: the tree said nothing, and
 /// the list's last word, W: onto W:, stayed).
-pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
+pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path, keys: Modifiers) {
+    // The drop reads these keys where it cannot read them itself (issue 5326).
+    crate::workspace::note_drag_keys(keys.control, keys.shift, keys.alt);
     // (the convert ring, while open, says what a drop does: a copy over a format, nothing in its middle)
     if crate::convert_ring::is_open() {
         return;
     }
-    let t = rf_win::dnd::default_transfer(paths, dir, false, false);
+    let t = rf_win::dnd::default_transfer(paths, dir, keys.control, keys.shift);
     log::debug!("drag over {}: {t:?} ({} item(s), the first {:?})", dir.display(), paths.len(), paths.first());
     gpui_platform_windows::dnd_hint::set(match t {
         rf_win::fileops::Transfer::Move => gpui_platform_windows::dnd_hint::MOVE,
@@ -19697,7 +19834,7 @@ pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
 pub(crate) fn drop_effect_over(dir: PathBuf) -> impl Fn(&DragMoveEvent<ExternalPaths>, &mut Window, &mut App) + 'static {
     move |ev, _, cx| {
         if ev.bounds.contains(&ev.event.position) {
-            show_drop_effect(ev.drag(cx).paths(), &dir);
+            show_drop_effect(ev.drag(cx).paths(), &dir, ev.event.modifiers);
         }
     }
 }
@@ -20419,7 +20556,7 @@ mod recent_sort_tests {
     use std::path::PathBuf;
 
     fn r(name: &str, size: Option<u64>) -> Recent {
-        Recent { name: name.into(), target: PathBuf::from(name), used_ms: 0, is_dir: size.is_none(), size, created_ms: None }
+        Recent { name: name.into(), target: PathBuf::from(name), used_ms: 0, is_dir: size.is_none(), size, created_ms: None, executable: false }
     }
 
     #[test]

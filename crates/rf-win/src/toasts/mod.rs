@@ -1,7 +1,8 @@
 //! The notifications other programs have posted (the toasts in Windows' notification list), read for the dock's bell panel.
 //!
 //! WHAT WORKS WITHOUT A PACKAGE (checked on this machine, build 26300, from a program with no package identity): the WinRT
-//! `UserNotificationListener` answers `GetAccessStatus()` and `GetNotificationsAsync(Toast)` (8 to 10 ms a call), each item gives its
+//! `UserNotificationListener` answers `GetAccessStatus()` and `GetNotificationsAsync(Toast)` (8 to 10 ms a call on that machine, seconds
+//! on others: so the list is read by [`store`] and that call is only the way back), each item gives its
 //! program (`AppInfo`: display name and AppUserModelID), its time and the text of its `ToastGeneric` binding. What does NOT work is
 //! the push event `NotificationChanged`: it throws `0x80070490` without package identity. So the list is POLLED, and only while the
 //! panel is open (`listener::watch`); while it is closed the only thing running is [`hint`], one plain directory-change wait on
@@ -34,6 +35,7 @@ pub mod hint;
 pub mod listener;
 pub mod mute;
 mod restext;
+mod store;
 
 use std::fmt;
 use std::time::{Duration, Instant};

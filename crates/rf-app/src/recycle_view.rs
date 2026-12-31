@@ -201,6 +201,21 @@ fn matches(it: &RecycleItem, q: &str) -> bool {
 /// How many items the reading of the bin hands to the page at a time.
 const BATCH: usize = 1000;
 
+/// Up to this many rows are put in the chosen order as they arrive; a bigger bin is ordered once, when it has all been read
+/// (sorting it again at every batch would hold the interface thread).
+const SORT_AS_READ: usize = 5 * BATCH;
+
+/// While the bin is being read the rows shown stand in the chosen column's order, not as the disk gave them (issue 5185: a
+/// sorted bin that was read again after a delete lost its order until the reading was over). Not while an ordering is on its
+/// way: that one counts on rows only being added at the end (`apply_order`). `true` = the rows moved.
+fn order_as_read(items: &Rows, query: &str, sort: (Col, bool), arranging: bool, shown: &mut Vec<usize>) -> bool {
+    if arranging || items.len() > SORT_AS_READ {
+        return false;
+    }
+    *shown = arrange(items, query, sort.0, sort.1);
+    true
+}
+
 #[derive(Default)]
 struct Activity {
     loading: bool,
@@ -457,7 +472,13 @@ impl RecycleView {
     fn push_batch(&mut self, batch: Vec<RecycleItem>, cx: &mut Context<Self>) {
         // (new rows have no group yet: the ordering at the end of the reading makes them all)
         self.ungroup();
-        self.items.append_visible(batch, &self.query(cx), &mut self.order);
+        let query = self.query(cx);
+        self.items.append_visible(batch, &query, &mut self.order);
+        if order_as_read(&self.items, &query, self.sort, self.activity.arranging, &mut self.order) {
+            // (places in the list mean other rows now)
+            self.sweep = None;
+            self.band = None;
+        }
         cx.notify();
     }
 
@@ -1740,6 +1761,24 @@ mod tests {
         assert!(!apply_order(2, 1, &mut shown, previous_len, vec![0]));
         assert_eq!(shown, [5, BATCH]);
         assert_eq!(arrange(&items, "txt", Col::Name, false), [BATCH, 5]);
+    }
+
+    #[test]
+    fn rows_arriving_stand_in_the_chosen_order() {
+        use super::{Rows, SORT_AS_READ, order_as_read};
+        let mut items = Rows::default();
+        let mut shown = Vec::new();
+        items.append_visible(vec![item("b.txt", "", 1, 1), item("a.txt", "", 2, 9)], "", &mut shown);
+        assert!(order_as_read(&items, "", (Col::Name, false), false, &mut shown));
+        assert_eq!(shown, [1, 0]);
+        items.append_visible(vec![item("c.txt", "", 3, 5)], "", &mut shown);
+        assert!(order_as_read(&items, "", (Col::Size, true), false, &mut shown));
+        assert_eq!(shown, [1, 2, 0]);
+        // an ordering on its way, or a big bin: the rows stay as they are
+        assert!(!order_as_read(&items, "", (Col::Name, false), true, &mut shown));
+        items.append_visible(vec![item("d.txt", "", 4, 1); SORT_AS_READ], "", &mut shown);
+        assert!(!order_as_read(&items, "", (Col::Name, false), false, &mut shown));
+        assert_eq!(shown[..3], [1, 2, 0]);
     }
 
     /// Each drive ends with a short batch, so the rows of the next one do not begin at a multiple of the batch size (the page closed
