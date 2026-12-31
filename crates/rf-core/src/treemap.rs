@@ -103,9 +103,128 @@ pub fn squarify(weights: &[u64], bounds: Rect) -> Vec<Rect> {
     out
 }
 
+/// One drawn rectangle of a nested treemap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cell {
+    pub id: u32,
+    pub rect: Rect,
+    /// A folder's name strip (its children are separate cells inside it, after it in the list).
+    pub head: bool,
+    /// How many folders of the map it lies in: 0 for the items of the folder shown.
+    pub depth: u8,
+    /// The small items of the folder `id` in one rectangle: how many they are, and what they weigh together.
+    pub rest: Option<(u32, u64)>,
+}
+
+/// Rectangles smaller than this (either side) are not drawn.
+const MIN_RECT: f32 = 3.;
+/// Items that would get less room than this (in square pixels, about a readable label) are drawn as one rectangle together.
+const SMALL: f64 = 3600.;
+/// Height of a folder's name strip.
+pub const HEAD_H: f32 = 17.;
+/// A folder shows its children when it is at least this big.
+const NEST_MIN: (f32, f32) = (150., 100.);
+/// A folder inside another one also has to take this share of the whole map: only where the space really goes is worth the detail.
+const DEEP_SHARE: f32 = 1. / 8.;
+const DEEP_LEVELS: u8 = 12;
+
+/// The treemap of `top`, the children of `root`, in `bounds`, with the children of the big folders inside them, level under level.
+/// `children` gives a folder's items, biggest first, and `None` for a file. A folder comes before what is in it.
+pub fn nested(root: u32, top: &[u32], bounds: Rect, weight: impl Fn(u32) -> u64, children: impl Fn(u32) -> Option<Vec<u32>>) -> Vec<Cell> {
+    let mut out = Vec::new();
+    lay(&mut out, root, top, bounds, 0, &weight);
+    let mut i = 0;
+    while let Some(&Cell { id, rect: r, head, depth, rest }) = out.get(i) {
+        i += 1;
+        if head || rest.is_some() || r.w < NEST_MIN.0 || r.h < NEST_MIN.1 || depth >= DEEP_LEVELS || depth > 0 && r.area() < bounds.area() * DEEP_SHARE {
+            continue;
+        }
+        let Some(sub) = children(id) else { continue };
+        // the children go below the folder's name strip, which is put in once there is something to show
+        let at = out.len();
+        out.push(Cell { id, rect: Rect::new(r.x, r.y, r.w, HEAD_H), head: true, depth, rest: None });
+        if !lay(&mut out, id, &sub, Rect::new(r.x + 3., r.y + HEAD_H, r.w - 6., r.h - HEAD_H - 3.), depth + 1, &weight) {
+            out.truncate(at);
+        }
+    }
+    out
+}
+
+/// The items of one folder in `bounds`, the small ones as one rectangle at the end. `false`: all of them are small, nothing is drawn
+/// (except at the top, where the map would be empty).
+fn lay(out: &mut Vec<Cell>, folder: u32, ids: &[u32], bounds: Rect, depth: u8, weight: &impl Fn(u32) -> u64) -> bool {
+    let mut weights: Vec<u64> = ids.iter().map(|&k| weight(k)).take_while(|&w| w > 0).collect();
+    let total: u64 = weights.iter().sum();
+    let big = weights.partition_point(|&w| w as f64 * bounds.area() as f64 >= SMALL * total as f64);
+    let (small, small_sum) = (weights.len() - big, weights[big..].iter().sum::<u64>());
+    if depth > 0 && big == 0 {
+        return false;
+    }
+    // (a folder shown that is mostly small items keeps them: there is nothing else to see in it)
+    let together = small > 1 && (depth > 0 || small_sum <= total / 2);
+    if together {
+        weights.truncate(big);
+        weights.push(small_sum);
+    }
+    for (i, r) in squarify(&weights, bounds).into_iter().enumerate() {
+        if r.w >= MIN_RECT && r.h >= MIN_RECT {
+            let rest = (together && i == big).then_some((small as u32, small_sum));
+            out.push(Cell { id: if rest.is_some() { folder } else { ids[i] }, rect: r.inset(1.), head: false, depth, rest });
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1 holds only 2, which holds 3 (big) and 4 (a tenth); 3 holds the file 5, 4 the file 6.
+    fn cells(w: f32, h: f32) -> Vec<Cell> {
+        let weight = |i: u32| [0, 1000, 1000, 900, 100, 900, 100][i as usize];
+        let children = |i: u32| [None, Some(vec![2]), Some(vec![3, 4]), Some(vec![5]), Some(vec![6]), None, None][i as usize].clone();
+        nested(0, &[1], Rect::new(0., 0., w, h), weight, children)
+    }
+
+    #[test]
+    fn a_folder_with_much_of_the_space_opens_level_under_level_and_a_lesser_one_does_not() {
+        let c = cells(1600., 1600.);
+        let find = |id, head| c.iter().find(|x| x.id == id && x.head == head);
+        assert_eq!(find(5, false).expect("three folders deep").depth, 3);
+        assert!(find(2, true).is_some() && find(3, true).is_some());
+        let four = find(4, false).unwrap().rect;
+        assert!(four.w >= NEST_MIN.0 && four.h >= NEST_MIN.1 && find(4, true).is_none(), "big enough, but a tenth of the map");
+        // each lies in its folder, under its name strip, and comes after it
+        for (id, up) in [(2, 1), (3, 2), (5, 3)] {
+            let (a, b) = (find(id, false).unwrap().rect, find(up, false).unwrap().rect);
+            assert!(a.x >= b.x && a.x + a.w <= b.x + b.w + 0.01 && a.y >= b.y + HEAD_H && a.y + a.h <= b.y + b.h + 0.01, "{id}");
+            assert!(c.iter().position(|x| x.id == id) > c.iter().position(|x| x.id == up && x.head));
+        }
+    }
+
+    #[test]
+    fn small_items_are_one_rectangle_with_their_number() {
+        // 1 (a folder) has one big file and 500 tiny ones
+        let weight = |i: u32| match i { 1 => 1500, 2 => 1000, _ => 1 };
+        let c = nested(0, &[1], Rect::new(0., 0., 600., 500.), weight, |i| (i == 1).then(|| (2..503).collect()));
+        let rest: Vec<_> = c.iter().filter(|x| x.rest.is_some()).collect();
+        assert_eq!((rest.len(), rest[0].id, rest[0].rest, rest[0].depth), (1, 1, Some((500, 500)), 1));
+        assert_eq!(c.len(), 4, "the folder, its strip, the big file and the rest");
+        // its room is what they take together: a third
+        assert!((rest[0].rect.area() / c[2..].iter().map(|x| x.rect.area()).sum::<f32>() - 1. / 3.).abs() < 0.02);
+        // only small ones: the folder stays closed, but the folder shown itself is drawn
+        let c = nested(0, &[1], Rect::new(0., 0., 600., 500.), |i| if i == 1 { 1000 } else { 1 }, |i| (i == 1).then(|| (2..1002).collect()));
+        assert_eq!(c.len(), 1);
+        let top: Vec<u32> = (1..=1000).collect();
+        assert_eq!(nested(0, &top, Rect::new(0., 0., 600., 500.), |_| 1, |_| None).len(), 1000);
+        assert!(nested(0, &[1, 2], Rect::new(0., 0., 600., 500.), |_| 0, |_| None).is_empty());
+    }
+
+    #[test]
+    fn folders_in_one_another_have_an_end() {
+        let c = nested(0, &[1], Rect::new(0., 0., 4000., 4000.), |_| 1, |_| Some(vec![1]));
+        assert_eq!(c.iter().map(|x| x.depth).max(), Some(DEEP_LEVELS));
+    }
 
     fn overlap(a: &Rect, b: &Rect) -> f32 {
         let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);

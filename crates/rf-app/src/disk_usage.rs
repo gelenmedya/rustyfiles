@@ -1,7 +1,8 @@
 //! Disk usage page (Location::DiskUsage): where the space under a folder or drive goes.
 //! The walk is [`rf_win::diskusage`] (below-normal priority, closing the tab stops it); this
 //! file draws the result: the current folder's children as a list, biggest first, and as a
-//! squarified treemap (folders show their own children inside them, one level deep). A second tab finds duplicate files under the
+//! squarified treemap (folders show their own children inside them, one level deep, or more with
+//! "More detail in the Disk usage map" on). A second tab finds duplicate files under the
 //! folder shown (`disk_dupes`, issue 1378).
 
 use std::path::PathBuf;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_core::format;
-use rf_core::treemap::{Rect, squarify};
+use rf_core::treemap::{Cell, HEAD_H, Rect, nested, squarify};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::diskusage::{DiskScan, DiskTree, Metric};
 
@@ -37,8 +38,6 @@ const MAP_MIN_W: f32 = 200.;
 const LIST_MAX: usize = 400;
 /// Rectangles smaller than this (either side) are not drawn.
 const MIN_RECT: f32 = 3.;
-/// Height of a folder's name strip inside the treemap.
-const HEAD_H: f32 = 17.;
 /// A folder rectangle shows its children when it is at least this big.
 const NEST_MIN: (f32, f32) = (70., 46.);
 
@@ -66,15 +65,6 @@ enum Tab {
     Duplicates,
 }
 
-/// One drawn rectangle of the treemap.
-struct Cell {
-    id: u32,
-    rect: Rect,
-    /// A folder's name strip (its children are separate cells inside it).
-    head: bool,
-    nested: bool,
-}
-
 pub struct DiskUsageView {
     root: PathBuf,
     scan: Option<DiskScan>,
@@ -98,7 +88,7 @@ pub struct DiskUsageView {
     list_width: Option<f32>,
     /// Size of the treemap area, measured while drawing.
     area: Size<Pixels>,
-    cells: Option<((u32, Metric, i32, i32), Vec<Cell>)>,
+    cells: Option<((u32, Metric, i32, i32, bool), Vec<Cell>)>,
     started: std::time::Instant,
     /// The folders the mouse's Back button came up from, the last one first: its Forward button goes down them again (issue 1495).
     ahead: Vec<u32>,
@@ -447,11 +437,18 @@ impl DiskUsageView {
 
     // ---------- treemap layout
 
-    /// Rectangles for the current folder inside `w` x `h`.
-    fn layout(&mut self, w: f32, h: f32) -> &[Cell] {
-        let key = (self.cur, self.metric, w as i32, h as i32);
+    /// Rectangles for the current folder inside `w` x `h`; `deep`: with the big folders open level under level.
+    fn layout(&mut self, w: f32, h: f32, deep: bool) -> &[Cell] {
+        let key = (self.cur, self.metric, w as i32, h as i32, deep);
         if self.cells.as_ref().is_none_or(|(k, _)| *k != key) {
-            let cells = self.tree.as_ref().map(|t| build_cells(t, self.metric, &self.kids, w, h)).unwrap_or_default();
+            let m = self.metric;
+            let cells = match self.tree.as_ref() {
+                Some(t) if deep => {
+                    nested(self.cur, &self.kids, Rect::new(0., 0., w, h), |k| t.weight(k, m), |k| t.is_dir(k).then(|| t.sorted_children(k, m)))
+                }
+                Some(t) => build_cells(t, m, &self.kids, w, h),
+                None => Vec::new(),
+            };
             self.cells = Some((key, cells));
         }
         self.cells.as_ref().map(|(_, c)| c.as_slice()).unwrap_or(&[])
@@ -484,7 +481,7 @@ fn build_cells(t: &DiskTree, m: Metric, kids: &[u32], w: f32, h: f32) -> Vec<Cel
             continue;
         }
         let r = r.inset(1.);
-        out.push(Cell { id, rect: r, head: false, nested: false });
+        out.push(Cell { id, rect: r, head: false, depth: 0, rest: None });
         if !t.is_dir(id) || r.w < NEST_MIN.0 || r.h < NEST_MIN.1 {
             continue;
         }
@@ -492,10 +489,10 @@ fn build_cells(t: &DiskTree, m: Metric, kids: &[u32], w: f32, h: f32) -> Vec<Cel
         let inner = Rect::new(r.x + 3., r.y + HEAD_H, (r.w - 6.).max(0.), (r.h - HEAD_H - 3.).max(0.));
         let sub = t.sorted_children(id, m);
         let sw: Vec<u64> = sub.iter().map(|&k| t.weight(k, m)).collect();
-        out.push(Cell { id, rect: Rect::new(r.x, r.y, r.w, HEAD_H), head: true, nested: false });
+        out.push(Cell { id, rect: Rect::new(r.x, r.y, r.w, HEAD_H), head: true, depth: 0, rest: None });
         for (&c, cr) in sub.iter().zip(squarify(&sw, inner)) {
             if cr.w >= MIN_RECT && cr.h >= MIN_RECT {
-                out.push(Cell { id: c, rect: cr.inset(0.5), head: false, nested: true });
+                out.push(Cell { id: c, rect: cr.inset(0.5), head: false, depth: 1, rest: None });
             }
         }
     }
@@ -779,20 +776,54 @@ impl Render for DiskUsageView {
         let dark = p.dark;
         let folder_bg = if dark { hsla(0., 0., 1., 0.07) } else { hsla(0., 0., 0., 0.06) };
         let folder_head = if dark { hsla(0., 0., 1., 0.12) } else { hsla(0., 0., 0., 0.10) };
-        let cells: Vec<(u32, Rect, bool, bool)> = self.layout(aw, ah).iter().map(|c| (c.id, c.rect, c.head, c.nested)).collect();
-        let head_ids: std::collections::HashSet<u32> = cells.iter().filter(|c| c.2).map(|c| c.0).collect();
+        let rest_bg = if dark { hsla(0., 0., 1., 0.03) } else { hsla(0., 0., 0., 0.025) };
+        let deep = cx.global::<crate::settings::Settings>().disk_usage_more_detail;
+        let cells: Vec<Cell> = self.layout(aw, ah, deep).to_vec();
+        // the folders whose children are drawn in them
+        let opened: std::collections::HashSet<u32> = cells.iter().filter(|c| c.head).map(|c| c.id).collect();
         let t = self.tree.as_ref().expect("tree");
         let mut map = div().relative().size_full().overflow_hidden();
         // a folder's label is measured as it is drawn, to tell how much of "name  size  share" fits (issue 1217)
         let xs = px(f32::from(window.rem_size()) * 0.75);
         let style = window.text_style();
         let measure = |s: &str| f32::from(window.text_system().layout_line(s, xs, &[style.to_run(s.len())], None).width);
-        for (i, &(id, r, head, nested)) in cells.iter().enumerate() {
+        for (i, &Cell { id, rect: r, head, depth, rest }) in cells.iter().enumerate() {
+            if let Some((n, size)) = rest {
+                // the small items of a folder: a click goes into it, where they have more space. It is no item, so it can't be picked
+                // (Del would take the folder)
+                let label = format!("+{} {}", count(n as u64), t!("öğe"));
+                let tip = format!("{label}\n{}", format::size(size));
+                map = map.child(
+                    rf_ui::a11y::list_item(div().id(("du-cell", i)), label.clone(), false)
+                        .absolute()
+                        .left(px(r.x))
+                        .top(px(r.y))
+                        .w(px(r.w))
+                        .h(px(r.h))
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .bg(rest_bg)
+                        .occlude()
+                        .p_1()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .whitespace_nowrap()
+                        .when(r.w > 44. && r.h > 20., |d| d.child(div().overflow_hidden().text_ellipsis().child(label)))
+                        .when(r.w > 44. && r.h > 36., |d| d.child(div().overflow_hidden().text_ellipsis().opacity(0.7).child(format::size(size))))
+                        .when(id != cur, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(folder_bg)).on_click(cx.listener(move |v, _, _, cx| v.go(id, cx)))
+                        })
+                        .tooltip(move |_, cx| rf_ui::tooltip::text(tip.clone(), cx)),
+                );
+                continue;
+            }
             let is_dir = t.is_dir(id);
+            let open = opened.contains(&id);
             let cat = category_of(t, id);
             let lit = hover == Some(id) || is_selected(id);
             let base = if is_dir {
-                if head { folder_head } else { folder_bg }
+                // (with several levels an open folder has no fill of its own: the fills would add up, lighter with every level)
+                if head { folder_head } else if deep && open { gpui::transparent_black() } else { folder_bg }
             } else {
                 let mut c = theme::kind_color(cat, dark);
                 c.a = if lit { 1.0 } else { 0.82 };
@@ -807,12 +838,14 @@ impl Render for DiskUsageView {
                 .rounded(px(if r.w > 14. && r.h > 14. { 4. } else { 1.5 }))
                 .overflow_hidden()
                 .bg(base)
+                // (the folders under a tile would take its click too, and the outermost would be the one that opens)
+                .when(deep, |d| d.occlude())
                 // every tile has its 1 px border, clear when it shows none: one added only under the pointer moved the text by a pixel
                 // (a Discord report)
                 .when(!head, |d| {
                     d.border_1().border_color(if lit {
                         p.text_secondary
-                    } else if is_dir && !nested {
+                    } else if is_dir && (deep || depth == 0) {
                         p.border
                     } else {
                         gpui::transparent_black()
@@ -856,21 +889,33 @@ impl Render for DiskUsageView {
                     .text_color(label_color)
                     .child(div().overflow_hidden().whitespace_nowrap().child(format::size(t.weight(id, metric))))
                     .when(two, |d| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().opacity(0.85).child(t.name(id).to_string())));
-            } else if is_dir && !head && !head_ids.contains(&id) && r.w > 44. && r.h > 20. {
+            } else if is_dir && !head && !open && r.w > 44. && r.h > 20. {
                 // a folder without room for its children (or one inside another folder): its name, and its size and share when they fit
                 // (issue 1217: a 40 px high folder read just "z")
                 let share = share();
-                let (with_size, with_share) = fits(r.w - 10., share.as_deref());
+                // (with more detail the size goes under the name when there is room, as on a file)
+                let two = deep && r.h > 36.;
+                let (with_size, with_share) = if two {
+                    label_parts(0., measure(&format::size(weight)), share.as_deref().map_or(f32::INFINITY, measure), 6., r.w - 10.)
+                } else {
+                    fits(r.w - 10., share.as_deref())
+                };
                 cell = cell
                     .p_1()
                     .flex()
+                    .when(two, |d| d.flex_col())
                     .items_start()
                     .text_xs()
                     .text_color(label_color)
                     .whitespace_nowrap()
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().child(t.name(id).to_string()))
-                    .when(with_size, |d| d.child(div().flex_shrink_0().ml_1p5().child(format::size(weight))))
-                    .when_some(share.filter(|_| with_share), |d, s| d.child(div().flex_shrink_0().ml_1p5().opacity(0.7).child(s)));
+                    .child(div().min_w_0().max_w_full().overflow_hidden().text_ellipsis().child(t.name(id).to_string()));
+                let size = div().flex_shrink_0().child(format::size(weight));
+                let share = share.filter(|_| with_share).map(|s| div().flex_shrink_0().ml_1p5().opacity(0.7).child(s));
+                cell = if two {
+                    cell.when(with_size, |d| d.child(h_flex().flex_shrink_0().opacity(0.85).child(size).children(share)))
+                } else {
+                    cell.when(with_size, |d| d.child(size.ml_1p5())).children(share)
+                };
             }
             // every tile tells its name, size and share of its folder under the pointer, however small it is (issue 1217)
             // Keep the scan free to change in place. Only the hovered tile needs its text.
