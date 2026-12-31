@@ -68,13 +68,36 @@ fn next_row(i: usize, n: usize, back: bool) -> usize {
     if back { (i + n - 1) % n } else { (i + 1) % n }
 }
 
-/// The page's size, as a card and as a window.
+/// The page's size, as a card and as a window; wider for long names ([`card_width`]).
 const CARD_W: f32 = 720.;
 const CARD_H: f32 = 520.;
+/// What a row holds beside its two names (margins, arrow, a box's edges), with room for the few letters a new name adds.
+const ROW_ROOM: f32 = 140.;
+/// What stays free beside the page.
+const CARD_MARGIN: f32 = 48.;
+
+/// The page's width when the longest name is `name_w` wide and `free` is there for it: both names of a row are read whole when they
+/// fit (issue 7765), and it is never narrower than [`CARD_W`].
+fn card_width(name_w: f32, free: f32) -> f32 {
+    (2. * name_w + ROW_ROOM).ceil().min(free - CARD_MARGIN).max(CARD_W)
+}
+
+/// The width of the longest of `names` in the list. Only the few with the most letters are measured: a selection can hold thousands.
+fn longest_name(names: &[String], window: &Window, cx: &App) -> f32 {
+    let mut longest: Vec<(usize, &String)> = names.iter().map(|n| (n.chars().count(), n)).collect();
+    longest.sort_unstable_by_key(|(len, _)| std::cmp::Reverse(*len));
+    let mut style = window.text_style();
+    style.font_family = cx.global::<rf_ui::Theme>().font_family.clone();
+    style.font_weight = FontWeight::MEDIUM;
+    let text_sm = window.rem_size() * 0.875;
+    longest.iter().take(8).map(|(_, n)| f32::from(window.text_system().layout_line(n.as_str(), text_sm, &[style.to_run(n.len())], None).width)).fold(0., f32::max)
+}
 
 pub struct BulkRename {
     dir: PathBuf,
     names: Vec<String>,
+    /// The width of the longest name ([`longest_name`]).
+    name_w: f32,
     items: Vec<RenameItem>,
     siblings: Vec<String>,
     tab: Tab,
@@ -136,11 +159,14 @@ pub fn open(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> (Entity<B
 }
 
 fn open_windowed(paths: Vec<PathBuf>, owner_hwnd: isize, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<BulkRename>, AnyWindowHandle)> {
-    let origin = crate::prompt::origin_in_sight(CARD_W, CARD_H, window, cx);
+    let names: Vec<String> = paths.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    let free = window.display(cx).map_or(window.bounds().size.width, |d| d.visible_bounds().size.width);
+    let width = card_width(longest_name(&names, window, cx), free.into());
+    let origin = crate::prompt::origin_in_sight(width, CARD_H, window, cx);
     let dark = Palette::for_window(window).dark;
     let surface = theme::popup(cx, true, false);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(CARD_W), px(CARD_H))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(CARD_H))))),
         display_id: window.display(cx).map(|d| d.id()),
         titlebar: None,
         focus: true,
@@ -246,6 +272,7 @@ impl BulkRename {
 
         let mut this = Self {
             dir,
+            name_w: longest_name(&names, window, cx),
             names,
             items,
             siblings,
@@ -545,8 +572,7 @@ fn targets_first(moves: Vec<rename::Step>, orig: &std::collections::HashMap<Stri
 }
 
 fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
+    rf_ui::a11y::checkbox(h_flex().id(id), label, on)
         .gap_2()
         .items_center()
         .cursor_pointer()
@@ -567,8 +593,7 @@ fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette) -> Sta
 }
 
 fn chip(id: impl Into<ElementId>, label: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    rf_ui::a11y::toggle_button(div().id(id), label, on)
         .px_3()
         .py_1()
         .rounded(theme::RADIUS_SM)
@@ -580,8 +605,7 @@ fn chip(id: impl Into<ElementId>, label: &'static str, on: bool, p: &Palette) ->
 }
 
 fn button(id: &'static str, label: &'static str, primary: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    rf_ui::a11y::button(div().id(id), label)
         .h(px(32.))
         .px_4()
         .flex()
@@ -629,8 +653,7 @@ impl Render for BulkRename {
                     .child(div().text_xs().text_color(p.text_secondary).child(crate::i18n::items(self.names.len()))),
             )
             .child(
-                div()
-                    .id("br-close")
+                rf_ui::a11y::button(div().id("br-close"), t!("Kapat"))
                     .size(px(28.))
                     .flex()
                     .items_center()
@@ -928,7 +951,7 @@ impl Render for BulkRename {
             .map(|d| match self.surface {
                 // (the window has the size, the round corners and the shadow)
                 Some(surface) => d.size_full().bg(p.popup_fill(surface, self.glass.as_ref())),
-                None => d.w(px(CARD_W)).h(px(CARD_H)).rounded(px(12.)).bg(p.card_bg).border_1().border_color(p.border).shadow_lg(),
+                None => d.w(px(card_width(self.name_w, window.viewport_size().width.into()))).h(px(CARD_H)).rounded(px(12.)).bg(p.card_bg).border_1().border_color(p.border).shadow_lg(),
             })
             // (in the window of its own; the main window has the layer already)
             .children(self.surface.and_then(|_| rf_ui::wheel_pan::in_window(window, cx)))
@@ -967,7 +990,7 @@ impl Render for BulkRename {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Tab, TabFocus, can_bulk_rename, next_row, rename_all, retyped, shown_name, tab_focus_target};
+    use super::{CARD_W, Tab, TabFocus, can_bulk_rename, card_width, next_row, rename_all, retyped, shown_name, tab_focus_target};
     use rf_core::rename::RenameItem;
 
     /// Issue 7318: what a row of the Manual tab holds when the extension is renamed too, and when not.
@@ -980,6 +1003,15 @@ mod tests {
         assert_eq!(retyped(&file, "beach 1.5.jpg", false), "beach 1.5");
         assert_eq!((retyped(&folder, "v1.3", true), retyped(&folder, "v1.3", false)), ("v1.3".to_string(), "v1.3".to_string()));
         assert_eq!((next_row(0, 3, false), next_row(2, 3, false), next_row(0, 3, true)), (1, 0, 2));
+    }
+
+    /// Issue 7765: long names were cut in a page that could not be made wider.
+    #[test]
+    fn the_page_is_as_wide_as_its_longest_name_needs() {
+        assert_eq!(card_width(120., 1920.), CARD_W);
+        assert_eq!(card_width(500., 1920.), 1140.);
+        assert_eq!(card_width(1500., 1920.), 1872.);
+        assert_eq!(card_width(500., 600.), CARD_W);
     }
 
     #[test]

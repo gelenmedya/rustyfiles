@@ -1701,7 +1701,6 @@ pub mod fastdelete {
     pub fn delete_without_shell(paths: &[PathBuf], tracker: Arc<Tracker>, _threads: usize) -> anyhow::Result<bool> {
         crate::ops::delete_permanent(paths, &tracker)
     }
-    pub fn remove_verified(_files: &[PathBuf], _dirs: &[PathBuf]) -> bool { false }
     pub fn threads_for(_paths: &[PathBuf]) -> usize { 1 }
 }
 
@@ -4682,7 +4681,26 @@ pub mod listing {
         }
     }
 
-    pub(crate) fn entry_from(name: &str, meta: &std::fs::Metadata, link: bool) -> Entry {
+    /// The name to show for `real_name`. A byte that is not text shows as `\u{FFFD}` and its code (`men\u{FFFD}FC.txt`): the list keeps
+    /// the selection by name, so two such files must not look the same, or a delete would take the wrong one.
+    fn shown_name(real_name: &std::ffi::OsStr) -> std::borrow::Cow<'_, str> {
+        use std::fmt::Write as _;
+        if let Some(text) = real_name.to_str() {
+            return text.into();
+        }
+        let mut shown = String::new();
+        for part in real_name.as_encoded_bytes().utf8_chunks() {
+            shown.push_str(part.valid());
+            for byte in part.invalid() {
+                let _ = write!(shown, "{}{byte:02X}", char::REPLACEMENT_CHARACTER);
+            }
+        }
+        shown.into()
+    }
+
+    pub(crate) fn entry_from(real_name: impl AsRef<std::ffi::OsStr>, meta: &std::fs::Metadata, link: bool) -> Entry {
+        let real_name = real_name.as_ref();
+        let name = shown_name(real_name);
         let is_dir = meta.is_dir();
         let kind = if is_dir { EntryKind::Dir } else { EntryKind::File };
         let to_ms = |t: std::io::Result<std::time::SystemTime>| -> i64 {
@@ -4695,7 +4713,7 @@ pub mod listing {
         if meta.permissions().readonly() { attrs |= rf_core::entry::attrs::READONLY; }
         if link { attrs |= rf_core::entry::attrs::REPARSE_POINT; }
         let mut e = Entry::new(
-            name,
+            &name,
             kind,
             if is_dir { 0 } else { meta.len() },
             to_ms(meta.modified()),
@@ -4703,6 +4721,12 @@ pub mod listing {
             attrs,
         );
         e.link = link;
+        // (the same metadata read as the size: issue 4512)
+        use std::os::unix::fs::PermissionsExt as _;
+        e.executable = meta.permissions().mode() & 0o111 != 0;
+        if matches!(name, std::borrow::Cow::Owned(_)) {
+            e.real_name = Some(real_name.to_os_string().into());
+        }
         e
     }
 
@@ -4735,7 +4759,7 @@ pub mod listing {
                 return Err(ListError::Cancelled);
             }
             let Ok(de) = item else { continue };
-            let name = de.file_name().to_string_lossy().into_owned();
+            let name = de.file_name();
             let link = de.file_type().map_or(false, |ft| ft.is_symlink());
             // On Unix `DirEntry::metadata()` calls `lstat` and never follows symlinks, so a symlink to a folder
             // had `is_dir() == false` and opened via `xdg-open` instead of navigating inside rustyfiles. Follow
@@ -4754,6 +4778,11 @@ pub mod listing {
     }
 
     pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
+        // The watcher tells names as text. One that was not text does not say which file it is: the folder is listed again instead,
+        // or a file that changed would leave the list.
+        if name.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(ListError::InvalidName);
+        }
         let path = dir.join(name);
         let link = std::fs::symlink_metadata(&path).map_or(false, |m| m.file_type().is_symlink());
         match std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path)) {
@@ -4761,6 +4790,32 @@ pub mod listing {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(map_err(e)),
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn files_whose_names_are_not_text_are_found_again() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = std::env::temp_dir().join(format!("rf-listing-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [&b"caf\xe9.txt"[..], b"caf\xe8.txt", "café.txt".as_bytes()] {
+            std::fs::write(dir.join(std::ffi::OsStr::from_bytes(name)), name).unwrap();
+        }
+        let mut entries = Vec::new();
+        list_dir(&dir, 100, &|| false, &mut |b| entries.extend(b)).unwrap();
+        let mut names: Vec<&str> = entries.iter().map(|e| &*e.name).collect();
+        names.sort();
+        assert_eq!(names, ["café.txt", "caf\u{FFFD}E8.txt", "caf\u{FFFD}E9.txt"], "two files never have the same name in the list");
+        for e in &entries {
+            let path = e.path_in(&dir);
+            assert_eq!(std::fs::read(&path).unwrap(), path.file_name().unwrap().as_bytes(), "{path:?}");
+            assert_eq!(e.real_name.is_some(), &*e.name != "café.txt");
+            assert_eq!(&*e.ext, "txt");
+        }
+        assert!(stat_entry(&dir, "caf\u{FFFD}.txt").is_err(), "the folder is listed again");
+        assert!(stat_entry(&dir, "café.txt").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(test)]
@@ -5349,7 +5404,7 @@ pub mod organize {
     }
 
     #[derive(Debug, Clone, Default)]
-    pub struct UndoReport { pub restored: usize, pub failed: Vec<Failure> }
+    pub struct UndoReport { pub restored: usize, pub failed: Vec<Failure>, pub done: Record }
     pub fn undo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
     pub fn redo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
     pub fn scan(_root: &Path, _subfolders: bool, _classify: fn(&str) -> FileKind, _protected: &ProtectedPaths, _cancelled: &dyn Fn() -> bool) -> Vec<FileFact> {
@@ -5941,6 +5996,11 @@ pub mod recycle {
 pub mod rotate {
     // Turning pictures 90 degrees is rotate_image.rs's.
     pub use crate::rotate_image::{can_rotate, next_orientation, rotate};
+
+    /// Whether to ask again a little later: only Windows keeps a picture that another program reads from being replaced.
+    pub fn is_busy(_: &anyhow::Error) -> bool {
+        false
+    }
 }
 
 pub mod runcmd {
@@ -6727,6 +6787,10 @@ pub mod single_instance {
     }
 
     pub struct InstanceGuard;
+    impl InstanceGuard {
+        /// Whether this process holds the single-instance slot (rf-win's fallback beside a copy that does not answer is not made here).
+        pub fn is_owner(&self) -> bool { true }
+    }
     pub struct Presence;
 
     pub fn session_id() -> u32 { 0 }
@@ -7246,6 +7310,7 @@ pub mod window {
     pub fn set_app_id(_id: &str) {}
     pub fn set_rounded_no_border(_hwnd: isize) {}
     pub fn set_no_transitions(_hwnd: isize) {}
+    pub fn set_title(_hwnd: isize, _title: &str) {}
     pub fn set_border_color(_hwnd: isize, _colorref: u32) {}
     pub fn set_dark_mode(_hwnd: isize, _dark: bool) {}
     // Linux stub for the Windows-only no-activate click handling; there is no activation to suppress here.
@@ -7254,6 +7319,7 @@ pub mod window {
     pub fn set_small_corners(_hwnd: isize) {}
     pub fn set_round_corners(_hwnd: isize) {}
     pub fn set_owner(_hwnd: isize, _owner: isize) {}
+    pub fn show_without_cloaked_owner(_hwnd: isize) -> bool { false }
     pub fn raise_above_owner(_hwnd: isize) {}
     pub fn owner_chain_topmost(_hwnd: isize) -> bool { false }
     pub fn enable(_hwnd: isize) {}

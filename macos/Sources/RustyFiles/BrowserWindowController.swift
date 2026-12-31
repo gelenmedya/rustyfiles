@@ -696,6 +696,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.right = r
             rightActive = true
             root.needsLayout = true
+            // shown now, not at the next layout: a search shown again takes the keyboard at once, and AppKit gives the
+            // keyboard of a hidden list to the other pane, which then was the active one
+            rightList.card.isHidden = false
             load(r)
             updateChrome()
             refreshTabs()
@@ -929,12 +932,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var tabAddresses: [String] { tabs.map { Sessions.string($0.url) } }
     var activeTab: Int { active }
 
-    /// Opens these addresses as the window's tabs (a saved session).
-    func restore(_ addresses: [String], active a: Int) {
-        let urls = addresses.compactMap(Sessions.url)
-        guard !urls.isEmpty else { return }
+    /// The window as "Continue where you left off" brings it back.
+    var session: Sessions.Window {
+        func kept(_ urls: [URL]) -> [String] { urls.suffix(Sessions.historyMost).map(Sessions.string) }
+        return Sessions.Window(tabs: tabAddresses, active: active, back: tabs.map { kept($0.back) }, forward: tabs.map { kept($0.forward) }, closed: kept(closedTabs))
+    }
+
+    /// Opens these addresses as the window's tabs (a saved session), with the places they were at before.
+    func restore(_ addresses: [String], active a: Int, history: Sessions.Window? = nil) {
+        // (a tab whose folder is gone is left out, and its history with it)
+        let opened = addresses.enumerated().compactMap { i, address in
+            Sessions.url(address).map { url in
+                let t = Self.freshTab(url)
+                func past(_ all: [[String]]?) -> [URL] { all.flatMap { $0.indices.contains(i) ? $0[i].compactMap(Sessions.past) : nil } ?? [] }
+                t.back = past(history?.back)
+                t.forward = past(history?.forward)
+                return t
+            }
+        }
+        guard !opened.isEmpty else { return }
+        closedTabs += history?.closed?.compactMap(Sessions.past) ?? []
         tabs.forEach { $0.stopDiskScansInBothPanes() }
-        tabs = urls.map(Self.freshTab)
+        tabs = opened
         active = min(max(a, 0), tabs.count - 1)
         leaveDualLayout()
         loadPanes(of: tabs[active])
@@ -1881,11 +1900,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func makeAlias(_ sender: Any?) { list.makeAliasSelected() }
     @objc func ejectCurrentVolume(_ sender: Any?) { if let vol = ejectableVolume() { eject(vol) } }
 
-    private func ejectableVolume() -> URL? {
-        guard let url = list.url, url.isFileURL,
-            let v = try? url.resourceValues(forKeys: [.volumeURLKey, .volumeIsEjectableKey, .volumeIsRemovableKey]),
-            (v.volumeIsEjectable == true || v.volumeIsRemovable == true),
-            let vol = v.allValues[.volumeURLKey] as? URL, vol.path != "/"
+    /// The volume ⌘E ejects: the one selected (in /Volumes), else the one the folder shown is on; what the
+    /// sidebar has an eject button for, so network drives too.
+    func ejectableVolume() -> URL? {
+        let selected = list.selectedURLs
+        let isVolume = selected.count == 1 && (try? selected[0].resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true
+        guard let url = isVolume ? selected[0] : list.url, url.isFileURL,
+            let vol = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.allValues[.volumeURLKey] as? URL, vol.path != "/",
+            SidebarView.isEjectable(vol)
         else { return nil }
         return vol
     }

@@ -98,7 +98,9 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);
+            let bounds = png_bounds(&e, vw, vh, window.scale_factor());
+            let want = bounds.map_or(PREVIEW_PX, |(w, h)| w.max(h).clamp(PREVIEW_PX, 2048));
+            let thumb = self.thumb_or_hold(&dir, &e, want, bounds, cx);
             let inside: AnyElement = match thumb {
                 Some(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
@@ -221,8 +223,7 @@ impl Preview {
         }
         let path2 = path.to_path_buf();
         Some(
-            div()
-                .id("hash-btn")
+            rf_ui::a11y::button(div().id("hash-btn"), t!("Hash hesapla (MD5, SHA…)"))
                 .px_3()
                 .py_1p5()
                 .rounded(theme::RADIUS_SM)

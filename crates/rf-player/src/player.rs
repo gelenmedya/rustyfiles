@@ -214,6 +214,16 @@ fn map_channels(src: &[f32], from: usize, to: usize) -> Vec<f32> {
             let norm = 1.0 / (1.0 + 2.0 * k);
             out.push((f[0] + k * f[2] + k * f[4]) * norm);
             out.push((f[1] + k * f[2] + k * f[5]) * norm);
+        } else if to == 2 && (from == 3 || from == 5) {
+            // 3.0 (FL FR C), 5.0 (FL FR C BL BR) → stereo
+            let k = std::f32::consts::FRAC_1_SQRT_2;
+            let (left, right, norm) = if from == 5 { (f[3], f[4], 1.0 / (1.0 + 2.0 * k)) } else { (0.0, 0.0, 1.0 / (1.0 + k)) };
+            out.push((f[0] + k * f[2] + k * left) * norm);
+            out.push((f[1] + k * f[2] + k * right) * norm);
+        } else if from == 5 && to >= 6 {
+            // 5.0 → 5.1, 7.1: no LFE, and the device's comes before its surrounds
+            out.extend([f[0], f[1], f[2], 0.0, f[3], f[4]]);
+            out.extend(std::iter::repeat_n(0.0, to - 6));
         } else {
             out.extend((0..to).map(|c| if c < from { f[c] } else { 0.0 }));
         }

@@ -37,8 +37,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
         } else {
             !s.dock_cc_hidden.iter().any(|h| h == key)
         };
-        h_flex()
-            .id(SharedString::from(format!("dock-cc-part-{key}")))
+        rf_ui::a11y::checkbox(h_flex().id(SharedString::from(format!("dock-cc-part-{key}"))), label, shown)
             .h(px(28.))
             .px_2p5()
             .gap_1p5()

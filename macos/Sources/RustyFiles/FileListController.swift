@@ -900,6 +900,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         switch key {
         case "sortKey", "descending":
             sort(by: AppSettings.sortKey, ascending: !AppSettings.descending)
+        case "rememberedSort":
+            // a sort chosen in another pane or window: this list follows when its folder opens with it too
+            guard let url, url.isFileURL, archive == nil else { return }
+            let was = (sortKey, ascending)
+            prepareLayout(for: url)
+            guard was != (sortKey, ascending) else { return }
+            header.sortKey = sortKey
+            header.ascending = ascending
+            rearrange()
         case "foldersFirst":
             foldersFirst = AppSettings.foldersFirst
             rearrange()
@@ -1180,6 +1189,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             UserDefaults.standard.set(sortKey.rawValue, forKey: "sortKey")
             UserDefaults.standard.set(!ascending, forKey: "descending")
         }
+        // the lists already open took the sort when they opened: the other pane and the other windows follow now
+        NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "rememberedSort"])
     }
 
     /// Group by, from the Sort button or the folder's menu (ctx_menu.rs `group_items`): this
@@ -1487,16 +1498,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         ArchiveWork.run(String(localized: "Extracting \(archive.place.archive.lastPathComponent) to \(dest.lastPathComponent)"), folder: dest,
                         { _ = try a.extractWatched(innerPaths: inner, dest: dest.path, watch: $0) },
                         done: { [weak self] in self?.onOpenFolder?(dest) }, failed: { [weak self] in self?.onError?($0) })
-    }
-
-    /// "Extract here" for an archive file in a folder: as on Windows, into a new folder named
-    /// after it unless everything in it is under one folder already.
-    private func extractHere(_ file: URL) {
-        let into = file.deletingLastPathComponent()
-        ArchiveWork.extract([file], into: into, { u in
-            let target = smartExtractTarget(archive: u.path, into: into.path)
-            return (target[0], URL(fileURLWithPath: target[1]).lastPathComponent)
-        }, done: { [weak self] in self?.reloadSelecting($0) }, failed: { [weak self] in self?.onError?($0) })
     }
 
     /// Asks where to extract, then extracts there.
