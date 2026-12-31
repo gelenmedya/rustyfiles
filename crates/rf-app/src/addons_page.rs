@@ -276,8 +276,7 @@ fn stats_marks(p: &Palette, s: addons::Stats, full: bool) -> AnyElement {
 /// A choice in a row of choices (the themes' filter, the add-ons' order): a pill, tinted when it is the one chosen.
 fn chip(p: &Palette, id: &'static str, label: &str, on: bool) -> Stateful<Div> {
     let over = if on { p.accent.opacity(0.2) } else { p.pressed };
-    div()
-        .id(id)
+    rf_ui::a11y::radio(div().id(id), label.to_string(), on)
         .h(px(28.))
         .px_3()
         .flex()
@@ -1718,8 +1717,8 @@ fn symbol(id: &str) -> L {
 /// the focus ring shows where it stands (the plain `button` has none).
 fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, primary: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let ring = p.text;
-    let base = div()
-        .id(id)
+    let label: SharedString = label.into();
+    let base = rf_ui::a11y::button(div().id(id), label.clone())
         .h(px(32.))
         .px_4()
         .flex()
@@ -1739,7 +1738,7 @@ fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>,
     } else {
         base.bg(p.hover).border_color(p.border).hover(|s| s.bg(p.pressed))
     };
-    base.child(label.into()).on_click(move |_, window, cx| run(window, cx)).into_any_element()
+    base.child(label).on_click(move |_, window, cx| run(window, cx)).into_any_element()
 }
 
 /// The small pill of a card: who made it, "Installed", "Experimental".
@@ -1901,8 +1900,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     };
     let ring = p.text;
     // (the part that opens the row: the buttons at its end are beside it, not inside it, so a press on one does not open or close)
-    let head = h_flex()
-        .id(SharedString::from(format!("addon-row-{id}")))
+    let head = rf_ui::a11y::toggle_button(h_flex().id(SharedString::from(format!("addon-row-{id}"))), info.name.clone(), open)
         .flex_1()
         .min_w_0()
         .gap_3()
@@ -2010,8 +2008,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     if info.source.starts_with("https://") {
         let source = info.source.clone();
         meta = meta.child(
-            h_flex()
-                .id(SharedString::from(format!("addon-source-{id}")))
+            rf_ui::a11y::link(h_flex().id(SharedString::from(format!("addon-source-{id}"))), t!("Kaynak kodu"))
                 .gap_1()
                 .items_center()
                 .text_color(p.accent)
@@ -2135,8 +2132,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 Some((picture, ratio)) => {
                     let url = url.clone();
                     Some(
-                        frame
-                            .id(SharedString::from(format!("addon-shot-{id}-{n}")))
+                        rf_ui::a11y::link(frame.id(SharedString::from(format!("addon-shot-{id}-{n}"))), url.clone())
                             .w(px(SHOT_H * ratio))
                             .cursor_pointer()
                             .child(img(picture).size_full())

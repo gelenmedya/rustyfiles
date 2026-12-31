@@ -387,13 +387,9 @@ impl DesktopView {
             self.cancel_pointer(cx);
             return;
         }
-        if self.band.is_some() {
-            if let Some(b) = &mut self.band {
-                b.cur = pt;
-                let r = rect_of(b.start, b.cur);
-                if r.width() >= 3 || r.height() >= 3 {
-                    b.moved = true;
-                }
+        if let Some(b) = &mut self.band {
+            if !b.move_to(pt) {
+                return;
             }
             self.apply_band();
             cx.notify();
@@ -429,8 +425,7 @@ impl DesktopView {
 
     fn apply_band(&mut self) {
         let Some(b) = &self.band else { return };
-        let (r, base, additive) = (rect_of(b.start, b.cur), b.base.clone(), b.additive);
-        self.sel.rubber_band(&base, r, &self.placed, additive);
+        self.sel.rubber_band(&b.base, rect_of(b.start, b.cur), &self.placed, b.additive);
     }
 
     fn begin_drag(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

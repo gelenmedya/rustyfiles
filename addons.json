@@ -370,7 +370,7 @@
     {
       "id": "rustygroups",
       "name": "RustyGroups",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "license": "MIT",
       "by": "community",
       "author": "k1rkman",
@@ -378,35 +378,35 @@
       "source": "https://github.com/k1rkman/rustygroups",
       "files": {
         "x64": {
-          "url": "https://github.com/k1rkman/rustygroups/releases/download/v0.11.0/rustygroups-0.11.0-x64.zip",
-          "sha256": "5898d172a0d61114eae8921dc5c3006b880d3228fc396c4ce7dae4e46df41b9e",
-          "size": 603521
+          "url": "https://github.com/k1rkman/rustygroups/releases/download/v0.12.0/rustygroups-0.12.0-x64.zip",
+          "sha256": "3d4f02ac8f8d40461c49e8fabd180c198714f58a4b48fdad63f8ac5e760d3ba7",
+          "size": 808916
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://github.com/k1rkman/rustygroups/releases/download/v0.11.0/rustygroups-256.png",
+      "icon": "https://github.com/k1rkman/rustygroups/releases/download/v0.12.0/rustygroups-256.png",
       "summary": "Named zones that group the icons of your desktop, or show a folder",
-      "description": "Named zones on the desktop that group its shortcuts, files and system icons, or show a folder. Grouped files stay in the Desktop folder: a zone only hides them on the desktop while it shows them, and they are back when it closes. Each zone has its own name, opacity and place, sticks to the screen's edges and to other zones, can roll up to its title and can stay hidden until the pointer comes over it. Icons have the size of the desktop's and go in the order you drag them to; pictures and documents show their thumbnail, except files that are only in the cloud, so that nothing is downloaded. Zones stay just above the desktop of rustyfiles (or Explorer) and under every window, also after Win+D. The zones follow rustyfiles' look while they run: theme, colours, accent, font, text size, language (English, German, Korean, Romanian, Simplified Chinese or a local language pack) and window material, HyperGlass included; for the glass they read the picture of the screen, which is only drawn, never kept or sent. It uses no network.",
-      "usage": "Install it, then Open it: a first, empty zone shows. Drag icons from the desktop into it; This PC, the Recycle Bin and the shortcuts of all users are under right click, Add from the desktop. Drag the title to move a zone and the edges to size it; double click the title to roll it up. Right click has everything else: new zone, rename, opacity, show a folder, start with Windows (off until you turn it on) and close. Open again shows where hidden zones are. A shortcut of all users needs the administrator's consent once. Settings are in %APPDATA%\\rustygroups.",
+      "description": "Named zones on the desktop that group its shortcuts, files and system icons, or show a folder. Grouped files stay in the Desktop folder: a zone only hides them on the desktop while it shows them, and they are back when it closes. Each zone has its own name, opacity and place, sticks to the screen's edges, the taskbar and other zones, can be locked, can roll up to its title and can stay hidden until the pointer comes over it. Icons have the size of the desktop's and go in the order you drag them to; pictures and documents show their thumbnail, except files that are only in the cloud, so that nothing is downloaded. A zone can also be a list or a table with details, have its own colours and be saved and restored with the others. An item has the menu of rustyfiles or Windows and the usual keys; Delete sends the file to the Recycle Bin. While installed, it adds New zone to the menu of the Windows desktop (in your own part of the registry); Remove takes it away. Zones stay just above the desktop of rustyfiles (or Explorer) and under every window, also after Win+D. The zones follow rustyfiles' look while they run: theme, colours, accent, font, text size, language (English, German, Korean, Romanian, Simplified Chinese or a local language pack) and window material, HyperGlass included; for the glass they read the picture of the screen, which is only drawn, never kept or sent. It uses no network.",
+      "usage": "Install it, then Open it: a first, empty zone shows. Drag icons from the desktop into it; This PC, the Recycle Bin and the shortcuts of all users are under right click on the title, Add from the desktop. Drag the title to move a zone and the edges to size it; double click the title to roll it up. Right click on the title has everything else: settings, new zone, rename, show a folder, start with Windows (off until you turn it on) and close. Open again shows where hidden zones are. A shortcut of all users needs the administrator's consent once. Settings are in %APPDATA%\\rustygroups.",
       "screenshots": [
-        "https://raw.githubusercontent.com/k1rkman/rustygroups/v0.11.0/assets/zones.png",
-        "https://raw.githubusercontent.com/k1rkman/rustygroups/v0.11.0/assets/look.png"
+        "https://raw.githubusercontent.com/k1rkman/rustygroups/v0.12.0/assets/zones.png",
+        "https://raw.githubusercontent.com/k1rkman/rustygroups/v0.12.0/assets/look.png"
       ],
       "locales": {
         "zh-Hans": {
           "summary": "桌面图标分区整理工具：支持自定义命名分组，或直接在桌面展示指定文件夹",
-          "description": "在桌面上创建自定义分区，用于分组收纳快捷方式、文件与系统图标，或直接展示某个文件夹的内容。分组后的文件仍留在“桌面”文件夹中：分区只是在显示时将它们在原桌面隐藏，关闭分区后即恢复原位。每个分区可独立设置名称、透明度与位置，支持吸附屏幕边缘及其他分区、双击标题栏卷起，以及鼠标移入前自动隐藏。图标大小与桌面一致，并按你的拖放顺序排列；图片和文档会显示缩略图，仅存储在云端的文件除外，以免触发下载。\n\n分区始终位于 rustyfiles（或文件资源管理器）桌面之上、其他所有窗口之下，按下 Win+D 显示桌面后依然保持可见。运行时会实时同步 rustyfiles 的外观：主题、配色、主题色、字体、字号、语言（英语、德语、韩语、罗马尼亚语、简体中文或本地语言包）及窗口材质（含 HyperGlass；毛玻璃效果仅实时读取当前屏幕画面用于绘制，绝不保存或上传）。完全不联网。",
-          "usage": "安装后点击“打开”即可看到第一个空分区。将桌面图标拖入即可收纳；“此电脑”“回收站”及所有用户共享的快捷方式可通过右键“从桌面添加”加入。拖动标题栏可移动分区，拖动边缘可调整大小，双击标题栏可卷起。右键菜单包含其余全部操作：新建分区、重命名、透明度、显示文件夹、随 Windows 启动（默认关闭）与关闭。再次点击“打开”可显示已隐藏的分区。添加所有用户共享的快捷方式时，需授予一次管理员权限。配置文件位于 %APPDATA%\\rustygroups。"
+          "description": "在桌面上创建自定义分区，用于分组收纳快捷方式、文件与系统图标，或直接展示某个文件夹的内容。分组后的文件仍留在“桌面”文件夹中：分区只是在显示时将它们在原桌面隐藏，关闭分区后即恢复原位。每个分区可独立设置名称、透明度与位置，支持吸附屏幕边缘、任务栏及其他分区，可锁定、双击标题栏卷起，以及鼠标移入前自动隐藏。图标大小与桌面一致，并按你的拖放顺序排列；图片和文档会显示缩略图，仅存储在云端的文件除外，以免触发下载。分区也可以显示为列表或详细信息表格，使用单独的配色，并与其他分区一起备份和还原。右键单击项目会打开 rustyfiles 或 Windows 的菜单，也可使用常用快捷键；按 Delete 会将文件移到回收站。安装期间会在 Windows 桌面的右键菜单中添加“新建分组”（写入当前用户的注册表），移除加载项时会一并删除。\n\n分区始终位于 rustyfiles（或文件资源管理器）桌面之上、其他所有窗口之下，按下 Win+D 显示桌面后依然保持可见。运行时会实时同步 rustyfiles 的外观：主题、配色、主题色、字体、字号、语言（英语、德语、韩语、罗马尼亚语、简体中文或本地语言包）及窗口材质（含 HyperGlass；毛玻璃效果仅实时读取当前屏幕画面用于绘制，绝不保存或上传）。完全不联网。",
+          "usage": "安装后点击“打开”即可看到第一个空分区。将桌面图标拖入即可收纳；“此电脑”“回收站”及所有用户共享的快捷方式可通过右键单击标题栏，选择“从桌面添加”加入。拖动标题栏可移动分区，拖动边缘可调整大小，双击标题栏可卷起。右键单击标题栏可进行其余全部操作：设置、新建分区、重命名、显示文件夹、随 Windows 启动（默认关闭）与关闭。再次点击“打开”可显示已隐藏的分区。添加所有用户共享的快捷方式时，需授予一次管理员权限。配置文件位于 %APPDATA%\\rustygroups。"
         },
         "ko-KR": {
           "summary": "바탕 화면 아이콘을 그룹화하거나 폴더를 표시하는 이름이 있는 영역",
-          "description": "바탕 화면의 바로 가기, 파일, 시스템 아이콘을 그룹으로 묶거나 폴더를 표시하는 영역입니다. 그룹화된 파일은 바탕 화면 폴더에 남습니다. 영역이 파일을 표시하는 동안에만 바탕 화면에서 숨겨지며 영역을 닫으면 다시 나타납니다. 영역마다 이름, 불투명도 및 위치를 설정할 수 있으며, 화면 가장자리 및 다른 영역에 자동으로 맞출 수 있습니다. 제목만 표시하도록 접거나 포인터를 올릴 때까지 숨길 수 있습니다. 아이콘 크기는 바탕 화면과 동일하며 끌어 놓은 순서로 정렬됩니다. 사진과 문서는 미리 보기로 표시되며, 클라우드에만 있는 파일은 다운로드되지 않도록 아이콘으로 표시됩니다. 영역은 Win+D를 누른 후에도 rustyfiles(또는 Explorer)의 바탕 화면 바로 위, 모든 창 아래에 유지됩니다. 실행 중 rustyfiles의 테마, 색상, 강조 색, 글꼴, 텍스트 크기, 언어(영어, 독일어, 한국어, 루마니아어, 중국어 간체 또는 로컬 언어 팩), HyperGlass를 포함한 창 배경 효과를 따릅니다. 유리 효과에 사용하는 화면 이미지는 화면에 그리기만 하며 저장하거나 전송하지 않습니다. 네트워크를 사용하지 않습니다.",
-          "usage": "설치 후 열기를 누르면 첫 번째 빈 영역이 나타납니다. 바탕 화면 아이콘을 영역에 끌어 놓으세요. 내 PC, 휴지통 및 모든 사용자의 바로 가기는 마우스 오른쪽 버튼을 클릭한 뒤 바탕 화면에서 추가 메뉴에서 찾을 수 있습니다. 제목을 끌어 이동하고 가장자리를 끌어 크기를 조절하세요. 제목을 두 번 클릭하면 접힙니다. 마우스 오른쪽 버튼 메뉴에서 새 영역, 이름 바꾸기, 불투명도, 폴더 표시, Windows와 함께 시작(직접 켤 때까지 꺼짐), 닫기를 사용할 수 있습니다. 다시 열기를 누르면 숨겨진 영역을 찾을 수 있습니다. 모든 사용자의 바로 가기를 추가하려면 관리자 동의가 한 번 필요합니다. 설정은 %APPDATA%\\rustygroups에 저장됩니다."
+          "description": "바탕 화면의 바로 가기, 파일, 시스템 아이콘을 그룹으로 묶거나 폴더를 표시하는 영역입니다. 그룹화된 파일은 바탕 화면 폴더에 남습니다. 영역이 파일을 표시하는 동안에만 바탕 화면에서 숨겨지며 영역을 닫으면 다시 나타납니다. 영역마다 이름, 불투명도 및 위치를 설정할 수 있으며, 화면 가장자리, 작업 표시줄 및 다른 영역에 자동으로 맞추고 잠글 수 있습니다. 제목만 표시하도록 접거나 포인터를 올릴 때까지 숨길 수 있습니다. 아이콘 크기는 바탕 화면과 동일하며 끌어 놓은 순서로 정렬됩니다. 사진과 문서는 미리 보기로 표시되며, 클라우드에만 있는 파일은 다운로드되지 않도록 아이콘으로 표시됩니다. 영역을 목록이나 자세히 보기로 표시하고, 영역마다 색을 지정하고, 모든 영역을 함께 백업하고 복원할 수 있습니다. 항목에는 rustyfiles 또는 Windows의 메뉴와 일반적인 단축키를 사용할 수 있으며, Delete 키를 누르면 파일이 휴지통으로 이동합니다. 설치되어 있는 동안 Windows 바탕 화면 메뉴에 새 구역 항목을 추가하며(현재 사용자의 레지스트리), 제거하면 함께 삭제됩니다. 영역은 Win+D를 누른 후에도 rustyfiles(또는 Explorer)의 바탕 화면 바로 위, 모든 창 아래에 유지됩니다. 실행 중 rustyfiles의 테마, 색상, 강조 색, 글꼴, 텍스트 크기, 언어(영어, 독일어, 한국어, 루마니아어, 중국어 간체 또는 로컬 언어 팩), HyperGlass를 포함한 창 배경 효과를 따릅니다. 유리 효과에 사용하는 화면 이미지는 화면에 그리기만 하며 저장하거나 전송하지 않습니다. 네트워크를 사용하지 않습니다.",
+          "usage": "설치 후 열기를 누르면 첫 번째 빈 영역이 나타납니다. 바탕 화면 아이콘을 영역에 끌어 놓으세요. 내 PC, 휴지통 및 모든 사용자의 바로 가기는 제목을 마우스 오른쪽 버튼으로 클릭한 뒤 바탕 화면에서 추가 메뉴에서 찾을 수 있습니다. 제목을 끌어 이동하고 가장자리를 끌어 크기를 조절하세요. 제목을 두 번 클릭하면 접힙니다. 제목의 마우스 오른쪽 버튼 메뉴에서 설정, 새 영역, 이름 바꾸기, 폴더 표시, Windows와 함께 시작(직접 켤 때까지 꺼짐), 닫기를 사용할 수 있습니다. 다시 열기를 누르면 숨겨진 영역을 찾을 수 있습니다. 모든 사용자의 바로 가기를 추가하려면 관리자 동의가 한 번 필요합니다. 설정은 %APPDATA%\\rustygroups에 저장됩니다."
         },
         "fr-FR": {
           "summary": "Des zones nommées qui regroupent les icônes de votre Bureau ou affichent un dossier",
-          "description": "Des zones nommées sur le Bureau qui regroupent ses raccourcis, ses fichiers et ses icônes système, ou affichent un dossier. Les fichiers regroupés restent dans le dossier Bureau : une zone ne fait que les masquer sur le Bureau tant qu’elle les affiche, et ils réapparaissent à sa fermeture. Chaque zone a son nom, son opacité et son emplacement, s’aimante aux bords de l’écran et aux autres zones, peut s’enrouler sur son titre et peut rester masquée jusqu’à ce que le pointeur passe dessus. Les icônes ont la taille de celles du Bureau et se rangent dans l’ordre où vous les faites glisser ; les images et les documents affichent leur miniature, sauf les fichiers qui ne sont que dans le cloud, pour que rien ne soit téléchargé. Les zones restent juste au-dessus du Bureau de rustyfiles (ou de l’Explorateur) et sous toutes les fenêtres, même après Win+D. Les zones suivent l’apparence de rustyfiles pendant qu’elles sont actives : thème, couleurs, couleur d’accentuation, police, taille du texte, langue (anglais, allemand, coréen, roumain, chinois simplifié ou un pack de langue local) et matériau de fenêtre, HyperGlass compris ; pour l’effet de verre, elles lisent l’image de l’écran, qui est seulement dessinée, jamais conservée ni envoyée. Elles n’utilisent pas le réseau.",
-          "usage": "Installez-le, puis cliquez sur Ouvrir : une première zone vide apparaît. Faites-y glisser des icônes depuis le Bureau ; Ce PC, la Corbeille et les raccourcis de tous les utilisateurs se trouvent dans le menu du clic droit, sous « Add from the desktop ». Faites glisser le titre pour déplacer une zone et les bords pour la redimensionner ; double-cliquez sur le titre pour l’enrouler. Le clic droit donne accès à tout le reste : nouvelle zone, renommer, opacité, afficher un dossier, lancer avec Windows (désactivé tant que vous ne l’activez pas) et fermer. Cliquer de nouveau sur Ouvrir montre où se trouvent les zones masquées. Un raccourci de tous les utilisateurs nécessite une fois l’accord de l’administrateur. Les paramètres se trouvent dans %APPDATA%\\rustygroups."
+          "description": "Des zones nommées sur le Bureau qui regroupent ses raccourcis, ses fichiers et ses icônes système, ou affichent un dossier. Les fichiers regroupés restent dans le dossier Bureau : une zone ne fait que les masquer sur le Bureau tant qu’elle les affiche, et ils réapparaissent à sa fermeture. Chaque zone a son nom, son opacité et son emplacement, s’aimante aux bords de l’écran, à la barre des tâches et aux autres zones, peut être verrouillée, peut s’enrouler sur son titre et peut rester masquée jusqu’à ce que le pointeur passe dessus. Les icônes ont la taille de celles du Bureau et se rangent dans l’ordre où vous les faites glisser ; les images et les documents affichent leur miniature, sauf les fichiers qui ne sont que dans le cloud, pour que rien ne soit téléchargé. Une zone peut aussi être une liste ou un tableau avec des détails, avoir ses propres couleurs et être sauvegardée et restaurée avec les autres. Un élément a le menu de rustyfiles ou de Windows et les raccourcis clavier habituels ; Suppr envoie le fichier dans la Corbeille. Tant que l’extension est installée, elle ajoute « New zone » au menu du Bureau de Windows (dans votre partie du Registre) ; la retirer l’enlève. Les zones restent juste au-dessus du Bureau de rustyfiles (ou de l’Explorateur) et sous toutes les fenêtres, même après Win+D. Les zones suivent l’apparence de rustyfiles pendant qu’elles sont actives : thème, couleurs, couleur d’accentuation, police, taille du texte, langue (anglais, allemand, coréen, roumain, chinois simplifié ou un pack de langue local) et matériau de fenêtre, HyperGlass compris ; pour l’effet de verre, elles lisent l’image de l’écran, qui est seulement dessinée, jamais conservée ni envoyée. Elles n’utilisent pas le réseau.",
+          "usage": "Installez-le, puis cliquez sur Ouvrir : une première zone vide apparaît. Faites-y glisser des icônes depuis le Bureau ; Ce PC, la Corbeille et les raccourcis de tous les utilisateurs se trouvent dans le menu du clic droit sur le titre, sous « Add from the desktop ». Faites glisser le titre pour déplacer une zone et les bords pour la redimensionner ; double-cliquez sur le titre pour l’enrouler. Le clic droit sur le titre donne accès à tout le reste : paramètres, nouvelle zone, renommer, afficher un dossier, lancer avec Windows (désactivé tant que vous ne l’activez pas) et fermer. Cliquer de nouveau sur Ouvrir montre où se trouvent les zones masquées. Un raccourci de tous les utilisateurs nécessite une fois l’accord de l’administrateur. Les paramètres se trouvent dans %APPDATA%\\rustygroups."
         }
       }
     },
@@ -1557,6 +1557,110 @@
       "summary": "Live network speed, CPU, memory, GPU, temperature and AI token quota monitor on your desktop.",
       "description": "Track live network speeds, CPU, memory, disk, GPU, temperatures and AI token/quota usage (Antigravity, Codex, Kiro, Copilot) in a compact desktop HUD that follows rustyfiles' appearance live. Every DLL in %APPDATA%\\rustyfiles-traffic-monitor\\plugins is loaded when the monitor starts. Monitoring stays local by default; optional AI token providers start off and only contact their services when enabled in Settings.",
       "usage": "Press Open to start the monitor, and press Open again or right-click the HUD or tray icon for Settings. Settings and traffic history stay in %APPDATA%\\rustyfiles-traffic-monitor. Removing the add-on clears any sign-in startup entry."
+    },
+    {
+      "id": "rustylens",
+      "name": "RustyLens",
+      "version": "0.1.1",
+      "license": "MIT",
+      "source": "https://github.com/Tcpzox/rustylens",
+      "by": "community",
+      "author": "Tcpzox",
+      "experimental": true,
+      "files": {
+        "x64": {
+          "url": "https://github.com/Tcpzox/rustylens/releases/download/v0.1.1/rustylens-0.1.1-x64.zip",
+          "sha256": "83bc93e6451da9d2d541b6bb6797d3b466189779781600b3a78ef4230a7148d9",
+          "size": 216369
+        }
+      },
+      "icon": "https://github.com/Tcpzox/rustylens/releases/download/v0.1.1/rustylens-256.png",
+      "summary": "Shows what a file or folder really is: checksums, download marks, alternate streams, lockers and a peek inside.",
+      "description": "RustyLens inspects one file or folder you pick, drop or pass on the command line. It reads the real type from the bytes, shows size and size on disk, links, file ID, attributes and dates, lists NTFS alternate streams and the Zone.Identifier download mark, and names the programs holding the file open through Restart Manager. A peek shows text, hexadecimal bytes, image details or folder contents; SHA-256 and CRC-32 are computed in a streamed pass you can cancel. Unblock removes only the Zone.Identifier stream, and only when you press it. The program sends and receives nothing over the network. It writes only recent.json, at most six paths you opened, under %APPDATA%\\rustylens (or RUSTYFILES_CONFIG_DIR\\rustylens).",
+      "usage": "Install it and press Open, or drop a file or folder on the window. Pass a path on the command line to inspect it directly. Another file opens the picker, Copy report puts every shown value on the clipboard, F5 refreshes and Esc closes. Tab and Shift+Tab move between controls, Enter or Space activates one, Ctrl+O opens the picker and Ctrl+C copies the report. RustyLens follows rustyfiles' theme, accent, font, text size and language (English and Turkish) live; without look.json it falls back to --theme, --lang and Windows. There are no settings. Remove leaves the recent list in %APPDATA%\\rustylens; delete that folder to clear it. Unblock is the only change outside the program, and only on a file you choose.",
+      "locales": {
+        "tr": {
+          "summary": "Bir dosyanın veya klasörün gerçekte ne olduğunu gösterir: sağlama toplamları, indirme işaretleri, alternatif akışlar, açan programlar ve içine bir bakış.",
+          "description": "RustyLens seçtiğiniz, sürükleyip bıraktığınız veya komut satırında verdiğiniz tek bir dosyayı ya da klasörü inceler. Gerçek türü baytlardan okur; boyutu ve diskte kapladığı alanı, bağlantıları, dosya kimliğini, öznitelikleri ve tarihleri gösterir; NTFS alternatif akışlarını ve Zone.Identifier indirme işaretini listeler; dosyayı açık tutan programları Restart Manager ile adlandırır. İçine bakış metni, onaltılık baytları, resim bilgilerini veya klasör içeriğini gösterir; SHA-256 ve CRC-32 iptal edilebilen tek geçişte hesaplanır. Unblock yalnızca Zone.Identifier akışını siler ve yalnızca siz bastığınızda çalışır. Program ağ üzerinden hiçbir şey göndermez veya almaz. Yalnızca recent.json dosyasını, açtığınız en fazla altı yolu %APPDATA%\\rustylens (veya RUSTYFILES_CONFIG_DIR\\rustylens) altına yazar.",
+          "usage": "Kurup Open düğmesine basın ya da pencereye bir dosya veya klasör bırakın. Doğrudan incelemek için komut satırına bir yol yazın. Başka dosya seçiciyi açar, Raporu kopyala gösterilen tüm değerleri panoya kopyalar, F5 yeniler ve Esc kapatır. Tab ve Shift+Tab kontroller arasında gezinir, Enter veya Space seçili kontrolü çalıştırır, Ctrl+O seçiciyi açar ve Ctrl+C raporu kopyalar. RustyLens rustyfiles' temasını, vurgu rengini, yazı tipini, metin boyutunu ve dilini (İngilizce ve Türkçe) canlı izler; look.json yoksa --theme, --lang ve Windows ayarlarına döner. Ayar sayfası yoktur. Kaldırma işlemi son açılanlar listesini %APPDATA%\\rustylens içinde bırakır; silmek için o klasörü kaldırın. Program klasörü dışındaki tek değişiklik, yalnızca sizin seçtiğiniz dosyada Unblock ile yapılır."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-file.png",
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-download-mark.png",
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-light-turkish.png",
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-folder.png",
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-live-appearance.png",
+        "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-locked.png"
+      ]
+    },
+    {
+      "id": "mouse-desktop",
+      "name": "Mouse Desktop",
+      "version": "0.2.0",
+      "license": "MIT",
+      "source": "https://github.com/sh3nw4ld/mouse-desktop",
+      "by": "community",
+      "author": "sh3nw4ld (fork of fpinero/mouse-desktop)",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-0.2.0-x64.zip",
+          "sha256": "8823ec8228054b2965101aa2f6e5c50f7ba13d5e8ca89dc80535bdd7bcf65c53",
+          "size": 158928
+        },
+        "arm64": {
+          "url": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-0.2.0-arm64.zip",
+          "sha256": "593169c2cbd02eaebff71c41c787ca2d33c430ec1d72556ce351d989edc74047",
+          "size": 148301
+        }
+      },
+      "icon": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-256.png",
+      "summary": "Switch Windows virtual desktops with a mouse drag, without Administrator privileges.",
+      "description": "Hold the wheel button (or a configured right/side button) and drag horizontally to switch Windows virtual desktops via Ctrl+Win+Left/Right. Ordinary clicks are replayed intact. This is a fork of fpinero/mouse-desktop packaged for rustyfiles with --uninstall, RUSTYFILES_CONFIG_DIR support and update-safe autostart. It uses a WH_MOUSE_LL hook and SendInput locally, makes no network requests, and has no custom window to style with look.json. Enabling Start with Windows adds an HKCU Run entry pointing through rustyfiles' current junction; --uninstall stops any running copy and removes that entry while leaving config.toml intact.",
+      "usage": "Press Open to start Mouse Desktop in the notification area. Hold the wheel button and drag left or right to switch desktops. Right-click the tray icon to pause gestures, edit or reload config.toml, toggle Start with Windows, or exit. Settings are stored in %RUSTYFILES_CONFIG_DIR%\\mouse-desktop\\config.toml (or %APPDATA%\\mouse-desktop\\config.toml when started standalone) and remain after removal. Unknown launch arguments such as --theme and --lang are ignored.",
+      "locales": {
+        "ru-RU": {
+          "summary": "Переключайте виртуальные рабочие столы Windows жестом мыши без прав администратора.",
+          "description": "Зажмите кнопку колеса (или правую/боковую кнопку в настройках) и потяните курсор горизонтально, чтобы переключать виртуальные рабочие столы через Ctrl+Win+Left/Right. Обычные клики возвращаются без потерь. Это форк fpinero/mouse-desktop, упакованный для rustyfiles с поддержкой --uninstall, RUSTYFILES_CONFIG_DIR и устойчивого автозапуска. Утилита локально использует хук WH_MOUSE_LL и SendInput, не обращается к сети и не имеет собственного окна для стилизации через look.json. Включение автозапуска добавляет запись в HKCU Run через junction current; --uninstall останавливает запущенную копию и удаляет эту запись, сохраняя config.toml.",
+          "usage": "Нажмите «Открыть», чтобы запустить Mouse Desktop в области уведомлений. Зажмите кнопку колеса и потяните влево или вправо для переключения рабочих столов. Клик правой кнопкой по значку в трее позволяет отключить жесты, открыть или перезагрузить config.toml, включить автозапуск или выйти. Настройки хранятся в %RUSTYFILES_CONFIG_DIR%\\mouse-desktop\\config.toml (или %APPDATA%\\mouse-desktop\\config.toml при автономном запуске) и остаются после удаления. Дополнительные аргументы запуска вроде --theme и --lang игнорируются."
+        }
+      },
+      "screenshots": []
+    },
+    {
+      "id": "cmfbuds",
+      "name": "CMF Buds",
+      "version": "0.1.2",
+      "license": "MIT",
+      "source": "https://github.com/D1verlin/cmfbuds",
+      "by": "community",
+      "author": "D1verlin",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/D1verlin/cmfbuds/releases/download/v0.1.2/cmfbuds-0.1.2-x64.zip",
+          "sha256": "0247190f74a4c307755d603556d26dc8c257cb6dbe182fb2f1f57b86e17be3cd",
+          "size": 310275
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/icon-v2.svg",
+      "summary": "Battery levels and noise control for CMF Buds Pro 2 and Nothing Ear right in the rustyfiles Dock.",
+      "description": "See the battery of your left earbud, right earbud and charging case right in the rustyfiles Dock (or on the Windows taskbar when the Dock is off), and switch between ANC, Transparent and Off from a compact flyout.\n\nThe widget follows rustyfiles' theme, accent colour, font, text size and language (19 languages) while it runs, and hides automatically when a fullscreen app or a Dock panel opens over it. Everything talks directly to your paired earbuds over local Bluetooth: nothing is sent over the network. Settings stay in %APPDATA%\\cmfbuds\\settings.toml; starting with Windows is off by default and removed when you uninstall.",
+      "usage": "Press Open to show the battery widget in the Dock. Left-click it (or press Open again) to open the battery and noise control flyout. Right-click it to pick the Dock side (left or right), hide when disconnected, show or hide the case battery, or turn on starting with Windows. Removing the add-on stops it and clears the startup entry while keeping your settings in %APPDATA%\\cmfbuds.",
+      "locales": {
+        "ru-RU": {
+          "summary": "Заряд батареи и управление шумоподавлением для CMF Buds Pro 2 и Nothing Ear прямо в rustyfiles Dock.",
+          "description": "Показывает заряд левого и правого наушника, а также кейса прямо в rustyfiles Dock (или на панели задач Windows, если док выключен). По клику открывает компактную панель в стиле rustyfiles для переключения режимов шумоподавления: Активное, Прозрачность и Выкл.\n\nВиджет автоматически подстраивается под тему, акцент, шрифт, масштаб текста и язык rustyfiles (19 языков) и сам прячется под полноэкранными окнами или открытыми панелями дока. Связь с наушниками идёт напрямую по локальному Bluetooth, без сетевых запросов. Настройки хранятся в %APPDATA%\\cmfbuds\\settings.toml; автозапуск выключен по умолчанию и удаляется при удалении аддона.",
+          "usage": "Нажмите «Открыть», чтобы виджет появился в доке. ЛКМ по виджету (или повторное нажатие «Открыть») открывает панель заряда и шумоподавления. ПКМ открывает настройки: сторона дока (слева или справа), отображение кейса, скрытие при отключении и автозапуск с Windows. При удалении процесс останавливается, автозапуск очищается, а настройки остаются в %APPDATA%\\cmfbuds."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-dark.png",
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-light.png"
+      ]
     }
   ]
 }
