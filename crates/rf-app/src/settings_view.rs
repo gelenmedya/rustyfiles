@@ -7687,6 +7687,27 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Dizinlenmiş klasörlerde dosya içerikleri de aranır ve kind:picture, size:>10MB gibi filtreler çalışır")),
         sw("search-index", p, s.search_index, |s, v| s.search_index = v),
     ));
+    v.push(card(
+        p,
+        L::Image,
+        t!("Resimleri içindeki metinle bul"),
+        Some(&picture_text_status()),
+        sw("picture-text-search", p, s.picture_text_search, |s, v| s.picture_text_search = v),
+    ));
+    #[cfg(windows)]
+    if !collecting() && crate::picture_texts::still_reading() {
+        static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !POLLING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            cx.spawn(async move |cx| {
+                while crate::picture_texts::still_reading() {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    cx.update(|cx| cx.refresh_windows());
+                }
+                POLLING.store(false, std::sync::atomic::Ordering::Relaxed);
+            })
+            .detach();
+        }
+    }
     // while a drive's first build runs, keep the status line moving: the entries counted so far
     // change every second or two, and a share can take minutes (issue 736's progress display)
     if cx.global::<Settings>().name_index && !collecting() && rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building) {
@@ -8233,6 +8254,49 @@ fn usb_hotkey_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
+/// The shortcut for the text of a part of the screen (`snip/text_key.rs`), beside the snip's own settings.
+fn snip_text_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    use rf_win::hotkey::HotkeyError;
+    let action = crate::snip::text_key::CAPTURE_ACTION;
+    let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(action);
+    let shown: SharedString = if waiting { t!("Tuşlara basın…").into() } else { crate::keymap_editor::pretty(&s.snip_text_keys).into() };
+    let problem = crate::snip::text_key::problem().filter(|_| s.snip_text_hotkey);
+    let desc = match problem {
+        Some(HotkeyError::Taken) => t!("Bu kısayolu başka bir uygulama kullanıyor (ChatGPT, Gemini, PowerToys…): başka bir kısayol seçin"),
+        Some(HotkeyError::Invalid) => t!("Bu kısayol kullanılamıyor: Ctrl, Alt, Shift ya da Win ile bir tuş seçin"),
+        None => t!("Değiştirmek için tıklayıp yeni tuşlara basın"),
+    };
+    let pill = div()
+        .id("snip-text-keys")
+        .px_3()
+        .py_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if problem.is_some() { p.danger } else { p.border })
+        .text_sm()
+        .cursor_pointer()
+        .text_color(if waiting { p.accent } else { p.text })
+        .hover(|d| d.bg(p.pressed))
+        .when(waiting, |d| d.bg(p.selection))
+        .child(shown)
+        .on_click(move |_, window, cx| {
+            crate::keymap_editor::start(action.to_string(), cx);
+            window.refresh();
+        })
+        .into_any_element();
+    toggle_expander(
+        "snip-text-hotkey",
+        p,
+        L::Type,
+        t!("Ekrandaki metni kopyalama kısayolu"),
+        Some(t!("Ekranda bir alan çizin; sonra metnin tamamını ya da yalnızca seçtiğiniz kelimeleri kopyalayın. Metin bu bilgisayarda, Windows'ta metin tanıması yüklü olan bütün dillerle okunur.")),
+        s.snip_text_hotkey,
+        |s, v| s.snip_text_hotkey = v,
+        || vec![Kid::of(sub(p, t!("Metin kısayolunun tuşları"), Some(desc), pill))],
+        cx,
+    )
+}
+
 /// A system-wide key that a rustyfiles process catches (design 1.0, "works only while rustyfiles runs"): beside Explorer with the
 /// Dock off, that is the window's own process, so with background mode off the row still works while a window is open. It stays
 /// live and says so, with a button that turns background mode on.
@@ -8381,6 +8445,8 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(while_running(p, "emoji-panel-background", s, emoji));
     v.push(usb_hotkey_card(p, s, cx));
     v.extend(crate::snip::settings_cards(p, s));
+    let text = snip_text_card(p, s, cx);
+    v.push(while_running(p, "snip-text-background", s, text));
     v.extend(shell_keys_left(p, s));
     v
 }
@@ -11281,6 +11347,16 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
 #[cfg(target_os = "linux")]
 fn name_index_status() -> String {
     t!("Genel aramalar varsa KDE Baloo dizinini kullanır. Klasör içi aramalar dizine bağlı değildir.").to_string()
+}
+
+/// What finding pictures by their text does, and how many pictures are read.
+fn picture_text_status() -> String {
+    let s = t!("Bir ekran görüntüsünü içindeki yazıyla bulur. Resimler, Masaüstü ve İndirilenler klasörlerindeki resimleri arka planda, yalnızca bu bilgisayarda okur. Kapatınca okunan metinler silinir.").to_string();
+    #[cfg(windows)]
+    if let Some(now) = crate::picture_texts::status() {
+        return format!("{s} · {now}");
+    }
+    s
 }
 
 #[cfg(not(target_os = "linux"))]

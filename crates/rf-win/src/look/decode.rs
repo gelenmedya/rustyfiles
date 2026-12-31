@@ -973,6 +973,18 @@ pub fn decode_raw_whole(path: &Path) -> anyhow::Result<Decoded> {
     })
 }
 
+/// A picture of hundreds of megapixels made smaller while Windows' codec reads it, turned as it says: the readers above take it into
+/// memory whole first (3 GB for 300 megapixels). `None` for what that codec or the header's reader does not know.
+pub fn decode_giant(path: &Path, max_side: u32) -> Option<Bgra> {
+    let mut d = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let o = match d.exif_metadata().ok().flatten() {
+        Some(raw) => exif_fields(&raw, 1).0,
+        None => d.orientation().map_or(1, |o| o.to_exif()),
+    };
+    drop(d);
+    orient_raw_wic(wic(path, max_side).ok()?, o, None).ok()?.frames.pop().map(|(img, _)| img)
+}
+
 pub fn decode_raw_detail(path: &Path, max_side: u32, preview_orientation: u8, preview_size: (u32, u32)) -> anyhow::Result<Decoded> {
     // A Sony ARW can carry both screen and large camera JPEGs. Switching from
     // the first to Windows' RAW rendering can change exposure and colour (#598).
@@ -1371,6 +1383,19 @@ mod tests {
         let d = decode_full(&data("look/anim.gif"), 4096).unwrap();
         assert_eq!(d.frames.len(), 3);
         assert_eq!(d.frames[0].1, 100);
+    }
+
+    #[test]
+    fn a_giant_picture_is_turned_and_made_smaller_like_any_other() {
+        for name in ["look/rot6.jpg"] {
+            let (giant, whole) = (decode_giant(&data(name), 4096).unwrap(), decode_full(&data(name), 4096).unwrap());
+            assert_eq!((giant.width, giant.height), (whole.frames[0].0.width, whole.frames[0].0.height), "{name}");
+            let far = giant.data.iter().zip(&whole.frames[0].0.data).filter(|(a, b)| a.abs_diff(**b) > 24).count();
+            assert!(far * 50 < giant.data.len(), "{name}: {far} of {} bytes are others", giant.data.len());
+            let small = decode_giant(&data(name), 20).unwrap();
+            assert_eq!(small.width.max(small.height), 20);
+        }
+        assert!(decode_giant(Path::new("no such file.png"), 100).is_none());
     }
 
     #[test]

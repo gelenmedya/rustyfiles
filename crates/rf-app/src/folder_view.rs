@@ -3790,6 +3790,66 @@ impl FolderView {
         }
     }
 
+    /// Under a search that found nothing: a button that also searches the text in pictures, or how far their reading is. The setting is
+    /// off by default, and this is where somebody misses it.
+    #[cfg(windows)]
+    fn picture_text_offer(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::picture_texts;
+        let Location::Search { root, query } = self.location() else { return None };
+        if !rf_win::pictext::searches(query) || !picture_texts::covers(root) {
+            return None;
+        }
+        if cx.global::<crate::settings::Settings>().picture_text_search {
+            return picture_texts::still_reading().then(picture_texts::status).flatten().map(|s| div().text_xs().text_color(p.text_tertiary).child(s).into_any_element());
+        }
+        Some(
+            v_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().id("search-picture-text").role(Role::Button).cursor_pointer().text_color(p.accent).child(t!("Resimlerdeki yazılarda da ara")).on_click(cx.listener(|this, _, _, cx| {
+                        crate::settings::update(cx, |s| s.picture_text_search = true);
+                        this.search_again_when_read(cx);
+                    })),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child(t!("Resimler, Masaüstü ve İndirilenler'deki resimleri yalnızca bu bilgisayarda okur. Ayarlar > Arama'dan kapatabilirsiniz.")))
+                .into_any_element(),
+        )
+    }
+
+    /// Keeps the line of [`Self::picture_text_offer`] moving, and searches again when a picture with the words was read.
+    #[cfg(windows)]
+    fn search_again_when_read(&mut self, cx: &mut Context<Self>) {
+        let Location::Search { root, query } = self.location().clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let mut shown = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let reading = crate::picture_texts::still_reading();
+                let (r, q) = (root.clone(), query.clone());
+                let found = cx.background_spawn(async move { !crate::picture_texts::find(&r, &q, 1).is_empty() }).await;
+                let go_on = this.update(cx, |t, cx| {
+                    // (another place is shown now, or the setting was switched off again)
+                    if !matches!(t.location(), Location::Search { root: r, query: q } if *r == root && *q == query) || !cx.global::<crate::settings::Settings>().picture_text_search {
+                        return false;
+                    }
+                    // once for the first picture, and once more when all are read
+                    if (found && !shown) || !reading {
+                        shown = true;
+                        t.refresh(cx);
+                    } else {
+                        cx.notify();
+                    }
+                    reading
+                });
+                if !go_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The rows a side column showed of the list's folder, while the list itself is still being read and has none.
     fn rows_until_read(&self) -> Option<Arc<Vec<Entry>>> {
         if self.view_mode != ViewMode::Columns || !self.loading || !self.visible.is_empty() {
@@ -13501,7 +13561,10 @@ impl FolderView {
             let text = self.search_stage.map_or_else(|| t!("Yükleniyor…").to_string(), |s| s.text().to_string());
             empty_state(p, L::LoaderCircle, text, "").into_any_element()
         } else if shown == 0 && !self.loading && !empty_keeps_columns(self.view_mode, self.current_dir().is_some()) {
-            empty_state(p, L::FolderOpen, self.empty_text().to_string(), self.empty_hint()).into_any_element()
+            let empty = empty_state(p, L::FolderOpen, self.empty_text().to_string(), self.empty_hint());
+            #[cfg(windows)]
+            let empty = empty.children(self.picture_text_offer(p, cx));
+            empty.into_any_element()
         } else if self.view_mode == ViewMode::Columns {
             self.render_columns(p, cx)
         } else if self.column_list(cx) {
@@ -17078,7 +17141,7 @@ fn same_root(root: &Path, path: &Path) -> bool {
     r.len() == 2 && r.ends_with(':') && r == norm(path)
 }
 
-fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
+fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> Div {
     v_flex()
         .flex_1()
         .size_full()
@@ -19957,6 +20020,11 @@ fn search_under(
     // What our own two searches read: "kind:video" as the list of that kind's extensions, so a search by kind
     // works in every folder. Windows' search (step 2) gets the text as typed: it has its own "kind:".
     let own = crate::search_kinds::expand(query);
+    // pictures by the text in them, when that is on (first: it is in memory)
+    #[cfg(windows)]
+    let written = send_index_hits(&crate::picture_texts::find(root, query, max_results), tx, cancel);
+    #[cfg(not(windows))]
+    let written = 0;
     let mut seen: Option<std::collections::HashSet<String>> = None;
     let mut found = 0usize;
     let t_index = std::time::Instant::now();
@@ -19974,7 +20042,7 @@ fn search_under(
         }
         let n = send_index_hits(&paths, tx, cancel);
         log::info!("search: \"{query}\" on every indexed drive: {n} hits in {:?}", t_index.elapsed());
-        return Some(Ok(n));
+        return Some(Ok(n + written));
     }
     // (Windows Search gave up on: the walk keeps saying so)
     let mut windows_silent = false;
@@ -20047,7 +20115,7 @@ fn search_under(
         };
         match r {
             Some(Ok(n)) => {
-                return Some(Ok(n + found));
+                return Some(Ok(n + found + written));
             }
             Some(Err(e)) if seen.is_none() => log::warn!("index search failed, walking instead: {e}"),
             Some(Err(e)) => log::warn!("Windows Search failed: {e}"),
@@ -20055,7 +20123,7 @@ fn search_under(
         }
     }
     if seen.is_some() {
-        return Some(Ok(found));
+        return Some(Ok(found + written));
     }
     // 3. walking the disk
     if !windows_silent {
@@ -20073,7 +20141,7 @@ fn search_under(
         }
         let _ = tx2.unbounded_send(Msg::Hits(es, ps));
     });
-    Some(r.map(|s| s.hits as usize).map_err(|e| e.to_string()))
+    Some(r.map(|s| s.hits as usize + written).map_err(|e| e.to_string()))
 }
 
 /// Runs `f` on a thread of its own and waits for its answer at most `limit`; `None` when it did not come in time (the thread is

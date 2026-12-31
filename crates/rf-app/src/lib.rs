@@ -52,6 +52,8 @@ mod settings_bundle;
 mod settings_transfer;
 mod donate;
 mod ferry;
+#[cfg(windows)]
+mod picture_texts;
 mod addon_look;
 mod addons;
 mod addons_page;
@@ -2594,6 +2596,7 @@ pub fn main() {
         last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
+        snip::text_key::init(cx);
         #[cfg(windows)]
         dialog_jump::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
