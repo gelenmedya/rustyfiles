@@ -1974,8 +1974,7 @@ impl MenuView {
             let icon = q.icon;
             let tint = (!self.original_icons && self.windows_icons).then(|| explorer_icon_color(icon, p.dark)).flatten();
             row = row.child(
-                div()
-                    .id(("mq", i))
+                rf_ui::a11y::menu_button(div().id(("mq", i)), split_tip(&q.tip).0, q.enabled)
                     .when(explorer_toolbar, |d| d.flex_1())
                     .when(!explorer_toolbar, |d| d.w(px(sized(36.))))
                     .h(px(sized(if crate::settings::compact_menus() { 28. } else { 32. })))
@@ -2098,8 +2097,7 @@ impl MenuView {
                         cx,
                     )
                 };
-                div()
-                    .id(("mr", level * 1000 + ix))
+                rf_ui::a11y::menu_item(div().id(("mr", level * 1000 + ix)), label.clone(), enabled, (*checked).then_some(true), None, highlighted)
                     .h(px(m.row_h))
                     .flex_shrink_0()
                     // (the liquid highlight is the capsule behind the rows, not a fill of the row)
@@ -2116,8 +2114,7 @@ impl MenuView {
             Item::Pair { left, right } => {
                 let half = |k: usize, h: &Half, cx: &mut Context<Self>| {
                     let run = h.run.clone();
-                    h_flex()
-                        .id(("mr-half", (level * 1000 + ix) * 2 + k))
+                    rf_ui::a11y::menu_item(h_flex().id(("mr-half", (level * 1000 + ix) * 2 + k)), h.label.clone(), true, None, None, false)
                         .flex_1()
                         .min_w_0()
                         .h(px(if m.hl_h > 0.0 { m.hl_h } else { m.row_h - 4.0 }))
@@ -2161,8 +2158,7 @@ impl MenuView {
                     .child(r)
                     .into_any_element()
             }
-            Item::Sub { label, icon, hint, .. } => div()
-                .id(("mr", level * 1000 + ix))
+            Item::Sub { label, icon, hint, .. } => rf_ui::a11y::menu_item(div().id(("mr", level * 1000 + ix)), label.clone(), true, None, Some(self.open.get(level) == Some(&ix)), highlighted)
                 .h(px(m.row_h))
                 .flex_shrink_0()
                 .when(!self.surface.glass(), |d| d.rounded(px(4.)).when(highlighted, |d| d.bg(p.menu_hover_fill())))
@@ -2277,8 +2273,7 @@ fn side_button(level: usize, ix: usize, s: &Side, p: &Palette, cx: &mut Context<
         }
         layer.into_any_element()
     });
-    div()
-        .id(("menu-side", id))
+    rf_ui::a11y::menu_button(div().id(("menu-side", id)), s.tip.clone(), true)
         .relative()
         .size(px(SIDE_BUTTON))
         .rounded(px(6.))
@@ -2544,8 +2539,7 @@ impl MenuView {
         } else {
             list.into_any_element()
         };
-        v_flex()
-            .id(("menu-level", lv))
+        rf_ui::a11y::menu(v_flex().id(("menu-level", lv)), crate::t!("Menü"))
             .w_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
