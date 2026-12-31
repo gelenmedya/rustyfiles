@@ -20,26 +20,70 @@ pub enum Action {
     /// Issue 5826.
     SwitchUser,
     SignOut,
+    /// Only while Windows has an update waiting: see [`updates_waiting`]. Issue 3541.
+    UpdateRestart,
     Restart,
+    /// As [`Action::UpdateRestart`].
+    UpdateShutdown,
     Shutdown,
 }
 
 impl Action {
     /// Every item the menu can have, top to bottom ([`items`] leaves out what this PC does not offer).
-    pub const ALL: [Action; 7] =
-        [Action::Lock, Action::Sleep, Action::Hibernate, Action::SwitchUser, Action::SignOut, Action::Restart, Action::Shutdown];
+    pub const ALL: [Action; 9] = [
+        Action::Lock,
+        Action::Sleep,
+        Action::Hibernate,
+        Action::SwitchUser,
+        Action::SignOut,
+        Action::UpdateRestart,
+        Action::Restart,
+        Action::UpdateShutdown,
+        Action::Shutdown,
+    ];
 
     /// Restart and shut down close every program: they ask first. Lock, sleep and sign out are what the user asked for with the
     /// click (a sign out asks for unsaved work through the programs themselves).
     pub fn needs_confirmation(self) -> bool {
-        matches!(self, Action::Restart | Action::Shutdown)
+        matches!(self, Action::Restart | Action::Shutdown | Action::UpdateRestart | Action::UpdateShutdown)
     }
 }
 
 /// The items of the menu on this PC, top to bottom: Hibernate only when `hibernate` (see [`hibernate_offered`]), Switch user only when
-/// `switch_user` (see [`switch_user_offered`]).
-pub fn items(hibernate: bool, switch_user: bool) -> Vec<Action> {
-    Action::ALL.into_iter().filter(|a| (hibernate || *a != Action::Hibernate) && (switch_user || *a != Action::SwitchUser)).collect()
+/// `switch_user` (see [`switch_user_offered`]), the two with an update only as `updates` says (see [`updates_waiting`]).
+pub fn items(hibernate: bool, switch_user: bool, updates: Updates) -> Vec<Action> {
+    let offered = |a: &Action| match a {
+        Action::Hibernate => hibernate,
+        Action::SwitchUser => switch_user,
+        Action::UpdateRestart => updates.restart,
+        Action::UpdateShutdown => updates.shut_down,
+        _ => true,
+    };
+    Action::ALL.into_iter().filter(offered).collect()
+}
+
+/// Which of "Update and restart" and "Update and shut down" Windows offers now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Updates {
+    pub restart: bool,
+    pub shut_down: bool,
+}
+
+impl Updates {
+    /// From `ShutdownFlyoutOptions`, read the way Windows' own power menu (`shutdownux.dll`) reads it: 2 is "Update and restart", 8
+    /// "Update and shut down". 1 and 4 say whether the plain Restart and Shut down stay beside them; ours always do. Any other bit
+    /// makes Windows ignore the whole value.
+    fn from_flyout_options(options: u32) -> Updates {
+        let known = options & !0xF == 0;
+        Updates { restart: known && options & 2 != 0, shut_down: known && options & 8 != 0 }
+    }
+}
+
+/// The updates Windows has ready to install with a restart or a shut down (issue 3541): Windows Update keeps the value up to date, 0
+/// when nothing waits. Read-only, quick: asked when the menu opens.
+pub fn updates_waiting() -> Updates {
+    let options = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\WindowsUpdate\Orchestrator").and_then(|k| k.get_u32("ShutdownFlyoutOptions"));
+    Updates::from_flyout_options(options.unwrap_or(0))
 }
 
 /// The place of "Shut down" in a menu of `items`; the last row where it is missing. Pure.
@@ -170,6 +214,40 @@ fn enable_shutdown_privilege() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tells Windows Update whether the restart or shut down that follows installs what waits: the value Windows' own power menu writes
+/// before each of them. Every signed-in user may set it, and Windows puts it back to 0 when it starts.
+fn install_at_shutdown(install: bool) -> windows::core::Result<()> {
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_DWORD, RegCloseKey, RegOpenKeyExW, RegSetValueExW};
+    let path = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\InstallAtShutdown");
+    let mut key = HKEY::default();
+    // (only the right to set a value: a user has no more than that here, and asking for more is refused)
+    unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, None, KEY_SET_VALUE, &mut key).ok()?;
+        let set = RegSetValueExW(key, None, None, REG_DWORD, Some(&u32::from(install).to_le_bytes())).ok();
+        let _ = RegCloseKey(key);
+        set
+    }
+}
+
+/// "Update and restart" (`restart`) or "Update and shut down", with the flags Windows' own menu uses: no fast start-up, which an
+/// update cannot be installed with.
+fn update_then(restart: bool) -> anyhow::Result<()> {
+    use windows::Win32::System::Shutdown::{InitiateShutdownW, SHUTDOWN_INSTALL_UPDATES, SHUTDOWN_POWEROFF, SHUTDOWN_REASON, SHUTDOWN_RESTART};
+    enable_shutdown_privilege()?;
+    // (Windows' own menu goes on without it too: the flag below asks for the same)
+    if let Err(e) = install_at_shutdown(true) {
+        log::warn!("power: InstallAtShutdown could not be set: {e}");
+    }
+    let how = if restart { SHUTDOWN_RESTART } else { SHUTDOWN_POWEROFF };
+    let code = unsafe { InitiateShutdownW(None, None, 0, how | SHUTDOWN_INSTALL_UPDATES, SHUTDOWN_REASON(0x8000_0000)) };
+    if code != 0 {
+        // nothing happens now, so a plain shut down later must not install the update unasked
+        let _ = install_at_shutdown(false);
+        anyhow::bail!("the system refused to update (error {code})");
+    }
+    Ok(())
+}
+
 /// Whether sleep here is Modern Standby: the PC has S0 low power idle (`aoac`) and none of the classic states S1 to S3 (`classic`).
 /// `SetSuspendState` asks for a classic state and is refused on such a PC. Issue 4201.
 fn sleeps_by_modern_standby(aoac: bool, classic: [bool; 3]) -> bool {
@@ -199,6 +277,14 @@ fn enter_modern_standby() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Before a plain restart or shut down while an update waits: "Update and shut down" may have been chosen before and then called off
+/// by a program with unsaved work, and would still count.
+fn leave_updates() {
+    if updates_waiting() != Updates::default() {
+        let _ = install_at_shutdown(false);
+    }
+}
+
 /// Makes the call. ONLY from the user's click (see the module docs); never from a test or a probe. Blocks briefly: a worker thread.
 pub fn perform(action: Action) -> anyhow::Result<()> {
     use windows::Win32::System::Power::SetSuspendState;
@@ -220,12 +306,16 @@ pub fn perform(action: Action) -> anyhow::Result<()> {
         // (disconnecting this session is what Windows' own Switch user does: the sign-in screen comes, the programs stay)
         Action::SwitchUser => unsafe { WTSDisconnectSession(Some(WTS_CURRENT_SERVER_HANDLE), WTS_CURRENT_SESSION, false)? },
         Action::SignOut => unsafe { ExitWindowsEx(EWX_LOGOFF, planned)? },
+        Action::UpdateRestart => update_then(true)?,
+        Action::UpdateShutdown => update_then(false)?,
         Action::Restart => {
             enable_shutdown_privilege()?;
+            leave_updates();
             unsafe { ExitWindowsEx(EWX_REBOOT, planned)? }
         }
         Action::Shutdown => {
             enable_shutdown_privilege()?;
+            leave_updates();
             // EWX_HYBRID_SHUTDOWN: what Windows' own button does (fast start-up where it is on)
             unsafe { ExitWindowsEx(EXIT_WINDOWS_FLAGS(EWX_SHUTDOWN.0 | 0x0040_0000), planned)? }
         }
@@ -438,8 +528,8 @@ mod tests {
 
     #[test]
     fn the_items_in_the_order_of_the_menu_hibernate_only_where_windows_offers_it() {
-        assert_eq!(items(false, false), [Action::Lock, Action::Sleep, Action::SignOut, Action::Restart, Action::Shutdown]);
-        assert_eq!(items(true, false), [Action::Lock, Action::Sleep, Action::Hibernate, Action::SignOut, Action::Restart, Action::Shutdown]);
+        assert_eq!(items(false, false, Updates::default()), [Action::Lock, Action::Sleep, Action::SignOut, Action::Restart, Action::Shutdown]);
+        assert_eq!(items(true, false, Updates::default()), [Action::Lock, Action::Sleep, Action::Hibernate, Action::SignOut, Action::Restart, Action::Shutdown]);
         assert!(!Action::Hibernate.needs_confirmation(), "Windows' own Hibernate does not ask either");
         // read-only
         eprintln!("hibernate offered here: {}", hibernate_offered());
@@ -448,14 +538,38 @@ mod tests {
     /// Issue 5826: Switch user, above Sign out as in Windows' own box, unless a policy hides it or the session is a remote one.
     #[test]
     fn switch_user_is_there_only_where_windows_offers_it() {
-        assert_eq!(items(false, true), [Action::Lock, Action::Sleep, Action::SwitchUser, Action::SignOut, Action::Restart, Action::Shutdown]);
-        assert_eq!(items(true, true), Action::ALL);
-        assert_eq!((shut_down_row(&items(true, true)), shut_down_row(&items(false, false)), shut_down_row(&[])), (6, 4, 0));
+        assert_eq!(items(false, true, Updates::default()), [Action::Lock, Action::Sleep, Action::SwitchUser, Action::SignOut, Action::Restart, Action::Shutdown]);
+        let none = Updates::default();
+        assert_eq!((shut_down_row(&items(true, true, none)), shut_down_row(&items(false, false, none)), shut_down_row(&[])), (6, 4, 0));
         assert!(can_switch_user(false, false));
         assert!(!can_switch_user(true, false), "an administrator hid it");
         assert!(!can_switch_user(false, true), "it would only end the remote connection");
         // read-only
         eprintln!("switch user offered here: {}", switch_user_offered());
+    }
+
+    /// Issue 3541: the two with an update, only while Windows says one waits; the plain ones stay, and the menu still opens on Shut down.
+    #[test]
+    fn update_and_shut_down_is_there_only_while_an_update_waits() {
+        let of = Updates::from_flyout_options;
+        assert_eq!(of(0), Updates::default(), "nothing waits");
+        for options in [0b1010, 0b1111, 0b1110] {
+            assert_eq!(of(options), Updates { restart: true, shut_down: true });
+        }
+        assert_eq!(of(0b0010), Updates { restart: true, shut_down: false });
+        assert_eq!(of(0b1000), Updates { restart: false, shut_down: true });
+        assert_eq!(of(0b0101), Updates::default(), "only the plain ones");
+        assert_eq!(of(0x1A), Updates::default(), "a value Windows itself ignores");
+        let both = Updates { restart: true, shut_down: true };
+        assert_eq!(items(true, true, both), Action::ALL);
+        let menu = items(false, false, both);
+        assert_eq!(menu[2..], [Action::SignOut, Action::UpdateRestart, Action::Restart, Action::UpdateShutdown, Action::Shutdown]);
+        assert_eq!(shut_down_row(&menu), 6);
+        for a in [Action::UpdateRestart, Action::UpdateShutdown] {
+            assert_eq!(run(Menu::Open, a), (Menu::Confirming(a), Step::Asking), "asks first, as the plain ones do");
+        }
+        // read-only
+        eprintln!("updates waiting here: {:?}", updates_waiting());
     }
 
     /// Issue 4201: `SetSuspendState` is refused where S0 low power idle is the only kind of sleep.

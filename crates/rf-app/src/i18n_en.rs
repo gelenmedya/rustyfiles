@@ -2464,6 +2464,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Kullanıcı değiştir", "Switch user"),
     ("Oturumu kapat", "Sign out"),
     ("Bilgisayarı kapat", "Shut down"),
+    ("Güncelle ve yeniden başlat", "Update and restart"),
+    ("Güncelle ve kapat", "Update and shut down"),
     ("Zayıf", "Weak"),
     ("Orta", "Fair"),
     ("Güçlü", "Strong"),

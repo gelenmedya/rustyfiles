@@ -596,7 +596,7 @@ impl StartView {
             app_hi: 0,
             power: PowerMenu::Closed,
             power_hi: 0,
-            power_items: power::items(false, false),
+            power_items: power::items(false, false, power::Updates::default()),
             power_since: None,
             confirm_yes: false,
             _grace: None,
@@ -1586,7 +1586,7 @@ impl StartView {
         let before = self.power;
         self.power = menu;
         if menu == PowerMenu::Open && before == PowerMenu::Closed {
-            self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
+            self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered(), power::updates_waiting());
         }
         if matches!(menu, PowerMenu::Confirming(_)) {
             if before != menu {
@@ -2570,7 +2570,9 @@ pub(super) fn power_label(a: PowerAction) -> &'static str {
         PowerAction::Hibernate => t!("Hazırda beklet"),
         PowerAction::SwitchUser => t!("Kullanıcı değiştir"),
         PowerAction::SignOut => t!("Oturumu kapat"),
+        PowerAction::UpdateRestart => t!("Güncelle ve yeniden başlat"),
         PowerAction::Restart => t!("Yeniden başlat"),
+        PowerAction::UpdateShutdown => t!("Güncelle ve kapat"),
         PowerAction::Shutdown => t!("Bilgisayarı kapat"),
     }
 }
@@ -2582,7 +2584,9 @@ pub(super) fn power_icon(a: PowerAction) -> L {
         PowerAction::Hibernate => L::Snowflake,
         PowerAction::SwitchUser => L::Users,
         PowerAction::SignOut => L::LogOut,
+        PowerAction::UpdateRestart => L::RefreshCw,
         PowerAction::Restart => L::RotateCw,
+        PowerAction::UpdateShutdown => L::Download,
         PowerAction::Shutdown => L::Power,
     }
 }
