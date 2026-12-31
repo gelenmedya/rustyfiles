@@ -75,6 +75,10 @@ pub trait KeyProbe: Send + Sync {
     fn front_out_of_reach(&self) -> bool {
         false
     }
+    /// Is there no desktop owner to answer Win+I? The Dock may not have seen Explorer exit yet.
+    fn shell_missing(&self) -> bool {
+        false
+    }
     /// The system's stamp of the last keyboard or mouse input in the session. Only whether it changed is asked of it.
     fn last_input(&self) -> u32 {
         0
@@ -89,6 +93,11 @@ pub trait KeyProbe: Send + Sync {
 pub struct SystemProbe;
 
 impl KeyProbe for SystemProbe {
+    fn shell_missing(&self) -> bool {
+        use crate::shellhost::watch::{ShellLook, SystemLook};
+        SystemLook.shell_window().is_none()
+    }
+
     fn last_input(&self) -> u32 {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };

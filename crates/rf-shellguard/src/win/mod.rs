@@ -8,8 +8,9 @@
 //! * `hotkey`: the escape chord (a hotkey and a keyboard hook on a thread of their own).
 //! * `taskbar` (re-exports `tbwin`, the only file that hides or shows a window of Explorer's), `workarea`: undo what a dead host left changed.
 //! * `link`: opens and sets the two named events of the dock host's beside-guard.
-//! * `recovery`: requests a normal sign-out only if the user agrees after Explorer exits.
-//! * `ui`: the message boxes.
+//! * `recovery`: starts Windows' app host if Explorer exits before the user signs out.
+//! * `settings`: finishes opening Settings if Windows left it without a frame during recovery.
+//! * `ui`: the one message box.
 
 pub mod console;
 pub mod hotkey;
@@ -18,6 +19,7 @@ pub mod procs;
 pub mod recovery;
 pub mod registry;
 pub mod session;
+mod settings;
 pub mod signals;
 pub mod taskbar;
 pub mod tbwin;
