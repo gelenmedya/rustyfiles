@@ -120,6 +120,7 @@ pub mod compat;
 pub mod folder_custom;
 pub mod fp_guard;
 pub mod fileactions;
+pub mod filetext;
 pub mod fileinfo;
 pub mod journal;
 pub mod editors;

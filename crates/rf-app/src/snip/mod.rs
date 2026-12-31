@@ -41,15 +41,17 @@
 //! | `toolbar.rs` | Bölge / Pencere / Tam ekran and the close button, on HyperGlass |
 //! | `pick.rs` | pure: which words of an area drawn for its text are picked |
 //! | `notice.rs` | "Panoya kopyalandı" and Kaydet, in the dock's tone |
+//! | `files.rs` | the text of picture files and PDFs to the clipboard |
 //! | `links.rs` | pure: an address in the picked text that can be opened |
 //! | `texts.rs` | the last copied texts and the window to put one right in |
 //! | `text_key.rs` | the global shortcut that takes the text of an area instead of its picture |
 
+pub mod files;
 mod finish;
 mod links;
-mod notice;
+pub mod notice;
 mod overlay;
-mod pick;
+pub mod pick;
 pub mod plan;
 pub mod text_key;
 mod texts;
@@ -109,6 +111,11 @@ static ONE_LINE: AtomicBool = AtomicBool::new(false);
 static LANGUAGE: Mutex<Option<String>> = Mutex::new(None);
 /// The languages Windows can read here, as the last reading found them.
 static LANGUAGES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Asks Windows which languages it reads. Blocks: a worker thread only.
+fn note_languages() {
+    *LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()) = rf_win::ocr::languages();
+}
 
 fn language() -> Option<String> {
     LANGUAGE.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -669,7 +676,7 @@ fn read_words(region: Rect, cx: &mut App) {
     let (tx, rx) = futures::channel::oneshot::channel();
     let spawned = std::thread::Builder::new().name("rf-snip-ocr".into()).spawn(move || {
         let answer = finish::for_text(&sources, region, language().as_deref());
-        *LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()) = rf_win::ocr::languages();
+        note_languages();
         let _ = tx.send(answer);
     });
     if let Err(e) = spawned {

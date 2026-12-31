@@ -34,6 +34,13 @@ pub fn remember(text: String) {
     add(&mut TEXTS.lock().unwrap_or_else(|e| e.into_inner()), text);
 }
 
+/// Whether the text that was copied is the one the window would open with (one that is too long is not kept).
+pub fn is_newest(copied: &TextRead) -> bool {
+    let TextRead::Copied { first_line } = copied else { return false };
+    let texts = TEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    texts.first().and_then(|t| t.lines().find(|l| !l.trim().is_empty())).is_some_and(|l| l == first_line)
+}
+
 fn all() -> Vec<String> {
     TEXTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }

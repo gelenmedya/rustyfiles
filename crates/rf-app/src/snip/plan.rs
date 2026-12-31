@@ -179,6 +179,8 @@ pub enum TextRead {
     NotCopied,
     /// Windows has no OCR language here.
     NoLanguage,
+    /// A PDF that asks for a password.
+    Password,
     Failed,
 }
 

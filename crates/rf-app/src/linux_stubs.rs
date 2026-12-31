@@ -199,6 +199,35 @@ pub mod snip {
         pub fn release_for_capture() {}
         pub fn problem() -> Option<rf_win::hotkey::HotkeyError> { None }
     }
+    // (DirectLook's text of a picture or a PDF, which its menu offers on Windows only)
+    pub mod plan {
+        pub enum TextRead { Copied { first_line: String }, NotCopied }
+    }
+    pub mod notice {
+        pub async fn copy(_text: String) -> super::plan::TextRead { super::plan::TextRead::NotCopied }
+    }
+    pub mod files {
+        pub struct StopWithNotice(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for StopWithNotice {
+            fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Relaxed); }
+        }
+    }
+    pub mod pick {
+        use rf_core::desktop::geom::Rect;
+        pub struct Pick { pub area: Rect }
+        impl Pick {
+            pub fn new(_id: u64, area: Rect) -> Pick { Pick { area } }
+            pub fn set_text(&mut self, _text: rf_win::ocr::Text) {}
+            pub fn press(&mut self, _p: (i32, i32), _clicks: usize) {}
+            pub fn moved(&mut self, _p: (i32, i32)) -> bool { false }
+            pub fn release(&mut self) -> bool { false }
+            pub fn has_picked(&self) -> bool { false }
+            pub fn pick_all(&mut self) {}
+            pub fn wanted(&self) -> Option<String> { None }
+            pub fn words(&self) -> Vec<Rect> { Vec::new() }
+            pub fn marks(&self) -> Vec<Rect> { Vec::new() }
+        }
+    }
 }
 
 // (the Settings window reads the desktop's and the Dock's rows through these: on Linux there are none)

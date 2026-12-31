@@ -36,6 +36,10 @@ pub struct NoticeView {
     text: Option<TextRead>,
     /// Only the text was asked for: the notice speaks of nothing else.
     text_only: bool,
+    /// How far the reading of files is ("Sayfa 3 / 40").
+    pub progress: Option<String>,
+    /// The reading ends with the notice.
+    pub stop: Option<super::files::StopWithNotice>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -57,7 +61,7 @@ fn text_headline(t: &TextRead) -> Option<&'static str> {
         TextRead::Copied { .. } => Some(t!("Metin panoya kopyalandı")),
         TextRead::Empty => Some(t!("Alıntıda metin bulunamadı")),
         TextRead::NotCopied => Some(t!("Metin kopyalanamadı")),
-        TextRead::NoLanguage | TextRead::Failed => Some(t!("Metin okunamadı")),
+        TextRead::NoLanguage | TextRead::Password | TextRead::Failed => Some(t!("Metin okunamadı")),
     }
 }
 
@@ -70,6 +74,7 @@ fn subtitle(o: &Outcome, saving: bool, text: Option<&TextRead>) -> String {
     match text {
         Some(TextRead::Reading) => return t!("Metin okunuyor…").to_string(),
         Some(TextRead::Copied { first_line }) => return first_line.clone(),
+        Some(TextRead::Password) => return t!("Bu PDF parola ile korunuyor").to_string(),
         Some(TextRead::NoLanguage) => return t!("Windows'ta OCR dili yüklü değil").to_string(),
         // (nothing found: perhaps in a language Windows has no part for)
         Some(TextRead::Empty) if !super::language_names().is_empty() => return t!("Windows burada yalnızca şunları okuyor: {x}").replace("{x}", &super::language_names()),
@@ -134,6 +139,8 @@ impl NoticeView {
             saving: false,
             text_only: made.text.is_some(),
             text: made.text,
+            progress: None,
+            stop: None,
             _tasks: Vec::new(),
         }
     }
@@ -183,6 +190,14 @@ impl NoticeView {
         self.text == Some(TextRead::Reading)
     }
 
+    /// What came of the text that was read elsewhere (files).
+    pub fn answer(&mut self, said: TextRead, cx: &mut Context<Self>) {
+        self.text = Some(said);
+        self.progress = None;
+        self.started = Instant::now();
+        cx.notify();
+    }
+
     /// `Metni kopyala`: the picture's text is read on a thread of its own, then put on the clipboard.
     fn copy_text(&mut self, cx: &mut Context<Self>) {
         let Some(png) = self.png.clone() else { return };
@@ -196,7 +211,9 @@ impl NoticeView {
         super::work_begin();
         let (tx, rx) = futures::channel::oneshot::channel();
         let spawned = std::thread::Builder::new().name("rf-snip-ocr".into()).spawn(move || {
-            let _ = tx.send(rf_win::ocr::recognize_encoded(&png));
+            let read = rf_win::ocr::decoded(&png).and_then(|img| rf_win::ocr::read_screen(&img, None));
+            super::note_languages();
+            let _ = tx.send(read);
         });
         if spawned.is_err() {
             self.text = Some(TextRead::Failed);
@@ -273,14 +290,18 @@ impl Render for NoticeView {
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let headline = plan::headline(&self.outcome);
         let text_line = self.text.as_ref().and_then(text_headline);
-        let good = (self.text_only || !matches!(headline, Headline::NotCopied | Headline::Failed)) && !matches!(self.text, Some(TextRead::NoLanguage | TextRead::NotCopied | TextRead::Failed));
+        let good = (self.text_only || !matches!(headline, Headline::NotCopied | Headline::Failed)) && !matches!(self.text, Some(TextRead::NoLanguage | TextRead::Password | TextRead::NotCopied | TextRead::Failed));
         let offer = plan::offers_save(&self.outcome) && !self.saving;
         let offer_text = plan::offers_text(&self.outcome, self.text.as_ref()) && !self.saving;
-        let mark = if good { L::Check } else { L::X };
+        // (files are read for their text only, and it takes a while)
+        let busy = self.text_only && self.reading();
+        let text_line = if busy { Some(t!("Metin okunuyor…")) } else { text_line };
+        let below = if busy { self.progress.clone().unwrap_or_default() } else { subtitle(&self.outcome, self.saving, self.text.as_ref()) };
+        let mark = if busy { L::Type } else if good { L::Check } else { L::X };
         let copied = matches!(self.text, Some(TextRead::Copied { .. }));
         let link = self.text.as_ref().and_then(|t| if let TextRead::Copied { first_line } = t { super::links::link_in(first_line) } else { None });
         // (the line of buttons is short: the address first)
-        let edit = copied && link.is_none();
+        let edit = copied && link.is_none() && self.text.as_ref().is_some_and(super::texts::is_newest);
         let add_language = matches!(self.text, Some(TextRead::NoLanguage)) || (self.text_only && self.text == Some(TextRead::Empty));
         let field = look.pal.field_fill().hsla();
         let button = |id: &'static str, says: &'static str| {
@@ -325,7 +346,7 @@ impl Render for NoticeView {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(text_line.unwrap_or(headline_text(headline))))
-                    .child(div().truncate().text_size(px(12.)).text_color(look.pal.text_secondary().hsla()).child(subtitle(&self.outcome, self.saving, self.text.as_ref()))),
+                    .child(div().truncate().text_size(px(12.)).text_color(look.pal.text_secondary().hsla()).child(below)),
             )
             .when(add_language, |d| d.child(button("snip-notice-language", t!("Dil ekle")).on_click(cx.listener(|_, _, _, cx| cx.defer(|cx| super::leave_notice_for(cx, |cx| super::open_address("ms-settings:regionlanguage".into(), cx)))))))
             .when(link.is_some(), |d| {

@@ -1468,6 +1468,28 @@ pub mod signature {
 }
 
 pub mod snip {}
+// (no text recognition on Linux: DirectLook does not offer it there)
+pub mod ocr {
+    #[derive(Debug, Clone, Default)]
+    pub struct Text;
+    impl Text {
+        pub fn is_empty(&self) -> bool { true }
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum OcrError { NoLanguage }
+    impl std::fmt::Display for OcrError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("no text recognition") }
+    }
+    pub fn read_screen(_img: &crate::thumbs::Bgra, _only: Option<&str>) -> Result<Text, OcrError> { Err(OcrError::NoLanguage) }
+}
+pub mod filetext {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Unread { NoLanguage, Stopped }
+    pub fn flat(img: crate::thumbs::Bgra) -> crate::thumbs::Bgra { img }
+    pub fn read(_path: &std::path::Path, _pages: Option<std::ops::Range<u32>>, stop: &std::sync::atomic::AtomicBool, _on_page: &mut dyn FnMut(u32, u32)) -> Result<String, Unread> {
+        Err(if stop.load(std::sync::atomic::Ordering::Relaxed) { Unread::Stopped } else { Unread::NoLanguage })
+    }
+}
 
 /// Windows' Smart App Control (issue 4165); there is none on Linux.
 pub mod smart_app_control {
