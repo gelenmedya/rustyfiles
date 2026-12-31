@@ -272,6 +272,12 @@ struct StageFolder {
 }
 
 impl StageFolder {
+    fn under(dir: &std::fs::File) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        // Keep every group on the directory we opened, even if another drive takes its path.
+        Self::open(Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())))
+    }
+
     fn open(dest: &Path) -> std::io::Result<Self> {
         use std::hash::{BuildHasher, RandomState};
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -310,7 +316,7 @@ impl CopyBatch {
         let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dest).ok()?;
         let folder = match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(dest) {
             Ok(_) => None,
-            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) && is_exfat(&dir) => Some(StageFolder::open(dest).ok()?),
+            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) && is_exfat(&dir) => Some(StageFolder::under(&dir).ok()?),
             Err(_) => return None,
         };
         let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -321,13 +327,13 @@ impl CopyBatch {
 
     // Workers prepare at most one group ahead. Only the coordinator may give
     // a file its final name, update progress or record an undo pair.
-    fn copy(self, plan: &[(PathBuf, PathBuf)], run: &mut Run,
+    fn copy(mut self, plan: &[(PathBuf, PathBuf)], run: &mut Run,
             mut flush: impl FnMut(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<bool> {
         use rayon::prelude::*;
-        let temp = self.folder.as_ref().map_or(&self.dir, |f| &f.handle);
+        let named = self.folder.is_some();
         // Amortize the volume flush on exFAT. At 256 KiB per file even its
         // larger group holds at most 32 MiB of unpublished data.
-        let size = if self.folder.is_some() { EXFAT_BATCH_SIZE } else { BATCH_SIZE };
+        let size = if named { EXFAT_BATCH_SIZE } else { BATCH_SIZE };
         let mut last = None;
         let mut cancelled = false;
         'groups: for group in plan.chunks(size) {
@@ -335,16 +341,26 @@ impl CopyBatch {
                 cancelled = true;
                 break;
             }
+            if named && self.folder.is_none() {
+                match StageFolder::under(&self.dir) {
+                    Ok(folder) => self.folder = Some(folder),
+                    Err(e) => {
+                        run.fail(&group[0].1, &e);
+                        break;
+                    }
+                }
+            }
+            let temp = self.folder.as_ref().map_or(&self.dir, |f| &f.handle);
             let staged: Vec<_> = self.pool.install(|| group.par_iter()
-                .map(|(src, _)| Staged::prepare(src, temp, self.folder.is_some())).collect());
+                .map(|(src, _)| Staged::prepare(src, temp, named)).collect());
             // exFAT has no anonymous files. Flush the group on the destination
             // volume before publishing any of its names. The directory was
             // opened before the writes so delayed errors reach this call.
-            if self.folder.is_some() && let Err(e) = flush(&self.dir) {
+            if named && let Err(e) = flush(&self.dir) {
                 for (src, _) in group { run.fail(src, &e); }
                 break;
             }
-            for ((src, dst), result) in group.iter().zip(staged) {
+            for (i, ((src, dst), result)) in group.iter().zip(staged).enumerate() {
                 if run.cancelled() {
                     cancelled = true;
                     break 'groups;
@@ -354,7 +370,7 @@ impl CopyBatch {
                     match file.publish(&self.dir, dst) {
                         // Ask the filesystem once. Only an actual collision needs
                         // a numbered name, also published with no replacement.
-                        Err(e) if self.folder.is_some() && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        Err(e) if named && e.kind() == std::io::ErrorKind::AlreadyExists => {
                             let name = dst.file_name().unwrap_or_default().to_string_lossy();
                             target = keep_both_name(dst.parent().unwrap_or(Path::new(".")), &name, false);
                             file.publish(&self.dir, &target)
@@ -365,7 +381,7 @@ impl CopyBatch {
                 match published {
                     Ok(bytes) => {
                         run.tracker.results.lock().unwrap().push((src.clone(), target));
-                        if self.folder.is_some() && run.done_items + 1 == run.total_items {
+                        if named && i + 1 == group.len() {
                             last = Some((src, bytes));
                         } else {
                             run.add_bytes(bytes);
@@ -375,12 +391,19 @@ impl CopyBatch {
                     Err(e) => run.fail(src, &e),
                 }
             }
+            // A crash between groups used to leave an empty folder after recovery (#5636).
+            // Remove it before reporting the last file in this group.
+            drop(self.folder.take());
+            if run.done_items + 1 < run.total_items && let Some((src, bytes)) = last.take() {
+                run.add_bytes(bytes);
+                run.step(src);
+            }
         }
         // The group flush covers the temporary names. On exFAT an unplug could
         // bring back the last group under those names (issue 5636). Flush the
         // renames and staging folder removal before reporting completion.
-        if let Some(folder) = self.folder {
-            drop(folder);
+        if named {
+            drop(self.folder);
             flush(&self.dir)?;
             self.dir.sync_all()?;
         }
@@ -1388,6 +1411,32 @@ mod tests {
         assert_eq!(t.bytes.get(), (12, 160));
         assert_eq!(std::fs::read_dir(out).unwrap().count(), 3);
         assert!(items.iter().all(|p| p.is_file()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_finished_group_leaves_no_empty_staging_folder() {
+        let d = scratch("batch-boundary");
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let n = EXFAT_BATCH_SIZE + 1;
+        let plan: Vec<_> = (0..n).map(|i| (d.join(i.to_string()), out.join(i.to_string()))).collect();
+        for (src, _) in &plan { std::fs::write(src, b"x").unwrap(); }
+        let batch = CopyBatch {
+            dir: std::fs::File::open(&out).unwrap(),
+            folder: Some(StageFolder::open(&out).unwrap()),
+            pool: rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap(),
+        };
+        let dest = out.clone();
+        let t = Tracker::new(Box::new(move |_, done, _| {
+            if done as usize == EXFAT_BATCH_SIZE {
+                assert_eq!(std::fs::read_dir(&dest).unwrap().count(), EXFAT_BATCH_SIZE);
+            }
+        }), Arc::new(Default::default()));
+        let mut run = Run { tracker: &t, done_items: 0, total_items: n as u32, done_bytes: 0, total_bytes: n as u64, last_report: None, errors: Vec::new() };
+        assert!(batch.copy(&plan, &mut run, |_| Ok(())).unwrap());
+        assert_eq!(run.done_items as usize, n);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), n);
         std::fs::remove_dir_all(d).unwrap();
     }
 
