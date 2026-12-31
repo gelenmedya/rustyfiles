@@ -10,7 +10,7 @@ pub(super) enum Error {
     InvalidFilter,
 }
 
-fn agent(seconds: u64) -> ureq::Agent {
+pub(super) fn agent(seconds: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -19,18 +19,18 @@ fn agent(seconds: u64) -> ureq::Agent {
         .build().into()
 }
 
-fn read(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Error> {
+pub(super) fn read(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Error> {
     let response = response.map_err(|_| Error::Connection)?;
     if !response.status().is_success() { return Err(Error::Connection); }
     let bytes = response.into_body().into_with_config().limit(2 * 1024 * 1024).read_to_vec().map_err(|_| Error::Connection)?;
     serde_json::from_slice(&bytes).map_err(|_| Error::Connection)
 }
 
-fn local(model: &Value) -> bool {
+pub(super) fn local(model: &Value) -> bool {
     model.get("remote_host").is_none() && model.get("remote_model").is_none()
 }
 
-fn names(tags: &Value) -> Result<Vec<String>, Error> {
+pub(super) fn names(tags: &Value) -> Result<Vec<String>, Error> {
     let mut names: Vec<_> = tags["models"].as_array().ok_or(Error::Connection)?.iter()
         .filter(|m| local(m)).filter_map(|m| m["name"].as_str())
         .filter(|s| !s.is_empty() && s.len() <= 160 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b)))

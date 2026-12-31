@@ -105,6 +105,7 @@ pub mod taskbar_autohide;
 pub mod taskbar_hide;
 pub mod taskbar_pin;
 pub mod taskbar_progress;
+pub mod user_data;
 pub mod usn;
 pub mod ethernet;
 pub mod network;

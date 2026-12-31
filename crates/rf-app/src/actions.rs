@@ -50,6 +50,7 @@ gpui::actions!(
         FocusAddress,
         FocusSearch,
         SearchWithOllama,
+        SearchDocuments,
         ToggleHidden,
         ToggleFileExtensions,
         ToggleThumbnails,

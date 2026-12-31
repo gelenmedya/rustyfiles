@@ -7556,6 +7556,22 @@ impl Workspace {
         }));
     }
 
+    fn search_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            if self.picker.is_some() {return;}
+            let root = match self.active_tab().read(cx).location() {
+                Location::Path(dir) | Location::Search {root: dir, ..} if dir.is_absolute() => dir.clone(),
+                _ => return crate::prompt::notice(t!("Belgelerde yapay zekâ ile ara"), t!("Aramak için bir klasör açın.").into(), window, cx),
+            };
+            self.live_search = None;
+            let query = if self.search_mode {self.search.read(cx).value().to_string()} else {String::new()};
+            crate::ai_search::documents::show(root, query, window, cx);
+        }
+        #[cfg(not(windows))]
+        let _ = (window, cx);
+    }
+
     fn search_with_ollama(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.active_tab();
         let here = view.read(cx).location().clone();
@@ -10314,6 +10330,7 @@ impl Workspace {
             .when(!chrome.compact, |d| d.child(div().w(px(1.)).h(px(18.)).mx_1().bg(p.divider)))
             .when(searching && self.picker.is_none() && !chrome.compact, |d| {
                 d.child(mode_btn("omni-ollama", L::Sparkles, false, t!("Ollama ile yapay zekâ destekli arama"), "", cx, Self::search_with_ollama))
+                    .when(cfg!(windows), |d| d.child(mode_btn("omni-documents", L::FileSearch, false, t!("Belgelerde yapay zekâ ile ara"), "", cx, Self::search_documents)))
             })
             // (issue 736: while searching, the globe widens the scope to every indexed drive —
             // the scope a search on Home already has; the chip of a live everywhere-search is the same thing)
@@ -17323,6 +17340,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &SearchWithOllama, window, cx| this.search_with_ollama(window, cx)))
+            .on_action(cx.listener(|this, _: &SearchDocuments, window, cx| this.search_documents(window, cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if search_key_is_for_settings(this.active_tab().read(cx).location()) {
                     crate::settings_view::focus_search(window, cx);

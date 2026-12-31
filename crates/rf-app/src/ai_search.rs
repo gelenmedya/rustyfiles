@@ -1,5 +1,13 @@
 //! Turn a description into a search the user can check before running it.
 mod ollama;
+#[cfg(windows)]
+mod providers;
+#[cfg(windows)]
+mod extract;
+#[cfg(windows)]
+mod index;
+#[cfg(windows)]
+pub(crate) mod documents;
 
 use crate::prompt::{self, Body, Button, Kind};
 use crate::select_box::{Choice, select_box_fill};
