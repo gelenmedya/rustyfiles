@@ -1628,6 +1628,31 @@
         }
       },
       "screenshots": []
+    },
+    {
+      "id": "spatialstart",
+      "name": "Spatial Start",
+      "version": "0.7.1",
+      "license": "MIT",
+      "source": "https://github.com/aboalel2000-source/spatialstart",
+      "by": "community",
+      "author": "aboalel2000-source",
+      "experimental": true,
+      "files": {
+        "x64": {
+          "url": "https://github.com/aboalel2000-source/spatialstart/releases/download/v0.7.1/spatialstart-0.7.1-x64.zip",
+          "sha256": "a5c6d31ecb4a808479179e2aff603cd8575be826c46a0a3902bfd5c733181c52",
+          "size": 637804
+        }
+      },
+      "icon": "https://github.com/aboalel2000-source/spatialstart/releases/download/v0.7.1/icon.png",
+      "summary": "A floating Start panel around a glass core: apps in a ring, one search, notifications and quick controls.",
+      "description": "Each piece is a window with the material chosen in rustyfiles: HyperGlass, Mica, Mica Alt, Acrylic or Solid. It follows the theme, accent, font, text size and language of rustyfiles while open, in all its languages. Suggestions are learned on this PC from what you start in the panel. It shows the notifications in Windows list when Windows allows it, and never stores them. Nothing leaves the PC until you add a city; then opening the panel asks Open-Meteo for its weather, at most every 30 minutes. Settings and counts are in %APPDATA%\\spatialstart and stay after removal.",
+      "usage": "Press Open, Ctrl+Alt+Space, the Windows key or Start. Type to search, turn the wheel for more apps, right-click an app to pin it, Esc closes. While it runs it opens in place of Windows Start and of the Start panel of the rustyfiles Dock; the tray icon turns that off and has \"Start when I sign in\", which starts off. Remove takes the sign-in entry away.",
+      "uninstall": "--uninstall",
+      "screenshots": [
+        "https://raw.githubusercontent.com/aboalel2000-source/spatialstart/8f7829f9f438298e6c9ad20a9b5b69693d01d45f/docs/screenshot.jpg"
+      ]
     }
   ]
 }
