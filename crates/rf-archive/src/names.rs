@@ -244,14 +244,29 @@ const GUESS_BYTES: usize = 64 * 1024;
 /// How one archive's names are read. WHY per archive (issue 5201): a name alone doesn't tell its code page, and a Chinese,
 /// Japanese or Korean archive on a PC of another region was read in that region's page.
 #[derive(Default)]
-pub(crate) struct Names(Option<Decoder>);
+pub(crate) struct Names {
+    guessed: Option<Decoder>,
+    /// A code page the user chose for this archive's legacy-coded names (issue 5200); `None` = Automatic.
+    page: Option<u32>,
+}
 
 impl Names {
     pub(crate) fn of(a: &rarchive::Archive) -> Names {
+        Names::of_page(a, None)
+    }
+
+    pub(crate) fn of_page(a: &rarchive::Archive, page: Option<u32>) -> Names {
+        // A chosen page overrides guessing (issue 5200): the user already said which page to use.
+        if page.is_some() {
+            return Names { guessed: None, page };
+        }
         Names::find(a.entries().iter().filter(|e| in_codepage(&e.raw_name, &e.name)).map(|e| e.raw_name.as_slice()))
     }
 
-    pub(crate) fn of_zip<R: std::io::Read + std::io::Seek>(za: &mut zip::ZipArchive<R>) -> Names {
+    pub(crate) fn of_zip_page<R: std::io::Read + std::io::Seek>(za: &mut zip::ZipArchive<R>, page: Option<u32>) -> Names {
+        if page.is_some() {
+            return Names { guessed: None, page };
+        }
         let mut raw = Vec::new();
         for i in 0..za.len() {
             // an entry that can't be read is reported by the caller's own pass
@@ -276,12 +291,22 @@ impl Names {
                 more
             })
             .collect();
-        Names(if sample.is_empty() { None } else { guess(&sample) })
+        Names { guessed: if sample.is_empty() { None } else { guess(&sample) }, page: None }
     }
 
     /// The entry's name; `fallback` is the reader's own decoding.
     pub(crate) fn name<'a>(&self, raw: &[u8], fallback: Cow<'a, str>) -> Cow<'a, str> {
-        match &self.0 {
+        // A chosen page re-reads only names still in a legacy code page: UTF-8 bytes and
+        // reader-resolved Unicode names keep their text (issue 5200).
+        if let Some(cp) = self.page {
+            if in_codepage(raw, &fallback) {
+                if let Some(s) = decode_codepage(raw, cp) {
+                    return Cow::Owned(slashes(&s));
+                }
+            }
+            return entry_name(raw, fallback);
+        }
+        match &self.guessed {
             Some(d) if in_codepage(raw, &fallback) => match d(raw) {
                 Some(s) => Cow::Owned(slashes(&s)),
                 None => entry_name(raw, fallback),
@@ -296,7 +321,7 @@ impl Names {
 
     /// The entry's name is read in a guessed code page.
     pub(crate) fn guessed(&self, raw: &[u8], fallback: &str) -> bool {
-        self.0.as_ref().is_some_and(|d| in_codepage(raw, fallback) && d(raw).is_some())
+        self.guessed.as_ref().is_some_and(|d| in_codepage(raw, fallback) && d(raw).is_some())
     }
 }
 
@@ -313,8 +338,15 @@ fn in_codepage(raw: &[u8], fallback: &str) -> bool {
     // legacy coded folder looks like a resolved Unicode Path name and stays CP437 mojibake.
     // It also turns every backslash into a slash, the second byte of a Shift JIS or Big5 letter
     // such as 表 or 功 included (PR 5974), so both are compared with slashes only.
+    let want = slashes(fallback).trim_end_matches('/').to_string();
     let plain = decode_codepage(raw, 437).map(|s| slashes(&s));
-    plain.as_deref().map(|s| s.trim_end_matches('/')) == Some(slashes(fallback).trim_end_matches('/'))
+    if plain.as_deref().map(|s| s.trim_end_matches('/')) == Some(want.as_str()) {
+        return true;
+    }
+    // (a RAR4 reader gives the name as byte-as-char Latin-1 text instead of the CP437 reading:
+    // the same recognition, so a legacy RAR name can be re-read in a chosen page too, issue 5200)
+    let latin1: String = raw.iter().map(|&b| b as char).collect();
+    slashes(&latin1).trim_end_matches('/') == want
 }
 
 /// A backslash in a decoded name separates folders, as a slash does.
@@ -471,6 +503,29 @@ fn tar_codepage(ansi: u32, part: &[u8]) -> u32 {
     }
 }
 
+/// A stored zip whose entry names are the GBK bytes for `仪表/` and `仪表.txt`, without the
+/// UTF-8 flag: written under same-length ASCII placeholder names, then patched (issue 5200).
+#[cfg(test)]
+pub(crate) fn gbk_zip_bytes() -> Vec<u8> {
+    use std::io::Write as _;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.add_directory("aaaa/", zip::write::SimpleFileOptions::default()).unwrap();
+    w.start_file("aaaa.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(b"hello").unwrap();
+    let mut bytes = w.finish().unwrap().into_inner();
+    for (from, to) in [(b"aaaa/".as_slice(), b"\xD2\xC7\xB1\xED/".as_slice()), (b"aaaa.txt".as_slice(), b"\xD2\xC7\xB1\xED.txt".as_slice())] {
+        let mut patched = 0;
+        for at in 0..=bytes.len() - from.len() {
+            if bytes[at..].starts_with(from) {
+                bytes[at..at + to.len()].copy_from_slice(to);
+                patched += 1;
+            }
+        }
+        assert_eq!(patched, 2, "the placeholder name stands in the local header and the directory: {from:?}");
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +627,89 @@ mod tests {
         assert_eq!(entry_name(&raw, Cow::Borrowed("テスト")), "テスト");
     }
 
+    /// Issue 5200: a name in the chosen page is read in it, whatever the region's page is.
+    #[test]
+    #[cfg(windows)]
+    fn a_name_in_the_chosen_page_is_read_in_it() {
+        let names = Names { guessed: None, page: Some(936) };
+        // GBK bytes for 仪表.txt + the CP437 fallback a reader gives for them
+        assert_eq!(names.name(&[0xD2, 0xC7, 0xB1, 0xED, b'.', b't', b'x', b't'], Cow::Borrowed("╥╟▒φ.txt")), "仪表.txt", "GBK bytes are read in the chosen page");
+        assert_eq!(names.name(b"plain.txt", Cow::Borrowed("plain.txt")), "plain.txt", "ASCII is never re-read");
+    }
+
+    /// Issue 5200: UTF-8 names are not re-read in a chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_utf8_name_is_not_read_in_the_chosen_page() {
+        let names = Names { guessed: None, page: Some(936) };
+        assert_eq!(names.name("仪表.txt".as_bytes(), Cow::Borrowed("仪表.txt")), "仪表.txt", "a UTF-8 name keeps its text even in a chosen page");
+    }
+
+    /// Issue 5200: a reader-resolved Unicode Path name is kept even under a chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_resolved_unicode_name_is_kept_in_the_chosen_page() {
+        let names = Names { guessed: None, page: Some(936) };
+        assert_eq!(names.name(&[0x83, 0x65, 0x83, 0x58, 0x83, 0x67], Cow::Borrowed("テスト")), "テスト", "a reader-resolved Unicode name keeps its text even in a chosen page");
+    }
+
+    /// Issue 5200: a chosen page wins over a guessed reading.
+    #[test]
+    #[cfg(windows)]
+    fn a_chosen_page_overrides_a_guessed_one() {
+        let names = Names { guessed: Some(Box::new(|_| Some("WRONG".to_string()))), page: Some(936) };
+        assert_eq!(names.name(&[0xD2, 0xC7, 0xB1, 0xED, b'.', b't', b'x', b't'], Cow::Borrowed("╥╟▒φ.txt")), "仪表.txt", "a chosen page wins over a guessed reading");
+    }
+
+    /// Issue 5200: a name the chosen page cannot decode falls back to the regional reading.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_name_the_chosen_page_cannot_decode_falls_back_to_the_region() {
+        // "Şirket ığüşöç" in CP857; off Windows no decoder here reads 1251, so the regional reading stands.
+        let raw = [0x9E, b'i', b'r', b'k', b'e', b't', b' ', 0x8D, 0xA7, 0x81, 0x9F, 0x94, 0x87];
+        let fallback = Cow::Borrowed("₧irket ìºüƒöç");
+        let names = Names { guessed: None, page: Some(1251) };
+        assert_eq!(names.name(&raw, fallback.clone()), entry_name(&raw, fallback), "an undecodable name falls back to the regional reading");
+    }
+
+    /// Issue 5200: folder entries decode like files under a chosen page (the reader's fallback
+    /// drops the trailing slash, so the plain reading must still be recognized).
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_name_is_read_in_the_chosen_page() {
+        let names = Names { guessed: None, page: Some(936) };
+        let raw = [0xD2, 0xC7, 0xB1, 0xED, 0xB5, 0xE7, 0xC6, 0xF8, 0xB2, 0xBF, b'/'];
+        assert_eq!(names.name(&raw, Cow::Borrowed("╥╟▒φ╡τ╞°▓┐")), "仪表电气部/", "a folder name is read in the chosen page");
+    }
+
+    /// Issue 5200: a backslash-valued second byte stays a letter's half under a chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_backslash_byte_is_a_letters_half_in_the_chosen_page() {
+        let names = Names { guessed: None, page: Some(932) };
+        assert_eq!(names.name(b"\x95\x5C.txt", Cow::Borrowed("ò/.txt")), "表.txt", "a letter whose second byte is a backslash is read whole in the chosen page");
+    }
+
+    /// Issue 5200: a RAR4 reader's Latin-1-shaped fallback is recognized as legacy-coded too.
+    #[test]
+    #[cfg(windows)]
+    fn a_latin1_fallback_name_is_read_in_the_chosen_page() {
+        let raw = [0xD2, 0xC7, 0xB1, 0xED, b'.', b't', b'x', b't'];
+        let fallback: String = raw.iter().map(|&b| b as char).collect();
+        let names = Names { guessed: None, page: Some(936) };
+        assert_eq!(names.name(&raw, Cow::Borrowed(&fallback)), "仪表.txt", "Latin-1-shaped fallbacks are re-read in the chosen page");
+    }
+
+    /// Issue 5200: the zip-crate fallback reader's names are read in the chosen page too.
+    #[test]
+    #[cfg(windows)]
+    fn names_from_the_zip_crate_fallback_are_read_in_the_chosen_page() {
+        let mut za = zip::ZipArchive::new(std::io::Cursor::new(super::gbk_zip_bytes())).unwrap();
+        let names = Names::of_zip_page(&mut za, Some(936));
+        let f = za.by_index_raw(1).unwrap();
+        assert_eq!(names.name(f.name_raw(), f.name().unwrap()), "仪表.txt", "names from the zip-crate fallback are read in the chosen page");
+    }
+
     #[test]
     fn a_backslash_byte_is_a_letters_half_or_a_separator() {
         // 表.txt in Shift JIS (the second byte is a backslash); the reader has turned it into a slash
@@ -579,7 +717,7 @@ mod tests {
         assert!(in_codepage(b"\x95\x5C.txt", "ò\\.txt"));
         assert!(!in_codepage(b"\x95\x5C.txt", "表.txt"));
         // one that is still there after decoding does separate folders (dir\ş.txt in CP857)
-        let names = Names(Some(Box::new(|n| decode_codepage(n, 857))));
+        let names = Names { guessed: Some(Box::new(|n| decode_codepage(n, 857))), page: None };
         assert_eq!(names.name(b"dir\\\x9F.txt", Cow::Borrowed("dir/ƒ.txt")), "dir/ş.txt");
     }
 
