@@ -830,6 +830,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("ctrl_wheel_layouts", Some(Mouse), Top),
     p("ctrl_wheel_scrolls", Some(Mouse), Top),
     p("pinch_zoom", Some(Mouse), Top),
+    p("touchpad_nav_gestures", Some(Mouse), Top),
     // 1.9 input/hypermouse
     p("cursor_blur", Some(HyperMouse), Top),
     p("cursor_blur_opacity", Some(HyperMouse), Child),
@@ -1476,6 +1477,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("ctrl_wheel_layouts", "Ctrl+tekerlek", Shown::Name),
     ("ctrl_wheel_scrolls", "Ctrl+tekerlek", Shown::Name),
     ("pinch_zoom", "Dokunmatik yüzeyle sıkıştırınca boyut değişsin", Shown::Switch),
+    ("touchpad_nav_gestures", "Dokunmatik yüzey hareketleriyle gezin", Shown::Switch),
     ("default_grid_size", "Simge boyutu (Izgara)", Shown::Name),
     ("default_group", "Gruplandır", Shown::Name),
     ("default_row_size", "Satır boyutu (Ayrıntılar)", Shown::Name),

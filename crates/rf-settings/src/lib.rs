@@ -2156,6 +2156,9 @@ pub struct Settings {
     pub pinch_zoom: bool,
     /// Two-finger horizontal swipes step through the folder's history.
     pub swipe_history: bool,
+    /// Precision Touchpad navigation gestures: three-finger swipes drive the window switcher and Show Desktop, four-finger
+    /// swipes go back and forward (issue 4344). Off by default: a new input gesture needs its own switch.
+    pub touchpad_nav_gestures: bool,
     /// Home's recent list also shows the files that arrived lately: new in Downloads, or copied onto this PC (issue 421); off, only
     /// what was opened (issue 563).
     pub recent_arrivals: bool,
@@ -3495,6 +3498,7 @@ impl Default for Settings {
             ctrl_wheel_scrolls: false,
             pinch_zoom: false,
             swipe_history: false,
+            touchpad_nav_gestures: false,
             recent_arrivals: true,
             recent_filter_enabled: false,
             recent_excluded_exts: ".lock".into(),
