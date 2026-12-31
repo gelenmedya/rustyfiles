@@ -185,11 +185,12 @@ pub fn remember_band(told: &mut Vec<i32>, band: i32) {
 /// the host holds Explorer's taskbar hidden (`rf_shellguard::tbwork`), so the work area ends a band above the monitor's bottom edge;
 /// the islands stand on the monitor's bottom edge inside that band, not at the top of the work area. A work area that is the monitor
 /// less a band the host told (any of `told`: the work area follows the word a moment later) is put back to the monitor's bottom; any
-/// other work area (a taskbar's strip, another program's toolbar, the whole monitor) is the area as it is.
+/// other work area (a taskbar's strip, another program's toolbar at the bottom, the whole monitor) is the area as it is. Only the
+/// bottom is compared: another program's toolbar on a side or the top (issue 8488) narrows the work area without moving its bottom,
+/// so the band is still put back and the other edges stay as they are.
 pub fn placement_area(rect: Rect, work: Rect, told: &[i32]) -> Rect {
     let below = rect.bottom - work.bottom;
-    let sides = work.left == rect.left && work.right == rect.right && work.top == rect.top;
-    if sides && below > 0 && told.iter().any(|t| (*t - below).abs() <= 1) { Rect::new(work.left, work.top, work.right, rect.bottom) } else { work }
+    if below > 0 && told.iter().any(|t| (*t - below).abs() <= 1) { Rect::new(work.left, work.top, work.right, rect.bottom) } else { work }
 }
 
 // ---------------------------------------------------------------- what a dock holds
@@ -544,9 +545,15 @@ mod tests {
         assert_eq!(placement_area(rect, Rect::new(-1440, -200, 0, 2303), &[56, 80]), rect, "the thin band (56 px) too");
         // no band told (the hide is not ours, or the dock reserves none): the area is the work area as it is
         assert_eq!(placement_area(rect, work, &[]), work);
-        // a work area that no band of ours explains is not touched: Explorer's own 48 px strip, another program's toolbar, a side bar
+        // a work area that no band of ours explains is not touched: Explorer's own 48 px strip, another program's toolbar at the bottom
         assert_eq!(placement_area(rect, Rect::new(-1440, -200, 0, 2311), &[80, 56]), Rect::new(-1440, -200, 0, 2311));
-        assert_eq!(placement_area(rect, Rect::new(-1400, -200, 0, 2279), &[80]), Rect::new(-1400, -200, 0, 2279));
+        // another program's toolbar on a side or the top narrows the work area but does not move its bottom: the band is still put
+        // back, and the narrowed edges stay (issue 8488: the dock floated a band above the bottom next to a side toolbar)
+        assert_eq!(placement_area(rect, Rect::new(-1240, -200, 0, 2279), &[80]), Rect::new(-1240, -200, 0, 2359), "a toolbar on the left");
+        assert_eq!(placement_area(rect, Rect::new(-1440, -200, -200, 2279), &[80]), Rect::new(-1440, -200, -200, 2359), "a toolbar on the right");
+        assert_eq!(placement_area(rect, Rect::new(-1440, 0, 0, 2279), &[80]), Rect::new(-1440, 0, 0, 2359), "a toolbar on the top");
+        // a side toolbar and a bottom strip that is not our band: nothing is put back
+        assert_eq!(placement_area(rect, Rect::new(-1240, -200, 0, 2311), &[80]), Rect::new(-1240, -200, 0, 2311));
         // the whole monitor: nothing to put back
         assert_eq!(placement_area(rect, rect, &[80]), rect);
     }
