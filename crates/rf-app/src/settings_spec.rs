@@ -776,6 +776,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.7 preview/directlook
     p("directlook_enabled", Some(DirectLook), Hero),
     p("space_quicklook", Some(DirectLook), Top),
+    p("preview_key", Some(DirectLook), Top),
     p("space_seer", Some(DirectLook), Top),
     p("quicklook_path", Some(DirectLook), Child),
     p("look_pictures_open", Some(DirectLook), Top),
@@ -1687,6 +1688,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("seasonal_snow_smooth", "Akıcı kar", Shown::Switch),
     ("open_rules", "Dosya türlerine göre programlar", Shown::Name),
     ("space_quicklook", "Boşluk şunu açsın", Shown::Name),
+    ("preview_key", "Önizleme tuşu", Shown::Name),
     ("space_seer", "Boşluk şunu açsın", Shown::Name),
     ("quick_search_keys", "HyperSearch kısayolu", Shown::Name),
     ("quick_search_preview_keys", "HyperSearch'te önizleme kısayolu", Shown::Name),

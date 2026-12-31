@@ -1675,7 +1675,8 @@ impl Render for RecycleView {
             // files back to see what they are"); Space again closes it. The file list's own Space does not see the bin's selection.
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key != "space" || m.control || m.alt || m.shift || m.platform || ev.is_held {
+                let preview_key = &cx.global::<crate::settings::Settings>().preview_key;
+                if !rf_settings::is_preview_key(&ev.keystroke.key, preview_key) || m.control || m.alt || m.shift || m.platform || ev.is_held {
                     return;
                 }
                 if this.look_selected(cx) {

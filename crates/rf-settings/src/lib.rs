@@ -2470,6 +2470,9 @@ pub struct Settings {
     pub directlook_enabled: bool,
     /// Space hands the file to QuickLook (QL-Win) instead of DirectLook (`quicklook`).
     pub space_quicklook: bool,
+    /// Key name used to open and close DirectLook previews (`"space"`, `"f3"`, `"f4"`, `"v"`, `"p"`).
+    /// Empty defaults to `"space"`.
+    pub preview_key: String,
     /// Empty uses automatic QuickLook detection; otherwise start this executable.
     pub quicklook_path: String,
     /// Space hands the file to Seer (1218.io) instead of DirectLook (`seer`).
@@ -3624,6 +3627,7 @@ impl Default for Settings {
             docx_template: String::new(),
             show_flatten: false,
             space_quicklook: false,
+            preview_key: String::new(),
             quicklook_path: String::new(),
             space_seer: false,
             look_pictures_open: false,
@@ -5156,5 +5160,47 @@ mod default_table_tests {
         let mut whole = default_table_clone();
         whole.insert("theme".into(), toml::Value::String("dark".into()));
         assert_eq!(default_table_clone(), fresh, "the copy took the change, the remembered table did not");
+    }
+}
+
+/// Returns the effective DirectLook preview key (lowercase, defaulting to `"space"` when empty).
+pub fn effective_preview_key(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        "space".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Returns whether `key` matches the configured DirectLook preview key.
+pub fn is_preview_key(key: &str, raw: &str) -> bool {
+    key.eq_ignore_ascii_case(&effective_preview_key(raw))
+}
+
+#[cfg(test)]
+mod preview_key_tests {
+    use super::{Settings, effective_preview_key, is_preview_key};
+
+    #[test]
+    fn preview_key_defaults_to_space_and_matches_case_insensitively() {
+        let d = Settings::default();
+        assert_eq!(d.preview_key, "");
+        assert_eq!(effective_preview_key(&d.preview_key), "space");
+        assert!(is_preview_key("space", ""));
+        assert!(is_preview_key("Space", "   "));
+        assert!(!is_preview_key("f3", ""));
+
+        assert_eq!(effective_preview_key(" F3 "), "f3");
+        assert!(is_preview_key("f3", "F3"));
+        assert!(!is_preview_key("space", "f3"));
+    }
+
+    #[test]
+    fn preview_key_roundtrips_through_toml() {
+        let s = Settings { preview_key: "f3".into(), ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("preview_key = \"f3\""), "{text}");
+        assert_eq!(Settings::parse_lenient(&text).unwrap().preview_key, "f3");
     }
 }
