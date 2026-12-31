@@ -464,7 +464,7 @@ impl Plan {
                         self.undo.push((job.src.clone(), dst.clone()));
                         self.jobs.push(Job { dst, ..job });
                     } else {
-                        let planned = (self.dirs.len(), self.new_dirs.len(), self.jobs.len());
+                        let planned = (self.dirs.len(), self.new_dirs.len(), self.jobs.len(), self.links.len());
                         if self.new_tree(&c.src, &dst).is_ok() {
                             self.undo.push((c.src.clone(), dst));
                         } else {
@@ -472,6 +472,7 @@ impl Plan {
                             self.dirs.truncate(planned.0);
                             self.new_dirs.truncate(planned.1);
                             self.jobs.truncate(planned.2);
+                            self.links.truncate(planned.3);
                             self.taken.insert(key(&dst));
                             self.apart.push(DirFallback { src: c.src.clone(), parent: dst.parent().unwrap_or(Path::new("")).to_path_buf(), dst });
                         }
@@ -1013,6 +1014,8 @@ fn prune_failed_dirs(p: &mut Plan, failed_dirs: &[PathBuf], journal: &mut Option
     }
     p.new_dirs.retain(|(_, dst)| !under(dst));
     p.undo.retain(|(_, dst)| !under(dst));
+    // a junction inside a folder the shell takes whole is the shell's to move, not ours (issue 8614)
+    p.links.retain(|(_, dst)| !under(dst));
     fallbacks
 }
 
@@ -3914,6 +3917,23 @@ mod tests {
         assert_eq!(out.failed_dirs, vec![DirFallback { src: empty, parent: dst.clone(), dst: dst.join("Empty") }]);
         assert!(out.undo.is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Issue 8614: a junction inside a folder handed to the shell whole leaves the plan with the
+    /// folder, so the move does not also make it again at the end; one outside stays.
+    #[test]
+    fn a_junction_inside_a_folder_handed_to_the_shell_leaves_the_plan() {
+        let dst = PathBuf::from(r"C:\dst");
+        let handed = dst.join("Profiles");
+        let outside = (PathBuf::from(r"D:\src\Other\link"), dst.join("Other\link"));
+        let mut p = Plan {
+            new_dirs: vec![(PathBuf::from(r"D:\src\Profiles"), handed.clone())],
+            links: vec![(PathBuf::from(r"D:\src\Profiles\link"), handed.join("link")), outside.clone()],
+            ..Default::default()
+        };
+        let fallbacks = prune_failed_dirs(&mut p, std::slice::from_ref(&handed), &mut None);
+        assert_eq!(fallbacks.len(), 1);
+        assert_eq!(p.links, vec![outside]);
     }
 
     /// Issue 3637: when only a nested subfolder's mkdir fails, sibling files copy normally and only
