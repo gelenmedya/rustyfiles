@@ -177,6 +177,7 @@ fn start(cx: &mut App) {
         std::env::var(ENV_NO_START_BROADCAST).ok().as_deref(),
     );
     let log_only = cfg.log_only;
+    let broadcast_on_start = cfg.broadcast_on_start;
     log::info!(
         "tray host: starting (log only: {}, rectangle answers: {}, window visible: {}, start broadcast: {})",
         if log_only { "yes" } else { "no" },
@@ -198,7 +199,26 @@ fn start(cx: &mut App) {
     let feed = tray_feed::attach(view.clone(), host.events().clone());
     let (quit, quit_rx) = crossbeam_channel::bounded::<()>(0);
     spawn_reporter(view.clone(), quit_rx, log_only);
+    if broadcast_on_start && !log_only {
+        spawn_elevated_tray_refresh();
+    }
     cx.set_global(TrayGlobal { feed, host, view, log_only, quit });
+}
+
+/// Asks the opt-in administrator helper (when enabled) to repeat the fixed `TaskbarCreated` broadcast from an elevated token so
+/// already-running elevated programs re-register their icons without elevating the Dock. Runs off the interface thread; silent
+/// when the helper switch is off.
+fn spawn_elevated_tray_refresh() {
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("rf-tray-elev-refresh".into()).spawn(|| {
+        match rf_elevate::win::call(&rf_elevate::Request::RefreshTrayIcons) {
+            Ok(ans) if ans.starts_with("ok ") => log::info!("tray host: elevated TaskbarCreated broadcast sent ({ans})"),
+            Ok(ans) if ans == "throttled" => log::debug!("tray host: elevated TaskbarCreated broadcast throttled"),
+            Ok(ans) => log::debug!("tray host: elevated helper answered {ans} for trayrefresh"),
+            Err(rf_elevate::win::CallError::NoTask) => {}
+            Err(_) => log::debug!("tray host: elevated TaskbarCreated skipped"),
+        }
+    });
 }
 
 /// One small thread. Every [`REPORT_POLL`] it (1) feeds the host thread's heartbeat to a stall watch, which logs once when the host
