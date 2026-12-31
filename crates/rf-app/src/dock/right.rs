@@ -1605,7 +1605,7 @@ impl RightIsland {
         if self.clips.waiting == 0 || self.clips.loading {
             return;
         }
-        let Some(rows) = crate::clip_panel::snapshot(cx) else {
+        let Some(rows) = crate::clip_panel::snapshot("", cx) else {
             self.clips.waiting = 0;
             return;
         };
@@ -1727,6 +1727,8 @@ impl RightIsland {
         for p in pages {
             let Some(row) = p.page.checked_sub(1).and_then(|i| strip.rows.get(i)) else { continue };
             let (icon, title) = crate::clip_panel::label(&row.shown);
+            // (the strip has one line for it; a text's row of the history may hold several)
+            let title = title.lines().next().unwrap_or_default().to_string();
             let under = if copied { crate::t!("Kopyalandı").to_string() } else { copied_ago(row.at_ms) };
             let picture = match row.thumb.clone() {
                 _ if copied => Icon::new(L::Check).size(px(18. * k)).text_color(accent).into_any_element(),

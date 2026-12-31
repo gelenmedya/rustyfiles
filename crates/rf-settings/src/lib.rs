@@ -425,6 +425,19 @@ impl FolderAnimPref {
     }
 }
 
+/// When the clipboard history's search box takes the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipSearchStart {
+    /// Once the box is clicked.
+    #[default]
+    Click,
+    /// Once something is typed while the panel is open: what is typed goes into the box.
+    Typing,
+    /// As soon as the panel opens.
+    Open,
+}
+
 /// Settings -> Dock: how much the dock's icons grow under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -2831,6 +2844,15 @@ pub struct Settings {
     /// The clipboard history's pinned entries are also kept in an encrypted file, so they are there after a restart (discussion 5037).
     /// Off by default: the history is in memory only.
     pub clip_keep_pins: bool,
+    /// The whole clipboard history is kept in that encrypted file, not only the pins. Off by default, for the same reason.
+    pub clip_keep_history: bool,
+    /// How many entries the clipboard history holds.
+    pub clip_max_entries: u16,
+    /// The most lines a row of the clipboard history shows.
+    pub clip_row_lines: u8,
+    /// When the clipboard history takes the keyboard for its search box. Programs that end an edit when they lose the focus do so
+    /// then.
+    pub clip_search_start: ClipSearchStart,
     /// The tray icons of the right island stand closer together (18 px a cell instead of 24; off). Issue 34.
     pub dock_tray_compact: bool,
     /// The tray icons in two rows at their usual size (off). Issue 34: compact was too small on a wide screen.
@@ -3754,6 +3776,10 @@ impl Default for Settings {
             dock_win_search: false,
             shell_clip_panel: false,
             clip_keep_pins: false,
+            clip_keep_history: false,
+            clip_max_entries: 50,
+            clip_row_lines: 2,
+            clip_search_start: ClipSearchStart::Click,
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_chevron_left: false,

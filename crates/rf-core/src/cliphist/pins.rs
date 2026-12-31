@@ -10,11 +10,23 @@ use super::store::{Kept, Store};
 
 /// The last byte is the form's version: a file of another one is not read.
 const MAGIC: &[u8] = b"rfpins\x01";
+/// The form for a whole history: as above, with a byte after the time that says whether the entry is pinned.
+const ALL: &[u8] = b"rfhist\x01";
 
 /// The store's pinned entries, newest first, or `None` when nothing is pinned.
 pub fn encode(store: &Store) -> Option<Vec<u8>> {
-    let mut out = MAGIC.to_vec();
-    for e in store.entries().filter(|e| e.pinned) {
+    write(store, false)
+}
+
+/// Every entry with its pin, or `None` when the history is empty.
+pub fn encode_all(store: &Store) -> Option<Vec<u8>> {
+    write(store, true)
+}
+
+fn write(store: &Store, all: bool) -> Option<Vec<u8>> {
+    let head = if all { ALL } else { MAGIC };
+    let mut out = head.to_vec();
+    for e in store.entries().filter(|e| all || e.pinned) {
         let (kind, parts): (u8, Vec<&[u8]>) = match &e.kept {
             Kept::Text(s) => (0, vec![s.as_bytes()]),
             Kept::Files { paths, move_ } => {
@@ -25,6 +37,9 @@ pub fn encode(store: &Store) -> Option<Vec<u8>> {
             Kept::Image { png_or_dib, is_png } => (if *is_png { 3 } else { 4 }, vec![png_or_dib.as_slice()]),
         };
         out.extend_from_slice(&e.at_ms.to_le_bytes());
+        if all {
+            out.push(e.pinned as u8);
+        }
         out.push(kind);
         out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
         for part in parts {
@@ -32,15 +47,20 @@ pub fn encode(store: &Store) -> Option<Vec<u8>> {
             out.extend_from_slice(part);
         }
     }
-    (out.len() > MAGIC.len()).then_some(out)
+    (out.len() > head.len()).then_some(out)
 }
 
-/// What [`encode`] wrote, in its order. `None`: another form, or damaged (then nothing of it is used).
-pub fn decode(bytes: &[u8]) -> Option<Vec<(Kept, u64)>> {
-    let mut rest = bytes.strip_prefix(MAGIC)?;
+/// What [`encode`] or [`encode_all`] wrote, in its order, each entry with its pin. `None`: another form, or damaged (then
+/// nothing of it is used).
+pub fn decode(bytes: &[u8]) -> Option<Vec<(Kept, u64, bool)>> {
+    let (mut rest, all) = match bytes.strip_prefix(ALL) {
+        Some(rest) => (rest, true),
+        None => (bytes.strip_prefix(MAGIC)?, false),
+    };
     let mut out = Vec::new();
     while !rest.is_empty() {
         let at_ms = u64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?);
+        let pinned = if all { take(&mut rest, 1)?[0] != 0 } else { true };
         let kind = take(&mut rest, 1)?[0];
         let count = number(&mut rest)?;
         let mut parts = Vec::new();
@@ -57,7 +77,7 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<(Kept, u64)>> {
             (3 | 4, [picture]) => Kept::Image { png_or_dib: picture.to_vec(), is_png: kind == 3 },
             _ => return None,
         };
-        out.push((kept, at_ms));
+        out.push((kept, at_ms, pinned));
     }
     Some(out)
 }
@@ -98,10 +118,19 @@ mod tests {
         let bytes = encode(&s).unwrap();
         assert!(!bytes.windows(12).any(|w| w == b"never pinned"), "an entry that is not pinned must never reach the file");
         let mut back = Store::new(Limits::default());
-        back.restore_pinned(decode(&bytes).unwrap());
+        back.restore(decode(&bytes).unwrap());
         let of = |s: &Store| s.entries().filter(|e| e.pinned).map(|e| (e.kept.clone(), e.at_ms)).collect::<Vec<_>>();
         assert_eq!(of(&back), of(&s));
         assert_eq!(back.len(), 4);
+    }
+
+    #[test]
+    fn a_whole_history_comes_back_with_its_order_and_pins() {
+        let s = filled();
+        let mut back = Store::new(Limits::default());
+        back.restore(decode(&encode_all(&s).unwrap()).unwrap());
+        let of = |s: &Store| s.entries().map(|e| (e.kept.clone(), e.at_ms, e.pinned)).collect::<Vec<_>>();
+        assert_eq!(of(&back), of(&s));
     }
 
     #[test]
