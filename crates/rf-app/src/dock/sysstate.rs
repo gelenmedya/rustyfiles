@@ -64,6 +64,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
                     let before = cx.try_global::<SysState>().map(|s| s.battery);
                     if before != Some(now) {
                         cx.update_global::<SysState, _>(|s, _| s.battery = now);
+                        maybe_toast_low_battery(before, now, cx);
                         right.update(cx, |_, cx| cx.notify());
                     }
                     before != Some(now)
@@ -79,12 +80,20 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
                 if matches!(&ev, Event::Power(b) if cx.try_global::<SysState>().is_some_and(|s| s.battery == *b)) {
                     return;
                 }
+                let before_power = matches!(&ev, Event::Power(_)).then(|| cx.try_global::<SysState>().map(|s| s.battery)).flatten();
+                let next_power = match &ev {
+                    Event::Power(b) => Some(*b),
+                    _ => None,
+                };
                 // (updating the global tells whoever observes it: the islands and the control centre, while it is open)
                 cx.update_global::<SysState, _>(|s, _| match ev {
                     Event::Audio(a) => s.audio = Some(a),
                     Event::Network(n) => s.network = Some(n),
                     Event::Power(b) => s.battery = b,
                 });
+                if let Some(now) = next_power {
+                    maybe_toast_low_battery(before_power, now, cx);
+                }
                 right.update(cx, |_, cx| cx.notify());
             });
         }
@@ -128,4 +137,67 @@ pub fn battery_tip(cx: &App) -> String {
 /// The right island's volume symbol: the level in steps, muted, or no sound device (before the first reading, two waves).
 pub fn volume_icon(cx: &App) -> L {
     audio(cx).map_or(L::Volume2, |a| cc_model::volume_icon(audio::glyph(&a)))
+}
+
+/// Returns the current battery percentage if discharging crossed one of HyperIsland's low-battery thresholds (20% or 10%,
+/// issue 8268).
+fn low_battery_crossed(
+    before: Option<rf_win::sysstatus::power::BatterySnapshot>,
+    now: rf_win::sysstatus::power::BatterySnapshot,
+) -> Option<u8> {
+    let b = before?;
+    if !now.present || !b.present || now.on_ac {
+        return None;
+    }
+    let (was, is) = (b.percent?, now.percent?);
+    super::hyperisland::sources::LOW_AT.iter().any(|&at| was > at && is <= at).then_some(is)
+}
+
+/// Posts a Windows toast notification on low battery when HyperIsland is off, so users still get warned without enabling
+/// HyperIsland (issue 8268).
+fn maybe_toast_low_battery(
+    before: Option<rf_win::sysstatus::power::BatterySnapshot>,
+    now: rf_win::sysstatus::power::BatterySnapshot,
+    cx: &App,
+) {
+    let Some(pct) = low_battery_crossed(before, now) else { return };
+    if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let line = format!("{pct}%");
+        let lines = [line.as_str()];
+        let toast = rf_win::toast_post::Toast {
+            tag: "low-battery",
+            title: crate::t!("Pil azaldı"),
+            lines: &lines,
+            launch: "",
+            buttons: &[],
+            stays: false,
+        };
+        let _ = rf_win::toast_post::show(crate::installer::window_app_id(), &toast, |_| {});
+    }
+    #[cfg(not(windows))]
+    let _ = pct;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::low_battery_crossed;
+    use rf_win::sysstatus::power::BatterySnapshot;
+
+    fn bat(present: bool, on_ac: bool, percent: Option<u8>) -> BatterySnapshot {
+        BatterySnapshot { present, on_ac, charging: on_ac, saver: false, percent, minutes_left: None }
+    }
+
+    #[test]
+    fn low_battery_fires_once_per_threshold_while_discharging() {
+        assert_eq!(low_battery_crossed(None, bat(true, false, Some(15))), None);
+        assert_eq!(low_battery_crossed(Some(bat(true, false, Some(21))), bat(true, false, Some(20))), Some(20));
+        assert_eq!(low_battery_crossed(Some(bat(true, false, Some(20))), bat(true, false, Some(19))), None);
+        assert_eq!(low_battery_crossed(Some(bat(true, false, Some(11))), bat(true, false, Some(10))), Some(10));
+        assert_eq!(low_battery_crossed(Some(bat(true, true, Some(21))), bat(true, true, Some(20))), None);
+        assert_eq!(low_battery_crossed(Some(bat(false, false, Some(21))), bat(false, false, Some(10))), None);
+    }
 }
