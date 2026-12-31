@@ -171,19 +171,57 @@ pub fn convert_text_file(source: &Path, to: TextFormat) -> anyhow::Result<PathBu
     Ok(crate::write_new(dir, &crate::target_name(source, to.ext()), out.as_bytes())?)
 }
 
+/// Whether a web address that Markdown makes a link by itself begins at `rest`; `before` is the character in front of it.
+fn begins_address(rest: &str, before: Option<char>) -> bool {
+    let starts = |with: &str| rest.get(..with.len()).is_some_and(|s| s.eq_ignore_ascii_case(with));
+    !before.is_some_and(char::is_alphanumeric) && (starts("http://") || starts("https://") || starts("www."))
+}
+
+/// Whether the last word of `text` holds a web address.
+pub(crate) fn ends_in_address(text: &str) -> bool {
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let mut before = None;
+    word.char_indices().any(|(i, c)| begins_address(&word[i..], before.replace(c)))
+}
+
+/// `text` with the signs Markdown acts on escaped. Not those inside a web address: Markdown makes it a link by itself, and there a
+/// backslash is a part of the address, so the link led nowhere (issue #8591).
+pub(crate) fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut before = None;
+    let mut address = false;
+    for (i, c) in text.char_indices() {
+        let rest = &text[i..];
+        if !address {
+            address = begins_address(rest, before);
+        } else if c == '>' {
+            // (`<https://…>` in a text: this way it is no part of the address either)
+            out.push_str("&gt;");
+            (address, before) = (false, Some(c));
+            continue;
+        } else if c.is_whitespace() || matches!(c, '\\' | '`' | '[' | ']' | '<' | '|') {
+            address = false;
+        }
+        // (`&copy;` would be read as its sign in an address too)
+        let reference = || rest[1..].split_once(';').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'));
+        let kept = address && (matches!(c, '*' | '_' | '~') || c == '&' && !reference());
+        if !kept && matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&') {
+            out.push('\\');
+        }
+        out.push(c);
+        before = Some(c);
+    }
+    out
+}
+
 /// Plain text that reads back the same as Markdown: the signs Markdown acts on are escaped, a line that would start a heading, a
-/// quote or a list is escaped at its start, and every line break inside a paragraph is kept (a backslash at its end).
+/// quote or a list is escaped at its start, and every line break inside a paragraph is kept (a backslash at its end, or two spaces
+/// after a web address, which would take the backslash in).
 fn plain_to_markdown(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     for (i, line) in lines.iter().enumerate() {
-        let mut esc = String::with_capacity(line.len());
-        for c in line.chars() {
-            if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&') {
-                esc.push('\\');
-            }
-            esc.push(c);
-        }
+        let esc = escape_markdown(line);
         // a line's start that would make it a heading, a list item or a rule
         let lead = esc.len() - esc.trim_start().len();
         let (pad, rest) = esc.split_at(lead);
@@ -210,7 +248,7 @@ fn plain_to_markdown(text: &str) -> String {
         if i + 1 < lines.len() {
             // a line inside a paragraph: a hard break keeps it a line of its own
             if !line.trim().is_empty() && !next_blank {
-                out.push('\\');
+                out.push_str(if ends_in_address(line) { "  " } else { "\\" });
             }
             out.push('\n');
         }
@@ -298,6 +336,16 @@ fn level_tag(name: &str, closing: bool, out: &mut String, open: &mut Option<(Lev
     }
 }
 
+/// [`md_plain`] for a node that stands on its own, not inside a line. HTML there is a paragraph too, also when it is a single line
+/// (`<h1 align="center">Name</h1>`): the next paragraph does not go on in its line (issue #8546).
+fn md_plain_block(node: &markdown::mdast::Node, out: &mut String, depth: usize) {
+    let at = out.len();
+    md_plain(node, out, depth);
+    if matches!(node, markdown::mdast::Node::Html(_)) && !out[at..].trim().is_empty() {
+        out.push_str("\n\n");
+    }
+}
+
 /// The words of a Markdown tree as plain text: block things on lines of their own, list items with a dash or their number, a link's
 /// address after its words when they differ, a picture as its description.
 fn md_plain(node: &markdown::mdast::Node, out: &mut String, depth: usize) {
@@ -309,7 +357,11 @@ fn md_plain(node: &markdown::mdast::Node, out: &mut String, depth: usize) {
                 let tag = h.value.trim_start_matches('<').trim_end_matches('>').trim().to_ascii_lowercase();
                 level_tag(tag.trim_start_matches('/'), tag.starts_with('/'), out, &mut level);
             }
-            md_plain(c, out, depth);
+            if matches!(node, Node::Root(_) | Node::Blockquote(_) | Node::FootnoteDefinition(_)) {
+                md_plain_block(c, out, depth);
+            } else {
+                md_plain(c, out, depth);
+            }
         }
     };
     let block_end = |out: &mut String| {
@@ -330,17 +382,13 @@ fn md_plain(node: &markdown::mdast::Node, out: &mut String, depth: usize) {
             out.push_str(&m.value);
             block_end(out);
         }
-        // HTML written in the Markdown: its words (a README's centred heading), a line of its own when it is a block of lines
+        // HTML written in the Markdown: its words (`md_plain_block` ends the line of a README's centred heading)
         Node::Html(h) => {
             let v = h.value.trim();
             if v.eq_ignore_ascii_case("<br>") || v.eq_ignore_ascii_case("<br/>") || v.eq_ignore_ascii_case("<br />") {
                 out.push('\n');
             } else {
-                let words = html_to_plain(v);
-                out.push_str(words.trim_end());
-                if h.value.contains('\n') && !words.trim().is_empty() {
-                    block_end(out);
-                }
+                out.push_str(html_to_plain(v).trim_end());
             }
         }
         Node::Yaml(_) | Node::Toml(_) | Node::Definition(_) => {}
@@ -383,7 +431,7 @@ fn md_plain(node: &markdown::mdast::Node, out: &mut String, depth: usize) {
                     }
                     let mut inner = String::new();
                     for c in &li.children {
-                        md_plain(c, &mut inner, depth + 1);
+                        md_plain_block(c, &mut inner, depth + 1);
                     }
                     // (a list item's paragraphs are not apart; its other lines and its own list are indented under the first line)
                     let inner = inner.replace("\n\n", "\n");
@@ -665,6 +713,28 @@ const LATIN1_NAMES: [&str; 96] = [
     "yuml",
 ];
 
+/// The other names HTML 4 gives characters: the letters Latin-1 lacks, Greek, arrows, mathematics and the marks of typography (issue #8554).
+const SIGN_NAMES: [(&str, char); 138] = [
+    ("OElig", 'Œ'), ("oelig", 'œ'), ("Scaron", 'Š'), ("scaron", 'š'), ("Yuml", 'Ÿ'), ("fnof", 'ƒ'), ("circ", 'ˆ'), ("tilde", '˜'),
+    ("Alpha", 'Α'), ("Beta", 'Β'), ("Gamma", 'Γ'), ("Delta", 'Δ'), ("Epsilon", 'Ε'), ("Zeta", 'Ζ'), ("Eta", 'Η'), ("Theta", 'Θ'),
+    ("Iota", 'Ι'), ("Kappa", 'Κ'), ("Lambda", 'Λ'), ("Mu", 'Μ'), ("Nu", 'Ν'), ("Xi", 'Ξ'), ("Omicron", 'Ο'), ("Pi", 'Π'),
+    ("Rho", 'Ρ'), ("Sigma", 'Σ'), ("Tau", 'Τ'), ("Upsilon", 'Υ'), ("Phi", 'Φ'), ("Chi", 'Χ'), ("Psi", 'Ψ'), ("Omega", 'Ω'),
+    ("alpha", 'α'), ("beta", 'β'), ("gamma", 'γ'), ("delta", 'δ'), ("epsilon", 'ε'), ("zeta", 'ζ'), ("eta", 'η'), ("theta", 'θ'),
+    ("iota", 'ι'), ("kappa", 'κ'), ("lambda", 'λ'), ("mu", 'μ'), ("nu", 'ν'), ("xi", 'ξ'), ("omicron", 'ο'), ("pi", 'π'),
+    ("rho", 'ρ'), ("sigmaf", 'ς'), ("sigma", 'σ'), ("tau", 'τ'), ("upsilon", 'υ'), ("phi", 'φ'), ("chi", 'χ'), ("psi", 'ψ'),
+    ("omega", 'ω'), ("thetasym", 'ϑ'), ("upsih", 'ϒ'), ("piv", 'ϖ'), ("ensp", '\u{2002}'), ("emsp", '\u{2003}'),
+    ("thinsp", '\u{2009}'), ("zwnj", '\u{200c}'), ("zwj", '\u{200d}'), ("lrm", '\u{200e}'), ("rlm", '\u{200f}'), ("dagger", '†'),
+    ("Dagger", '‡'), ("permil", '‰'), ("prime", '′'), ("Prime", '″'), ("oline", '‾'), ("frasl", '⁄'), ("image", 'ℑ'),
+    ("weierp", '℘'), ("real", 'ℜ'), ("alefsym", 'ℵ'), ("larr", '←'), ("uarr", '↑'), ("rarr", '→'), ("darr", '↓'), ("harr", '↔'),
+    ("crarr", '↵'), ("lArr", '⇐'), ("uArr", '⇑'), ("rArr", '⇒'), ("dArr", '⇓'), ("hArr", '⇔'), ("forall", '∀'), ("part", '∂'),
+    ("exist", '∃'), ("empty", '∅'), ("nabla", '∇'), ("isin", '∈'), ("notin", '∉'), ("ni", '∋'), ("prod", '∏'), ("sum", '∑'),
+    ("minus", '−'), ("lowast", '∗'), ("radic", '√'), ("prop", '∝'), ("infin", '∞'), ("ang", '∠'), ("and", '∧'), ("or", '∨'),
+    ("cap", '∩'), ("cup", '∪'), ("int", '∫'), ("there4", '∴'), ("sim", '∼'), ("cong", '≅'), ("asymp", '≈'), ("ne", '≠'),
+    ("equiv", '≡'), ("le", '≤'), ("ge", '≥'), ("sub", '⊂'), ("sup", '⊃'), ("nsub", '⊄'), ("sube", '⊆'), ("supe", '⊇'),
+    ("oplus", '⊕'), ("otimes", '⊗'), ("perp", '⊥'), ("sdot", '⋅'), ("lceil", '⌈'), ("rceil", '⌉'), ("lfloor", '⌊'), ("rfloor", '⌋'),
+    ("lang", '\u{27e8}'), ("rang", '\u{27e9}'), ("loz", '◊'), ("spades", '♠'), ("clubs", '♣'), ("hearts", '♥'), ("diams", '♦'),
+];
+
 /// The character of a reference by number. 128 to 159 are the signs of Windows-1252, as HTML says and browsers show them: old pages
 /// write `&#146;` for an apostrophe and `&#150;` for a dash.
 fn numbered(code: u32) -> Option<char> {
@@ -676,8 +746,8 @@ fn numbered(code: u32) -> Option<char> {
     }
 }
 
-/// The character references of HTML that pages use: the five of XML, the letters and signs of Latin-1, the other Turkish letters and a
-/// few typographic ones by name, and every one by number. An unknown one stays as written.
+/// The character references of HTML that pages use: the five of XML, the ones HTML 4 has a name for, the other Turkish letters, and
+/// every one by number. An unknown one stays as written.
 pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -722,7 +792,7 @@ pub(crate) fn decode_entities(s: &str) -> String {
             "scedil" => Some('ş'),
             n if n.starts_with("#x") || n.starts_with("#X") => u32::from_str_radix(&n[2..], 16).ok().and_then(numbered),
             n if n.starts_with('#') => n[1..].parse::<u32>().ok().and_then(numbered),
-            n => LATIN1_NAMES.iter().zip('\u{a0}'..).find(|(known, _)| **known == n).map(|(_, c)| c),
+            n => LATIN1_NAMES.iter().copied().zip('\u{a0}'..).chain(SIGN_NAMES).find(|(known, _)| *known == n).map(|(_, c)| c),
         };
         if name == "shy" {
             // (a soft hyphen: only a place where a word may break)
@@ -748,6 +818,23 @@ pub(crate) fn decode_entities(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Markdown makes a link of an address by itself, and a backslash before a sign in it, or right after it, was a part of that link.
+    #[test]
+    fn web_addresses_in_a_text_still_lead_where_they_did_as_markdown() {
+        let text = "See https://example.com/my_file?a=1&b=2, please\nwww.example.com/a_b\n(https://example.com/~me/x_y)\n<https://example.com/c_d>\nmy_file *here*\nlast &copy; line";
+        let html = |md: &str| convert_text(md, TextFormat::Md, TextFormat::Html, "").unwrap();
+        let links = |html: &str| html.split("href=\"").skip(1).map(|h| h.split('"').next().unwrap().replace("&amp;", "&")).collect::<Vec<_>>();
+        let want = ["https://example.com/my_file?a=1&b=2", "http://www.example.com/a_b", "https://example.com/~me/x_y", "https://example.com/c_d"];
+        let page = html(&convert_text(text, TextFormat::Txt, TextFormat::Md, "").unwrap());
+        assert_eq!(links(&page), want);
+        assert_eq!(page.matches("<br />").count(), 5, "every line stays a line: {page}");
+        assert!(page.contains("my_file *here*") && page.contains("last &amp;copy; line"), "{page}");
+        // a table and a document go the same way
+        let sheet = crate::table::Sheet { name: String::new(), rows: vec![vec![crate::table::Cell::Text("site".into())], vec![crate::table::Cell::Text(want[0].into())]] };
+        assert_eq!(links(&html(&String::from_utf8(crate::table_out::markdown(&sheet)).unwrap())), want[..1]);
+        assert_eq!(links(&html(&crate::doc_write::markdown(&crate::doc_read::plain(text), &mut Vec::new()))), want);
+    }
+
     #[test]
     fn the_old_windows_numbers_of_a_page_are_its_quotes_and_dashes() {
         assert_eq!(decode_entities("it&#146;s &#147;so&#148; &#150; 5 &#128; &#x99; &#142;&#158;"), "it’s “so” – 5 € ™ Žž");
@@ -772,6 +859,14 @@ mod tests {
         assert_eq!(html_to_plain("<p>10<sup>2</p><p>next</sup> 3</sub></p>"), "102\n\nnext 3\n");
         let md = "10 m<sup>2</sup>, 10<SUP>-3</SUP>, H<sub>2</sub>O, the 1<sup>st</sup>, **x**<sup>**2**</sup>, a note<sup>\\[1\\]</sup>\n\n# 5<sup>2</sup>\n\n| m<sup>2</sup> |\n|---|\n| 4 |\n";
         assert_eq!(convert_text(md, TextFormat::Md, TextFormat::Txt, "").unwrap(), format!("{text}\n5²\n\nm²\n4\n"));
+    }
+
+    /// Issue #8554: "next &rarr; page" was left as it is written in the page's source.
+    #[test]
+    fn arrows_greek_letters_and_signs_written_by_name_are_read() {
+        assert_eq!(decode_entities("a &rarr; b, 5 &le; x &ne; 7, &alpha; + &Omega;, &scaron;kola, 1&thinsp;000, &dagger; &hearts;"), "a → b, 5 ≤ x ≠ 7, α + Ω, škola, 1\u{2009}000, † ♥");
+        assert_eq!(decode_entities("&langle &Rarr; &rarr &sigma;&sigmaf;"), "&langle &Rarr; &rarr σς", "an unknown name stays as written");
+        assert_eq!(html_to_plain("<p>next &rarr; page</p>"), "next → page\n");
     }
 
     #[test]
@@ -895,6 +990,16 @@ mod tests {
     fn a_space_between_two_tags_keeps_their_words_apart() {
         assert_eq!(html_to_plain("<p><b>one</b> <i>two</i>\n<a>three</a><b>four</b></p>\n<p> five</p>"), "one two threefour\n\nfive\n");
         assert_eq!(html_to_plain("<tr> <td><b>1</b> </td> <td>2</td> </tr>\n<tr><td>3</td></tr>"), "1 \t2\n3\n");
+    }
+
+    /// Issue #8546: a README's centred name ran into the sentence below it.
+    #[test]
+    fn a_line_of_html_in_markdown_does_not_run_into_the_next_paragraph() {
+        let text = |md: &str| convert_text(md, TextFormat::Md, TextFormat::Txt, "").unwrap();
+        assert_eq!(text("<h1 align=\"center\">Name</h1>\n\nA tool.\n\n<img src=\"a.png\" alt=\"The window\">\n\n## Use\n"), "Name\n\nA tool.\n\nThe window\n\nUse\n");
+        assert_eq!(text("- one\n\n  <p>two</p>\n\n  three\n\n> <p>four</p>\n>\n> five\n"), "- one\n  two\n  three\n\nfour\n\nfive\n");
+        // tags inside a line, and a line of tags without words, change nothing
+        assert_eq!(text("<div align=\"center\">\n\nPress <kbd>A</kbd> <img alt=\"here\"> now\n\n</div>\n\nend\n"), "Press A here now\n\nend\n");
     }
 
     #[test]

@@ -4366,8 +4366,8 @@ impl FolderView {
     /// folder for good, then reads it again (issue 2723).
     fn access_denied_state(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let granting = self.granting;
-        let button = div()
-            .id("grant-access")
+        let button = rf_ui::a11y::button(div().id("grant-access"), if granting { t!("Windows'un izin penceresi bekleniyor…") } else { t!("Erişimi aç") })
+            .aria_disabled(granting)
             .mt_2()
             .h(px(28.))
             .px_3()
@@ -6627,7 +6627,7 @@ impl FolderView {
     fn group_arrow(&self, label: &SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
         let folded = self.collapsed.contains(label.as_ref());
         let key = label.clone();
-        div().id("fold-group")
+        rf_ui::a11y::toggle_button(div().id("fold-group"), label.clone(), !folded)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_group(key.as_ref(), cx);
@@ -8492,8 +8492,7 @@ impl FolderView {
     fn grid_header(&self, label: &SharedString, n: usize, row: usize, height: Pixels, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let key = label.to_string();
         let p = *p;
-        h_flex()
-            .id(("ggrp", row))
+        rf_ui::a11y::button(h_flex().id(("ggrp", row)), crate::i18n::td(label).to_string())
             .w_full()
             .h(height)
             .px_2()
@@ -10253,7 +10252,7 @@ impl FolderView {
                 .left_0()
                 .size_full()
                 .overflow_hidden()
-                .child(div().absolute().left(x0).top(y0).w(w).h(h).bg(p.selection).border_1().border_color(p.selection_border))
+                .child(div().absolute().left(x0).top(y0).w(w).h(h).bg(crate::theme::selection_box(p)).border_1().border_color(p.selection_border))
                 .into_any_element(),
         )
     }
@@ -12498,8 +12497,7 @@ impl FolderView {
         let col = |id: &'static str, label: &'static str, key: SortKey, w: Option<Pixels>, right: bool, cx: &mut Context<Self>| {
             let place = self.header_sort_place(key);
             let active = place.is_some();
-            let mut d = h_flex()
-                .id(id)
+            let mut d = rf_ui::a11y::toggle_button(h_flex().id(id), label, active)
                 .h_full()
                 .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(4.)).pr_2().gap_1())
                 .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
@@ -13008,8 +13006,7 @@ impl FolderView {
                     Some(Row::Header(label, n)) => {
                         let key = label.to_string();
                         out.push(
-                            h_flex()
-                                .id(("grp", r))
+                            rf_ui::a11y::button(h_flex().id(("grp", r)), crate::i18n::td(&label).to_string())
                                 .w_full()
                                 .h(row_h)
                                 .px_2()
@@ -13530,7 +13527,7 @@ impl FolderView {
                 v_flex().size_full().items_center().justify_center().gap_2()
                     .child(Icon::new(L::Cloud).size(px(40.)).text_color(p.text_tertiary))
                     .child(div().text_color(p.text_secondary).child(err.clone()))
-                    .child(div().id("retry-cloud").role(Role::Button).cursor_pointer().text_color(p.accent)
+                    .child(rf_ui::a11y::button(div().id("retry-cloud"), label).cursor_pointer().text_color(p.accent)
                         .child(label).on_click(cx.listener(|this, _, window, cx| {
                             #[cfg(not(windows))]
                             let _ = window;
@@ -14313,9 +14310,8 @@ impl FolderView {
             self.home_groups.iter().find(|g| g.kind == kind).and_then(|g| g.items.get(i)).map(|(p, _)| p) == self.home_selected.as_ref()
         });
         let picked = move |kind: u8, i: usize, path: &Path| home_selected.as_deref() == Some(path) && sel_tile.is_none_or(|t| t == (kind, i));
-        let card = |id: ElementId| {
-            v_flex()
-                .id(id)
+        let card = |id: ElementId, label: String, selected: bool| {
+            rf_ui::a11y::list_item(v_flex().id(id), label, selected)
                 .p_3()
                 .gap_2()
                 .min_w_0()
@@ -14415,7 +14411,7 @@ impl FolderView {
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
             pinned_grid = pinned_grid.child(
-                card(("pin", i).into())
+                card(("pin", i).into(), labels[i].clone(), picked(0, i, &path))
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     // (a right-to-left name in lines of its own, as in the grid: GPUI's own wrapping put its end on the first line)
                     .child(if crate::rtl::has_rtl(&labels[i]) {
@@ -14488,8 +14484,7 @@ impl FolderView {
                 let tip = full.clone();
                 let sized = |text: String| h_flex().w(px(DL_SIZE)).flex_shrink_0().justify_end().whitespace_nowrap().child(text);
                 drive_cards[slot].push(
-                    h_flex()
-                        .id(("drive", i))
+                    rf_ui::a11y::list_item(h_flex().id(("drive", i)), full.clone(), picked(drive_tile.0, drive_tile.1, &root))
                         .h(px(36.))
                         .px_2()
                         .gap_3()
@@ -14533,8 +14528,7 @@ impl FolderView {
                         .child(if d.no_media {
                             div().size(px(24.)).flex_shrink_0().into_any_element()
                         } else {
-                            div()
-                                .id(("drive-usage", i))
+                            rf_ui::a11y::button(div().id(("drive-usage", i)), t!("Disk kullanımını göster"))
                                 .size(px(24.))
                                 .flex_shrink_0()
                                 .flex()
@@ -14564,7 +14558,7 @@ impl FolderView {
                 continue;
             }
             drive_cards[slot].push(
-                card(("drive", i).into())
+                card(("drive", i).into(), crate::places::drive_name(&d), picked(drive_tile.0, drive_tile.1, &root))
                     .min_w_0()
                     .child(
                         h_flex()
@@ -14631,8 +14625,7 @@ impl FolderView {
                             // where the space goes, as its own tab (the card itself opens the drive)
                             .when(!d.no_media, |c| {
                                 c.child(
-                                    div()
-                                        .id(("drive-usage", i))
+                                    rf_ui::a11y::button(div().id(("drive-usage", i)), t!("Disk kullanımını göster"))
                                         .size(px(28.))
                                         .flex_shrink_0()
                                         .flex()
@@ -14709,7 +14702,7 @@ impl FolderView {
         for (i, d) in devices.into_iter().enumerate() {
             let loc = Location::Shell { parsing: d.parsing.clone(), name: d.name.clone() };
             device_grid = device_grid.child(
-                card(("device", i).into())
+                card(("device", i).into(), d.name.clone(), false)
                     .child(
                         h_flex()
                             .gap_3()
@@ -14725,7 +14718,7 @@ impl FolderView {
         let has_tags = !tags.is_empty() && shown("tags");
         for (id, name, color, count) in tags {
             tag_grid = tag_grid.child(
-                card(("home-tag", id as usize).into())
+                card(("home-tag", id as usize).into(), crate::i18n::td(&name).to_string(), false)
                     .child(
                         h_flex()
                             .gap_2()
@@ -14752,7 +14745,7 @@ impl FolderView {
         for (i, (name, target)) in network.into_iter().enumerate() {
             let shown_target = target.to_string_lossy().into_owned();
             network_grid = network_grid.child(
-                card(("home-net", i).into())
+                card(("home-net", i).into(), name.clone(), picked(4, i, &target))
                     .child(
                         h_flex()
                             .gap_3()
@@ -14834,8 +14827,7 @@ impl FolderView {
             let selected = self.home_selected.as_deref() == Some(target.as_path()) && sel_tile.is_none_or(|t| t == (5, i));
             let checked = self.recent_selected.contains(&target);
             recent_list = recent_list.child(
-                h_flex()
-                    .id(("recent", i))
+                rf_ui::a11y::list_item(h_flex().id(("recent", i)), shown.clone(), selected)
                     .group("rowgrp")
                     .h(theme::ROW_H)
                     .px_2()
@@ -14848,8 +14840,7 @@ impl FolderView {
                     .hover(|s| s.bg(p.hover))
                     .cursor_pointer()
                     .child(
-                        div()
-                            .id(("recent-chk", i))
+                        rf_ui::a11y::checkbox(div().id(("recent-chk", i)), shown.clone(), checked)
                             .size(px(16.))
                             .flex_shrink_0()
                             // (the wheel still scrolls the page with the pointer on the box, issue 7480)
@@ -15036,8 +15027,7 @@ impl FolderView {
         for (ix, when) in RecentWhen::ALL.into_iter().enumerate() {
             let on = self.recent_when == when;
             when_chips = when_chips.child(
-                div()
-                    .id(("recent-when", ix))
+                rf_ui::a11y::radio(div().id(("recent-when", ix)), when.label(), on)
                     .px_2()
                     .py_0p5()
                     .rounded_full()
@@ -15058,8 +15048,7 @@ impl FolderView {
         for (ix, size) in RecentSize::ALL.into_iter().enumerate() {
             let on = self.recent_size == size;
             size_chips = size_chips.child(
-                div()
-                    .id(("recent-size", ix))
+                rf_ui::a11y::radio(div().id(("recent-size", ix)), size.label(), on)
                     .px_2()
                     .py_0p5()
                     .rounded_full()
@@ -15095,8 +15084,7 @@ impl FolderView {
             .child(div().w(px(260.)).when(crate::i18n::active().is_rtl(), |d| d.flex()).child(t!("Ad")))
             .child(div().flex_1().min_w_0().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(t!("Yol")))
             .child(
-                div()
-                    .id("recent-size-sort")
+                rf_ui::a11y::toggle_button(div().id("recent-size-sort"), size_label.clone(), self.recent_sort != RecentSort::Opened)
                     .w(px(80.))
                     .flex_shrink_0()
                     .when_else(crate::i18n::active().is_rtl(), |d| d.flex(), |d| d.text_right())
@@ -15194,8 +15182,7 @@ impl FolderView {
                                         .child(size_chips),
                                 )
                                 .child(
-                                    div()
-                                        .id("recent-clear")
+                                    rf_ui::a11y::button(div().id("recent-clear"), t!("Temizle"))
                                         .flex_shrink_0()
                                         .px_2()
                                         .py_0p5()
@@ -15223,8 +15210,7 @@ impl FolderView {
                                 d.child(
                                     h_flex().when(!crate::i18n::active().is_rtl(), |d| d.max_w(px(900.))).gap_3().items_center()
                                         .child(
-                                            div()
-                                                .id("recent-remove")
+                                            rf_ui::a11y::button(div().id("recent-remove"), t!("Listeden kaldır"))
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded(theme::RADIUS_SM)
@@ -15252,8 +15238,7 @@ impl FolderView {
                                                 })),
                                         )
                                         .child(
-                                            div()
-                                                .id("recent-sel-clear")
+                                            rf_ui::a11y::button(div().id("recent-sel-clear"), t!("Seçimi temizle"))
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded(theme::RADIUS_SM)
@@ -16817,8 +16802,8 @@ fn static_column(
                         let drop_path = target.clone();
                         let is_dir = e.is_dir();
                         let view = view.clone();
-                        let row = h_flex()
-                            .id(("scol", i))
+                        let row_label = crate::rtl::display_text(&shown_name(e, ext));
+                        let row = rf_ui::a11y::list_item(h_flex().id(("scol", i)), row_label.clone(), on)
                             .w_full()
                             .h(px(COL_ROW_H))
                             .px_2()
@@ -16836,7 +16821,7 @@ fn static_column(
                             .when(!on, |d| d.hover(|s| s.bg(hover)).text_color(pal.text_secondary))
                             .child(row_icons.render(&images, Some(&dir), e, None, cx))
                             .children(view.update(cx, |v, cx| v.side_sync_icon(&dir, e, &pal, cx)))
-                            .child(crate::rtl::cut_name(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().when_some(name_colors.as_ref().and_then(|c| c.of(e)), |d, c| d.text_color(c)), crate::rtl::display_text(&shown_name(e, ext))))
+                            .child(crate::rtl::cut_name(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().when_some(name_colors.as_ref().and_then(|c| c.of(e)), |d, c| d.text_color(c)), row_label))
                             .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(pal.text_tertiary)))
                             // the press is the row's: the list's background under the columns took it as a click on nothing and
                             // cleared the selection, which took this column away before the button came up, and the click was lost

@@ -1198,8 +1198,7 @@ fn modified_bar(p: &Palette, row: &RowMenu) -> AnyElement {
 /// (it was `opacity(0.)`, which still took the click). Tab does not reach it yet (design 4.12, step M24).
 fn menu_button(p: &Palette, row: RowMenu) -> AnyElement {
     let pressed = p.pressed;
-    div()
-        .id(ElementId::Name(format!("{}-menu", row.id).into()))
+    rf_ui::a11y::menu_button(div().id(ElementId::Name(format!("{}-menu", row.id).into())), t!("Diğer seçenekler"), true)
         .absolute()
         .right_0()
         .top_0()

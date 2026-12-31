@@ -266,6 +266,8 @@ struct Shared {
     peers: Peers,
     note: Option<String>,
     names: Vec<(VirtualKind, String)>,
+    /// One foreground `ImageCache` shared across all cover monitors (avoids spawning one `ThumbPool` per display).
+    images: Entity<crate::image_cache::ImageCache>,
 }
 
 struct CoverHost {
@@ -813,8 +815,9 @@ fn on_event(ev: Event, cx: &mut App) {
             let note = layout_note
                 .or(note.map(|_| crate::t!("İstenen klasör kullanılmadı; gerçek masaüstü korumalı gösteriliyor").to_string()))
                 .or(protected.then(|| crate::t!("Gerçek masaüstü korumalı: deneme kopyasına RUSTYFILES_DESKTOP_DIR verilmedi").to_string()));
+            let images = cx.new(crate::image_cache::ImageCache::new_foreground);
             let host = cx.global_mut::<CoverHost>();
-            host.shared = Some(Shared { template: backend, store: SharedStore::new(store), peers: Peers::default(), note, names });
+            host.shared = Some(Shared { template: backend, store: SharedStore::new(store), peers: Peers::default(), note, names, images });
             reconcile(cx);
             // (only now that the copied layout is the one in use)
             if copied {
@@ -1009,6 +1012,7 @@ fn create(infos: &[MonitorInfo], index: usize, cx: &mut App) {
         note: shared.note.clone(),
         wallpaper: host.wallpaper.clone(),
         virtual_names: shared.names.clone(),
+        images: shared.images.clone(),
     };
     let live_active = host.live_wallpaper && rf_win::desktop::wallhost::monitor_has_live_wallpaper(m.rect, &rf_win::desktop::wallhost::active_wallpaper_rects());
     let show_icons = cx.try_global::<Settings>().map_or(rf_core::desktop::virtuals::IconChoice::Follow, |s| s.desktop_show_icons);

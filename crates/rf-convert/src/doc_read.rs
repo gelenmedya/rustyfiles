@@ -454,6 +454,9 @@ fn md_blocks_in(nodes: &[markdown::mdast::Node], out: &mut Vec<Block>, cx: &mut 
                         Node::ImageReference(i) => cx.addresses.get(&i.identifier).map(|url| (url.clone(), &i.alt)),
                         _ => None,
                     };
+                    // (a README writes a picture as `<img>` to give it a size, often several in one line; issue #8545)
+                    let tag = if let Node::Html(h) = c { img_tag(&h.value) } else { None };
+                    let picture = picture.or(tag.as_ref().map(|(url, alt)| (url.clone(), alt)));
                     if let Some((url, alt)) = picture {
                         let before = tidy_spans(std::mem::take(&mut spans));
                         if !spans_blank(&before) {
@@ -545,6 +548,18 @@ fn picture_is_here(node: &markdown::mdast::Node, cx: &MdCx) -> bool {
     url.is_some_and(|u| u.starts_with("data:") || !(u.contains("://") || u.starts_with("//")))
 }
 
+/// The address and the description of a picture written as HTML's `<img>` tag. `None` for any other tag.
+fn img_tag(html: &str) -> Option<(String, String)> {
+    let tag = html.trim().strip_prefix('<')?.strip_suffix('>')?;
+    let (name, rest) = tag.split_at(tag.find(|c: char| c.is_whitespace())?);
+    if !name.eq_ignore_ascii_case("img") {
+        return None;
+    }
+    let attrs = parse_attrs(rest);
+    let value = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    Some((value("src")?, value("alt").unwrap_or_default()))
+}
+
 #[derive(Clone, Default)]
 struct Style {
     bold: bool,
@@ -605,6 +620,8 @@ fn md_inline(nodes: &[markdown::mdast::Node], style: &mut Style, cx: &mut MdCx) 
                     "sup" | "sub" if closing => style.level = Level::Line,
                     "sup" => style.level = Level::Above,
                     "sub" => style.level = Level::Below,
+                    // (in a heading or a table cell a picture is its description, as one written `![…](…)` is)
+                    "img" => out.extend(img_tag(&h.value).filter(|(_, alt)| !alt.is_empty()).map(|(_, alt)| style.span(&format!("[{alt}]")))),
                     _ => {}
                 }
             }
@@ -968,14 +985,15 @@ fn flush(cur: &mut Vec<Span>, out: &mut Vec<Block>) {
     }
 }
 
-/// The spans of blocks that must be one run of text (a heading, a table cell): paragraphs joined with a break.
-fn flatten(blocks: Vec<Block>) -> Vec<Span> {
+/// The spans of blocks that must be one run of text (a heading, a table cell): paragraphs joined with a break. The pictures among
+/// them have no place in a run of text: they go to `pictures`, for the caller to put beside it (issue #8552).
+fn flatten(blocks: Vec<Block>, pictures: &mut Vec<Block>) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     for b in blocks {
         let spans = match b {
             Block::Para(s) | Block::Heading(_, s) => s,
             Block::Code(c) => vec![Span { text: c, code: true, ..Span::default() }],
-            Block::Quote(inner) => flatten(inner),
+            Block::Quote(inner) => flatten(inner, pictures),
             Block::List { items, .. } => {
                 let mut v = Vec::new();
                 for item in items {
@@ -983,7 +1001,7 @@ fn flatten(blocks: Vec<Block>) -> Vec<Span> {
                         v.push(Span::line_break());
                     }
                     v.push(Span::plain("- "));
-                    v.extend(flatten(item));
+                    v.extend(flatten(item, pictures));
                 }
                 v
             }
@@ -1002,7 +1020,11 @@ fn flatten(blocks: Vec<Block>) -> Vec<Span> {
                 }
                 v
             }
-            Block::Rule | Block::Image(_) => Vec::new(),
+            Block::Image(_) => {
+                pictures.push(b);
+                Vec::new()
+            }
+            Block::Rule => Vec::new(),
         };
         if spans.is_empty() {
             continue;
@@ -1107,7 +1129,7 @@ fn html_run(nodes: &[Node], out: &mut Vec<Block>, cur: &mut Vec<Span>, style: &S
                 // (a heading holds words only: its picture, a page's logo, stands above them)
                 let (pictures, words): (Vec<Block>, Vec<Block>) = inner.into_iter().partition(|b| matches!(b, Block::Image(_)));
                 out.extend(pictures);
-                let spans = tidy_spans(flatten(words));
+                let spans = tidy_spans(flatten(words, out));
                 if !spans_blank(&spans) {
                     out.push(Block::Heading(level, spans));
                 }
@@ -1177,9 +1199,9 @@ fn html_run(nodes: &[Node], out: &mut Vec<Block>, cur: &mut Vec<Span>, style: &S
                         }
                     }
                 }
-                if let Some(t) = html_table(e, style, cx) {
-                    out.push(t);
-                }
+                let mut pictures = Vec::new();
+                out.extend(html_table(e, style, &mut pictures, cx));
+                out.extend(pictures);
             }
             // a list item outside a list, or a table part outside a table: as a paragraph
             "li" | "tr" | "td" | "th" | "caption" => {
@@ -1204,7 +1226,7 @@ fn skip_covered(covered: &mut [usize], cells: &mut Vec<Vec<Span>>, room: &mut us
     }
 }
 
-fn html_table(table: &El, style: &Style, cx: &mut HtmlCx) -> Option<Block> {
+fn html_table(table: &El, style: &Style, pictures: &mut Vec<Block>, cx: &mut HtmlCx) -> Option<Block> {
     fn rows_of<'a>(el: &'a El, out: &mut Vec<&'a El>, in_head: &mut bool, head_rows: &mut usize) {
         for k in &el.kids {
             if let Node::El(c) = k {
@@ -1259,7 +1281,7 @@ fn html_table(table: &El, style: &Style, cx: &mut HtmlCx) -> Option<Block> {
             let (wide, down) = (span("colspan").min(room + 1), span("rowspan"));
             room -= wide - 1;
             let col = cells.len();
-            cells.push(tidy_spans(flatten(inner)));
+            cells.push(tidy_spans(flatten(inner, pictures)));
             cells.resize(col + wide, Vec::new());
             covered.resize(covered.len().max(col + wide), 0);
             covered[col..col + wide].fill(down - 1);
@@ -1284,12 +1306,14 @@ fn html_table(table: &El, style: &Style, cx: &mut HtmlCx) -> Option<Block> {
 
 struct DocxCx {
     zip: Zip,
-    /// relationship id → (target, external)
+    /// relationship id → (target, external); one that is not external is a file of the container
     rels: HashMap<String, (String, bool)>,
     /// style id → (name lower-case, outline level from its paragraph properties)
     styles: HashMap<String, String>,
     /// style id → the list its paragraphs belong to ("List Bullet": the numbering is in the style, not in the paragraph)
     style_nums: HashMap<String, (String, u32)>,
+    /// character style id → how it makes words look ("Strong" is bold)
+    word_styles: HashMap<String, Style>,
     /// numId → abstractNumId, and (abstractNumId, level) → (numFmt, start)
     nums: HashMap<String, String>,
     levels: HashMap<(String, u32), (String, u32)>,
@@ -1303,21 +1327,37 @@ struct DocxCx {
 
 pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
     let zip = open_zip(bytes)?;
-    let mut cx = DocxCx { zip, rels: HashMap::new(), styles: HashMap::new(), style_nums: HashMap::new(), nums: HashMap::new(), levels: HashMap::new(), restarts: HashMap::new(), begun: Default::default(), next: HashMap::new(), lost: Lost::default() };
+    let mut cx = DocxCx { zip, rels: HashMap::new(), styles: HashMap::new(), style_nums: HashMap::new(), word_styles: HashMap::new(), nums: HashMap::new(), levels: HashMap::new(), restarts: HashMap::new(), begun: Default::default(), next: HashMap::new(), lost: Lost::default() };
     if zip_read(&mut cx.zip, "EncryptedPackage").is_some() || zip_read(&mut cx.zip, "\u{6}DataSpaces/DataSpaceMap").is_some() {
         bail!("the document is protected with a password");
     }
-    let main = zip_text(&mut cx.zip, "word/document.xml").context("this is not a Word document (word/document.xml is missing)")?;
-    if let Some(r) = zip_text(&mut cx.zip, "word/_rels/document.xml.rels") {
+    // (the container says which file holds the text: Word on Office 365 can name it `word/document2.xml`, issue #8594)
+    let named = zip_text(&mut cx.zip, "_rels/.rels").and_then(|r| {
+        let d = xml(&r).ok()?;
+        let main = d.descendants().find(|n| is_el(*n, "Relationship") && attr(*n, "Type").is_some_and(|t| t.ends_with("/officeDocument")))?;
+        Some(resolve_in_zip("", attr(main, "Target")?))
+    });
+    let main_name = named.filter(|name| cx.zip.index_for_name(name).is_some()).unwrap_or_else(|| "word/document.xml".to_string());
+    let main = zip_text(&mut cx.zip, &main_name).context("this is not a Word document (word/document.xml is missing)")?;
+    // the files that go with the text (its styles, its lists) have a number in their names then too
+    let mut parts: HashMap<String, String> = HashMap::new();
+    let (folder, name) = main_name.rsplit_once('/').unwrap_or(("", &main_name));
+    if let Some(r) = zip_text(&mut cx.zip, format!("{folder}/_rels/{name}.rels").trim_start_matches('/')) {
         if let Ok(d) = xml(&r) {
             for n in d.descendants().filter(|n| is_el(*n, "Relationship")) {
                 if let (Some(id), Some(target)) = (attr(n, "Id"), attr(n, "Target")) {
-                    cx.rels.insert(id.to_string(), (target.to_string(), attr(n, "TargetMode") == Some("External")));
+                    let external = attr(n, "TargetMode") == Some("External");
+                    let target = if external { target.to_string() } else { resolve_in_zip(&main_name, target) };
+                    if let Some(kind) = attr(n, "Type").and_then(|t| t.rsplit('/').next()) {
+                        parts.insert(kind.to_string(), target.clone());
+                    }
+                    cx.rels.insert(id.to_string(), (target, external));
                 }
             }
         }
     }
-    if let Some(s) = zip_text(&mut cx.zip, "word/styles.xml") {
+    let part = |kind: &str| parts.get(kind).cloned().unwrap_or_else(|| format!("word/{kind}.xml"));
+    if let Some(s) = zip_text(&mut cx.zip, &part("styles")) {
         if let Ok(d) = xml(&s) {
             // style id → (the style it is based on, its own outline level: 9 is body text)
             let mut bases: HashMap<String, (String, Option<u8>)> = HashMap::new();
@@ -1352,6 +1392,20 @@ pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
                     cx.style_nums.insert(start.clone(), (num.clone(), lvl.unwrap_or(0)));
                 }
             }
+            // (the look of words is in their style alone when they were given one, with nothing beside it in the paragraph: issue #8593)
+            for st in d.descendants().filter(|n| is_el(*n, "style") && attr(*n, "type") == Some("character")) {
+                let mut looks = Vec::new();
+                let mut at = Some(st);
+                // (a file may base two styles on each other)
+                while let Some(s) = at.filter(|_| looks.len() < 16) {
+                    looks.push(s.children().find(|c| is_el(*c, "rPr")));
+                    let base = s.children().find(|c| is_el(*c, "basedOn")).and_then(|c| attr(c, "val"));
+                    at = base.and_then(|b| d.descendants().find(|n| is_el(*n, "style") && attr(*n, "styleId") == Some(b)));
+                }
+                let mut look = Style::default();
+                looks.into_iter().rev().flatten().for_each(|rpr| docx_look(rpr, &mut look));
+                cx.word_styles.insert(attr(st, "styleId").unwrap_or("").to_string(), look);
+            }
             // (a style of the user's own that is a heading through its base or its outline level is read under a heading's name)
             let own: Vec<(String, u8)> = bases.keys().filter_map(|id| Some((id.clone(), inherited_heading(id, &bases, &cx.styles)?))).collect();
             for (id, level) in own {
@@ -1359,7 +1413,7 @@ pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
             }
         }
     }
-    if let Some(s) = zip_text(&mut cx.zip, "word/numbering.xml") {
+    if let Some(s) = zip_text(&mut cx.zip, &part("numbering")) {
         if let Ok(d) = xml(&s) {
             for a in d.descendants().filter(|n| is_el(*n, "abstractNum")) {
                 let aid = attr(a, "abstractNumId").unwrap_or("").to_string();
@@ -1400,13 +1454,13 @@ pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
     docx_body(body, &mut blocks, &mut cx);
     trim_code(&mut blocks);
     // what the model does not hold
-    if let Some(f) = zip_text(&mut cx.zip, "word/footnotes.xml") {
+    if let Some(f) = zip_text(&mut cx.zip, &part("footnotes")) {
         if let Ok(d) = xml(&f) {
             let real = d.descendants().any(|n| is_el(n, "footnote") && attr(n, "type").is_none() && n.descendants().any(|t| is_el(t, "t") && t.text().is_some_and(|x| !x.trim().is_empty())));
             cx.lost.footnotes |= real;
         }
     }
-    if let Some(f) = zip_text(&mut cx.zip, "word/endnotes.xml") {
+    if let Some(f) = zip_text(&mut cx.zip, &part("endnotes")) {
         if let Ok(d) = xml(&f) {
             let real = d.descendants().any(|n| is_el(n, "endnote") && attr(n, "type").is_none() && n.descendants().any(|t| is_el(t, "t") && t.text().is_some_and(|x| !x.trim().is_empty())));
             cx.lost.footnotes |= real;
@@ -1424,7 +1478,7 @@ pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
     if hf {
         cx.lost.other("headers and footers are not carried");
     }
-    if zip_text(&mut cx.zip, "word/comments.xml").is_some_and(|t| t.contains("<w:comment ")) {
+    if zip_text(&mut cx.zip, &part("comments")).is_some_and(|t| t.contains("<w:comment ")) {
         cx.lost.other("comments are not carried");
     }
     // the page the document was set on: the last section properties in the body carry its size, and Word
@@ -1474,9 +1528,9 @@ fn docx_children(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &
             "p" => docx_paragraph(n, out, lists, cx),
             "tbl" => {
                 close_lists(lists, 0, out);
-                if let Some(t) = docx_table(n, cx) {
-                    out.push(t);
-                }
+                let mut pictures = Vec::new();
+                out.extend(docx_table(n, &mut pictures, cx));
+                out.extend(pictures);
             }
             "sdt" => {
                 if let Some(c) = n.children().find(|c| is_el(*c, "sdtContent")) {
@@ -1607,6 +1661,26 @@ fn heading_level(style_id_lower: &str, name_lower: &str) -> Option<u8> {
     None
 }
 
+/// Changes `s` by the properties of a run or of a character style.
+fn docx_look(rpr: roxmltree::Node<'_, '_>, s: &mut Style) {
+    let on = |name: &str| rpr.children().find(|c| is_el(*c, name)).map(|c| !matches!(attr(c, "val"), Some("0" | "false" | "off")));
+    s.bold = on("b").unwrap_or(s.bold);
+    s.italic = on("i").unwrap_or(s.italic);
+    s.strike = on("strike").into_iter().chain(on("dstrike")).reduce(|a, b| a || b).unwrap_or(s.strike);
+    match rpr.children().find(|c| is_el(*c, "vertAlign")).and_then(|c| attr(c, "val")) {
+        Some("superscript") => s.level = Level::Above,
+        Some("subscript") => s.level = Level::Below,
+        Some("baseline") => s.level = Level::Line,
+        _ => {}
+    }
+    if let Some(f) = rpr.children().find(|c| is_el(*c, "rFonts")) {
+        let font = attr(f, "ascii").unwrap_or("").to_ascii_lowercase();
+        if font.contains("consolas") || font.contains("courier") || font.contains("mono") {
+            s.code = true;
+        }
+    }
+}
+
 fn docx_runs(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut DocxCx) {
     // a field's instruction, read as the runs go by (a HYPERLINK field carries a link too)
     let mut instr = String::new();
@@ -1622,21 +1696,12 @@ fn docx_runs(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Spa
                 }
                 if let Some(rpr) = n.children().find(|c| is_el(*c, "rPr")) {
                     let on = |name: &str| rpr.children().find(|c| is_el(*c, name)).is_some_and(|c| !matches!(attr(c, "val"), Some("0" | "false" | "off")));
-                    s.bold |= on("b");
-                    s.italic |= on("i");
-                    s.strike |= on("strike") || on("dstrike");
-                    match rpr.children().find(|c| is_el(*c, "vertAlign")).and_then(|c| attr(c, "val")) {
-                        Some("superscript") => s.level = Level::Above,
-                        Some("subscript") => s.level = Level::Below,
-                        _ => {}
-                    }
                     hidden = on("vanish");
-                    if let Some(f) = rpr.children().find(|c| is_el(*c, "rFonts")) {
-                        let font = attr(f, "ascii").unwrap_or("").to_ascii_lowercase();
-                        if font.contains("consolas") || font.contains("courier") || font.contains("mono") {
-                            s.code = true;
-                        }
+                    let named = rpr.children().find(|c| is_el(*c, "rStyle")).and_then(|c| attr(c, "val")).and_then(|id| cx.word_styles.get(id));
+                    if let Some(look) = named {
+                        s = Style { link: s.link, ..look.clone() };
                     }
+                    docx_look(rpr, &mut s);
                 }
                 for c in n.children().filter(|c| c.is_element()) {
                     match c.tag_name().name() {
@@ -1781,8 +1846,7 @@ fn docx_picture(drawing: roxmltree::Node<'_, '_>, images: &mut Vec<Image>, cx: &
                 cx.lost.remote_pictures += 1;
                 continue;
             }
-            let path = resolve_in_zip("word/document.xml", &target);
-            match zip_read(&mut cx.zip, &path).and_then(|b| image_from_bytes(b, alt)) {
+            match zip_read(&mut cx.zip, &target).and_then(|b| image_from_bytes(b, alt)) {
                 Some(img) => images.push(img),
                 None => cx.lost.pictures += 1,
             }
@@ -1810,7 +1874,7 @@ fn docx_parts<'a, 'i>(parent: roxmltree::Node<'a, 'i>, name: &str, out: &mut Vec
     }
 }
 
-fn docx_table(tbl: roxmltree::Node<'_, '_>, cx: &mut DocxCx) -> Option<Block> {
+fn docx_table(tbl: roxmltree::Node<'_, '_>, pictures: &mut Vec<Block>, cx: &mut DocxCx) -> Option<Block> {
     let mut rows = Vec::new();
     let mut header = false;
     let mut trs = Vec::new();
@@ -1830,7 +1894,7 @@ fn docx_table(tbl: roxmltree::Node<'_, '_>, cx: &mut DocxCx) -> Option<Block> {
             let mut lists = Vec::new();
             docx_children(tc, &mut blocks, &mut lists, cx);
             close_lists(&mut lists, 0, &mut blocks);
-            cells.push(tidy_spans(flatten(blocks)));
+            cells.push(tidy_spans(flatten(blocks, pictures)));
             // (a cell over several columns: the ones after it stay in theirs)
             let span = tc.children().find(|c| is_el(*c, "tcPr")).and_then(|p| p.children().find(|c| is_el(*c, "gridSpan"))).and_then(|c| attr(c, "val"));
             let more = span.and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_SPAN) - 1;
@@ -1913,8 +1977,10 @@ pub fn epub(bytes: &[u8]) -> anyhow::Result<Document> {
 
 struct OdtCx {
     zip: Zip,
-    /// text style name → (bold, italic, code)
-    text_styles: HashMap<String, (bool, bool, bool, bool, Level)>,
+    /// text style name → (bold, italic, code, crossed out, level); `None` for what the style does not say
+    text_styles: HashMap<String, (Option<bool>, Option<bool>, bool, Option<bool>, Level)>,
+    /// The paragraph styles that stand for what was set by hand on a whole paragraph
+    own_styles: std::collections::HashSet<String>,
     /// paragraph style names that are code
     code_styles: Vec<String>,
     /// (list style name, level from 1) → ordered
@@ -1927,7 +1993,7 @@ struct OdtCx {
 
 pub fn odt(bytes: &[u8]) -> anyhow::Result<Document> {
     let zip = open_zip(bytes)?;
-    let mut cx = OdtCx { zip, text_styles: HashMap::new(), code_styles: Vec::new(), list_styles: HashMap::new(), list_starts: HashMap::new(), list_next: HashMap::new(), lost: Lost::default() };
+    let mut cx = OdtCx { zip, text_styles: HashMap::new(), own_styles: Default::default(), code_styles: Vec::new(), list_styles: HashMap::new(), list_starts: HashMap::new(), list_next: HashMap::new(), lost: Lost::default() };
     let content = zip_text(&mut cx.zip, "content.xml").context("this is not an OpenDocument text (content.xml is missing)")?;
     if zip_text(&mut cx.zip, "META-INF/manifest.xml").is_some_and(|m| m.contains("manifest:encryption-data")) {
         bail!("the document is protected with a password");
@@ -1938,14 +2004,14 @@ pub fn odt(bytes: &[u8]) -> anyhow::Result<Document> {
     if let Some(s) = zip_text(&mut cx.zip, "styles.xml") {
         style_docs.push(s);
     }
-    for text in &style_docs {
+    for (part, text) in style_docs.iter().enumerate() {
         let Ok(d) = xml(text) else { continue };
         for st in d.descendants().filter(|n| is_el(*n, "style")) {
             let name = attr(st, "name").unwrap_or("").to_string();
             let props = st.children().find(|c| is_el(*c, "text-properties"));
-            let bold = props.and_then(|p| attr(p, "font-weight")).is_some_and(|v| v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600));
-            let italic = props.and_then(|p| attr(p, "font-style")).is_some_and(|v| v == "italic" || v == "oblique");
-            let strike = props.and_then(|p| attr(p, "text-line-through-style")).is_some_and(|v| v != "none");
+            let bold = props.and_then(|p| attr(p, "font-weight")).map(|v| v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600));
+            let italic = props.and_then(|p| attr(p, "font-style")).map(|v| v == "italic" || v == "oblique");
+            let strike = props.and_then(|p| attr(p, "text-line-through-style")).map(|v| v != "none");
             // (`super 58%`, `sub 58%`, or how far as a percentage: `33% 58%`, `-33% 58%`, and `0% 100%` for on the line)
             let level = match props.and_then(|p| attr(p, "text-position")).and_then(|v| v.split_whitespace().next()) {
                 Some("super") => Level::Above,
@@ -1962,6 +2028,10 @@ pub fn odt(bytes: &[u8]) -> anyhow::Result<Document> {
             let lname = name.to_ascii_lowercase();
             if attr(st, "family") == Some("paragraph") && (code || lname.contains("preformatted") || lname.contains("source")) {
                 cx.code_styles.push(name.clone());
+            }
+            // (those of content.xml are made by hand, the named ones are in styles.xml)
+            if part == 0 && attr(st, "family") == Some("paragraph") {
+                cx.own_styles.insert(name.clone());
             }
             cx.text_styles.insert(name, (bold, italic, code, strike, level));
         }
@@ -2013,7 +2083,9 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
             "p" => {
                 let mut spans = Vec::new();
                 let mut images = Vec::new();
-                odt_inline(n, &Style::default(), &mut spans, &mut images, cx);
+                // (LibreOffice writes a paragraph that is bold from end to end as a bold paragraph, with no span in it: issue #8592)
+                let own = attr(n, "style-name").filter(|s| cx.own_styles.contains(*s));
+                odt_inline(n, &odt_style(&Style::default(), own, cx), &mut spans, &mut images, cx);
                 let code_line = spans_code(&spans);
                 let spans = tidy_spans(spans);
                 let code = attr(n, "style-name").is_some_and(|s| cx.code_styles.iter().any(|c| c == s));
@@ -2057,6 +2129,7 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
                 }
             }
             "table" => {
+                let mut pictures = Vec::new();
                 let mut rows = Vec::new();
                 for tr in n.descendants().filter(|c| is_el(*c, "table-row")) {
                     // (rows of a table inside a cell are read with that cell, not twice: a row belongs to its nearest table)
@@ -2074,7 +2147,7 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
                         }
                         let mut inner = Vec::new();
                         odt_blocks(tc, &mut inner, None, cx);
-                        cells.push(tidy_spans(flatten(inner)));
+                        cells.push(tidy_spans(flatten(inner, &mut pictures)));
                     }
                     if !cells.is_empty() {
                         rows.push(cells);
@@ -2084,6 +2157,7 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
                 if !rows.is_empty() {
                     out.push(Block::Table { rows, header });
                 }
+                out.extend(pictures);
             }
             // (a picture or a text box anchored to the page stands here, in no paragraph)
             "frame" if n.children().any(|c| is_el(c, "image")) => {
@@ -2095,6 +2169,22 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
             _ => {}
         }
     }
+}
+
+/// `style` with what the text style `name` changes in it.
+fn odt_style(style: &Style, name: Option<&str>, cx: &OdtCx) -> Style {
+    let mut s = style.clone();
+    if let Some(&(b, i, c, x, level)) = name.and_then(|name| cx.text_styles.get(name)) {
+        // (a word in a bold paragraph can be one that is not bold)
+        s.bold = b.unwrap_or(s.bold);
+        s.italic = i.unwrap_or(s.italic);
+        s.code |= c;
+        s.strike = x.unwrap_or(s.strike);
+        if level != Level::Line {
+            s.level = level;
+        }
+    }
+    s
 }
 
 fn odt_inline(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut OdtCx) {
@@ -2110,16 +2200,7 @@ fn odt_inline(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Sp
         }
         match n.tag_name().name() {
             "span" => {
-                let mut s = style.clone();
-                if let Some(&(b, i, c, x, level)) = attr(n, "style-name").and_then(|name| cx.text_styles.get(name)) {
-                    s.bold |= b;
-                    s.italic |= i;
-                    s.code |= c;
-                    s.strike |= x;
-                    if level != Level::Line {
-                        s.level = level;
-                    }
-                }
+                let s = odt_style(style, attr(n, "style-name"), cx);
                 odt_inline(n, &s, spans, images, cx);
             }
             "a" => {
@@ -2176,6 +2257,32 @@ mod tests {
     }
 
     #[test]
+    fn a_word_file_whose_text_has_another_file_name_is_read_with_its_styles_and_pictures() {
+        use std::io::Write as _;
+        let mut png = Cursor::new(Vec::new());
+        image::RgbaImage::new(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let kinds = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rel = |id: &str, kind: &str, target: &str| format!("<Relationship Id=\"{id}\" Type=\"{kinds}/{kind}\" Target=\"{target}\"/>");
+        let rels = |all: String| format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{all}</Relationships>");
+        let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        let picture = "<w:p><w:r><w:drawing><a:blip xmlns:a=\"a\" xmlns:r=\"r\" r:embed=\"rId2\"/></w:drawing></w:r></w:p>";
+        for (main, styles) in [("word/document2.xml", "styles2.xml"), ("word/document.xml", "styles.xml")] {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let mut put = |name: &str, bytes: &[u8]| {
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(bytes).unwrap();
+            };
+            put("_rels/.rels", rels(rel("rId1", "officeDocument", &format!("/{main}"))).as_bytes());
+            put(&main.replace("word/", "word/_rels/").replace(".xml", ".xml.rels"), rels(rel("rId1", "styles", styles) + &rel("rId2", "image", "media/a.png")).as_bytes());
+            put(&format!("word/{styles}"), format!("<w:styles {w}><w:style w:type=\"paragraph\" w:styleId=\"a1\"><w:name w:val=\"heading 2\"/></w:style></w:styles>").as_bytes());
+            put("word/media/a.png", png.get_ref());
+            put(main, format!("<w:document {w}><w:body><w:p><w:pPr><w:pStyle w:val=\"a1\"/></w:pPr><w:r><w:t>Plan</w:t></w:r></w:p>{picture}</w:body></w:document>").as_bytes());
+            let d = docx(&z.finish().unwrap().into_inner()).unwrap();
+            assert!(matches!(&d.blocks[..], [Block::Heading(2, s), Block::Image(i)] if spans_text(s) == "Plan" && i.width == 3), "{main}: {:?}", d.blocks);
+        }
+    }
+
+    #[test]
     fn hidden_text_of_a_word_file_stays_hidden() {
         use std::io::Write as _;
         let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -2207,6 +2314,30 @@ mod tests {
     }
 
     #[test]
+    fn words_given_the_strong_or_emphasis_style_in_word_stay_bold_or_italic() {
+        use std::io::Write as _;
+        let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        let style = |id: &str, base: &str, look: &str| format!("<w:style w:type=\"character\" w:styleId=\"{id}\"><w:basedOn w:val=\"{base}\"/><w:rPr>{look}</w:rPr></w:style>");
+        let styles = [
+            style("Strong", "DefaultParagraphFont", "<w:b/><w:bCs/>"),
+            style("Emphasis", "DefaultParagraphFont", "<w:i/>"),
+            style("Loud", "Strong", "<w:i/>"),
+            style("Code", "DefaultParagraphFont", "<w:rFonts w:ascii=\"Consolas\"/>"),
+        ]
+        .concat();
+        let run = |id: &str, more: &str, text: &str| format!("<w:r><w:rPr><w:rStyle w:val=\"{id}\"/>{more}</w:rPr><w:t>{text}</w:t></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>");
+        let runs = [run("Strong", "", "strong"), run("Emphasis", "", "slanted"), run("Loud", "", "both"), run("Code", "", "code"), run("Strong", "<w:b w:val=\"0\"/>", "plain")].concat();
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/styles.xml", o).unwrap();
+        write!(z, "<w:styles {w}>{styles}</w:styles>").unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        write!(z, "<w:document {w}><w:body><w:p>{runs}</w:p></w:body></w:document>").unwrap();
+        let d = docx(&z.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(crate::doc_write::markdown(&d, &mut Vec::new()), "**strong** *slanted* ***both*** `code` plain\n");
+    }
+
+    #[test]
     fn the_equations_of_a_word_file_are_read_where_they_stand() {
         use std::io::Write as _;
         let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -2228,6 +2359,30 @@ mod tests {
         let text = crate::doc_write::txt(&d, &mut Vec::new());
         assert_eq!(text, "so E=mc² holds\n\nE=mc²\nE=mc²\n\nover\nE=mc²\nunder\n\na\nE=mc²\nb\n\nE=mc²\n");
         assert!(matches!(&d.blocks[0], Block::Para(s) if s[1].text == "2" && s[1].level == Level::Above), "{:?}", d.blocks);
+    }
+
+    /// The styles and paragraphs are as LibreOffice writes them.
+    #[test]
+    fn a_paragraph_of_an_odt_file_that_is_bold_from_end_to_end_stays_bold() {
+        use std::io::Write as _;
+        let ns = "xmlns:o=\"o\" xmlns:s=\"s\" xmlns:t=\"t\" xmlns:f=\"f\"";
+        let style = |family: &str, name: &str, props: &str| format!("<s:style s:name=\"{name}\" s:family=\"{family}\"><s:text-properties {props}/></s:style>");
+        let own = [
+            style("paragraph", "P1", "f:font-weight=\"bold\""),
+            style("paragraph", "P2", "f:font-style=\"italic\""),
+            style("paragraph", "P3", "s:text-line-through-style=\"solid\""),
+            style("text", "T1", "f:font-weight=\"normal\""),
+        ]
+        .concat();
+        let text = "<t:p t:style-name=\"P1\">all <t:span t:style-name=\"T1\">but this</t:span></t:p><t:p t:style-name=\"P2\">slanted</t:p><t:p t:style-name=\"P3\">struck</t:p><t:p t:style-name=\"Named\">plain</t:p>";
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("content.xml", o).unwrap();
+        write!(z, "<o:c {ns}><o:automatic-styles>{own}</o:automatic-styles><o:body><o:text>{text}</o:text></o:body></o:c>").unwrap();
+        z.start_file("styles.xml", o).unwrap();
+        write!(z, "<o:s {ns}><o:styles>{}</o:styles></o:s>", style("paragraph", "Named", "f:font-weight=\"bold\"")).unwrap();
+        let d = odt(&z.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(crate::doc_write::markdown(&d, &mut Vec::new()), "**all** but this\n\n*slanted*\n\n~~struck~~\n\nplain\n");
     }
 
     /// A picture's title and description describe it: they are not words of the paragraph. A title field is.
@@ -2283,6 +2438,24 @@ mod tests {
         assert!(inside.contains("Monday") && inside.contains("nine to five"), "the inner table reads {inside:?}");
     }
 
+    /// Issue #8545: only a picture alone in its line was kept.
+    #[test]
+    fn pictures_a_markdown_file_writes_as_img_tags_in_a_line_are_kept() {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbaImage::new(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let src = format!("data:image/png;base64,{}", base64_encode(png.get_ref()));
+        let text = format!("See <img src=\"{src}\" alt=\"one\" width=\"9\"> here.\n\n<a href=\"a.html\"><img src='{src}' alt='two'/></a> <IMG alt=\"three\" src=\"{src}\">\n\n<img src=\"https://example.com/b.svg\" alt=\"four\"> <img src=\"https://example.com/c.svg\">\n\n| a |\n|---|\n| <img src=\"{src}\" alt=\"five\"> |\n");
+        let d = markdown(&text, None);
+        let seen: Vec<String> = d.blocks.iter().map(|b| match b {
+            Block::Image(i) => format!("picture {}", i.alt),
+            Block::Para(s) => spans_text(s),
+            Block::Table { rows, .. } => spans_text(&rows[1][0]),
+            other => format!("{other:?}"),
+        }).collect();
+        assert_eq!(seen, ["See", "picture one", "here.", "picture two", "picture three", "[four]", "[five]"]);
+        assert_eq!(d.notes, ["2 picture(s) that live on the web were not downloaded"]);
+    }
+
     #[test]
     fn a_short_quote_of_a_web_page_has_its_marks() {
         let d = html("<p>He said <q>come <b>in</b></q>.", None);
@@ -2294,6 +2467,41 @@ mod tests {
         let d = html("<p><a href=page.html\">Home</a></p><p>second</p><p>third</p>", None);
         let text: Vec<String> = d.blocks.iter().map(|b| match b { Block::Para(s) => spans_text(s), other => format!("{other:?}") }).collect();
         assert_eq!(text, ["Home", "second", "third"]);
+    }
+
+    /// Issue #8552: a cell holds words only, so the pictures of a table stand below it, in their order.
+    #[test]
+    fn pictures_in_the_cells_of_a_table_are_kept() {
+        use std::io::Write as _;
+        let png = |width: u32| {
+            let mut png = Cursor::new(Vec::new());
+            image::RgbaImage::new(width, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        let zipped = |parts: &[(&str, &[u8])]| {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, data) in parts {
+                z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap().into_inner()
+        };
+        let img = |width: u32| format!("<img src=\"data:image/png;base64,{}\">", base64_encode(&png(width)));
+        // (one alone, one in a list, one in a table inside the cell)
+        let page = html(&format!("<table><tr><td>{}</td><td>front</td></tr><tr><td><ul><li>{} side</ul></td><td><table><tr><td>{}</td></tr></table></td></tr></table><p>end", img(3), img(4), img(5)), None);
+        let word_cell = |x: &str| format!("<w:tc><w:p>{x}</w:p></w:tc>");
+        let drawing = |id: &str| format!("<w:r><w:drawing><a:blip r:embed=\"{id}\"/></w:drawing></w:r>");
+        let word = format!("<w:document xmlns:w=\"w\" xmlns:a=\"a\" xmlns:r=\"r\"><w:body><w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p><w:r><w:t>end</w:t></w:r></w:p></w:body></w:document>", word_cell(&drawing("i3")), word_cell("<w:r><w:t>front</w:t></w:r>"), word_cell(&drawing("i4")), word_cell(&drawing("i5")));
+        let rels = "<Relationships><Relationship Id=\"i3\" Target=\"3.png\"/><Relationship Id=\"i4\" Target=\"4.png\"/><Relationship Id=\"i5\" Target=\"5.png\"/></Relationships>";
+        let docx = docx(&zipped(&[("word/document.xml", word.as_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/3.png", &png(3)), ("word/4.png", &png(4)), ("word/5.png", &png(5))])).unwrap();
+        let odt_cell = |x: &str| format!("<b:table-cell><t:p>{x}</t:p></b:table-cell>");
+        let frame = |n: u32| format!("<d:frame><d:image x:href=\"{n}.png\"/></d:frame>");
+        let text = format!("<o:c xmlns:o=\"o\" xmlns:t=\"t\" xmlns:b=\"b\" xmlns:d=\"d\" xmlns:x=\"x\"><o:text><b:table><b:table-row>{}{}</b:table-row><b:table-row>{}{}</b:table-row></b:table><t:p>end</t:p></o:text></o:c>", odt_cell(&frame(3)), odt_cell("front"), odt_cell(&frame(4)), odt_cell(&frame(5)));
+        let odt = odt(&zipped(&[("content.xml", text.as_bytes()), ("3.png", &png(3)), ("4.png", &png(4)), ("5.png", &png(5))])).unwrap();
+        for d in [page, docx, odt] {
+            let [Block::Table { rows, .. }, Block::Image(a), Block::Image(b), Block::Image(c), Block::Para(end)] = &d.blocks[..] else { panic!("{:?}", d.blocks) };
+            assert_eq!((a.width, b.width, c.width, spans_text(&rows[0][1]).as_str(), spans_text(end).as_str()), (3, 4, 5, "front", "end"));
+        }
     }
 
     #[test]
