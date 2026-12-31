@@ -1,10 +1,11 @@
 //! Linux compositors can leave the frame and resizing to the application.
 
 use gpui::{
-    Bounds, ContentMask, CursorStyle, Div, Edges, Hsla, InteractiveElement, MouseButton,
-    ParentElement, Pixels, ResizeEdge, Styled, Tiling, Window, canvas, div, point, px,
+    Bounds, ContentMask, Div, Edges, Hsla, ParentElement, Pixels, Styled, Tiling, Window,
+    canvas, div, point, px,
 };
-use crate::tokens::{BORDER, frame::{INSET, RESIZE, shadow}};
+use super::edges::resizable;
+use crate::tokens::{BORDER, RESIZE, frame::{INSET, shadow}};
 
 fn margins(tiled: Tiling, width: Pixels) -> Edges<Pixels> {
     let side = |fixed| if fixed { px(0.) } else { width };
@@ -24,37 +25,6 @@ pub(super) fn content(surface: Bounds<Pixels>, tiled: Tiling) -> Bounds<Pixels> 
 // of `handles`. The rest of the shadow belongs to what is behind it.
 pub(super) fn input(surface: Bounds<Pixels>, tiled: Tiling) -> Bounds<Pixels> {
     surface.extend(margins(tiled, RESIZE - INSET))
-}
-
-// A line for each free side and a point for each free corner. Expand them
-// equally in both directions so the cursor and the click use the same band.
-fn handles(bounds: Bounds<Pixels>, tiled: Tiling) -> [Option<(ResizeEdge, Bounds<Pixels>)>; 8] {
-    use ResizeEdge::*;
-    let tl = bounds.origin;
-    let tr = point(bounds.right(), bounds.top());
-    let bl = point(bounds.left(), bounds.bottom());
-    let br = point(bounds.right(), bounds.bottom());
-    let band = |edge, start, end| (edge, Bounds::from_corners(start, end).dilate(RESIZE));
-    [
-        (!tiled.top).then(|| band(Top, tl, tr)),
-        (!tiled.bottom).then(|| band(Bottom, bl, br)),
-        (!tiled.left).then(|| band(Left, tl, bl)),
-        (!tiled.right).then(|| band(Right, tr, br)),
-        (!tiled.top && !tiled.left).then(|| band(TopLeft, tl, tl)),
-        (!tiled.top && !tiled.right).then(|| band(TopRight, tr, tr)),
-        (!tiled.bottom && !tiled.left).then(|| band(BottomLeft, bl, bl)),
-        (!tiled.bottom && !tiled.right).then(|| band(BottomRight, br, br)),
-    ]
-}
-
-fn cursor(edge: ResizeEdge) -> CursorStyle {
-    use ResizeEdge::*;
-    match edge {
-        Left | Right => CursorStyle::ResizeLeftRight,
-        Top | Bottom => CursorStyle::ResizeUpDown,
-        TopLeft | BottomRight => CursorStyle::ResizeUpLeftDownRight,
-        TopRight | BottomLeft => CursorStyle::ResizeUpRightDownLeft,
-    }
 }
 
 // Clip the shadow to the four strips outside the window. A shadow behind
@@ -87,11 +57,7 @@ pub(super) fn client(surface: Div, tiled: Tiling, border: Hsla, window: &mut Win
     let resize = window.is_resizable();
     let frame = Bounds::from_corners(point(gap.left, gap.top),
         point(window.viewport_size().width - gap.right, window.viewport_size().height - gap.bottom));
-    let decoration = canvas(move |_, window, _| {
-        resize.then(|| handles(frame, tiled).map(|zone| zone.map(|(edge, rect)| {
-            (cursor(edge), window.insert_hitbox(rect, Default::default()))
-        })))
-    }, move |outer, hits, window, _| {
+    let decoration = canvas(|_, _, _| {}, move |outer, _, window, _| {
         if !tiled.is_tiled() {
             let layers = shadow(window.is_window_active());
             for bounds in strips(outer, frame) {
@@ -100,28 +66,16 @@ pub(super) fn client(surface: Div, tiled: Tiling, border: Hsla, window: &mut Win
                 });
             }
         }
-        if let Some(hits) = hits {
-            for (style, hit) in hits.into_iter().flatten() {
-                window.set_cursor_style(style, &hit);
-            }
-        }
     }).absolute().inset_0();
     let root = root.child(decoration);
-    if !resize { return root; }
-    root.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-        // Corners take precedence over both of their sides.
-        if let Some((edge, _)) = handles(frame, tiled).into_iter().rev().flatten().find(|(_, r)| r.contains(&event.position)) {
-            cx.stop_active_drag(window);
-            cx.stop_propagation();
-            window.start_window_resize(edge);
-        }
-    })
+    if resize { resizable(root, frame, tiled) } else { root }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use crate::root::edges::handles;
+    use gpui::{ResizeEdge, size};
 
     #[test]
     fn tiled_sides_lose_their_gap_border_and_corner_handles() {

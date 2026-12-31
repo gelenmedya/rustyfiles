@@ -7,8 +7,11 @@ use gpui::{
 };
 use crate::{Theme, wheel_pan};
 
+mod edges;
 #[cfg(any(target_os = "linux", test))]
 mod frame;
+
+pub use edges::resize_edges;
 
 gpui::actions!(rf_root, [NextStop, PreviousStop]);
 const CONTEXT: &str = "RfRoot";

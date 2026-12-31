@@ -1157,7 +1157,7 @@ pub struct Workspace {
     quick_jump: Option<Entity<crate::quick_jump::QuickJump>>,
     quick_jump_return_to_name: bool,
     bulk: Option<Entity<crate::bulk_rename::BulkRename>>,
-    /// The bulk rename page's own window, when this window shows glass (`bulk_rename::open`).
+    /// The bulk rename page's own window (`bulk_rename::open`; none on Linux).
     bulk_window: Option<AnyWindowHandle>,
     /// Last window title / session snapshot we pushed (avoid redundant work every frame).
     last_title: String,

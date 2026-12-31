@@ -46,6 +46,21 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
     }
 }
 
+/// Shows a window made with `show: false` and gives it the keyboard. A hidden window draws its first frame as it is shown, before it is
+/// on the screen, but only while the app is free. Where a window is made it is not, and the window stood there as an outline or an empty
+/// box for a few frames. Cloaked meanwhile, not even one empty frame gets through.
+pub(crate) fn show_drawn(window: &Window, cx: &mut App) {
+    let (hwnd, handle) = (hwnd_of(window), window.window_handle());
+    cx.spawn(async move |cx| {
+        if handle.update(cx, |_, _, _| ()).is_ok() {
+            rf_win::window::set_cloaked(hwnd, true);
+            rf_win::window::bring_to_front(hwnd);
+            rf_win::window::set_cloaked(hwnd, false);
+        }
+    })
+    .detach();
+}
+
 pub struct LookWindow {
     pub(crate) path: PathBuf,
     /// The second file when two are compared (`path` is then the left one).

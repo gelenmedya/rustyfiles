@@ -926,6 +926,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("window", None, Bookkeeping),
     p("window_display", None, Bookkeeping),
     p("props_size", None, Bookkeeping),
+    p("bulk_rename_size", None, Bookkeeping),
     // (Settings' own memory, design 1.14 since M26: the last changes the Overview offers to undo, and the page it opens on)
     p("settings_recent", None, Bookkeeping),
     p("settings_page", None, Bookkeeping),

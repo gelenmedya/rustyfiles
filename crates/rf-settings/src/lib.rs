@@ -1504,6 +1504,9 @@ pub struct Settings {
     /// The Properties window's size (logical px) as the user last left it; `None`: the default size (`properties_view::DEFAULT_SIZE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub props_size: Option<[f32; 2]>,
+    /// The Bulk rename window's size (logical px) as the user last left it (issue 7765); `None`: the default size (`bulk_rename::CARD_W`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk_rename_size: Option<[f32; 2]>,
     /// The icon file of rustyfiles' own shortcuts (Start menu, desktop, taskbar pin); `None`: the program's own (`rf_win::app_icon`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_icon: Option<String>,
@@ -3400,6 +3403,7 @@ impl Default for Settings {
             sound_waves: false,
             sound_hover_play: false,
             props_size: None,
+            bulk_rename_size: None,
             app_icon: None,
             backdrop: BackdropPref::Mica,
             solid_cleartype: false,

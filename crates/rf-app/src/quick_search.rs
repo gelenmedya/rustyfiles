@@ -1761,18 +1761,7 @@ pub fn toggle(cx: &mut App) {
         rf_win::dock::searchmark::mark(hwnd);
         // summoned from another app: take the keyboard (the hotkey press allows it)
         if drawn_first {
-            // A hidden window draws its first frame as it is shown, before it is on the screen, but only while the app is free. From
-            // here it is not, and the window stood there as an outline or an empty box for a few frames. Cloaked meanwhile, not even
-            // one empty frame gets through.
-            let handle = window.window_handle();
-            cx.spawn(async move |cx| {
-                if handle.update(cx, |_, _, _| ()).is_ok() {
-                    rf_win::window::set_cloaked(hwnd, true);
-                    rf_win::window::bring_to_front(hwnd);
-                    rf_win::window::set_cloaked(hwnd, false);
-                }
-            })
-            .detach();
+            crate::look::window::show_drawn(window, cx);
         } else if !test {
             rf_win::window::bring_to_front(hwnd);
         }

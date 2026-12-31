@@ -23,13 +23,14 @@ pub mod space {
 }
 
 pub const BORDER: Pixels = px(1.);
+/// How far a handle that resizes a window reaches to each side of its line.
+pub(crate) const RESIZE: Pixels = px(4.);
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod frame {
     use gpui::{BoxShadow, Pixels, hsla, px};
 
     pub const INSET: Pixels = px(20.);
-    pub const RESIZE: Pixels = px(4.);
 
     pub fn shadow(active: bool) -> [BoxShadow; 2] {
         let shade = hsla(0., 0., 0., if active { 0.18 } else { 0.126 });

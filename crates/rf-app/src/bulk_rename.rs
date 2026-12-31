@@ -3,9 +3,8 @@
 //! Apply is disabled while any conflict exists. Renames run on a background thread using a
 //! swap-safe two-phase scheme (`rf_core::rename::plan`).
 //!
-//! [`open`] makes it, over a window; subscribe to [`BulkRenameEvent::Close`]. Without glass the view is only the 720x520 card and the
-//! caller lays it over its window. On HyperGlass it is a window of its own, as the dialogs of `prompt.rs` are: glass lies behind a
-//! whole window, so a card drawn inside one can only be a plain card.
+//! [`open`] makes it, over a window; subscribe to [`BulkRenameEvent::Close`]. On Windows it is a window of its own, which can be moved
+//! off the one under it and made wider than it (issue 7765). On Linux the view is only a card and the caller lays it over its window.
 #![allow(dead_code)]
 
 use crate::t;
@@ -75,11 +74,41 @@ const CARD_H: f32 = 520.;
 const ROW_ROOM: f32 = 140.;
 /// What stays free beside the page.
 const CARD_MARGIN: f32 = 48.;
+/// The least size its window can be given.
+const MIN_SIZE: [f32; 2] = [600., 400.];
 
 /// The page's width when the longest name is `name_w` wide and `free` is there for it: both names of a row are read whole when they
 /// fit (issue 7765), and it is never narrower than [`CARD_W`].
 fn card_width(name_w: f32, free: f32) -> f32 {
-    (2. * name_w + ROW_ROOM).ceil().min(free - CARD_MARGIN).max(CARD_W)
+    width_needed(name_w).min(free - CARD_MARGIN).max(CARD_W)
+}
+
+fn width_needed(name_w: f32) -> f32 {
+    (2. * name_w + ROW_ROOM).ceil()
+}
+
+/// The size its window opens at on a screen with `free` room: the one it was given by hand (`kept`), wider when the names need it.
+fn opening_size(kept: Option<[f32; 2]>, name_w: f32, free: [f32; 2]) -> [f32; 2] {
+    let [w, h] = kept.unwrap_or([CARD_W, CARD_H]);
+    let fit = |want: f32, i: usize| want.min(free[i] - CARD_MARGIN).max(MIN_SIZE[i]);
+    [fit(w.max(width_needed(name_w)), 0), fit(h, 1)]
+}
+
+/// How far a window was resized between two reports of its scale and size. The size also changes with the scale of the screen it is
+/// moved to: that is no resize.
+fn resized_by(last: (f32, [f32; 2]), now: (f32, [f32; 2])) -> [f32; 2] {
+    if now.0 == last.0 { [0, 1].map(|i| now.1[i] - last.1[i]) } else { [0.; 2] }
+}
+
+/// The size to keep for a window that opened at `opened` and was made `grown` larger. A side that was not dragged keeps its earlier
+/// value, so the width long names asked for, or a small screen's limit, does not become the user's own.
+fn size_to_keep(kept: Option<[f32; 2]>, opened: [f32; 2], grown: [f32; 2]) -> Option<[f32; 2]> {
+    let dragged = grown.map(|by| by.round() != 0.);
+    if dragged == [false, false] {
+        return kept;
+    }
+    let before = kept.unwrap_or([CARD_W, CARD_H]);
+    Some([0, 1].map(|i| if dragged[i] { (opened[i] + grown[i]).round() } else { before[i] }))
 }
 
 /// The width of the longest of `names` in the list. Only the few with the most letters are measured: a selection can hold thousands.
@@ -125,6 +154,8 @@ pub struct BulkRename {
     _task: Option<Task<()>>,
     /// The popup material it stands on when it is a window of its own (`None`: the card inside the caller's window).
     surface: Option<rf_ui::look::Popup>,
+    /// How much larger that window was made by hand.
+    grown: [f32; 2],
     glass: Option<crate::glass_watch::PopupGlass>,
     _glass_watch: Option<Task<()>>,
     /// Keeps Escape working when a tab has no text input (e.g. Letter case) — issue 6790.
@@ -145,12 +176,11 @@ pub(crate) fn can_bulk_rename(paths: &[PathBuf]) -> bool {
         && paths.iter().all(|p| p.parent() == Some(dir))
 }
 
-/// Opens the page for `paths` over `window`: as a window of its own on the same glass when `window` shows HyperGlass (its handle comes
-/// back too, and the caller only dims itself), else as a card for the caller to lay over itself.
+/// Opens the page for `paths` over `window`: on Windows as a window of its own (its handle comes back too, and the caller only dims
+/// itself), else as a card for the caller to lay over itself.
 pub fn open(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> (Entity<BulkRename>, Option<AnyWindowHandle>) {
-    let owner_hwnd = crate::look::window::hwnd_of(window);
-    if crate::settings::glass_available() && crate::glass::shown(owner_hwnd) {
-        match open_windowed(paths.clone(), owner_hwnd, window, cx) {
+    if cfg!(windows) {
+        match open_windowed(paths.clone(), window, cx) {
             Ok((view, handle)) => return (view, Some(handle)),
             Err(e) => log::warn!("bulk rename window: {e:#}"),
         }
@@ -158,22 +188,28 @@ pub fn open(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> (Entity<B
     (cx.new(|cx| BulkRename::new(paths, window, cx)), None)
 }
 
-fn open_windowed(paths: Vec<PathBuf>, owner_hwnd: isize, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<BulkRename>, AnyWindowHandle)> {
+fn open_windowed(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<BulkRename>, AnyWindowHandle)> {
+    let owner_hwnd = crate::look::window::hwnd_of(window);
     let names: Vec<String> = paths.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
-    let free = window.display(cx).map_or(window.bounds().size.width, |d| d.visible_bounds().size.width);
-    let width = card_width(longest_name(&names, window, cx), free.into());
-    let origin = crate::prompt::origin_in_sight(width, CARD_H, window, cx);
+    let free = window.display(cx).map_or(window.bounds().size, |d| d.visible_bounds().size);
+    let kept = cx.global::<crate::settings::Settings>().bulk_rename_size;
+    let opened = opening_size(kept, longest_name(&names, window, cx), [free.width.into(), free.height.into()]);
+    let origin = crate::prompt::origin_in_sight(opened[0], opened[1], window, cx);
     let dark = Palette::for_window(window).dark;
-    let surface = theme::popup(cx, true, false);
+    // (without glass the plain card, as the dialogs of `prompt.rs`)
+    let glass = crate::settings::glass_available() && crate::glass::shown(owner_hwnd);
+    let surface = theme::popup(cx, glass, !glass);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(CARD_H))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(opened[0]), px(opened[1]))))),
+        window_min_size: Some(size(px(MIN_SIZE[0]), px(MIN_SIZE[1]))),
         display_id: window.display(cx).map(|d| d.id()),
         titlebar: None,
         focus: true,
-        show: true,
+        // (the glass needs a window on the screen to start behind)
+        show: surface.glass(),
         kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
+        is_movable: true,
+        is_resizable: true,
         is_minimizable: false,
         window_background: surface.background(false),
         ..Default::default()
@@ -182,6 +218,8 @@ fn open_windowed(paths: Vec<PathBuf>, owner_hwnd: isize, window: &mut Window, cx
         let hwnd = theme::style_popup(w, cx, dark, false);
         rf_win::window::set_owner(hwnd, owner_hwnd);
         crate::glass::keep_out_of_capture(hwnd);
+        // (GPUI puts every popup over all programs; one that can be moved aside must not stay over the program worked in meanwhile)
+        let _ = rf_win::window::set_topmost(hwnd, rf_win::window::is_topmost(owner_hwnd));
         let view = cx.new(|cx| {
             let mut v = BulkRename::new(paths, w, cx);
             v.surface = Some(surface);
@@ -189,6 +227,25 @@ fn open_windowed(paths: Vec<PathBuf>, owner_hwnd: isize, window: &mut Window, cx
                 v.glass = Some(crate::glass_watch::PopupGlass::start_panel(hwnd, dark));
                 v._glass_watch = Some(crate::glass_watch::watch(cx, |b: &mut BulkRename| b.glass.as_mut()));
             }
+            // (the viewport, not `bounds`: Windows 10 takes the frame off once the window is open (`theme::style_popup`), and the
+            // bounds then shrink by it with the next move)
+            let report = |w: &Window| (w.scale_factor(), [w.viewport_size().width.into(), w.viewport_size().height.into()]);
+            let mut last = report(w);
+            cx.observe_window_bounds(w, move |this, w, _| {
+                let now = report(w);
+                let by = resized_by(last, now);
+                this.grown = [this.grown[0] + by[0], this.grown[1] + by[1]];
+                last = now;
+            })
+            .detach();
+            // (saved once, as it closes: a save at each step of a drag would hold the drag up)
+            cx.on_release(move |this, cx| {
+                let keep = size_to_keep(kept, opened, this.grown);
+                if keep != kept {
+                    crate::settings::update(cx, |s| s.bulk_rename_size = keep);
+                }
+            })
+            .detach();
             v
         });
         // (Alt+F4 is Cancel: the window under it takes its veil off)
@@ -197,7 +254,11 @@ fn open_windowed(paths: Vec<PathBuf>, owner_hwnd: isize, window: &mut Window, cx
             let _ = closing.update(cx, |_, cx| cx.emit(BulkRenameEvent::Close));
             true
         });
-        rf_win::window::bring_to_front(hwnd);
+        if surface.glass() {
+            rf_win::window::bring_to_front(hwnd);
+        } else {
+            crate::look::window::show_drawn(w, cx);
+        }
         view
     })?;
     let view = handle.entity(cx)?;
@@ -298,6 +359,7 @@ impl BulkRename {
             _subs: subs,
             _task: None,
             surface: None,
+            grown: [0.; 2],
             glass: None,
             _glass_watch: None,
             focus: cx.focus_handle(),
@@ -648,6 +710,13 @@ impl Render for BulkRename {
             .items_center()
             .border_b_1()
             .border_color(p.divider)
+            // (its window is moved by the header; the box being typed in keeps the keyboard)
+            .when(self.surface.is_some(), |d| {
+                d.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    cx.stop_propagation();
+                    window.start_window_move();
+                })
+            })
             .child(Icon::new(L::List).size(icon::LG).text_color(p.text_secondary))
             .child(
                 v_flex()
@@ -666,6 +735,7 @@ impl Render for BulkRename {
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .child(Icon::new(L::X).size(icon::SM))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(BulkRenameEvent::Close))),
             );
 
@@ -950,11 +1020,11 @@ impl Render for BulkRename {
                 .children(self.errors.iter().take(6).map(|e| div().child(crate::i18n::td(e))))
         });
 
-        v_flex()
+        let page = v_flex()
             .overflow_hidden()
             .map(|d| match self.surface {
                 // (the window has the size, the round corners and the shadow)
-                Some(surface) => d.size_full().bg(p.popup_fill(surface, self.glass.as_ref())),
+                Some(surface) => surface.panel(d, p.border).size_full().bg(p.popup_fill(surface, self.glass.as_ref())),
                 None => d.w(px(card_width(self.name_w, window.viewport_size().width.into()))).h(px(CARD_H)).rounded(px(12.)).bg(p.card_bg).border_1().border_color(p.border).shadow_lg(),
             })
             // (in the window of its own; the main window has the layer already)
@@ -986,7 +1056,9 @@ impl Render for BulkRename {
             .child(list_head)
             .child(list)
             .children(errors_box)
-            .child(footer)
+            .child(footer);
+        // (the handles lie beside the page, not in it: a child ends inside its border, and the outermost pixel did not resize)
+        if self.surface.is_some() { div().size_full().child(page).child(rf_ui::root::resize_edges(window)).into_any_element() } else { page.into_any_element() }
     }
 }
 
@@ -994,7 +1066,7 @@ impl Render for BulkRename {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{CARD_W, Tab, TabFocus, can_bulk_rename, card_width, next_row, rename_all, retyped, shown_name, tab_focus_target};
+    use super::{CARD_H, CARD_W, MIN_SIZE, Tab, TabFocus, can_bulk_rename, card_width, next_row, opening_size, rename_all, resized_by, retyped, shown_name, size_to_keep, tab_focus_target};
     use rf_core::rename::RenameItem;
 
     /// Issue 7318: what a row of the Manual tab holds when the extension is renamed too, and when not.
@@ -1016,6 +1088,34 @@ mod tests {
         assert_eq!(card_width(500., 1920.), 1140.);
         assert_eq!(card_width(1500., 1920.), 1872.);
         assert_eq!(card_width(500., 600.), CARD_W);
+    }
+
+    #[test]
+    fn the_window_opens_at_the_size_it_was_given_or_wider_for_long_names() {
+        let screen = [1920., 1032.];
+        assert_eq!(opening_size(None, 120., screen), [CARD_W, CARD_H]);
+        assert_eq!(opening_size(Some([900., 700.]), 120., screen), [900., 700.]);
+        assert_eq!(opening_size(Some([640., 420.]), 120., screen), [640., 420.], "narrower than the first time");
+        assert_eq!(opening_size(Some([900., 700.]), 500., screen), [1140., 700.]);
+        assert_eq!(opening_size(Some([1300., 700.]), 500., screen), [1300., 700.]);
+        assert_eq!(opening_size(Some([3000., 1900.]), 1500., screen), [1872., 984.], "no larger than the screen");
+        assert_eq!(opening_size(None, 120., [500., 300.]), MIN_SIZE);
+    }
+
+    #[test]
+    fn only_a_side_the_user_dragged_is_kept() {
+        let long_names = [1140., 520.];
+        assert_eq!(size_to_keep(None, long_names, [0., 0.]), None);
+        assert_eq!(size_to_keep(None, long_names, [0., 120.2]), Some([CARD_W, 640.]));
+        assert_eq!(size_to_keep(Some([800., 600.]), [1140., 600.], [0., 100.]), Some([800., 700.]));
+        assert_eq!(size_to_keep(Some([800., 600.]), [1140., 600.], [-140., 0.]), Some([1000., 600.]));
+    }
+
+    #[test]
+    fn a_move_to_a_screen_of_another_scale_is_no_resize() {
+        assert_eq!(resized_by((1., [718., 519.]), (1., [718., 519.])), [0., 0.]);
+        assert_eq!(resized_by((1., [718., 519.]), (1., [758., 509.])), [40., -10.]);
+        assert_eq!(resized_by((1., [718., 519.]), (2., [721., 517.5])), [0., 0.]);
     }
 
     #[test]
