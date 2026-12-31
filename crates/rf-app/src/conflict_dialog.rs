@@ -99,9 +99,10 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
         } else {
             window.activate_window();
         }
-        // (the desktop's cover window is as large as its screen: its middle is always in sight)
+        // (the desktop's cover window lies below every other window: drawn inside it, the question about a file dragged to the desktop
+        // was behind the window the file came from, issue 8421; the other dialogs ask that way too, issue 1026)
         let width = view.read(cx).own_width();
-        let popup = if !cover && crate::prompt::card_out_of_sight(width, window, cx) { show_windowed(&view, hwnd, window, cx) } else { None };
+        let popup = if cover || crate::prompt::card_out_of_sight(width, window, cx) { show_windowed(&view, hwnd, window, cx) } else { None };
         cx.set_global(Host(Some((window.window_handle(), view, restore, popup))));
         window.refresh();
     });
@@ -113,7 +114,8 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
 
 /// The dialog as a window of its own, for a window whose middle is past the screen's edge or behind the taskbar: drawn inside it the
 /// answers were out of sight, and the layer under them took every click, the title bar's too, so only Esc helped (as #5575 for the
-/// other dialogs). `None`: it could not be opened, and the dialog stays inside `window`.
+/// other dialogs), and for the desktop's cover window, which is below all the others: the dialog is always-on-top there. `None`: it could
+/// not be opened, and the dialog stays inside `window`.
 fn show_windowed(view: &Entity<ConflictView>, owner_hwnd: isize, window: &mut Window, cx: &mut App) -> Option<AnyWindowHandle> {
     let (width, height) = (view.read(cx).own_width(), 400.);
     let dark = Palette::for_window(window).dark;
@@ -146,7 +148,7 @@ fn show_windowed(view: &Entity<ConflictView>, owner_hwnd: isize, window: &mut Wi
         });
         w.focus(&root.read(cx).focus.clone(), cx);
         rf_win::window::bring_to_front(hwnd);
-        if rf_win::window::is_topmost(owner_hwnd) {
+        if rf_win::window::is_topmost(owner_hwnd) || rf_win::desktop::cover::is_cover(owner_hwnd) {
             let _ = rf_win::window::set_topmost(hwnd, true);
         }
         root.update(cx, |v, _| v.windowed = true);
@@ -230,7 +232,12 @@ fn close(window: &mut Window, cx: &mut App) {
         give_back(window, cx);
     } else {
         let _ = owner.update(cx, |_, w, cx| {
-            w.activate_window();
+            let hwnd = crate::look::window::hwnd_of(w);
+            if rf_win::desktop::cover::is_cover(hwnd) {
+                rf_win::desktop::cover::activate(hwnd);
+            } else {
+                w.activate_window();
+            }
             give_back(w, cx)
         });
     }

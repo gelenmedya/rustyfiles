@@ -354,6 +354,8 @@ fn compact_text() -> Pixels {
 const EDGE: f32 = 8.;
 /// Bound the entire wait through merging the shell rows, including Send to (issues 1998, 4146, 4058).
 const SHELL_WAIT: Duration = Duration::from_millis(120);
+/// How much higher Windows' rows made the menu itself the last time, for each kind of menu ([`MenuView::expect_rows`]).
+static ROOM: std::sync::LazyLock<parking_lot::Mutex<BTreeMap<&'static str, f32>>> = std::sync::LazyLock::new(Default::default);
 const HOVER_DELAY: Duration = Duration::from_millis(220);
 /// Delay before closing submenus after the pointer leaves every open menu panel (issue 6491).
 const LEAVE_DELAY: Duration = Duration::from_millis(300);
@@ -384,6 +386,10 @@ pub struct MenuView {
     filled: Option<(usize, Instant)>,
     /// Rows held back until their lazy items arrive (`hold_back`): added at the end, after a line, only when something came.
     held: std::collections::HashMap<&'static str, Item>,
+    /// The kind of menu Windows' rows were asked for ([`MenuView::expect_rows`]).
+    kind: Option<&'static str>,
+    /// The height of the rows just before Windows' rows came.
+    own_h: f32,
     hover_gen: u64,
     leave_gen: u64,
     hover_levels: RefCell<std::collections::HashSet<usize>>,
@@ -421,6 +427,8 @@ struct PopupState {
     late_shell: bool,
     /// Rows can still join the first level: a compact menu keeps its full width for them (`rows_may_join`).
     full_width: bool,
+    /// Height kept free under the rows until Windows' rows come (`room_for_late_rows`).
+    room: f32,
     /// Where the menu was opened, in screen (logical) coordinates.
     anchor: Point<Pixels>,
     /// The display the menu must stay on.
@@ -589,6 +597,8 @@ fn show_ex(
         pending_since: Default::default(),
         filled: None,
         held: Default::default(),
+        kind: None,
+        own_h: 0.,
         hover_gen: 0,
         leave_gen: 0,
         hover_levels: RefCell::new(std::collections::HashSet::new()),
@@ -686,9 +696,13 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
         let wins = state.wins.clone();
         let in_submenu = !cx.global::<crate::settings::Settings>().menu.effective_inline_more();
         view.update(cx, |m, _| {
-            let late_shell = m.first_shell.take().is_some() || m.classic.is_some();
+            let waited = m.first_shell.take().is_some();
+            let late_shell = waited || m.classic.is_some();
             let full_width = rows_may_join(late_shell, m.held.contains_key("more"), in_submenu);
-            m.popup = Some(PopupState { anchor, area, display, wins, late_shell, full_width });
+            let late = m.kind.filter(|_| waited).and_then(|kind| ROOM.lock().get(kind).copied()).unwrap_or(0.);
+            let h = popup_height(&m.root, !m.quick.is_empty(), &liquid::metrics(m.surface.glass()), m.bordered());
+            let room = room_for_late_rows(f32::from(area.bottom()), f32::from(anchor.y), h, late);
+            m.popup = Some(PopupState { anchor, area, display, wins, late_shell, full_width, room });
         });
         state.popup = true;
         cx.set_global(Host(Some(state.clone())));
@@ -1154,6 +1168,13 @@ fn made_with(surface: Popup, background: WindowBackgroundAppearance) -> WindowBa
     if surface.glass() { background } else { surface.background(false) }
 }
 
+/// Whether a level's window is an opaque card that Windows 11 rounds: the popup fill is then painted square under the rounded
+/// card, because the white clear of the opaque window showed in the corners where Windows' rounding and the card's own rounded
+/// edge do not meet (issue 4333).
+fn needs_square_fill(surface: Popup, os_corners: bool) -> bool {
+    surface == Popup::Card && os_corners
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_level(
     view: Entity<MenuView>,
@@ -1214,7 +1235,7 @@ fn open_level(
         if !focus {
             rf_win::window::look_active(hwnd);
         }
-        cx.new(|cx| LevelView::new(view, level, surface, dark, passive, w, cx))
+        cx.new(|cx| LevelView::new(view, level, surface, dark, passive, os_corners, w, cx))
     });
     match r {
         Ok(h) => Some(h.into()),
@@ -1234,6 +1255,8 @@ struct LevelView {
     focus: FocusHandle,
     /// The glass behind this level's window, in the liquid look.
     glass: Option<PopupGlass>,
+    /// The popup fill painted square under the rounded card (see [`needs_square_fill`]).
+    square_fill: bool,
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -1245,6 +1268,7 @@ impl LevelView {
         surface: Popup,
         dark: bool,
         passive: bool,
+        os_corners: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1276,7 +1300,8 @@ impl LevelView {
         }
         let glass = surface.glass().then(|| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, surface, passive, focus, glass, _watch: watch, _subs: subs }
+        let square_fill = needs_square_fill(surface, os_corners);
+        Self { menu, level, surface, passive, focus, glass, square_fill, _watch: watch, _subs: subs }
     }
 }
 
@@ -1295,9 +1320,10 @@ impl Render for LevelView {
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
-        self.surface.panel(div(), p.border)
+        let fill = p.popup_fill(self.surface, self.glass.as_ref());
+        let card = self.surface.panel(div(), p.border)
             .size_full()
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
+            .bg(fill)
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
@@ -1306,7 +1332,10 @@ impl Render for LevelView {
                 this.menu.update(cx, |m, cx| m.on_key(ev, window, cx));
             }))
             .children(rf_ui::wheel_pan::in_window(window, cx))
-            .children(panel)
+            .children(panel);
+        // The opaque window clears to white, and Windows' rounded window corners and the card's own rounded edge do not quite
+        // meet: without the square fill the white clear showed through along the corners (issue 4333).
+        div().size_full().when(self.square_fill, |d| d.bg(fill)).child(card)
     }
 }
 
@@ -1459,6 +1488,15 @@ fn root_placement(ay: f32, bottom: f32, py: f32, h: f32, shown: Option<(f32, f32
     (y, h.min((bottom - EDGE - y).max(height)))
 }
 
+/// The height a menu of height `h` opened at `py` keeps free for rows that are still coming, `late` high the last time: all of it
+/// when they would not fit under the menu, else nothing.
+///
+/// WHY (issue 7866): the top edge stays when they come (issue 1998). Near the bottom of the screen a menu with Windows' rows in it
+/// then had to scroll whenever Windows took longer than `SHELL_WAIT`, and stood higher with every row in view when it did not.
+fn room_for_late_rows(bottom: f32, py: f32, h: f32, late: f32) -> f32 {
+    if py + h + late > bottom - EDGE { late } else { 0. }
+}
+
 /// Whether the first level's window can be made taller where it stands, in place of a new window over it: the same menu with rows that
 /// came late, the same corner and width. (A new window shows its material a frame or more before its rows.)
 fn grows_in_place(have: &LevelKey, wanted: &LevelKey) -> bool {
@@ -1538,6 +1576,7 @@ impl MenuView {
         // no separator at an end or two in a row: Windows' own rows came in with separators of their own (issue 4351)
         self.root = Rc::new(without_stray_separators(root));
         self.root_gen += 1;
+        self.remember_room();
         // keep an open submenu above the inlined placeholder (e.g. Sort or Group on a slow phone background while "more" arrives at
         // the end, issue 1084), as `set_pending` does when a held-back row joins at the end
         if !keep_open_before_inlined(&self.open, at) {
@@ -1550,6 +1589,23 @@ impl MenuView {
         }
         self.glides.borrow_mut().clear();
         cx.notify();
+    }
+
+    /// Names the kind of menu Windows' rows were asked for. Menus of one kind get about as many rows each time, so the next one that
+    /// opens before its rows are there knows how much room they take. Called before the menu is on the screen.
+    pub fn expect_rows(&mut self, kind: &'static str) {
+        self.kind = Some(kind);
+    }
+
+    fn rows_height(&self) -> f32 {
+        let m = liquid::metrics(self.surface.glass());
+        self.root.iter().map(|i| i.height(&m)).sum()
+    }
+
+    fn remember_room(&self) {
+        if let Some(kind) = self.kind {
+            ROOM.lock().insert(kind, (self.rows_height() - self.own_h).max(0.));
+        }
     }
 
     /// Takes the lazy submenu `key` out of the menu for now: it is added at the end (after a line) when its items arrive and are not
@@ -1565,6 +1621,13 @@ impl MenuView {
     }
 
     pub fn set_pending(&mut self, key: &'static str, p: Pending, cx: &mut Context<Self>) {
+        if key == "more" {
+            self.own_h = self.rows_height();
+            // Windows has answered: from here on the menu is as high as its rows
+            if let Some(pp) = &mut self.popup {
+                pp.room = 0.;
+            }
+        }
         if self.pending_since.remove(key).is_some()
             && let Some(&ix) = self.open.first()
             && matches!(self.root.get(ix), Some(Item::Sub { items: Sub::Pending { key: k, .. }, .. }) if *k == key)
@@ -1612,6 +1675,9 @@ impl MenuView {
                 self.hl = None;
                 self.glides.borrow_mut().clear();
             }
+        }
+        if key == "more" {
+            self.remember_room();
         }
         cx.notify();
     }
@@ -2382,7 +2448,8 @@ impl MenuView {
             // a bordered panel's border sits outside its content (the in-window fallback) or inside its window (the
             // popups): only the popups need the extra 2 px, and the in-window menus keep `level_height` (issue 1877)
             let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
-            let wanted = popup_height(items, quick, &m, bordered);
+            let room = self.popup.as_ref().filter(|_| lv == 0).map_or(0., |pp| pp.room);
+            let wanted = popup_height(items, quick, &m, bordered) + room;
             let mut h = wanted.min(max_h);
             let w = self.level_width(lv);
             let (x, y) = match out.last() {
@@ -2514,6 +2581,8 @@ impl Render for MenuView {
             panels.push(
                 Popup::Card.panel(div(), p.border)
                     .id(("menu", lv))
+                    // the rows behind get no hover (or tooltip) from a pointer on the menu
+                    .occlude()
                     .absolute()
                     .left(px(x))
                     .top(px(y))
@@ -2691,6 +2760,22 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_near_the_bottom_opens_where_late_rows_fit_without_scrolling() {
+        use super::{room_for_late_rows, root_placement};
+        // The menu of issue 7866: two rows of its own, sixteen of Windows', a click 180 above the bottom of the screen.
+        let (own, late) = (110., 512.);
+        let room = room_for_late_rows(1080., 900., own, late);
+        let (y, height) = root_placement(0., 1080., 900., own + room, None);
+        assert_eq!((y, height), (450., 622.), "It opens higher, with room for them");
+        let with_rows = root_placement(0., 1080., 900., own + late, Some((y, height)));
+        assert_eq!(with_rows, (y, height), "The rows fill that room, and the menu neither moves nor scrolls");
+        assert_eq!(root_placement(0., 1080., 900., own + 96., Some((y, height))), (450., 206.), "With fewer rows it gets shorter and its top stays");
+
+        assert_eq!(room_for_late_rows(1080., 300., own, late), 0., "They fit under a menu opened higher up, which grows as before");
+        assert_eq!(room_for_late_rows(1080., 1000., own, 0.), 0., "No rows came the last time");
+    }
+
+    #[test]
     fn only_a_taller_menu_at_the_same_corner_grows_in_place() {
         use super::{LevelKey, grows_in_place};
         use gpui::{Bounds, point, px, size};
@@ -2841,6 +2926,19 @@ mod tests {
         assert!(!windows_rounds(Popup::Card, false, 22631));
         assert!(!windows_rounds(Popup::Acrylic, false, 22631));
         assert!(!windows_rounds(Popup::Plain, false, 19045));
+    }
+
+    /// Issue 4333: an opaque card menu (Solid with ClearType text on Windows 11) clears its window to white, and the white showed
+    /// along the corners between Windows' rounded window and the card's own rounded edge. The square fill covers it; a see-through
+    /// card, the square plain menu and the system materials need none.
+    #[test]
+    fn only_the_opaque_card_menu_fills_behind_its_rounded_corners() {
+        use super::needs_square_fill;
+        use rf_ui::look::Popup;
+        assert!(needs_square_fill(Popup::Card, true));
+        assert!(!needs_square_fill(Popup::Card, false));
+        assert!(!needs_square_fill(Popup::Plain, true));
+        assert!(!needs_square_fill(Popup::Acrylic, true));
     }
 
     /// Issue 1877: the opaque panel's `border_1` sits inside its popup window, so a window opened at `level_height`

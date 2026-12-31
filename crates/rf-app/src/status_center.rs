@@ -203,7 +203,7 @@ fn fraction_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> 
 
 #[cfg(any(windows, test))]
 fn glance_of(ops: &[OpState]) -> Glance {
-    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), percent_of(o.done, o.total, o.bytes.get())));
+    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), percent_of(o.done, o.total, o.bytes.get()).map(|p| p.min(99))));
     let failed = ops.iter().rev().find_map(|o| match &o.phase {
         OpPhase::Failed(why) => Some((o.id, why.clone())),
         _ => None,
@@ -303,7 +303,7 @@ impl Ops {
     /// The newest running operation for HyperIsland: its id, title and how far it is in percent (`None` before the first report).
     #[cfg(windows)]
     pub fn newest_running(&self) -> Option<(u64, String, Option<u32>)> {
-        self.ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.id, o.title.clone(), percent_of(o.done, o.total, o.bytes.get())))
+        self.ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.id, o.title.clone(), percent_of(o.done, o.total, o.bytes.get()).map(|p| p.min(99))))
     }
 
     pub fn running(&self) -> usize {
@@ -338,7 +338,7 @@ impl Ops {
         if run.is_empty() {
             return None;
         }
-        let f: f32 = run.iter().map(|o| fraction_of(o.done, o.total, o.bytes.get()).unwrap_or(0.0)).sum();
+        let f: f32 = run.iter().map(|o| fraction_of(o.done, o.total, o.bytes.get()).unwrap_or(0.0).min(0.99)).sum();
         Some(f / run.len() as f32)
     }
 
@@ -605,7 +605,7 @@ impl OpState {
             title: self.title.clone(),
             current: self.current.clone(),
             phase: self.phase.clone(),
-            frac: fraction_of(self.done, self.total, b),
+            frac: fraction_of(self.done, self.total, b).map(|f| if running { f.min(0.99) } else { f }),
             bytes: (b.1 > 0).then_some(b),
             pace,
             bars: if stage == Stage::Running { self.stats.bars(self.secs()) } else { Vec::new() },
@@ -705,6 +705,23 @@ fn shown_in<W: PartialEq>(owner: Option<W>, window: W, open: &[W]) -> bool {
     owner.is_none_or(|owner| owner == window || !open.contains(&owner))
 }
 
+/// The "in use" question, with the preview pane letting go of what it shows of these items first. `let_go` says whether it showed
+/// one of them; `ask` shows the question and says whether to try again.
+///
+/// WHY (issue 8326): the pane let go only when the delete began. It could show the file again while the question stood, and
+/// "Try again" then failed for as long as it was pressed, with the other program closed: only "Skip" and a new delete worked.
+/// The first time the pane was what held it, the delete is tried again without a question.
+fn ask_after_letting_go(once: &AtomicBool, let_go: impl Fn() -> bool, ask: impl FnOnce() -> bool) -> bool {
+    if let_go() && !once.swap(true, Ordering::Relaxed) {
+        return true;
+    }
+    let again = ask();
+    if again {
+        let_go();
+    }
+    again
+}
+
 /// [`start_with`] giving the operation's id (0 when there is no Status Center), for
 /// [`set_result`].
 pub fn start_with_id(
@@ -792,22 +809,29 @@ fn start_tracked(
     }));
     let htx = tx.clone();
     let held_cancel = tracker.cancel.clone();
+    let let_go_once = AtomicBool::new(false);
     tracker.in_use = Some(Box::new(move |items, held| {
-        let (rtx, rrx) = std::sync::mpsc::channel();
-        if htx.unbounded_send(Ev::InUse(items.to_vec(), held, rtx)).is_err() {
-            return false;
-        }
-        asking.store(true, Ordering::Relaxed);
-        // no reply (the window went away) or the operation cancelled meanwhile = do not try again
-        let again = loop {
-            match rrx.recv_timeout(Duration::from_millis(200)) {
-                Ok(again) => break again,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !held_cancel.load(Ordering::Relaxed) => {}
-                Err(_) => break false,
+        let let_go = || rf_win::preview_host::release_paths(items, Duration::from_secs(2));
+        ask_after_letting_go(&let_go_once, let_go, || {
+            let (rtx, rrx) = std::sync::mpsc::channel();
+            if htx.unbounded_send(Ev::InUse(items.to_vec(), held, rtx)).is_err() {
+                return false;
             }
-        };
-        asking.store(false, Ordering::Relaxed);
-        again
+            asking.store(true, Ordering::Relaxed);
+            // no reply (the window went away) or the operation cancelled meanwhile = do not try again
+            let again = loop {
+                match rrx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(again) => break again,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !held_cancel.load(Ordering::Relaxed) => {}
+                    Err(_) => break false,
+                }
+            };
+            asking.store(false, Ordering::Relaxed);
+            if again {
+                rf_win::preview_host::keep_off(items);
+            }
+            again
+        })
     }));
     let rtx = tx.clone();
     let room_cancel = tracker.cancel.clone();
@@ -1302,13 +1326,21 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
         move |t| {
             let cancel = t.cancel.clone();
             let mut prog = archive_progress(&t);
-            let real = match crate::archive_view::extract_items_asking(&sources, &ask, &|| cancel.load(Ordering::Relaxed), &mut prog) {
-                Ok(r) => r,
-                Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => return Ok(false),
-                Err(e) => return Err(e),
-            };
-            noted.note(Transfer::Copy, &real, &dest);
-            fileops::transfer_tracked(Transfer::Copy, &real, &dest, t.clone())
+            // Unpack onto the destination's own drive when possible so the free-space check measures it, not %TEMP% (issue 6749).
+            let staging = crate::archive_view::staging_dir_on(&dest);
+            let result = (|| {
+                let real = match crate::archive_view::extract_items_into_asking(&sources, staging.as_deref(), &ask, &|| cancel.load(Ordering::Relaxed), &mut prog) {
+                    Ok(r) => r,
+                    Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => return Ok(false),
+                    Err(e) => return Err(e),
+                };
+                noted.note(Transfer::Copy, &real, &dest);
+                fileops::transfer_tracked(Transfer::Copy, &real, &dest, t.clone())
+            })();
+            if let Some(dir) = staging {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            result
         },
         Some(on_done),
     );
@@ -3128,9 +3160,9 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
 }
 
 fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyElement {
-    let frac = fraction_of(op.done, op.total, op.bytes.get());
-    let is_paused = op.paused.load(Ordering::Relaxed);
     let running = op.phase == OpPhase::Running;
+    let frac = fraction_of(op.done, op.total, op.bytes.get()).map(|f| if running { f.min(0.99) } else { f });
+    let is_paused = op.paused.load(Ordering::Relaxed);
     let (ops_e, op_id) = (ops.clone(), op.id);
     let (status, color, icon) = match &op.phase {
         OpPhase::Running if is_paused => (t!("Duraklatıldı").to_string(), p.text_secondary, L::Pause),
@@ -3360,6 +3392,34 @@ fn fmt_duration_with(secs: f32, (sec, min, hour): (&str, &str, &str)) -> String 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_preview_lets_go_before_each_try_of_an_item_in_use() {
+        use std::cell::Cell;
+        let once = std::sync::atomic::AtomicBool::new(false);
+        let (lets, asks) = (Cell::new(0), Cell::new(0));
+        let shown = Cell::new(true);
+        let run = |answer: bool| {
+            super::ask_after_letting_go(
+                &once,
+                || {
+                    lets.set(lets.get() + 1);
+                    shown.replace(false)
+                },
+                || {
+                    asks.set(asks.get() + 1);
+                    answer
+                },
+            )
+        };
+        // the pane held it: tried again with no question
+        assert!(run(false) && asks.get() == 0);
+        // shown again: asked (only one silent try a job), and let go again before the try
+        shown.set(true);
+        assert!(run(true) && asks.get() == 1 && lets.get() == 3);
+        // skipped: nothing more
+        assert!(!run(false) && asks.get() == 2 && lets.get() == 4);
+    }
+
+    #[test]
     fn a_partial_move_keeps_the_tags_of_the_folder_and_the_skipped_file() {
         let dir = std::env::temp_dir().join(format!("rf-move-tags-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -3539,6 +3599,9 @@ mod tests {
         assert_eq!(g.failed, Some((1, "access denied".into())));
         let g = glance_of(&ops[..3]);
         assert_eq!(g.running, Some(("move".into(), Some(25))));
+        // a running operation still flushing data must not claim 100% (issue 1408)
+        let flushing = [op(10, "copy", OpPhase::Running, 4, 4)];
+        assert_eq!(glance_of(&flushing).running, Some(("copy".into(), Some(99))));
         // a download is one item until it ends: its bytes say how far it is
         assert_eq!(super::percent_of(0, 1, (170, 309)), Some(55));
         assert_eq!(super::percent_of(1, 4, (0, 0)), Some(25), "no bytes counted: by the items");
@@ -3548,8 +3611,8 @@ mod tests {
         // the newest failure wins, and a finished operation is not "running"
         let ops = [op(1, "a", OpPhase::Failed("x".into()), 0, 1), op(2, "b", OpPhase::Failed("y".into()), 0, 1), op(3, "c", OpPhase::Cancelled, 0, 1)];
         assert_eq!(glance_of(&ops), Glance { running: None, failed: Some((2, "y".into())) });
-        // done past total does not exceed 100
-        assert_eq!(glance_of(&[op(1, "z", OpPhase::Running, 9, 4)]).running, Some(("z".into(), Some(100))));
+        // done past total stays at 99 while still running (issue 1408)
+        assert_eq!(glance_of(&[op(1, "z", OpPhase::Running, 9, 4)]).running, Some(("z".into(), Some(99))));
     }
 
     #[test]

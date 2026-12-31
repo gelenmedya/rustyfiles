@@ -822,12 +822,15 @@ fn on_event(ev: Event, cx: &mut App) {
             }
         }
         Event::Items(changes) => {
+            // (counts only: people post this log. A desktop that shows a new file or wallpaper only after F5 wrote nothing at all)
+            log::info!("cover: {} change(s) of the items for {} monitor(s)", changes.len(), views(cx).len());
             for v in views(cx) {
                 v.update(cx, |v, cx| v.items_changed(changes.clone(), cx));
             }
         }
         Event::Wallpaper { wp, rewritten } => {
             let wp = *wp;
+            log::info!("cover: the wallpaper changed (rewritten: {rewritten}) for {} monitor(s)", views(cx).len());
             cx.global_mut::<CoverHost>().wallpaper = Some(wp.clone());
             for v in views(cx) {
                 v.update(cx, |v, cx| v.wallpaper_changed(wp.clone(), rewritten, cx));
@@ -951,6 +954,20 @@ fn row_patch(live: bool, shell: bool, bare: bool) -> RowPatch {
     if bare { RowPatch::WholeRow } else { RowPatch::Corners }
 }
 
+/// Hands off any active internal desktop file drag to Windows OLE drag before another window
+/// (such as the Alt+Tab switcher or its chosen target) takes focus.
+pub fn handoff_drag(cx: &mut App) {
+    let handles: Vec<WindowHandle<DesktopView>> = cx
+        .try_global::<CoverHost>()
+        .map(|h| h.windows.iter().map(|w| w.handle).collect())
+        .unwrap_or_default();
+    for handle in handles {
+        let _ = handle.update(cx, |v, window, cx| {
+            let _ = v.handoff_drag_to_ole(window, cx);
+        });
+    }
+}
+
 /// The toolkit's display for a monitor, if it reports one that matches.
 fn display_of(m: &MonitorInfo, cx: &App) -> Option<DisplayId> {
     cx.displays().into_iter().find(|d| {
@@ -986,7 +1003,7 @@ fn create(infos: &[MonitorInfo], index: usize, cx: &mut App) {
     let Some(host) = cx.try_global::<CoverHost>() else { return };
     let Some(shared) = host.shared.as_ref() else { return };
     let hosted = Hosted {
-        backend: Arc::new(shared.template.with_monitors(infos.to_vec(), index)),
+        backend: Arc::new(shared.template.with_monitors(infos.to_vec(), index, &shared.store.get())),
         store: shared.store.clone(),
         peers: shared.peers.clone(),
         note: shared.note.clone(),

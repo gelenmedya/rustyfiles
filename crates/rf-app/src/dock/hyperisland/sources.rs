@@ -59,6 +59,14 @@ pub fn note_user_change() {
     LAST_DOCK.store(clock_ms() + 1, Ordering::Relaxed);
 }
 
+/// When the Dock last turned the displays' brightness (+1 so that 0 means never).
+static LAST_DOCK_BRIGHTNESS: AtomicU64 = AtomicU64::new(0);
+
+/// The brightness was turned from the Dock, which shows the level itself: the change that follows is not shown here again.
+pub fn note_dock_brightness() {
+    LAST_DOCK_BRIGHTNESS.store(clock_ms() + 1, Ordering::Relaxed);
+}
+
 fn note_key() {
     LAST_KEY.store(clock_ms() + 1, Ordering::Relaxed);
 }
@@ -367,7 +375,7 @@ pub struct Sources {
     _audio: Subscription,
     _watch: Subscription,
     _power: Subscription,
-    _bluetooth: Subscription,
+    _bluetooth: bluetooth::Bluetooth,
     media: media::Media,
     _pump: Task<()>,
 }
@@ -481,7 +489,7 @@ pub fn start(cx: &mut App) -> Sources {
         }
         hyperwatch::Signal::PanelBrightness(v) => {
             let mut prev = last_brightness.lock().unwrap_or_else(|e| e.into_inner());
-            if brightness_changed(*prev, v) && brightness_alert(shell_now()) {
+            if brightness_changed(*prev, v) && brightness_alert(shell_now()) && !user_caused(stored_time(LAST_DOCK_BRIGHTNESS.load(Ordering::Relaxed)), clock_ms()) {
                 let _ = watch_tx.unbounded_send(Event::Push(Activity::Brightness { level: v as f32 / 100.0 }));
             }
             *prev = Some(v);

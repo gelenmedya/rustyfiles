@@ -123,21 +123,25 @@ fn adobe_to_srgb(image: &mut RgbaImage) {
 /// Whether the bytes are a Targa picture. The format has no signature, so the reader above never knew one and a `.tga` file could not be
 /// opened at all: its header is told by numbers that fit together, or by the footer that newer files have.
 fn is_tga(b: &[u8]) -> bool {
-    if b.ends_with(b"TRUEVISION-XFILE.\0") {
-        return true;
-    }
-    let Some(h) = b.first_chunk::<18>() else { return false };
-    let (kind, side, depth) = (h[2], |i: usize| usize::from(u16::from_le_bytes([h[i], h[i + 1]])), h[16]);
-    let (mapped, map) = (matches!(kind, 1 | 9), side(5) * usize::from(h[7]).div_ceil(8));
-    let pixels = side(12) * side(14);
-    let whole = 18 + usize::from(h[0]) + map + pixels * usize::from(depth).div_ceil(8);
-    matches!(kind, 1..=3 | 9..=11)
+    b.ends_with(b"TRUEVISION-XFILE.\0") || b.first_chunk().is_some_and(|h| tga_size(h, b.len() as u64).is_some())
+}
+
+/// Properties and the preview pane need only the header and file length to show the size (#7920).
+pub(crate) fn tga_size(h: &[u8; 18], len: u64) -> Option<(u32, u32)> {
+    let (kind, side, depth) = (h[2], |i: usize| u32::from(u16::from_le_bytes([h[i], h[i + 1]])), h[16]);
+    let (mapped, map) = (matches!(kind, 1 | 9), side(5) * u32::from(h[7]).div_ceil(8));
+    let (width, height) = (side(12), side(14));
+    let pixels = u64::from(width) * u64::from(height);
+    let bytes = u64::from(depth).div_ceil(8);
+    // A run can repeat one pixel up to 128 times and takes one extra byte for the count.
+    let data = if kind > 3 { pixels.div_ceil(128) * (1 + bytes) } else { pixels * bytes };
+    (matches!(kind, 1..=3 | 9..=11)
         && h[1] == u8::from(mapped)
         && mapped == (map > 0)
         && if matches!(kind, 2 | 10) { matches!(depth, 15 | 16 | 24 | 32) } else { matches!(depth, 8 | 16) }
         && h[17] & 0xc0 == 0
         && pixels > 0
-        && (kind > 3 || b.len() >= whole)
+        && len >= 18 + u64::from(h[0]) + u64::from(map) + data).then_some((width, height))
 }
 
 /// The sRGB byte of a linear light value. Below 0 and "not a number" are black, 1 and above (a lamp, the sky) are white.
@@ -1082,6 +1086,18 @@ pub(crate) fn tiff_upright(path: &Path, picture: Bgra) -> Bgra {
 /// keeps its icon).
 const OWN_THUMBNAIL_MAX_FILE: u64 = 256 << 20;
 
+// Neither codec uses the image crate's byte buffer. Confirm the signature
+// before skipping that decoder so a renamed PNG still opens as a PNG.
+fn native_photo_header(ext: &str, mut input: impl Read) -> bool {
+    let mut sig = [0; 12];
+    if input.read_exact(&mut sig).is_err() { return false; }
+    match ext {
+        "jxl" => sig.starts_with(&[0xff, 0x0a]) || &sig == b"\0\0\0\x0cJXL \r\n\x87\n",
+        "heic" | "heif" | "hif" => &sig[4..8] == b"ftyp" && matches!(&sig[8..], b"heic" | b"heix"),
+        _ => false,
+    }
+}
+
 fn decode_full_with_orientation(
     path: &Path,
     max_side: u32,
@@ -1118,11 +1134,17 @@ fn decode_full_with_orientation(
     if shell_fallback.is_some() && matches!(ext.as_str(), "tif" | "tiff") && let Some(d) = tiff(path, max_side) {
         return Ok(d);
     }
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    // DirectLook used to keep the entire compressed photo in memory while
+    // WIC opened it again and allocated the full decoded frame.
+    let native = shell_fallback.is_some() && matches!(ext.as_str(), "jxl" | "heic" | "heif" | "hif")
+        && std::fs::File::open(path).is_ok_and(|f| native_photo_header(&ext, f));
+    let bytes = if native { Vec::new() } else {
+        std::fs::read(path).with_context(|| path.display().to_string())?
+    };
     if is_svg(&ext) {
         return svg(&bytes, max_side);
     }
-    if !raw {
+    if !raw && !native {
         let decoded = if shell_fallback.is_some() {
             with_image_crate(&bytes, max_side)
         } else {
@@ -1160,6 +1182,19 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_jxl_and_heic_preview_requires_a_matching_header() {
+        use super::native_photo_header;
+        assert!(native_photo_header("jxl", &b"\0\0\0\x0cJXL \r\n\x87\n"[..]));
+        assert!(native_photo_header("jxl", &b"\xff\x0a1234567890"[..]));
+        assert!(native_photo_header("heic", &b"\0\0\0\x18ftypheic"[..]));
+        assert!(native_photo_header("hif", &b"\0\0\0\x18ftypheix"[..]));
+        assert!(!native_photo_header("heic", &b"\0\0\0\x18ftypmif1"[..]));
+        assert!(!native_photo_header("heif", &b"\0\0\0\x18ftypavif"[..]));
+        assert!(!native_photo_header("jxl", &b"\x89PNG\r\n\x1a\n1234"[..]));
+        assert!(!native_photo_header("jxl", &b"\xff\x0a"[..]));
+    }
+
     /// Every grey there is, with its alpha running the other way: the direct way gives the bytes `image` gives.
     #[test]
     fn grey_pictures_become_the_colours_image_makes_of_them() {

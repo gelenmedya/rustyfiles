@@ -28,6 +28,16 @@ pub fn open(view: WeakEntity<FolderView>, dual: bool, shelf: bool, pos: Point<Pi
     crate::flyout::toggle("layout", pos, WIDTH, body, explorer_style, window, cx);
 }
 
+pub(crate) fn toggle_extensions(window: &mut Window, cx: &mut App) {
+    crate::settings::update(cx, |s| s.show_extensions = !s.show_extensions);
+    window.refresh();
+}
+
+pub(crate) fn toggle_thumbnails(window: &mut Window, cx: &mut App) {
+    crate::settings::update(cx, |s| s.show_thumbnails = !s.show_thumbnails);
+    window.refresh();
+}
+
 fn section(p: &Palette, title: &str) -> Div {
     div().px_4().pt_3().pb_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string())
 }
@@ -215,19 +225,13 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         .when(!pinned("extensions"), |el| {
             el.child(row(
                 t!("Dosya uzantıları"),
-                crate::settings_view::switch("lt-ext", p, ext, move |window, cx| {
-                    crate::settings::update(cx, |s| s.show_extensions = !ext);
-                    window.refresh();
-                }),
+                crate::settings_view::switch("lt-ext", p, ext, toggle_extensions),
             ))
         })
         // (here as well as in Settings: a switch one changes while looking at a folder, discussion 1418)
         .child(row(
             t!("Küçük resimler"),
-            crate::settings_view::switch("lt-thumbs", p, thumbs, move |window, cx| {
-                crate::settings::update(cx, |s| s.show_thumbnails = !thumbs);
-                window.refresh();
-            }),
+            crate::settings_view::switch("lt-thumbs", p, thumbs, toggle_thumbnails),
         ))
         .when(list_shown, |d| {
             d.child(row(

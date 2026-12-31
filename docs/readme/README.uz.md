@@ -335,6 +335,7 @@ Bular boshida oʻchiq turadi va har biri alohida yoqiladi. Dock va ish stoli end
 - **Emoji paneli va almashuv buferi tarixi.** <kbd>Win</kbd>+<kbd>.</kbd> emoji, kaomoji va belgilar bor oʻz panelimizni ochadi. Unda oʻz tilingizda qidirish mumkin, koʻrinishi esa siz tanlagan mavzu va oyna foniga mos boʻladi. Shell rejimida <kbd>Win</kbd>+<kbd>V</kbd> avval nusxa olgan narsalaringizni koʻrsatadi, rasmlar kichik koʻrinishda chiqadi. Ularni Settings › Keyboard and mouse › Shortcuts everywhere orqali yoqing.
 - **Qobiq (shell) sifatida ishlaganda.** Explorer boʻlmasa ham <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> va <kbd>Win</kbd>+<kbd>Space</kbd> ishlaydi, Windows sozlamalari ochiladi. Ekran rasmini <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, boshqaruv markazidagi tugma yoki `rustyfiles --snip` bilan olasiz. Shundan keyin chiqadigan bildirishnoma orqali rasmdagi matndan nusxa olish mumkin, matnni Windowsning oʻz OCR xizmati taniydi.
 - **HyperMouse** (boshida oʻchiq turadi): sichqoncha koʻrsatkichi harakatlanganda ortidan xira iz qoldiradi, sichqonchani silkitsangiz, koʻrsatkich kattalashadi.
+  Harakat xiraligi [zox](https://github.com/Tcpzox) gʻoyasidan ilhomlangan.
 - **Har bir monitor yorqinligini sozlash.** Windows faqat noutbukning oʻz ekrani yorqinligini sozlay oladi, Dockning boshqaruv markazida esa har bir monitor uchun alohida surgich bor. Tashqi monitorlar DDC/CI orqali boshqariladi: soʻnggi oʻn besh yilda chiqqan deyarli hamma stol monitorlari uni DisplayPort, HDMI va DVI orqali qoʻllab-quvvatlaydi. Monitoringiz uchun surgich chiqmasa, monitorning oʻz menyusida DDC/CI yoqilganini tekshiring. Ayrim dok-stansiyalar, KVM qurilmalari va adapterlar uni oʻtkazmaydi.
 
 </details>
@@ -508,6 +509,7 @@ rustyfiles hali yangi dastur, muallifi uni har kuni Explorer oʻrnida ishlatadi.
 ## Kataloglarda
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), File Explorerga muqobil sifatida
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), Productivity boʻlimida
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), File manager boʻlimida
 - [Scoop](https://scoop.sh), oʻz bucketidan ([Oʻrnatish](#install) boʻlimiga qarang)

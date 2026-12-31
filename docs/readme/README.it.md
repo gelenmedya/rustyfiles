@@ -468,7 +468,7 @@ se qualcosa va storto, e la disinstallazione rimette tutto com'era.
   <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, con il pulsante del centro di controllo o con `rustyfiles --snip`; la sua
   notifica può copiare il testo presente nell'immagine, letto dall'OCR di Windows.
 - **HyperMouse** (disattivato per impostazione predefinita): il movimento del puntatore ha una scia sfocata, e il puntatore
-  si ingrandisce quando agiti il mouse.
+  si ingrandisce quando agiti il mouse. La sfocatura di movimento è ispirata a un'idea di [zox](https://github.com/Tcpzox).
 - **Luminosità per ogni monitor.** Windows ha un cursore solo per lo schermo di un portatile; il centro di controllo
   del Dock ne ha uno per ogni monitor. I monitor esterni vengono regolati tramite DDC/CI, che quasi tutti i
   monitor da scrivania degli ultimi quindici anni supportano via DisplayPort, HDMI e DVI. Se un monitor non
@@ -683,6 +683,7 @@ beta sullo stesso nucleo, e un porting per Linux sta crescendo sul ramo main. Se
 ## Presente in
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), come alternativa a Esplora file
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), nella sezione Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), nella sezione File manager
 - [Scoop](https://scoop.sh), dal suo bucket (vedi [Installazione](#installazione))

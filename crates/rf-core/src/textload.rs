@@ -151,13 +151,13 @@ impl TextFile {
     /// Looks at the first letters that are not plain English ones, wherever in the file they come: when they are no UTF-8 the file
     /// is in an old code page (a log in Turkish whose first "ş" stood after many pages showed a � for each of them). The lines
     /// before them read the same in both, so none that was given out already changes.
-    fn look_for_old_letters(&self, chunk: &[u8]) {
+    fn look_for_old_letters(&self, chunk: &[u8], at_end: bool) {
         if !self.plain.load(Ordering::Acquire) || chunk.is_ascii() {
             return;
         }
         self.plain.store(false, Ordering::Release);
-        // (a letter cut by the end of the chunk says nothing: UTF-8 then, as at the beginning of a file)
-        if std::str::from_utf8(chunk).is_err_and(|e| e.error_len().is_some() && chunk[..e.valid_up_to()].is_ascii()) {
+        // A letter cut at a chunk boundary says nothing; at the actual end, earlier bytes were ASCII, as in `old_end`.
+        if std::str::from_utf8(chunk).is_err_and(|e| (e.error_len().is_some() || at_end) && chunk[..e.valid_up_to()].is_ascii()) {
             let _ = self.late.set(guess(chunk, self.hint));
         }
     }
@@ -195,7 +195,9 @@ impl TextFile {
             self.done.store(true, Ordering::Release);
             return false;
         }
-        self.look_for_old_letters(&buf);
+        // UTF-16'da parça sınırı çift baytta kalsın
+        let next = from + buf.len() as u64;
+        self.look_for_old_letters(&buf, next >= self.len);
         let mut found = Vec::new();
         match self.wide() {
             None => found.extend(memchr::memchr_iter(b'\n', &buf).map(|i| from + i as u64 + 1)),
@@ -209,8 +211,6 @@ impl TextFile {
                 }
             }
         }
-        // UTF-16'da parça sınırı çift baytta kalsın
-        let next = from + buf.len() as u64;
         self.starts.write().extend(found);
         self.scanned.store(next, Ordering::Release);
         if next >= self.len {
@@ -403,6 +403,56 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         // a UTF-8 text that was cut inside its last letter stays UTF-8
         assert_eq!(detect_and_decode(&"çay ve ş".as_bytes()[..9]).1, "UTF-8");
+    }
+
+    #[test]
+    fn a_first_old_letter_at_the_end_of_a_long_file_is_read() {
+        let path = std::env::temp_dir().join(format!("rf-textload-late-end-{}.txt", std::process::id()));
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let f = TextFile::open_with_hint(&path, Some(b"tr")).unwrap();
+            f.index_all();
+            let last = f.line_count() - 1;
+            let line = f.line(last).unwrap();
+            assert_eq!(line, f.line_for_copy(last, 1000).unwrap().unwrap());
+            (line, f.encoding_name())
+        };
+        for count in [4000, 200_000] {
+            let prefix = b"2026-12-27 12:00 started\r\n".repeat(count);
+            for (end, expected) in [(&b"kitap ve ara\xe7"[..], "kitap ve araç"), (b"un caf\xe9", "un café")] {
+                let mut bytes = prefix.clone();
+                bytes.extend_from_slice(end);
+                let (line, encoding) = read(&bytes);
+                let (whole, whole_encoding) = detect_and_decode(&bytes);
+                assert_eq!(line, expected);
+                assert_eq!(whole.lines().last(), Some(expected));
+                assert_eq!(encoding, whole_encoding);
+                assert_ne!(encoding, "UTF-8");
+            }
+            let mut utf8 = prefix.clone();
+            utf8.extend_from_slice("kitap ve araç".as_bytes());
+            assert_eq!(read(&utf8), ("kitap ve araç".into(), "UTF-8"));
+            utf8.push(0xe7);
+            assert_eq!(read(&utf8), ("kitap ve araç�".into(), "UTF-8"));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_utf8_letter_split_at_an_indexing_chunk_stays_utf8() {
+        let path = std::env::temp_dir().join(format!("rf-textload-chunk-end-{}.txt", std::process::id()));
+        let row = b"2026-12-27 12:00 started\r\n";
+        let mut bytes = row.repeat((CHUNK - 1) / row.len());
+        let remaining = CHUNK - 1 - bytes.len();
+        bytes.extend(std::iter::repeat_n(b'x', remaining));
+        bytes.extend_from_slice("ç\n".as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let f = TextFile::open(&path).unwrap();
+        f.index_all();
+        assert_eq!(f.encoding_name(), "UTF-8");
+        assert_eq!(f.line(f.line_count() - 1).unwrap(), "x".repeat(remaining) + "ç");
+        drop(f);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
