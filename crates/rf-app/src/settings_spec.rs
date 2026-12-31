@@ -838,6 +838,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("cursor_blur_hide", Some(HyperMouse), Child),
     p("cursor_shake", Some(HyperMouse), Top),
     p("cursor_shake_size", Some(HyperMouse), Child),
+    p("cursor_shake_turns", Some(HyperMouse), Child),
     // 1.10 Add-on store
     p("addons_auto_update", Some(AddonStore), Top),
     p("addons_in_start", Some(AddonStore), Top),
@@ -1577,6 +1578,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("cursor_blur_hide", "Hızlıyken gerçek imleci gizle", Shown::Switch),
     ("cursor_shake", "Sallayınca imleci büyüt", Shown::Switch),
     ("cursor_shake_size", "Büyüyen imlecin boyutu", Shown::Name),
+    ("cursor_shake_turns", "Büyümeden önce sallama", Shown::Name),
     ("quick_search", "HyperSearch: tek kısayolla her şeyi ara", Shown::Switch),
     ("quick_search_bar", "Çubuk görünümü", Shown::Switch),
     ("quick_search_allow_fullscreen", "Tam ekran uygulamaların üzerinde aç", Shown::Switch),
@@ -1856,6 +1858,7 @@ fn said(field: &str, s: &Settings) -> Option<String> {
         "cursor_blur_length" => format!("{} ms", s.cursor_blur_length),
         "cursor_blur_speed" => s.cursor_blur_speed.to_string(),
         "cursor_shake_size" => format!("{}×", f32::from(s.cursor_shake_size) / 10.),
+        "cursor_shake_turns" => s.cursor_shake_turns.to_string(),
         "status_clear_hours" => after(s.status_clear_hours),
         "close_unused_tabs_hours" => after(s.close_unused_tabs_hours),
         "copy_speed_limit" if s.copy_speed_limit == 0 => t!("Sınırsız").to_string(),

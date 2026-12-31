@@ -3970,7 +3970,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // HyperMouse: the pointer's motion blur and shake to find, both drawn by the `--cursor-blur` helper (cursor_blur)
     part_at(v.len(), Sub::HyperMouse);
     v.push(cursor_blur_card(p, s, cx));
-    let (pp, shake_size) = (*p, s.cursor_shake_size);
+    let (pp, shake_size, shake_turns) = (*p, s.cursor_shake_size, s.cursor_shake_turns);
     v.push(toggle_expander(
         "cursor-shake",
         p,
@@ -3980,12 +3980,20 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         s.cursor_shake,
         |s, v| s.cursor_shake = v,
         move || {
-            vec![Kid::of(sub(
-                &pp,
-                t!("Büyüyen imlecin boyutu"),
-                Some(t!("Sallanırken imlecin kendi boyutunun kaç katına büyüyeceği. En büyük boyutta kenarları biraz yumuşak görünebilir.")),
-                dropdown("cursor-shake-size", &pp, shake_size, vec![(35, "3.5×".into()), (50, "5×".into()), (80, "8×".into())], |s, v| s.cursor_shake_size = v),
-            ))]
+            vec![
+                Kid::of(sub(
+                    &pp,
+                    t!("Büyüyen imlecin boyutu"),
+                    Some(t!("Sallanırken imlecin kendi boyutunun kaç katına büyüyeceği. En büyük boyutta kenarları biraz yumuşak görünebilir.")),
+                    dropdown("cursor-shake-size", &pp, shake_size, vec![(35, "3.5×".into()), (50, "5×".into()), (80, "8×".into())], |s, v| s.cursor_shake_size = v),
+                )),
+                Kid::of(sub(
+                    &pp,
+                    t!("Büyümeden önce sallama"),
+                    Some(t!("İmlecin büyümeden önce kaç kez sağa sola sallanması gerektiği. Daha yüksek bir değer, hızlı hareket ederken yanlışlıkla büyümesini önler.")),
+                    dropdown("cursor-shake-turns", &pp, shake_turns, vec![(6, "6".into()), (10, "10".into()), (14, "14".into()), (18, "18".into())], |s, v| s.cursor_shake_turns = v),
+                )),
+            ]
         },
         cx,
     ));

@@ -1963,6 +1963,7 @@ pub mod cursor_blur {
     pub const MIN_LENGTH: u8 = 10;
     pub const MAX_LENGTH: u8 = 150;
     pub const SHAKE_SIZE: u8 = 35;
+    pub const SHAKE_TURNS: u8 = 6;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Params {
@@ -1974,6 +1975,7 @@ pub mod cursor_blur {
         pub blur: bool,
         pub shake: bool,
         pub shake_size: u8,
+        pub shake_turns: u8,
     }
 
     impl Default for Params {
@@ -1987,6 +1989,7 @@ pub mod cursor_blur {
                 blur: true,
                 shake: false,
                 shake_size: SHAKE_SIZE,
+                shake_turns: SHAKE_TURNS,
             }
         }
     }
