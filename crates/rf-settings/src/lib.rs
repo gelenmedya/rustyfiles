@@ -2980,6 +2980,11 @@ pub struct Settings {
     /// A short sound when a snip is taken (on: the user, 2026-12-15, "there is still no sound when I snip"; it can be turned off).
     /// See `snip/` and `rf_win::sound::shutter`.
     pub snip_sound: bool,
+    /// A global shortcut for the text of a part of the screen: the snip's overlay opens, and the text in the area drawn goes to the
+    /// clipboard instead of the picture. Off until it is switched on, like every new setting.
+    pub snip_text_hotkey: bool,
+    /// Its shortcut, in GPUI's syntax.
+    pub snip_text_keys: String,
     /// Set once a build with the one switch has read the file (`dock/parts.rs`, FILES FROM BEFORE). While the file does not have it and
     /// has the dock on, the parts it does not name are held off (see [`Settings::migrate`]); the first save writes it, together with the
     /// held values, so that the hold survives the marker.
@@ -3808,6 +3813,8 @@ impl Default for Settings {
             dock_minimize_flight: true,
             snip_autosave: false,
             snip_sound: true,
+            snip_text_hotkey: false,
+            snip_text_keys: "win-shift-t".into(),
             dock_one_switch: false,
             parts_unnamed_in_old_file: Vec::new(),
             desktop_icon_this_pc: Default::default(),

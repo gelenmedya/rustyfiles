@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GCL_STYLE, HTCLIENT, SetCursor, WM_SETCURSOR, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClassLongPtrW, GetWindowLongPtrW, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED,
+    CallWindowProcW, DefWindowProcW, GCL_STYLE, HTCLIENT, WM_SETCURSOR, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClassLongPtrW, GetWindowLongPtrW, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_MOUSEACTIVATE,
     WM_NCDESTROY, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -48,14 +48,21 @@ struct Held {
     prev: isize,
     /// The outer rectangle the window is to have, once placed.
     want: Option<Rect>,
-    /// An overlay: the system's pointer is hidden over it, the overlay draws its own cross (the toolbar and the notice keep it).
-    no_pointer: bool,
+    /// An overlay: the pointer over it is the snip's own (`pointer.rs`); the toolbar and the notice keep the arrow.
+    own_pointer: bool,
 }
 
 static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
 
 fn held() -> std::sync::MutexGuard<'static, Vec<Held>> {
     HELD.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The overlay the pointer is over now.
+pub(super) fn overlay_under_pointer() -> Option<HWND> {
+    let (x, y) = cursor()?;
+    let under = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(windows::Win32::Foundation::POINT { x, y }) };
+    held().iter().any(|h| h.own_pointer && h.hwnd == under.0 as isize).then_some(under)
 }
 
 /// Whether the window belongs to this process.
@@ -91,12 +98,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     if let Some(reply) = no_activate_reply(msg) {
         return LRESULT(reply);
     }
-    // The overlay draws its own cross at the pointer. The toolkit's cross cursor was not put up on these windows (they never become
-    // active), so the arrow stayed beside the drawn cross (2026-12-14); over the client area the pointer is taken away instead.
-    if msg == WM_SETCURSOR && (lp.0 & 0xFFFF) as u32 == HTCLIENT && held().iter().any(|h| h.hwnd == key && h.no_pointer) {
-        unsafe {
-            SetCursor(None);
-        }
+    // The toolkit's cursors are not put up on these windows (they never become active), so the arrow stayed (2026-12-14); the snip has
+    // pointers of its own. Until 2026-12-30 the pointer was taken away here and a cross painted by the overlay: it trailed behind the
+    // hand, and there was none at all while the words of an area were picked.
+    if msg == WM_SETCURSOR && (lp.0 & 0xFFFF) as u32 == HTCLIENT && held().iter().any(|h| h.hwnd == key && h.own_pointer) {
+        super::pointer::put_up(hwnd);
         return LRESULT(1);
     }
     match msg {
@@ -168,7 +174,7 @@ pub fn prepare(hwnd: isize) -> anyhow::Result<()> {
         install_proc(hwnd)?;
     }
     if let Some(h) = held().iter_mut().find(|h| h.hwnd == hwnd) {
-        h.no_pointer = true;
+        h.own_pointer = true;
     }
     Ok(())
 }
@@ -183,7 +189,7 @@ fn install_proc(hwnd: isize) -> anyhow::Result<()> {
     if old == 0 {
         anyhow::bail!("the window procedure of {hwnd:#x} could not be replaced");
     }
-    held().push(Held { hwnd, prev: old, want: None, no_pointer: false });
+    held().push(Held { hwnd, prev: old, want: None, own_pointer: false });
     Ok(())
 }
 

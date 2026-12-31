@@ -8260,6 +8260,49 @@ fn usb_hotkey_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
+/// The shortcut for the text of a part of the screen (`snip/text_key.rs`), beside the snip's own settings.
+fn snip_text_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    use rf_win::hotkey::HotkeyError;
+    let action = crate::snip::text_key::CAPTURE_ACTION;
+    let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(action);
+    let shown: SharedString = if waiting { t!("Tuşlara basın…").into() } else { crate::keymap_editor::pretty(&s.snip_text_keys).into() };
+    let problem = crate::snip::text_key::problem().filter(|_| s.snip_text_hotkey);
+    let desc = match problem {
+        Some(HotkeyError::Taken) => t!("Bu kısayolu başka bir uygulama kullanıyor (ChatGPT, Gemini, PowerToys…): başka bir kısayol seçin"),
+        Some(HotkeyError::Invalid) => t!("Bu kısayol kullanılamıyor: Ctrl, Alt, Shift ya da Win ile bir tuş seçin"),
+        None => t!("Değiştirmek için tıklayıp yeni tuşlara basın"),
+    };
+    let pill = div()
+        .id("snip-text-keys")
+        .px_3()
+        .py_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if problem.is_some() { p.danger } else { p.border })
+        .text_sm()
+        .cursor_pointer()
+        .text_color(if waiting { p.accent } else { p.text })
+        .hover(|d| d.bg(p.pressed))
+        .when(waiting, |d| d.bg(p.selection))
+        .child(shown)
+        .on_click(move |_, window, cx| {
+            crate::keymap_editor::start(action.to_string(), cx);
+            window.refresh();
+        })
+        .into_any_element();
+    toggle_expander(
+        "snip-text-hotkey",
+        p,
+        L::Type,
+        t!("Ekrandaki metni kopyalama kısayolu"),
+        Some(t!("Ekranda bir alan çizin; sonra metnin tamamını ya da yalnızca seçtiğiniz kelimeleri kopyalayın. Metin bu bilgisayarda, Windows'ta metin tanıması yüklü olan bütün dillerle okunur.")),
+        s.snip_text_hotkey,
+        |s, v| s.snip_text_hotkey = v,
+        || vec![Kid::of(sub(p, t!("Metin kısayolunun tuşları"), Some(desc), pill))],
+        cx,
+    )
+}
+
 /// A system-wide key that a rustyfiles process catches (design 1.0, "works only while rustyfiles runs"): beside Explorer with the
 /// Dock off, that is the window's own process, so with background mode off the row still works while a window is open. It stays
 /// live and says so, with a button that turns background mode on.
@@ -8408,6 +8451,8 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(while_running(p, "emoji-panel-background", s, emoji));
     v.push(usb_hotkey_card(p, s, cx));
     v.extend(crate::snip::settings_cards(p, s));
+    let text = snip_text_card(p, s, cx);
+    v.push(while_running(p, "snip-text-background", s, text));
     v.extend(shell_keys_left(p, s));
     v
 }

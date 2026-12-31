@@ -5,7 +5,8 @@
 //! "Metni kopyala" reads the text of the picture with Windows' own OCR engine, on this PC, and puts it on the clipboard instead of the
 //! picture (the text of an error box, a scanned page or a video's subtitle, without typing it again).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
@@ -33,6 +34,8 @@ pub struct NoticeView {
     saving: bool,
     /// What became of `Metni kopyala`, once pressed.
     text: Option<TextRead>,
+    /// Only the text was asked for: the notice speaks of nothing else.
+    text_only: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -53,6 +56,7 @@ fn text_headline(t: &TextRead) -> Option<&'static str> {
         TextRead::Reading => None,
         TextRead::Copied { .. } => Some(t!("Metin panoya kopyalandı")),
         TextRead::Empty => Some(t!("Alıntıda metin bulunamadı")),
+        TextRead::NotCopied => Some(t!("Metin kopyalanamadı")),
         TextRead::NoLanguage | TextRead::Failed => Some(t!("Metin okunamadı")),
     }
 }
@@ -67,6 +71,7 @@ fn subtitle(o: &Outcome, saving: bool, text: Option<&TextRead>) -> String {
         Some(TextRead::Reading) => return t!("Metin okunuyor…").to_string(),
         Some(TextRead::Copied { first_line }) => return first_line.clone(),
         Some(TextRead::NoLanguage) => return t!("Windows'ta OCR dili yüklü değil").to_string(),
+        Some(TextRead::NotCopied) => return t!("Panoyu başka bir program kullanıyor").to_string(),
         _ => {}
     }
     match (&o.saved, o.size) {
@@ -75,6 +80,42 @@ fn subtitle(o: &Outcome, saving: bool, text: Option<&TextRead>) -> String {
         (None, Some((w, h))) => plan::size_text(w as i32, h as i32),
         (None, None) => String::new(),
     }
+}
+
+/// Puts the text that was read on the clipboard, on a thread of its own: a program that has the clipboard open is waited for. An empty
+/// text leaves the clipboard as it is.
+pub async fn copy(text: String) -> TextRead {
+    static NEWEST: AtomicU64 = AtomicU64::new(0);
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let Some(first_line) = text.lines().find(|l| !l.trim().is_empty()).map(str::to_string) else { return TextRead::Empty };
+    let mine = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new().name("rf-snip-text".into()).spawn(move || {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // (words picked while this one waited: theirs is the text wanted now)
+        let done = if NEWEST.load(Ordering::Relaxed) == mine { rf_win::snip::clip::write_text(&text) } else { Ok(()) };
+        let _ = tx.send(done);
+    });
+    let done = match spawned {
+        Ok(_) => rx.await.unwrap_or_else(|_| Err("the clipboard thread ended".into())),
+        Err(e) => Err(e.to_string()),
+    };
+    match done {
+        Ok(()) => TextRead::Copied { first_line },
+        Err(e) => {
+            log::warn!("snip: the text was not copied: {e}");
+            TextRead::NotCopied
+        }
+    }
+}
+
+/// What the notice says of a picture that could not be read.
+pub fn unread(e: &rf_win::ocr::OcrError) -> TextRead {
+    if matches!(e, rf_win::ocr::OcrError::NoLanguage) {
+        return TextRead::NoLanguage;
+    }
+    log::warn!("snip: {e}");
+    TextRead::Failed
 }
 
 impl NoticeView {
@@ -89,7 +130,8 @@ impl NoticeView {
             started: Instant::now(),
             hovered: false,
             saving: false,
-            text: None,
+            text_only: made.text.is_some(),
+            text: made.text,
             _tasks: Vec::new(),
         }
     }
@@ -163,18 +205,8 @@ impl NoticeView {
         cx.spawn(async move |this, cx| {
             let read = rx.await.unwrap_or_else(|_| Err(rf_win::ocr::OcrError::Failed("the OCR thread ended".into())));
             let answer = match read {
-                Ok(text) if text.is_empty() => TextRead::Empty,
-                Ok(text) => {
-                    let all = text.all();
-                    let first_line = all.lines().next().unwrap_or_default().to_string();
-                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(all)));
-                    TextRead::Copied { first_line }
-                }
-                Err(rf_win::ocr::OcrError::NoLanguage) => TextRead::NoLanguage,
-                Err(e) => {
-                    log::warn!("snip: {e}");
-                    TextRead::Failed
-                }
+                Ok(text) => copy(text.all()).await,
+                Err(e) => unread(&e),
             };
             let _ = this.update(cx, |t, cx| {
                 t.text = Some(answer);
@@ -232,7 +264,7 @@ impl Render for NoticeView {
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let headline = plan::headline(&self.outcome);
         let text_line = self.text.as_ref().and_then(text_headline);
-        let good = !matches!(headline, Headline::NotCopied | Headline::Failed) && !matches!(self.text, Some(TextRead::NoLanguage | TextRead::Failed));
+        let good = (self.text_only || !matches!(headline, Headline::NotCopied | Headline::Failed)) && !matches!(self.text, Some(TextRead::NoLanguage | TextRead::NotCopied | TextRead::Failed));
         let offer = plan::offers_save(&self.outcome) && !self.saving;
         let offer_text = plan::offers_text(&self.outcome, self.text.as_ref()) && !self.saving;
         let mark = if good { L::Check } else { L::X };
@@ -357,6 +389,7 @@ mod tests {
             assert_eq!(text_headline(&TextRead::Reading), None, "the first line stays while the text is read");
             assert_eq!(text_headline(&TextRead::Copied { first_line: String::new() }), Some("Metin panoya kopyalandı"));
             assert_eq!(text_headline(&TextRead::Empty), Some("Alıntıda metin bulunamadı"));
+            assert_eq!(text_headline(&TextRead::NotCopied), Some("Metin kopyalanamadı"));
             assert_eq!(text_headline(&TextRead::NoLanguage), Some("Metin okunamadı"));
             assert_eq!(text_headline(&TextRead::Failed), Some("Metin okunamadı"));
         });

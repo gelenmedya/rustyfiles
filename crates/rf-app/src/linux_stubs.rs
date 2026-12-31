@@ -191,6 +191,14 @@ pub mod snip {
     pub fn hand_over() -> bool { false }
     pub fn run_standalone(cx: &mut App) { cx.quit(); }
     pub fn settings_cards(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
+    pub mod text_key {
+        pub const CAPTURE_ACTION: &str = "@snip-text";
+        pub fn init(_cx: &mut gpui::App) {}
+        pub fn sync(_s: &crate::settings::Settings) {}
+        pub fn resync(_cx: &gpui::App) {}
+        pub fn release_for_capture() {}
+        pub fn problem() -> Option<rf_win::hotkey::HotkeyError> { None }
+    }
 }
 
 // (the Settings window reads the desktop's and the Dock's rows through these: on Linux there are none)
