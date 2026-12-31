@@ -199,8 +199,7 @@ impl Render for ToolbarView {
         for (i, (mode, icon, label)) in modes().into_iter().enumerate() {
             let on = mode == current;
             bar = bar.child(
-                h_flex()
-                    .id(("snip-mode", i))
+                rf_ui::a11y::radio(h_flex().id(("snip-mode", i)), label, on)
                     .h(px(36.))
                     .px(px(12.))
                     .gap(px(7.))
@@ -215,8 +214,7 @@ impl Render for ToolbarView {
             );
         }
         let line = || div().w(px(1.)).h(px(22.)).mx(px(4.)).flex_shrink_0().bg(look.pal.separator().hsla());
-        let words = h_flex()
-            .id("snip-text")
+        let words = rf_ui::a11y::toggle_button(h_flex().id("snip-text"), t!("Metin"), text)
             .h(px(36.))
             .px(px(12.))
             .gap(px(7.))
@@ -230,8 +228,7 @@ impl Render for ToolbarView {
             .child(t!("Metin"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_text(cx)));
         bar.child(line()).child(words).child(line()).child(
-            h_flex()
-                .id("snip-close")
+            rf_ui::a11y::button(h_flex().id("snip-close"), t!("Kapat"))
                 .size(px(36.))
                 .flex_shrink_0()
                 .items_center()

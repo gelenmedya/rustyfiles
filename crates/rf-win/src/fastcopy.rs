@@ -464,7 +464,7 @@ impl Plan {
                         self.undo.push((job.src.clone(), dst.clone()));
                         self.jobs.push(Job { dst, ..job });
                     } else {
-                        let planned = (self.dirs.len(), self.new_dirs.len(), self.jobs.len());
+                        let planned = (self.dirs.len(), self.new_dirs.len(), self.jobs.len(), self.links.len());
                         if self.new_tree(&c.src, &dst).is_ok() {
                             self.undo.push((c.src.clone(), dst));
                         } else {
@@ -472,6 +472,7 @@ impl Plan {
                             self.dirs.truncate(planned.0);
                             self.new_dirs.truncate(planned.1);
                             self.jobs.truncate(planned.2);
+                            self.links.truncate(planned.3);
                             self.taken.insert(key(&dst));
                             self.apart.push(DirFallback { src: c.src.clone(), parent: dst.parent().unwrap_or(Path::new("")).to_path_buf(), dst });
                         }
@@ -1013,6 +1014,8 @@ fn prune_failed_dirs(p: &mut Plan, failed_dirs: &[PathBuf], journal: &mut Option
     }
     p.new_dirs.retain(|(_, dst)| !under(dst));
     p.undo.retain(|(_, dst)| !under(dst));
+    // (the shell moves the folder with its junctions: one left here was moved a second time, issue 8614)
+    p.links.retain(|(_, dst)| !under(dst));
     fallbacks
 }
 
@@ -3850,6 +3853,26 @@ mod tests {
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &b_diff, step: 13 }, &mut ba, &mut bb, &t).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &a[..99], step: 13 }, &mut ba, &mut bb, &t).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a[..99], step: 7 }, &mut ShortReader { data: &a, step: 13 }, &mut ba, &mut bb, &t).unwrap());
+    }
+
+    /// Issue 8614: the shell moves a handed-off folder with its junctions, so none of them stays with our engine.
+    #[test]
+    fn a_folder_handed_to_the_shell_takes_its_junctions_along() {
+        let base = base("mkdir-links-8614");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        std::fs::create_dir_all(src.join("Profiles")).unwrap();
+        std::fs::create_dir_all(src.join("Other")).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let mut p = plan(&[src.join("Profiles"), src.join("Other")], &dst, false, &Names::new());
+        let link = |folder: &str| (src.join(folder).join("link"), dst.join(folder).join("link"));
+        p.links = vec![link("Profiles"), link("Other")];
+        let denied = dst.join("Profiles");
+        let out = run_jobs_with_mkdir(p, &tracker(), 1, None, Vec::new(), |d| {
+            if d == denied { Err(std::io::ErrorKind::PermissionDenied.into()) } else { std::fs::create_dir(d) }
+        });
+        assert_eq!(out.failed_dirs.len(), 1);
+        assert_eq!(out.links, vec![link("Other")]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Issue 3637: when mkdir fails for a top-level folder (e.g. into Program Files), it is handed

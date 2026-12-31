@@ -49,6 +49,10 @@ pub fn is_elf(path: &Path) -> bool {
 const MAX_READ: u64 = 16 << 20;
 /// Up to this much of the dynamic section or the string table is read when it lies further on.
 const MAX_PART: u64 = 1 << 20;
+/// Of a bigger string table only the names asked for are read, up to this much for each.
+const MAX_NAME: u64 = 4 << 10;
+/// Parts read in all: the dynamic section, and the string table or that many names from it.
+const MAX_PARTS: usize = 64;
 
 pub fn info(path: &Path) -> Option<ElfInfo> {
     let mut f = std::fs::File::open(path).ok()?;
@@ -62,7 +66,8 @@ pub fn info(path: &Path) -> Option<ElfInfo> {
     let mut parts: Vec<(u64, Vec<u8>)> = Vec::new();
     loop {
         let (info, beyond) = parse_parts(&b, &parts)?;
-        let Some((off, size)) = beyond.filter(|_| parts.len() < 2) else { return Some(info) };
+        // (a part that is still asked for after it was read is not in the file)
+        let Some((off, size)) = beyond.filter(|(off, _)| parts.len() < MAX_PARTS && parts.iter().all(|(at, _)| at != off)) else { return Some(info) };
         let mut d = Vec::new();
         if f.seek(SeekFrom::Start(off)).is_err() || (&mut f).take(size.min(MAX_PART)).read_to_end(&mut d).is_err() {
             return Some(info);
@@ -76,7 +81,8 @@ pub fn parse(b: &[u8]) -> Option<ElfInfo> {
 }
 
 /// `b` is the start of the file and `parts` other parts of it, each with its offset. Also answers
-/// which part of the file is still missing: the dynamic section, then its string table.
+/// which part of the file is still missing: the dynamic section, then its string table (or, when
+/// that is a big one, the next name in it).
 fn parse_parts(b: &[u8], parts: &[(u64, Vec<u8>)]) -> Option<(ElfInfo, Option<(u64, u64)>)> {
     if b.get(..4)? != b"\x7fELF" {
         return None;
@@ -178,16 +184,20 @@ fn parse_parts(b: &[u8], parts: &[(u64, Vec<u8>)]) -> Option<(ElfInfo, Option<(u
         if let Some(addr) = strtab {
             // the string table's address → where it is in the file
             if let Some(base) = loads.iter().find(|(v, _, sz)| addr >= *v && addr < v + sz).map(|(v, o, _)| addr - v + o) {
-                let s = |i: u64| -> Option<String> {
-                    let st = from((base + i) as usize)?;
-                    Some(String::from_utf8_lossy(st.split(|&c| c == 0).next()?).into_owned())
+                // (a name read up to its end; the end of one part can cut it that another part has whole)
+                let whole = |i: u64| -> Option<&[u8]> {
+                    let o = usize::try_from(base.checked_add(i)?).ok()?;
+                    let near = parts.iter().filter_map(|(at, p)| p.get(o.checked_sub(usize::try_from(*at).ok()?)?..));
+                    near.chain(b.get(o..)).find_map(|st| Some(&st[..memchr::memchr(0, st)?]))
                 };
+                let s = |i: u64| whole(i).map(|n| String::from_utf8_lossy(n).into_owned());
+                let missing = needed.iter().copied().chain(soname).find(|&i| whole(i).is_none());
                 out.needed = needed.into_iter().filter_map(s).filter(|n| !n.is_empty()).collect();
                 out.soname = soname.and_then(s);
-                if let Some(size) = strsz.filter(|&n| n > 0).map(|n| n.min(MAX_PART))
-                    && get(base as usize, size as usize).is_none()
-                {
-                    beyond = Some((base, size));
+                // a program that exports its functions (pandoc) has a string table of tens of megabytes, with these names anywhere
+                // in it: only the names are read then (issue #8551)
+                if let (Some(i), Some(size)) = (missing, strsz.filter(|&n| n > 0)) {
+                    beyond = Some(if size <= MAX_PART { (base, size) } else { (base.saturating_add(i), MAX_NAME) });
                 }
             }
         }
@@ -337,6 +347,53 @@ mod tests {
             assert_eq!(i.kind, Kind::Executable);
             assert_eq!(i.needed, ["libc.so.6", "libm.so.6"], "strings after the dynamic section: {strings_far}");
         }
+    }
+
+    /// pandoc has a string table of 40 MB that begins in the part read at first, with the names of its libraries all over it.
+    #[test]
+    fn the_libraries_named_far_into_a_big_string_table_are_listed() {
+        // (where each name is in the table: the start, over the end of the part read at first, and two close together after it)
+        let table = 0x200u64;
+        let size = MAX_READ + 0x40_0000;
+        let far = MAX_READ + 0x20_0000;
+        let names = [(1, "libc.so.6"), (MAX_READ - table - 4, "libz.so.1"), (far, "libm.so.6"), (far + MAX_NAME - 4, "libgmp.so.10")];
+        let dynamic_at = table + size;
+        let mut dynamic = Vec::new();
+        let needed = names.iter().map(|&(at, _)| (1u64, at));
+        for (t, v) in needed.chain([(14, far + 0x1_0000), (5, table), (10, size), (0, 0)]) {
+            dynamic.extend_from_slice(&t.to_le_bytes());
+            dynamic.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut head = vec![0u8; table as usize];
+        head[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        head[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        head[18..20].copy_from_slice(&62u16.to_le_bytes());
+        head[32..40].copy_from_slice(&64u64.to_le_bytes());
+        head[54..56].copy_from_slice(&56u16.to_le_bytes());
+        head[56..58].copy_from_slice(&2u16.to_le_bytes());
+        for (k, (ty, off, sz)) in [(1u32, 0, dynamic_at + 0x1000), (2, dynamic_at, dynamic.len() as u64)].into_iter().enumerate() {
+            let h = 64 + k * 56;
+            head[h..h + 4].copy_from_slice(&ty.to_le_bytes());
+            head[h + 8..h + 16].copy_from_slice(&off.to_le_bytes());
+            head[h + 16..h + 24].copy_from_slice(&off.to_le_bytes());
+            head[h + 32..h + 40].copy_from_slice(&sz.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join(format!("rf-elf-table-{}", std::process::id()));
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&path).unwrap();
+            f.set_len(dynamic_at + 0x1000).unwrap();
+            let strings = names.iter().copied().chain([(far + 0x1_0000, "libbig.so.1")]).map(|(at, n)| (table + at, n.as_bytes()));
+            for (at, bytes) in strings.chain([(0, &head[..]), (dynamic_at, &dynamic[..])]) {
+                f.seek(SeekFrom::Start(at)).unwrap();
+                f.write_all(bytes).unwrap();
+            }
+        }
+        let i = info(&path);
+        let _ = std::fs::remove_file(&path);
+        let i = i.unwrap();
+        assert_eq!(i.needed, names.map(|(_, n)| n));
+        assert_eq!(i.soname.as_deref(), Some("libbig.so.1"));
     }
 
     #[cfg(target_os = "linux")]
