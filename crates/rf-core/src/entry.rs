@@ -450,7 +450,7 @@ fn fold_unicode(s: &str, push: impl FnMut(char)) {
 
 /// [`fold_case`] plus the plain-letter spellings a search box accepts: the Turkish letters count
 /// as their plain ones too (ş = s, ğ = g, ü = u, ö = o, ç = c, and the circumflexed â î û), as do
-/// the accented a/e forms, so "sarki" finds "Şarkı" and "cafe" finds "café" as people type on a
+/// the other accented Latin letters, so "sarki" finds "Şarkı" and "cafe" finds "café" as people type on a
 /// keyboard without them, and the Arabic letters and digits people type for one another ("احمد"
 /// finds "أحمد"). The folder filter keeps the stricter [`fold_case`] ("sek" does not find
 /// "Şeker" there); every search surface folds through here so a name found in one search is found
@@ -492,8 +492,6 @@ fn plain_letter(c: char) -> char {
         'ö' => 'o',
         'ç' => 'c',
         'î' => 'i',
-        'â' | 'á' | 'à' | 'ä' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
         // Arabic as people type it: the hamza or madda on a letter is mostly left out, and a final ة / ى is written ه / ي
         'أ' | 'إ' | 'آ' => 'ا',
         'ؤ' => 'و',
@@ -504,7 +502,9 @@ fn plain_letter(c: char) -> char {
         // Arabic and Persian digits: "2026" finds "٢٠٢٦"
         '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
         '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
-        c => c,
+        c if c.is_ascii() => c,
+        // every other accented Latin letter by the one it is written on, as names sort: "cancion" found no "canción" (#8585)
+        c => crate::sort::latin_base(c).unwrap_or(c),
     }
 }
 
@@ -589,6 +589,29 @@ mod fold_tests {
         for name in ["Report (copy).DOCX", "Şarkı.mp3", "IŞIK.txt", "ٱلْكِتَاب.pdf", "cafe\u{0301}.pdf", ""] {
             assert_eq!(fold_search_chars(name).into_iter().collect::<String>(), fold_search(name), "{name:?}");
         }
+    }
+
+    #[test]
+    fn search_finds_every_accented_latin_letter_by_its_plain_one() {
+        // #8585: only a, e and the Turkish letters had a plain form
+        for (typed, name) in [
+            ("jalapeno", "Jalapeño.jpg"),
+            ("cancion", "Canción.mp3"),
+            ("sao paulo", "São Paulo.pdf"),
+            ("hotel", "Hôtel.docx"),
+            ("lodz", "Łódź.txt"),
+            ("dvorak", "Dvořák.flac"),
+            ("tromso", "Tromsø.gpx"),
+            ("angstrom", "Ångström.txt"),
+            ("tieng viet", "Tiếng Việt.docx"),
+            // a name copied from a Mac has the mark as a character of its own
+            ("jalapeno", "Jalapen\u{0303}o.jpg"),
+        ] {
+            assert!(fold_search(name).contains(&fold_search(typed)), "{typed} -> {name}");
+            assert_eq!(fold_search_chars(name).into_iter().collect::<String>(), fold_search(name), "{name:?}");
+        }
+        // the folder filter stays strict
+        assert!(!contains_ignore_case("Jalapeño.jpg", "jalapeno"));
     }
 
     #[test]

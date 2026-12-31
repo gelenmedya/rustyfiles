@@ -1593,6 +1593,74 @@
         "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-live-appearance.png",
         "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-locked.png"
       ]
+    },
+    {
+      "id": "mouse-desktop",
+      "name": "Mouse Desktop",
+      "version": "0.2.0",
+      "license": "MIT",
+      "source": "https://github.com/sh3nw4ld/mouse-desktop",
+      "by": "community",
+      "author": "sh3nw4ld (fork of fpinero/mouse-desktop)",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-0.2.0-x64.zip",
+          "sha256": "8823ec8228054b2965101aa2f6e5c50f7ba13d5e8ca89dc80535bdd7bcf65c53",
+          "size": 158928
+        },
+        "arm64": {
+          "url": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-0.2.0-arm64.zip",
+          "sha256": "593169c2cbd02eaebff71c41c787ca2d33c430ec1d72556ce351d989edc74047",
+          "size": 148301
+        }
+      },
+      "icon": "https://github.com/sh3nw4ld/mouse-desktop/releases/download/v0.2.0/mouse-desktop-256.png",
+      "summary": "Switch Windows virtual desktops with a mouse drag, without Administrator privileges.",
+      "description": "Hold the wheel button (or a configured right/side button) and drag horizontally to switch Windows virtual desktops via Ctrl+Win+Left/Right. Ordinary clicks are replayed intact. This is a fork of fpinero/mouse-desktop packaged for rustyfiles with --uninstall, RUSTYFILES_CONFIG_DIR support and update-safe autostart. It uses a WH_MOUSE_LL hook and SendInput locally, makes no network requests, and has no custom window to style with look.json. Enabling Start with Windows adds an HKCU Run entry pointing through rustyfiles' current junction; --uninstall stops any running copy and removes that entry while leaving config.toml intact.",
+      "usage": "Press Open to start Mouse Desktop in the notification area. Hold the wheel button and drag left or right to switch desktops. Right-click the tray icon to pause gestures, edit or reload config.toml, toggle Start with Windows, or exit. Settings are stored in %RUSTYFILES_CONFIG_DIR%\\mouse-desktop\\config.toml (or %APPDATA%\\mouse-desktop\\config.toml when started standalone) and remain after removal. Unknown launch arguments such as --theme and --lang are ignored.",
+      "locales": {
+        "ru-RU": {
+          "summary": "Переключайте виртуальные рабочие столы Windows жестом мыши без прав администратора.",
+          "description": "Зажмите кнопку колеса (или правую/боковую кнопку в настройках) и потяните курсор горизонтально, чтобы переключать виртуальные рабочие столы через Ctrl+Win+Left/Right. Обычные клики возвращаются без потерь. Это форк fpinero/mouse-desktop, упакованный для rustyfiles с поддержкой --uninstall, RUSTYFILES_CONFIG_DIR и устойчивого автозапуска. Утилита локально использует хук WH_MOUSE_LL и SendInput, не обращается к сети и не имеет собственного окна для стилизации через look.json. Включение автозапуска добавляет запись в HKCU Run через junction current; --uninstall останавливает запущенную копию и удаляет эту запись, сохраняя config.toml.",
+          "usage": "Нажмите «Открыть», чтобы запустить Mouse Desktop в области уведомлений. Зажмите кнопку колеса и потяните влево или вправо для переключения рабочих столов. Клик правой кнопкой по значку в трее позволяет отключить жесты, открыть или перезагрузить config.toml, включить автозапуск или выйти. Настройки хранятся в %RUSTYFILES_CONFIG_DIR%\\mouse-desktop\\config.toml (или %APPDATA%\\mouse-desktop\\config.toml при автономном запуске) и остаются после удаления. Дополнительные аргументы запуска вроде --theme и --lang игнорируются."
+        }
+      },
+      "screenshots": []
+    },
+    {
+      "id": "cmfbuds",
+      "name": "CMF Buds",
+      "version": "0.1.2",
+      "license": "MIT",
+      "source": "https://github.com/D1verlin/cmfbuds",
+      "by": "community",
+      "author": "D1verlin",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/D1verlin/cmfbuds/releases/download/v0.1.2/cmfbuds-0.1.2-x64.zip",
+          "sha256": "0247190f74a4c307755d603556d26dc8c257cb6dbe182fb2f1f57b86e17be3cd",
+          "size": 310275
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/icon-v2.svg",
+      "summary": "Battery levels and noise control for CMF Buds Pro 2 and Nothing Ear right in the rustyfiles Dock.",
+      "description": "See the battery of your left earbud, right earbud and charging case right in the rustyfiles Dock (or on the Windows taskbar when the Dock is off), and switch between ANC, Transparent and Off from a compact flyout.\n\nThe widget follows rustyfiles' theme, accent colour, font, text size and language (19 languages) while it runs, and hides automatically when a fullscreen app or a Dock panel opens over it. Everything talks directly to your paired earbuds over local Bluetooth: nothing is sent over the network. Settings stay in %APPDATA%\\cmfbuds\\settings.toml; starting with Windows is off by default and removed when you uninstall.",
+      "usage": "Press Open to show the battery widget in the Dock. Left-click it (or press Open again) to open the battery and noise control flyout. Right-click it to pick the Dock side (left or right), hide when disconnected, show or hide the case battery, or turn on starting with Windows. Removing the add-on stops it and clears the startup entry while keeping your settings in %APPDATA%\\cmfbuds.",
+      "locales": {
+        "ru-RU": {
+          "summary": "Заряд батареи и управление шумоподавлением для CMF Buds Pro 2 и Nothing Ear прямо в rustyfiles Dock.",
+          "description": "Показывает заряд левого и правого наушника, а также кейса прямо в rustyfiles Dock (или на панели задач Windows, если док выключен). По клику открывает компактную панель в стиле rustyfiles для переключения режимов шумоподавления: Активное, Прозрачность и Выкл.\n\nВиджет автоматически подстраивается под тему, акцент, шрифт, масштаб текста и язык rustyfiles (19 языков) и сам прячется под полноэкранными окнами или открытыми панелями дока. Связь с наушниками идёт напрямую по локальному Bluetooth, без сетевых запросов. Настройки хранятся в %APPDATA%\\cmfbuds\\settings.toml; автозапуск выключен по умолчанию и удаляется при удалении аддона.",
+          "usage": "Нажмите «Открыть», чтобы виджет появился в доке. ЛКМ по виджету (или повторное нажатие «Открыть») открывает панель заряда и шумоподавления. ПКМ открывает настройки: сторона дока (слева или справа), отображение кейса, скрытие при отключении и автозапуск с Windows. При удалении процесс останавливается, автозапуск очищается, а настройки остаются в %APPDATA%\\cmfbuds."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-dark.png",
+        "https://raw.githubusercontent.com/D1verlin/cmfbuds/9e90c6add14fb240f76028ef8f20657dc1871ff8/docs/flyout-light.png"
+      ]
     }
   ]
 }
