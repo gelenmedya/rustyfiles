@@ -278,6 +278,23 @@ pub fn end_shell_app_runtime() -> bool {
     }
 }
 
+/// Wait on the process that actually owns this desktop. A folder closing is not a shell exit.
+pub(super) fn wait_for_explorer_exit() -> bool {
+    // SAFETY: the same open process handle identifies the owner and signals its exit. Close it on every path.
+    unsafe {
+        let hwnd = GetShellWindow();
+        let mut pid = 0;
+        if hwnd.0.is_null() || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let ours = image_path_of(h).is_some_and(|p| same_file(&p, &explorer_path())) && GetShellWindow() == hwnd;
+        let exited = ours && WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0;
+        let _ = CloseHandle(h);
+        exited
+    }
+}
+
 /// Is `GetShellWindow()` a visible window of explorer.exe?
 fn explorer_owns_shell_window() -> bool {
     // SAFETY: plain queries.

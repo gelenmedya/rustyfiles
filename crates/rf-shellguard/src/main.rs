@@ -107,6 +107,12 @@ fn run_beside(args: &cli::Args, dir: &std::path::Path, pid: u32, log: &mut dyn F
     };
     // With the host's two events the guard confirms to the host that it is armed and hears when the host restored cleanly.
     let mut link = args.link.as_ref().map(|(r, d)| RealLink::new(r, d));
+    if link.is_some() {
+        // A question about Explorer must never hold up the guard that gives the taskbar back if the Dock dies.
+        if let Err(e) = std::thread::Builder::new().spawn(rf_shellguard::win::recovery::watch_explorer) {
+            log(&format!("beside-guard: could not watch Explorer: {e}"));
+        }
+    }
     beside::run_beside_linked(&mut sys, link.as_mut().map(|l| l as &mut dyn HostLink), pid, log)
 }
 
