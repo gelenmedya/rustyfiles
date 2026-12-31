@@ -257,6 +257,20 @@ pub fn subs(cat: Cat) -> Vec<&'static SubInfo> {
     SUBS.iter().filter(|i| i.cat == cat && i.ready && on_this_system(i.sub)).collect()
 }
 
+/// A sub-page that keeps a page of its own: a long list, a tool or a store. The other sub-pages of a category are chapters of one page
+/// to scroll through (issue 5624).
+pub fn own_page(sub: Sub) -> bool {
+    matches!(sub, Sub::Overview | Sub::Shortcuts | Sub::Tags | Sub::Aliases | Sub::FileTypes | Sub::Diagnostics) || cat_of(sub) == Cat::Addons
+}
+
+/// The sub-pages drawn on one page with `sub`, in order: its category's chapters, or `sub` alone when it has a page of its own.
+pub fn run(sub: Sub) -> Vec<&'static SubInfo> {
+    if own_page(sub) {
+        return vec![info(sub)];
+    }
+    subs(cat_of(sub)).into_iter().filter(|i| !own_page(i.sub)).collect()
+}
+
 /// Where Settings stands: a category and a sub-page in it. `sub` is `None` only for a category with no sub-page on this system,
 /// which the list does not show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -549,6 +563,19 @@ pub fn arg_of(sub: Sub) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every sub-page is a chapter of its category's page or has a page of its own, never both or neither (issue 5624).
+    #[test]
+    fn every_sub_page_is_a_chapter_or_a_page_of_its_own() {
+        for i in SUBS.iter().filter(|i| on_this_system(i.sub)) {
+            let run: Vec<Sub> = run(i.sub).iter().map(|x| x.sub).collect();
+            assert_eq!(run.iter().filter(|x| **x == i.sub).count(), 1, "{:?}", i.sub);
+            assert!(run.iter().all(|x| cat_of(*x) == i.cat), "{:?}", i.sub);
+            assert!(!own_page(i.sub) || run.len() == 1, "{:?}", i.sub);
+        }
+        assert_eq!(run(Sub::FilesCopy).len(), 7);
+        assert_eq!(run(Sub::Tags).len(), 1);
+    }
 
     #[test]
     fn every_sub_page_is_in_exactly_one_category() {

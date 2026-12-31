@@ -431,8 +431,9 @@ pub(crate) fn found_mark<E: Styled + ParentElement>(title: &str, p: &Palette, ro
                 let first = FIND.with(|f| f.borrow_mut().as_mut().is_some_and(|t| !std::mem::replace(&mut t.scrolled, true)));
                 if let (true, Some(scroll)) = (first, PAGE_SCROLL.with(|s| s.borrow().clone())) {
                     let (view, offset) = (scroll.bounds(), scroll.offset());
-                    let y = offset.y - (bounds.top() - view.top() - px(24.));
-                    scroll.set_offset(point(offset.x, y.min(px(0.))));
+                    let y = (offset.y - (bounds.top() - view.top() - px(24.))).max(-scroll.max_offset().y).min(px(0.));
+                    scroll.set_offset(point(offset.x, y));
+                    crate::settings_scroll::put(-f32::from(y));
                     window.refresh();
                 }
             },
@@ -820,6 +821,110 @@ fn build_sub(sub: Sub, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElemen
     out
 }
 
+/// Several sub-pages' settings, each old page built once however many of them it gives rows to.
+fn build_subs(subs: &[Sub], p: &Palette, s: &Settings, cx: &mut App) -> HashMap<Sub, Vec<AnyElement>> {
+    let mut out: HashMap<Sub, Vec<AnyElement>> = HashMap::new();
+    for page in PAGES.iter().map(|x| x.0).filter(|&pg| sources_of(pg).iter().any(|x| subs.contains(x))) {
+        for (part, rows) in page_parts(page, p, s, cx) {
+            if subs.contains(&part) {
+                out.entry(part).or_default().extend(rows);
+            }
+        }
+    }
+    out
+}
+
+/// A sub-page as a chapter of its category's page: its title with its own reset beside it, its line, its settings.
+fn chapter(p: &Palette, s: &Settings, look: &crate::look::config::LookSettings, sub: Sub, first: bool, rows: Vec<AnyElement>, scroll: &ScrollHandle) -> AnyElement {
+    let info = nav::info(sub);
+    let name = crate::i18n::t(info.shown_name());
+    let title = if experimental_sub(sub) { format!("{name} ({})", t!("deneysel")) } else { name.to_string() };
+    // (at the right of the title, as on a page of its own, so it pushes no rows down: issue 6083)
+    let chip = crate::settings_changed::page_chip(p, s, look, sub, false);
+    v_flex()
+        // (its rows' ids are its own: two chapters each have a first related setting)
+        .id(("set-chapter", sub as u64))
+        .relative()
+        .w_full()
+        .gap_2()
+        .when(!first, |d| d.mt_8())
+        .child(crate::settings_scroll::mark(sub, None, scroll))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(typography::TITLE.apply(div()).flex_1().min_w_0().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(title))
+                .children(chip)
+                .when(sub != Sub::Privacy, |d| d.child(icon_button("reset-page", p, L::RotateCcw, t!("Bu sayfayı varsayılanlara döndür"), move |window, cx| confirm_reset(sub, window, cx)))),
+        )
+        .child(div().min_w_0().pb(space::XS).text_sm().text_color(p.text_secondary).child(crate::i18n::t(info.blurb)))
+        .children(crate::settings_spec::moved_line(sub).map(|line| typography::CAPTION.apply(div()).pb(space::SM).text_color(p.text_secondary).child(line)))
+        .children(rows)
+        .children(related_rows(p, sub))
+        .into_any_element()
+}
+
+/// The path over a category's page, which stays while the page scrolls: category › chapter › heading being read. The category goes to
+/// the page's top; the heading opens a list of the chapter's headings to go to.
+fn path_bar(p: &Palette, at: Place, cat_name: &str) -> AnyElement {
+    let Some(sub) = at.sub else { return div().into_any_element() };
+    let (head, heads) = crate::settings_scroll::headings(sub);
+    let chevron = || Icon::new(L::ChevronRight).size(icon::SM).text_color(p.text_tertiary);
+    h_flex()
+        .h(px(44.))
+        .flex_shrink_0()
+        .max_w(px(980.))
+        .px_6()
+        .gap_1()
+        .items_center()
+        .text_sm()
+        .text_color(p.text_secondary)
+        .child(
+            div()
+                .id("settings-path")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.text))
+                .on_click(move |_, window, cx| {
+                    open_place(Place::cat(at.cat), cx);
+                    window.refresh();
+                })
+                .child(cat_name.to_string()),
+        )
+        .child(chevron())
+        .child(
+            div()
+                .id("settings-path-page")
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(p.text)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    open_place(at, cx);
+                    window.refresh();
+                })
+                .child(crate::i18n::t(nav::info(sub).shown_name())),
+        )
+        .when(nav::run(sub).len() > 1 && heads.len() > 1, |d| {
+            let label = head.clone().unwrap_or_else(|| t!("Bölüme git").to_string());
+            d.child(chevron()).child(crate::select_box::select_box_h("settings-path-head", p, label, 28., move |_| {
+                heads
+                    .iter()
+                    .map(|h| {
+                        let to = h.clone();
+                        Choice::new(h.clone(), head.as_ref() == Some(h), move |window, _| {
+                            crate::settings_scroll::go(sub, Some(to.clone()), !crate::settings::animations());
+                            window.refresh();
+                        })
+                    })
+                    .collect()
+            }))
+        })
+        .into_any_element()
+}
+
 /// Whether a sub-page is experimental (marked in its title and on its card).
 fn experimental_sub(sub: Sub) -> bool {
     old_page_of(sub).is_some_and(experimental)
@@ -1015,7 +1120,15 @@ fn show_place(place: Place, cx: &mut App) {
         None => Place::cat(place.cat),
         _ => place,
     };
-    if ui(cx).at != place {
+    // (another chapter of the page on screen, or the same one again: glide there; from anywhere else the page is put there)
+    let was = ui(cx).at;
+    let chapters = place.sub.is_some_and(|sub| nav::run(sub).len() > 1);
+    let same_page = chapters && was.cat == place.cat && was.sub.is_some_and(|sub| !nav::own_page(sub));
+    if same_page {
+        let shown = { let u = ui(cx); shows_page(&u.query_now, u.result_for.as_deref()) };
+        crate::settings_scroll::go(place.sub.unwrap(), None, !shown || !crate::settings::animations());
+    }
+    if was != place && !same_page {
         DESC_OPEN.with(|o| o.borrow_mut().clear());
         // Each page starts at its top (issue 335: the page picked next stood where the last one had been scrolled to). A setting
         // picked from the search is scrolled to afterwards, at its first paint.
@@ -1024,7 +1137,13 @@ fn show_place(place: Place, cx: &mut App) {
                 scroll.set_offset(Point::default());
             }
         });
+        crate::settings_scroll::put(0.);
+        if let Some(sub) = place.sub.filter(|&sub| chapters && nav::run(sub)[0].sub != sub) {
+            crate::settings_scroll::go(sub, None, true);
+        }
         ui(cx).focus_search = place.sub == Some(Sub::Overview);
+    }
+    if was != place {
         // (kept across runs, design 4.2: written after this draw, as the open may come from inside one)
         if let Some(addr) = place.sub.map(address_of) {
             if cx.try_global::<Settings>().is_some_and(|s| s.settings_page != addr) {
@@ -1043,6 +1162,10 @@ fn show_place(place: Place, cx: &mut App) {
 /// A tab goes to Settings (not one that shows it already and comes to the front): the shortcut list is whole again. The box is
 /// also made anew for this window: the one it was made in may be closed.
 pub(crate) fn entered(cx: &mut App) {
+    // (the tab's page may be scrolled anywhere, or be a new one: it opens at the chapter the list marks)
+    if let Some(sub) = ui(cx).at.sub.filter(|&sub| nav::run(sub).len() > 1) {
+        crate::settings_scroll::go(sub, None, true);
+    }
     ui(cx).shortcut_box = None;
     // (Back in Settings goes through the pages of this visit, then out of it)
     ui(cx).trail.clear();
@@ -2020,7 +2143,10 @@ pub(crate) fn section(p: &Palette, title: &str) -> AnyElement {
 
 /// A group's heading, drawn whatever the page is called ([`section`] leaves out one that repeats the page's name).
 fn group_heading(p: &Palette, title: &str) -> AnyElement {
-    typography::LABEL.apply(div()).pt_5().pb(space::XS).text_color(p.text).child(title.to_string()).into_any_element()
+    let head = typography::LABEL.apply(div()).relative().pt_5().pb(space::XS).text_color(p.text).child(title.to_string());
+    // (a chapter's headings say where they stand: the path on top follows them and lists them)
+    let at = CURRENT_PART.with(|c| c.get()).filter(|_| !collecting()).zip(PAGE_SCROLL.with(|s| s.borrow().clone()));
+    head.children(at.map(|(sub, scroll)| crate::settings_scroll::mark(sub, Some(title.to_string()), &scroll))).into_any_element()
 }
 
 fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
@@ -2282,7 +2408,9 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                             .items_center()
                             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if at.sub == Some(sub) { p.text } else { p.text_secondary }).child(crate::i18n::t(info.shown_name())))
                             .when(experimental_sub(sub), |d| d.child(experimental_pill(p))),
-                    );
+                    )
+                    // (a long list or a tool: a page of its own, not a chapter of the category's page)
+                    .when(nav::own_page(sub) && nav::subs(info.cat).iter().any(|i| !nav::own_page(i.sub)), |d| d.child(div().flex_1()).child(Icon::new(L::ChevronRight).size(icon::SM).text_color(p.text_tertiary)));
                 (row, Place::sub(sub), None)
             }
         };
@@ -2318,7 +2446,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let mut path: Option<AnyElement> = None;
     let mut blurb: Option<AnyElement> = None;
     let mut title_chip: Option<AnyElement> = None;
-    let (title, body): (String, Vec<AnyElement>) = if page_shown {
+    let (title, body): (String, Vec<AnyElement>) = 'page: { if page_shown {
         match at.sub {
             // (a category with no sub-page on this system: the list does not show it, so nothing asks for it but an old link)
             None => (cat_name.to_string(), Vec::new()),
@@ -2326,7 +2454,19 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 let info = nav::info(sub);
                 // the path on top, when the category has several pages (design 4.2: a click opens its first page)
                 if nav::subs(at.cat).len() > 1 {
-                    path = Some(path_row(p, at.cat, cat_name));
+                    path = Some(path_bar(p, at, cat_name));
+                }
+                let run: Vec<Sub> = nav::run(sub).iter().map(|i| i.sub).collect();
+                if run.len() > 1 {
+                    // the category as one page, its sub-pages under each other (issue 5624)
+                    let look = crate::look::config::get(cx).clone();
+                    let mut built = build_subs(&run, p, &s, cx);
+                    let mut body: Vec<AnyElement> = strip.then(|| page_pills(p, at)).into_iter().collect();
+                    body.extend(run.iter().enumerate().map(|(i, &sub)| chapter(p, &s, &look, sub, i == 0, built.remove(&sub).unwrap_or_default(), scroll)));
+                    body.push(
+                        crate::settings_scroll::follow(at, scroll, |sub, cx| ui(cx).at = Place::sub(sub)),
+                    );
+                    break 'page (String::new(), body);
                 }
                 let title = shown_title(sub);
                 // the one line of what is on the page, under its title (design 4.2): the card that showed it went with the card lists
@@ -2371,7 +2511,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             let cat = nav::cat_of(sub);
             if nav::subs(cat).len() > 1 {
                 let name = nav::CATS.iter().find(|c| c.0 == cat).map(|c| crate::i18n::t(c.2)).unwrap_or_default();
-                path = Some(path_row(p, cat, name));
+                path = Some(path_bar(p, Place::sub(sub), name));
             }
             blurb = Some(page_blurb(p, nav::info(sub).blurb));
             title_chip = crate::settings_changed::page_chip(p, &s, &crate::look::config::get(cx).clone(), sub, true);
@@ -2396,7 +2536,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             _ => t!("Arama sonuçları").to_string(),
         };
         (title, rows)
-    };
+    } };
     h_flex()
         .size_full()
         .relative()
@@ -2426,11 +2566,11 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         )
         .child(
             // the page scrolls with a scrollbar over its right edge (issue 86: on Windows 10 nothing showed there was more below)
-            div()
+            v_flex().flex_1().min_w_0().h_full().children(path).child(div()
                 .relative()
                 .flex_1()
-                .min_w_0()
-                .h_full()
+                .min_h_0()
+                .w_full()
                 .child(
                     {
                         let scroll_seen = scroll.clone();
@@ -2465,8 +2605,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .left_0()
                                     .size_full(),
                                 )
-                                .children(path)
-                                .child(
+                                .when(!title.is_empty(), |d| d.child(
                                     h_flex()
                                         .w_full()
                                         .min_w_0()
@@ -2476,7 +2615,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                         .pb(space::SM)
                                         .child(typography::TITLE.apply(div()).min_w_0().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(title))
                                         .children(title_chip),
-                                )
+                                ))
                                 .children(blurb)
                                 .children(body),
                         )
@@ -2487,7 +2626,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                     // lists show theirs only while scrolling, as Windows does, but a settings page that is only a wheel turn away
                     // from more settings should show that there is more
                     Scrollbar::vertical("settings-scrollbar", scroll, ScrollbarMode::Always),
-                ),
+                )),
         )
         .into_any_element()
 }
@@ -2495,6 +2634,8 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
 /// Marks a setting's row for a moment and scrolls the page to it at its first paint (a search result or a related setting was
 /// picked: issue 126).
 pub(crate) fn mark_found(title: String, window: &mut Window, cx: &mut App) {
+    // (its row is what the page goes to, not its chapter's top)
+    crate::settings_scroll::stop();
     // (counted for good, not from the last pick: the animation of a finished pick must not be taken for the next one's)
     let generation = FIND_PICKS.with(|c| {
         c.set(c.get() + 1);
@@ -2711,26 +2852,6 @@ pub(crate) fn path_text(sub: Sub) -> String {
     let info = nav::info(sub);
     let cat = nav::CATS.iter().find(|c| c.0 == info.cat).map(|c| crate::i18n::t(c.2)).unwrap_or_default();
     if nav::subs(info.cat).len() > 1 { format!("{cat} › {}", crate::i18n::t(info.shown_name())) } else { cat.to_string() }
-}
-
-/// The path above a sub-page's title: "Category ›", a click away from the category's first page (design 4.2). It reads as a path,
-/// not as a Back arrow: on the first page itself there is nothing to go back to.
-fn path_row(p: &Palette, cat: Cat, cat_name: &str) -> AnyElement {
-    h_flex()
-        .id("settings-path")
-        .gap_1()
-        .items_center()
-        .text_sm()
-        .text_color(p.text_secondary)
-        .cursor_pointer()
-        .hover(|s| s.text_color(p.text))
-        .on_click(move |_, window, cx| {
-            open_place(Place::cat(cat), cx);
-            window.refresh();
-        })
-        .child(cat_name.to_string())
-        .child(Icon::new(L::ChevronRight).size(icon::SM))
-        .into_any_element()
 }
 
 /// The pages of the category Settings stands in, as a row of pills under the page's title: what the left list shows under the open
@@ -3456,6 +3577,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // chosen, and the search did not find it): dimmed until it is, with a button that chooses it (design 1.5.2).
     let pp = *p;
     let folder = s.new_tab_folder.clone();
+    v.push(section(p, t!("Yeni sekme")));
     v.push(need_expander(
         "new-tab-opens",
         p,
@@ -3541,6 +3663,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("tabs-beside", p, s.new_tabs_beside, |s, v| s.new_tabs_beside = v),
     ));
     part_at(v.len(), Sub::Tabs);
+    v.push(section(p, t!("Kapatma ve geçiş")));
     v.push(card(
         p,
         L::X,
@@ -5258,7 +5381,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.theme = v,
             ))
             .into_any_element()),
-        (ag(AppearanceGroup::Theme), card(
+        (ag(AppearanceGroup::Icons), card(
             p,
             L::Image,
             t!("Dosya ve klasör simgeleri").into(),
@@ -5301,8 +5424,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ),
         )),
         (ag(AppearanceGroup::Glass), hyperglass_tuning(p, s, cx)),
-        (ag(AppearanceGroup::Theme), accent_card(p, s)),
-        (ag(AppearanceGroup::Theme), accent_parts_card(p, s, cx)),
+        (ag(AppearanceGroup::Colours), accent_card(p, s)),
+        (ag(AppearanceGroup::Colours), accent_parts_card(p, s, cx)),
         (ag(AppearanceGroup::Tabs), card(
             p,
             L::AppWindow,
@@ -5317,14 +5440,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Sekme, klasörün adı yerine tam yolunu küçük yazıyla gösterir; sığmayan yolun başı kesilir, sonu görünür.")),
             sw("tab-path", p, s.tab_shows_path, |s, v| s.tab_shows_path = v),
         )),
-        (ag(AppearanceGroup::Toolbar), card(
+        (ag(AppearanceGroup::Bookmarks), card(
             p,
             L::Bookmark,
             t!("Yer imleri çubuğu"),
             Some(t!("Adres çubuğunun altında, tarayıcılardaki gibi; tarayıcıların yer imi dosyalarını (HTML) içe ve dışa aktarır")),
             sw("bookmarks-bar", p, s.bookmarks_bar, |s, v| s.bookmarks_bar = v),
         )),
-        (ag(AppearanceGroup::Toolbar), card(
+        (ag(AppearanceGroup::Bookmarks), card(
             p,
             L::Bookmark,
             t!("Aç / Kaydet pencerelerinde yer imleri çubuğu"),
@@ -5386,7 +5509,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 cx,
             )
         }),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::Motion), card(
             p,
             L::Activity,
             t!("Animasyonlar"),
@@ -5403,8 +5526,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.animations = v,
             ),
         )),
-        (ag(AppearanceGroup::Window), selection_fade_card(p, s, cx)),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::Motion), selection_fade_card(p, s, cx)),
+        (ag(AppearanceGroup::Motion), card(
             p,
             L::Layers,
             t!("Klasör geçişleri"),
@@ -5424,28 +5547,28 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.folder_animations = v,
             ),
         )),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::Motion), card(
             p,
             L::Layers,
             t!("Klasör geçişlerinin hızı"),
             None,
             dropdown("folder-animation-speed", p, s.folder_animation_speed, animation_speed_choices_with(s.folder_animation_speed), |s, v| s.folder_animation_speed = v),
         )),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::Motion), card(
             p,
             L::Layers,
             t!("Sekme değiştirirken de geçiş oynat"),
             Some(t!("Kapalıyken klasör geçişleri yalnızca klasör değiştirirken oynar, açık sekmeler arasında geçerken oynamaz.")),
             sw("folder-animations-on-tabs", p, s.folder_animations_on_tabs, |s, v| s.folder_animations_on_tabs = v),
         )),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::ExplorerLook), card(
             p,
             L::Folder,
             t!("Windows Dosya Gezgini gibi görünsün"),
             None,
             sw("windows-file-explorer-theme", p, s.windows_file_explorer_theme, |s, v| s.windows_file_explorer_theme = v),
         )),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::ExplorerLook), card(
             p,
             L::Ruler,
             t!("Dosya Gezgini'nin boyutları ve aralıkları"),
@@ -5653,28 +5776,28 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 cx,
             )
         }),
-        (ag(AppearanceGroup::Files), card(
+        (ag(AppearanceGroup::Grid), card(
             p,
             L::LayoutGrid,
             t!("Izgarada ad satırları"),
             Some(t!("Uzun adlar simgenin altında en çok bu kadar satıra yayılır")),
             dropdown("tile-name-lines", p, s.tile_name_lines.clamp(2, 4), vec![(2u8, "2".to_string()), (3, "3".to_string()), (4, "4".to_string())], |s, v| s.tile_name_lines = v),
         )),
-        (ag(AppearanceGroup::Files), card(
+        (ag(AppearanceGroup::Grid), card(
             p,
             L::HardDrive,
             t!("Izgarada adın altında boyut"),
             Some(t!("Her öğenin altında boyutu yazar; klasörlerinki, boyutu biliniyorsa")),
             sw("tile-size-line", p, s.tile_size_line, |s, v| s.tile_size_line = v),
         )),
-        (ag(AppearanceGroup::Files), card(
+        (ag(AppearanceGroup::Grid), card(
             p,
             L::MoveHorizontal,
             t!("Döşemeler satırı doldurur"),
             Some(t!("Izgara ve Kartlar'da döşemeler pencereyle genişler; sağda boş yer kalmaz")),
             sw("grid-fill-width", p, s.grid_fill_width, |s, v| { s.grid_fill_width = v; if v { s.grid_center = false; } }),
         )),
-        (ag(AppearanceGroup::Files), card(p, L::MoveHorizontal, t!("Döşemeleri ortala"), None, sw("grid-center", p, s.grid_center, |s, v| { s.grid_center = v; if v { s.grid_fill_width = false; } }))),
+        (ag(AppearanceGroup::Grid), card(p, L::MoveHorizontal, t!("Döşemeleri ortala"), None, sw("grid-center", p, s.grid_center, |s, v| { s.grid_center = v; if v { s.grid_fill_width = false; } }))),
         (ag(AppearanceGroup::Window), card(
             p,
             L::Image,
@@ -5686,7 +5809,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .when(s.app_icon.is_some(), |d| d.child(button("app-icon-default", p, t!("Varsayılan"), |_, cx| crate::app_icon::set(None, cx))))
                 .into_any_element(),
         )),
-        (ag(AppearanceGroup::Window), card(
+        (ag(AppearanceGroup::ScrollBars), card(
             p,
             L::PanelRight,
             t!("Kaydırma çubuğunu göster"),
@@ -5696,7 +5819,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ];
     if s.show_scrollbar {
         // (right under the scrollbar's own card)
-        v.push((ag(AppearanceGroup::Window), card(
+        v.push((ag(AppearanceGroup::ScrollBars), card(
             p,
             L::PanelRight,
             t!("Kaydırma çubuğu hep görünsün"),
@@ -5711,7 +5834,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(c) => div().size(px(20.)).rounded(px(4.)).bg(rgb(c)).border_1().border_color(p.border).into_any_element(),
         None => div().text_sm().text_color(p.text_secondary).child(t!("Varsayılan")).into_any_element(),
     };
-    v.push((ag(AppearanceGroup::Theme), expander(
+    v.push((ag(AppearanceGroup::Background), expander(
         "tint",
         p,
         L::Paintbrush,
@@ -5759,7 +5882,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let opacity = s.background_opacity;
     let pp = *p;
     let img_desc = img.as_ref().map(|i| i.display().to_string());
-    v.push((ag(AppearanceGroup::Theme), expander(
+    v.push((ag(AppearanceGroup::Background), expander(
         "bgimg",
         p,
         L::Image,
@@ -5823,7 +5946,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         }),
     )));
     // file names coloured by their type, with the theme folder's [[file_colors]] (issue 2324)
-    v.push((ag(AppearanceGroup::Theme), card(
+    v.push((ag(AppearanceGroup::Colours), card(
         p,
         L::FileType,
         t!("Dosya adlarını türüne göre renklendir"),
@@ -5831,7 +5954,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("file-type-colors", p, s.file_type_colors, |s, v| s.file_type_colors = v),
     )));
     // separate theme icon for empty local folders (`icons\folder-empty`, issue 3583)
-    v.push((ag(AppearanceGroup::Theme), card(
+    v.push((ag(AppearanceGroup::Icons), card(
         p,
         L::Folder,
         t!("Boş klasörler için ayrı tema simgesi kullan"),
@@ -5909,7 +6032,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.sidebar_text_percent = v as u16,
         ),
     )));
-    v.push((ag(AppearanceGroup::Text), card(
+    v.push((ag(AppearanceGroup::Density), card(
         p,
         L::PanelLeft,
         t!("Kenar çubuğunda simge boyutu"),
@@ -5922,14 +6045,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.sidebar_icon_px = v as u16,
         ),
     )));
-    v.push((ag(AppearanceGroup::Text), card(
+    v.push((ag(AppearanceGroup::Density), card(
         p,
         L::Minimize2,
         t!("Kompakt pencere"),
         Some(t!("Sekmeler, adres çubuğu ve komut çubuğu daha ince olur, içerik pencerenin sağına ve altına kadar uzanır. Simgeler ve yazılar aynı boyda kalır.")),
         sw("compact-window", p, s.compact_window, |s, v| s.compact_window = v),
     )));
-    v.push((ag(AppearanceGroup::Text), card(
+    v.push((ag(AppearanceGroup::Density), card(
         p,
         L::Rows3,
         t!("Kenar çubuğu satırları"),
@@ -5947,8 +6070,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             },
         ),
     )));
-    v.push((ag(AppearanceGroup::Window), card(p, L::PanelBottom, t!("Durum çubuğunu göster"), None, sw("statusbar", p, s.show_statusbar, |s, v| s.show_statusbar = v))));
-    v.push((ag(AppearanceGroup::Window), card(
+    v.push((ag(AppearanceGroup::StatusBar), card(p, L::PanelBottom, t!("Durum çubuğunu göster"), None, sw("statusbar", p, s.show_statusbar, |s, v| s.show_statusbar = v))));
+    v.push((ag(AppearanceGroup::StatusBar), card(
         p,
         L::Clock,
         t!("Durum çubuğunda toplam medya süresi"),
@@ -5956,7 +6079,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("statusbar-media-duration", p, s.statusbar_media_duration, |s, v| s.statusbar_media_duration = v),
     )));
     // (a status bar row, from Performance, M22: it shows something in the window and makes nothing faster)
-    v.push((ag(AppearanceGroup::Window), card(
+    v.push((ag(AppearanceGroup::StatusBar), card(
         p,
         L::Activity,
         t!("Durum çubuğunda performans bilgisi"),
@@ -6612,14 +6735,24 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppearanceGroup {
     Theme,
+    Colours,
+    Background,
+    Icons,
     Glass,
     Text,
+    Density,
     Window,
+    Motion,
+    ExplorerLook,
+    StatusBar,
+    ScrollBars,
     WinIcons,
     Tabs,
     Toolbar,
+    Bookmarks,
     Sidebar,
     Files,
+    Grid,
     Preview,
     Home,
 }
@@ -6635,29 +6768,61 @@ impl AppearanceGroup {
     /// The sub-page a heading's settings are on now.
     fn sub(self) -> Sub {
         match self {
-            Self::Theme => Sub::AppearanceTheme,
-            Self::Text => Sub::AppearanceText,
+            Self::Theme | Self::Colours | Self::Background | Self::Icons => Sub::AppearanceTheme,
+            Self::Text | Self::Density => Sub::AppearanceText,
             Self::Glass => Sub::AppearanceGlass,
-            Self::Window | Self::WinIcons => Sub::AppearanceWindow,
+            Self::Window | Self::Motion | Self::ExplorerLook | Self::StatusBar | Self::ScrollBars | Self::WinIcons => Sub::AppearanceWindow,
             Self::Tabs => Sub::Tabs,
-            Self::Toolbar => Sub::AppearanceBars,
+            Self::Toolbar | Self::Bookmarks => Sub::AppearanceBars,
             Self::Sidebar => Sub::AppearanceSidebar,
-            Self::Files => Sub::FilesView,
+            Self::Files | Self::Grid => Sub::FilesView,
             Self::Preview => Sub::FilesPreview,
             Self::Home => Sub::AppearanceHome,
         }
     }
 
-    const ALL: [AppearanceGroup; 11] = [Self::Theme, Self::Glass, Self::Text, Self::Window, Self::WinIcons, Self::Tabs, Self::Toolbar, Self::Sidebar, Self::Files, Self::Preview, Self::Home];
+    const ALL: [AppearanceGroup; 21] = [
+        Self::Theme,
+        Self::Colours,
+        Self::Background,
+        Self::Icons,
+        Self::Glass,
+        Self::Text,
+        Self::Density,
+        Self::Window,
+        Self::Motion,
+        Self::ExplorerLook,
+        Self::StatusBar,
+        Self::ScrollBars,
+        Self::WinIcons,
+        Self::Tabs,
+        Self::Toolbar,
+        Self::Bookmarks,
+        Self::Sidebar,
+        Self::Files,
+        Self::Grid,
+        Self::Preview,
+        Self::Home,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Theme => t!("Tema"),
+            Self::Colours => t!("Vurgu ve ad renkleri"),
+            Self::Background => t!("Arka plan"),
+            Self::Icons => t!("Dosya simgeleri"),
+            Self::Density => t!("Satır sıklığı"),
+            Self::Motion => t!("Hareket"),
+            Self::ExplorerLook => t!("Dosya Gezgini görünümü"),
+            Self::StatusBar => t!("Durum çubuğu"),
+            Self::ScrollBars => t!("Kaydırma çubuğu"),
+            Self::Bookmarks => t!("Yer imleri çubuğu"),
+            Self::Grid => t!("Izgara"),
             Self::Glass => t!("Cam ve saydamlık"),
             Self::Text => t!("Yazı"),
             Self::Window => t!("Pencere"),
             Self::WinIcons => t!("Windows'un kendi simgeleri"),
-            Self::Tabs => t!("Sekmeler"),
+            Self::Tabs => t!("Görünüm"),
             Self::Toolbar => t!("Araç çubuğu"),
             Self::Sidebar => t!("Kenar çubuğu"),
             Self::Files => t!("Dosya listesi"),
@@ -7046,7 +7211,7 @@ pub fn group_ix(g: &str) -> usize {
 }
 
 fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    let mut v = vec![section(p, t!("Görünüm"))];
+    let mut v = vec![section(p, t!("Gizli öğeler ve uzantılar"))];
     let (h, sys, dot) = (s.show_hidden, s.show_system_files, s.show_dot_files);
     let pp = *p;
     // The switch is the card's own now (design 4.4): its two rows are there whatever it says, the system files' dimmed while it is
@@ -7158,6 +7323,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // The thumbnails' rows under their switch (design 1.4.1): the List layout's and the two marks were left out or stood elsewhere
     // while it was off. Windows' icons while pictures load work with thumbnails off too (they stand in for rustyfiles' own icons),
     // so those two rows stay live; they were an expander of their own, one level too deep inside this one.
+    v.push(section(p, t!("Küçük resimler")));
     v.push(toggle_expander(
         "thumbnails",
         p,
@@ -7278,6 +7444,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         },
         cx,
     ));
+    v.push(section(p, t!("İşaretler ve satırlar")));
     v.push(card(
         p,
         L::BadgeCheck,
@@ -7473,6 +7640,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
         sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
     ));
+    v.push(group_heading(p, t!("Yeniden adlandırma")));
     v.push(card(p, L::TriangleAlert, t!("Uzantı değişince uyar"), None, sw("ext-warn", p, s.warn_extension_change, |s, v| s.warn_extension_change = v)));
     v.push(card(
         p,
@@ -9755,6 +9923,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::FilesDelete);
     out.extend(vec![
+        group_heading(p, t!("Geri Dönüşüm Kutusu")),
         card(
             p,
             L::Trash,
@@ -12358,6 +12527,16 @@ mod placement_tests {
         use crate::settings_nav::Sub;
         let want = [
             (G::Theme, Sub::AppearanceTheme),
+            (G::Colours, Sub::AppearanceTheme),
+            (G::Background, Sub::AppearanceTheme),
+            (G::Icons, Sub::AppearanceTheme),
+            (G::Density, Sub::AppearanceText),
+            (G::Motion, Sub::AppearanceWindow),
+            (G::ExplorerLook, Sub::AppearanceWindow),
+            (G::StatusBar, Sub::AppearanceWindow),
+            (G::ScrollBars, Sub::AppearanceWindow),
+            (G::Bookmarks, Sub::AppearanceBars),
+            (G::Grid, Sub::FilesView),
             (G::Glass, Sub::AppearanceGlass),
             (G::Text, Sub::AppearanceText),
             (G::Window, Sub::AppearanceWindow),

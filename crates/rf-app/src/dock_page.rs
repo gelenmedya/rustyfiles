@@ -1688,6 +1688,12 @@ pub(crate) fn group_heading(field: &str) -> Option<&'static str> {
         "dock_backdrop_always" => t!("Görünüm"),
         "dock_magnify" => t!("Hareket"),
         "dock_thin_when_maximized" => t!("Büyütülmüş pencerede"),
+        // the Start and search page
+        "dock_apps_left" => t!("Yerleşim"),
+        "dock_own_start" => t!("Başlat menüsü"),
+        "shell_win_key" => t!("Windows tuşu"),
+        "dock_search" => t!("Arama kutusu"),
+        "dock_weather_city" => t!("Hava durumu"),
         // the apps page
         "dock_hyperisland" => t!("HyperIsland"),
         "dock_hover_previews" => t!("Önizlemeler"),
@@ -2958,17 +2964,17 @@ mod tests {
         }
     }
 
-    /// Every group heading stands over a setting of the page, each of the four long pages has its groups, and no heading is used twice.
+    /// Every group heading stands over a setting of the page, each of the five long pages has its groups, and no heading is used twice.
     #[test]
     fn the_group_headings_start_groups_of_the_page() {
         let all = entries();
         let headed: Vec<&Entry> = all.iter().filter(|e| group_heading(e.field).is_some()).collect();
-        assert_eq!(headed.len(), 15, "a heading for a field that is not on the page is never drawn");
+        assert_eq!(headed.len(), 20, "a heading for a field that is not on the page is never drawn");
         let mut titles: Vec<&str> = headed.iter().filter_map(|e| group_heading(e.field)).collect();
         titles.sort();
         titles.dedup();
         assert_eq!(titles.len(), headed.len(), "two groups with one heading");
-        for sec in [Section::Look, Section::Apps, Section::Tray] {
+        for sec in [Section::Look, Section::Start, Section::Apps, Section::Tray] {
             let rows = &grouped(&all).into_iter().find(|(s, _)| *s == sec).unwrap().1;
             assert!(group_heading(rows[0].field).is_some(), "{sec:?} starts with rows that belong to no group");
         }

@@ -1,6 +1,16 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Başlat menüsü", "Start menu"),
+    ("Vurgu ve ad renkleri", "Accent and name colours"),
+    ("Dosya simgeleri", "File icons"),
+    ("Satır sıklığı", "Row density"),
+    ("Dosya Gezgini görünümü", "File Explorer look"),
+    ("Kaydırma çubuğu", "Scroll bar"),
+    ("Kapatma ve geçiş", "Closing and switching"),
+    ("Gizli öğeler ve uzantılar", "Hidden items and extensions"),
+    ("İşaretler ve satırlar", "Badges and rows"),
+    ("Bölüme git", "Go to a section"),
     ("Win+. ile rustyfiles emoji panelini aç", "Open the rustyfiles emoji panel with Win+."),
     ("rustyfiles çalışırken Dosya Gezgini ile birlikte de kullanabilirsiniz. Pano geçmişini açmaz.", "Works while rustyfiles is running, including alongside File Explorer. Does not turn on clipboard history."),
     ("Emoji ekledikten sonra paneli açık tut", "Keep the emoji panel open after inserting"),
