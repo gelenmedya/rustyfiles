@@ -202,9 +202,47 @@ pub fn one_line(text: &str) -> String {
     out
 }
 
-/// The text on a part of the screen, with only the engine of the language `only` when one is given.
+/// Up to how many pixels a picture is an area of the screen and not a whole one.
+const AREA_PIXELS: u32 = 1_000_000;
+
+/// Everything there is to read on a part of the screen: its text, with only the engine of the language `only` when one is given, and
+/// its QR codes, each as a word of its own where it stands.
 pub fn read_screen(img: &Bgra, only: Option<&str>) -> Result<Text, OcrError> {
-    recognize_in(img, only)
+    // The engine makes words of the codes' squares, so it reads the picture without them. In an area the codes are looked for first:
+    // that takes some ten milliseconds. In a whole screen it takes a tenth of a second for what is nearly never there: side by side,
+    // and read again when there is one.
+    let codes = if img.width * img.height <= AREA_PIXELS {
+        let codes = crate::qr::read(img);
+        if codes.is_empty() {
+            return recognize_in(img, only);
+        }
+        codes
+    } else {
+        let (read, codes) = std::thread::scope(|s| {
+            let codes = s.spawn(|| crate::qr::read(img));
+            (recognize_in(img, only), codes.join().unwrap_or_default())
+        });
+        if codes.is_empty() {
+            return read;
+        }
+        codes
+    };
+    let mut rest = img.clone();
+    let ground: [u8; 4] = img.data.get(..4).and_then(|p| p.try_into().ok()).unwrap_or([255; 4]);
+    for c in &codes {
+        let (l, r) = ((c.x - 2.0).max(0.0) as usize, ((c.x + c.w + 2.0) as usize).min(img.width as usize));
+        for y in (c.y - 2.0).max(0.0) as usize..((c.y + c.h + 2.0) as usize).min(img.height as usize) {
+            let row = y * img.width as usize;
+            rest.data[(row + l) * 4..(row + r).max(row + l) * 4].chunks_exact_mut(4).for_each(|px| px.copy_from_slice(&ground));
+        }
+    }
+    let mut text = match recognize_in(&rest, only) {
+        Ok(t) => t,
+        Err(OcrError::NoLanguage) => Text { spaced: true, ..Text::default() },
+        Err(e) => return Err(e),
+    };
+    text.lines.extend(codes.into_iter().filter(|c| !c.text.trim().is_empty()).map(|c| vec![Word { text: c.text, x: c.x, y: c.y, w: c.w, h: c.h, doubt: false }]));
+    Ok(text)
 }
 
 /// The scale the picture is read at. A picture larger than the engine takes is made smaller. A smaller one is read larger, up to
