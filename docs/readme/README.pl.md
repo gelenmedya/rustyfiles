@@ -469,7 +469,7 @@ jeśli coś pójdzie nie tak, a odinstalowanie przywraca wszystko do poprzednieg
   <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, przycisk w centrum sterowania lub `rustyfiles --snip`; z jego
   powiadomienia można skopiować tekst z obrazu, odczytany przez własne OCR systemu Windows.
 - **HyperMouse** (domyślnie wyłączone): ruch wskaźnika jest rozmywany, a wskaźnik rośnie,
-  gdy potrząśniesz myszą.
+  gdy potrząśniesz myszą. Rozmycie ruchu zainspirował pomysł [zoxa](https://github.com/Tcpzox).
 - **Jasność dla każdego monitora.** Windows ma suwak tylko dla własnego ekranu laptopa; centrum
   sterowania Docka ma osobny dla każdego monitora. Monitory zewnętrzne są ustawiane przez DDC/CI, które niemal każdy
   monitor z ostatnich piętnastu lat obsługuje przez DisplayPort, HDMI i DVI. Jeśli monitor nie ma
@@ -684,6 +684,7 @@ beta na tym samym rdzeniu, a port na Linuksa rozwija się w gałęzi main. Zgło
 ## Gdzie jest na listach
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), jako alternatywa dla Eksploratora plików
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), w sekcji Productivity
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), w sekcji File manager
 - [Scoop](https://scoop.sh), z własnego bucketa (zobacz [Instalacja](#instalacja))

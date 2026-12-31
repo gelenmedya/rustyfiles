@@ -576,10 +576,15 @@ fn card_svg(r: &Results) -> String {
 <rect width="{w}" height="{h}" fill="url(#glow)"/>
 <rect width="{w}" height="{h}" fill="url(#glow2)"/>
 {}
+<text x="{:.0}" y="84" {BODY} font-size="19" fill="{DIM}">{}</text>
 <text x="{}" y="74" {BODY} font-size="21" fill="{DIM}" text-anchor="end">{}</text>
 <text x="{}" y="98" {BODY} font-size="15" fill="{FAINT}" text-anchor="end">{}</text>
 "##,
         crate::brand::wordmark_nested(m as f32, 46.0, 50.0, INK),
+        // (beside the wordmark: the row of rustyfiles says "in the background" where the other rows have their version, so a card
+        // never said which rustyfiles it was)
+        m + 50.0 * crate::brand::wordmark_aspect() as f64 + 14.0,
+        esc(&r.version),
         w - m,
         esc(&format!("{} · {}", t!("Bilgisayarımdaki hız testi"), card_date(r.when))),
         w - m,
@@ -1326,6 +1331,8 @@ mod tests {
     fn card_renders() {
         for (name, r) in [("rf-bench-card.png", crate::bench::last_results().filter(|r| !r.open.is_empty())), ("rf-bench-card-sample.png", Some(sample()))] {
             let Some(r) = r else { continue };
+            // (whose numbers they are: a card without it could not be set beside an older one)
+            assert!(super::card_svg(&r).contains(&format!(">{}</text>", super::esc(&r.version))));
             let pic = rf_win::bench::render_card(&super::card_svg(&r), 1.0, crate::brand::FONTS).unwrap();
             assert_eq!((pic.width, pic.height), (1200, 675));
             std::fs::write(std::env::temp_dir().join(name), &pic.png).unwrap();

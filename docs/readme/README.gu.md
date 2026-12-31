@@ -391,6 +391,7 @@ rustyfiles ને Windows શેલ તરીકે (પ્રાયોગિક
   કામ કરે છે, Windows સેટિંગ્સ ખુલે છે, અને સ્ક્રીન સ્નિપ <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, કંટ્રોલ સેન્ટરના
   બટન અથવા `rustyfiles --snip` થી લેવાય છે; તેની સૂચના ચિત્રમાંનો ટેક્સ્ટ કૉપિ કરી શકે છે, જે Windows ના પોતાના OCR દ્વારા વંચાય છે.
 - **HyperMouse** (ડિફોલ્ટ રૂપે બંધ): પોઇન્ટરની ગતિ બ્લર થાય છે, અને માઉસ હલાવો ત્યારે પોઇન્ટર મોટું થાય છે.
+  મોશન બ્લર [zox](https://github.com/Tcpzox) ના વિચારથી પ્રેરિત છે.
 - **દરેક મોનિટર માટે બ્રાઇટનેસ.** Windows માં ફક્ત લેપટોપની પોતાની સ્ક્રીન માટે એક સ્લાઇડર હોય છે; Dock ના કંટ્રોલ સેન્ટરમાં દરેક મોનિટર માટે એક સ્લાઇડર છે. બાહ્ય મોનિટર DDC/CI દ્વારા ગોઠવવામાં આવે છે, જેનો ઉપયોગ છેલ્લા પંદર વર્ષના લગભગ તમામ ડેસ્કટોપ મોનિટર DisplayPort, HDMI અને DVI પર કરે છે. જો કોઈ મોનિટરમાં સ્લાઇડર ન હોય, તો તપાસો કે તેના પોતાના મેનૂમાં DDC/CI સક્ષમ છે કે નહીં; કેટલાક ડોક, KVM સ્વિચ અને એડેપ્ટર તેને પાસ કરતા નથી.
 
 </details>
@@ -572,6 +573,7 @@ rustyfiles નવું છે, અને તેના લેખક એક્સ
 ## અહીં સૂચિબદ્ધ (Listed on)
 
 - [AlternativeTo](https://alternativeto.net/software/rustyfiles/about/), ફાઇલ એક્સપ્લોરરના વિકલ્પ તરીકે
+- [TechSpot Downloads](https://www.techspot.com/downloads/7958-rustyfiles.html)
 - [Awesome GPUI](https://github.com/zed-industries/awesome-gpui#productivity), Productivity વિભાગમાં
 - [Awesome Rust](https://github.com/rust-unofficial/awesome-rust#file-manager), ફાઇલ મેનેજર વિભાગમાં
 - [Scoop](https://scoop.sh), તેના પોતાના બકેટમાંથી (જુઓ [ઇન્સ્ટોલેશન](#ઇન્સ્ટોલેશન-installation))

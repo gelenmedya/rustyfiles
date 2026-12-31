@@ -887,9 +887,16 @@ pub fn page_from_arg(name: &str) -> Page {
     }
 }
 
+/// What the `#id` of an address starts with when it names an add-on of the store: `addons#addon:hypersnip`.
+pub const ADDON_ID: &str = "addon:";
+
 /// Opens what a `--settings=<address>#<id>` argument names (design 4.13): the row's own page when the id names a known row (its
 /// title is marked at the next draw), else the address's page; `--settings=` alone leaves Settings where it was last (4.2).
 pub fn open_link(arg: &str, cx: &mut App) {
+    // an add-on's card (a link on rustyfiles.com)
+    if let Some(id) = nav::place_from_arg(arg).id.as_deref().and_then(|id| id.strip_prefix(ADDON_ID)) {
+        crate::addons_page::show_card(id, cx);
+    }
     let (place, title) = link_place(arg);
     if let Some(place) = place {
         open_place(place, cx);
@@ -6041,8 +6048,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push((ag(AppearanceGroup::Preview), card(
         p,
         L::Images,
-        t!("Sonraki JPEG fotoğrafı önceden yükle"),
-        Some(t!("Önizleme panelinde fotoğraflara göz atarken ilerlediğiniz yöndeki komşu JPEG'i önceden hazırlar")),
+        t!("Sonraki JPEG veya PNG resmini önceden yükle"),
+        Some(t!("Önizleme panelinde fotoğraflara göz atarken ilerlediğiniz yöndeki komşu JPEG'i veya PNG'yi önceden hazırlar")),
         sw("preview-prefetch-jpeg", p, s.preview_prefetch_jpeg, |s, v| s.preview_prefetch_jpeg = v),
     )));
     v.push((ag(AppearanceGroup::Preview), card(
@@ -6121,6 +6128,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let net_apart = s.sidebar_network_drives_apart;
     let recycle_place = s.sidebar_recycle_place;
     let follow_pins = s.sidebar_tree_follow_pins;
+    let close_others = s.sidebar_tree_close_others;
     let (tree_on, tree_follow, pins_tree) = (s.sidebar_tree, s.sidebar_tree_follow, s.sidebar_pins_tree);
     let pp = *p;
     v.push((ag(AppearanceGroup::Sidebar), expander(
@@ -6238,6 +6246,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 })),
                 sub(&pp, t!("Açık klasörü izle"), Some(t!("Gezindikçe ağaç, açık klasöre giden dalı açar, klasörü seçili gösterir ve görünür yere kaydırır")), switch("sb-tree-follow", &pp, tree_follow, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree_follow = !tree_follow)
+                })),
+                sub(&pp, t!("Diğer dalları kapat"), Some(t!("Açık klasörü izle seçeneği açıkken başka bir klasöre ya da sekmeye geçtiğinizde ağaçta o klasöre gitmeyen dallar kapanır")), switch("sb-tree-close-others", &pp, close_others, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_tree_close_others = !close_others)
                 })),
                 sub(&pp, t!("Sabitlenen klasörleri ağaçta göster"), Some(t!("Açık klasörü izle seçeneği açıkken sabitlenmiş bir klasöre gittiğinizde ağaçta o klasör seçilir ve görünür yere kaydırılır")), switch("sb-tree-follow-pins", &pp, follow_pins, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree_follow_pins = !follow_pins)
@@ -8139,16 +8150,17 @@ const SHORTCUT_GROUPS: [&str; 8] = ["Sekmeler", "Gezinme", "Görünüm", "Sıral
 fn shortcut_group(action: &str) -> Option<usize> {
     Some(match action {
         "NewTab" | "OpenSelectedInNewTab" | "NewWindow" | "CloseTab" | "NextTab" | "PrevTab" | "DuplicateTab" | "CloseOtherTabs" | "CloseAllTabs" | "CloseTabsToRight"
-        | "CloseTabsToLeft" | "ReopenClosedTab" | "SearchTabs" | "OpenInNewWindow" | "SaveSession" | "NextRecentTab" | "PrevRecentTab" => 0,
+        | "CloseTabsToLeft" | "ReopenClosedTab" | "SearchTabs" | "OpenInNewWindow" | "SaveSession" | "NextRecentTab" | "PrevRecentTab"
+        | "RenameTab" | "ToggleTabPin" | "MoveTabToNewWindow" | "CloseDuplicateTabs" => 0,
         "GoBack" | "GoForward" | "GoUp" | "GoHome" | "GoSettings" | "GoRecycleBin" | "FocusAddress" | "FocusSearch" | "ToggleFilter"
         | "DrivePickerLeft" | "DrivePickerRight" | "GoToFolderAlias" | "SearchFolderHistory" | "QuickJump" | "Refresh" | "ShowContextMenu" | "ToggleCommandPalette" => 1,
         "ToggleHidden" | "ViewDetails" | "ViewGrid" | "ViewColumns" | "ViewCards" | "ViewList" | "ViewPhotos" | "ZoomIn" | "ZoomOut" | "ToggleShelf" | "ToggleBookmarksBar"
         | "ToggleFullscreen" | "ToggleAlwaysOnTop" | "ToggleCompactOverlay" | "TogglePreview" | "ToggleSidebar" | "ToggleTheme"
-        | "ToggleAllGroups" | "ToggleSingleClick" | "ToggleToolbar" => 2,
+        | "ToggleAllGroups" | "ToggleSingleClick" | "ToggleToolbar" | "ToggleFileExtensions" | "ToggleThumbnails" => 2,
         a if a.starts_with("Sort") => 3,
         "ToggleDualPane" | "SwitchPane" | "ComparePanes" | "CompareContents" | "CompareSubfolders" | "SelectCompareDifferences"
         | "SplitPaneSideBySide" | "SplitPaneStacked" | "CloseActivePane" | "ShowInOtherPane" | "OpenSelectedInOtherPane" | "CopyToOtherPane" | "MoveToOtherPane" => 4,
-        "SelectAll" | "InvertSelection" | "ToggleSelection" => 5,
+        "SelectAll" | "SelectSameType" | "InvertSelection" | "ToggleSelection" => 5,
         "NewFolder" | "NewTextFile" | "DownloadFromLink" | "CopyItems" | "CutItems" | "PasteItems" | "PasteIntoSelected" | "PasteShortcut"
         | "DeleteItems" | "DeletePermanently" | "RenameItem" | "DuplicateItems" | "Undo" | "CopyPath" | "CopyName" | "CopyNameWithoutExtension"
         | "OpenWith" | "Properties" | "AddToShelf" | "RotateRight" | "RotateLeft" | "Redo" | "CopyPathQuoted" | "OpenInDirectLook" => 6,

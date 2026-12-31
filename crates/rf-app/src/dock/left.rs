@@ -1223,6 +1223,9 @@ impl Render for LeftIsland {
                     let (for_click, for_menu, menu_pic) = (app.clone(), app.clone(), picture.clone());
                     let (for_carry, carry_pic) = (app.clone(), picture.clone());
                     let (for_preview, preview_pic) = (app.clone(), picture.clone());
+                    let for_wheel = app.clone();
+                    // (the size of the launcher's box, so that the number can be read: the picture in it is 24)
+                    let level = super::host::middle_island_on(self.mon, cx).and_then(|m| m.read(cx).level_of(&app.key, PIN * k * mag_at(pins_base + i as f32 * (PIN + PIN_GAP) + PIN / 2.0)));
                     let mon = self.mon;
                     let (running, in_front) = (app.running(), app.active);
                     let (dw, dh) = super::look::running_dot_size(in_front);
@@ -1247,6 +1250,7 @@ impl Render for LeftIsland {
                             .active(move |s| s.bg(plate))
                             .relative()
                             .child(face)
+                            .children(level)
                             .when(running, |d| {
                                 d.child(
                                     div()
@@ -1263,6 +1267,14 @@ impl Render for LeftIsland {
                             // a running app's windows, as over its icon on the middle island (the user, 2026-12-23: the left island's apps
                             // had no preview)
                             .on_hover(cx.listener(move |me, on: &bool, window, cx| me.launcher_hover(*on, &for_preview, &preview_pic, window, cx)))
+                            // the wheel over it: the volume, as over an app's icon on the middle island
+                            .on_scroll(cx.listener(move |me, ev: &ScrollEvent, _, cx| {
+                                if me.carry.is_none()
+                                    && let Some(mid) = super::host::middle_island_on(me.mon, cx)
+                                {
+                                    mid.update(cx, |m, cx| m.app_scrolled(&for_wheel, ev, cx));
+                                }
+                            }))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |me, _: &MouseDownEvent, _, cx| me.launcher_pressed(i, for_carry.clone(), carry_pic.clone(), cx)))
                             .on_click(cx.listener(move |me, ev, _, cx| {
                                 if !is_left_click(ev) { return; }

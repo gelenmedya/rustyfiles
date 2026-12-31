@@ -231,6 +231,7 @@ impl StartView {
                     at,
                     location: None,
                     can_pin_dock: false,
+                    can_admin: false,
                     pinned_dock: false,
                     in_folder: false,
                     file: Some(path),

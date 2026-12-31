@@ -118,6 +118,9 @@ const FROZEN_NET: Duration = Duration::from_millis(1000);
 /// The pauses before a capture session that could not be opened again (after it had worked in this run) is tried once more. A failure
 /// after the last of them is a real one: the process goes over to Desktop Duplication.
 const REOPEN_PAUSES: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
+/// How long a capture session may owe a frame for a new exclusion list before it is replaced, and the longest that wait grows to.
+const SILENT_AFTER: Duration = Duration::from_secs(2);
+const SILENT_AFTER_MAX: Duration = Duration::from_secs(60);
 const POWER_CHECK_EVERY: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(5);
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -169,6 +172,12 @@ fn idle_wait(covered: bool, frozen: bool, events: bool) -> Duration {
 
 fn quiet_wait_ms(mode: CaptureMode, lens_held: bool) -> u32 {
     if lens_held && mode != CaptureMode::Session { LENS_WAIT_MS } else { QUIET_WAIT_MS }
+}
+
+/// Whether `step` needs a `measure_all` pass before `pump`: always when a newly attached window has no geometry yet, and for hidden
+/// windows only after the loop slept or received `Cmd::Shown` since the `measure_all` at the end of the previous turn.
+fn needs_pre_measure(has_unmeasured: bool, has_hidden: bool, slept_since_measure: bool) -> bool {
+    has_unmeasured || (has_hidden && slept_since_measure)
 }
 
 fn hwnd_of(h: isize) -> HWND {
@@ -258,8 +267,9 @@ fn root_at_pointer() -> isize {
 /// The glass of one window on the screen: the composition target on the window, its visual, and the swap chain in it.
 struct Target {
     sc: IDXGISwapChain1,
-    /// Held so the visual outlives the target's root pointer.
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
+    /// The visual is on the window: not while the glass is held back (`super::hold`), nor after another window's took its place.
+    rooted: bool,
     target: IDCompositionTarget,
     adapter: AdapterId,
     w: u32,
@@ -267,7 +277,7 @@ struct Target {
 }
 
 impl Target {
-    unsafe fn new(gfx: &Gfx, hwnd: isize, w: u32, h: u32) -> Result<Target, Fail> {
+    unsafe fn new(gfx: &Gfx, hwnd: isize, w: u32, h: u32, rooted: bool) -> Result<Target, Fail> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: w,
             Height: h,
@@ -286,14 +296,27 @@ impl Target {
         visual.SetContent(&sc).map_err(|e| ctx("putting the swap chain into the visual", e))?;
         // topmost = false: composed behind the target GPUI made on the same window with topmost = true
         let target = gfx.dcomp.CreateTargetForHwnd(hwnd_of(hwnd), false).map_err(|e| ctx("creating the composition target", e))?;
-        target.SetRoot(&visual).map_err(|e| ctx("setting the root visual", e))?;
+        if rooted {
+            target.SetRoot(&visual).map_err(|e| ctx("setting the root visual", e))?;
+        }
         gfx.dcomp.Commit().map_err(|e| ctx("committing the composition", e))?;
-        let t = Target { sc, _visual: visual, target, adapter: AdapterId::from_luid(gfx.luid), w, h };
+        let t = Target { sc, visual, rooted, target, adapter: AdapterId::from_luid(gfx.luid), w, h };
         // both flip buffers must hold a cleared frame before the first draw, or DirectComposition may show uninitialised memory
         for _ in 0..2 {
             t.clear_and_present(gfx)?;
         }
         Ok(t)
+    }
+
+    /// Puts the glass on the window or takes it off; seen with the next `Commit` of the device.
+    unsafe fn set_rooted(&mut self, on: bool) {
+        if self.rooted != on {
+            let done = if on { self.target.SetRoot(&self.visual) } else { self.target.SetRoot(None::<&IDCompositionVisual>) };
+            match done {
+                Ok(()) => self.rooted = on,
+                Err(e) => log::warn!("glass: the window's visual could not be changed: {e}"),
+            }
+        }
     }
 
     unsafe fn clear_and_present(&self, gfx: &Gfx) -> Result<(), Fail> {
@@ -932,7 +955,7 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
     let first_draw = w.target.is_none();
     match &mut w.target {
         None => {
-            w.target = Some(Target::new(gfx, w.hwnd, geo.w, geo.h)?);
+            w.target = Some(Target::new(gfx, w.hwnd, geo.w, geo.h, !super::is_held(w.hwnd))?);
         }
         Some(t) if (t.w, t.h) != (geo.w, geo.h) => {
             t.resize(gfx, geo.w, geo.h)?;
@@ -1115,6 +1138,35 @@ impl Reopen {
     }
 }
 
+/// After Remote Desktop a capture session can stop sending frames without an error or `Closed` (#7892). A still desktop sends none
+/// either, but a working session answers a new exclusion list with one: a list without an answer tells the two apart.
+#[derive(Default)]
+struct Silent {
+    replaced: BTreeMap<isize, u32>,
+}
+
+impl Silent {
+    /// The wait doubles each time: with the display off a new session sends no frames either.
+    fn replace(&mut self, hmon: isize, unanswered: Option<Instant>, now: Instant) -> bool {
+        let n = self.replaced.get(&hmon).copied().unwrap_or(0);
+        let wait = SILENT_AFTER.saturating_mul(1 << n.min(5)).min(SILENT_AFTER_MAX);
+        if unanswered.is_none_or(|t| now.saturating_duration_since(t) < wait) {
+            return false;
+        }
+        self.replaced.insert(hmon, n.saturating_add(1));
+        true
+    }
+
+    fn picture(&mut self, hmon: isize) {
+        self.replaced.remove(&hmon);
+    }
+}
+
+fn remote_session() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
 struct Engine {
     rx: Receiver<Cmd>,
     /// One D3D11 + DirectComposition device per graphics adapter, so a hybrid-GPU laptop captures and draws every monitor on its own GPU (#4114).
@@ -1170,6 +1222,8 @@ struct Engine {
     last_fg_rect: Option<Rc>,
     /// Capture sessions that cannot be opened again are tried again after a pause (see `Reopen`).
     reopen: Reopen,
+    silent: Silent,
+    remote: bool,
     /// A capture session was opened in this run, so the backend works here and a failure to open one again is probably a transient one.
     session_worked: bool,
     /// How long Desktop Duplication still leaves its frames alone (`rest.rs`), as of the last `pump`: the turn waits that long.
@@ -1190,6 +1244,8 @@ struct Engine {
     reveal: Option<AffinityReveal>,
     /// Safety deadline while capture exclusion is paused for an in-flight snip (`None` when idle).
     reveal_until: Option<Instant>,
+    /// Whether the loop waited or received `Cmd::Shown` since the last `measure_all` pass.
+    pre_measure: bool,
 }
 
 /// The multithreaded WinRT apartment of the engine thread: entered before any WinRT object is touched, left when the thread ends (also
@@ -1264,6 +1320,8 @@ impl Engine {
             dwm: BTreeMap::new(),
             last_fg_rect: None,
             reopen: Reopen::default(),
+            silent: Silent::default(),
+            remote: remote_session(),
             session_worked: false,
             throttle: None,
             session_retry: None,
@@ -1273,6 +1331,7 @@ impl Engine {
             input_desktop_waiting: false,
             reveal: None,
             reveal_until: None,
+            pre_measure: true,
         }
     }
 
@@ -1303,7 +1362,11 @@ impl Engine {
                 }
                 let w = self.wins.entry(hwnd).or_insert_with(|| Win::new(hwnd, opts));
                 w.set_options(opts);
+                if !super::is_held(hwnd) {
+                    self.take_over(0, hwnd);
+                }
             }
+            Cmd::TakeOver { from, to } => self.take_over(from, to),
             Cmd::SetOptions { hwnd, opts } => {
                 if let Some(w) = self.wins.get_mut(&hwnd)
                     && w.set_options(opts)
@@ -1329,6 +1392,7 @@ impl Engine {
             Cmd::Shown { hwnd } => {
                 // A quick hide and show can fall between polls. Recheck the window and resend
                 // its capture exclusion before drawing the returning island (#2780).
+                self.pre_measure = true;
                 if let Some(w) = self.wins.get_mut(&hwnd) {
                     self.dwm.remove(&hwnd);
                     self.excl.set_visible(hwnd, false);
@@ -1616,6 +1680,7 @@ impl Engine {
             if !self.wait_command(wait) {
                 return false;
             }
+            self.pre_measure = true;
         }
         while let Ok(c) = self.rx.try_recv() {
             self.command(c);
@@ -1633,10 +1698,12 @@ impl Engine {
                 return self.wait_command(deadline.saturating_duration_since(now));
             }
         }
-        // The look after the wait of the last turn is still good when every window is visible and measured; only windows that are not
-        // yet known or are hidden (they may have come back) need a look now.
+        // The look after the wait of the last turn is still good when every window is visible and measured, or when the loop just
+        // measured at the end of the previous turn without sleeping; only unmeasured windows, or hidden windows after a wait or
+        // `Cmd::Shown`, need a look before `pump`.
         let mut lap = Lap::start(self.stats_on);
-        if self.wins.values().any(|w| w.geo.is_none() || !w.visible) {
+        let pre_measure = std::mem::take(&mut self.pre_measure);
+        if needs_pre_measure(self.wins.values().any(|w| w.geo.is_none()), self.wins.values().any(|w| !w.visible), pre_measure) {
             self.measure_all();
         }
         self.update_cover();
@@ -1675,12 +1742,14 @@ impl Engine {
         self.housekeeping();
         lap.mark(&mut self.turns, 4);
         if self.paced() {
+            self.pre_measure = true;
             return self.pace();
         }
         if !waited && !appeared && self.wins.values().any(|w| w.active()) {
             // no AcquireNextFrame wait happened this turn (a duplication is being rebuilt, or failed and backs off, or leaves its frames
             // alone for a while: then exactly that long): never spin
             let wait = self.throttle.take().map_or_else(|| Duration::from_millis(self.frame_wait_ms() as u64), |left| left.max(Duration::from_millis(1)));
+            self.pre_measure = true;
             return self.wait_command(wait);
         }
         true
@@ -2231,6 +2300,7 @@ impl Engine {
         let mut waited = false;
         let mut errors: Vec<(isize, AdapterId, MonError)> = vec![];
         let mut fresh: Vec<(isize, Dirty)> = vec![];
+        let mut silent: Vec<isize> = vec![];
         for (&hmon, m) in self.mons.iter_mut().filter(|(h, _)| in_use.contains(h)) {
             let adapter = m.adapter();
             let Some(gfx) = self.gfxs.get(&adapter) else { continue };
@@ -2251,11 +2321,19 @@ impl Engine {
                         w.stats.with_image += image as u32;
                     }
                     if image {
+                        self.silent.picture(hmon);
                         fresh.push((hmon, dirty));
+                    } else if self.rx.is_empty() && self.silent.replace(hmon, m.unanswered_since(), Instant::now()) {
+                        // (with a command waiting, the pump ends before it looks for frames: such a turn doesn't count)
+                        silent.push(hmon);
                     }
                 }
                 Err(e) => errors.push((hmon, adapter, e)),
             }
+        }
+        for hmon in silent {
+            log::warn!("glass: the capture session of monitor {hmon:#x} sends no frames any more; it is replaced");
+            self.mons.remove(&hmon);
         }
         // a Desktop Duplication monitor that is leaving its frames alone says for how long: the turn then waits exactly that
         if !waited {
@@ -2432,6 +2510,11 @@ impl Engine {
             for (id, why) in lost {
                 self.fail_adapter(id, &why);
             }
+            // Without a new list, a Dock that nobody opens a menu on would never notice that its session is silent (#7892).
+            let remote = remote_session();
+            if std::mem::replace(&mut self.remote, remote) != remote {
+                self.excl.nudge();
+            }
         }
         if self.mode == CaptureMode::Session
             && let Some(why) = self.access_tick(now, wgc::access)
@@ -2467,6 +2550,28 @@ impl Engine {
             }
         }
         None
+    }
+
+    /// The glass of `to` on the screen, that of `from` off it. Both changes go into one commit when one device made them, so the
+    /// compositor shows them together.
+    fn take_over(&mut self, from: isize, to: isize) {
+        let mut touched = BTreeSet::new();
+        for (hwnd, on) in [(to, true), (from, false)] {
+            // (a window whose glass has no picture yet gets its visual when that is drawn, `Target::new`)
+            if let Some(t) = self.wins.get_mut(&hwnd).and_then(|w| w.target.as_mut())
+                && t.rooted != on
+            {
+                unsafe { t.set_rooted(on) };
+                touched.insert(t.adapter);
+            }
+        }
+        for a in touched {
+            if let Some(gfx) = self.gfxs.get(&a)
+                && let Err(e) = unsafe { gfx.dcomp.Commit() }
+            {
+                log::warn!("glass: committing a hand-over: {e}");
+            }
+        }
     }
 
     /// Takes the glass off a window that leaves the engine.
@@ -2555,6 +2660,7 @@ impl Engine {
         self.mons.clear();
         self.parked = Parking::default();
         self.reopen = Reopen::default();
+        self.silent = Silent::default();
         self.session_worked = false;
         self.session_retry = None;
         self.reveal_until = None;
@@ -3103,6 +3209,24 @@ mod tests {
         assert_eq!(r.failed(3, t0), Retry::Later);
         assert_eq!(r.failed(3, t0 + Duration::from_secs(1)), Retry::Later);
         assert_eq!(r.failed(3, t0 + Duration::from_secs(3)), Retry::Later, "three failures are still not enough after a success");
+    }
+
+    #[test]
+    fn a_capture_session_that_does_not_answer_a_new_list_is_replaced() {
+        let t0 = Instant::now();
+        let after = |s: u64| t0 + Duration::from_secs(s);
+        let mut s = Silent::default();
+        assert!(!s.replace(1, None, after(3600)), "a still desktop is no reason");
+        assert!(!s.replace(1, Some(t0), t0 + Duration::from_millis(1900)), "it gets a moment to answer");
+        assert!(s.replace(1, Some(t0), after(2)));
+        assert!(!s.replace(1, Some(t0), after(3)) && s.replace(1, Some(t0), after(4)), "the next one gets twice the time");
+        assert!(s.replace(2, Some(t0), after(2)), "monitors count apart");
+        for _ in 0..40 {
+            assert!(s.replace(1, Some(t0), after(60)), "the wait never grows past a minute");
+        }
+        assert!(!s.replace(1, Some(t0), after(59)));
+        s.picture(1);
+        assert!(s.replace(1, Some(t0), after(2)), "a picture starts the count again");
     }
 
     /// Only a picture that touched some glass is activity. A frame that changed something else on the monitor (a caret that blinks, a
@@ -3664,5 +3788,14 @@ mod tests {
         assert!(!e.wins.contains_key(&live));
         assert_eq!(super::super::state(live), GlassState::Failed("creating the composition target: real error".into()));
         super::super::forget(live);
+    }
+
+    #[test]
+    fn pre_measure_skips_hidden_windows_when_the_previous_turn_just_measured() {
+        assert!(!super::needs_pre_measure(false, false, false));
+        assert!(!super::needs_pre_measure(false, false, true));
+        assert!(!super::needs_pre_measure(false, true, false), "a hidden dock on another monitor does not re-measure immediately");
+        assert!(super::needs_pre_measure(false, true, true), "hidden windows are rechecked after sleeping or Cmd::Shown");
+        assert!(super::needs_pre_measure(true, false, false), "newly attached windows always measure first");
     }
 }
