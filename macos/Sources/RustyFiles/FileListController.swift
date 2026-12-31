@@ -2922,6 +2922,64 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private var previewURLs: [URL] = []
 
+    /// Over this many rows Quick Look gets the selection alone, as with several items selected.
+    static let wholeListMost = 5000
+
+    /// The rows given to Quick Look, and when each was last changed.
+    private struct PreviewRows {
+        let folder: Folder
+        let urls: [URL]
+        let dates: [URL: Int64]
+    }
+    private var previewRows: PreviewRows?
+    /// The rows were arranged again since then: sorted, filtered, grouped.
+    private var previewRowsMoved = false
+    /// The panel has every row, not the selection alone.
+    private var previewWhole = false
+    /// The item the panel was last asked to show out of all rows.
+    private var previewShows: URL?
+    /// The panel may be at any row, or where another list left it: the next items it gets alone start at the first one.
+    private var previewToFirst = false
+    /// Files changed since the panel got them: it reads them again the next time they are shown.
+    private(set) var previewStale: Set<URL> = []
+    /// Set while the list itself moves the panel.
+    private var previewSetting = false
+    private var previewWatch: NSKeyValueObservation?
+    private var previewKeys: Any?
+
+    /// The row Quick Look shows out of all rows; nil: it gets the selection alone.
+    /// The panel may load the items beside the one shown too (its controller class has a private method named _updatePreloadedItems; what it
+    /// loads was not measured), and an online-only file would be downloaded whole for that (issue 7622).
+    static func wholePreviewRow(selected: IndexSet, rows: Int, archive: Bool, folded: Bool, onlineOnly: @autoclosure () -> Bool) -> Int? {
+        guard !archive, !folded, rows <= wholeListMost, selected.count == 1, let row = selected.first, row < rows, !onlineOnly() else { return nil }
+        return row
+    }
+
+    /// Whether the panel needs its items again: with every row already there, only when the rows are different ones.
+    static func previewReloads(from old: [URL], to new: [URL], wasWhole: Bool) -> Bool { !wasWhole || old != new }
+
+    /// Every row for Quick Look, and which one to show. It comes from the listing, so a slow share is not asked.
+    func wholePreview() -> (urls: [URL], index: Int)? {
+        guard let folder else { return nil }
+        let count = Int(folder.count())
+        guard let index = Self.wholePreviewRow(selected: selectedRows, rows: count, archive: archive != nil, folded: isFolded || !foldedRows.isEmpty,
+                                               onlineOnly: folder.showsOnlineOnly()) else { return nil }
+        if let kept = previewRows, kept.folder === folder, !previewRowsMoved { return (kept.urls, index) }
+        var urls: [URL] = [], dates: [URL: Int64] = [:]
+        urls.reserveCapacity(count)
+        for row in 0..<UInt32(count) {
+            guard let url = rowURL(Int(row)), let item = folder.item(row: row) else { return nil }
+            urls.append(url)
+            dates[url] = item.modifiedMs
+        }
+        let was = previewRows?.dates ?? [:]
+        previewStale.formIntersection(dates.keys)
+        previewStale.formUnion(dates.lazy.filter { url, date in was[url].map { $0 != date } ?? false }.map(\.key))
+        previewRows = PreviewRows(folder: folder, urls: urls, dates: dates)
+        previewRowsMoved = false
+        return (urls, index)
+    }
+
     func toggleQuickLook() {
         guard let panel = QLPreviewPanel.shared() else { return }
         onlineOnlyCheck = nil
@@ -2936,13 +2994,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         onlineOnlyCheck = nil
         if let archive {
             previewURLs = []
+            previewWhole = false
+            previewShows = nil
             guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self
             else { return }
             let wanted = selectedInner(archive)
             extractSelected(from: archive, preview: true) { [weak self] urls in
                 guard let self, self.archive.map({ self.selectedInner($0) }) == wanted else { return }
-                self.previewURLs = urls
-                panel.reloadData()
+                self.previewAlone(urls, in: panel)
             }
             return
         }
@@ -2950,13 +3009,75 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // item handed to it is downloaded whole (issue 7622). Explicit Space-bar previews (beginQuickLook) are unchanged.
         guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible,
             panel.dataSource === self
-        else { return }
-        let wanted = selectedURLs
-        withoutOnlineOnly(wanted) { [weak self] urls in
-            guard let self, self.archive == nil, self.selectedURLs == wanted, panel.dataSource === self else { return }
-            self.previewURLs = urls
-            panel.reloadData()
+        else {
+            previewWhole = false
+            return
         }
+        // the grid can report the old item deselected before the new one is selected: the panel keeps its rows meanwhile
+        if previewWhole, viewMode.isGrid, folder != nil, selectedRows.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.archive == nil, self.selectedRows.isEmpty, panel.dataSource === self else { return }
+                self.previewSelection(in: panel)
+            }
+            return
+        }
+        previewSelection(in: panel)
+    }
+
+    /// Whether the disk is asked if the selected files went to the cloud after the folder was listed, before Quick Look moves to them.
+    /// On a network volume the listing's own answer is enough: the panel would wait for the share at every arrow key. So a file that
+    /// became online-only there is noticed only when the folder is listed again (whether one can on a network volume was not checked).
+    /// iCloud Drive and File Provider folders are on local volumes, where asking is quick.
+    static func previewAsksDisk(onNetwork: Bool, listedOnlineOnly: @autoclosure () -> Bool) -> Bool { !onNetwork || listedOnlineOnly() }
+
+    /// Shows the selection in the open panel.
+    /// With a new list of one item at each arrow key the panel started over every time, and on a network share
+    /// that was a wait before it changed at all. It gets every row once and is only told which one to show.
+    func previewSelection(in panel: QLPreviewPanel, onNetwork network: Bool? = nil,
+                          onlineOnly: @escaping @Sendable (String) -> Bool = { FileListController.isOnlineOnly($0) }) {
+        let wanted = selectedURLs, whole = wholePreview()
+        // (every row is given only when the listing has no online-only file)
+        guard Self.previewAsksDisk(onNetwork: network ?? onNetwork, listedOnlineOnly: whole == nil && folder?.showsOnlineOnly() == true) else {
+            onlineOnlyCheck = nil
+            if let whole { previewRow(of: whole, in: panel) } else { previewAlone(wanted, in: panel) }
+            return
+        }
+        withoutOnlineOnly(wanted, onlineOnly: onlineOnly) { [weak self] urls in
+            guard let self, self.archive == nil, self.selectedURLs == wanted, panel.dataSource === self else { return }
+            if let whole, urls == wanted { self.previewRow(of: whole, in: panel) } else { self.previewAlone(urls, in: panel) }
+        }
+    }
+
+    /// The panel gets these items and no other rows.
+    private func previewAlone(_ urls: [URL], in panel: QLPreviewPanel) {
+        previewURLs = urls
+        previewWhole = false
+        previewShows = nil
+        panel.reloadData()
+        startAtFirst(panel)
+    }
+
+    private func startAtFirst(_ panel: QLPreviewPanel) {
+        guard previewToFirst, !previewURLs.isEmpty else { return }
+        previewToFirst = false
+        if panel.currentPreviewItemIndex != 0 { panel.currentPreviewItemIndex = 0 }
+    }
+
+    /// The panel gets every row, unless it has them already, and shows one.
+    private func previewRow(of whole: (urls: [URL], index: Int), in panel: QLPreviewPanel) {
+        let (urls, index) = whole
+        let reload = Self.previewReloads(from: previewURLs, to: urls, wasWhole: previewWhole)
+        previewURLs = urls
+        previewWhole = true
+        previewToFirst = true
+        watchPreview(panel)
+        previewSetting = true
+        if reload { panel.reloadData() }
+        if panel.currentPreviewItemIndex != index { panel.currentPreviewItemIndex = index }
+        previewSetting = false
+        // (not while it stays on screen: a file still being written would start over at every change)
+        if previewShows != urls[index], previewStale.remove(urls[index]) != nil { panel.refreshCurrentPreviewItem() }
+        previewShows = urls[index]
     }
 
     /// Which of a selection's files are still in the cloud, being asked off the main thread.
@@ -3004,24 +3125,88 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
     }
 
+    /// With more than one item the panel moves by itself too: ← and → still go to the list, and the selection
+    /// follows the panel's own buttons and swipes.
+    private func watchPreview(_ panel: QLPreviewPanel) {
+        guard previewWatch == nil else { return }
+        previewWatch = panel.observe(\.currentPreviewItemIndex) { [weak self] panel, _ in
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated { self?.previewMoved(panel) }
+        }
+        previewKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak panel] event in
+            guard let self, let panel, event.window === panel, self.previewWhole, panel.dataSource === self,
+                event.modifierFlags.isDisjoint(with: [.command, .control]), let c = event.charactersIgnoringModifiers?.unicodeScalars.first,
+                [NSLeftArrowFunctionKey, NSRightArrowFunctionKey].contains(Int(c.value)) else { return event }
+            return self.previewPanel(panel, handle: event) ? nil : event
+        }
+    }
+
+    /// The panel shows another item than the list asked for. The selection follows only a click or a swipe in the panel,
+    /// not a panel that settles after it got new rows.
+    private func previewMoved(_ panel: QLPreviewPanel) {
+        guard !previewSetting, previewWhole, panel.dataSource === self, let event = NSApp.currentEvent,
+            [.leftMouseDown, .leftMouseUp, .swipe, .scrollWheel].contains(event.type), event.window !== table.window else { return }
+        followPreview(panel)
+    }
+
+    /// Selects the file the panel is at. This doesn't wait for a running check: the answer would find the old file still selected
+    /// and take the panel back to it. Once another file is selected, that answer does nothing.
+    func followPreview(_ panel: QLPreviewPanel) {
+        let at = panel.currentPreviewItemIndex
+        if previewURLs.indices.contains(at) { selectPreviewed(previewURLs[at], at: at) }
+    }
+
+    /// The list can have other rows than the panel until a check is over, so the file counts, not its number. One the list doesn't show
+    /// changes nothing.
+    func selectPreviewed(_ url: URL, at index: Int) {
+        guard let folder, let row = rowURL(index) == url ? index : folder.rowOf(name: url.lastPathComponent).map(Int.init),
+            rowURL(row) == url, selectedRows != [row] else { return }
+        selectRows([row], scrollToFirst: true)
+        // (the table reports it by itself)
+        if viewMode.isGrid { selectionChanged() }
+    }
+
     func beginQuickLook(_ panel: QLPreviewPanel) {
         onlineOnlyCheck = nil // its answer is for the preview before this one
-        previewURLs = archive == nil ? selectedURLs : []
+        let whole = wholePreview()
+        previewURLs = whole?.urls ?? (archive == nil ? selectedURLs : [])
+        previewWhole = whole != nil
+        previewShows = whole.map { $0.urls[$0.index] }
+        previewToFirst = true
         panel.dataSource = self
         panel.delegate = self
+        if let whole {
+            previewRow(of: whole, in: panel)
+            // (once more when it is on screen, in case it starts at its first item all the same)
+            DispatchQueue.main.async {
+                guard panel.isVisible, panel.dataSource === self, self.previewWhole, self.onlineOnlyCheck == nil,
+                    self.previewShows == whole.urls[whole.index] else { return }
+                self.previewRow(of: whole, in: panel)
+            }
+        } else {
+            startAtFirst(panel)
+        }
         if archive != nil { DispatchQueue.main.async { self.refreshQuickLook() } }
     }
 
     func endQuickLook(_ panel: QLPreviewPanel) {
         onlineOnlyCheck = nil
+        previewWatch = nil
+        previewKeys.map(NSEvent.removeMonitor)
+        previewKeys = nil
         panel.dataSource = nil
         panel.delegate = nil
+        previewURLs = []
+        previewRows = nil
+        previewWhole = false
+        previewShows = nil
+        previewStale = []
     }
 
     func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewURLs.count }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        previewURLs[index] as NSURL
+        previewURLs.indices.contains(index) ? previewURLs[index] as NSURL : nil
     }
 
     /// Arrow keys pressed while the panel is in front still move through the list.
@@ -3524,6 +3709,7 @@ extension FileListController {
     /// Sorts the folder; a grouping sorts by what it groups by (folders stay first only where
     /// that keeps the groups whole), and inside each group by the column the user picked.
     func arrange(_ folder: Folder) {
+        previewRowsMoved = true
         let column = groupBy.column?.sort ?? sortKey.sort
         let first = [.date, .name].contains(groupBy) ? false : foldersFirst
         let asc = groupBy == .date ? false : (groupBy == .none ? ascending : (groupBy.column == sortKey ? ascending : groupBy.column?.startsAscending ?? true))
