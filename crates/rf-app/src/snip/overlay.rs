@@ -152,8 +152,8 @@ impl Render for OverlayView {
         }
         if let Some(pick) = &self.state.read(cx).pick {
             // the words that were read, lightly, and over them the picked ones
-            for (boxes, strength) in [(pick.words(), 0.14), (pick.marks(), 0.42)] {
-                let fill = accent().opacity(strength);
+            // (amber: probably read wrong)
+            for (boxes, fill) in [(pick.words(), accent().opacity(0.14)), (pick.doubts(), hsla(0.1, 1.0, 0.5, 0.3)), (pick.marks(), accent().opacity(0.42))] {
                 let here = boxes.into_iter().filter_map(|r| plan::clip_to(geom::to_local(&m, r), w, h));
                 root = root.children(here.map(|(x, y, bw, bh)| div().absolute().left(px(x)).top(px(y)).w(px(bw)).h(px(bh)).rounded(px(2.)).bg(fill)));
             }

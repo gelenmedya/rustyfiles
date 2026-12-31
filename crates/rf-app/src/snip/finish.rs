@@ -73,11 +73,12 @@ pub fn process(parts: &[Part<'_>], region: Rect, save_dir: Option<&Path>, clip: 
     Made { outcome: Outcome { size: Some(size), copied, saved, has_png: png.is_some() }, png, text: None }
 }
 
-/// The area for its text only: cut and read. The clipboard keeps what it has, and no file is written.
-pub fn for_text(sources: &[Source], region: Rect) -> (Made, Result<rf_win::ocr::Text, rf_win::ocr::OcrError>) {
+/// The area for its text only: cut and read, with the engine of one language when one is wanted. The clipboard keeps what it has, and no
+/// file is written.
+pub fn for_text(sources: &[Source], region: Rect, language: Option<&str>) -> (Made, Result<rf_win::ocr::Text, rf_win::ocr::OcrError>) {
     let made = cut_for_text(sources, region);
     let read = match &made.png {
-        Some(png) => rf_win::ocr::recognize_encoded(png),
+        Some(png) => rf_win::ocr::decoded(png).and_then(|img| rf_win::ocr::read_screen(&img, language)),
         None => Err(rf_win::ocr::OcrError::Failed("there is no picture to read".into())),
     };
     (made, read)
@@ -202,7 +203,7 @@ mod tests {
         let img = image::load_from_memory_with_format(&made.png.unwrap(), image::ImageFormat::Png).unwrap().to_rgb8();
         assert_eq!((img.dimensions(), img.get_pixel(0, 0).0), ((20, 10), [7, 6, 5]), "the pixel of (5, 6)");
         // an area without a width
-        let (none, read) = for_text(&[], Rect::new(5, 6, 5, 16));
+        let (none, read) = for_text(&[], Rect::new(5, 6, 5, 16), None);
         assert!(none.png.is_none() && none.outcome.size.is_none() && read.is_err());
     }
 

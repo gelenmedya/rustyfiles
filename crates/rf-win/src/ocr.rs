@@ -167,7 +167,7 @@ fn ensure_apartment() {
 }
 
 /// An engine for every language Windows can read here, the first of the user's own languages before the others.
-fn engines() -> Result<Vec<OcrEngine>, OcrError> {
+fn engines(only: Option<&str>) -> Result<Vec<OcrEngine>, OcrError> {
     let mut engines: Vec<OcrEngine> = OcrEngine::TryCreateFromUserProfileLanguages().into_iter().collect();
     let first = engines.first().map(tag_of);
     for language in OcrEngine::AvailableRecognizerLanguages()? {
@@ -176,7 +176,35 @@ fn engines() -> Result<Vec<OcrEngine>, OcrError> {
         }
         engines.extend(OcrEngine::TryCreateFromLanguage(&language));
     }
+    // (a language that was taken off Windows meanwhile: all of them again)
+    if let Some(one) = only.and_then(|only| engines.iter().position(|e| tag_of(e) == only)) {
+        engines = vec![engines.swap_remove(one)];
+    }
     if engines.is_empty() { Err(OcrError::NoLanguage) } else { Ok(engines) }
+}
+
+/// The languages Windows can read here: the tag, and the name in the language itself. Blocks: a worker thread only.
+pub fn languages() -> Vec<(String, String)> {
+    ensure_apartment();
+    let Ok(all) = OcrEngine::AvailableRecognizerLanguages() else { return Vec::new() };
+    all.into_iter().filter_map(|l| Some((l.LanguageTag().ok()?.to_string(), l.NativeName().ok()?.to_string()))).collect()
+}
+
+/// The text without its line breaks, tabs and indents, for a field that takes one line. (No space between two lines of Chinese or Japanese.)
+pub fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() && !reading::both_dense(&out, word) {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// The text on a part of the screen, with only the engine of the language `only` when one is given.
+pub fn read_screen(img: &Bgra, only: Option<&str>) -> Result<Text, OcrError> {
+    recognize_in(img, only)
 }
 
 /// The scale the picture is read at. A picture larger than the engine takes is made smaller. A smaller one is read larger, up to
@@ -231,11 +259,15 @@ fn prepared(img: &Bgra, scale: f32) -> Option<Bgra> {
 
 /// Reads the text of a picture (B G R A, top row first). Blocks for tens to hundreds of milliseconds: a worker thread only.
 pub fn recognize(img: &Bgra) -> Result<Text, OcrError> {
+    recognize_in(img, None)
+}
+
+fn recognize_in(img: &Bgra, only: Option<&str>) -> Result<Text, OcrError> {
     if img.width == 0 || img.height == 0 || img.data.len() != img.width as usize * img.height as usize * 4 {
         return Err(OcrError::Failed("the picture is not the size it says".into()));
     }
     ensure_apartment();
-    let engines = engines()?;
+    let engines = engines(only)?;
     // (one colour: there is nothing to read)
     let Some((cut, left, top)) = framed(img) else { return Ok(Text { spaced: true, ..Text::default() }) };
     let cut = stronger(&cut).unwrap_or(cut);
@@ -754,13 +786,18 @@ fn read_with(engine: &OcrEngine, bitmap: &SoftwareBitmap, scale: f32) -> Result<
 
 /// [`recognize`] for an encoded picture (a PNG from the clipboard or a snip).
 pub fn recognize_encoded(bytes: &[u8]) -> Result<Text, OcrError> {
+    recognize(&decoded(bytes)?)
+}
+
+/// The pixels of an encoded picture.
+pub fn decoded(bytes: &[u8]) -> Result<Bgra, OcrError> {
     let img = image::load_from_memory(bytes).map_err(|e| OcrError::Failed(e.to_string()))?.into_rgba8();
     let (width, height) = img.dimensions();
     let mut data = img.into_raw();
     for px in data.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    recognize(&Bgra { width, height, data })
+    Ok(Bgra { width, height, data })
 }
 
 #[cfg(test)]
@@ -952,6 +989,13 @@ mod tests {
         let mut none = Vec::new();
         pieces_of(&empty, (0, 0, 3, 3), 0, &mut none);
         assert!(none.is_empty() && ink_rows(&empty).is_empty());
+    }
+
+    #[test]
+    fn a_text_on_one_line() {
+        assert_eq!(one_line("  fn a() {\r\n    b\tc\r\n}\r\n"), "fn a() { b c }");
+        assert_eq!(one_line("今日は\r\n天気"), "今日は天気");
+        assert_eq!([one_line(""), one_line("مرحبا\r\nبك")], ["", "مرحبا بك"]);
     }
 
     #[test]

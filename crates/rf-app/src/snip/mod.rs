@@ -41,16 +41,21 @@
 //! | `toolbar.rs` | Bölge / Pencere / Tam ekran and the close button, on HyperGlass |
 //! | `pick.rs` | pure: which words of an area drawn for its text are picked |
 //! | `notice.rs` | "Panoya kopyalandı" and Kaydet, in the dock's tone |
+//! | `links.rs` | pure: an address in the picked text that can be opened |
+//! | `texts.rs` | the last copied texts and the window to put one right in |
 //! | `text_key.rs` | the global shortcut that takes the text of an area instead of its picture |
 
 mod finish;
+mod links;
 mod notice;
 mod overlay;
 mod pick;
 pub mod plan;
 pub mod text_key;
+mod texts;
 mod toolbar;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -98,6 +103,39 @@ pub struct State {
     pub copied: Option<(String, Option<plan::TextRead>)>,
 }
 
+/// The text is copied without its line breaks (the button "Tek satır"). It stays so until it is pressed again.
+static ONE_LINE: AtomicBool = AtomicBool::new(false);
+/// The one language the text is read in (its tag); `None`: all that Windows has here.
+static LANGUAGE: Mutex<Option<String>> = Mutex::new(None);
+/// The languages Windows can read here, as the last reading found them.
+static LANGUAGES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn language() -> Option<String> {
+    LANGUAGE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The language after the one in use: all of them, then each by itself.
+fn next_language(now: Option<&str>, all: &[(String, String)]) -> Option<String> {
+    let next = now.map_or(0, |now| all.iter().position(|(tag, _)| tag == now).map_or(all.len(), |i| i + 1));
+    all.get(next).map(|(tag, _)| tag.clone())
+}
+
+/// The names of the languages Windows can read here ("English (United States), العربية"), without the countries when that is enough.
+fn language_names() -> String {
+    let all = LANGUAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut names: Vec<&str> = all.iter().map(|(_, name)| name.split(" (").next().unwrap_or(name)).collect();
+    names.dedup();
+    names.join(", ")
+}
+
+impl State {
+    /// What goes to the clipboard: the picked words or all of them, on one line when that is wanted.
+    fn wanted(&self) -> Option<String> {
+        let text = self.pick.as_ref()?.wanted()?;
+        Some(if ONE_LINE.load(Ordering::Relaxed) { rf_win::ocr::one_line(&text) } else { text })
+    }
+}
+
 /// The overlay that is up.
 struct Session {
     state: Entity<State>,
@@ -127,7 +165,7 @@ impl Global for NoticeHost {}
 /// app asks it when a window closes: in the notification area the overlay's windows are the only ones, and the first of them to
 /// close would take the others and the notice with it as left-overs of the last window (`last_window::settle`).
 pub fn going_on(cx: &App) -> bool {
-    !plan::nothing_left(CAPTURING.load(Ordering::Relaxed), WORKING.load(Ordering::Relaxed), cx.has_global::<Session>(), cx.has_global::<NoticeHost>())
+    !plan::nothing_left(CAPTURING.load(Ordering::Relaxed), WORKING.load(Ordering::Relaxed), cx.has_global::<Session>(), cx.has_global::<NoticeHost>() || texts::is_open())
 }
 
 /// A snip is over; a `--snip` process has nothing more to do when nothing of it is left.
@@ -537,6 +575,9 @@ fn close_session(cx: &mut App) -> Option<Session> {
         return None;
     }
     let s = cx.remove_global::<Session>();
+    if let Some((text, Some(plan::TextRead::Copied { .. }))) = &s.state.read(cx).copied {
+        texts::remember(text.clone());
+    }
     // (only while the front is still ours: a program that came up meanwhile keeps it)
     if let Some(game) = s.held_by.filter(|_| rf_win::snip::place::is_ours(rf_win::snip::place::foreground())) {
         rf_win::window::bring_to_front_quietly(game);
@@ -627,7 +668,9 @@ fn read_words(region: Rect, cx: &mut App) {
     place_toolbar(Some(region), cx);
     let (tx, rx) = futures::channel::oneshot::channel();
     let spawned = std::thread::Builder::new().name("rf-snip-ocr".into()).spawn(move || {
-        let _ = tx.send(finish::for_text(&sources, region));
+        let answer = finish::for_text(&sources, region, language().as_deref());
+        *LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()) = rf_win::ocr::languages();
+        let _ = tx.send(answer);
     });
     if let Err(e) = spawned {
         return end_with(finish::Made::failed(&format!("the reading thread could not be started: {e}")), region, cx);
@@ -645,7 +688,7 @@ fn read_words(region: Rect, cx: &mut App) {
                 return end_with(finish::Made::failed("the reading thread ended without an answer"), region, cx);
             };
             match read {
-                Ok(text) if text.words().count() > 1 => {
+                Ok(text) if text.words().count() > 1 || text.doubtful().0 > 0 => {
                     rf_win::snip::escape::watch_words(true);
                     state.update(cx, |s, cx| {
                         if let Some(p) = &mut s.pick {
@@ -677,7 +720,7 @@ fn end_with(made: finish::Made, region: Rect, cx: &mut App) {
 /// The picked words (all of them when none is picked) go to the clipboard, and the overlay stays for other ones.
 pub fn copy_picked(cx: &mut App) {
     let Some(state) = cx.try_global::<Session>().map(|s| s.state.clone()) else { return };
-    let Some(text) = state.read(cx).pick.as_ref().and_then(pick::Pick::wanted) else { return };
+    let Some(text) = state.read(cx).wanted() else { return };
     // (there already, or on its way; one that another program kept out is tried again)
     if state.read(cx).copied.as_ref().is_some_and(|(t, said)| *t == text && *said != Some(plan::TextRead::NotCopied)) {
         return;
@@ -708,7 +751,7 @@ pub fn copy_picked(cx: &mut App) {
 /// The picking is over: the overlay goes away and the notice says what is on the clipboard. Nothing while the area is read.
 pub fn copy_words(cx: &mut App) {
     let Some(state) = cx.try_global::<Session>().map(|s| s.state.clone()) else { return };
-    let Some((text, area)) = state.read(cx).pick.as_ref().and_then(|p| Some((p.wanted()?, p.area))) else { return };
+    let Some((text, area)) = state.read(cx).wanted().zip(state.read(cx).pick.as_ref().map(|p| p.area)) else { return };
     let size = (area.width() as u32, area.height() as u32);
     let outcome = plan::Outcome { size: Some(size), copied: Err("only the text was wanted".into()), saved: None, has_png: false };
     if cx.try_global::<Settings>().is_some_and(|s| s.snip_sound) {
@@ -728,7 +771,10 @@ fn copy_and_end(text: String, made: finish::Made, region: Rect, cx: &mut App) {
     let Some(state) = cx.try_global::<Session>().map(|s| s.state.downgrade()) else { return };
     work_begin();
     cx.spawn(async move |cx| {
-        let said = notice::copy(text).await;
+        let said = notice::copy(text.clone()).await;
+        if matches!(said, plan::TextRead::Copied { .. }) {
+            texts::remember(text);
+        }
         cx.update(|cx| {
             // (the overlay may be gone by now, or be another one's)
             if state.upgrade().is_some_and(|s| cx.try_global::<Session>().is_some_and(|now| now.state == s)) {
@@ -750,6 +796,75 @@ fn pick_all(cx: &mut App) {
         cx.notify();
     });
     copy_picked(cx);
+}
+
+/// The button "Tek satır": the same words again, with or without their line breaks.
+fn toggle_one_line(cx: &mut App) {
+    ONE_LINE.fetch_xor(true, Ordering::Relaxed);
+    copy_picked(cx);
+}
+
+/// The button with the languages: the area is read again in the next one.
+fn read_in_next_language(cx: &mut App) {
+    let Some(area) = cx.try_global::<Session>().and_then(|s| s.state.read(cx).pick.as_ref().filter(|p| !p.reading()).map(|p| p.area)) else { return };
+    let next = next_language(language().as_deref(), &LANGUAGES.lock().unwrap_or_else(|e| e.into_inner()));
+    *LANGUAGE.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    rf_win::snip::escape::watch_words(false);
+    read_words(area, cx);
+}
+
+/// The overlay goes without a notice, and `then` runs: the text is on the clipboard, and something else shows it now.
+fn leave_for(cx: &mut App, then: impl FnOnce(&mut App)) {
+    // (counted as work, so that a `--snip` process does not end between the two)
+    work_begin();
+    close_session(cx);
+    then(cx);
+    work_end(cx);
+}
+
+/// The pencil: the text in a window, to put it right before it is copied again.
+fn edit_words(cx: &mut App) {
+    let Some(text) = cx.try_global::<Session>().and_then(|s| s.state.read(cx).wanted()) else { return };
+    leave_for(cx, |cx| {
+        texts::remember(text);
+        texts::open(cx);
+    });
+}
+
+/// Windows' page for its languages: the text recognition is a part of a language.
+fn add_language(cx: &mut App) {
+    leave_for(cx, |cx| open_address("ms-settings:regionlanguage".into(), cx));
+}
+
+/// Opens an address with the program Windows opens such with, off this thread.
+fn open_address(address: String, cx: &mut App) {
+    rf_win::look::win::allow_any_foreground();
+    work_begin();
+    cx.spawn(async move |cx| {
+        let open = move || crate::dock::panel_parts::open_now("snip: the address was not opened", move || rf_win::shell::open(std::path::Path::new(&address)));
+        cx.background_executor().spawn(async move { open() }).await;
+        cx.update(work_end);
+    })
+    .detach();
+}
+
+/// Looks for the text on the web, with the search engine of the Settings. The first 300 characters: more is no question.
+fn search_web(text: &str, cx: &mut App) {
+    let engine = cx.try_global::<Settings>().map(|s| s.web_search).unwrap_or(crate::settings::WebSearch::Google);
+    let text: String = rf_win::ocr::one_line(text).chars().take(300).collect();
+    if !text.is_empty() {
+        open_address(crate::quick_search::web_url(engine, &text), cx);
+    }
+}
+
+fn search_words(cx: &mut App) {
+    let Some(text) = cx.try_global::<Session>().and_then(|s| s.state.read(cx).wanted()) else { return };
+    leave_for(cx, |cx| search_web(&text, cx));
+}
+
+fn open_words(cx: &mut App) {
+    let Some(link) = cx.try_global::<Session>().and_then(|s| s.state.read(cx).wanted()).and_then(|t| links::link_in(&t)) else { return };
+    leave_for(cx, |cx| open_address(link, cx));
 }
 
 /// Back from the words to drawing an area.
@@ -825,6 +940,14 @@ fn close_notice_window(cx: &mut App) {
     });
 }
 
+/// The notice goes for what one of its buttons opens.
+fn leave_notice_for(cx: &mut App, then: impl FnOnce(&mut App)) {
+    work_begin();
+    close_notice_window(cx);
+    then(cx);
+    work_end(cx);
+}
+
 /// The notice goes (its time is over, or its close button).
 fn close_notice(cx: &mut App) {
     close_notice_window(cx);
@@ -859,7 +982,16 @@ pub fn settings_cards(p: &crate::theme::Palette, s: &Settings) -> Vec<AnyElement
 #[cfg(test)]
 mod tests {
     // (explicit names: a glob would bring in the toolkit's `test` attribute)
-    use super::{Settings, WindowBackgroundAppearance, hidden_popup, is_arg};
+    use super::{Settings, WindowBackgroundAppearance, hidden_popup, is_arg, next_language};
+
+    #[test]
+    fn the_languages_come_round() {
+        let all = [("en-US".to_string(), "English (United States)".to_string()), ("ar-SA".to_string(), "العربية".to_string())];
+        let next = |now: Option<&str>| next_language(now, &all);
+        assert_eq!([next(None).as_deref(), next(Some("en-US")).as_deref(), next(Some("ar-SA")).as_deref()], [Some("en-US"), Some("ar-SA"), None]);
+        assert_eq!(next(Some("fr-FR")), None, "one that is gone: all of them");
+        assert_eq!(next_language(None, &[]), None);
+    }
 
     #[test]
     fn only_the_exact_argument_starts_the_standalone_snip() {

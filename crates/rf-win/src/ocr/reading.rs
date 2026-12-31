@@ -472,6 +472,12 @@ pub(super) fn start_read_again<'a>(old: &str, readings: &'a [Text]) -> Option<&'
     good.iter().map(|(t, text)| (*t, times(text))).filter(|(_, n)| *n >= 3).max_by_key(|(_, n)| *n).map(|(t, _)| t)
 }
 
+/// Whether the end of `a` and the start of `b` are both of a script written without spaces.
+pub(super) fn both_dense(a: &str, b: &str) -> bool {
+    let dense = |c: Option<char>| c.and_then(script) == Some(Script::Dense);
+    dense(a.chars().last()) && dense(b.chars().next())
+}
+
 /// Whether a space goes between two words of a language written without them: between two Latin words or numbers in its text.
 pub(super) fn space_between(a: &str, b: &str, spaced: bool) -> bool {
     let dense = |c: Option<char>| c.and_then(script) == Some(Script::Dense);

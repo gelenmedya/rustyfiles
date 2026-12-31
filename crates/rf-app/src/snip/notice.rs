@@ -71,6 +71,8 @@ fn subtitle(o: &Outcome, saving: bool, text: Option<&TextRead>) -> String {
         Some(TextRead::Reading) => return t!("Metin okunuyor…").to_string(),
         Some(TextRead::Copied { first_line }) => return first_line.clone(),
         Some(TextRead::NoLanguage) => return t!("Windows'ta OCR dili yüklü değil").to_string(),
+        // (nothing found: perhaps in a language Windows has no part for)
+        Some(TextRead::Empty) if !super::language_names().is_empty() => return t!("Windows burada yalnızca şunları okuyor: {x}").replace("{x}", &super::language_names()),
         Some(TextRead::NotCopied) => return t!("Panoyu başka bir program kullanıyor").to_string(),
         _ => {}
     }
@@ -205,7 +207,14 @@ impl NoticeView {
         cx.spawn(async move |this, cx| {
             let read = rx.await.unwrap_or_else(|_| Err(rf_win::ocr::OcrError::Failed("the OCR thread ended".into())));
             let answer = match read {
-                Ok(text) => copy(text.all()).await,
+                Ok(text) => {
+                    let text = text.all();
+                    let said = copy(text.clone()).await;
+                    if matches!(said, TextRead::Copied { .. }) {
+                        super::texts::remember(text);
+                    }
+                    said
+                }
                 Err(e) => unread(&e),
             };
             let _ = this.update(cx, |t, cx| {
@@ -268,6 +277,28 @@ impl Render for NoticeView {
         let offer = plan::offers_save(&self.outcome) && !self.saving;
         let offer_text = plan::offers_text(&self.outcome, self.text.as_ref()) && !self.saving;
         let mark = if good { L::Check } else { L::X };
+        let copied = matches!(self.text, Some(TextRead::Copied { .. }));
+        let link = self.text.as_ref().and_then(|t| if let TextRead::Copied { first_line } = t { super::links::link_in(first_line) } else { None });
+        // (the line of buttons is short: the address first)
+        let edit = copied && link.is_none();
+        let add_language = matches!(self.text, Some(TextRead::NoLanguage)) || (self.text_only && self.text == Some(TextRead::Empty));
+        let field = look.pal.field_fill().hsla();
+        let button = |id: &'static str, says: &'static str| {
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(12.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .rounded(px(7.))
+                .bg(field)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
+                .text_size(px(13.))
+                .child(says)
+        };
         h_flex()
             .id("snip-notice")
             .font_family(super::ui_font(cx))
@@ -296,6 +327,14 @@ impl Render for NoticeView {
                     .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(text_line.unwrap_or(headline_text(headline))))
                     .child(div().truncate().text_size(px(12.)).text_color(look.pal.text_secondary().hsla()).child(subtitle(&self.outcome, self.saving, self.text.as_ref()))),
             )
+            .when(add_language, |d| d.child(button("snip-notice-language", t!("Dil ekle")).on_click(cx.listener(|_, _, _, cx| cx.defer(|cx| super::leave_notice_for(cx, |cx| super::open_address("ms-settings:regionlanguage".into(), cx)))))))
+            .when(link.is_some(), |d| {
+                d.child(button("snip-notice-open", t!("Aç")).on_click(cx.listener(move |_, _, _, cx| {
+                    let link = link.clone().unwrap_or_default();
+                    cx.defer(move |cx| super::leave_notice_for(cx, |cx| super::open_address(link, cx)));
+                })))
+            })
+            .when(edit, |d| d.child(button("snip-notice-edit", t!("Düzenle")).on_click(cx.listener(|_, _, _, cx| cx.defer(|cx| super::leave_notice_for(cx, super::texts::open))))))
             .when(offer_text, |d| {
                 d.child(
                     div()

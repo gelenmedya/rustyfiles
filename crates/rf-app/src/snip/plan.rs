@@ -11,6 +11,8 @@ use rf_win::snip::geom::Monitor;
 
 /// The toolbar's size, logical px.
 pub const TOOLBAR_W: f32 = 504.0;
+/// ... and while the words of an area are picked: it has a line of text and more buttons then.
+pub const WORDS_W: f32 = 700.0;
 pub const TOOLBAR_H: f32 = 52.0;
 /// The gap between the top of the monitor and the toolbar, logical px.
 pub const TOOLBAR_TOP: f32 = 20.0;
@@ -43,7 +45,9 @@ pub fn toolbar_rect(m: &Monitor) -> Rect {
 /// Where the toolbar stands while words of `area` are picked: at the bottom of the monitor when it covers a part of the area at the top
 /// and covers none there.
 pub fn toolbar_rect_beside(m: &Monitor, area: &Rect) -> Rect {
-    let top = toolbar_rect(m);
+    let s = scale_of(m);
+    let wide = WORDS_W.min(m.rect.width() as f32 / s - 2.0 * TOOLBAR_TOP).max(TOOLBAR_W);
+    let top = centred(&m.rect, m.rect.top + (TOOLBAR_TOP * s).round() as i32, wide, TOOLBAR_H, s);
     let gap = top.top - m.rect.top;
     let bottom = Rect::new(top.left, m.rect.bottom - gap - top.height(), top.right, m.rect.bottom - gap);
     if !top.intersect(area).is_empty() && bottom.intersect(area).is_empty() { bottom } else { top }
@@ -329,10 +333,13 @@ mod tests {
     #[test]
     fn the_toolbar_gives_way_to_the_area_whose_words_are_picked() {
         let m = mon(0, 0, 1920, 1080, 1.0);
-        let top = toolbar_rect(&m);
+        let top = toolbar_rect_beside(&m, &Rect::new(0, 500, 10, 510));
+        assert_eq!((top.width(), top.top, top.left + top.right), (700, 20, 1920), "wider than the plain bar, in its place");
+        let small = mon(0, 0, 600, 800, 1.0);
+        assert_eq!(toolbar_rect_beside(&small, &Rect::new(0, 500, 10, 510)).width(), 560, "a narrow screen");
         assert_eq!(toolbar_rect_beside(&m, &Rect::new(100, 200, 900, 1000)), top, "nothing is covered");
         let moved = toolbar_rect_beside(&m, &Rect::new(0, 0, 1920, 400));
-        assert_eq!((moved.left, moved.bottom, moved.width(), moved.height()), (top.left, 1060, 504, 52));
+        assert_eq!((moved.left, moved.bottom, moved.width(), moved.height()), (top.left, 1060, 700, 52));
         assert_eq!(toolbar_rect_beside(&m, &m.rect), top, "the whole screen: one place is as good as the other");
         assert_eq!(toolbar_rect_beside(&m, &Rect::new(2000, 0, 2500, 400)), top, "an area on another monitor");
     }

@@ -117,6 +117,12 @@ impl Pick {
         text.words().map(|(_, w)| self.on_screen(w.x, w.y, w.x + w.w, w.y + w.h)).collect()
     }
 
+    /// The boxes of the words the engine was not sure of.
+    pub fn doubts(&self) -> Vec<Rect> {
+        let Some(text) = &self.text else { return Vec::new() };
+        text.words().filter(|(_, w)| w.doubt).map(|(_, w)| self.on_screen(w.x, w.y, w.x + w.w, w.y + w.h)).collect()
+    }
+
     /// The boxes of the picked words: as high as their line, and together with the word before when that stands beside it. (Not one box
     /// from the first to the last word: in a line of Arabic with an English name in it the words between need not stand between.)
     pub fn marks(&self) -> Vec<Rect> {
