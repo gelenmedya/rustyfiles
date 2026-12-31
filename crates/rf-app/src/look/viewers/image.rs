@@ -109,8 +109,9 @@ impl Viewer for ImageViewer {
                 action: Rc::new(move |window: &mut Window, cx: &mut App| v.update(cx, |iv, cx| f(iv, window, cx))),
             }
         };
-        vec![
+        let mut items = vec![
             item(t!("Panoya kopyala"), |v, _, cx| v.copy(cx)),
+            item(t!("Resimdeki metni seç"), |v, _, cx| v.toggle_words(cx)),
             item(t!("PNG olarak kaydet…"), |v, _, cx| v.save_png(cx)),
             item(t!("Sola döndür"), |v, _, cx| v.turn(3, cx)),
             item(t!("Sağa döndür"), |v, _, cx| v.turn(1, cx)),
@@ -130,9 +131,18 @@ impl Viewer for ImageViewer {
                 });
                 cx.notify();
             }),
-        ]
+        ];
+        // (text recognition is Windows' own)
+        if !cfg!(windows) {
+            items.remove(1);
+        }
+        items
     }
     fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        let Some(view) = &self.view else { return false };
+        if mods.control && !mods.alt && !mods.shift && !mods.platform && cfg!(windows) && matches!(key, "a" | "c" | "insert" | "t") {
+            return view.update(cx, |v, cx| v.words_key(key, cx));
+        }
         let (Some(v), Some(quarters)) = (&self.view, turn_of_key(key, mods)) else { return false };
         v.update(cx, |v, cx| v.turn(quarters, cx));
         true
@@ -152,6 +162,20 @@ impl Drop for ImageViewer {
     }
 }
 
+/// The words of the picture, to be picked with the mouse ("Resimdeki metni seç").
+struct Words {
+    /// In the pixels of the picture that was read; `None` in it while it is read.
+    pick: crate::snip::pick::Pick,
+    /// What is said about it at the bottom.
+    says: String,
+    _task: Task<()>,
+}
+
+/// A point of the window on the picture that was read, `read` px large and shown `shown` px large at `at`.
+fn on_picture(p: (f32, f32), at: (f32, f32), shown: (f32, f32), read: (f32, f32)) -> (i32, i32) {
+    (((p.0 - at.0) * read.0 / shown.0.max(1.0)).round() as i32, ((p.1 - at.1) * read.1 / shown.1.max(1.0)).round() as i32)
+}
+
 enum State {
     Loading,
     Ready,
@@ -162,6 +186,7 @@ enum State {
 enum ImageAction {
     Copy,
     SavePng,
+    Words,
 }
 
 #[derive(Default)]
@@ -235,6 +260,7 @@ pub struct ImageView {
     show_exif: bool,
     raw_detail: Option<Task<()>>,
     pending_actions: PendingActions,
+    words: Option<Words>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -401,6 +427,7 @@ impl ImageView {
             show_exif: false,
             raw_detail: None,
             pending_actions: PendingActions::default(),
+            words: None,
             _tasks: Vec::new(),
         };
         // pencere kapanınca ya da başka dosyaya geçilince GPU dokuları bırakılır
@@ -588,6 +615,7 @@ impl ImageView {
         for action in self.pending_actions.take() {
             match action {
                 ImageAction::Copy => self.copy(cx),
+                ImageAction::Words => self.toggle_words(cx),
                 ImageAction::SavePng => self.save_png(cx),
             }
         }
@@ -656,6 +684,13 @@ impl ImageView {
         }
     }
 
+    /// Another picture stands there (turned): its words are read again.
+    fn words_again(&mut self, cx: &mut Context<Self>) {
+        if self.words.take().is_some() {
+            self.toggle_words(cx);
+        }
+    }
+
     /// Brings the frames to the colours and the turn asked for, off the UI thread.
     fn refresh_frames(&mut self, cx: &mut Context<Self>) {
         self.redraw_generation = self.redraw_generation.wrapping_add(1);
@@ -688,6 +723,9 @@ impl ImageView {
                         }
                         v.frames_inverted = inverted;
                         v.set_shown_turn(quarters);
+                        if quarters != 0 {
+                            v.words_again(cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -708,6 +746,79 @@ impl ImageView {
         if let Some(png) = self.png_bytes() {
             cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::PNG, png)));
         }
+    }
+
+    /// Reads the words of the picture and lets them be picked, or goes back to the plain picture.
+    fn toggle_words(&mut self, cx: &mut Context<Self>) {
+        if self.words.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.wait_for_image(ImageAction::Words) {
+            return;
+        }
+        let Some(img) = self.frames.get(self.frame.min(self.frames.len().saturating_sub(1))).and_then(|f| pixels_of(f)) else { return };
+        let size = rf_core::desktop::geom::Rect::new(0, 0, img.width as i32, img.height as i32);
+        self.drag = None;
+        let read = cx.background_spawn(async move { rf_win::ocr::read_screen(&rf_win::filetext::flat(img), None) });
+        let task = cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(w) = &mut v.words else { return };
+                w.says = match read {
+                    Ok(t) if t.is_empty() => t!("Alıntıda metin bulunamadı").to_string(),
+                    Ok(t) => {
+                        w.pick.set_text(t);
+                        t!("Metni seçin: kopyalanır").to_string()
+                    }
+                    Err(rf_win::ocr::OcrError::NoLanguage) => t!("Windows'ta OCR dili yüklü değil").to_string(),
+                    Err(e) => {
+                        log::warn!("look: the text of {}: {e}", v.path.display());
+                        t!("Metin okunamadı").to_string()
+                    }
+                };
+                cx.notify();
+            });
+        });
+        self.words = Some(Words { pick: crate::snip::pick::Pick::new(0, size), says: t!("Metin okunuyor…").to_string(), _task: task });
+        cx.notify();
+    }
+
+    /// Ctrl+T reads the words; Ctrl+A picks them all and Ctrl+C copies them while they are there.
+    fn words_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if key == "t" {
+            self.toggle_words(cx);
+            return true;
+        }
+        let Some(w) = &mut self.words else { return false };
+        if key == "a" {
+            w.pick.pick_all();
+        }
+        self.copy_words(cx);
+        true
+    }
+
+    fn copy_words(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.words.as_ref().and_then(|w| w.pick.wanted()).filter(|t| !t.trim().is_empty()) else { return };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let said = crate::snip::notice::copy(text).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(w) = &mut v.words {
+                    let done = matches!(said, crate::snip::plan::TextRead::Copied { .. });
+                    w.says = if done { t!("Metin panoya kopyalandı") } else { t!("Metin kopyalanamadı") }.to_string();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The pointer on the picture that was read.
+    fn word_point(&self, p: Point<Pixels>, window: &Window) -> Option<(i32, i32)> {
+        let read = self.words.as_ref()?.pick.area;
+        let (.., shown) = self.layout(area_of(window))?;
+        Some(on_picture((f32::from(p.x), f32::from(p.y)), self.offset, shown, (read.width() as f32, read.height() as f32)))
     }
 
     fn save_png(&mut self, cx: &mut Context<Self>) {
@@ -798,7 +909,14 @@ impl Render for ImageView {
                 v.show_label(cx);
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| {
+                if let Some(at) = v.word_point(ev.position, window) {
+                    if let Some(w) = &mut v.words {
+                        w.pick.press(at, ev.click_count);
+                    }
+                    cx.notify();
+                    return;
+                }
                 if ev.click_count == 2 {
                     v.zoom = None;
                     v.show_label(cx);
@@ -807,8 +925,19 @@ impl Render for ImageView {
                 }
                 v.drag = Some(((f32::from(ev.position.x), f32::from(ev.position.y)), v.offset));
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag = None))
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, cx| {
+                v.drag = None;
+                if v.words.as_mut().is_some_and(|w| w.pick.release() && w.pick.has_picked()) {
+                    v.copy_words(cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, window, cx| {
+                if let Some(at) = v.word_point(ev.position, window) {
+                    if ev.pressed_button == Some(MouseButton::Left) && v.words.as_mut().is_some_and(|w| w.pick.moved(at)) {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if let Some((start, from)) = v.drag {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         v.drag = None;
@@ -835,6 +964,14 @@ impl Render for ImageView {
                 );
             }
             root = root.child(gpui::img(img_src).absolute().left(px(ox)).top(px(oy)).w(px(shown.0)).h(px(shown.1)).object_fit(ObjectFit::Fill));
+            if let Some(w) = &self.words {
+                let (sx, sy) = (shown.0 / w.pick.area.width().max(1) as f32, shown.1 / w.pick.area.height().max(1) as f32);
+                let blue = hsla(0.58, 0.9, 0.5, 1.0);
+                let boxes = w.pick.words().into_iter().map(|r| (r, blue.opacity(0.16))).chain(w.pick.marks().into_iter().map(|r| (r, blue.opacity(0.4))));
+                root = root.cursor(CursorStyle::IBeam).children(boxes.map(|(r, fill)| {
+                    div().absolute().left(px(ox + r.left as f32 * sx)).top(px(oy + r.top as f32 * sy)).w(px(r.width() as f32 * sx)).h(px(r.height() as f32 * sy)).rounded(px(2.)).bg(fill)
+                }));
+            }
         } else if let State::Failed(e) = &self.state {
             root = root.child(
                 v_flex()
@@ -853,6 +990,9 @@ impl Render for ImageView {
                     div().px_4().py_2().rounded(px(8.)).bg(hsla(0., 0., 0., 0.6)).text_color(white()).text_lg().child(l),
                 ),
             );
+        }
+        if let Some(w) = &self.words {
+            root = root.child(super::said(w.says.clone()));
         }
         if self.show_exif && !self.exif.is_empty() {
             root = root.child(
@@ -892,6 +1032,14 @@ mod tests {
 
     fn probe(path: std::path::PathBuf) -> Probe {
         Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
+    }
+
+    #[test]
+    fn a_point_of_the_window_is_found_on_the_picture() {
+        // a picture of 1000 x 500 shown half as large, 20 px from the left and 10 from the top
+        let at = |x, y| super::on_picture((x, y), (20.0, 10.0), (500.0, 250.0), (1000.0, 500.0));
+        assert_eq!([at(20.0, 10.0), at(270.0, 135.0), at(520.0, 260.0), at(0.0, 0.0)], [(0, 0), (500, 250), (1000, 500), (-40, -20)]);
+        assert_eq!(super::on_picture((5.0, 5.0), (0.0, 0.0), (0.0, 0.0), (10.0, 10.0)), (50, 50), "nothing shown yet");
     }
 
     /// The 3×2 picture `1 2 3 / 4 5 6` turned, as its width, its height and the first byte of each pixel.

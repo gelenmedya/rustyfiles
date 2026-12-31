@@ -3440,6 +3440,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu PDF parola ile korunuyor", "This PDF is protected with a password"),
     ("Bu sayfanın metnini kopyala", "Copy text of this page"),
     ("Bütün PDF'in metnini kopyala", "Copy text of all pages"),
+    ("Resimdeki metni seç", "Select text in the picture"),
+    ("Metni seçin: kopyalanır", "Select the text to copy it"),
     ("Aç: {x}", "Open {x}"),
     ("Tek satır olarak kopyala", "Copy as one line"),
     ("Web'de ara", "Search the web"),
