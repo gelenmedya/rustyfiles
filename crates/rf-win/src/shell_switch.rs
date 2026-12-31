@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+pub(crate) const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
 /// The guard's file name, next to rustyfiles.exe in an installed copy.
 pub const GUARD_FILE: &str = "rustyfiles-shellguard.exe";
@@ -184,13 +184,18 @@ pub fn undo_for_uninstall() -> bool {
     if let Err(e) = set(Path::new(""), false) {
         log::warn!("uninstall: the Winlogon Shell value could not be removed: {e}");
     }
-    if !explorer_is_shell() {
-        let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        if let Err(e) = std::process::Command::new(root.join("explorer.exe")).spawn() {
-            log::warn!("uninstall: Explorer could not be started: {e}");
-        }
+    if let Err(e) = restore_explorer() {
+        log::warn!("uninstall: Explorer could not be started: {e}");
     }
     true
+}
+
+pub(crate) fn restore_explorer() -> std::io::Result<()> {
+    if !explorer_is_shell() {
+        let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        std::process::Command::new(root.join("explorer.exe")).spawn()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

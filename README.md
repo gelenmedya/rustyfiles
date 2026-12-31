@@ -543,6 +543,12 @@ Linux packages (.deb, .rpm and AppImage, for x86-64 and ARM) are on the same pag
 **Uninstall** like any app, from Windows Settings › Apps. Everything rustyfiles changed goes back to
 File Explorer.
 
+**Removing a Scoop or portable copy:** Close rustyfiles first. From the folder containing `.portable`,
+run `.\current\rustyfiles.exe --unregister-integrations` before removing the files. This removes Windows
+registrations that still point to this copy and keeps your data. Skip this step when updating.
+For scripts, wait for the process to exit. It returns 0 on success, including when nothing needs removing,
+and a nonzero code on failure.
+
 **Open/Save dialogs in other apps fail or crash** after rustyfiles' files were removed without an
 uninstall (a virus scanner, a broken update)? Starting rustyfiles again fixes it. If it no longer
 starts, this PowerShell command gives every app Windows' own dialog back:

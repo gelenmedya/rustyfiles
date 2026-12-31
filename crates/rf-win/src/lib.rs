@@ -189,6 +189,7 @@ pub mod toast_post;
 pub mod toasts;
 pub mod tree_watch;
 pub mod ui_watch;
+pub mod unregister;
 pub mod wide;
 pub mod workfit;
 
