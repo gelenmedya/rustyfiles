@@ -161,13 +161,10 @@ fn github_edition_installed(local: &Path) -> bool {
     local.join(r"rustyfiles\current\rustyfiles.exe").is_file()
 }
 
-/// The default file manager, when its folder verb names us (another copy's or another program's registration stays).
+/// Remove only this edition's default-file-manager registrations, including a partially migrated set (issue 2273).
 fn undo_default_fm(classes: &str, me: &Path) {
-    let open = default_fm_undo::verb_command(classes, r"Folder\shell\open").unwrap_or_default();
-    let explore = default_fm_undo::verb_command(classes, r"Folder\shell\explore").unwrap_or_default();
-    if ours(&open, me) || ours(&explore, me) {
-        let _ = default_fm_undo::disable(classes);
-    }
+    // A partial migration may leave only a shell-place or archive verb; check each owner (issue 2273).
+    let _ = default_fm_undo::disable_matching(classes, |command| ours(command, me));
     // "Open in rustyfiles" in Explorer's menu
     let entry = default_fm_undo::verb_command(classes, &format!(r"Directory\shell\{}", default_fm_undo::MENU_VERB)).unwrap_or_default();
     if ours(&entry, me) {
@@ -334,6 +331,82 @@ mod tests {
         assert!(default_fm_undo::verb_command(&mine, r"Folder\shell\explore").is_none());
         for root in [theirs, mine] {
             let _ = windows_registry::CURRENT_USER.remove_tree(root.trim_end_matches(r"\Classes"));
+        }
+    }
+
+    #[test]
+    fn each_default_file_manager_registration_is_removed_only_for_the_store_edition() {
+        let me = Path::new(r"C:\x\rustyfiles\store\rustyfiles-open.exe");
+        let win_e = format!(r"{}\shell\opennewwindow", default_fm_undo::WIN_E_CLSID);
+        let shell_verbs = default_fm_undo::SHELL_CLASS_VERBS.into_iter().map(|(class, _)| class)
+            .chain(default_fm_undo::SHELL_PATH_CLASSES).map(|class| format!(r"{class}\shell\open"));
+        let verbs = default_fm_undo::FOLDER_VERBS.into_iter().chain(default_fm_undo::ARCHIVE_VERBS).map(str::to_owned)
+            .chain(std::iter::once(win_e)).chain(shell_verbs)
+            .chain(std::iter::once(format!(r"{}\shell\open", default_fm_undo::PROGID)));
+        for (index, verb) in verbs.enumerate() {
+            for (edition, command, remove) in [
+                ("store", r#""C:\x\rustyfiles\store\rustyfiles-open.exe" "%1""#, true),
+                ("github", r#""C:\Users\u\AppData\Local\rustyfiles\current\rustyfiles.exe" "%1""#, false),
+            ] {
+                let root = scratch(&format!("verb-{index}-{edition}"));
+                set(&root, &verb, command);
+                for (class, default_name, open_name, saved_name) in default_fm_undo::HANDLER_CLASSES {
+                    if verb == format!(r"{class}\shell\open") {
+                        let backup = windows_registry::CURRENT_USER.create(default_fm_undo::backup_key(&root)).unwrap();
+                        backup.set_string(default_name, "").unwrap();
+                        backup.set_string(open_name, "").unwrap();
+                        backup.set_string(saved_name, "1").unwrap();
+                        backup.set_string(format!("Auto{class}"), command).unwrap();
+                    }
+                }
+                undo_default_fm(&root, me);
+                assert_eq!(default_fm_undo::verb_command(&root, &verb).as_deref(), (!remove).then_some(command), "{edition}: {verb}");
+                let _ = windows_registry::CURRENT_USER.remove_tree(root.trim_end_matches(r"\Classes"));
+            }
+        }
+    }
+
+    #[test]
+    fn removing_the_stores_win_e_registration_keeps_the_github_editions_folders_and_backup() {
+        let root = scratch("mixed-editions");
+        let me = Path::new(r"C:\x\rustyfiles\store\rustyfiles-open.exe");
+        let github = r#""C:\Users\u\AppData\Local\rustyfiles\current\rustyfiles.exe" "%1""#;
+        let win_e = format!(r"{}\shell\opennewwindow", default_fm_undo::WIN_E_CLSID);
+        let archive = format!(r"{}\shell\open", default_fm_undo::PROGID);
+        set(&root, &win_e, r#""C:\x\rustyfiles\store\rustyfiles-open.exe""#);
+        set(&root, &archive, r#""C:\x\rustyfiles\store\rustyfiles-open.exe" "%1""#);
+        set(&root, r"Directory\shell\open", github);
+        let shell = windows_registry::CURRENT_USER.create(format!(r"{root}\Directory\shell")).unwrap();
+        shell.set_string("", "open").unwrap();
+        let backup = windows_registry::CURRENT_USER.create(default_fm_undo::backup_key(&root)).unwrap();
+        for (name, value) in [("Saved", "1"), ("ShellDefault", ""), ("OpenCommand", ""), ("AutoDirectory", github)] {
+            backup.set_string(name, value).unwrap();
+        }
+        undo_default_fm(&root, me);
+        assert!(default_fm_undo::verb_command(&root, &win_e).is_none());
+        assert!(default_fm_undo::verb_command(&root, &archive).is_none());
+        assert_eq!(default_fm_undo::verb_command(&root, r"Directory\shell\open").as_deref(), Some(github));
+        assert_eq!(shell.get_string("").unwrap(), "open");
+        assert_eq!(backup.get_string("Saved").unwrap(), "1");
+        assert_eq!(backup.get_string("AutoDirectory").unwrap(), github);
+        let _ = windows_registry::CURRENT_USER.remove_tree(root.trim_end_matches(r"\Classes"));
+    }
+
+    #[test]
+    fn disk_folder_registrations_without_a_backup_are_removed_only_for_the_store_edition() {
+        let me = Path::new(r"C:\x\rustyfiles\store\rustyfiles-open.exe");
+        for class in ["Directory", "Drive"] {
+            for (edition, command, remove) in [
+                ("store", r#""C:\x\rustyfiles\store\rustyfiles-open.exe" "%1""#, true),
+                ("github", r#""C:\Users\u\AppData\Local\rustyfiles\current\rustyfiles.exe" "%1""#, false),
+            ] {
+                let root = scratch(&format!("no-backup-{class}-{edition}"));
+                let verb = format!(r"{class}\shell\open");
+                set(&root, &verb, command);
+                undo_default_fm(&root, me);
+                assert_eq!(default_fm_undo::verb_command(&root, &verb).as_deref(), (!remove).then_some(command), "{edition}: {class}");
+                let _ = windows_registry::CURRENT_USER.remove_tree(root.trim_end_matches(r"\Classes"));
+            }
         }
     }
 

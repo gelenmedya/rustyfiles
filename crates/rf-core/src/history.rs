@@ -43,12 +43,16 @@ impl Location {
         if let Some(search) = Location::from_search_ms(s) {
             return Some(search);
         }
-        // A saved Windows search is a shell folder, even though its parsing name is the path of a file.
+        // Searches and libraries arrive as file paths too (issue 2273: their own verbs leave Control Panel with Windows).
         #[cfg(windows)]
-        if !s.trim().trim_matches('"').ends_with(['\\', '/'])
-            && let Some(place) = Self::from_saved_search_file(Path::new(s.trim().trim_matches('"')))
-        {
-            return Some(place);
+        if !s.trim().trim_matches('"').ends_with(['\\', '/']) {
+            let path = Path::new(s.trim().trim_matches('"'));
+            if let Some(place) = Self::from_saved_search_file(path) {
+                return Some(place);
+            }
+            if path.is_absolute() && is_library_file(path) {
+                return Some(Self::Library { file: path.to_path_buf(), name: path.file_stem()?.to_string_lossy().into_owned() });
+            }
         }
         let s = s.trim().trim_matches('"').trim_end_matches('\\').to_ascii_lowercase();
         match s.as_str() {
@@ -522,13 +526,26 @@ mod tests {
         assert_eq!(Location::from_shell_name("Pictures.search-ms"), None);
         assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.search-ms\"), None);
         assert_eq!(Location::from_shell_name(r#""C:\Users\x\Saved Searches\Pictures.SEARCH-MS""#), Some(loc.clone()));
-        assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.library-ms"), None);
+        assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.library-ms.txt"), None);
         // a search in a library has no folder of its own, and Up goes back to the library
         let file = Path::new("libs").join("Pictures.library-ms");
         let search = Location::Search { root: file.clone(), query: "cat".into() };
         assert_eq!(search.path(), None);
         assert_eq!(search.parent(), Some(Location::Library { file, name: "Pictures".into() }));
         assert_eq!(Location::searched(PathBuf::new()), Location::Home);
+    }
+
+    /// Issue 2273: the LibraryFolder verb opens a library here without taking over every shell folder.
+    #[cfg(windows)]
+    #[test]
+    fn library_files_open_as_libraries() {
+        let path = r"C:\Users\x\Libraries\Pictures.LIBRARY-MS";
+        let loc = Location::Library { file: path.into(), name: "Pictures".into() };
+        assert_eq!(Location::from_shell_name(path), Some(loc.clone()));
+        assert_eq!(Location::from_shell_name(&format!("\"{path}\"")), Some(loc));
+        assert_eq!(Location::from_shell_name("Pictures.library-ms"), None);
+        assert_eq!(Location::from_shell_name(&format!(r"{path}\")), None);
+        assert_eq!(Location::from_shell_name(&format!("{path}.txt")), None);
     }
 
     #[test]

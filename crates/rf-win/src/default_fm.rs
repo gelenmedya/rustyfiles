@@ -1,5 +1,5 @@
 //! "Set as default file manager" (Files' Advanced setting), per-user (HKCU only, no admin):
-//! folders and Win+E and the Recycle Bin and This PC open in rustyfiles. Same keys as Files' SetFilesAsDefault.reg. Archives
+//! folders and drives, Win+E and the supported shell places open in rustyfiles. Archives
 //! are offered as an app registration (see `register_app`): the user picks rustyfiles for them
 //! in Windows' Default apps.
 //!
@@ -26,8 +26,8 @@ fn set_shell_class_verb(base: &Key, exe: &str, clsid: &str, shell_name: &str) ->
 ///
 /// WHY it matters here: NordVPN's "Send with NordVPN Meshnet" does, and with an "open" of ours beside it in `Directory` a double click
 /// on a folder started NordVPN instead (issues 7171, 7190 and 7363). It stopped when either of the two was taken away.
-fn another_stands_first(classes_root: &str) -> bool {
-    let path = format!(r"{classes_root}\Directory\shell");
+fn another_stands_first(classes_root: &str, class: &str) -> bool {
+    let path = format!(r"{classes_root}\{class}\shell");
     [CURRENT_USER, windows_registry::LOCAL_MACHINE].into_iter().any(|hive| {
         let Ok(shell) = hive.open(&path) else { return false };
         let Ok(verbs) = shell.keys() else { return false };
@@ -38,81 +38,110 @@ fn another_stands_first(classes_root: &str) -> bool {
     })
 }
 
-/// Takes the "open" of [`add_directory_open`] away again, when it is still the one we wrote. True when it did.
-fn remove_directory_open(shell: &Key, classes_root: &str) -> bool {
+/// Removes an automatic registration if another command asks to stand first (issues 7171, 7190 and 7363).
+fn remove_automatic_open(shell: &Key, classes_root: &str, class: &str, default_name: &str, open_name: &str, saved_name: &str) -> bool {
     let Ok(backup) = CURRENT_USER.options().read().write().open(backup_key(classes_root)) else { return false };
-    let Ok(saved) = backup.get_string("AutoDirectory") else { return false };
-    if verb_command(classes_root, r"Directory\shell\open").as_deref() != Some(saved.as_str()) || shell.remove_tree("open").is_err() {
+    let auto_name = format!("Auto{class}");
+    let Ok(saved) = backup.get_string(&auto_name) else { return false };
+    if verb_command(classes_root, &format!(r"{class}\shell\open")).as_deref() != Some(saved.as_str()) || shell.remove_tree("open").is_err() {
         return false;
     }
     if shell.get_string("").is_ok_and(|v| v.eq_ignore_ascii_case("open")) {
-        let before = backup.get_string("ShellDefault").unwrap_or_default();
+        let before = backup.get_string(default_name).unwrap_or_default();
         let _ = if before.is_empty() { shell.remove_value("") } else { shell.set_string("", &before) };
     }
-    for name in ["AutoDirectory", "ShellDefault", "OpenCommand", "Saved"] {
+    for name in [auto_name.as_str(), default_name, open_name, saved_name] {
         let _ = backup.remove_value(name);
     }
     true
 }
 
-/// Packaged Codex can open a folder directly but fails to reveal a file with only Folder registered
-/// (issue 5543). Fill an unused Directory verb without taking over another program's choice.
-/// Not where another program's command stands first: see [`another_stands_first`]. Folders open through `Folder` there, as before.
-fn add_directory_open(base: &Key, classes_root: &str, command: &str) -> anyhow::Result<bool> {
-    let shell = base.create(r"Directory\shell")?;
-    if another_stands_first(classes_root) {
-        return Ok(remove_directory_open(&shell, classes_root));
+/// Registers disk folders and drives without taking another program's choice (issues 2273 and 5543).
+/// Windows keeps its own handling where another command asks to stand first (issues 7171, 7190 and 7363).
+fn add_disk_open(base: &Key, classes_root: &str, command: &str, class: &str, default_name: &str, open_name: &str, saved_name: &str) -> anyhow::Result<bool> {
+    let shell = base.create(format!(r"{class}\shell"))?;
+    if another_stands_first(classes_root, class) {
+        return Ok(remove_automatic_open(&shell, classes_root, class, default_name, open_name, saved_name));
     }
     let default = shell.get_string("").unwrap_or_default();
     if !default.is_empty() && !default.eq_ignore_ascii_case("open") {
         return Ok(false);
     }
     let backup = backup_key(classes_root);
+    let auto_name = format!("Auto{class}");
     if shell.open("open").is_ok() {
         // Only update an existing command when we wrote it and the executable moved.
-        let Ok(saved) = CURRENT_USER.open(&backup).and_then(|k| k.get_string("AutoDirectory")) else { return Ok(false) };
-        if verb_command(classes_root, r"Directory\shell\open").as_deref() != Some(saved.as_str()) {
+        let Ok(saved) = CURRENT_USER.open(&backup).and_then(|k| k.get_string(&auto_name)) else { return Ok(false) };
+        if verb_command(classes_root, &format!(r"{class}\shell\open")).as_deref() != Some(saved.as_str()) {
             return Ok(false);
         }
-        if saved == command && default.eq_ignore_ascii_case("open") {
+        let delegate_cleared = shell.open(r"open\command").and_then(|k| k.get_string("DelegateExecute")).is_ok_and(|v| v.is_empty());
+        if saved == command && default.eq_ignore_ascii_case("open") && delegate_cleared {
             return Ok(false);
         }
-    } else if let Ok(machine) = windows_registry::LOCAL_MACHINE.open(format!(r"{classes_root}\Directory\shell")) {
+    } else if let Ok(machine) = windows_registry::LOCAL_MACHINE.open(format!(r"{classes_root}\{class}\shell")) {
         let verb = machine.get_string("").unwrap_or_default();
         if machine.open("open").is_ok() || !["", "none", "open"].iter().any(|v| verb.eq_ignore_ascii_case(v)) {
             return Ok(false);
         }
     }
     let backup = CURRENT_USER.create(backup)?;
-    if backup.get_string("Saved").is_err() {
-        backup.set_string("ShellDefault", &default)?;
-        backup.set_string("OpenCommand", "")?;
-        backup.set_string("Saved", "1")?;
+    if backup.get_string(saved_name).is_err() {
+        backup.set_string(default_name, &default)?;
+        backup.set_string(open_name, "")?;
+        backup.set_string(saved_name, "1")?;
     }
-    backup.set_string("AutoDirectory", command)?;
-    shell.create(r"open\command")?.set_string("", command)?;
+    backup.set_string(&auto_name, command)?;
+    set_command(base, &format!(r"{class}\shell\open\command"), command)?;
     shell.set_string("", "open")?;
     Ok(true)
+}
+
+fn remove_legacy_folder_verbs(base: &Key, classes_root: &str) -> bool {
+    let mut removed = false;
+    for verb in [r"Folder\shell\open", r"Folder\shell\explore"] {
+        if ours(classes_root, verb) {
+            removed |= base.remove_tree(verb).is_ok();
+        }
+    }
+    removed
 }
 
 /// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key).
 pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let cmd = format!("\"{exe}\" \"%1\"");
-    set_command(&base, r"Folder\shell\open\command", &cmd)?;
-    set_command(&base, r"Folder\shell\explore\command", &cmd)?;
-    add_directory_open(&base, classes_root, &cmd)?;
+    for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
+        add_disk_open(&base, classes_root, &cmd, class, default_name, open_name, saved_name)?;
+    }
     set_command(&base, &format!(r"{WIN_E_CLSID}\shell\opennewwindow\command"), &format!("\"{exe}\""))?;
     for (clsid, shell_name) in SHELL_CLASS_VERBS {
-        set_shell_class_verb(&base, exe, clsid, shell_name)?;
+        let verb = format!(r"{clsid}\shell\open");
+        if base.open(&verb).is_err() || ours(classes_root, &verb) {
+            set_shell_class_verb(&base, exe, clsid, shell_name)?;
+        }
     }
-    // (a verb another copy of rustyfiles took over from a program follows too: it beats `Folder`, so folders still opened in that copy)
-    for (class, ..) in HANDLER_CLASSES {
+    for class in SHELL_PATH_CLASSES {
         let verb = format!(r"{class}\shell\open");
-        if ours(classes_root, &verb) {
+        if base.open(&verb).is_err() || ours(classes_root, &verb) {
             set_command(&base, &format!(r"{verb}\command"), &cmd)?;
         }
     }
+    // Existing commands follow the new executable without changing a later default verb (issue 2273).
+    for (class, ..) in HANDLER_CLASSES {
+        let verb = format!(r"{class}\shell\open");
+        if let Some(previous) = verb_command(classes_root, &verb).filter(|_| ours(classes_root, &verb)) {
+            set_command(&base, &format!(r"{verb}\command"), &cmd)?;
+            let auto_name = format!("Auto{class}");
+            if let Ok(backup) = CURRENT_USER.options().read().write().open(backup_key(classes_root))
+                && backup.get_string(&auto_name).is_ok_and(|saved| saved == previous)
+            {
+                backup.set_string(&auto_name, &cmd)?;
+            }
+        }
+    }
+    // Generic Folder also receives Control Panel navigation, which must stay in its original window (issue 2273).
+    remove_legacy_folder_verbs(&base, classes_root);
     remove_archive_verbs(classes_root);
     register_app(exe, classes_root)
 }
@@ -299,18 +328,38 @@ pub fn add_archives(exe: &str, classes_root: &str) -> bool {
     if !is_enabled(classes_root) {
         return false;
     }
+    // A portable copy must not take over a working installed copy during migration (issue 2273).
+    let registered = registered_exe(classes_root).filter(|p| p.is_file());
+    let registered = registered.as_ref().map(|p| p.display().to_string());
+    let exe = registered.as_deref().unwrap_or(exe);
+    let command = format!("\"{exe}\" \"%1\"");
     let removed = remove_archive_verbs(classes_root);
     let added = !app_registered(exe, classes_root) && register_app(exe, classes_root).is_ok();
     let mut class_verbs = false;
     if let Ok(base) = CURRENT_USER.create(classes_root) {
-        if let Some(command) = verb_command(classes_root, r"Folder\shell\open") {
-            class_verbs |= add_directory_open(&base, classes_root, &command).unwrap_or(false);
+        for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
+            class_verbs |= add_disk_open(&base, classes_root, &command, class, default_name, open_name, saved_name).unwrap_or(false);
         }
         for (clsid, shell_name) in SHELL_CLASS_VERBS {
-            if verb_command(classes_root, &format!(r"{clsid}\shell\open")).is_none_or(|c| c.trim().is_empty()) {
+            let verb = format!(r"{clsid}\shell\open");
+            let wanted = format!("\"{exe}\" \"{shell_name}\"");
+            let current = verb_command(classes_root, &verb);
+            if (base.open(&verb).is_err() || ours(classes_root, &verb)) && current.as_deref() != Some(wanted.as_str()) {
                 class_verbs |= set_shell_class_verb(&base, exe, clsid, shell_name).is_ok();
             }
         }
+        for class in SHELL_PATH_CLASSES {
+            let verb = format!(r"{class}\shell\open");
+            let current = verb_command(classes_root, &verb);
+            if (base.open(&verb).is_err() || ours(classes_root, &verb)) && current.as_deref() != Some(command.as_str()) {
+                class_verbs |= set_command(&base, &format!(r"{verb}\command"), &command).is_ok();
+            }
+        }
+        let win_e = format!(r"{WIN_E_CLSID}\shell\opennewwindow");
+        if verb_command(classes_root, &win_e).is_none_or(|c| c.trim().is_empty()) {
+            class_verbs |= set_command(&base, &format!(r"{win_e}\command"), &format!("\"{exe}\"")).is_ok();
+        }
+        class_verbs |= remove_legacy_folder_verbs(&base, classes_root);
     }
     removed || added || class_verbs
 }
@@ -369,23 +418,26 @@ pub fn other_copy(exe: &str, classes_root: &str) -> Option<OtherHandler> {
 pub fn take_over_folders(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let backup = CURRENT_USER.create(backup_key(classes_root))?;
-    // An explicit takeover may follow an automatic registration that another program replaced.
-    if let Ok(saved) = backup.get_string("AutoDirectory") {
-        if verb_command(classes_root, r"Directory\shell\open").as_deref() != Some(saved.as_str()) {
-            backup.remove_value("Saved")?;
-        }
-        backup.remove_value("AutoDirectory")?;
-    }
     for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
-        // `Directory` always, as before. `Drive` only where another program stands: with no key of the user's there, a drive opens
-        // through `Folder`, which is ours already, and a key made here would only be one more thing to undo.
-        if class != "Directory" && other_handler_of(classes_root, class).is_none() {
-            continue;
-        }
         let shell = base.create(format!(r"{class}\shell"))?;
+        let default = shell.get_string("").unwrap_or_default();
+        // An explicit takeover may follow an automatic registration that another program replaced (issue 5543).
+        let auto_name = format!("Auto{class}");
+        if let Ok(saved) = backup.get_string(&auto_name) {
+            if verb_command(classes_root, &format!(r"{class}\shell\open")).as_deref() != Some(saved.as_str()) {
+                backup.remove_value(saved_name)?;
+            } else if !default.eq_ignore_ascii_case("open") && backup.get_string(saved_name).is_ok() {
+                // Keep the earlier open command: the unchanged automatic command is ours, not the later choice (issue 5543).
+                backup.set_string(default_name, &default)?;
+            }
+            backup.remove_value(&auto_name)?;
+        } else if !ours(classes_root, &format!(r"{class}\shell\open")) && backup.get_string(saved_name).is_ok() {
+            // A later file manager can replace an explicit takeover too (issue 5543).
+            backup.remove_value(saved_name)?;
+        }
         // (only the first time: a second take-over must not back up our own values)
         if backup.get_string(saved_name).is_err() {
-            backup.set_string(default_name, shell.get_string("").unwrap_or_default())?;
+            backup.set_string(default_name, &default)?;
             backup.set_string(open_name, verb_command(classes_root, &format!(r"{class}\shell\open")).unwrap_or_default())?;
             backup.set_string(saved_name, "1")?;
         }
@@ -397,15 +449,11 @@ pub fn take_over_folders(exe: &str, classes_root: &str) -> anyhow::Result<()> {
 
 
 
-/// The exe our `Folder\shell\open` command points at (None when not enabled).
+/// The executable registered for disk folders, drives, Win+E or an older Folder registration.
 pub fn registered_exe(classes_root: &str) -> Option<std::path::PathBuf> {
-    let v = CURRENT_USER.open(format!(r"{classes_root}\Folder\shell\open\command")).and_then(|k| k.get_string("")).ok()?;
-    let v = v.trim();
-    let exe = match v.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?,
-        None => v.split(' ').next()?,
-    };
-    exe.to_lowercase().contains("rustyfiles").then(|| exe.into())
+    [r"Folder\shell\open", r"Directory\shell\open", r"Drive\shell\open", r"Folder\shell\explore", &format!(r"{WIN_E_CLSID}\shell\opennewwindow")]
+        .into_iter()
+        .find_map(|verb| verb_command(classes_root, verb).filter(|_| ours(classes_root, verb)).and_then(|command| program_of(&command)))
 }
 
 /// While we are the default, a registered exe that no longer exists (moved, rebuilt elsewhere,
@@ -418,6 +466,11 @@ pub fn registered_exe(classes_root: &str) -> Option<std::path::PathBuf> {
 pub fn heal(current: &str, classes_root: &str) -> bool {
     if !std::path::Path::new(current).exists() {
         return false;
+    }
+    if !ours(classes_root, r"Folder\shell\open") && ours(classes_root, r"Folder\shell\explore") {
+        let registered = registered_exe(classes_root).filter(|p| p.is_file());
+        let registered = registered.as_ref().map(|p| p.display().to_string());
+        return enable(registered.as_deref().unwrap_or(current), classes_root).is_ok();
     }
     match registered_exe(classes_root) {
         Some(old) if !old.exists() => enable(current, classes_root).is_ok(),
@@ -589,16 +642,16 @@ mod tests {
         let _ = CURRENT_USER.remove_tree(root.trim_end_matches(r"\Classes"));
     }
 
-    /// Discord, 2026-12-18: the same program's `Drive\shell\open`, left behind after `Directory` was ours, is seen, taken over and given
-    /// back too; and with no such key of the user's, none is made.
+    /// Discord, 2026-12-18: the drive's handler is taken over and given back with the folders' handler.
     #[test]
     fn another_programs_drive_handler_is_seen_taken_over_and_given_back() {
         let root = format!(r"Software\rustyfiles-test-drive-{}\Classes", std::process::id());
         let base = CURRENT_USER.create(&root).unwrap();
-        // no Drive key of the user's: taking over the folders makes none
+        // With no earlier Drive command, turning the default file manager off removes ours.
         take_over_folders(r"C:\x\rustyfiles.exe", &root).unwrap();
-        assert!(verb_command(&root, r"Drive\shell\open").is_none(), "no Drive key is made where there was none");
+        assert!(ours(&root, r"Drive\shell\open"));
         disable(&root).unwrap();
+        assert!(verb_command(&root, r"Drive\shell\open").is_none());
         // the leftover: Directory is ours already, Drive still names the other program
         base.create(r"Drive\shell").unwrap().set_string("", "open").unwrap();
         // (not this test's own exe: its path holds "rustyfiles", which counts as ours)
@@ -686,11 +739,13 @@ mod tests {
         enable(exe, &root).unwrap();
         assert_eq!(shell.get_string("").unwrap(), "open");
         assert_eq!(shell.open(r"open\command").unwrap().get_string("").unwrap(), command);
-        assert!(base.open(r"Drive\shell").is_err());
+        assert_eq!(verb_command(&root, r"Drive\shell\open").as_deref(), Some(command.as_str()));
+        assert_eq!(shell.open(r"open\command").unwrap().get_string("DelegateExecute").unwrap(), "");
         enable(exe, &root).unwrap();
         disable(&root).unwrap();
         assert!(shell.get_string("").is_err());
         assert!(shell.open("open").is_err());
+        assert!(verb_command(&root, r"Drive\shell\open").is_none());
 
         // An older install has only Folder. A later choice of another handler must survive disable.
         set_command(&base, r"Folder\shell\open\command", &command).unwrap();
@@ -701,6 +756,208 @@ mod tests {
         disable(&root).unwrap();
         assert_eq!(shell.open(r"open\command").unwrap().get_string("").unwrap(), "other.exe %1");
         let _ = CURRENT_USER.remove_tree(software_root(&root));
+    }
+
+    #[test]
+    fn a_legacy_folder_registration_keeps_its_installed_copy_during_migration() {
+        let root = format!(r"Software\rustyfiles-test-migrate-{}\Classes", std::process::id());
+        let base = CURRENT_USER.create(&root).unwrap();
+        let installed = std::env::temp_dir().join(format!("rustyfiles-installed-{}.exe", std::process::id()));
+        std::fs::write(&installed, b"test executable path").unwrap();
+        let exe = installed.display().to_string();
+        let command = format!(r#""{exe}" "%1""#);
+        set_command(&base, r"Folder\shell\open\command", &command).unwrap();
+        set_command(&base, r"Folder\shell\explore\command", "other.exe %1").unwrap();
+
+        assert!(add_archives(r"C:\portable\rustyfiles.exe", &root));
+        assert!(verb_command(&root, r"Folder\shell\open").is_none());
+        assert_eq!(verb_command(&root, r"Folder\shell\explore").as_deref(), Some("other.exe %1"));
+        for class in ["Directory", "Drive"] {
+            let verb = format!(r"{class}\shell\open");
+            assert_eq!(verb_command(&root, &verb).as_deref(), Some(command.as_str()));
+            assert_eq!(base.open(format!(r"{verb}\command")).unwrap().get_string("DelegateExecute").unwrap(), "");
+        }
+        for (class, shell_name) in SHELL_CLASS_VERBS {
+            assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")), Some(format!(r#""{exe}" "{shell_name}""#)));
+        }
+        for class in SHELL_PATH_CLASSES {
+            assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), Some(command.as_str()));
+        }
+        assert_eq!(registered_exe(&root), Some(installed.clone()));
+        assert!(!add_archives(r"C:\portable\rustyfiles.exe", &root));
+        disable(&root).unwrap();
+        assert_eq!(verb_command(&root, r"Folder\shell\explore").as_deref(), Some("other.exe %1"));
+        let _ = CURRENT_USER.remove_tree(software_root(&root));
+        let _ = std::fs::remove_file(installed);
+    }
+
+    #[test]
+    fn existing_shell_place_handlers_survive_enable_and_disable() {
+        let root = format!(r"Software\rustyfiles-test-shell-handlers-{}\Classes", std::process::id());
+        let base = CURRENT_USER.create(&root).unwrap();
+        let classes = SHELL_CLASS_VERBS.iter().map(|(class, _)| *class).chain(SHELL_PATH_CLASSES);
+        for class in classes.clone() {
+            let command = base.create(format!(r"{class}\shell\open\command")).unwrap();
+            command.set_string("", "other.exe %1").unwrap();
+            command.set_string("DelegateExecute", "other-delegate").unwrap();
+        }
+        let exe = r"C:\x\rustyfiles.exe";
+        enable(exe, &root).unwrap();
+        assert!(!add_archives(exe, &root));
+        for class in classes.clone() {
+            assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), Some("other.exe %1"), "{class}: enabling keeps the other handler");
+            assert_eq!(base.open(format!(r"{class}\shell\open\command")).unwrap().get_string("DelegateExecute").unwrap(), "other-delegate");
+        }
+        disable(&root).unwrap();
+        for class in classes {
+            assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), Some("other.exe %1"), "{class}: disabling keeps the other handler");
+            assert_eq!(base.open(format!(r"{class}\shell\open\command")).unwrap().get_string("DelegateExecute").unwrap(), "other-delegate");
+        }
+        let _ = CURRENT_USER.remove_tree(software_root(&root));
+    }
+
+    #[test]
+    fn shell_place_delegates_without_a_command_survive_enable_and_disable() {
+        for empty_command in [false, true] {
+            let root = format!(r"Software\rustyfiles-test-shell-delegates-{empty_command}-{}\Classes", std::process::id());
+            let base = CURRENT_USER.create(&root).unwrap();
+            let classes = SHELL_CLASS_VERBS.iter().map(|(class, _)| *class).chain(SHELL_PATH_CLASSES);
+            for class in classes.clone() {
+                let command = base.create(format!(r"{class}\shell\open\command")).unwrap();
+                command.set_string("DelegateExecute", "other-delegate").unwrap();
+                if empty_command {
+                    command.set_string("", "").unwrap();
+                }
+            }
+            let exe = r"C:\x\rustyfiles.exe";
+            enable(exe, &root).unwrap();
+            assert!(!add_archives(exe, &root));
+            for class in classes.clone() {
+                assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), empty_command.then_some(""), "{class}: enabling keeps the delegate without adding a command");
+                assert_eq!(base.open(format!(r"{class}\shell\open\command")).unwrap().get_string("DelegateExecute").unwrap(), "other-delegate");
+            }
+            disable(&root).unwrap();
+            for class in classes {
+                assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), empty_command.then_some(""), "{class}: disabling keeps the delegate without adding a command");
+                assert_eq!(base.open(format!(r"{class}\shell\open\command")).unwrap().get_string("DelegateExecute").unwrap(), "other-delegate");
+            }
+            let _ = CURRENT_USER.remove_tree(software_root(&root));
+        }
+    }
+
+    #[test]
+    fn a_drive_handler_chosen_later_survives_disable_and_an_explicit_takeover() {
+        let root = format!(r"Software\rustyfiles-test-drive-choice-{}\Classes", std::process::id());
+        let base = CURRENT_USER.create(&root).unwrap();
+        let exe = r"C:\x\rustyfiles.exe";
+        let theirs = format!(r#""{}\System32\cmd.exe" "%1""#, std::env::var("WINDIR").unwrap());
+        enable(exe, &root).unwrap();
+        let shell = base.create(r"Drive\shell").unwrap();
+        shell.create(r"open\command").unwrap().set_string("", &theirs).unwrap();
+        shell.set_string("", "custom").unwrap();
+        disable(&root).unwrap();
+        assert_eq!(verb_command(&root, r"Drive\shell\open").as_deref(), Some(theirs.as_str()));
+        assert_eq!(shell.get_string("").unwrap(), "custom");
+
+        // A takeover after automatic registration saves the new choice, rather than the earlier empty command (issue 5543).
+        shell.remove_tree("open").unwrap();
+        shell.remove_value("").unwrap();
+        enable(exe, &root).unwrap();
+        let shell = base.create(r"Drive\shell").unwrap();
+        shell.create(r"open\command").unwrap().set_string("", &theirs).unwrap();
+        shell.set_string("", "custom").unwrap();
+        take_over_folders(exe, &root).unwrap();
+        take_over_folders(exe, &root).unwrap();
+        disable(&root).unwrap();
+        assert_eq!(verb_command(&root, r"Drive\shell\open").as_deref(), Some(theirs.as_str()));
+        assert_eq!(shell.get_string("").unwrap(), "custom");
+        let _ = CURRENT_USER.remove_tree(software_root(&root));
+    }
+
+    #[test]
+    fn a_new_takeover_restores_the_handler_chosen_after_an_earlier_takeover() {
+        for class in ["Directory", "Drive"] {
+            let root = format!(r"Software\rustyfiles-test-takeover-again-{class}-{}\Classes", std::process::id());
+            let base = CURRENT_USER.create(&root).unwrap();
+            let shell = base.create(format!(r"{class}\shell")).unwrap();
+            let verb = format!(r"{class}\shell\open");
+            let before = format!(r#""{}\System32\cmd.exe" "%1""#, std::env::var("WINDIR").unwrap());
+            let later = format!(r#""{}\System32\cmd.exe" /D "%1""#, std::env::var("WINDIR").unwrap());
+            shell.set_string("", "before").unwrap();
+            set_command(&base, &format!(r"{verb}\command"), &before).unwrap();
+            let exe = r"C:\x\rustyfiles.exe";
+            take_over_folders(exe, &root).unwrap();
+            set_command(&base, &format!(r"{verb}\command"), &later).unwrap();
+            shell.set_string("", "later").unwrap();
+            disable(&root).unwrap();
+            assert_eq!(verb_command(&root, &verb).as_deref(), Some(later.as_str()));
+            assert_eq!(shell.get_string("").unwrap(), "later");
+
+            take_over_folders(exe, &root).unwrap();
+            take_over_folders(exe, &root).unwrap();
+            disable(&root).unwrap();
+            assert_eq!(verb_command(&root, &verb).as_deref(), Some(later.as_str()), "{class}: the second takeover restores the latest handler");
+            assert_eq!(shell.get_string("").unwrap(), "later");
+            let _ = CURRENT_USER.remove_tree(software_root(&root));
+        }
+    }
+
+    #[test]
+    fn an_explicit_takeover_saves_a_default_verb_chosen_after_automatic_registration() {
+        for class in ["Directory", "Drive"] {
+            let root = format!(r"Software\rustyfiles-test-default-takeover-{class}-{}\Classes", std::process::id());
+            let base = CURRENT_USER.create(&root).unwrap();
+            let exe = r"C:\x\rustyfiles.exe";
+            enable(exe, &root).unwrap();
+            let shell = base.create(format!(r"{class}\shell")).unwrap();
+            shell.set_string("", "custom").unwrap();
+            shell.create(r"custom\command").unwrap().set_string("", "other.exe %1").unwrap();
+            take_over_folders(exe, &root).unwrap();
+            assert_eq!(shell.get_string("").unwrap(), "open");
+            disable(&root).unwrap();
+            assert_eq!(shell.get_string("").unwrap(), "custom", "{class}: the later default is restored");
+            assert!(verb_command(&root, &format!(r"{class}\shell\open")).is_none(), "{class}: our automatic command is removed");
+            assert_eq!(shell.open(r"custom\command").unwrap().get_string("").unwrap(), "other.exe %1");
+            let _ = CURRENT_USER.remove_tree(software_root(&root));
+        }
+    }
+
+    #[test]
+    fn disabling_keeps_a_default_verb_chosen_after_an_explicit_takeover() {
+        for class in ["Directory", "Drive"] {
+            let root = format!(r"Software\rustyfiles-test-default-disable-{class}-{}\Classes", std::process::id());
+            let base = CURRENT_USER.create(&root).unwrap();
+            let shell = base.create(format!(r"{class}\shell")).unwrap();
+            shell.set_string("", "before").unwrap();
+            take_over_folders(r"C:\x\rustyfiles.exe", &root).unwrap();
+            shell.set_string("", "later").unwrap();
+            shell.create(r"later\command").unwrap().set_string("", "other.exe %1").unwrap();
+            disable(&root).unwrap();
+            assert_eq!(shell.get_string("").unwrap(), "later", "{class}: the later default stays selected");
+            assert!(verb_command(&root, &format!(r"{class}\shell\open")).is_none(), "{class}: our command is removed");
+            assert_eq!(shell.open(r"later\command").unwrap().get_string("").unwrap(), "other.exe %1");
+            let _ = CURRENT_USER.remove_tree(software_root(&root));
+        }
+    }
+
+    #[test]
+    fn updating_the_executable_keeps_a_later_default_verb_and_the_command_can_still_be_removed() {
+        for class in ["Directory", "Drive"] {
+            let root = format!(r"Software\rustyfiles-test-default-update-{class}-{}\Classes", std::process::id());
+            let base = CURRENT_USER.create(&root).unwrap();
+            enable(r"C:\old\rustyfiles.exe", &root).unwrap();
+            let shell = base.create(format!(r"{class}\shell")).unwrap();
+            shell.set_string("", "custom").unwrap();
+            shell.create(r"custom\command").unwrap().set_string("", "other.exe %1").unwrap();
+            enable(r"C:\new\rustyfiles.exe", &root).unwrap();
+            assert_eq!(shell.get_string("").unwrap(), "custom", "{class}: updating keeps the later default");
+            assert_eq!(verb_command(&root, &format!(r"{class}\shell\open")).as_deref(), Some(r#""C:\new\rustyfiles.exe" "%1""#));
+            disable(&root).unwrap();
+            assert!(verb_command(&root, &format!(r"{class}\shell\open")).is_none(), "{class}: our updated command is removed");
+            assert_eq!(shell.get_string("").unwrap(), "custom", "{class}: turning it off keeps the later default");
+            assert_eq!(shell.open(r"custom\command").unwrap().get_string("").unwrap(), "other.exe %1");
+            let _ = CURRENT_USER.remove_tree(software_root(&root));
+        }
     }
 
     /// Issues 7171, 7190 and 7363: NordVPN's command stands at the top of a folder's menu, and our "open" beside it made a double
@@ -777,9 +1034,9 @@ mod tests {
         assert!(ours(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")));
         assert!(ours(&root, &format!(r"{THIS_PC_CLSID}\shell\open")));
         assert!(!add_archives(r"C:\x\rustyfiles.exe", &root)); // nothing left to do
-        // the open verb lost while the explore verb is ours: written again whole (issue 97)
-        let _ = base.remove_tree(r"Folder\shell\open\command");
-        assert!(!is_enabled(&root));
+        // A partial legacy registration still migrates when only explore remains (issue 97).
+        disable(&root).unwrap();
+        set_command(&base, r"Folder\shell\explore\command", r#""C:\x\rustyfiles.exe" "%1""#).unwrap();
         assert!(heal(&std::env::current_exe().unwrap().display().to_string(), &root));
         assert!(is_enabled(&root));
         disable(&root).unwrap();
@@ -900,7 +1157,8 @@ mod tests {
         std::fs::copy(&me, &fake).unwrap();
         assert!(heal(&fake.display().to_string(), &root));
         assert_eq!(registered_exe(&root), Some(fake.clone()));
-        assert_eq!(verb_command(&root, r"Directory\shell\open"), verb_command(&root, r"Folder\shell\open"));
+        assert_eq!(verb_command(&root, r"Directory\shell\open"), verb_command(&root, r"Drive\shell\open"));
+        assert!(verb_command(&root, r"Folder\shell\open").is_none());
         assert!(!heal(&fake.display().to_string(), &root)); // already fine
         let _ = CURRENT_USER.remove_tree(format!(r"Software\rustyfiles-heal-{}", std::process::id()));
         let _ = std::fs::remove_file(&fake);
