@@ -3768,6 +3768,17 @@ pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTar
     .detach();
 }
 
+fn template_icon(it: &ShellItem) -> MenuIcon {
+    let Some(ext) = it.verb.strip_prefix("template:") else {
+        return MenuIcon::None;
+    };
+    if !it.children.is_empty() || ext == "dir" {
+        return MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true));
+    }
+    let cat = crate::icons::category_for_ext(ext);
+    MenuIcon::Tinted(crate::icons::icon_for(cat), crate::theme::kind_color(cat, true))
+}
+
 fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Item> {
     items
         .iter()
@@ -3775,7 +3786,7 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
             if it.separator {
                 return Item::Separator;
             }
-            let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or(MenuIcon::None);
+            let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or_else(|| template_icon(it));
             // a submenu the worker fills a moment later ("Cast to device"): "Loading…" if it is opened before
             if let Some(&key) = it.deferred.and_then(|k| DEFERRED_KEYS.get(k as usize)) {
                 return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Pending { key, fallback: None }, click: None };

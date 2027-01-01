@@ -248,8 +248,11 @@ pub mod ctxmenu {
     pub fn readable_label(label: &str) -> &str {
         label
     }
-    pub fn build(_owner: isize, _target: &ShellTarget, _extended: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
-        Ok((0, Vec::new()))
+    pub fn build(_owner: isize, target: &ShellTarget, _extended: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
+        match target {
+            ShellTarget::Background(dir) | ShellTarget::Desktop(dir) => Ok(crate::templates::build_new_menu(dir)),
+            _ => Ok((0, Vec::new())),
+        }
     }
     pub fn build_deferring(_owner: isize, _target: &ShellTarget) -> anyhow::Result<(u64, Vec<ShellItem>)> {
         Ok((0, Vec::new()))
@@ -257,10 +260,12 @@ pub mod ctxmenu {
     pub fn fill_deferred(_session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> {
         Ok(Vec::new())
     }
-    pub fn invoke(_owner: isize, _session: u64, _id: u32, _screen: (i32, i32)) -> anyhow::Result<MenuOutcome> {
-        Ok(MenuOutcome::Dismissed)
+    pub fn invoke(_owner: isize, session: u64, id: u32, _screen: (i32, i32)) -> anyhow::Result<MenuOutcome> {
+        crate::templates::invoke_template(session, id)
     }
-    pub fn release(_session: u64) {}
+    pub fn release(session: u64) {
+        crate::templates::release(session);
+    }
     pub fn invoke_verb(_owner: isize, _target: &ShellTarget, _verb: &str, _screen: (i32, i32)) -> anyhow::Result<()> {
         Ok(())
     }
