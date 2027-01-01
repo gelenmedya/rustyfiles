@@ -2637,8 +2637,15 @@ impl Render for MenuView {
         for (lv, (items, r)) in levels.iter().zip(&rects).enumerate() {
             let (x, y) = (f32::from(r.origin.x - area.origin.x), f32::from(r.origin.y - area.origin.y));
             let content = self.render_level(lv, items, &p, Some(f32::from(r.size.height)), cx);
+            // Linux: the menu is drawn in the window, so it blurs what lies under it itself ("Solid" stays opaque)
+            let blur = cfg!(target_os = "linux") && cx.global::<rf_ui::Theme>().material != rf_ui::look::Material::Solid;
+            let mut fill = p.popup_fill(Popup::Card, None);
+            if blur {
+                fill.a = 0.6;
+            }
             panels.push(
                 Popup::Card.panel(div(), p.border)
+                    .when(blur, |d| d.backdrop_blur(px(24.)))
                     .id(("menu", lv))
                     // the rows behind get no hover (or tooltip) from a pointer on the menu
                     .occlude()
@@ -2646,7 +2653,7 @@ impl Render for MenuView {
                     .left(px(x))
                     .top(px(y))
                     .w(px(f32::from(r.size.width)))
-                    .bg(p.popup_fill(Popup::Card, None))
+                    .bg(fill)
                     .text_color(p.text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
