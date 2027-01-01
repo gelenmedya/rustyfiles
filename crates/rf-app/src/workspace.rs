@@ -1231,10 +1231,17 @@ pub struct Workspace {
     pin_drag_dirs: DragDirCache,
     /// Folders dragged over the Pinned heading: they go before the first pin (this one), where the same line shows.
     pin_header_drop: Option<PathBuf>,
-    /// The bookmark whose name is being edited on the bookmarks bar, its text field and the field's events.
-    bookmark_rename: Option<(usize, Entity<InputState>, Subscription)>,
+    /// The bookmark whose name is being edited on the bookmarks bar or in an open folder popup, its text field and events.
+    bookmark_rename: Option<(Vec<usize>, Entity<InputState>, Subscription)>,
     /// With "live" dragging on the bookmarks bar, where what is dragged over it would land (the others make room).
     bookmark_drop: Option<bookmarks_bar::DropPreview>,
+    /// Top-level folder targeted while dragging over the middle of its button on the bookmarks bar.
+    bookmark_folder_drop: Option<Vec<usize>>,
+    /// Open in-window bookmark folder popup stack on the bookmarks bar.
+    bookmark_folder: Option<bookmarks_bar::FolderPopup>,
+    /// Cached bounds of the bookmarks bar and its visible buttons so clicks/drags between bar and popup stay coordinated.
+    bookmark_bar_rect: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    bookmark_button_rects: std::rc::Rc<std::cell::RefCell<Vec<Option<Bounds<Pixels>>>>>,
     /// How many bookmarks fit on the bar, measured after the last painting (`None`: all of them): the rest go behind its » button.
     bookmarks_fit: Option<usize>,
     /// The command bar's commands it has no room for: how many, from the end of their order (measured after the last painting), and
@@ -4072,6 +4079,10 @@ impl Workspace {
             pin_header_drop: None,
             bookmark_rename: None,
             bookmark_drop: None,
+            bookmark_folder_drop: None,
+            bookmark_folder: None,
+            bookmark_bar_rect: Default::default(),
+            bookmark_button_rects: Default::default(),
             bookmarks_fit: None,
             commands_left_out: [0; 2],
             commands_no_room: Default::default(),
@@ -17169,7 +17180,7 @@ impl Render for Workspace {
             });
         }
         let recent_list = if overlay_open { None } else { self.render_recent_list(&p, window, cx) };
-        let covered = !pane_shown || overlay_open || recent_list.is_some() || self.quick_look.is_some();
+        let covered = !pane_shown || overlay_open || recent_list.is_some() || self.quick_look.is_some() || self.bookmark_folder.is_some();
         self.preview.update(cx, |pv, _| pv.set_occluded(covered));
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
         if window.is_window_active() {
@@ -17853,6 +17864,7 @@ impl Render for Workspace {
             .children(quick_look_layer)
             .children(recent_list)
             .children(self.render_tab_dropdown(&p, cx))
+            .children(self.render_bookmark_folder_popups(&p, window, cx))
             .children(self.palette.clone())
             .children(self.quick_jump.clone());
         // The menus and drop-down lists drawn inside the window. With a dialog open they lie above it: they can be its own.

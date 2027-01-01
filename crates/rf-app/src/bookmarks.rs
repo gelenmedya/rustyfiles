@@ -216,6 +216,146 @@ fn spawn_save(store: Bookmarks) {
     });
 }
 
+/// Looks up the bookmark at `path` (non-empty chain of indices from the bar root).
+pub fn get_at<'a>(items: &'a [Bookmark], path: &[usize]) -> Option<&'a Bookmark> {
+    let (&last, parents) = path.split_last()?;
+    let list = folder_children(items, parents)?;
+    list.get(last)
+}
+
+/// Looks up the bookmark at `path` mutably.
+pub fn get_mut<'a>(items: &'a mut [Bookmark], path: &[usize]) -> Option<&'a mut Bookmark> {
+    let (&last, parents) = path.split_last()?;
+    let mut list = items;
+    for &ix in parents {
+        match list.get_mut(ix)? {
+            Bookmark::Folder { children, .. } => list = children.as_mut_slice(),
+            Bookmark::Link { .. } => return None,
+        }
+    }
+    list.get_mut(last)
+}
+
+/// Returns the items directly inside `folder_path` (empty path means the bookmarks bar itself).
+pub fn folder_children<'a>(items: &'a [Bookmark], folder_path: &[usize]) -> Option<&'a [Bookmark]> {
+    let mut list = items;
+    for &ix in folder_path {
+        match list.get(ix)? {
+            Bookmark::Folder { children, .. } => list = children,
+            Bookmark::Link { .. } => return None,
+        }
+    }
+    Some(list)
+}
+
+/// Returns the mutable item list directly inside `folder_path` (empty path means the bookmarks bar itself).
+fn folder_children_mut<'a>(items: &'a mut Vec<Bookmark>, folder_path: &[usize]) -> Option<&'a mut Vec<Bookmark>> {
+    let mut list = items;
+    for &ix in folder_path {
+        match list.get_mut(ix)? {
+            Bookmark::Folder { children, .. } => list = children,
+            Bookmark::Link { .. } => return None,
+        }
+    }
+    Some(list)
+}
+
+/// True when `target_folder` is the bookmark at `from` itself or nested inside it.
+pub fn is_same_or_descendant(from: &[usize], target_folder: &[usize]) -> bool {
+    !from.is_empty() && target_folder.starts_with(from)
+}
+
+/// Updates `path` after removing the bookmark at `removed`.
+/// Returns `false` if `path` itself was removed (truncated to its surviving parent folder).
+pub fn adjust_path_after_remove(path: &mut Vec<usize>, removed: &[usize]) -> bool {
+    let Some((&rix, parent)) = removed.split_last() else { return true };
+    if path.starts_with(removed) {
+        path.truncate(parent.len());
+        return false;
+    }
+    if path.len() > parent.len() && path.starts_with(parent) && path[parent.len()] > rix {
+        path[parent.len()] -= 1;
+    }
+    true
+}
+
+/// Updates `path` after inserting an item into `folder` at index `at`.
+pub fn adjust_path_after_insert(path: &mut [usize], folder: &[usize], at: usize) {
+    if path.len() > folder.len() && path.starts_with(folder) && path[folder.len()] >= at {
+        path[folder.len()] += 1;
+    }
+}
+
+/// Updates a tracked path (such as an open folder popup) after [`move_item`] moved `from` to `new_path`.
+pub fn adjust_path_after_move(path: &mut Vec<usize>, from: &[usize], new_path: &[usize]) {
+    if path.starts_with(from) {
+        let mut updated = new_path.to_vec();
+        updated.extend_from_slice(&path[from.len()..]);
+        *path = updated;
+        return;
+    }
+    if adjust_path_after_remove(path, from)
+        && let Some((&dest_ix, dest_folder)) = new_path.split_last()
+    {
+        adjust_path_after_insert(path, dest_folder, dest_ix);
+    }
+}
+
+/// Removes and returns the bookmark at `path`, leaving the tree unchanged when `path` is invalid.
+pub fn remove_at(items: &mut Vec<Bookmark>, path: &[usize]) -> Option<Bookmark> {
+    let (&last, parents) = path.split_last()?;
+    let list = folder_children_mut(items, parents)?;
+    (last < list.len()).then(|| list.remove(last))
+}
+
+/// Renames the bookmark or folder at `path`. Returns `false` if `path` is invalid.
+pub fn rename_at(items: &mut [Bookmark], path: &[usize], new_name: String) -> bool {
+    match get_mut(items, path) {
+        Some(Bookmark::Link { name, .. } | Bookmark::Folder { name, .. }) => {
+            *name = new_name;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Inserts `new_items` into `folder_path` (empty means the bar) at `index.min(len)`.
+pub fn insert_in_folder(
+    items: &mut Vec<Bookmark>,
+    folder_path: &[usize],
+    index: usize,
+    new_items: impl IntoIterator<Item = Bookmark>,
+) -> bool {
+    let Some(dest) = folder_children_mut(items, folder_path) else { return false };
+    let at = index.min(dest.len());
+    dest.splice(at..at, new_items);
+    true
+}
+
+/// Moves the bookmark at `from` into `to_folder` at `to_index` (measured in `to_folder` after removing `from`).
+/// Blocks dropping a folder into itself or any descendant (issue 8533). Returns the item's new path on success.
+pub fn move_item(
+    items: &mut Vec<Bookmark>,
+    from: &[usize],
+    to_folder: &[usize],
+    to_index: usize,
+) -> Option<Vec<usize>> {
+    if is_same_or_descendant(from, to_folder) {
+        return None;
+    }
+    if get_at(items, from).is_none() || folder_children(items, to_folder).is_none() {
+        return None;
+    }
+    let mut adjusted_folder = to_folder.to_vec();
+    adjust_path_after_remove(&mut adjusted_folder, from);
+    let item = remove_at(items, from)?;
+    let dest = folder_children_mut(items, &adjusted_folder)?;
+    let pos = to_index.min(dest.len());
+    dest.insert(pos, item);
+    adjusted_folder.push(pos);
+    Some(adjusted_folder)
+}
+
 /// Changes the bar's bookmarks, writes them to the file (off this thread) and draws the windows again.
 /// Edits made before the initial disk read completes are queued so unread bookmarks are never overwritten.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Vec<Bookmark>) + 'static) {
@@ -484,7 +624,11 @@ mod tests {
     // (not `super::*`: GPUI's own `test` attribute would come with it and stand for the standard one)
     use std::sync::Arc;
 
-    use super::{Bookmark, Bookmarks, PendingEdit, apply_loaded, load, parse_html, save, to_html};
+    use super::{
+        Bookmark, Bookmarks, PendingEdit, adjust_path_after_insert, adjust_path_after_move,
+        adjust_path_after_remove, apply_loaded, folder_children, get_at, insert_in_folder,
+        is_same_or_descendant, load, move_item, parse_html, remove_at, rename_at, save, to_html,
+    };
 
     const SAMPLE: &str = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
@@ -746,5 +890,141 @@ mod tests {
         assert!(should_save);
         assert_eq!(merged.items.len(), 2);
         assert!(matches!(&merged.items[1], Bookmark::Folder { name, children } if name == "browser" && children.len() == 1));
+    }
+
+    fn link(name: &str) -> Bookmark {
+        Bookmark::Link { name: name.into(), target: format!("https://example.com/{name}") }
+    }
+
+    fn folder(name: &str, children: Vec<Bookmark>) -> Bookmark {
+        Bookmark::Folder { name: name.into(), children }
+    }
+
+    #[test]
+    fn move_item_moves_bookmarks_into_and_out_of_folders_and_subfolders() {
+        let mut items = vec![
+            link("bar_a"),
+            folder("f1", vec![link("f1_a"), folder("sub", vec![link("sub_a")])]),
+            folder("f2", vec![]),
+        ];
+
+        // Into top-level folder at a specific slot.
+        // Moving [0] shifted f1 from [1] to [0] and f2 from [2] to [1].
+        assert_eq!(move_item(&mut items, &[0], &[1], 1), Some(vec![0, 1]));
+        assert_eq!(folder_children(&items, &[0]).unwrap(), &[link("f1_a"), link("bar_a"), folder("sub", vec![link("sub_a")])]);
+
+        // Out of nested subfolder into its parent folder.
+        assert_eq!(move_item(&mut items, &[0, 2, 0], &[0], 0), Some(vec![0, 0]));
+        assert_eq!(get_at(&items, &[0, 0]), Some(&link("sub_a")));
+        assert!(folder_children(&items, &[0, 3]).unwrap().is_empty());
+
+        // Into an empty sibling folder using usize::MAX to append.
+        assert_eq!(move_item(&mut items, &[0, 2], &[1], usize::MAX), Some(vec![1, 0]));
+        assert_eq!(get_at(&items, &[1, 0]), Some(&link("bar_a")));
+
+        // Out of folder back to the bookmarks bar.
+        assert_eq!(move_item(&mut items, &[1, 0], &[], 0), Some(vec![0]));
+        assert_eq!(get_at(&items, &[0]), Some(&link("bar_a")));
+        assert!(folder_children(&items, &[2]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn move_item_reorders_within_a_folder_in_both_directions() {
+        let mut items = vec![folder("f", vec![link("a"), link("b"), link("c")])];
+
+        // Forward: a (0) to slot 2 (after c) -> [b, c, a].
+        assert_eq!(move_item(&mut items, &[0, 0], &[0], 2), Some(vec![0, 2]));
+        assert_eq!(folder_children(&items, &[0]).unwrap(), &[link("b"), link("c"), link("a")]);
+
+        // Backward: a (2) to slot 0 (before b) -> [a, b, c].
+        assert_eq!(move_item(&mut items, &[0, 2], &[0], 0), Some(vec![0, 0]));
+        assert_eq!(folder_children(&items, &[0]).unwrap(), &[link("a"), link("b"), link("c")]);
+    }
+
+    #[test]
+    fn move_item_moves_a_folder_into_a_sibling_folder_even_when_earlier() {
+        let mut items = vec![folder("first", vec![link("x")]), folder("second", vec![link("y")])];
+        assert_eq!(move_item(&mut items, &[0], &[1], usize::MAX), Some(vec![0, 1]));
+        assert_eq!(
+            items,
+            vec![folder("second", vec![link("y"), folder("first", vec![link("x")])])]
+        );
+    }
+
+    #[test]
+    fn move_item_rejects_dropping_a_folder_into_itself_or_a_descendant() {
+        let original = vec![
+            folder("root", vec![folder("child", vec![link("leaf")]), link("side")]),
+            link("other"),
+        ];
+        let mut items = original.clone();
+
+        assert!(is_same_or_descendant(&[0], &[0]));
+        assert!(is_same_or_descendant(&[0], &[0, 0]));
+        assert!(!is_same_or_descendant(&[0], &[1]));
+        assert!(!is_same_or_descendant(&[], &[0]));
+
+        assert_eq!(move_item(&mut items, &[0], &[0], 0), None);
+        assert_eq!(move_item(&mut items, &[0], &[0, 0], 0), None);
+        // Invalid source / non-folder destination / empty path also leave the tree untouched.
+        assert_eq!(move_item(&mut items, &[], &[0], 0), None);
+        assert_eq!(move_item(&mut items, &[0], &[1], 0), None);
+        assert_eq!(move_item(&mut items, &[9], &[0], 0), None);
+        assert_eq!(items, original);
+    }
+
+    #[test]
+    fn remove_at_rename_at_and_insert_in_folder_handle_nested_and_top_level_items() {
+        let mut items = vec![link("top"), folder("f", vec![link("in1"), folder("sub", vec![link("deep")])])];
+
+        assert!(rename_at(&mut items, &[1, 1, 0], "deeper".into()));
+        assert_eq!(get_at(&items, &[1, 1, 0]).unwrap().name(), "deeper");
+        assert!(!rename_at(&mut items, &[1, 9], "nope".into()));
+
+        assert!(insert_in_folder(&mut items, &[1], 1, [link("mid1"), link("mid2")]));
+        assert_eq!(folder_children(&items, &[1]).unwrap().len(), 4);
+        assert!(!insert_in_folder(&mut items, &[0], 0, [link("bad")]));
+
+        // Delete nested link.
+        assert_eq!(remove_at(&mut items, &[1, 1]), Some(link("mid1")));
+        // Delete nested folder.
+        assert!(matches!(remove_at(&mut items, &[1, 2]), Some(Bookmark::Folder { name, .. }) if name == "sub"));
+        // Out of bounds returns None.
+        assert_eq!(remove_at(&mut items, &[1, 9]), None);
+        assert_eq!(remove_at(&mut items, &[]), None);
+        // Delete top-level bookmark.
+        assert_eq!(remove_at(&mut items, &[0]), Some(link("top")));
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn path_adjustments_keep_open_folder_paths_aligned_after_mutations() {
+        // Removing a sibling before an open folder shifts it left.
+        let mut open = vec![2, 1];
+        assert!(adjust_path_after_remove(&mut open, &[0]));
+        assert_eq!(open, vec![1, 1]);
+
+        // Removing an open folder truncates to its surviving parent.
+        assert!(!adjust_path_after_remove(&mut open, &[1, 1]));
+        assert_eq!(open, vec![1]);
+
+        // Inserting at or before an open folder shifts it right.
+        adjust_path_after_insert(&mut open, &[], 1);
+        assert_eq!(open, vec![2]);
+
+        // Moving an item out of folder [0] onto the bar before it shifts [0] to [1].
+        let mut popup = vec![0];
+        adjust_path_after_move(&mut popup, &[0, 2], &[0]);
+        assert_eq!(popup, vec![1]);
+
+        // Moving a sibling [0] into open folder [1] shifts the open folder to [0].
+        let mut popup2 = vec![1];
+        adjust_path_after_move(&mut popup2, &[0], &[0, 3]);
+        assert_eq!(popup2, vec![0]);
+
+        // Moving an open subfolder itself follows it to its new location.
+        let mut popup3 = vec![0, 2, 1];
+        adjust_path_after_move(&mut popup3, &[0, 2], &[1, 0]);
+        assert_eq!(popup3, vec![1, 0, 1]);
     }
 }
