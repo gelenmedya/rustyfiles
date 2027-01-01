@@ -10,6 +10,7 @@ pub mod format;
 pub mod history;
 pub mod hotkey;
 pub mod media_duration;
+pub mod media_format;
 pub mod tr;
 pub mod namefilter;
 pub mod emoji;

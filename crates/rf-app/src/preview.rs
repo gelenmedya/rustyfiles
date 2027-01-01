@@ -131,6 +131,9 @@ pub struct Preview {
     /// Media/document properties (duration, resolution, …) for the current target.
     media: Option<(PathBuf, Vec<(&'static str, String)>)>,
     _media_task: Option<Task<()>>,
+    /// The codec in the current video or sound file (Settings, "Media format in the preview"); None in it: being read, or not known.
+    format: Option<(PathBuf, Option<rf_core::media_format::Format>)>,
+    _format_task: Option<Task<()>>,
     size_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     images: Entity<ImageCache>,
     _task: Option<Task<()>>,
@@ -502,6 +505,77 @@ fn preview_properties(path: &Path) -> Vec<(&'static str, String)> {
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
 fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
+}
+
+/// Whether Settings asks for the format of this kind of file: the switch for all of them, and the kind's own.
+pub(crate) fn format_wanted(s: &crate::settings::Settings, ext: &str, category: Category) -> bool {
+    use rf_core::media_format::{MediaKind, media_kind};
+    s.preview_media_format
+        && match (media_kind(ext), category) {
+            (Some(MediaKind::Image), _) => s.preview_format_image,
+            (Some(MediaKind::RawImage), _) => s.preview_format_raw,
+            (Some(MediaKind::Audio), _) | (None, Category::Audio) => s.preview_format_audio,
+            (Some(MediaKind::Video), _) | (None, Category::Video) => s.preview_format_video,
+            _ => false,
+        }
+}
+
+/// The format of a file, with its languages by name instead of by code.
+pub(crate) fn read_format(path: &Path) -> Option<rf_core::media_format::Format> {
+    #[allow(unused_mut)]
+    let mut format = rf_core::media_format::format(path)?;
+    #[cfg(windows)]
+    for code in format.sounds.iter_mut().chain(&mut format.subtitles).filter_map(|t| t.language.as_mut()) {
+        *code = rf_win::props::language_name(code, crate::i18n::active().code());
+    }
+    Some(format)
+}
+
+/// What stands beside "Format": the codec, and under a video's each of its sound tracks and then its subtitles, as far as Settings
+/// asks for them (discussions 8889 and 1897). A film can have dozens: the first few, and how many more there are.
+pub(crate) fn format_text(s: &crate::settings::Settings, format: &rf_core::media_format::Format) -> String {
+    const SOUNDS: usize = 3;
+    const SUBTITLES: usize = 6;
+    let more = |n: usize| t!("+{n} daha").replace("{n}", &n.to_string());
+    let mut lines = vec![format.name.clone()];
+    if s.preview_format_video_sound {
+        lines.extend(format.sounds.iter().take(SOUNDS).map(|track| {
+            let mut line = track.codec.to_string();
+            match track.channels {
+                None | Some(0) => {}
+                Some(1) => line += &format!(" {}", t!("mono")),
+                Some(2) => line += &format!(" {}", t!("stereo")),
+                Some(6) => line += " 5.1",
+                Some(8) => line += " 7.1",
+                Some(n) => line += &format!(" {}", t!("{n} kanal").replace("{n}", &n.to_string())),
+            }
+            if let Some(language) = &track.language {
+                line += &format!(" ({language})");
+            }
+            line
+        }));
+        if format.sounds.len() > SOUNDS {
+            lines.push(more(format.sounds.len() - SOUNDS));
+        }
+    }
+    if s.preview_format_subtitles && !format.subtitles.is_empty() {
+        let first: Vec<_> = format.subtitles.iter().take(SUBTITLES).collect();
+        // a format they all share is said once, before the languages
+        let shared = first[0].codec.clone();
+        let once = first.len() > 1 && format.subtitles.iter().all(|t| t.codec == shared) && first.iter().all(|t| t.language.is_some());
+        let mut list: Vec<String> = first.iter().map(|track| {
+            let codec = (!once && track.language.is_some()).then_some(&*track.codec);
+            let marks: Vec<&str> = codec.into_iter().chain(track.forced.then(|| t!("zorunlu"))).collect();
+            let name = track.language.as_deref().unwrap_or(&track.codec);
+            if marks.is_empty() { name.to_string() } else { format!("{name} ({})", marks.join(", ")) }
+        }).collect();
+        if format.subtitles.len() > SUBTITLES {
+            list.push(more(format.subtitles.len() - SUBTITLES));
+        }
+        let title = if once { format!("{} ({shared})", t!("Altyazılar")) } else { t!("Altyazılar").to_string() };
+        lines.push(format!("{title}: {}", list.join(", ")));
+    }
+    lines.join("\n")
 }
 
 fn category_for_ts(path: &Path, e: &Entry, ts_video: Option<&(PathBuf, bool)>) -> Category {
@@ -963,6 +1037,8 @@ impl Preview {
             refreshed: false,
             media: None,
             _media_task: None,
+            format: None,
+            _format_task: None,
             size_cancel: Default::default(),
             images,
             _task: None,
@@ -2088,7 +2164,42 @@ impl Preview {
             None
         };
         let media = self.media.as_ref().filter(|(mp, _)| mp == path).map_or(&[][..], |(_, list)| list.as_slice());
-        item_property_rows(path, e, folder_size, media)
+        let mut rows = item_property_rows(path, e, folder_size, media);
+        if format_wanted(cx.global::<crate::settings::Settings>(), &e.ext, self.effective_category(path, e))
+            && let Some((_, Some(format))) = self.format.as_ref().filter(|(fp, _)| fp == path)
+        {
+            // right under the type, which names only the container
+            rows.insert(1, (t!("Biçim"), format_text(cx.global::<crate::settings::Settings>(), format)));
+        }
+        rows
+    }
+
+    /// Reads the codec of `path` once, for the Format line. Asked for while drawing, so that the line comes for the file already
+    /// selected when the setting is turned on; with the setting off nothing is read.
+    fn want_format(&mut self, path: &Path, e: &Entry, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        if !s.preview_details
+            || !format_wanted(s, &e.ext, self.effective_category(path, e))
+            || e.is_dir()
+            || e.is_cloud_placeholder()
+            || self.format.as_ref().is_some_and(|(fp, _)| fp == path)
+        {
+            return;
+        }
+        // (an item inside an archive: once its copy is there)
+        let Some(real) = self.real_of(path) else { return };
+        let p = path.to_path_buf();
+        self.format = Some((p.clone(), None));
+        let work = cx.background_spawn(async move { read_format(&real) });
+        self._format_task = Some(cx.spawn(async move |this, cx| {
+            let Some(name) = work.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                if v.format.as_ref().is_some_and(|(fp, _)| *fp == p) {
+                    v.format = Some((p, Some(name)));
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// The workspace tells the pane every frame where it sits: Some((w, h)) = at the bottom with that box, None = at the right.
@@ -2214,6 +2325,8 @@ impl Preview {
         self.spans = None;
         self.media = None;
         self._media_task = None;
+        self.format = None;
+        self._format_task = None;
         self.extra = None;
         self._extra_task = None;
         self.contents_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3278,6 +3391,7 @@ impl Preview {
         // (a peeked file's own details are shown, not the folder's)
         let (prop_path, prop_entry) = peek.as_ref().map(|(pp, pe)| (pp.clone(), pe.clone())).unwrap_or_else(|| (path.clone(), e.clone()));
         let mut props = v_flex().w_full().gap_1p5();
+        self.want_format(&prop_path, &prop_entry, cx);
         for (k, v) in self.property_rows(&prop_path, &prop_entry, cx) {
             props = props.child(prop_row(&p, k, v));
         }
@@ -3590,6 +3704,60 @@ mod clear_tip_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_format_switch_answers_for_its_own_kind() {
+        use super::Category::{Audio, Image, Other, Video};
+        let files = [("mp4", Video), ("jpg", Image), ("dng", Image), ("mp3", Audio)];
+        let on = |s: &crate::settings::Settings| files.map(|(ext, category)| super::format_wanted(s, ext, category));
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(on(&s), [false; 4], "off until somebody turns it on");
+        // a settings file from before the four switches
+        s.preview_media_format = true;
+        assert_eq!(on(&s), [true; 4]);
+        s.preview_format_video = false;
+        assert_eq!(on(&s), [false, true, true, true]);
+        s.preview_format_image = false;
+        assert_eq!(on(&s), [false, false, true, true]);
+        s.preview_format_raw = false;
+        assert_eq!(on(&s), [false, false, false, true]);
+        assert!(!super::format_wanted(&s, "txt", Other));
+    }
+
+    #[test]
+    fn a_film_shows_its_first_tracks_and_how_many_more_there_are() {
+        use rf_core::media_format::{Format, Track};
+        let track = |codec: &'static str, channels, language: &str| Track {
+            codec: codec.into(),
+            channels,
+            language: (!language.is_empty()).then(|| language.to_string()),
+            forced: false,
+        };
+        let mut s = crate::settings::Settings::default();
+        let text = |s: &crate::settings::Settings, f: &Format| super::format_text(s, f);
+        let mut film = Format { name: "HEVC".into(), ..Default::default() };
+        assert_eq!(text(&s, &film), "HEVC");
+        film.sounds = vec![track("AC-3", Some(6), "English"), track("AAC", Some(2), "")];
+        film.subtitles = vec![track("SRT", None, "English"), Track { forced: true, ..track("PGS", None, "French") }, track("ASS", None, "")];
+        let (stereo, forced, subtitles) = (crate::t!("stereo"), crate::t!("zorunlu"), crate::t!("Altyazılar"));
+        let tail = format!("{subtitles}: English (SRT), French (PGS, {forced}), ASS");
+        assert_eq!(text(&s, &film), format!("HEVC\nAC-3 5.1 (English)\nAAC {stereo}\n{tail}"));
+        let one_kind = Format {
+            name: "AV1".into(),
+            subtitles: vec![track("SRT", None, "English"), Track { forced: true, ..track("SRT", None, "French") }],
+            ..Default::default()
+        };
+        assert_eq!(text(&s, &one_kind), format!("AV1\n{subtitles} (SRT): English, French ({forced})"));
+        s.preview_format_video_sound = false;
+        assert_eq!(text(&s, &film), format!("HEVC\n{tail}"));
+        s.preview_format_subtitles = false;
+        assert_eq!(text(&s, &film), "HEVC");
+        s = crate::settings::Settings::default();
+        film.sounds = vec![track("AAC", None, ""); 5];
+        film.subtitles = vec![track("SRT", None, ""); 30];
+        let more = |n: usize| crate::t!("+{n} daha").replace("{n}", &n.to_string());
+        assert_eq!(text(&s, &film), format!("HEVC\nAAC\nAAC\nAAC\n{}\n{subtitles}: SRT, SRT, SRT, SRT, SRT, SRT, {}", more(2), more(24)));
+    }
+
     #[test]
     fn common_extensionless_text_files_are_text_like() {
         let entry = |name: &str| rf_core::Entry::new(name, rf_core::EntryKind::File, 256, 0, 0, 0);

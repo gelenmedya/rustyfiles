@@ -464,6 +464,8 @@ pub struct PropsView {
     folder: Option<Option<(rf_win::foldersize::FolderSize, bool)>>,
     totals: Option<Totals>,
     media: Vec<(&'static str, String)>,
+    /// The preview pane's Format line, for the same switches in Settings.
+    format: Option<String>,
     name: Option<Entity<InputState>>,
     attrs: Attrs,
     /// The volume can compress / encrypt (Advanced attributes shows those only then).
@@ -622,6 +624,7 @@ impl PropsView {
             folder: None,
             totals: None,
             media: Vec::new(),
+            format: None,
             name,
             attrs: Attrs::default(),
             caps: (false, false),
@@ -888,11 +891,21 @@ impl PropsView {
             })
             .detach();
         } else {
-            let task = cx.background_spawn(async move { rf_win::fileinfo::keeping_access_time(&path, || rf_win::props::media_props(&path)) });
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let settings = cx.global::<crate::settings::Settings>();
+            // (an online-only file is not fetched for it)
+            let online = attrs & (rf_core::attrs::OFFLINE | rf_core::attrs::RECALL_ON_OPEN | rf_core::attrs::RECALL_ON_DATA_ACCESS) != 0;
+            let wanted = (!online && crate::preview::format_wanted(settings, &ext, crate::icons::category_for_ext(&ext))).then(|| settings.clone());
+            let task = cx.background_spawn(async move {
+                rf_win::fileinfo::keeping_access_time(&path, || {
+                    let format = wanted.and_then(|s| Some(crate::preview::format_text(&s, &crate::preview::read_format(&path)?)));
+                    (rf_win::props::media_props(&path), format)
+                })
+            });
             cx.spawn(async move |this, cx| {
                 let r = task.await;
                 let _ = this.update(cx, |v, cx| {
-                    v.media = r;
+                    (v.media, v.format) = r;
                     cx.notify();
                 });
             })
@@ -2129,8 +2142,9 @@ impl PropsView {
             rows.push(row(p, t!("Mimari"), pe.arch.to_string()));
             out.push(card(p, rows));
         }
-        if !self.media.is_empty() {
+        if !self.media.is_empty() || self.format.is_some() {
             let mut rows = vec![section(p, t!("İçerik"))];
+            rows.extend(self.format.iter().map(|f| row(p, t!("Biçim"), f.clone())));
             rows.extend(self.media.iter().map(|(k, v)| row(p, crate::i18n::t(k), v.clone())));
             out.push(card(p, rows));
         }

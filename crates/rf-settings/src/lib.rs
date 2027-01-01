@@ -1517,6 +1517,23 @@ pub struct Settings {
     /// The file's details under its preview (type, size, dates, location, the hash button). Asked for on the rustyfiles Discord: "Hope
     /// the Properties can have an option to hide".
     pub preview_details: bool,
+    /// The details name the codec in a video or sound file (H.264, AV1, ProRes, ALAC). Off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub preview_media_format: bool,
+    /// Which kinds of file get that line. All on: the switch above decides for them together.
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_video: bool,
+    /// The sound and the subtitles of a video, under its codec (discussions 8889 and 1897). Nothing while the video switch is off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_video_sound: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_subtitles: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_image: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_raw: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub preview_format_audio: bool,
     /// An RGB histogram of the picture displayed in the right pane.
     #[serde(skip_serializing_if = "is_false")]
     pub preview_histogram: bool,
@@ -3510,6 +3527,13 @@ impl Default for Settings {
             before_bundle: None,
             tab_terminal_button: true,
             preview_details: true,
+            preview_media_format: false,
+            preview_format_video: true,
+            preview_format_video_sound: true,
+            preview_format_subtitles: true,
+            preview_format_image: true,
+            preview_format_raw: true,
+            preview_format_audio: true,
             preview_histogram: false,
             preview_folder_contents: false,
             preview_autoplay_video: false,
@@ -4984,6 +5008,13 @@ mod preview_prefetch_tests {
             let loaded: Settings = toml::from_str(&text).unwrap();
             assert_eq!(loaded.preview_prefetch_jpeg, enabled);
         }
+    }
+
+    #[test]
+    fn every_kind_of_file_gets_its_format_in_a_file_from_before_its_switches() {
+        let old: Settings = toml::from_str("preview_media_format = true").unwrap();
+        assert!(old.preview_format_video && old.preview_format_video_sound && old.preview_format_subtitles);
+        assert!(old.preview_format_image && old.preview_format_raw && old.preview_format_audio);
     }
 }
 

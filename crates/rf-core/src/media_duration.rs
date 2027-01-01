@@ -88,7 +88,7 @@ fn frame_rate_milli(num: u128, den: u128) -> Option<u32> {
     (1..=1_000_000u128).contains(&milli).then(|| milli as u32)
 }
 
-fn read_at<R: Read + Seek>(r: &mut R, pos: u64, buf: &mut [u8]) -> Option<()> {
+pub(crate) fn read_at<R: Read + Seek>(r: &mut R, pos: u64, buf: &mut [u8]) -> Option<()> {
     r.seek(SeekFrom::Start(pos)).ok()?;
     r.read_exact(buf).ok()
 }
@@ -112,7 +112,7 @@ fn ratio_to_ticks(num: u128, den: u128) -> Option<u64> {
 // ISO BMFF (MP4 / MOV / M4V / M4A / 3GP / 3G2): `moov` -> `mvhd` (or `mvex/mehd`)
 // -----------------------------------------------------------------------------
 
-fn read_iso_box<R: Read + Seek>(r: &mut R, pos: u64, limit: u64) -> Option<([u8; 4], u64, u64)> {
+pub(crate) fn read_iso_box<R: Read + Seek>(r: &mut R, pos: u64, limit: u64) -> Option<([u8; 4], u64, u64)> {
     if pos.checked_add(8)? > limit {
         return None;
     }
@@ -159,7 +159,7 @@ fn parse_isobmff<R: Read + Seek>(r: &mut R, file_len: u64) -> MediaProbe {
 }
 
 /// The payload range of the first child box of `want` between `start` and `end`.
-fn find_iso_box<R: Read + Seek>(r: &mut R, start: u64, end: u64, want: &[u8; 4]) -> Option<(u64, u64)> {
+pub(crate) fn find_iso_box<R: Read + Seek>(r: &mut R, start: u64, end: u64, want: &[u8; 4]) -> Option<(u64, u64)> {
     let mut pos = start;
     for _ in 0..64 {
         if pos >= end {
@@ -394,7 +394,7 @@ const EBML_ID_VIDEO: u32 = 0xE0;
 const EBML_ID_PIXEL_WIDTH: u32 = 0xB0;
 const EBML_ID_PIXEL_HEIGHT: u32 = 0xBA;
 
-fn read_ebml_id<R: Read>(r: &mut R) -> Option<(u32, u64)> {
+pub(crate) fn read_ebml_id<R: Read>(r: &mut R) -> Option<(u32, u64)> {
     let mut b0 = [0u8; 1];
     r.read_exact(&mut b0).ok()?;
     let lz = b0[0].leading_zeros() as usize;
@@ -412,7 +412,7 @@ fn read_ebml_id<R: Read>(r: &mut R) -> Option<(u32, u64)> {
     Some((id, (lz + 1) as u64))
 }
 
-fn read_ebml_size<R: Read>(r: &mut R) -> Option<(Option<u64>, u64)> {
+pub(crate) fn read_ebml_size<R: Read>(r: &mut R) -> Option<(Option<u64>, u64)> {
     let mut b0 = [0u8; 1];
     r.read_exact(&mut b0).ok()?;
     if b0[0] == 0 {
@@ -462,7 +462,7 @@ fn read_ebml_float<R: Read>(r: &mut R, size: u64) -> Option<f64> {
 
 /// One EBML element at `pos`: (id, data start, element end). An unknown size is no element here:
 /// what follows it cannot be found without reading the payload, which this reader never does.
-fn ebml_elem_at<R: Read + Seek>(r: &mut R, pos: u64, limit: u64) -> Option<(u32, u64, u64)> {
+pub(crate) fn ebml_elem_at<R: Read + Seek>(r: &mut R, pos: u64, limit: u64) -> Option<(u32, u64, u64)> {
     if pos >= limit {
         return None;
     }

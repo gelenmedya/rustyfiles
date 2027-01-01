@@ -43,6 +43,21 @@ fn wanted() -> Vec<(&'static str, PROPERTYKEY)> {
     ]
 }
 
+/// The name of the language `code` ("eng", "ger", "pt-BR") in the language `shown_in`; the code itself if Windows does not know it.
+pub fn language_name(code: &str, shown_in: &str) -> String {
+    use windows::Win32::Globalization::{U_ZERO_ERROR, uloc_getDisplayName};
+    use windows::core::PCSTR;
+
+    let (id, shown_in) = (format!("{code}\0"), format!("{shown_in}\0"));
+    let (mut buf, mut status) = ([0u16; 128], U_ZERO_ERROR);
+    // (GetLocaleInfoEx does not know the three letters that video files have)
+    let n = unsafe { uloc_getDisplayName(PCSTR(id.as_ptr()), PCSTR(shown_in.as_ptr()), buf.as_mut_ptr(), buf.len() as i32, &mut status) };
+    match buf.get(..n.max(0) as usize) {
+        Some(name) if status.0 <= 0 && !name.is_empty() => String::from_utf16_lossy(name),
+        _ => code.to_string(),
+    }
+}
+
 fn focal_length(mm: f64) -> Option<String> {
     (mm.is_finite() && mm > 0.0).then(|| format!("{} mm", format!("{mm:.1}").trim_end_matches(".0")))
 }

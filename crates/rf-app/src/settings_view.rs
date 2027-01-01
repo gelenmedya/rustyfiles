@@ -5988,6 +5988,38 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Önizlemenin altında türü, boyutu, tarihleri ve konumu gösterir")),
         sw("preview-details", p, s.preview_details, |s, v| s.preview_details = v),
     )));
+    let (pp, video, image, raw, audio) = (*p, s.preview_format_video, s.preview_format_image, s.preview_format_raw, s.preview_format_audio);
+    let (video_sound, subtitles) = (s.preview_format_video_sound, s.preview_format_subtitles);
+    v.push((ag(AppearanceGroup::Preview), toggle_expander(
+        "preview-media-format",
+        p,
+        L::FileVideoCamera,
+        t!("Önizlemede medya biçimi"),
+        Some(t!("Video, ses ve görüntü dosyalarının bilgilerine H.264, ProRes, ALAC veya Canon RAW gibi biçimi ekler")),
+        s.preview_media_format,
+        |s, v| s.preview_media_format = v,
+        move || {
+            vec![
+                Kid::of(sub(&pp, t!("Video biçimi"), Some(t!("H.264, AV1 veya ProRes gibi")), sw("preview-format-video", &pp, video, |s, v| s.preview_format_video = v))),
+                Kid::of(sub(
+                    &pp,
+                    t!("Videolardaki ses"),
+                    Some(t!("Ses parçalarının biçimi ve dili, AAC stereo (İngilizce) gibi")),
+                    sw("preview-format-video-sound", &pp, video_sound, |s, v| s.preview_format_video_sound = v),
+                )),
+                Kid::of(sub(
+                    &pp,
+                    t!("Altyazılar"),
+                    Some(t!("Bir videonun içindeki altyazıların dili ve biçimi, İngilizce (SRT) gibi")),
+                    sw("preview-format-subtitles", &pp, subtitles, |s, v| s.preview_format_subtitles = v),
+                )),
+                Kid::of(sub(&pp, t!("Görüntü biçimi"), Some(t!("Portable Network Graphics gibi")), sw("preview-format-image", &pp, image, |s, v| s.preview_format_image = v))),
+                Kid::of(sub(&pp, t!("Ham görüntü biçimi"), Some(t!("Canon RAW veya Digital Negative gibi")), sw("preview-format-raw", &pp, raw, |s, v| s.preview_format_raw = v))),
+                Kid::of(sub(&pp, t!("Ses biçimi"), Some(t!("ALAC veya Opus gibi")), sw("preview-format-audio", &pp, audio, |s, v| s.preview_format_audio = v))),
+            ]
+        },
+        cx,
+    )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
         L::FileImage,
