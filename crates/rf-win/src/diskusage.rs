@@ -63,6 +63,10 @@ pub enum Metric {
     OnDisk,
 }
 
+#[path = "disk_extensions.rs"]
+mod extensions;
+pub use extensions::ExtensionUsage;
+
 /// What the walk has found so far, readable from any thread while it runs.
 #[derive(Default)]
 pub struct Progress {
@@ -793,6 +797,28 @@ mod tests {
     }
 
     #[test]
+    fn extension_totals_follow_the_folder_and_metric() {
+        let root = temp_tree("extensions");
+        fs::write(root.join("a/more.BIN"), [1; 10]).unwrap();
+        fs::write(root.join("a/.hidden"), []).unwrap();
+        let mut t = build(&root);
+        let a = t.find(&root.join("a")).unwrap();
+        assert!(t.extension_usage(a, Metric::Logical, &|| true).is_none());
+        for metric in [Metric::Logical, Metric::OnDisk] {
+            let rows = t.extension_usage(a, metric, &|| false).unwrap();
+            assert_eq!(rows.iter().map(|r| r.bytes).sum::<u64>(), t.weight(a, metric));
+            assert_eq!(rows.iter().map(|r| r.files).sum::<u32>(), 5);
+            assert!(rows.windows(2).all(|w| w[0].bytes >= w[1].bytes));
+            assert!(rows.iter().any(|r| r.extension.is_empty() && r.files == 1));
+            assert!(rows.iter().any(|r| r.extension == "bin" && r.files == 2));
+        }
+        t.remove(t.find(&root.join("a/deep")).unwrap());
+        let rows = t.extension_usage(a, Metric::Logical, &|| false).unwrap();
+        assert_eq!((rows.len(), rows[0].bytes), (2, 1010));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn totals_are_subtree_sums() {
         let root = temp_tree("totals");
         let progress = Progress::default();
@@ -838,6 +864,8 @@ mod tests {
         // the same totals as without the link: 6420 bytes in 5 files
         assert_eq!(t.size(0), 6420);
         assert_eq!(t.files(0), 5);
+        let rows = t.extension_usage(0, Metric::Logical, &|| false).unwrap();
+        assert!(rows.iter().any(|r| r.extension == "zip" && r.files == 1 && r.bytes == 300));
         let (a, b) = (t.find(&root.join("a")).unwrap(), t.find(&root.join("b")).unwrap());
         let (link, four) = (t.find(&root.join("a/four-link.zip")).unwrap(), t.find(&root.join("b/four.zip")).unwrap());
         // the name with the smallest path keeps the size, whatever order the walk took

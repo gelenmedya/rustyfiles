@@ -12,7 +12,7 @@ use gpui::*;
 use rf_core::format;
 use rf_core::treemap::{Rect, squarify};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
-use rf_win::diskusage::{DiskScan, DiskTree, Metric};
+use rf_win::diskusage::{DiskScan, DiskTree, ExtensionUsage, Metric};
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::icons;
@@ -89,6 +89,9 @@ pub struct DiskUsageView {
     metric: Metric,
     /// Children of `cur`, biggest first.
     kids: Vec<u32>,
+    show_extensions: bool,
+    extensions: Option<Vec<ExtensionUsage>>,
+    extension_job: Option<Arc<()>>,
     /// The picked items of the analysis, in the order they were picked (Del deletes them all).
     selected: Vec<u32>,
     /// The row a Shift+click stretches from.
@@ -121,6 +124,9 @@ impl DiskUsageView {
             cur: 0,
             metric: Metric::Logical,
             kids: Vec::new(),
+            show_extensions: true,
+            extensions: None,
+            extension_job: None,
             selected: Vec::new(),
             anchor: None,
             hover: None,
@@ -148,6 +154,8 @@ impl DiskUsageView {
         self.progress = (0, 0);
         self.cur = 0;
         self.kids.clear();
+        self.extension_job = None;
+        self.extensions = None;
         self.selected.clear();
         self.hover = None;
         self.cells = None;
@@ -175,7 +183,7 @@ impl DiskUsageView {
                         v.cur = v.reopen.take().and_then(|p| t.find(&p)).unwrap_or(0);
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
-                        v.refresh_kids();
+                        v.refresh_kids(cx);
                         cx.notify();
                         return true;
                     }
@@ -212,9 +220,37 @@ impl DiskUsageView {
         cx.notify();
     }
 
-    fn refresh_kids(&mut self) {
+    fn refresh_kids(&mut self, cx: &mut Context<Self>) {
         self.cells = None;
         self.kids = self.tree.as_ref().map(|t| t.sorted_children(self.cur, self.metric)).unwrap_or_default();
+        self.refresh_extensions(cx);
+    }
+
+    fn refresh_extensions(&mut self, cx: &mut Context<Self>) {
+        self.extensions = None;
+        self.extension_job = None;
+        if !self.show_extensions {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else { return };
+        let (cur, metric) = (self.cur, self.metric);
+        // Replacing the token stops a previous walk and discards results already queued for the UI.
+        let token = Arc::new(());
+        let job = Arc::downgrade(&token);
+        self.extension_job = Some(token);
+        cx.spawn(async move |this, cx| {
+            let cancel = job.clone();
+            let rows = cx.background_spawn(async move {
+                tree.extension_usage(cur, metric, &|| cancel.strong_count() == 0)
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                if job.upgrade().is_some() {
+                    v.extensions = rows;
+                    v.extension_job = None;
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     fn go(&mut self, id: u32, cx: &mut Context<Self>) {
@@ -223,7 +259,7 @@ impl DiskUsageView {
         self.cur = id;
         self.selected.clear();
         self.anchor = None;
-        self.refresh_kids();
+        self.refresh_kids(cx);
         cx.notify();
     }
 
@@ -273,7 +309,7 @@ impl DiskUsageView {
     fn set_metric(&mut self, m: Metric, cx: &mut Context<Self>) {
         if self.metric != m {
             self.metric = m;
-            self.refresh_kids();
+            self.refresh_kids(cx);
             cx.notify();
         }
     }
@@ -385,7 +421,7 @@ impl DiskUsageView {
         self.selected.clear();
         self.anchor = None;
         self.hover = None;
-        self.refresh_kids();
+        self.refresh_kids(cx);
         cx.notify();
     }
 
@@ -511,6 +547,57 @@ fn category_of(t: &DiskTree, id: u32) -> icons::Category {
 
 fn count(n: u64) -> String {
     crate::bench_view::count(n)
+}
+
+impl DiskUsageView {
+    fn extension_panel(&self, p: Palette, total: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.show_extensions;
+        let show_count = self.area.width >= px(280.);
+        let label = match self.metric {
+            Metric::Logical => t!("Boyut"),
+            Metric::OnDisk => t!("Diskteki boyut"),
+        };
+        let header = h_flex().id("du-ext-toggle").items_center().gap_1().px_2().h(theme::ROW_H).flex_shrink_0()
+            .cursor_pointer().hover(|s| s.bg(p.hover)).text_xs().text_color(p.text_secondary).whitespace_nowrap()
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.show_extensions = !v.show_extensions;
+                v.refresh_extensions(cx);
+                cx.notify();
+            }))
+            .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(icon::XS))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(t!("Uzantı")))
+            .when(open, |d| d
+                .child(div().w(px(48.)).text_right().child("%"))
+                .child(div().w(px(76.)).text_right().overflow_hidden().text_ellipsis().child(label))
+                .when(show_count, |d| d.child(div().w(px(62.)).text_right().child(t!("dosya")))));
+        let panel = v_flex().border_b_1().border_color(p.divider).flex_shrink_0().child(header);
+        if !open {
+            return panel;
+        }
+        let Some(rows) = &self.extensions else {
+            return panel.child(div().px_2().text_xs().text_color(p.text_tertiary).child(t!("Hesaplanıyor…")));
+        };
+        if rows.is_empty() {
+            return panel;
+        }
+        let list = uniform_list("du-ext-list", rows.len(), cx.processor(move |v, range: std::ops::Range<usize>, _, _| {
+            let Some(rows) = &v.extensions else { return Vec::new() };
+            rows.get(range).unwrap_or_default().iter().map(|r| {
+                let share = (r.bytes as f64 / total as f64) as f32;
+                let name = if r.extension.is_empty() { "—".to_string() } else { format!(".{}", r.extension) };
+                h_flex().w_full().h(theme::ROW_H).items_center().gap_1().px_2().text_xs().whitespace_nowrap()
+                    .child(v_flex().flex_1().min_w_0().overflow_hidden()
+                        .child(div().overflow_hidden().text_ellipsis().child(name))
+                        .child(div().h(px(3.)).rounded_full().bg(p.pressed)
+                            .child(div().h_full().rounded_full().bg(p.accent).w(relative(share.clamp(0., 1.))))))
+                    .child(div().w(px(48.)).text_right().text_color(p.text_secondary).child(share_text(r.bytes, total).unwrap_or_default()))
+                    .child(div().w(px(76.)).text_right().child(format::size(r.bytes)))
+                    .when(show_count, |d| d.child(div().w(px(62.)).text_right().text_color(p.text_secondary).child(count(r.files as u64))))
+                    .into_any_element()
+            }).collect::<Vec<_>>()
+        })).w_full().flex_1().min_h_0();
+        panel.h(relative(0.4)).max_h(theme::ROW_H * (rows.len().min(8) + 1) as f32).child(list)
+    }
 }
 
 impl Render for DiskUsageView {
@@ -934,7 +1021,9 @@ impl Render for DiskUsageView {
                             .hover(|s| s.bg(p.accent))
                             .on_drag(ListResize, |_, _, _, cx| cx.new(|_| ListGhost)),
                     )
-                    .child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map))),
+                    .child(v_flex().flex_1().min_w_0().h_full().overflow_hidden()
+                        .child(self.extension_panel(p, total, cx))
+                        .child(div().relative().flex_1().min_h_0().p_2().child(div().relative().size_full().child(probe).child(map)))),
             )
             .child(
                 div()

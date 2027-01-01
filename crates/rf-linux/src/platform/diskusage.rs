@@ -15,6 +15,10 @@
 //! - The size on disk is what the file system says the file holds (`st_blocks`), so sparse and
 //!   compressed files count what they really take.
 
+#[path = "../../../rf-win/src/disk_extensions.rs"]
+mod extensions;
+pub use extensions::ExtensionUsage;
+
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
