@@ -2567,6 +2567,9 @@ pub struct Settings {
     /// The dock's logo opens our own Start panel and its search field our own search (on). Off: the old behaviour, the logo sends the
     /// Windows key and the field opens the quick search window.
     pub dock_own_start: bool,
+    /// A program the dock's logo starts instead of a Start menu, with its arguments (issue 2146: Open-Shell's, which does not open on
+    /// the Windows key the dock sends). Empty: `dock_own_start` decides, as before.
+    pub dock_start_program: String,
     /// Optional path to a custom Start button image (PNG, SVG, ICO, JPG, WebP, BMP, GIF). Empty uses the built-in 4-square logo.
     pub dock_start_icon: String,
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
@@ -3662,6 +3665,7 @@ impl Default for Settings {
             dock_weather_fahrenheit: false,
             dock_weather_colors: false,
             dock_own_start: true,
+            dock_start_program: String::new(),
             dock_start_icon: String::new(),
             dock_own_control_centre: true,
             dock_monitor_brightness: true,

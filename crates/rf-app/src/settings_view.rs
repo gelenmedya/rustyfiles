@@ -11160,6 +11160,7 @@ fn program_key_name(key: &str) -> &'static str {
         "app_icon" => t!("rustyfiles'ın kendi simgesi"),
         "background_image" => t!("Arka plan resmi"),
         "dock_start_icon" => t!("Başlat düğmesi simgesi"),
+        "dock_start_program" => t!("Başlat düğmesinin açacağı program"),
         "ferry_enabled" | "ferry_visibility" | "ferry_auto_accept_trusted" => t!("Ferry"),
         "dock_task_manager_program" => t!("Dock'ta Görev Yöneticisi"),
         "state_api" => t!("Betikler açık klasörleri okuyabilsin"),
