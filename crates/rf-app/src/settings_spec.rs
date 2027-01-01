@@ -1494,7 +1494,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("ctrl_double_new_tab", "Ctrl+çift tıklamayla klasörü yeni sekmede aç", Shown::Switch),
     ("ctrl_double_other_pane", "Çift bölmede Ctrl+çift tıklamayla klasörü diğer bölmede aç", Shown::Switch),
     ("details_box_in_columns", "Ayrıntılar'da seçim kutusu yalnızca sütunların içinden başlasın", Shown::Switch),
-    ("details_name_only", "Ayrıntılar'da yalnızca ad ve simge seçsin", Shown::Switch),
+    ("details_name_only", "Ayrıntılar'da yalnızca Ad sütunu seçsin", Shown::Switch),
     ("double_click_up", "Boş alana çift tıklayınca üst klasöre çık", Shown::Switch),
     ("filter_arrow_navigation", "Klasörde yazınca", Shown::Name),
     ("item_hover_details", "Üzerine gelince ayrıntıları göster", Shown::Switch),

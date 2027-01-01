@@ -2200,7 +2200,7 @@ pub struct Settings {
     /// otherwise. Off by default.
     pub ctrl_double_other_pane: bool,
     pub double_click_up: bool,
-    /// Middle-clicking empty space (or a Details row outside its name when `details_name_only` is on) goes up to the parent folder (#4349). Off by default.
+    /// Middle-clicking empty space (or a Details row outside its Name column when `details_name_only` is on) goes up to the parent folder (#4349). Off by default.
     pub middle_click_up: bool,
     /// The wheel held and moved takes the list or page under the pointer along, as in Blender; a click of the wheel then acts when it
     /// is let go. Off by default.
@@ -2214,6 +2214,8 @@ pub struct Settings {
     /// In the Details view a selection box starts only inside the columns: a press right of the last one or below the last row starts
     /// none (issue 5929). Off.
     pub details_box_in_columns: bool,
+    /// In the Details view only a row's Name column takes the item; its other columns act as the list's empty space (issues 2784, 8530).
+    /// Off by default.
     pub details_name_only: bool,
     pub select_previous_on_up: bool,
     pub decimal_sizes: bool,
