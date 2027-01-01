@@ -931,6 +931,11 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     }
 }
 
+#[cfg(windows)]
+fn paint_folder_before_show(first: bool, start: &workspace::WindowStart, backdrop: settings::BackdropPref) -> bool {
+    first && backdrop == settings::BackdropPref::Solid && matches!(start, workspace::WindowStart::At(Location::Path(_)))
+}
+
 fn open_main_window_handle(
     start: workspace::WindowStart,
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
@@ -961,7 +966,8 @@ fn open_main_window_handle(
         hyperdrive::apply(cx.global::<settings::Settings>().hyperdrive_enabled, cx);
     }
     // (a window coming up while none is open is a start for the star and coffee strips' count, also when no process started for it)
-    if !workspace::any_main_window(cx) {
+    let first = !workspace::any_main_window(cx);
+    if first {
         installer::count_window_from_none(cx);
     }
     let (bounds, display_id) = match bounds {
@@ -986,7 +992,13 @@ fn open_main_window_handle(
         }
         None => bounds,
     };
+    // On Windows 10 the opening animation could run for over 100 ms before the first frame arrived (issue 37).
+    // Activating a hidden GPUI window presents its first frame before ShowWindow. Glass needs a visible window.
+    #[cfg(windows)]
+    let paint_first = !glass::forced() && paint_folder_before_show(first, &start, cx.global::<settings::Settings>().backdrop_in_use());
     let options = gpui::WindowOptions {
+        #[cfg(windows)]
+        show: !paint_first,
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(MAIN_WINDOW_MIN_SIZE.0), px(MAIN_WINDOW_MIN_SIZE.1))),
@@ -1002,7 +1014,13 @@ fn open_main_window_handle(
         if archive {
             workspace::mark_archive_window(window, cx);
         }
-        cx.new(|cx| Workspace::new(start, ipc, window, cx))
+        let ws = cx.new(|cx| Workspace::new(start, ipc, window, cx));
+        // Queue the view's reader before the first presentation so it can use an already prefetched selection.
+        #[cfg(windows)]
+        if paint_first {
+            window.activate_window();
+        }
+        ws
     }) {
         Ok((handle, ws)) => {
             // (the first main window after an update opens the "What's new" tab; a window of a picker or a side process never comes here)
@@ -1022,6 +1040,25 @@ fn open_main_window_handle(
             }
             None
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod first_frame_tests {
+    use super::{Location, paint_folder_before_show, settings, workspace};
+
+    #[test]
+    fn only_the_first_solid_folder_waits_for_its_first_frame() {
+        use settings::BackdropPref::{Acrylic, Glass, Mica, Solid};
+        use workspace::WindowStart;
+        let folder = WindowStart::At(Location::Path(r"C:\Downloads".into()));
+        assert!(paint_folder_before_show(true, &folder, Solid));
+        assert!(!paint_folder_before_show(false, &folder, Solid));
+        for backdrop in [Glass, Acrylic, Mica] {
+            assert!(!paint_folder_before_show(true, &folder, backdrop));
+        }
+        assert!(!paint_folder_before_show(true, &WindowStart::At(Location::Home), Solid));
+        assert!(!paint_folder_before_show(true, &WindowStart::Default, Solid));
     }
 }
 

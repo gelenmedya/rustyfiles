@@ -93,12 +93,37 @@ pub fn sync_explorer_catch(on: bool) {
         return;
     }
     rf_win::explorer_catch::set(on, |c| {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Err(e) = std::process::Command::new(exe).args(rf_win::explorer_catch::args_for(&c)).spawn() {
-                log::warn!("explorer catch: {e}");
+        // A /select launch would just send this selection back to us (issue 37). Wait for the reply off the hook
+        // thread so it can catch the next frame. A folder alone still needs the launcher's shell selection listener.
+        #[cfg(windows)]
+        if PROMOTABLE_PRIMARY.load(Ordering::Relaxed) && !quitting()
+            && let Some(message) = caught_selection(&c)
+        {
+            let fallback = c.clone();
+            if std::thread::Builder::new().name("explorer-select".into()).spawn(move || {
+                if !rf_win::handover::send_followup(&message) {
+                    launch_caught(&fallback);
+                }
+            }).is_ok() {
+                return;
             }
         }
+        launch_caught(&c);
     });
+}
+
+#[cfg(windows)]
+fn caught_selection(c: &rf_win::explorer_catch::Caught) -> Option<String> {
+    let path = c.selected_child()?.to_str()?;
+    Some(format!("{}{path}", crate::workspace::SELECT_PREFIX))
+}
+
+fn launch_caught(c: &rf_win::explorer_catch::Caught) {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Err(e) = std::process::Command::new(exe).args(rf_win::explorer_catch::args_for(c)).spawn() {
+            log::warn!("explorer catch: {e}");
+        }
+    }
 }
 
 /// Pure decision: whether the main app should show its notification-area (tray) icon (issue 2504).
@@ -254,6 +279,20 @@ pub fn op_finished(ops: &Entity<Ops>, id: u64, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{explorer_catch_allowed, should_activate_main_services_at_start, tray_icon_visible};
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_selections_reach_the_running_app_with_their_full_name() {
+        let mut caught = rf_win::explorer_catch::Caught { folder: r"C:\My Files".into(), selected: None };
+        assert_eq!(super::caught_selection(&caught), None);
+        caught.selected = Some(r"C:\elsewhere\report.v2.txt".into());
+        assert_eq!(super::caught_selection(&caught), None);
+        caught.selected = Some(r"C:\My Files\report.v2.txt".into());
+        let msg = super::caught_selection(&caught).unwrap();
+        let (loc, name) = crate::workspace::parse_launch(&msg);
+        assert_eq!(loc, rf_core::Location::Path(caught.folder));
+        assert_eq!(name.as_deref(), Some("report.v2.txt"));
+    }
 
     #[test]
     fn tray_icon_visibility_respects_background_hide_setting_and_side_process() {
