@@ -150,12 +150,11 @@ impl LookManager {
     fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
         let work = rect(rf_win::look::win::work_area_at_cursor());
-        // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
-        let slow = other.is_none() && rf_win::drives::slow_to_read(&path);
+        // Single-file previews always probe and load off the UI thread (two compared files already do).
+        let bg_load = other.is_none();
         let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
             Some(o) => viewers::compare::open(&path, o, cx),
-            None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
-            None => window::prepare_viewer(&path, cx),
+            None => (Box::new(window::Opening::quiet()), window::Opening::prepared(&path)),
         };
         let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
         let r = geometry::first_rect(size, work);
@@ -214,7 +213,7 @@ impl LookManager {
                 }
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
-                if slow {
+                if bg_load {
                     let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
                 }
             }

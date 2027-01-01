@@ -22,6 +22,56 @@ const BAR_WATCH: Duration = Duration::from_millis(120);
 /// under the bar and comes back does not make it blink.
 const BAR_AWAY_LOOKS: u8 = 3;
 
+/// Delay before showing the loading spinner and titlebar indicator while a file opens off the UI thread,
+/// so fast local files swap in without flashing an intermediate "Opening..." frame.
+const LOADING_GRACE: Duration = Duration::from_millis(60);
+
+/// Tracks the in-flight background load generation and whether the loading indicator has been revealed after [`LOADING_GRACE`].
+#[derive(Default)]
+struct PendingLoad {
+    serial: u64,
+    active: bool,
+    indicator_shown: bool,
+}
+
+impl PendingLoad {
+    /// Starts a new load generation, superseding any earlier in-flight load.
+    fn begin(&mut self) -> u64 {
+        self.serial = self.serial.wrapping_add(1);
+        self.active = true;
+        self.indicator_shown = false;
+        self.serial
+    }
+
+    /// Cancels the current load generation (e.g. when switching to side-by-side compare).
+    fn cancel(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+        self.active = false;
+        self.indicator_shown = false;
+    }
+
+    /// Called when [`LOADING_GRACE`] elapses for `serial`. Returns `true` only if that same load is still in flight.
+    fn on_grace_elapsed(&mut self, serial: u64) -> bool {
+        if self.active && self.serial == serial && !self.indicator_shown {
+            self.indicator_shown = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Called when background loading finishes for `serial`. Returns `true` only if `serial` is still current.
+    fn finish(&mut self, serial: u64) -> bool {
+        if self.active && self.serial == serial {
+            self.active = false;
+            self.indicator_shown = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// How many looks in a row found the pointer away from the bar's strip.
 #[derive(Default)]
 struct BarAway(u8);
@@ -79,8 +129,12 @@ pub struct LookWindow {
     _watch_task: Option<Task<()>>,
     focus: FocusHandle,
     _hide: Option<Task<()>>,
-    /// The file being opened off the UI thread (a slow place, see `load_in_background`).
+    /// The file being opened off the UI thread (see `load_in_background`).
     _loading: Option<Task<()>>,
+    /// Delays showing the "Opening..." spinner by [`LOADING_GRACE`] so fast local files do not flicker.
+    _loading_grace: Option<Task<()>>,
+    /// Generation and indicator state of the current background load (guards against stale completions and rapid F5 reloads).
+    pending_load: PendingLoad,
     /// Stops the reads of the file opened off the UI thread when it goes: another file, or the window closed (issue 2301).
     _load_abort: Option<LoadAbort>,
     _subs: Vec<Subscription>,
@@ -204,10 +258,21 @@ pub(crate) async fn load_viewer(path: PathBuf, cx: &mut AsyncApp) -> (Box<dyn Vi
     (viewer, probe)
 }
 
-/// What the window shows while a file in a slow place opens.
-pub(crate) struct Opening;
+/// What the window shows while a file opens off the UI thread.
+/// Starts quiet (`spinner: false`) during [`LOADING_GRACE`] so fast local opens do not flash a spinner.
+pub(crate) struct Opening {
+    spinner: bool,
+}
 
 impl Opening {
+    pub(crate) fn quiet() -> Self {
+        Self { spinner: false }
+    }
+
+    pub(crate) fn spinner() -> Self {
+        Self { spinner: true }
+    }
+
     pub(crate) fn prepared(path: &std::path::Path) -> Prepared {
         let mut p = Prepared::new((520.0, 220.0), file_title(path).to_string());
         p.drag_by_body = false;
@@ -229,6 +294,9 @@ impl Viewer for Opening {
         Opening::prepared(&f.path)
     }
     fn render(&mut self, window: &mut Window, _cx: &mut App) -> AnyElement {
+        if !self.spinner {
+            return div().size_full().into_any_element();
+        }
         let p = Palette::for_window(window);
         v_flex()
             .size_full()
@@ -239,15 +307,6 @@ impl Viewer for Opening {
             .child(div().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")))
             .into_any_element()
     }
-}
-
-/// Dosyaya bakar, görüntüleyiciyi seçer ve hazırlar.
-pub(crate) fn prepare_viewer(path: &std::path::Path, cx: &mut App) -> (Box<dyn Viewer>, Prepared) {
-    let probe = Probe::read(path);
-    let mut viewer = pick_for(&probe, cx);
-    log::debug!("look: {} → {}", path.display(), viewer.name());
-    let prepared = viewer.prepare(&probe, cx);
-    (viewer, prepared)
 }
 
 /// Opens the shown file the way a double click in the list does (the bar's Open, Enter, a video that cannot be played here).
@@ -375,6 +434,8 @@ impl LookWindow {
             focus,
             _hide: None,
             _loading: None,
+            _loading_grace: None,
+            pending_load: PendingLoad::default(),
             _load_abort: None,
             _subs: subs,
             viewer,
@@ -390,46 +451,56 @@ impl LookWindow {
 
     /// Dosyayı yeniden okur ve gösterir. `resize`: yeni dosya, pencere içeriğe göre boyutlanır.
     fn reload_viewer(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewer.cleanup();
-        self._loading = None;
-        self._load_abort = None;
-        self.busy = false;
         // two files: the comparison reads them off the UI thread itself, wherever they are
         if let Some(other) = &self.other {
+            self.pending_load.cancel();
+            self._loading = None;
+            self._loading_grace = None;
+            self._load_abort = None;
+            self.busy = false;
+            self.viewer.cleanup();
             let (viewer, prepared) = super::viewers::compare::open(&self.path, other, cx);
             self.viewer = viewer;
             self.apply(prepared, resize, window, cx);
             return;
         }
-        if rf_win::drives::slow_to_read(&self.path) {
-            self.load_in_background(resize, window, cx);
-            return;
-        }
-        let (viewer, prepared) = prepare_viewer(&self.path, cx);
-        self.viewer = viewer;
-        self.apply(prepared, resize, window, cx);
+        self.load_in_background(resize, window, cx);
     }
 
-    /// A file on a network drive (or a USB disk, a cloud file not on this PC) is opened off the UI
-    /// thread: reading a video's index or a PDF there can take seconds, and the window has to
-    /// keep answering meanwhile. It says it is opening until the viewer is ready.
+    /// Probes and opens the current file off the UI thread so large local PDFs, videos, or slow shares never block the UI.
+    /// Keeps the current view (or a quiet blank frame on first open) for [`LOADING_GRACE`] before showing the spinner so fast files do not flicker.
     pub(crate) fn load_in_background(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewer.cleanup();
-        self.viewer = Box::new(Opening);
-        self.busy = true;
-        self.title = file_title(&self.path);
-        window.set_window_title(&self.title);
-        cx.notify();
+        let serial = self.pending_load.begin();
+        self._loading = None;
+        self._loading_grace = None;
+        self.busy = false;
         let path = self.path.clone();
         // (the one before, if any, is let go: its reads stop)
         self._load_abort = Some(LoadAbort::new(path.clone()));
+        self._loading_grace = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LOADING_GRACE).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.pending_load.on_grace_elapsed(serial) {
+                    return;
+                }
+                this.viewer.cleanup();
+                this.viewer = Box::new(Opening::spinner());
+                this.busy = true;
+                this.title = file_title(&this.path);
+                window.set_window_title(&this.title);
+                cx.notify();
+            });
+        }));
         self._loading = Some(cx.spawn_in(window, async move |this, cx| {
             let (mut viewer, probe) = load_viewer(path, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.path != probe.path {
+                if !this.pending_load.finish(serial) || this.path != probe.path {
+                    viewer.cleanup();
                     return;
                 }
+                this._loading_grace = None;
                 this.busy = false;
+                this.viewer.cleanup();
                 let prepared = viewer.prepare(&probe, cx);
                 this.viewer = viewer;
                 this.apply(prepared, resize, window, cx);
@@ -1029,7 +1100,7 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes};
+    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, PendingLoad, close_action, closes, opener_watch_step, should_reload, size_changes};
 
     #[test]
     fn a_space_still_held_from_the_list_does_not_close_the_preview() {
@@ -1107,5 +1178,42 @@ mod tests {
         // Preview became foreground (front == hwnd) or was already active once -> hand off to observe_window_activation.
         assert_eq!(opener_watch_step(20, 20, 10, false, false, true), OpenerWatch::HandOff);
         assert_eq!(opener_watch_step(30, 20, 10, true, false, true), OpenerWatch::HandOff);
+    }
+
+    #[test]
+    fn pending_load_skips_spinner_when_fast_and_reveals_once_after_grace() {
+        // Fast local load finishes before grace elapses: late grace timer is ignored.
+        let mut fast = PendingLoad::default();
+        let g1 = fast.begin();
+        assert!(fast.finish(g1));
+        assert!(!fast.on_grace_elapsed(g1));
+        assert!(!fast.finish(g1));
+
+        // Slow load reveals spinner once on grace, then finishes cleanly.
+        let mut slow = PendingLoad::default();
+        let g2 = slow.begin();
+        assert!(slow.on_grace_elapsed(g2));
+        assert!(!slow.on_grace_elapsed(g2), "grace fires only once per generation");
+        assert!(slow.finish(g2));
+        assert!(!slow.on_grace_elapsed(g2));
+    }
+
+    #[test]
+    fn pending_load_rejects_stale_generations_on_rapid_reload_or_cancel() {
+        // Rapid F5 reload or arrow-stepping supersedes earlier load and its grace timer.
+        let mut state = PendingLoad::default();
+        let g1 = state.begin();
+        let g2 = state.begin();
+        assert_ne!(g1, g2);
+        assert!(!state.on_grace_elapsed(g1));
+        assert!(!state.finish(g1));
+        assert!(state.on_grace_elapsed(g2));
+        assert!(state.finish(g2));
+
+        // Switching to compare cancels any in-flight single-file load.
+        let g3 = state.begin();
+        state.cancel();
+        assert!(!state.on_grace_elapsed(g3));
+        assert!(!state.finish(g3));
     }
 }
