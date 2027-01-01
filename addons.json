@@ -1756,12 +1756,12 @@
       "experimental": true,
       "files": {
         "x64": {
-          "sha256": "110c6a40c9c51da44f55d6d15743e42c4d0e96223f280f89663af7009602351a",
-          "size": 2743516,
-          "url": "https://github.com/MohamedFetohRagab/Brim/releases/download/v1.0.1/brim-1.0.1-x64.zip"
+          "sha256": "e02d5c90d9e1802090ac5e4ab52715faf124d066272dd93c4ea3b770ed12abfd",
+          "size": 2743456,
+          "url": "https://github.com/MohamedFetohRagab/Brim/releases/download/v1.0.2/brim-1.0.2-x64.zip"
         }
       },
-      "icon": "https://raw.githubusercontent.com/MohamedFetohRagab/Brim/v1.0.1/assets/icon/icon-256.png",
+      "icon": "https://raw.githubusercontent.com/MohamedFetohRagab/Brim/v1.0.2/assets/icon/icon-256.png",
       "id": "brim",
       "license": "MIT",
       "name": "Brim",
@@ -1769,7 +1769,7 @@
       "summary": "A Dynamic Island-style notch at the top of the screen: music, notifications, pen and magnifier for teaching, clipboard, notes with reminders, camera, and Capsule workspace restore.",
       "uninstall": "--uninstall",
       "usage": "Press Open to start the notch; hover the top-center of the screen to expand it, right-click to hide it. Settings are the last page inside the notch. Start with Windows is off unless you turn it on in Settings. Removing the add-on runs --uninstall, which removes the sign-in entry and the Brim Start Menu shortcut and stops a running copy; your settings, notes and other data stay in %APPDATA%\\Brim.",
-      "version": "1.0.1"
+      "version": "1.0.2"
     }
   ]
 }
