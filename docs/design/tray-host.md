@@ -220,8 +220,9 @@ the SDK header) and every number lives in `rf_win::tray_wire`, nowhere else:
   (`lifecycle::should_mirror_prop`) onto its window, so that taskbar progress and overlays keep working for programs, and copies none
   of Explorer's own OLE / accessibility / docking state (a name it does not know is not copied: a missing fact is better than a wrong
   one). Every 4 s, so a value that Explorer changes (auto-hide) is up to 4 s late on our window;
-* that a hidden `Shell_TrayWnd` is found by `FindWindow` and by the lookup in shell32 (the other implementations do it; a program that
-  tests the window's visibility would be an exception: `RUSTYFILES_TRAY_VISIBLE=1` makes it visible and click-through);
+* that a `Shell_TrayWnd` with no area is found by `FindWindow` and by the lookup in shell32. The window was hidden until issue 7976:
+  Kaspersky VPN waits for a visible one before it draws its window. It is now visible with an empty region, which puts nothing on
+  screen (`RUSTYFILES_TRAY_VISIBLE=1` gives it the whole rectangle, click-through);
 * that shell32 waits about 4 s for the taskbar's answer (the forward limit below is set from it);
 * **integrity levels (UIPI).** The window is made at the dock's own integrity level (medium) and no message filter is set on it
   (`ChangeWindowMessageFilterEx` is NOT called: widening who may send to a window that parses what it receives is a decision for
@@ -428,7 +429,7 @@ is not a perfect undo, and a clean stop is.
    The start broadcast is left out on purpose for this first run: what it does to Explorer (programs adding icons Explorer already has,
    probe P7) is not measured, and it is the one thing the start does that reaches other programs. The stop broadcast cannot be left
    out and is sent at the end (it is what puts programs back with Explorer).
-3. **Look.** Run the probe again: now TWO `Shell_TrayWnd` windows, ours FIRST, hidden (`visible: false`), with Explorer's rectangle, its
+3. **Look.** Run the probe again: now TWO `Shell_TrayWnd` windows, ours FIRST, visible with an empty region (`visible: false`), with Explorer's rectangle, its
    `TrayNotifyWnd` child, and the same property names. Explorer's tray must look exactly as in step 1: same icons, same hover tips, a
    click on an icon still works, taskbar progress still shows. Without the start broadcast the host only counts what programs send
    from now on, so the icon count starts at 0 and grows as tooltips change.

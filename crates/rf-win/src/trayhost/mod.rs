@@ -151,9 +151,12 @@ mod scans {
             assert!(["h", "me", "child"].contains(&first), "SetWindowPos on `{first}`");
         }
         assert_eq!(calls, 4, "the raise, the window mirror, the child mirror and the band in shell mode");
-        // one ShowWindow, on our own window, only for the visible option
+        // one ShowWindow, on our own window
         assert_eq!(win.matches("ShowWindow(").count(), 1);
         assert!(win.contains("ShowWindow(hwnd, SW_SHOWNOACTIVATE)"));
+        // programs wait for a visible tray window (issue 7976); ours is visible and has no area, so it covers nothing
+        assert!(win.contains("CreateRectRgn(0, 0, 0, 0)"));
+        assert!(win.contains("SetWindowRgn(hwnd, Some(none), false)"));
         // the only DestroyWindow calls are on our own handles (`b` is our taskband window)
         for call in win.split("DestroyWindow(").skip(1) {
             let first = call.split(')').next().unwrap_or("").trim();

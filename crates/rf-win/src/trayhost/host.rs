@@ -29,8 +29,8 @@ pub struct TrayHostConfig {
     /// Ask programs to add their icons again when the host starts (they come to the model through the window). On by default; the
     /// broadcast at stop is always sent.
     pub broadcast_on_start: bool,
-    /// Make the window visible (click-through, almost fully transparent) instead of hidden. A hidden window is what the research
-    /// note's other implementations use by default; this is for the day a program turns out to look at the window's visibility.
+    /// Give the window its whole rectangle (click-through, almost fully transparent). Off, it is visible with an empty region:
+    /// programs that look at the tray window's visibility find it (issue 7976) and it still covers nothing.
     pub visible: bool,
 }
 
