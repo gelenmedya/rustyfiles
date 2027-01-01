@@ -6,7 +6,7 @@
 //! program found through the search path could be any file of that name. Read and list only (RX): the least that opens the
 //! folder. Blocks: off the interface's thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a request to open a folder up came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,23 @@ pub fn icacls_args(dir: &Path, sid: &str) -> Option<String> {
     Some(format!("\"{path}\" /grant *{sid}:(OI)(CI)RX"))
 }
 
+/// The folder a junction or a symbolic link leads to, also through several links. A plain folder comes back as it is.
+fn behind_links(dir: &Path) -> PathBuf {
+    let mut at = dir.to_path_buf();
+    // (Windows follows at most 63 links. The limit also ends links that lead to each other.)
+    for _ in 0..63 {
+        let Some(next) = crate::listing::link_target(&at) else { break };
+        at = next;
+    }
+    at
+}
+
+/// The arguments for opening up `dir`, or the folder it leads to when it is a link. icacls changes only the link itself, so the folder
+/// still said "Access denied" after the user agreed to Windows' question (found while looking into issue 8418).
+fn grant_args(dir: &Path, sid: &str) -> Option<String> {
+    icacls_args(&behind_links(dir), sid)
+}
+
 /// Gives the signed-in account read and list rights on `dir`. Windows asks the user first (UAC); this waits for icacls to finish
 /// (blocks, up to half a minute).
 pub fn grant_read(dir: &Path) -> Outcome {
@@ -50,7 +67,7 @@ pub fn grant_read(dir: &Path) -> Outcome {
     use windows::core::{PCWSTR, w};
 
     let Some(sid) = crate::dock::startuser::current_sid() else { return Outcome::Failed };
-    let Some(args) = icacls_args(dir, &sid) else { return Outcome::Failed };
+    let Some(args) = grant_args(dir, &sid) else { return Outcome::Failed };
     let mut sys = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut sys)) } as usize;
     if n == 0 || n >= sys.len() {
@@ -103,6 +120,39 @@ mod tests {
         // a drive's root: the backslash must not escape the closing quote
         assert_eq!(icacls_args(Path::new(r"E:\"), sid).unwrap(), r#""E:\." /grant *S-1-5-21-1-2-3-1001:(OI)(CI)RX"#);
         assert_eq!(icacls_args(Path::new(r"C:\with space\x"), sid).unwrap(), r#""C:\with space\x" /grant *S-1-5-21-1-2-3-1001:(OI)(CI)RX"#);
+    }
+
+    /// Runs the command without Windows' question: a folder's owner may change its rights.
+    #[test]
+    fn access_given_through_a_junction_opens_the_folder_it_leads_to() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("rf-grant-link-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("inside.txt"), b"x").unwrap();
+        // (a link to a link, as a folder moved twice leaves behind)
+        let (near, link) = (dir.join("near"), dir.join("link"));
+        crate::junction::point(&near, &real).unwrap();
+        crate::junction::point(&link, &near).unwrap();
+        // only Windows itself may read it
+        let locked = Command::new("icacls").arg(&real).args(["/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F"]).output().unwrap();
+        let names = || {
+            let mut names = Vec::new();
+            crate::list_dir(&link, 100, &|| false, &mut |b| names.extend(b.iter().map(|e| e.name.to_string()))).map(|_| names).map_err(|e| e.to_string())
+        };
+        let before = names();
+        let args = grant_args(&link, &crate::dock::startuser::current_sid().unwrap()).unwrap();
+        let granted = Command::new("icacls").raw_arg(&args).output().unwrap();
+        let after = names();
+        let _ = Command::new("icacls").arg(&real).args(["/reset", "/T"]).output();
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir(&near);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(locked.status.success() && granted.status.success(), "{locked:?} {granted:?}");
+        assert_eq!(before, Err(crate::ListError::AccessDenied.to_string()), "the folder is closed to begin with");
+        assert_eq!(after, Ok(vec!["inside.txt".to_string()]), "the junction lists its folder after {args}");
     }
 
     #[test]
