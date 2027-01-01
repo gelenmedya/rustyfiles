@@ -11,7 +11,7 @@
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
 //!   (`rf_win::dock::size_live`)
-//! * `pin-path <path>` - pin this shortcut file in the dock's Start ([`pin_path`], issue 4730)
+//! * `pin-path <path>`, `unpin-path <path>` - pin this file or folder in the dock's Start, or unpin it ([`pin_path`], issue 4730)
 //!
 //! The dock KEEPS RUNNING when rustyfiles' window closes or rustyfiles quits: it is the user's taskbar. It stops only when the
 //! switch in Settings goes off (a `stop` message), when it is asked to from outside the same way, or when Windows ends the session.
@@ -60,15 +60,17 @@ pub fn parse_command(line: &str) -> Command {
 }
 
 const PIN_PATH: &str = "pin-path ";
+const UNPIN_PATH: &str = "unpin-path ";
 
-/// Asks the dock to pin a file in its Start. False: no dock answers. A pipe write: not on the UI thread.
-pub fn send_pin_path(path: &std::path::Path) -> bool {
-    rf_win::single_instance::send_to(APP, &format!("{PIN_PATH}{}", path.display()))
+/// Asks the dock to pin a file in its Start, or to unpin it. False: no dock answers. A pipe write: not on the UI thread.
+pub fn send_pin_path(path: &std::path::Path, pin: bool) -> bool {
+    rf_win::single_instance::send_to(APP, &format!("{}{}", if pin { PIN_PATH } else { UNPIN_PATH }, path.display()))
 }
 
-/// The file such a message names (not a [`Command`], which is `Copy` and holds no path).
-pub fn pin_path(line: &str) -> Option<std::path::PathBuf> {
-    line.trim().strip_prefix(PIN_PATH).map(Into::into)
+/// The file such a message names, and whether to pin it (not a [`Command`], which is `Copy` and holds no path).
+pub fn pin_path(line: &str) -> Option<(std::path::PathBuf, bool)> {
+    let of = |word: &str, pin| line.trim().strip_prefix(word).map(|p| (p.into(), pin));
+    of(PIN_PATH, true).or_else(|| of(UNPIN_PATH, false))
 }
 
 /// What the main rustyfiles does about the dock for a given setting and a given state of the world.
@@ -878,7 +880,8 @@ mod tests {
         assert_eq!(parse_command("hello"), Command::Nothing);
         assert_eq!(parse_command(""), Command::Nothing);
         assert_eq!(parse_command("STOP now"), Command::Nothing);
-        assert_eq!(pin_path("pin-path C:\\Işık\\My phone.lnk\r"), Some("C:\\Işık\\My phone.lnk".into()));
+        assert_eq!(pin_path("pin-path C:\\Işık\\My phone.lnk\r"), Some(("C:\\Işık\\My phone.lnk".into(), true)));
+        assert_eq!(pin_path("unpin-path C:\\a b"), Some(("C:\\a b".into(), false)));
         assert!(pin_path("reload").is_none() && pin_path("pin-path").is_none());
     }
 

@@ -4475,8 +4475,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     cx.update(|cx| super::start::on_files_reply(&line, cx));
                     continue;
                 }
-                if let Some(path) = control::pin_path(&line) {
-                    cx.update(|cx| super::start::pin_path(path, cx));
+                if let Some((path, pin)) = control::pin_path(&line) {
+                    cx.update(|cx| super::start::pin_path(path, pin, cx));
                     continue;
                 }
                 match control::parse_command(&line) {

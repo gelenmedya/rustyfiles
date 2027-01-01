@@ -206,10 +206,10 @@ impl DesktopView {
         }
     }
 
-    /// "Başlat'a sabitle": pins the selected shortcut to the dock's Start, which runs in this process (issue 4730).
-    pub(super) fn pin_selection_to_start(&mut self, cx: &mut Context<Self>) {
+    /// Pins the selected file or folder to the dock's Start, which runs in this process, or unpins it (issue 4730).
+    pub(super) fn pin_selection_to_start(&mut self, pin: bool, cx: &mut Context<Self>) {
         if let Some(path) = self.paths_of(&self.selection_ids()).pop() {
-            crate::dock::start::pin_path(path, cx);
+            crate::dock::start::pin_path(path, pin, cx);
         }
     }
 

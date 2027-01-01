@@ -470,29 +470,50 @@ pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
     });
 }
 
-/// Pins a shortcut file in this Start ("Pin to Start" in a file window, which sends the path, and on the desktop: issue 4730). The file
-/// is written on a worker, and an open view, which reads it only once, gets the new pin too.
-pub(crate) fn pin_path(path: PathBuf, cx: &mut App) {
+/// The row for Start in the menu of a file or folder (issue 4730): whether a click pins it, or unpins what is pinned, with its word and
+/// icon. Asked while the menu is built, so it waits as `fileactions::is_program_shortcut` does.
+pub(crate) fn pin_row(path: &std::path::Path) -> (bool, &'static str, L) {
+    let (list, path) = (pins_path(), path.to_path_buf());
+    let pinned = rf_win::sta::call_launch(Duration::from_millis(250), move || startpins::load(&list?)?.pin_of(&path).cloned());
+    if pinned.flatten().is_some() { (false, t!("Başlat'tan kaldır"), L::PinOff) } else { (true, t!("Başlat'a sabitle"), L::Pin) }
+}
+
+/// What is said when a click on that row did nothing: a title and a text.
+pub(crate) fn pin_failure(pin: bool) -> (&'static str, &'static str) {
+    if pin { (t!("Başlat'a sabitle"), t!("Başlat'a sabitlenemedi.")) } else { (t!("Başlat'tan kaldır"), t!("Başlat'tan kaldırılamadı.")) }
+}
+
+/// Pins a file or folder in this Start, or unpins it ([`pin_row`] in a file window, which sends the path, and on the desktop: issue
+/// 4730). The file is written on a worker, and an open view, which reads it only once, follows.
+pub(crate) fn pin_path(path: PathBuf, pin: bool, cx: &mut App) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Some(file) = pins_path() else { return };
-    let open = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded).map(|v| v.read(cx).pins.clone());
     cx.spawn(async move |cx| {
         let work = cx.background_executor().spawn(async move {
             // (one after the other: two at once could take the same free file name, or write the list without each other's pin)
             let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(mut pins) = open.or_else(|| load_or_seed_pins(&quick_search::apps())) else {
-                log::warn!("start pins: the list could not be read, nothing was pinned");
-                return None;
+            let apps = quick_search::apps();
+            let mut pins = load_or_seed_pins(&apps).ok_or_else(|| std::io::Error::other("the list could not be read"))?;
+            let links = file.with_file_name(startpins::LINKS);
+            // (as in `pin_row`, on the thread of a click: the shell thread may have all of Start's icons to make first)
+            let change = move || {
+                let changed = if pin { pins.add_path(&path, &links, &apps)? } else { pins.unpin_path(&path) };
+                std::io::Result::Ok((pins, changed))
             };
-            let added = pins.add_path(&path, &file.with_file_name(startpins::LINKS)).and_then(|pin| {
-                if pin.is_some() {
-                    WRITER.write(WRITER.ticket(), &file, &pins)?;
-                }
-                Ok(pin)
-            });
-            added.inspect_err(|e| log::warn!("start pins: a shortcut could not be pinned: {e}")).ok().flatten()
+            let (pins, changed) = rf_win::sta::call_launch(Duration::from_secs(15), change).ok_or_else(|| std::io::Error::other("the shell did not answer"))??;
+            if let Some(c) = &changed {
+                // (deletes our shortcut only when it is unpinned)
+                WRITER.write_unpinned(WRITER.ticket(), &file, &pins, &c.id)?;
+            }
+            std::io::Result::Ok(changed)
         });
-        let Some(pin) = work.await else { return };
+        let changed = work.await.inspect_err(|e| {
+            log::warn!("start pins: a file could not be pinned or unpinned: {e}");
+            // (the dock has no window to say it in: the box waits for its OK, as in `ops::make_outside`)
+            let (title, text) = pin_failure(pin);
+            std::thread::spawn(move || rf_win::single_instance::notice(title, text));
+        });
+        let Ok(Some(changed)) = changed else { return };
         // (a view in its first reading may have read the list without this pin: it is waited for, five seconds at most)
         let reading = |cx: &mut App| super::panel::view(cx).is_some_and(|v| v.read(cx).loading && !v.read(cx).pins_loaded);
         for _ in (0..100).take_while(|_| cx.update(reading)) {
@@ -501,11 +522,16 @@ pub(crate) fn pin_path(path: PathBuf, cx: &mut App) {
         cx.update(|cx| {
             let Some(view) = super::panel::view(cx) else { return };
             view.update(cx, |s, cx| {
-                if s.pins_loaded && !s.pins.is_pinned(&pin.id) {
-                    s.pins.pins.push(pin);
+                if !s.pins_loaded || s.pins.is_pinned(&changed.id) == pin {
+                    return;
+                }
+                if pin {
+                    s.pins.pins.push(changed);
                     s.rebuild_pin_cells();
                     save_pins(s.pins.clone());
                     cx.notify();
+                } else {
+                    s.change_pin(&AppEntry { id: changed.id, name: changed.name }, cx);
                 }
             });
         });
@@ -515,15 +541,7 @@ pub(crate) fn pin_path(path: PathBuf, cx: &mut App) {
 
 /// True when the list changed.
 fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
-    if pin {
-        pins.pin(app)
-    } else if pins.unpin(&app.id) {
-        // (a folder left with one app is no folder)
-        rf_win::dock::startdrag::tidy_folders(&mut pins.pins);
-        true
-    } else {
-        false
-    }
+    if pin { pins.pin(app) } else { pins.unpin(&app.id) }
 }
 
 /// Record only a choice, never each edit. As in Quick Search, keep web queries, addresses and calculations out of history.
@@ -1265,12 +1283,13 @@ impl StartView {
 
     fn toggle_pin(&mut self, app: &AppEntry, cx: &mut Context<Self>) {
         // (before the file has been read, a write would replace a list that is still to be loaded)
-        if !self.live() || !self.pins_loaded {
-            return;
+        if self.live() && self.pins_loaded {
+            self.change_pin(app, cx);
         }
+    }
+
+    fn change_pin(&mut self, app: &AppEntry, cx: &mut Context<Self>) {
         if self.pins.unpin(&app.id) {
-            // (a folder left with one app is no folder)
-            rf_win::dock::startdrag::tidy_folders(&mut self.pins.pins);
             // (the next shortcut may get the file name that is free now: not with this one's picture)
             if startpins::own_link(&app.id).is_some() {
                 let key = format!("app:{}@", app.id);

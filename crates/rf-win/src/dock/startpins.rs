@@ -8,7 +8,7 @@
 //!
 //! A shortcut pinned by its file (issue 4730) is an entry like any other: its id is the path of our own copy of the .lnk, in the
 //! folder [`LINKS`] beside the file. Windows opens the copy, so its arguments, start folder and "Run as administrator" stay as they
-//! are, and it works after the original is gone.
+//! are, and it works after the original is gone. A file or folder gets a shortcut to it, which we make there.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,16 +58,22 @@ pub fn same_id(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Whether "Pin to Start" is offered for a file, by its name alone: the menus ask this while they are built, so nothing is read.
-pub fn takes(path: &Path, is_dir: bool) -> bool {
-    !is_dir && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+/// Whether "Pin to Start" is offered for a file or folder, by its name alone: the menus ask this while they are built, so nothing is
+/// read. Any other file than a program, a batch file or a shortcut only when `full` (Shift held, or every command shown), or the menu of
+/// every photo would get longer. Not a drive, which has no name.
+pub fn takes(path: &Path, is_dir: bool, full: bool) -> bool {
+    path.file_name().is_some() && (is_dir || is_link(path) || crate::fileactions::is_runnable(path) || full)
+}
+
+fn is_link(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
 }
 
 /// The copy a pin's id names, if it is one of ours. Not any .lnk: "All apps" has Start menu shortcuts under their own path too, and a
 /// pin of one that is gone stays hidden.
 pub fn own_link(id: &str) -> Option<PathBuf> {
     let p = Path::new(id);
-    (p.is_absolute() && takes(p, false) && p.parent()?.file_name()?.eq_ignore_ascii_case(LINKS)).then(|| p.to_path_buf())
+    (p.is_absolute() && is_link(p) && p.parent()?.file_name()?.eq_ignore_ascii_case(LINKS)).then(|| p.to_path_buf())
 }
 
 /// Deletes the copy `id` names, and nothing but a shortcut directly in `dir`, our own folder: an id is text from a file, and may name
@@ -150,20 +156,52 @@ impl PinFile {
         true
     }
 
-    /// Pins a shortcut file at the end of the list by a copy of it in `dir`, and returns the new pin. `None`: that very shortcut (the
-    /// same name and content) is pinned already. The program is never compared: two shortcuts that start one with other arguments are
-    /// two pins. Reads and writes the disk: a worker thread.
-    pub fn add_path(&mut self, path: &Path, dir: &Path) -> std::io::Result<Option<Pin>> {
-        if !takes(path, false) {
-            return Err(std::io::Error::other("not a shortcut"));
-        }
-        let bytes = std::fs::read(path)?;
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if self.pins.iter().any(|p| p.name == name && own_link(&p.id).is_some_and(|l| std::fs::read(l).is_ok_and(|b| b == bytes))) {
+    /// The pin of a file, folder or shortcut: ours of that name that is a shortcut to it, or a copy of it when it is a shortcut itself. A
+    /// shortcut's program is never compared: two shortcuts that start one with other arguments are two pins. A program is also pinned by
+    /// its app, as Windows has it. Asks the shell: one of the threads of [`crate::sta`]. Never reads a `path` on a network drive while no
+    /// pin has its name: the drive may be away.
+    pub fn pin_of(&self, path: &Path) -> Option<&Pin> {
+        // (a short path, C:\WORK\AAAAAA~1: a shortcut names its target in full)
+        let short = path.to_string_lossy().contains('~') && !crate::localized::is_network(path);
+        let long = short.then(|| crate::wide::long_names(&[path.to_path_buf()]).remove(0));
+        let path = long.as_deref().unwrap_or(path);
+        // (a folder's pin has its whole name, a file's has it without the ending)
+        let names = [path.file_name(), path.file_stem()];
+        let is_it = |own: PathBuf| {
+            let copy = is_link(path) && std::fs::read(path).is_ok_and(|b| std::fs::read(&own).is_ok_and(|o| o == b));
+            copy || crate::shortcut::resolve(&own).is_ok_and(|i| i.args.trim().is_empty() && crate::apps_direct::same_target(&i.target, path))
+        };
+        let is_app = |p: &&Pin| own_link(&p.id).is_none() && app_of(path, &[App { name: p.name.clone(), id: p.id.clone() }]).is_some();
+        self.pins.iter().find(|p| names.contains(&Some(p.name.as_ref())) && own_link(&p.id).is_some_and(is_it)).or_else(|| self.pins.iter().find(is_app))
+    }
+
+    /// Unpins a file, folder or shortcut and returns its pin, if it had one.
+    pub fn unpin_path(&mut self, path: &Path) -> Option<Pin> {
+        let pin = self.pin_of(path)?.clone();
+        self.unpin(&pin.id);
+        Some(pin)
+    }
+
+    /// Pins a shortcut file at the end of the list by a copy of it in `dir`, the program of one of `apps` as that app, any other file or a
+    /// folder by a shortcut to it, and returns the new pin. `None`: it is pinned already. On a thread as for [`pin_of`](Self::pin_of).
+    pub fn add_path(&mut self, path: &Path, dir: &Path, apps: &[App]) -> std::io::Result<Option<Pin>> {
+        let path = &crate::wide::long_names(&[path.to_path_buf()])[0];
+        let is_dir = std::fs::metadata(path)?.is_dir();
+        if self.pin_of(path).is_some() {
             return Ok(None);
         }
-        let copy = super::startdrag::copy_link_unique(path, dir).ok_or_else(|| std::io::Error::other("the shortcut could not be copied"))?;
-        let pin = Pin { id: copy.to_string_lossy().into_owned(), name, folder: None };
+        if let Some(i) = app_of(path, apps) {
+            return Ok(if self.pin(&apps[i]) { self.pins.last().cloned() } else { None });
+        }
+        let name = if is_dir { path.file_name() } else { path.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+        std::fs::create_dir_all(dir)?;
+        let link = crate::fileops::unique_name(dir, &name, ".lnk");
+        if !is_dir && is_link(path) {
+            std::fs::copy(path, &link)?;
+        } else {
+            crate::shortcut::create(&link, path).map_err(std::io::Error::other)?;
+        }
+        let pin = Pin { id: link.to_string_lossy().into_owned(), name, folder: None };
         // (a pin whose copy had gone missing has it back)
         if self.is_pinned(&pin.id) {
             return Ok(None);
@@ -176,6 +214,8 @@ impl PinFile {
     pub fn unpin(&mut self, id: &str) -> bool {
         let before = self.pins.len();
         self.pins.retain(|p| !same_id(&p.id, id));
+        // (a folder left with one app is no folder)
+        super::startdrag::tidy_folders(&mut self.pins);
         self.pins.len() != before
     }
 
@@ -358,10 +398,14 @@ impl OrderedWriter {
     }
 
     /// [`write`](Self::write) for a list `gone` was just unpinned from: its copy, if it is one of ours, is deleted once the list is on
-    /// disk without it. A list that could not be written still has the pin after a restart, so then the copy stays.
+    /// disk without it. A list that could not be written still has the pin after a restart, so then the copy stays. One that cannot be
+    /// deleted is left to [`sweep_links`]: the pin is gone all the same.
     pub fn write_unpinned(&self, ticket: u64, path: &Path, file: &PinFile, gone: &str) -> std::io::Result<()> {
         self.write(ticket, path, file)?;
-        if file.is_pinned(gone) { Ok(()) } else { remove_link(gone, &path.with_file_name(LINKS)) }
+        if !file.is_pinned(gone) && let Err(e) = remove_link(gone, &path.with_file_name(LINKS)) {
+            log::warn!("start pins: the shortcut of an unpinned file could not be deleted: {e}");
+        }
+        Ok(())
     }
 }
 
@@ -417,6 +461,13 @@ pub fn app_for_path(path: &Path, by_name: bool, apps: &[App]) -> Option<usize> {
         String::new()
     };
     dock_app_in(&p, &name, Some(&launch), apps, known_folder_id, cached_program)
+}
+
+/// [`app_for_path`] for a file's own menu (issue 4730), which waits for the shell's answer. A shortcut has a pin of its own.
+fn app_of(path: &Path, apps: &[App]) -> Option<usize> {
+    let program = |app: &App| super::startapps::location(app).map(|p| p.to_string_lossy().into_owned());
+    let name = path.file_stem()?.to_string_lossy();
+    if is_link(path) { None } else { dock_app_in(&path.to_string_lossy(), &name, None, apps, known_folder_id, program) }
 }
 
 fn dock_app_in(key: &str, name: &str, launch: Option<&super::model::Launch>, apps: &[App], expand: impl Fn(&str) -> Option<String>, program: impl Fn(&App) -> Option<String>) -> Option<usize> {
@@ -602,14 +653,92 @@ mod tests {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("Phone.lnk"), format!("scrcpy.exe --{d}")).unwrap();
         }
+        // (the temp folder can be given in its short form, C:\Users\RUNNER~1, while a shortcut's target comes back long: CI's runner)
+        let dir = crate::wide::long_names(&[dir]).remove(0);
         (dir.join(FILE), dir.join(LINKS), dir)
     }
 
     #[test]
-    fn only_a_shortcut_can_be_pinned_by_its_file() {
-        assert!(takes(Path::new(r"C:\x\Phone.lnk"), false) && takes(Path::new(r"C:\x\Phone.LNK"), false));
-        assert!(!takes(Path::new(r"C:\x\notes.txt"), false) && !takes(Path::new(r"C:\x\tool.exe"), false));
-        assert!(!takes(Path::new(r"C:\x\folder.lnk"), true));
+    fn a_program_batch_file_shortcut_or_folder_can_always_be_pinned_and_another_file_only_with_every_command() {
+        let can = |path: &str, is_dir: bool| [false, true].map(|full| takes(Path::new(path), is_dir, full));
+        assert_eq!([r"C:\x\Phone.LNK", r"C:\x\tool.EXE", r"C:\x\run.bat"].map(|p| can(p, false)), [[true, true]; 3]);
+        assert_eq!(can(r"C:\x\Music", true), [true, true]);
+        assert_eq!(can(r"C:\x\notes.txt", false), [false, true]);
+        assert_eq!(can(r"C:\", true), [false, false], "no drive");
+    }
+
+    #[test]
+    fn each_file_folder_and_shortcut_is_pinned_once_and_unpinned_alone() {
+        let (file, links, dir) = with_links("files");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::write(a.join("Phone.txt"), "x").unwrap();
+        std::fs::write(b.join("Phone.txt"), "x").unwrap();
+        std::fs::write(a.join("Phone.exe"), "x").unwrap();
+        std::fs::create_dir(a.join("Phone")).unwrap();
+        // (all six are called "Phone" in Start)
+        let things = [a.join("Phone.txt"), b.join("Phone.txt"), a.join("Phone.exe"), a.join("Phone"), a.join("Phone.lnk"), b.join("Phone.lnk")];
+        let (mut f, w) = (PinFile::default(), OrderedWriter::new());
+        let pins: Vec<Pin> = things.iter().map(|t| f.add_path(t, &links, &[]).unwrap().unwrap()).collect();
+        assert!(things.iter().all(|t| f.add_path(t, &links, &[]).unwrap().is_none()), "only once");
+        for (i, (thing, pin)) in things.iter().zip(&pins).enumerate() {
+            assert_eq!(f.unpin_path(thing).as_ref(), Some(pin));
+            w.write_unpinned(w.ticket(), &file, &f, &pin.id).unwrap();
+            assert_eq!(f.pins, pins[i + 1..], "the others of that name stay");
+            assert!(f.pin_of(thing).is_none() && !Path::new(&pin.id).exists() && thing.exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_folder_or_program_reached_by_its_short_path_has_the_same_pin() {
+        let (_, links, dir) = with_links("short");
+        let folder = dir.join("A folder with a long name");
+        std::fs::create_dir(&folder).unwrap();
+        let w = crate::wide::wide(&folder);
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `w` is NUL-terminated and the buffer is as long as it is said to be.
+        let n = unsafe { windows::Win32::Storage::FileSystem::GetShortPathNameW(windows::core::PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+        let short = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+        // (a drive can be set not to make short names: nothing to test there)
+        if short == folder {
+            eprintln!("no short names on this drive");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        for f in ["Notes.txt", "Tool.exe"] {
+            std::fs::write(folder.join(f), "x").unwrap();
+        }
+        let tool = app("My tool", &folder.join("Tool.exe").to_string_lossy());
+        let mut f = PinFile::default();
+        for (path, long, name) in [(short.clone(), folder.clone(), "A folder with a long name"), (short.join("Notes.txt"), folder.join("Notes.txt"), "Notes"), (short.join("Tool.exe"), folder.join("Tool.exe"), "My tool")] {
+            let pin = f.add_path(&path, &links, &[tool.clone()]).unwrap().unwrap();
+            assert_eq!(pin.name, name);
+            assert_eq!(f.add_path(&path, &links, &[tool.clone()]).unwrap(), None, "only once: {path:?}");
+            assert_eq!((f.pin_of(&path), f.pin_of(&long)), (Some(&pin), Some(&pin)));
+            assert_eq!(f.unpin_path(&path), Some(pin));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_is_pinned_as_its_app_and_a_web_app_that_it_starts_is_another_pin() {
+        let (_, links, dir) = with_links("app");
+        let (exe, web) = (dir.join("a").join("Browser.exe"), dir.join("b").join("Browser.lnk"));
+        std::fs::write(&exe, "x").unwrap();
+        crate::shortcut::create(&web, &exe).unwrap();
+        crate::shortcut::save(&web, &crate::shortcut::Details { args: "-taskbar-tab 1".into(), ..crate::shortcut::details(&web).unwrap() }).unwrap();
+        let browser = app("My browser", &exe.to_string_lossy());
+        let mut f = PinFile::default();
+        let web_pin = f.add_path(&web, &links, &[browser.clone()]).unwrap().unwrap();
+        assert!(f.pin_of(&exe).is_none(), "the browser itself is not pinned yet");
+        let pin = f.add_path(&exe, &links, &[browser.clone()]).unwrap().unwrap();
+        assert_eq!((&pin.id, &pin.name), (&browser.id, &browser.name));
+        assert_eq!(f.add_path(&exe, &links, &[browser.clone()]).unwrap(), None, "only once");
+        assert_eq!(std::fs::read_dir(&links).unwrap().count(), 1, "no shortcut of ours for the app");
+        assert_eq!((f.pin_of(&exe), f.pin_of(&web)), (Some(&pin), Some(&web_pin)));
+        assert_eq!(f.unpin_path(&web), Some(web_pin));
+        assert_eq!(f.unpin_path(&exe), Some(pin));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -617,20 +746,20 @@ mod tests {
         let (_, links, dir) = with_links("add");
         let (a, b) = (dir.join("a").join("Phone.lnk"), dir.join("b").join("Phone.lnk"));
         let mut f = PinFile::default();
-        let first = f.add_path(&a, &links).unwrap().unwrap();
+        let first = f.add_path(&a, &links, &[]).unwrap().unwrap();
         // the same program and file name, other arguments: a second pin, and the first one's copy is left alone
-        let second = f.add_path(&b, &links).unwrap().unwrap();
+        let second = f.add_path(&b, &links, &[]).unwrap().unwrap();
         assert_eq!((first.name.as_str(), second.name.as_str()), ("Phone", "Phone"));
         assert_eq!(std::fs::read(&first.id).unwrap(), std::fs::read(&a).unwrap());
         assert_eq!(std::fs::read(&second.id).unwrap(), std::fs::read(&b).unwrap());
-        assert_eq!(f.add_path(&a, &links).unwrap(), None);
+        assert_eq!(f.add_path(&a, &links, &[]).unwrap(), None);
         assert_eq!(f.pins, [first.clone(), second]);
         assert_eq!(std::fs::read_dir(&links).unwrap().count(), 2, "the repeated one left no copy behind");
         // a copy that went missing: pinned again it is the same pin, and works
         std::fs::remove_file(&first.id).unwrap();
-        assert_eq!(f.add_path(&a, &links).unwrap(), None);
+        assert_eq!(f.add_path(&a, &links, &[]).unwrap(), None);
         assert!(f.pins.len() == 2 && Path::new(&first.id).is_file());
-        assert!(f.add_path(&dir.join("gone.lnk"), &links).is_err());
+        assert!(f.add_path(&dir.join("gone.lnk"), &links, &[]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -658,7 +787,7 @@ mod tests {
         let (file, links, dir) = with_links("unpin");
         let original = dir.join("a").join("Phone.lnk");
         let mut f = PinFile::default();
-        let pin = f.add_path(&original, &links).unwrap().unwrap();
+        let pin = f.add_path(&original, &links, &[]).unwrap().unwrap();
         // (CopyFile hands the read-only mark on)
         let mut p = std::fs::metadata(&pin.id).unwrap().permissions();
         p.set_readonly(true);

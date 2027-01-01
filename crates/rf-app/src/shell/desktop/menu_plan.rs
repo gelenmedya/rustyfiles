@@ -44,7 +44,7 @@ pub struct ItemCtx {
     pub image: bool,
     /// Offering "Pin to dock" is supported for the single selected item in the live shell host.
     pub dock_pin: bool,
-    /// The same for "Pin to Start": a shortcut, while the dock's own Start is in use (issue 4730).
+    /// The same for "Pin to Start": a file or folder, while the dock's own Start is in use (issue 4730).
     pub start_pin: bool,
     /// Ferry is running: the selection can be sent to a nearby device (issue 8104).
     pub ferry: bool,
@@ -59,7 +59,7 @@ pub enum ItemCmd {
     OpenWith,
     /// Pin a virtual icon (such as This PC), folder, shortcut, or app to the dock.
     PinToDock,
-    /// Pin a shortcut to the dock's own Start.
+    /// Pin a file or folder to the dock's own Start, or unpin it.
     PinToStart,
     /// A shortcut (.lnk) to each selected file or folder, made on the user's Desktop.
     CreateShortcut,

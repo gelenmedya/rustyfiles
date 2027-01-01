@@ -147,21 +147,23 @@ fn bridge_row(me: &Me, exe: &'static PathBuf, path: PathBuf) -> Item {
     }))
 }
 
-/// "Pin to Start" for one shortcut, while the dock's own Start is in use (issue 4730). The dock does the pinning.
+/// "Pin to Start" or "Unpin from Start" for one file or folder, while the dock's own Start is in use (issue 4730). The dock does it.
 #[cfg(windows)]
-fn pin_to_start_row(me: &Me, items: &[PathBuf], single_dir: bool, in_archive: bool, cx: &App) -> Option<Item> {
+fn pin_to_start_row(me: &Me, items: &[PathBuf], single_dir: bool, full: bool, in_archive: bool, cx: &App) -> Option<Item> {
     let s = cx.global::<crate::settings::Settings>();
     let [link] = items else { return None };
-    if !(crate::dock::parts::dock_runs(s) && s.dock_own_start && rf_win::dock::startpins::takes(link, single_dir)) || in_archive || rf_win::ftp::is_remote(link) {
+    if !(crate::dock::parts::dock_runs(s) && s.dock_own_start && rf_win::dock::startpins::takes(link, single_dir, full)) || in_archive || rf_win::ftp::is_remote(link) {
         return None;
     }
     let link = link.clone();
-    Some(Item::action(t!("Başlat'a sabitle"), icon(L::Pin), act(me, move |_, w, cx| {
+    let (pin, label, glyph) = crate::dock::start::pin_row(&link);
+    Some(Item::action(label, icon(glyph), act(me, move |_, w, cx| {
         let link = link.clone();
         cx.spawn_in(w, async move |this, cx| {
             // (a notice: `show_error` puts its text in place of the folder's list)
-            if !cx.background_spawn(async move { crate::dock::control::send_pin_path(&link) }).await {
-                let _ = this.update_in(cx, |_, w, cx| crate::prompt::notice(t!("Başlat'a sabitle"), t!("Başlat'a sabitlenemedi.").into(), w, cx));
+            if !cx.background_spawn(async move { crate::dock::control::send_pin_path(&link, pin) }).await {
+                let (title, text) = crate::dock::start::pin_failure(pin);
+                let _ = this.update_in(cx, |_, w, cx| crate::prompt::notice(title, text.into(), w, cx));
             }
         })
         .detach();
@@ -873,7 +875,7 @@ impl FolderView {
             v.push(rustytree_row(&target_dir));
         }
         #[cfg(windows)]
-        v.extend(pin_to_start_row(me, items, single_dir, in_archive, cx));
+        v.extend(pin_to_start_row(me, items, single_dir, full, in_archive, cx));
         match pin_kind(items, single_dir).filter(|_| mp.pin) {
             Some(false) => {
                 let d = target_dir.clone();
