@@ -1106,6 +1106,27 @@ show_hidden = true").unwrap();
         assert!(old.sidebar_folded.is_empty());
     }
 
+    /// The "Hidden drives" group is off until it is turned on, also for a settings file from before it. It is the one section that
+    /// starts closed; opened, it is still open after a restart.
+    #[test]
+    fn the_hidden_drives_group_is_off_starts_closed_and_is_kept_open() {
+        let mut s = Settings::default();
+        assert!(!s.sidebar_hidden_drives && !toml::from_str::<Settings>("").unwrap().sidebar_hidden_drives, "off by default");
+        assert!(s.sidebar_section_folded("hidden-drives"));
+        assert!(!toml::to_string_pretty(&s).unwrap().contains("sidebar_hidden_drives_open"), "default settings must not gain keys");
+        s.toggle_sidebar_section("hidden-drives");
+        assert!(!s.hidden_drives_group_open(), "switched off, its drives are not read");
+        s.sidebar_hidden_drives = true;
+        let mut back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.hidden_drives_group_open(), "kept across a restart");
+        assert!(back.sidebar_folded.is_empty());
+        back.sidebar_hidden = vec!["drives".into()];
+        assert!(!back.hidden_drives_group_open(), "the Drives section is off: its hidden drives are not read either");
+        back.sidebar_hidden.clear();
+        back.toggle_sidebar_section("hidden-drives");
+        assert!(!back.hidden_drives_group_open());
+    }
+
     #[test]
     fn menu_prefs_default_to_true() {
         use crate::settings::MenuPrefs;

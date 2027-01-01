@@ -76,7 +76,7 @@ pub(crate) const KEEP_PRIVATE: &[&str] = &[
     "picker_place", "picker_preview_open", "picker_search_everywhere", "picker_size", "props_size", 
     "recent_cleared_ms", "saved_sessions", "search_history", "session_active", "session_panes", 
     "session_tab_marks", "session_tab_used", "session_tabs", "sidebar_folded", "window", "window_display", 
-    "recent_hidden", "recent_removed", "sidebar_groups",
+    "recent_hidden", "recent_removed", "sidebar_groups", "sidebar_hidden_drives_open",
     // (the projects are the user's own as the groups are)
     "projects", "project_open", "projects_outside_pinned", "projects_outside_groups",
     // (what Settings itself remembers, M26: the changes the Overview can undo would undo the reset itself, and the page it opens on

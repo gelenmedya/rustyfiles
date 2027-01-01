@@ -1396,6 +1396,10 @@ pub struct Settings {
     /// sidebar, kept across starts like its width.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_folded: Vec<String>,
+    /// The sidebar's "Hidden drives" group is open. Apart from `sidebar_folded`, as this one starts closed; where the user left it is
+    /// kept across starts the same way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_hidden_drives_open: bool,
     /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
@@ -2358,6 +2362,8 @@ pub struct Settings {
     /// A USB drive's and a disc's row in the sidebar has the eject button at its end (on; issue 3700: it is pressed by mistake).
     /// Off: Eject is only in the row's right-click menu.
     pub sidebar_eject_button: bool,
+    /// The drives the user hides are listed in a "Hidden drives" group of the sidebar, under Drives (off; issue 4089).
+    pub sidebar_hidden_drives: bool,
     /// Network (mapped) drives are listed in the sidebar's Network section instead of under Drives (off; discussion 1174). Only while
     /// the Network section is shown: hidden, they stay with the other drives.
     pub sidebar_network_drives_apart: bool,
@@ -3208,6 +3214,7 @@ impl Default for Settings {
             sidebar_hidden: Vec::new(),
             sidebar_devices_split: false,
             sidebar_folded: Vec::new(),
+            sidebar_hidden_drives_open: false,
             drive_places: Vec::new(),
             sidebar_groups: Vec::new(),
             sidebar_groups_on: false,
@@ -3582,6 +3589,7 @@ impl Default for Settings {
             sidebar_drive_bars: true,
             sidebar_drive_free: false,
             sidebar_eject_button: true,
+            sidebar_hidden_drives: false,
             sidebar_network_drives_apart: false,
             sidebar_tree: false,
             sidebar_tree_follow: true,
@@ -4236,12 +4244,23 @@ impl Settings {
 
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
     pub fn sidebar_section_folded(&self, key: &str) -> bool {
+        if key == "hidden-drives" {
+            return !self.sidebar_hidden_drives_open;
+        }
         self.sidebar_folded.iter().any(|k| k == key)
+    }
+
+    /// Whether the "Hidden drives" group is on screen and open: only then is anything asked of a hidden drive. It goes with the Drives
+    /// section when that one is switched off.
+    pub fn hidden_drives_group_open(&self) -> bool {
+        self.sidebar_hidden_drives && self.sidebar_hidden_drives_open && !self.sidebar_hidden.iter().any(|k| k == "drives")
     }
 
     /// Folds a sidebar section shut, or opens a folded one again (a click on its heading).
     pub fn toggle_sidebar_section(&mut self, key: &str) {
-        if self.sidebar_section_folded(key) {
+        if key == "hidden-drives" {
+            self.sidebar_hidden_drives_open = !self.sidebar_hidden_drives_open;
+        } else if self.sidebar_section_folded(key) {
             self.sidebar_folded.retain(|k| k != key);
         } else {
             self.sidebar_folded.push(key.to_string());

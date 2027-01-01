@@ -348,6 +348,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("sidebar_drive_free", Some(AppearanceSidebar), Child),
     p("sidebar_eject_button", Some(AppearanceSidebar), Child),
     p("hidden_drives", Some(AppearanceSidebar), Child),
+    p("sidebar_hidden_drives", Some(AppearanceSidebar), Child),
     p("hidden_places", Some(AppearanceSidebar), Child),
     p("drive_order", Some(AppearanceSidebar), State),
     p("drive_places", Some(AppearanceSidebar), State),
@@ -368,6 +369,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("pinned_names", Some(AppearanceSidebar), State),
     p("recycle_pin_position", Some(AppearanceSidebar), State),
     p("sidebar_folded", Some(AppearanceSidebar), State),
+    p("sidebar_hidden_drives_open", Some(AppearanceSidebar), State),
     // 1.2 appearance/home
     p("home_hidden", Some(AppearanceHome), Top),
     p("home_split_drives", Some(AppearanceHome), Child),
@@ -1377,6 +1379,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("sidebar_eject_button", "Güvenle çıkar düğmesi", Shown::Switch),
     ("sidebar_extra_compact", "Kenar çubuğu satırları", Shown::Name),
     ("sidebar_full_height", "Kenar çubuğu pencere boyunca", Shown::Switch),
+    ("sidebar_hidden_drives", "Gizlenen sürücüler klasörünü göster", Shown::Switch),
     ("sidebar_icon_px", "Kenar çubuğunda simge boyutu", Shown::Name),
     ("sidebar_groups_on", "Klasör grupları", Shown::Switch),
     ("projects_on", "Projeler", Shown::Switch),

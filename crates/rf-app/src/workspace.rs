@@ -9604,7 +9604,15 @@ impl Workspace {
             );
         }
         // a drive can be taken off the lists of places (it comes back from Settings > Files and folders)
-        if let Some(letter) = crate::settings_view::drive_letter(&path) {
+        let drive = crate::settings_view::drive_letter(&path);
+        if let Some(letter) = drive.filter(|&l| crate::settings_view::drive_is_hidden(cx.global::<crate::settings::Settings>(), l)) {
+            // (a row of "Hidden drives")
+            let at = items.len() - 2;
+            items.insert(
+                at,
+                Item::action(t!("Bu sürücüyü yeniden göster"), MenuIcon::Lucide(L::Eye), move |_, cx| crate::settings::update(cx, move |s| crate::settings_view::unhide_drive(s, letter))),
+            );
+        } else if let Some(letter) = drive {
             let at = items.len() - 2;
             items.insert(
                 at,
@@ -11696,7 +11704,7 @@ impl Workspace {
         p: &Palette,
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + Styled + use<> {
         self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
     }
 
@@ -11758,7 +11766,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&str>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + Styled + use<> {
         let target2 = target.clone();
         let target3 = target.clone();
         let spring_to = target.clone();
@@ -12338,12 +12346,8 @@ impl Workspace {
         let pinned = places.pinned.clone();
         // (a drive hidden from the sidebar only stays on Home: `hidden_places`, a discussion of 2026-11-30)
         let side_hidden = &cx.global::<crate::settings::Settings>().hidden_places;
-        let drives: Vec<_> = places
-            .drives
-            .iter()
-            .filter(|d| !side_hidden.iter().any(|h| h.eq_ignore_ascii_case(&d.root.to_string_lossy())))
-            .cloned()
-            .collect();
+        let (side_only, drives): (Vec<_>, Vec<_>) =
+            places.drives.iter().cloned().partition(|d| side_hidden.iter().any(|h| h.eq_ignore_ascii_case(&d.root.to_string_lossy())));
         // (the pins and drives are read off the UI thread and are there a moment after the window: see the tags below)
         let places_loaded = places.loaded;
         let rail = self.sidebar_rail;
@@ -12888,6 +12892,42 @@ impl Workspace {
                 cx,
                 crate::icon_theme::FOLDER_NAMES,
             ));
+        }
+        // The drives the user hides, in a group of their own that starts closed and stays as it was left (issue 4089). With the folder
+        // tree on, the ones hidden from the sidebar only are its roots already. Not on the rail, which has no headings to keep them
+        // closed under.
+        if !rail && shown("drives") && cx.global::<crate::settings::Settings>().sidebar_hidden_drives {
+            let side_only = if drives_section { side_only } else { Vec::new() };
+            let present = self.places.read(cx).hidden_present;
+            let open = !cx.global::<crate::settings::Settings>().sidebar_section_folded("hidden-drives");
+            if present != 0 || !side_only.is_empty() {
+                col = col.child(self.sidebar_fold(header(t!("Gizlenen sürücüler")), t!("Gizlenen sürücüler"), "hidden-drives", !open, rail, p, cx));
+            }
+            let mut rows = if open { side_only } else { Vec::new() };
+            if open {
+                rows.extend(self.places.read(cx).hidden_drives.iter().cloned());
+                rows.sort_by_key(|d| d.letter);
+            }
+            // With the folder tree on they open in place, as the other drives do there. (Not in the sidebar that comes out of the rail,
+            // where no icon may move, issue 5330.)
+            let in_tree = self.shows_tree(rail) && !rail_peek;
+            if in_tree {
+                self.sync_drive_trees(&cur, shown_elsewhere, cx);
+            }
+            for (i, d) in rows.into_iter().enumerate() {
+                let loc = Location::Path(d.root.clone());
+                let active = cur == loc;
+                let bar = space.lines(&d, p);
+                let icon = places::drive_icon(&d);
+                let name = crate::places::drive_name(&d);
+                let (arrow, branch) = if in_tree { self.drive_tree(&d.root, pin_row_h, p, cx) } else { None }.unzip();
+                let row = self
+                    .sidebar_item(("sb-hidden-drive", i).into(), icon, p.text_secondary, name, loc, active, false, bar, p, cx, places::drive_icon_names(d.kind))
+                    // (room for the arrow, and the name as close to the icon, as in the folder tree)
+                    .when(arrow.is_some(), |row| row.pl(px(28.)).gap(px(4.)));
+                col = col.child(div().id(("sb-hidden-wrap", i)).relative().flex_shrink_0().child(row).children(arrow));
+                col = col.children(branch.flatten().map(|b| div().id(("sb-hidden-tree", i)).w_full().flex_shrink_0().child(b)));
+            }
         }
         // phones and cameras under This PC (issue 49: "The phone also doesn't show up as a location in sidebar"); they are no roots of
         // the folder tree, so they are listed with the tree on too

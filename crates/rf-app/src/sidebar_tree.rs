@@ -242,8 +242,8 @@ pub struct SidebarTree {
     selected_in_view: bool,
     /// The window is an Open / Save dialog: a click goes to the folder there, whatever `sidebar_in_new_tab` says.
     in_dialog: bool,
-    /// The tree of one pinned folder (`sidebar_pins_tree`): its only root. The pin's own row in the sidebar stands for the root, so the
-    /// root's row is not drawn here (it is a row of no height, see `taller_rows`).
+    /// The tree of one pinned folder (`sidebar_pins_tree`) or one hidden drive: its only root. The pin's or the drive's own row in the
+    /// sidebar stands for the root, so the root's row is not drawn here (it is a row of no height, see `taller_rows`).
     pin: Option<PathBuf>,
     /// The user's profile folder, asked once (the first root).
     home: Option<PathBuf>,
@@ -287,6 +287,8 @@ pub struct Holder {
     sub: Option<gpui::Subscription>,
     /// The pinned folders' own trees (`sidebar_pins_tree`), by the folder's key.
     pins: HashMap<String, (Entity<SidebarTree>, gpui::Subscription)>,
+    /// The trees of the drives in the "Hidden drives" group while the folder tree is on, by the drive's key (issue 4089).
+    hidden_drives: HashMap<String, (Entity<SidebarTree>, gpui::Subscription)>,
     /// Which tree the open folder is shown in, as one folder can be in several (a pinned Documents that lies in a pinned OneDrive).
     held: Option<Held>,
     /// The folder last clicked in a tree.
@@ -323,6 +325,12 @@ fn holder_of(held: Option<&Held>, clicked: Option<&str>, pins: &[String], cur: &
         _ => {}
     }
     pins.iter().filter(|p| is_under(p, cur)).max_by_key(|p| p.len()).map(|p| Held::Pin(p.clone()))
+}
+
+/// Whether a hidden drive's tree shows the open folder `cur`: a folder on that drive, unless another row of the sidebar shows it
+/// already. The drive itself is its own row in the sidebar.
+fn drive_tree_holds(drive: &str, cur: &str, shown_elsewhere: bool) -> bool {
+    !shown_elsewhere && drive != cur && is_under(drive, cur)
 }
 
 impl Holder {
@@ -371,9 +379,9 @@ impl Holder {
         }
     }
 
-    /// Every tree of the window: the Folders section's and the pinned folders'.
+    /// Every tree of the window: the Folders section's, the pinned folders' and the hidden drives'.
     pub(super) fn views(&self) -> Vec<Entity<SidebarTree>> {
-        self.view.iter().cloned().chain(self.pins.values().map(|(v, _)| v.clone())).collect()
+        self.view.iter().cloned().chain(self.pins.values().chain(self.hidden_drives.values()).map(|(v, _)| v.clone())).collect()
     }
 }
 
@@ -1623,6 +1631,7 @@ impl Workspace {
     /// Makes the tree when the setting is on (and drops it when it goes off). Called once per frame before the sidebar is built.
     pub(super) fn ensure_side_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_pin_trees(window, cx);
+        self.ensure_drive_trees(window, cx);
         let on = cx.global::<crate::settings::Settings>().sidebar_tree;
         if !on {
             if self.side_tree.view.is_some() {
@@ -1683,6 +1692,58 @@ impl Workspace {
         }
     }
 
+    /// Makes a tree for each drive listed in the "Hidden drives" group while the folder tree is on, as the other drives are its roots
+    /// (issue 4089). The list is empty while the group is off or closed: its drives are let go of then.
+    fn ensure_drive_trees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<crate::settings::Settings>().sidebar_tree {
+            self.side_tree.hidden_drives.clear();
+            return;
+        }
+        let want: HashMap<String, PathBuf> = self.places.read(cx).hidden_drives.iter().map(|d| (norm(&d.root), d.root.clone())).collect();
+        self.side_tree.hidden_drives.retain(|k, _| want.contains_key(k));
+        let in_dialog = self.picker.is_some();
+        for (view, _) in self.side_tree.hidden_drives.values() {
+            if view.read(cx).in_dialog != in_dialog {
+                view.update(cx, |t, _| t.in_dialog = in_dialog);
+            }
+        }
+        for (key, path) in want {
+            if self.side_tree.hidden_drives.contains_key(&key) {
+                continue;
+            }
+            let (places, images, scroll) = (self.places.clone(), self.images.clone(), self.side_tree.scroll.clone());
+            let view = cx.new(|cx| SidebarTree::new(places, images, scroll, Some(path), cx));
+            let sub = cx.subscribe_in(&view, window, |this, _, ev: &TreeEvent, window, cx| {
+                // (as a click in the Folders section: a pinned folder on the drive does not take the selection over)
+                this.tree_clicked(Held::Folders, ev);
+                this.on_tree_event(ev, window, cx)
+            });
+            self.side_tree.hidden_drives.insert(key, (view, sub));
+        }
+    }
+
+    /// Tells the hidden drives' trees the open folder before their rows are built.
+    pub(super) fn sync_drive_trees(&mut self, cur: &Location, shown_elsewhere: bool, cx: &mut Context<Self>) {
+        let path = match cur {
+            Location::Path(p) if !rf_core::hyperdrive::is_cloud(p) => Some(p.clone()),
+            _ => None,
+        };
+        let cur_key = path.as_deref().map(norm);
+        let scroll = self.side_tree.scroll_handle().clone();
+        let trees: Vec<_> = self.side_tree.hidden_drives.iter().map(|(k, (v, _))| (k.clone(), v.clone())).collect();
+        for (key, view) in trees {
+            let mine = cur_key.as_deref().is_some_and(|c| drive_tree_holds(&key, c, shown_elsewhere));
+            let lens = (mine && self.sidebar_lens && !self.sidebar_lens_claimed.get() && view.read(cx).has_selected_row()).then(|| {
+                self.sidebar_lens_claimed.set(true);
+                (crate::glass::key_of(cur), self.glass_hwnd)
+            });
+            view.update(cx, |t, cx| {
+                t.scroll = scroll.clone();
+                t.sync(path.as_deref(), false, !mine, lens, cx)
+            });
+        }
+    }
+
     fn tree_clicked(&mut self, held: Held, ev: &TreeEvent) {
         if let TreeEvent::Navigate(path) = ev {
             self.side_tree.held = Some(held);
@@ -1729,6 +1790,17 @@ impl Workspace {
     pub(super) fn pin_tree(&self, path: &Path, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
         let key = norm(path);
         let view = self.side_tree.pins.get(&key)?.0.clone();
+        Some(self.place_tree(view, key, row_h, p, cx))
+    }
+
+    /// The arrow of a hidden drive's row, and the rows under it while it is open.
+    pub(super) fn drive_tree(&self, root: &Path, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
+        let key = norm(root);
+        let view = self.side_tree.hidden_drives.get(&key)?.0.clone();
+        Some(self.place_tree(view, key, row_h, p, cx))
+    }
+
+    fn place_tree(&self, view: Entity<SidebarTree>, key: String, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let (open, can_open, slow) = view.read(cx).pin_state();
         if can_open && !open {
             view.update(cx, |t, cx| t.plain_folder(cx));
@@ -1761,7 +1833,7 @@ impl Workspace {
                     .child(Icon::new(if slow { L::LoaderCircle } else if open { L::ChevronDown } else { L::ChevronRight }).size(icon::XS).text_color(p.text_tertiary))
             })
             .into_any_element();
-        Some((arrow, open.then(|| view.into_any_element())))
+        (arrow, open.then(|| view.into_any_element()))
     }
 
     /// Whether the sidebar that is being built shows the tree (the setting is on; not the rail, but the sidebar that comes out of it
@@ -2081,6 +2153,17 @@ mod tests {
         assert_eq!(holder_of(Some(&Held::Folders), Some(job), &pins, job), Some(Held::Folders), "clicked in the Folders section");
         assert_eq!(holder_of(pin(docs).as_ref(), None, &pins, r"d:\other"), None, "in no pinned folder");
         assert_eq!(holder_of(None, None, &pins, r"c:\u\onedrive2\x"), None, "a name that only starts the same");
+    }
+
+    /// Issue 4089: with the folder tree on, a hidden drive's tree shows the folders on that drive only, and never a second selection.
+    #[test]
+    fn a_hidden_drives_tree_shows_only_folders_on_that_drive() {
+        use super::{Path, drive_tree_holds, norm};
+        let holds = |drive: &str, cur: &str, elsewhere| drive_tree_holds(&norm(Path::new(drive)), &norm(Path::new(cur)), elsewhere);
+        assert!(holds(r"G:\", r"G:\Work\2026", false));
+        assert!(!holds(r"G:\", r"G:\", false), "the drive itself is selected on its own row");
+        assert!(!holds(r"G:\", r"C:\Work", false), "a folder on another drive");
+        assert!(!holds(r"G:\", r"G:\Work", true), "a pinned folder already shows it");
     }
 
     /// Issue 3186: a tab that opens on Home scrolls the sidebar back to its top once, not at every frame, and only while the tree follows.
