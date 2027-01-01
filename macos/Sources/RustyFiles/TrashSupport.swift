@@ -39,7 +39,8 @@ enum TrashBin {
             var dest = p.origin
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: dest.path) {
-                dest = FileOps.unique(dest.deletingPathExtension().lastPathComponent, ext: dest.pathExtension, in: dest.deletingLastPathComponent())
+                let (stem, ext) = FileOps.nameParts(dest.lastPathComponent, of: p.trashed)
+                dest = FileOps.unique(stem, ext: ext, in: dest.deletingLastPathComponent())
             }
             try fm.moveItem(at: p.trashed, to: dest)
             done.append((from: dest, to: p.trashed))
