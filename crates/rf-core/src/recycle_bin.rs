@@ -402,6 +402,60 @@ pub fn empty_through(backend: &dyn EmptyBackend) -> EmptyReport {
     r
 }
 
+/// A detached Cloud Files placeholder entry Windows left in the Recycle Bin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckCloudItem {
+    pub parsing_path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// Result of directly removing user-confirmed detached cloud placeholders from `$Recycle.Bin`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudCleanupReport {
+    pub requested: usize,
+    pub deleted: usize,
+    pub left: usize,
+    pub error: Option<String>,
+}
+
+impl CloudCleanupReport {
+    pub fn all_done(&self) -> bool {
+        self.error.is_none() && self.left == 0 && self.deleted == self.requested
+    }
+}
+
+/// Backend for removing detached cloud placeholders directly from the Recycle Bin storage.
+pub trait CloudCleanupBackend {
+    fn remove_cloud_item(&self, parsing_path: &str) -> anyhow::Result<()>;
+}
+
+/// Removes each unique path (deduplicated case-insensitively while preserving original spelling)
+/// through `backend`, continuing past individual failures and recording the first error.
+pub fn cleanup_cloud_through(backend: &dyn CloudCleanupBackend, paths: &[String]) -> CloudCleanupReport {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for path in paths {
+        if path.is_empty() {
+            continue;
+        }
+        if seen.insert(key_of(path)) {
+            unique.push(path.as_str());
+        }
+    }
+    let mut report = CloudCleanupReport { requested: unique.len(), ..Default::default() };
+    for path in unique {
+        match backend.remove_cloud_item(path) {
+            Ok(()) => report.deleted += 1,
+            Err(e) => {
+                report.left += 1;
+                report.error.get_or_insert_with(|| format!("{e:#}"));
+            }
+        }
+    }
+    report
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The bin's own settings (Explorer: Recycle Bin Properties)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1031,5 +1085,45 @@ mod tests {
         let fail_after = FakeEmpty { counts: RefCell::new([Ok(4), Err(anyhow::anyhow!("gone"))].into()), empty_err: None, emptied: RefCell::new(0) };
         let r = empty_through(&fail_after);
         assert!(r.unknown && !r.all_done() && r.error.as_deref() == Some("gone"));
+    }
+
+    struct FakeCloud {
+        fail_on: HashSet<String>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl CloudCleanupBackend for FakeCloud {
+        fn remove_cloud_item(&self, parsing_path: &str) -> anyhow::Result<()> {
+            self.calls.borrow_mut().push(parsing_path.to_string());
+            if self.fail_on.contains(&key_of(parsing_path)) {
+                anyhow::bail!("still locked");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cleanup_cloud_through_deduplicates_and_tracks_partial_failures() {
+        // Empty input.
+        let empty = FakeCloud { fail_on: HashSet::new(), calls: RefCell::new(Vec::new()) };
+        let r = cleanup_cloud_through(&empty, &[]);
+        assert_eq!(r, CloudCleanupReport::default());
+        assert!(r.all_done());
+        assert!(empty.calls.borrow().is_empty());
+
+        // Case-insensitive deduplication preserves original spelling.
+        let ok = FakeCloud { fail_on: HashSet::new(), calls: RefCell::new(Vec::new()) };
+        let r = cleanup_cloud_through(&ok, &s(&[r"C:\$Recycle.Bin\S-1\$RABC", r"c:\$recycle.bin\s-1\$rabc", r"C:\$Recycle.Bin\S-1\$RDEF", ""]));
+        assert_eq!(r, CloudCleanupReport { requested: 2, deleted: 2, left: 0, error: None });
+        assert!(r.all_done());
+        assert_eq!(*ok.calls.borrow(), s(&[r"C:\$Recycle.Bin\S-1\$RABC", r"C:\$Recycle.Bin\S-1\$RDEF"]));
+
+        // Partial failure continues removing remaining items and keeps the first error.
+        let fail_on = HashSet::from([key_of(r"C:\$Recycle.Bin\S-1\$RFAIL")]);
+        let partial = FakeCloud { fail_on, calls: RefCell::new(Vec::new()) };
+        let r = cleanup_cloud_through(&partial, &s(&[r"C:\$Recycle.Bin\S-1\$RONE", r"C:\$Recycle.Bin\S-1\$RFAIL", r"C:\$Recycle.Bin\S-1\$RTWO"]));
+        assert_eq!(r, CloudCleanupReport { requested: 3, deleted: 2, left: 1, error: Some("still locked".into()) });
+        assert!(!r.all_done());
+        assert_eq!(partial.calls.borrow().len(), 3);
     }
 }

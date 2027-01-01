@@ -4662,6 +4662,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Çalıştırma iznini kaldır", "Remove executable"),
     ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
     ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
+    // Detached Cloud Files placeholders left behind in Recycle Bin (issue 5160 follow-up)
+    ("Windows bulut yer tutucu öğeleri geride bıraktı", "Windows left cloud placeholder items behind"),
+    ("Doğrudan sil", "Remove directly"),
+    ("Geri Dönüşüm Kutusu'nda kaldı. Bunlar bir senkronizasyon köküne bağlı olmayan OneDrive / Cloud Files yer tutucu öğeleri olduğu için Windows Kabuğu bunları sessizce atlar ve Disk Temizleme 0 bayt gösterebilir.", "remained in the Recycle Bin. Because they are detached OneDrive / Cloud Files placeholders not under a sync root, Windows Shell silently skips them and Disk Cleanup may show 0 bytes."),
+    ("Onaylarsanız rustyfiles Windows Kabuğu'nu atlayarak yalnızca bu $Recycle.Bin girdilerini ve kayıtlarını doğrudan diskten kalıcı olarak silecek; bağlantıları izlemeyecek ve etkin bulut klasörünüze dokunmayacak. Bu işlem geri alınamaz.", "If you confirm, rustyfiles will bypass Windows Shell and permanently remove only these $Recycle.Bin entries and their records directly from disk without following links or touching your live cloud folder. This cannot be undone."),
+    ("Bulut yer tutucuları doğrudan siliniyor…", "Removing cloud placeholders directly…"),
 ];
 
 

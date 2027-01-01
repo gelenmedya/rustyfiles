@@ -900,6 +900,7 @@ impl RecycleView {
             return;
         }
         let me = cx.entity().downgrade();
+        let handle = window.window_handle();
         confirm_empty(window, cx, move |cx| {
             let _ = me.update(cx, |v, cx| {
                 if v.activity.blocked() {
@@ -911,11 +912,16 @@ impl RecycleView {
                 // (asked already: no Windows dialog, no progress window; verify counts before/after off the UI thread, issue 5160)
                 let work = cx.background_spawn(async move {
                     rf_win::shell::ensure_com();
-                    rf_win::recycle::empty_verified(false)
+                    let report = rf_win::recycle::empty_verified(false);
+                    #[cfg(windows)]
+                    let stuck = if report.left > 0 { rf_win::recycle::find_stuck_cloud_items(None) } else { Vec::new() };
+                    #[cfg(not(windows))]
+                    let stuck: Vec<rf_core::recycle_bin::StuckCloudItem> = Vec::new();
+                    (report, stuck)
                 });
                 let me = cx.entity().downgrade();
                 cx.spawn(async move |_, cx| {
-                    let report = work.await;
+                    let (report, stuck) = work.await;
                     if !report.all_done() {
                         log::warn!("recycle empty: before {}, deleted {}, left {}, unknown {}, error {:?}", report.before, report.deleted, report.left, report.unknown, report.error);
                     }
@@ -925,6 +931,15 @@ impl RecycleView {
                         crate::undo::forget_emptied(cx);
                         v.reload(cx);
                     });
+                    if !stuck.is_empty() {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if !crate::prompt::is_open(cx) {
+                                let _ = me.update(cx, |v, cx| {
+                                    v.prompt_cloud_cleanup(stuck, window, cx);
+                                });
+                            }
+                        });
+                    }
                 })
                 .detach();
                 cx.notify();
@@ -963,14 +978,14 @@ impl RecycleView {
             Some(recycle_text::delete_message(facts, name.as_deref())),
             None,
             vec![
-                crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, window, cx| {
                     // Sorting the last batch may have completed while the prompt was open. The same
                     // query and listing still identify the confirmed paths, even in a different order.
                     me.update(cx, |v, cx| {
                         if v.activity.busy || v.load_gen != reading || v.query(cx) != query {
                             return Err(t!("Liste değişti. Öğeleri yeniden seçin.").to_string());
                         }
-                        v.delete_now(keys.clone(), cx);
+                        v.delete_now(keys.clone(), window, cx);
                         Ok(())
                     }).unwrap_or(Ok(()))
                 }),
@@ -983,20 +998,78 @@ impl RecycleView {
 
     /// The deletion itself, off the UI thread; the list is read again and the status line says what happened (counted from the
     /// bin's listing before and after, not from the shell's answer alone).
-    fn delete_now(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+    fn delete_now(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.activity.busy = true;
         // Issue 5976: the shell's engine shows no window here (issue 870), and tens of thousands of items take minutes: the page says
         // that it is at work, until the answer takes this line's place.
         self.status = Some((format!("{} {}", t!("Kalıcı olarak siliniyor:"), crate::i18n::items(keys.len())), false));
-        let work = cx.background_spawn(async move { rf_win::recycle::delete_verified(&keys) });
-        cx.spawn(async move |this, cx| {
-            let report = work.await;
+        let work = cx.background_spawn(async move {
+            let report = rf_win::recycle::delete_verified(&keys);
+            #[cfg(windows)]
+            let stuck = if report.left > 0 { rf_win::recycle::find_stuck_cloud_items(Some(&keys)) } else { Vec::new() };
+            #[cfg(not(windows))]
+            let stuck: Vec<rf_core::recycle_bin::StuckCloudItem> = Vec::new();
+            (report, stuck)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (report, stuck) = work.await;
             if report.error.is_some() || report.collateral > 0 {
                 log::warn!("recycle delete: requested {}, deleted {}, left {}, collateral {}, error {:?}", report.requested, report.deleted, report.left, report.collateral, report.error);
             }
-            let _ = this.update(cx, |v, cx| {
+            let _ = this.update_in(cx, |v, window, cx| {
                 v.activity.busy = false;
                 v.status = Some(recycle_text::delete_status(&report));
+                crate::undo::forget_emptied(cx);
+                v.reload(cx);
+                if !stuck.is_empty() && !crate::prompt::is_open(cx) {
+                    v.prompt_cloud_cleanup(stuck, window, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Warns and explains detached Cloud Files placeholders left behind by Windows Shell, offering direct removal only on confirmation.
+    fn prompt_cloud_cleanup(&mut self, items: Vec<rf_core::recycle_bin::StuckCloudItem>, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<String> = items.iter().map(|it| it.parsing_path.clone()).collect();
+        let rx = crate::prompt::pick_rich_with_default(
+            recycle_text::cloud_stuck_title(),
+            recycle_text::cloud_stuck_message(&items),
+            None,
+            vec![
+                (SharedString::from(recycle_text::cloud_cleanup_action()), crate::prompt::Kind::Danger),
+                (SharedString::from(t!("İptal")), crate::prompt::Kind::Normal),
+            ],
+            1,
+            window,
+            cx,
+        );
+        let me = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            if rx.await == Ok(0) {
+                let _ = me.update(cx, |v, cx| v.remove_stuck_cloud_now(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn remove_stuck_cloud_now(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if self.activity.blocked() {
+            return;
+        }
+        self.activity.busy = true;
+        self.status = Some((t!("Bulut yer tutucuları doğrudan siliniyor…").to_string(), false));
+        let work = cx.background_spawn(async move { rf_win::recycle::remove_stuck_cloud_items(&paths) });
+        cx.spawn(async move |this, cx| {
+            let report = work.await;
+            if !report.all_done() {
+                log::warn!("recycle cloud cleanup: requested {}, deleted {}, left {}, error {:?}", report.requested, report.deleted, report.left, report.error);
+            }
+            let _ = this.update(cx, |v, cx| {
+                v.activity.busy = false;
+                v.status = Some(recycle_text::cloud_cleanup_status(&report));
                 crate::undo::forget_emptied(cx);
                 v.reload(cx);
             });
@@ -1004,6 +1077,9 @@ impl RecycleView {
         .detach();
         cx.notify();
     }
+
+    #[cfg(not(windows))]
+    fn remove_stuck_cloud_now(&mut self, _paths: Vec<String>, _cx: &mut Context<Self>) {}
 
     pub(crate) fn settings_dialog(&self) -> Option<Entity<BinSettingsDialog>> {
         self.settings.clone()

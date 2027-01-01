@@ -5,7 +5,7 @@
 use crate::t;
 use rf_core::format;
 use rf_core::hotkey::Refusal;
-use rf_core::recycle_bin::{DeleteFacts, DeleteReport, EmptyReport, Problem};
+use rf_core::recycle_bin::{CloudCleanupReport, DeleteFacts, DeleteReport, EmptyReport, Problem, StuckCloudItem};
 
 pub fn delete_title() -> &'static str {
     t!("Kalıcı olarak silinsin mi?")
@@ -93,6 +93,52 @@ pub fn empty_status(r: &EmptyReport) -> Option<(String, bool)> {
         s.push_str(e);
     }
     Some((s, true))
+}
+
+pub fn cloud_stuck_title() -> &'static str {
+    t!("Windows bulut yer tutucu öğeleri geride bıraktı")
+}
+
+pub fn cloud_cleanup_action() -> &'static str {
+    t!("Doğrudan sil")
+}
+
+pub fn cloud_stuck_message(items: &[StuckCloudItem]) -> String {
+    let mut s = format!(
+        "{} {}",
+        crate::i18n::items(items.len()),
+        t!("Geri Dönüşüm Kutusu'nda kaldı. Bunlar bir senkronizasyon köküne bağlı olmayan OneDrive / Cloud Files yer tutucu öğeleri olduğu için Windows Kabuğu bunları sessizce atlar ve Disk Temizleme 0 bayt gösterebilir.")
+    );
+    let shown: Vec<&str> = items.iter().take(3).map(|it| it.name.as_str()).collect();
+    if !shown.is_empty() {
+        s.push('\n');
+        s.push_str(&shown.join(", "));
+        if items.len() > 3 {
+            s.push_str(&format!(" (+{})", items.len() - 3));
+        }
+    }
+    s.push_str("\n\n");
+    s.push_str(t!("Onaylarsanız rustyfiles Windows Kabuğu'nu atlayarak yalnızca bu $Recycle.Bin girdilerini ve kayıtlarını doğrudan diskten kalıcı olarak silecek; bağlantıları izlemeyecek ve etkin bulut klasörünüze dokunmayacak. Bu işlem geri alınamaz."));
+    s
+}
+
+pub fn cloud_cleanup_status(r: &CloudCleanupReport) -> (String, bool) {
+    let mut parts = Vec::new();
+    if r.deleted > 0 {
+        parts.push(format!("{} {}", crate::i18n::items(r.deleted), t!("kalıcı olarak silindi")));
+    }
+    if r.left > 0 {
+        parts.push(format!("{} {}", crate::i18n::items(r.left), t!("silinemedi")));
+    }
+    if parts.is_empty() {
+        parts.push(t!("Hiçbir öğe silinmedi").to_string());
+    }
+    let mut s = parts.join(" · ");
+    if let Some(e) = &r.error {
+        s.push_str(": ");
+        s.push_str(e);
+    }
+    (s, !r.all_done())
 }
 
 /// One line for a size that cannot be saved. `capacity_mb` is the drive's size in MB (0 = unknown).
@@ -187,5 +233,26 @@ mod tests {
         // Unknown outcome.
         let (s, problem) = empty_status(&EmptyReport { before: 4, deleted: 0, left: 0, error: Some("timeout".into()), unknown: true }).unwrap();
         assert!(problem && s.ends_with(": timeout"), "{s}");
+    }
+
+    #[test]
+    fn cloud_stuck_message_and_status_explain_what_was_found_and_outcome() {
+        let one = vec![StuckCloudItem { parsing_path: r"C:\$Recycle.Bin\S-1\$RA".into(), name: "alpha".into(), is_dir: true }];
+        let msg1 = cloud_stuck_message(&one);
+        assert!(msg1.contains("alpha") && !msg1.contains("(+"), "{msg1}");
+        assert!(msg1.contains("$Recycle.Bin"), "{msg1}");
+
+        let many: Vec<StuckCloudItem> = ["alpha", "beta", "gamma", "delta", "epsilon"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| StuckCloudItem { parsing_path: format!(r"C:\$Recycle.Bin\S-1\$R{i}"), name: n.into(), is_dir: true })
+            .collect();
+        let msg5 = cloud_stuck_message(&many);
+        assert!(msg5.contains("alpha") && msg5.contains("beta") && msg5.contains("gamma") && msg5.contains("(+2)") && !msg5.contains("delta"), "{msg5}");
+
+        let (s, problem) = cloud_cleanup_status(&CloudCleanupReport { requested: 5, deleted: 5, left: 0, error: None });
+        assert!(!problem && s.contains('5'), "{s}");
+        let (s, problem) = cloud_cleanup_status(&CloudCleanupReport { requested: 5, deleted: 3, left: 2, error: Some("locked".into()) });
+        assert!(problem && s.contains('3') && s.contains('2') && s.ends_with(": locked"), "{s}");
     }
 }

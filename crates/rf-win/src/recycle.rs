@@ -611,6 +611,324 @@ pub fn info() -> anyhow::Result<(u64, u64)> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Detached Cloud Files placeholders left behind by Windows Shell (issue 5160 follow-up)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A Cloud Files placeholder reparse tag (`IO_REPARSE_TAG_CLOUD` and its 16 subtypes `0x9000_X01A`).
+fn is_cloud_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const SUBTYPE_BITS: u32 = 0x0000_F000;
+    tag & !SUBTYPE_BITS == IO_REPARSE_TAG_CLOUD
+}
+
+/// Reparse tags for junctions / volume mount points and symbolic links.
+#[cfg(test)]
+fn is_link_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    matches!(tag, IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK)
+}
+
+/// Reads the reparse tag of `path` without following it. Returns `None` if it is not a reparse point or cannot be queried.
+fn reparse_tag(path: &Path) -> Option<u32> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let exact = crate::wide::exact(path);
+    let wide = crate::wide::wide(exact.as_os_str());
+    let mut data = WIN32_FIND_DATAW::default();
+    let handle = unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) }.ok()?;
+    let _ = unsafe { FindClose(handle) };
+    (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0).then_some(data.dwReserved0)
+}
+
+/// Returns `true` only if `cldapi.dll` confirms `path` sits inside a registered Cloud Files sync root.
+/// Detached placeholders in `$Recycle.Bin` return `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT` (`0x80070186`).
+fn is_under_sync_root(path: &Path) -> bool {
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    type CfGetSyncRootInfoByPathFn = unsafe extern "system" fn(PCWSTR, i32, *mut u8, u32, *mut u32) -> i32;
+    const CF_SYNC_ROOT_INFO_BASIC: i32 = 0;
+    const HR_MORE_DATA: i32 = 0x8007_00EAu32 as i32;
+    const HR_INSUFFICIENT_BUFFER: i32 = 0x8007_007Au32 as i32;
+
+    let Ok(lib) = (unsafe { LoadLibraryW(w!("cldapi.dll")) }) else { return false };
+    let proc = unsafe { GetProcAddress(lib, s!("CfGetSyncRootInfoByPath")) };
+    let result = match proc {
+        Some(f) => {
+            let func: CfGetSyncRootInfoByPathFn = unsafe { std::mem::transmute(f) };
+            let wide = crate::wide::wide(path.as_os_str());
+            let mut buf = [0u64; 64];
+            let mut returned = 0u32;
+            let hr = unsafe {
+                func(PCWSTR(wide.as_ptr()), CF_SYNC_ROOT_INFO_BASIC, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut returned)
+            };
+            hr == 0 || hr == HR_MORE_DATA || hr == HR_INSUFFICIENT_BUFFER
+        }
+        None => false,
+    };
+    let _ = unsafe { FreeLibrary(lib) };
+    result
+}
+
+/// Verifies `path` is a direct `$R...` entry inside one of `bin_dirs` (never nested items, `$I...` records, or paths outside the bin).
+fn is_direct_bin_entry(path: &Path, bin_dirs: &[PathBuf]) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    if name.len() <= 2 || !name.as_bytes()[..2].eq_ignore_ascii_case(b"$R") {
+        return false;
+    }
+    let Some(parent) = path.parent() else { return false };
+    let parent_key = rf_core::recycle_bin::key_of(&parent.to_string_lossy());
+    bin_dirs.iter().any(|dir| rf_core::recycle_bin::key_of(&dir.to_string_lossy()) == parent_key)
+}
+
+fn is_detached_cloud_placeholder(path: &Path, bin_dirs: &[PathBuf]) -> bool {
+    is_direct_bin_entry(path, bin_dirs)
+        && reparse_tag(path).is_some_and(is_cloud_tag)
+        && !is_under_sync_root(path)
+}
+
+/// Finds detached Cloud Files placeholders currently inside this user's `$Recycle.Bin` folders (read-only).
+/// When `only_keys` is `Some`, only items matching those parsing paths are considered.
+pub fn find_stuck_cloud_items(only_keys: Option<&[String]>) -> Vec<rf_core::recycle_bin::StuckCloudItem> {
+    let Ok((dirs, _)) = user_dirs() else { return Vec::new() };
+    let filter: Option<HashSet<String>> = only_keys.map(|keys| keys.iter().map(|k| rf_core::recycle_bin::key_of(k)).collect());
+    let mut found = Vec::new();
+    visit_records(&dirs, &|| false, |item| {
+        if let Some(ref f) = filter
+            && !f.contains(&rf_core::recycle_bin::key_of(&item.parsing_path))
+        {
+            return true;
+        }
+        if is_detached_cloud_placeholder(Path::new(&item.parsing_path), &dirs) {
+            found.push(rf_core::recycle_bin::StuckCloudItem {
+                parsing_path: item.parsing_path,
+                name: item.name,
+                is_dir: item.is_dir,
+            });
+        }
+        true
+    });
+    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.parsing_path.cmp(&b.parsing_path)));
+    found
+}
+
+/// Removes only user-confirmed detached Cloud Files placeholders directly from `$Recycle.Bin`
+/// (bypassing `SHEmptyRecycleBinW` / `IFileOperation`), removing each paired `$I...` record only after
+/// its `$R...` entry is gone.
+pub fn remove_stuck_cloud_items(paths: &[String]) -> rf_core::recycle_bin::CloudCleanupReport {
+    let _work = BinWork::wait();
+    let dirs = match user_dirs() {
+        Ok((dirs, _)) => dirs,
+        Err(e) => {
+            return rf_core::recycle_bin::CloudCleanupReport {
+                requested: paths.len(),
+                deleted: 0,
+                left: paths.len(),
+                error: Some(format!("{e:#}")),
+            };
+        }
+    };
+    struct DirectCloudCleanup<'a> {
+        dirs: &'a [PathBuf],
+    }
+    impl rf_core::recycle_bin::CloudCleanupBackend for DirectCloudCleanup<'_> {
+        fn remove_cloud_item(&self, parsing_path: &str) -> anyhow::Result<()> {
+            let r_path = Path::new(parsing_path);
+            let exact_r = crate::wide::exact(r_path);
+            if matches!(std::fs::symlink_metadata(&exact_r), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+                if is_direct_bin_entry(r_path, self.dirs)
+                    && let Some(info) = info_record_of(r_path)
+                {
+                    let _ = remove_file_clear_ro(&crate::wide::exact(&info), true);
+                }
+                return Ok(());
+            }
+            anyhow::ensure!(
+                is_detached_cloud_placeholder(r_path, self.dirs),
+                "refusing path outside Recycle Bin or not a detached cloud placeholder"
+            );
+            remove_detached_tree(r_path)?;
+            if matches!(std::fs::symlink_metadata(&exact_r), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+                if let Some(info) = info_record_of(r_path) {
+                    let _ = remove_file_clear_ro(&crate::wide::exact(&info), true);
+                }
+                Ok(())
+            } else {
+                anyhow::bail!("item still exists after direct removal")
+            }
+        }
+    }
+    let report = rf_core::recycle_bin::cleanup_cloud_through(&DirectCloudCleanup { dirs: &dirs }, paths);
+    if report.deleted > 0 {
+        crate::fastrecycle::notify_bin();
+    }
+    report
+}
+
+fn is_cloud_or_reparse_error(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(380..=400 | 1920 | 4392 | 4394))
+}
+
+/// Strips a Microsoft Cloud Files reparse tag (`REPARSE_DATA_BUFFER` header with zero data length)
+/// via `FSCTL_DELETE_REPARSE_POINT` without following the reparse point.
+fn strip_cloud_reparse_point(exact_path: &Path, tag: u32) -> std::io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::FSCTL_DELETE_REPARSE_POINT;
+    let wide = crate::wide::wide(exact_path.as_os_str());
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            (FILE_WRITE_ATTRIBUTES | DELETE).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+    // 8-byte REPARSE_DATA_BUFFER header: u32 ReparseTag, u16 ReparseDataLength (0), u16 Reserved (0).
+    let mut header = [0u8; 8];
+    header[..4].copy_from_slice(&tag.to_le_bytes());
+    let mut returned = 0u32;
+    let res = unsafe {
+        DeviceIoControl(handle, FSCTL_DELETE_REPARSE_POINT, Some(header.as_ptr().cast()), header.len() as u32, None, 0, Some(&mut returned), None)
+    };
+    let _ = unsafe { CloseHandle(handle) };
+    res.map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+fn clear_readonly(exact_path: &Path) -> std::io::Result<()> {
+    let mut perms = std::fs::symlink_metadata(exact_path)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(exact_path, perms)
+}
+
+fn remove_file_clear_ro(exact_path: &Path, maybe_ro: bool) -> std::io::Result<()> {
+    match std::fs::remove_file(exact_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && maybe_ro => {
+            clear_readonly(exact_path)?;
+            match std::fs::remove_file(exact_path) {
+                Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+fn remove_dir_clear_ro(exact_path: &Path, maybe_ro: bool) -> std::io::Result<()> {
+    match std::fs::remove_dir(exact_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && maybe_ro => {
+            clear_readonly(exact_path)?;
+            match std::fs::remove_dir(exact_path) {
+                Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        }
+        other => other,
+    }
+}
+
+fn remove_entry_with_cloud_fallback(exact_path: &Path, is_dir: bool, maybe_ro: bool, cloud_tag: Option<u32>) -> std::io::Result<()> {
+    let first = if is_dir { remove_dir_clear_ro(exact_path, maybe_ro) } else { remove_file_clear_ro(exact_path, maybe_ro) };
+    match first {
+        Err(e) if cloud_tag.is_some() && is_cloud_or_reparse_error(&e) => {
+            strip_cloud_reparse_point(exact_path, cloud_tag.unwrap())?;
+            if is_dir { remove_dir_clear_ro(exact_path, maybe_ro) } else { remove_file_clear_ro(exact_path, maybe_ro) }
+        }
+        other => other,
+    }
+}
+
+/// Iteratively removes `root` bottom-up using verbatim `\\?\` paths.
+/// Symlinks, junctions, and any non-cloud reparse points are removed as links without descending into their targets.
+fn remove_detached_tree(root: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+
+    let exact_root = crate::wide::exact(root).into_owned();
+    let root_meta = match std::fs::symlink_metadata(&exact_root) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let root_attrs = root_meta.file_attributes();
+    let root_is_dir = root_attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let root_reparse = root_attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+    let root_ro = root_attrs & FILE_ATTRIBUTE_READONLY.0 != 0;
+    let root_cloud_tag = root_reparse.then(|| reparse_tag(&exact_root)).flatten().filter(|&t| is_cloud_tag(t));
+
+    if !root_is_dir || (root_reparse && root_cloud_tag.is_none()) {
+        return remove_entry_with_cloud_fallback(&exact_root, root_is_dir, root_ro, root_cloud_tag);
+    }
+
+    let mut stack = vec![(exact_root, root_ro, root_cloud_tag)];
+    let mut dirs = Vec::new();
+    let mut first_err: Option<std::io::Error> = None;
+
+    while let Some((dir, dir_ro, dir_cloud_tag)) = stack.pop() {
+        let mut pattern = dir.as_os_str().to_os_string();
+        if !pattern.to_string_lossy().ends_with('\\') {
+            pattern.push("\\");
+        }
+        pattern.push("*");
+        let wide_pat = crate::wide::wide(&pattern);
+        let mut data = WIN32_FIND_DATAW::default();
+        match unsafe { FindFirstFileW(PCWSTR(wide_pat.as_ptr()), &mut data) } {
+            Ok(handle) => {
+                loop {
+                    let name = crate::wide::from_wide(&data.cFileName);
+                    if name != "." && name != ".." {
+                        let child = dir.join(&name);
+                        let attrs = data.dwFileAttributes;
+                        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+                        let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+                        let ro = attrs & FILE_ATTRIBUTE_READONLY.0 != 0;
+                        let cloud_tag = is_reparse.then_some(data.dwReserved0).filter(|&t| is_cloud_tag(t));
+                        if is_dir && (!is_reparse || cloud_tag.is_some()) {
+                            stack.push((child, ro, cloud_tag));
+                        } else if let Err(e) = remove_entry_with_cloud_fallback(&child, is_dir, ro, cloud_tag) {
+                            first_err.get_or_insert(e);
+                        }
+                    }
+                    if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+                        break;
+                    }
+                }
+                let _ = unsafe { FindClose(handle) };
+            }
+            Err(e) => {
+                let io_err = std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF);
+                if io_err.kind() != std::io::ErrorKind::NotFound {
+                    first_err.get_or_insert(io_err);
+                }
+            }
+        }
+        dirs.push((dir, dir_ro, dir_cloud_tag));
+    }
+
+    for (dir, dir_ro, dir_cloud_tag) in dirs.into_iter().rev() {
+        if let Err(e) = remove_entry_with_cloud_fallback(&dir, true, dir_ro, dir_cloud_tag) {
+            first_err.get_or_insert(e);
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Reading the bin from its own files
 // ---------------------------------------------------------------------------------------------------------------------
 //
@@ -1666,5 +1984,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         r.unwrap();
         assert!(!keys_of_dirs(&user_dirs().unwrap().0).unwrap().contains(&key), "it left the bin");
+    }
+
+    #[test]
+    fn cloud_and_link_reparse_tags_are_classified() {
+        assert!(is_cloud_tag(0x9000_001A));
+        assert!(is_cloud_tag(0x9000_201A));
+        assert!(is_cloud_tag(0x9000_F01A));
+        assert!(!is_cloud_tag(0xA000_0003));
+        assert!(!is_cloud_tag(0xA000_000C));
+        assert!(!is_cloud_tag(0x9000_1018));
+        assert!(is_link_tag(0xA000_0003));
+        assert!(is_link_tag(0xA000_000C));
+        assert!(!is_link_tag(0x9000_201A));
+    }
+
+    #[test]
+    fn direct_bin_entry_accepts_only_direct_r_items_in_bin_dirs() {
+        let bin = PathBuf::from(r"C:\$Recycle.Bin\S-1-5-21-1001");
+        let dirs = std::slice::from_ref(&bin);
+        assert!(is_direct_bin_entry(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1001\$RABC12"), dirs));
+        assert!(is_direct_bin_entry(Path::new(r"c:\$recycle.bin\s-1-5-21-1001\$rabc12.txt"), dirs));
+        assert!(!is_direct_bin_entry(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1001\$IABC12"), dirs));
+        assert!(!is_direct_bin_entry(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1001\$R"), dirs));
+        assert!(!is_direct_bin_entry(Path::new(r"C:\$Recycle.Bin\S-1-5-21-1001\$RABC12\nested"), dirs));
+        assert!(!is_direct_bin_entry(Path::new(r"C:\Other\$RABC12"), dirs));
+    }
+
+    #[test]
+    fn remove_detached_tree_clears_readonly_and_does_not_follow_junctions() {
+        let root = std::env::temp_dir().join(format!("rf-cloud-cleanup-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        let target_file = outside.join("keep.txt");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(&target_file, b"keep").unwrap();
+
+        let tree = root.join("$RCLOUD");
+        let sub = tree.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let ro_file = sub.join("readonly.txt");
+        std::fs::write(&ro_file, b"bye").unwrap();
+        let mut perms = std::fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).unwrap();
+
+        let link = tree.join("link");
+        crate::junction::point(&link, &outside).unwrap();
+
+        remove_detached_tree(&tree).unwrap();
+        assert!(!tree.exists(), "tree should be removed");
+        assert_eq!(std::fs::read(&target_file).unwrap(), b"keep", "junction target must not be touched");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
