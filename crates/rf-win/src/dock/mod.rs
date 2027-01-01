@@ -87,6 +87,7 @@ pub mod clock;
 pub mod corners;
 pub mod covered;
 pub mod dragkeys;
+pub mod edge_row;
 pub mod empty_spot;
 pub mod fade;
 pub mod fullscreen;
