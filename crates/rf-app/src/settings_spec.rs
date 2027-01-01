@@ -256,6 +256,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("background_opacity", Some(AppearanceTheme), Child),
     p("icon_theme", Some(AppearanceTheme), Top),
     p("icon_theme_pack", Some(AppearanceTheme), Top),
+    p("hyperglass_icons", Some(AppearanceTheme), Top),
     p("interface_icons", Some(AppearanceTheme), Top),
     p("app_icon", Some(AppearanceWindow), Top),
     p("theme_folder", Some(AppearanceTheme), Top),
@@ -1196,8 +1197,7 @@ fn modified_bar(p: &Palette, row: &RowMenu) -> AnyElement {
 /// (it was `opacity(0.)`, which still took the click). Tab does not reach it yet (design 4.12, step M24).
 fn menu_button(p: &Palette, row: RowMenu) -> AnyElement {
     let pressed = p.pressed;
-    div()
-        .id(ElementId::Name(format!("{}-menu", row.id).into()))
+    rf_ui::a11y::menu_button(div().id(ElementId::Name(format!("{}-menu", row.id).into())), t!("Diğer seçenekler"), true)
         .absolute()
         .right_0()
         .top_0()
@@ -1394,6 +1394,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("sidebar_pins_tree", "Sabitlenen klasörler yerinde açılsın", Shown::Switch),
     ("sidebar_user_folders", "Kullanıcı klasörleri", Shown::Switch),
     ("sidebar_recent", "Son klasörler", Shown::Name),
+    ("hyperglass_icons", "HyperGlass simgeler", Shown::Switch),
     ("sidebar_windows_icons", "Windows'un simgeleri: kenar çubuğunda ve sekmelerde", Shown::Switch),
     ("recent_arrivals", "Son kullanılanlarda indirilen ve kopyalanan dosyalar", Shown::Switch),
     ("recent_filter_enabled", "Son kullanılanlarda dosya uzantılarını filtrele", Shown::Switch),

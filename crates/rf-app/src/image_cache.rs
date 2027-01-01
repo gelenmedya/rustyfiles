@@ -949,6 +949,23 @@ impl ImageCache {
         false
     }
 
+    /// Whether a local folder is drawn with the plain folder picture: no icon of its own, no theme or pack picture for folders. While
+    /// its `desktop.ini` is being read the answer is no, and the redraw after it asks again.
+    pub fn plain_folder(&mut self, path: &Path, modified_ms: i64, attrs: u32, cx: &mut Context<Self>) -> bool {
+        let pack = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) && !crate::settings::icon_theme_pack().is_empty();
+        if pack || crate::themes::folder_icon_file(false).is_some() {
+            return false;
+        }
+        if !folder_has_own_icon(attrs) {
+            return true;
+        }
+        if self.folder_check_async(path.to_path_buf(), modified_ms, attrs, cx) {
+            return false;
+        }
+        let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
+        FOLDER_CHECK_DONE.get().is_some_and(|done| done.lock().unwrap().contains_key(&(path.to_path_buf(), modified_ms, attrs, generation)))
+    }
+
     /// Queue one pack lookup. Names and pack are moved to the worker; only a hashable key and an atomic
     /// appearance flag are built here.
     pub fn pack_picture_for_names(&mut self, pack: &str, names: &[&'static str], px: u32, cx: &mut Context<Self>) -> PackPicture {
@@ -1133,7 +1150,19 @@ impl ImageCache {
     /// The icon a sync program gives a mark of its own (`rf_win::syncstatus`; OneDrive's "Shared") at `px`. Few and small: kept for good.
     pub fn sync_mark(&mut self, mark: &rf_core::syncstate::SyncMark, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let (path, index) = mark.icon.clone()?;
-        let key = key_of(&[&"sync-mark", &path, &index, &px]);
+        self.icon_in_file(path, index, px, cx)
+    }
+
+    /// The icon chosen in Settings > "App icon", `px` big in the interface's pixels. `None` when none is chosen, and when its file
+    /// cannot be read.
+    pub fn chosen_app_icon_ui(&mut self, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let file = cx.try_global::<crate::settings::Settings>()?.app_icon.as_deref().map(str::trim).filter(|f| !f.is_empty())?.into();
+        self.icon_in_file(file, 0, ui_px(px), cx)
+    }
+
+    /// Icon `index` of an icon file or a program at `px`, read on a worker (`None` until it has come, or when there is none).
+    fn icon_in_file(&mut self, path: PathBuf, index: i32, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let key = key_of(&[&"icon-in-file", &path, &index, &px]);
         match self.map.get(&key) {
             Some(Slot::Ready(im, _)) => return Some(im.clone()),
             Some(_) => return None,

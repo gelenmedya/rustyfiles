@@ -1798,7 +1798,10 @@ pub mod fileactions {
             out.push(cmd("gsettings", &["set", "org.cinnamon.desktop.background", "picture-uri", &uri]));
         } else if named(&["mate"]) && has("gsettings") {
             out.push(cmd("gsettings", &["set", "org.mate.background", "picture-filename", &plain]));
-        } else if named(&["kde", "plasma"]) && has("qdbus") {
+        } else if named(&["kde", "plasma"])
+            // (Qt 6 has it under a name of its own, so a computer with Plasma 6 often has no `qdbus`, #8678)
+            && let Some(qdbus) = ["qdbus", "qdbus6", "qdbus-qt6"].into_iter().find(|p| has(p))
+        {
             // each desktop's background is its own plasma item: a script asks every one for its configuration.
             // The URI is percent-encoded, so no quote of the user's file name can end the script's string.
             let script = format!(
@@ -1811,7 +1814,10 @@ pub mod fileactions {
                 ),
                 uri
             );
-            out.push(cmd("qdbus", &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &script]));
+            out.push(cmd(qdbus, &["org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", &script]));
+        } else if named(&["kde", "plasma"]) && has("plasma-apply-wallpaperimage") {
+            // Plasma's own tool, always there since 5.21; second, as it refuses a name with an apostrophe
+            out.push(cmd("plasma-apply-wallpaperimage", &[&plain]));
         } else if named(&["xfce", "xfce5"]) && has("xfconf-query") {
             out.push(cmd("xfconf-query", &["-c", "xfce4-desktop", "-p", "/backdrop/screen0/monitor0/workspace0/last-image", "-s", &plain]));
         } else if named(&["sway"]) && has("swaymsg") {
@@ -1834,6 +1840,23 @@ pub mod fileactions {
         out
     }
 
+    /// Xfce keeps a picture for every screen and workspace, under a name with the screen's own ("monitoreDP-1"): the command for each of
+    /// those that `listing` (`xfconf-query -l`) has. The one name it was sent to is of old versions, and nothing changed (#8679). With
+    /// none in the listing the command stays as it is. Pure.
+    fn for_every_xfce_screen(command: &WallpaperCommand, listing: &str) -> Vec<WallpaperCommand> {
+        let found: Vec<WallpaperCommand> = listing
+            .lines()
+            .map(str::trim)
+            .filter(|name| name.starts_with("/backdrop/") && name.ends_with("/last-image"))
+            .map(|name| WallpaperCommand {
+                program: command.program.clone(),
+                // (the name stands after "-p")
+                args: command.args.iter().enumerate().map(|(i, a)| if i > 0 && command.args[i - 1] == "-p" { name.to_string() } else { a.clone() }).collect(),
+            })
+            .collect();
+        if found.is_empty() { vec![command.clone()] } else { found }
+    }
+
     /// Puts `path` on the background with the first tool that works ([`wallpaper_commands`]). The picture must be a file of its
     /// own: a picture inside an archive is extracted by the app before this is called.
     pub fn set_wallpaper(path: &Path) -> anyhow::Result<()> {
@@ -1845,7 +1868,13 @@ pub mod fileactions {
             std::env::var("XDG_SESSION_DESKTOP").ok().as_deref(),
             std::env::var("DESKTOP_SESSION").ok().as_deref(),
         );
-        let commands = wallpaper_commands(path, &desktops, &crate::on_path);
+        let mut commands = wallpaper_commands(path, &desktops, &crate::on_path);
+        if let [c] = &commands[..]
+            && c.program == "xfconf-query"
+            && let Ok(out) = std::process::Command::new(&c.program).args(["-c", "xfce4-desktop", "-l"]).output()
+        {
+            commands = for_every_xfce_screen(c, &String::from_utf8_lossy(&out.stdout));
+        }
         if commands.is_empty() {
             anyhow::bail!(
                 "no program here sets the wallpaper (desktop: {})",
@@ -1982,6 +2011,19 @@ pub mod fileactions {
         }
 
         #[test]
+        fn plasma_6_is_asked_through_the_tools_it_has() {
+            let p = Path::new("/tmp/a b.png");
+            for tool in [&["qdbus6", "feh"], &["qdbus-qt6", "feh"]] {
+                let cmds = wallpaper_commands(p, &["kde".into()], &tools(tool));
+                assert_eq!(cmds.len(), 1);
+                assert_eq!(cmds[0].program, tool[0]);
+                assert!(cmds[0].args.last().unwrap().contains("file:///tmp/a%20b.png"));
+            }
+            let own = wallpaper_commands(p, &["kde".into()], &tools(&["plasma-apply-wallpaperimage", "feh"]));
+            assert_eq!((own.len(), own[0].program.as_str(), argv(&own[0])), (1, "plasma-apply-wallpaperimage", vec!["/tmp/a b.png"]));
+        }
+
+        #[test]
         fn the_desktops_own_tool_wins_and_a_missing_one_falls_back() {
             let p = Path::new("/tmp/a.png");
             let own = wallpaper_commands(p, &["sway".into()], &tools(&["swaymsg", "feh"]));
@@ -1990,6 +2032,21 @@ pub mod fileactions {
             assert_eq!(argv(&own[0])[..3], ["output", "*", "bg"]);
             let fallback = wallpaper_commands(p, &["sway".into()], &tools(&["feh"]));
             assert_eq!(fallback[0].program, "feh");
+        }
+
+        #[test]
+        fn xfce_gets_the_picture_on_every_screen_and_workspace() {
+            // (a picture can lie in a folder that is called like the setting)
+            let picture = Path::new("/backdrop/sea.png");
+            let cmds = wallpaper_commands(picture, &["xfce".into()], &tools(&["xfconf-query", "feh"]));
+            let [one] = &cmds[..] else { panic!("{cmds:?}") };
+            let listing = "/backdrop/screen0/monitoreDP-1/workspace0/color-style\n/backdrop/screen0/monitoreDP-1/workspace0/last-image\n\
+                /backdrop/screen0/monitorHDMI-1/workspace0/last-image\n/desktop-icons/style\n";
+            let all = for_every_xfce_screen(one, listing);
+            let names: Vec<&str> = all.iter().map(|c| argv(c)[3]).collect();
+            assert_eq!(names, ["/backdrop/screen0/monitoreDP-1/workspace0/last-image", "/backdrop/screen0/monitorHDMI-1/workspace0/last-image"]);
+            assert!(all.iter().all(|c| c.program == "xfconf-query" && argv(c)[4..] == ["-s", "/backdrop/sea.png"]), "{all:?}");
+            assert_eq!(for_every_xfce_screen(one, "/desktop-icons/style\n"), cmds, "nothing listed: as before");
         }
 
         #[test]
@@ -4956,6 +5013,14 @@ pub mod look {
         /// Windows' codec reads these there; nothing here does.
         pub fn decode_jxl(_path: &Path, _max_side: u32) -> Result<Bgra, JxlProblem> { Err(JxlProblem::Unreadable) }
 
+        /// Pictures stand still here: there is never one.
+        pub enum Animation {}
+        impl Animation {
+            pub fn open(_path: &Path) -> Option<Self> { None }
+            pub fn expected(&self) -> usize { 0 }
+            pub fn frames(&self, _max_side: u32) -> impl Iterator<Item = (Bgra, u32)> + use<> { std::iter::empty() }
+        }
+
         pub fn is_raw(_ext: &str) -> bool { false }
         pub fn decode_raw_preview(_path: &Path, _max_side: u32) -> Option<Decoded> { None }
         pub fn dimensions(_path: &Path) -> Option<(u32, u32)> { None }
@@ -7310,6 +7375,7 @@ pub mod window {
     pub fn set_app_id(_id: &str) {}
     pub fn set_rounded_no_border(_hwnd: isize) {}
     pub fn set_no_transitions(_hwnd: isize) {}
+    pub fn set_title(_hwnd: isize, _title: &str) {}
     pub fn set_border_color(_hwnd: isize, _colorref: u32) {}
     pub fn set_dark_mode(_hwnd: isize, _dark: bool) {}
     // Linux stub for the Windows-only no-activate click handling; there is no activation to suppress here.
@@ -7343,4 +7409,5 @@ pub mod window {
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}
     pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    pub fn in_sight(_hwnd: isize) -> bool { true }
 }

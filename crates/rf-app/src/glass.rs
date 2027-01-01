@@ -44,6 +44,22 @@ pub fn note_failure(why: &str) {
     }
 }
 
+/// HyperGlass was just chosen: when no graphics card of this PC can draw it, a dialog says so at once. Only the line under the
+/// setting told it, and someone took the Acrylic that stands in for the glass for a broken HyperGlass.
+pub fn chosen(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if cx.background_executor().spawn(async { rf_win::glass::card_available() }).await {
+            return;
+        }
+        cx.update(|cx| {
+            crate::settings::set_glass_no_device(true);
+            cx.refresh_windows();
+            crate::settings_view::tell_no_card(cx);
+        });
+    })
+    .detach();
+}
+
 /// The windows whose glass is on the screen right now (their scene is see-through). The palette asks for every window it paints, so a
 /// flag answers first when no window has glass at all.
 static SHOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
