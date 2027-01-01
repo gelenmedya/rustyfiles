@@ -24,7 +24,7 @@ use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet};
 use rf_win::switcher::watch;
 
 use super::plate::Plate;
-use super::{Closing, keys};
+use super::{Closing, SwitcherMode, keys, layout_for};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::glass_watch::{self, PopupGlass};
 use crate::t;
@@ -83,6 +83,7 @@ pub struct SwitcherView {
     hwnd: isize,
     wid: WindowId,
     window_handle: AnyWindowHandle,
+    mode: SwitcherMode,
     session: Session,
     layout: Layout,
     /// The work area of the monitor the switcher is on: the cards are laid out in it again when a window is closed from here.
@@ -119,6 +120,8 @@ pub struct SwitcherView {
     /// Settings › Dock › "Alt+Tab: glass background" (`dock_switcher_glass`), read when the switcher opens (issue 1874). Off, no
     /// glass is started at all and the panel paints its own solid fill, fully opaque.
     glass: bool,
+    /// True when the Task View window currently uses Windows 11 Acrylic (`Blurred`) as its backdrop (issue 4151).
+    acrylic: bool,
     /// Where the pointer rested (screen px) when the switcher opened or when a key last moved the selection, and whether it has
     /// gone away from there since. With `hover_selects` a card is chosen by hovering only once the pointer has really gone
     /// somewhere: Windows tells a window that appears under a still pointer that the mouse moved over it (issue 431), and a hand
@@ -134,6 +137,10 @@ pub struct SwitcherView {
     opened: Instant,
     /// Closing has been asked for; further keys and clicks do nothing.
     closing: bool,
+    /// Tracks left-click dismissal on empty Task View canvas without mistaking a menu-closing click (issue 4151).
+    canvas_dismiss: CanvasDismiss,
+    /// Whether the most recently opened card menu was non-passive (took foreground as its own popup window, issue 4151).
+    menu_took_focus: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -186,9 +193,93 @@ fn should_dismiss_on_deactivation(hooked: bool, been_active: bool, held_open: bo
     !hooked && been_active && !held_open
 }
 
+/// Whether closing the last window card should dismiss the switcher: Task View stays open to show its empty state (issue 4151).
+fn should_close_when_empty(mode: SwitcherMode) -> bool {
+    mode == SwitcherMode::AltTab
+}
+
+fn is_primary_mouse_click(ev: &ClickEvent) -> bool {
+    matches!(ev, ClickEvent::Mouse(m) if m.down.button == MouseButton::Left && m.up.button == MouseButton::Left)
+}
+
+fn should_dismiss_canvas_click(armed: bool, menu_open: bool, closing: bool, is_left_mouse_click: bool) -> bool {
+    armed && !menu_open && !closing && is_left_mouse_click
+}
+
+/// Grace windows after a card menu closes on reactivation: 250 ms when a mouse button is held
+/// (covers the same click's `WM_LBUTTONDOWN` without staying latched if a right/middle click closed
+/// the menu) and 60 ms when no button is held (catches a fast trackpad tap whose button went up
+/// before `WM_ACTIVATE` without swallowing a later click after Escape or a menu item) (issue 4151).
+const MENU_DISMISS_PRESS_GRACE: Duration = Duration::from_millis(250);
+const MENU_DISMISS_TAP_GRACE: Duration = Duration::from_millis(60);
+
+/// Tracks whether a left-click on empty Task View canvas should close Task View.
+/// Clicking empty canvas while a card menu is open clears the menu host on `WM_ACTIVATE` before
+/// `WM_LBUTTONDOWN` reaches this window, so reactivation starts a bounded suppression window while
+/// still letting intentional clicks after Escape, menu items, or right/middle clicks dismiss Task View (issue 4151).
+#[derive(Default)]
+struct CanvasDismiss {
+    armed: bool,
+    menu_open: bool,
+    suppress_until: Option<Instant>,
+}
+
+impl CanvasDismiss {
+    fn on_menu_opened(&mut self) {
+        self.armed = false;
+        self.menu_open = true;
+        self.suppress_until = None;
+    }
+
+    fn on_window_activated(&mut self, menu_still_open: bool, button_down: bool, now: Instant) {
+        if self.menu_open && !menu_still_open {
+            self.menu_open = false;
+            self.armed = false;
+            let grace = if button_down { MENU_DISMISS_PRESS_GRACE } else { MENU_DISMISS_TAP_GRACE };
+            self.suppress_until = Some(now + grace);
+        }
+    }
+
+    fn on_canvas_left_down(&mut self, closing: bool, menu_open_now: bool, now: Instant) {
+        let suppressed = self.suppress_until.take().is_some_and(|until| now <= until);
+        let menu_just_closed = self.menu_open && !menu_open_now;
+        if !menu_open_now {
+            self.menu_open = false;
+        }
+        self.armed = !closing && !menu_open_now && !menu_just_closed && !suppressed;
+    }
+
+    fn on_canvas_click(&mut self, closing: bool, menu_open_now: bool, is_left_mouse_click: bool) -> bool {
+        if !menu_open_now {
+            self.menu_open = false;
+        }
+        let armed = std::mem::take(&mut self.armed);
+        should_dismiss_canvas_click(armed, menu_open_now, closing, is_left_mouse_click)
+    }
+
+    fn cancel(&mut self, menu_open_now: bool) {
+        self.armed = false;
+        self.suppress_until = None;
+        if !menu_open_now {
+            self.menu_open = false;
+        }
+    }
+}
+
 impl SwitcherView {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(session: Session, layout: Layout, work: rf_win::dock::Rect, previous: isize, dark: bool, hooked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mode: SwitcherMode,
+        session: Session,
+        layout: Layout,
+        work: rf_win::dock::Rect,
+        previous: isize,
+        dark: bool,
+        hooked: bool,
+        acrylic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut chord = Chord::new();
         chord.open_by_command();
         // losing the activation (the user clicked another window, an app took the foreground) puts the switcher away, once it has
@@ -196,6 +287,7 @@ impl SwitcherView {
         let sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.been_active = true;
+                this.canvas_dismiss.on_window_activated(fluent_menu::is_open_for(this.wid, cx), geo::any_button_down(), Instant::now());
             } else if should_dismiss_on_deactivation(this.hooked, this.been_active, this.hold_open(cx)) {
                 this.finish(Closing::LostForeground, cx);
             }
@@ -212,6 +304,7 @@ impl SwitcherView {
             hwnd: crate::look::window::hwnd_of(window),
             wid: window_handle.window_id(),
             window_handle,
+            mode,
             session,
             layout,
             work,
@@ -223,7 +316,7 @@ impl SwitcherView {
             popup: None,
             _watch: None,
             _guard: None,
-            opening: PopupGlass::dock_panel_gets_glass() && cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_switcher_glass),
+            opening: !acrylic && PopupGlass::dock_panel_gets_glass() && cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_switcher_glass),
             _reveal: None,
             hooked,
             moving_until: None,
@@ -234,8 +327,11 @@ impl SwitcherView {
             focus: cx.focus_handle(),
             been_active: false,
             closing: false,
+            canvas_dismiss: CanvasDismiss::default(),
+            menu_took_focus: false,
             hover_selects: cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_switcher_hover_selects),
             glass: cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_switcher_glass),
+            acrylic,
             pointer_rest: rf_win::dock::panel::cursor(),
             pointer_free: false,
             plate: None,
@@ -258,6 +354,10 @@ impl SwitcherView {
         self.previous
     }
 
+    pub fn menu_took_focus(&self) -> bool {
+        self.menu_took_focus
+    }
+
     /// (cards, live pictures) for the log.
     pub fn counts(&self) -> (usize, usize) {
         (self.session.items().len(), self.pictures.iter().filter(|p| matches!(p, Some(Picture::Live(_)))).count())
@@ -272,8 +372,11 @@ impl SwitcherView {
         }
         // (the Dock panels' way: with the Dock's "Solid background" there is no glass, so no capture exclusion either; with glass on
         // Windows 10 every capture leaves the switcher out, and NVIDIA's desktop recording stopped at each Alt+Tab, issue 2249)
-        if self.glass {
-            self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, self.dark));
+        if self.glass && !self.acrylic {
+            self.popup = Some(match self.mode {
+                SwitcherMode::AltTab => PopupGlass::start_dock_panel(self.hwnd, self.dark),
+                SwitcherMode::TaskView => PopupGlass::start_dock_panel_square(self.hwnd, self.dark),
+            });
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
         self.show_pictures();
@@ -313,8 +416,14 @@ impl SwitcherView {
     /// The live pictures of the session's windows, at the layout's places (the registrations of an earlier set go with it).
     fn show_pictures(&mut self) {
         self.thumbs = None;
-        let cards: Vec<(isize, bool, rf_win::dock::Rect)> =
-            self.session.items().iter().enumerate().map(|(i, it)| (it.hwnd, it.no_live_picture(), self.layout.picture(i))).collect();
+        let cards: Vec<(isize, bool, rf_win::dock::Rect)> = self
+            .session
+            .items()
+            .iter()
+            .enumerate()
+            .take(self.layout.visible)
+            .map(|(i, it)| (it.hwnd, it.no_live_picture(), self.layout.picture(i)))
+            .collect();
         let mut set = ThumbSet::new(Dwm, self.hwnd);
         self.pictures = set.show(&cards).into_iter().map(Some).collect();
         self.thumbs = Some(set);
@@ -397,6 +506,7 @@ impl SwitcherView {
     /// Takes everything the switcher made off the screen and out of the system: the pictures are unregistered, the glass is let go,
     /// the mark is taken off the window. After this the window may be removed.
     pub fn teardown(&mut self, _cx: &mut Context<Self>) {
+        self.closing = true;
         self.thumbs = None;
         self.popup = None;
         self._watch = None;
@@ -537,6 +647,8 @@ impl SwitcherView {
         } else {
             fluent_menu::show_on_glass(Menu { quick: Vec::new(), items }, pos, window, cx);
         }
+        self.menu_took_focus = !self.hooked;
+        self.canvas_dismiss.on_menu_opened();
         let me2 = me;
         fluent_menu::on_dismiss_for(
             self.wid,
@@ -549,8 +661,8 @@ impl SwitcherView {
 
     /// A card went out of the session: its window is asked to close the way its own close button asks (the program may still ask
     /// about unsaved work, behind the switcher), and the cards that are left are laid out anew in the same window, which takes the
-    /// new layout's place and size. With no card left the switcher goes. `RUSTYFILES_SWITCHER_DRY_CLOSE` (any value) leaves the
-    /// window alone: for a look at the new layout without closing anybody's window.
+    /// new layout's place and size. With no card left Alt+Tab closes while Task View stays open on its empty state (issue 4151).
+    /// `RUSTYFILES_SWITCHER_DRY_CLOSE` (any value) leaves the window alone: for a look at the new layout without closing anybody's window.
     fn after_close(&mut self, hwnd: isize, pid: u32, cx: &mut Context<Self>) {
         if std::env::var_os("RUSTYFILES_SWITCHER_DRY_CLOSE").is_none() {
             rf_win::dock::winops::close_window(rf_win::dock::winops::WinRef { hwnd, pid });
@@ -558,21 +670,24 @@ impl SwitcherView {
         self.refit(cx);
     }
 
-    /// Lays the cards out again after one has left the list; closes the switcher when none is left.
+    /// Lays the cards out again after one has left the list; closes Alt+Tab when none is left
+    /// while keeping Task View open on its empty state (issue 4151).
     fn refit(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_empty() {
+        if self.session.is_empty() && should_close_when_empty(self.mode) {
             return self.finish(Closing::Cancelled, cx);
         }
-        let plan = rf_win::switcher::layout::plan(self.session.items().len(), self.work, self.layout.scale);
+        let plan = layout_for(self.mode, self.session.items().len(), self.work, self.layout.scale);
         self.session.fit(&plan);
         self.layout = plan;
         self.show_pictures();
-        // (moving a window sends it messages: from a task, with nothing borrowed, as at the opening)
-        let me = self.hwnd;
-        cx.spawn(async move |_, _| {
-            geo::show_at(me, plan.window);
-        })
-        .detach();
+        if self.mode == SwitcherMode::AltTab {
+            // (moving a window sends it messages: from a task, with nothing borrowed, as at the opening)
+            let me = self.hwnd;
+            cx.spawn(async move |_, _| {
+                geo::show_at(me, plan.window);
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -583,13 +698,13 @@ impl SwitcherView {
 
     /// The lens on the selected card.
     fn lens(&self) -> Option<rf_win::glass::LensSpec> {
-        let i = self.session.selected()?;
+        let i = self.session.selected().filter(|&i| i < self.layout.visible)?;
         let (key, card) = (self.session.items().get(i)?.hwnd, self.layout.card(i));
         Some(rf_win::glass::LensSpec {
             key: key as u64,
             rect: [card.left as f32, card.top as f32, card.width() as f32, card.height() as f32],
             clip: [0.0, 0.0, self.layout.window.width() as f32, self.layout.window.height() as f32],
-            radius: CARD_RADIUS * self.layout.scale,
+            radius: card_radius(self.mode) * self.layout.scale,
         })
     }
 
@@ -597,8 +712,14 @@ impl SwitcherView {
     /// card to card with its own springs and at the display's own rate; the live pictures are above it. Without glass it is a plate the
     /// view paints, moving the same way. Returns the plate's place (device px) and how far the ring on the card has faded in.
     fn mark(&mut self, window: &mut Window) -> (Option<[f32; 4]>, f32) {
-        let Some((key, card)) = self.session.selected().and_then(|i| self.session.items().get(i).map(|it| (it.hwnd, self.layout.card(i)))) else {
+        let Some((key, card)) = self
+            .session
+            .selected()
+            .filter(|&i| i < self.layout.visible)
+            .and_then(|i| self.session.items().get(i).map(|it| (it.hwnd, self.layout.card(i))))
+        else {
             self.plate = None;
+            self.lens_placed = false;
             rf_win::glass::set_lens(self.hwnd, 0, None, false);
             return (None, 0.0);
         };
@@ -639,6 +760,7 @@ impl SwitcherView {
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        self.canvas_dismiss.cancel(fluent_menu::is_open_for(self.wid, cx));
         let m = &ev.keystroke.modifiers;
         let reaction = self.chord.feed(keys::key_down(ev.keystroke.key.as_str(), m.shift, m.alt));
         if let Some(effect) = reaction.effect {
@@ -678,8 +800,42 @@ impl SwitcherView {
 
 /// How round a card, and the mark on the selected one, is (logical px).
 const CARD_RADIUS: f32 = 12.0;
+const TV_CARD_RADIUS: f32 = 14.0;
 /// How long the ring on a card takes to fade in: the lens is on the card by then.
 const RING_IN: Duration = Duration::from_millis(220);
+
+fn card_radius(mode: SwitcherMode) -> f32 {
+    match mode {
+        SwitcherMode::AltTab => CARD_RADIUS,
+        SwitcherMode::TaskView => TV_CARD_RADIUS,
+    }
+}
+
+fn title_font_size(mode: SwitcherMode, factor: f32) -> f32 {
+    match mode {
+        SwitcherMode::AltTab => (12.0 * factor).max(10.0),
+        SwitcherMode::TaskView => (13.0 * factor).max(11.0),
+    }
+}
+
+/// Backdrop fill painted over Task View (issue 4151).
+/// With "Glass behind the switcher" off (issue 1874), paints the same solid opaque panel as Alt+Tab.
+/// Otherwise stays below 0.72 alpha (HyperGlass, Windows 11 Acrylic, or plain transparency)
+/// so Task View never paints an opaque wall over the desktop.
+fn task_view_backdrop_fill(dark: bool, glass_setting: bool, on_glass: bool, has_acrylic: bool) -> Hsla {
+    if !glass_setting {
+        return with_alpha(glass_watch::panel_fill(dark, true), 1.0);
+    }
+    let (base, alpha) = match (dark, on_glass, has_acrylic) {
+        (true, true, _) => (0x101216, 0.32),
+        (false, true, _) => (0xF2F3F6, 0.42),
+        (true, false, true) => (0x101216, 0.50),
+        (false, false, true) => (0xF2F3F6, 0.56),
+        (true, false, false) => (0x101216, 0.62),
+        (false, false, false) => (0xF2F3F6, 0.64),
+    };
+    with_alpha(rgb(base).into(), alpha)
+}
 
 fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
     c.a = a;
@@ -689,18 +845,43 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
 impl Render for SwitcherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = if self.dark { ThemePalette::dark() } else { ThemePalette::light() };
-        // with the glass off (issue 1874) the plain fill is the whole panel, so it is opaque, not the see-through fallback
-        let fill = if self.glass {
-            glass_watch::panel_fill(self.dark, !self.on_glass())
-        } else {
-            with_alpha(glass_watch::panel_fill(self.dark, true), 1.0)
+        // with the glass off (issue 1874) both Alt+Tab and Task View paint a solid opaque panel; with glass on,
+        // Task View keeps a translucent scrim over HyperGlass, Windows 11 Acrylic, or plain transparency (issue 4151)
+        let fill = match self.mode {
+            SwitcherMode::AltTab => {
+                if self.glass {
+                    glass_watch::panel_fill(self.dark, !self.on_glass())
+                } else {
+                    with_alpha(glass_watch::panel_fill(self.dark, true), 1.0)
+                }
+            }
+            SwitcherMode::TaskView => {
+                let glass_failed = self.glass && self.popup.as_ref().is_some_and(|g| g.done());
+                if glass_failed {
+                    self.opening = false;
+                    if self.popup.is_some() {
+                        // Drop PopupGlass and its watch task immediately so `set_liquid_popup` is cleared when HyperGlass gives up (issue 4151).
+                        self.popup = None;
+                        self._watch = None;
+                    }
+                    if !self.acrylic && crate::settings::materials_available() {
+                        // Transparent enables an accent gradient policy that Blurred does not clear: reset via Opaque first (issue 4151).
+                        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                        rf_win::window::set_square_no_border(self.hwnd);
+                        self.acrylic = true;
+                    }
+                }
+                task_view_backdrop_fill(self.dark, self.glass, self.on_glass(), self.acrylic)
+            }
         };
         let scale = self.layout.scale;
         let lg = move |v: i32| px(v as f32 / scale);
         let wash = if self.dark { with_alpha(rgb(0xFFFFFF).into(), 0.07) } else { with_alpha(rgb(0x000000).into(), 0.06) };
         let letterbox = if self.dark { with_alpha(rgb(0x000000).into(), 0.28) } else { with_alpha(rgb(0x000000).into(), 0.10) };
         let selected = self.session.selected();
-        let font = (12.0 * self.layout.factor).max(10.0);
+        let radius = card_radius(self.mode);
+        let font = title_font_size(self.mode, self.layout.factor);
 
         let mut root = div()
             .id("switcher")
@@ -711,9 +892,26 @@ impl Render for SwitcherView {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .key_context("Switcher")
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.key_down(ev, cx)));
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.key_down(ev, cx)))
+            .when(self.mode == SwitcherMode::TaskView, |d| {
+                d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.canvas_dismiss.on_canvas_left_down(this.closing, fluent_menu::is_open_for(this.wid, cx), Instant::now());
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
+                }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, cx| {
+                    this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
+                }))
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    if this.canvas_dismiss.on_canvas_click(this.closing, fluent_menu::is_open_for(this.wid, cx), is_primary_mouse_click(ev)) {
+                        this.finish(Closing::Cancelled, cx);
+                    }
+                }))
+            });
 
         if self.session.is_empty() {
+            self.mark(window);
             return root
                 .flex()
                 .items_center()
@@ -732,13 +930,13 @@ impl Render for SwitcherView {
                     .top(px(t / scale))
                     .w(px((r - l) / scale))
                     .h(px((b - t) / scale))
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(px(radius))
                     .bg(with_alpha(theme.accent, 0.22))
                     .border_2()
                     .border_color(theme.accent),
             );
         }
-        for (i, item) in self.session.items().iter().enumerate() {
+        for (i, item) in self.session.items().iter().enumerate().take(self.layout.visible) {
             let card = self.layout.card(i);
             let pic = self.layout.picture(i);
             let label = self.layout.label(i);
@@ -790,7 +988,10 @@ impl Render for SwitcherView {
                         .hover(|s| s.bg(theme.danger).text_color(gpui::white()))
                         .child(rf_ui::Icon::new(L::X).size(lg((icon_side * 7 / 10).max(8))))
                         // (the card's own click chooses the window: the press and the click end here)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
+                            cx.stop_propagation();
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.close_card(i, cx);
@@ -803,7 +1004,7 @@ impl Render for SwitcherView {
                     .top(lg(card.top))
                     .w(lg(card.width()))
                     .h(lg(card.height()))
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(px(radius))
                     .bg(if is_selected { transparent_black() } else { wash })
                     .group("switcher-card")
                     // by default the pointer only lights a card up; the selection is the keys' (Discord, 2026-12-06: "while switching it
@@ -811,10 +1012,22 @@ impl Render for SwitcherView {
                     // card under the pointer becomes the selection (Discord, 2026-12-07: pointing at a card and letting go of Alt).
                     .when(!is_selected, |d| d.hover(|s| s.bg(with_alpha(theme.accent, 0.10))))
                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(i, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
+                        cx.stop_propagation();
+                    }))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(i, cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_card(i, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.click(i, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
+                        this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
+                        cx.stop_propagation();
+                        this.close_card(i, cx);
+                    }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.canvas_dismiss.cancel(fluent_menu::is_open_for(this.wid, cx));
                         cx.stop_propagation();
                         this.right_click(i, ev.position, window, cx);
                     }))
@@ -823,7 +1036,7 @@ impl Render for SwitcherView {
                     // (the ring is a layer of its own: a border on the card would move its children, and the live pictures sit at
                     // the layout's positions)
                     .when(is_selected && ring > 0.0, |d| {
-                        d.child(div().absolute().top_0().left_0().size_full().rounded(px(CARD_RADIUS)).border_2().border_color(with_alpha(theme.accent, 0.8 * ring)))
+                        d.child(div().absolute().top_0().left_0().size_full().rounded(px(radius)).border_2().border_color(with_alpha(theme.accent, 0.8 * ring)))
                     }),
             );
         }
@@ -837,7 +1050,11 @@ mod tests {
     use rf_win::dock::winmove::Screen;
     use rf_win::switcher::chord::{Dir, Effect, Scope};
 
-    use super::{CardMenuRow, MenuChordAction, card_menu_plan, effect_while_menu_open, should_dismiss_on_deactivation};
+    use super::{
+        CanvasDismiss, CardMenuRow, MENU_DISMISS_PRESS_GRACE, MENU_DISMISS_TAP_GRACE, MenuChordAction, SwitcherMode,
+        card_menu_plan, effect_while_menu_open, layout_for, should_close_when_empty, should_dismiss_canvas_click,
+        should_dismiss_on_deactivation, task_view_backdrop_fill,
+    };
 
     #[test]
     fn card_menu_lists_monitors_only_with_two_or_more_and_marks_current() {
@@ -884,6 +1101,114 @@ mod tests {
         assert!(should_dismiss_on_deactivation(false, true, false));
         assert!(!should_dismiss_on_deactivation(false, false, false));
         assert!(!should_dismiss_on_deactivation(false, true, true));
+    }
+
+    #[test]
+    fn alt_tab_uses_a_compact_panel_while_task_view_fills_the_work_area() {
+        let work = Rect::new(0, 0, 1920, 1032);
+        let alt = layout_for(SwitcherMode::AltTab, 4, work, 1.0);
+        let tv = layout_for(SwitcherMode::TaskView, 4, work, 1.0);
+        assert_ne!(alt.window, work, "Alt+Tab stays a compact floating panel");
+        assert_eq!(tv.window, work, "Task View fills the monitor work area");
+        assert!(tv.card(0).width() > alt.card(0).width(), "Task View cards are wider than Alt+Tab cards");
+    }
+
+    #[test]
+    fn task_view_stays_open_when_empty_while_alt_tab_closes() {
+        assert!(should_close_when_empty(SwitcherMode::AltTab), "Alt+Tab closes when its last card is closed");
+        assert!(!should_close_when_empty(SwitcherMode::TaskView), "Task View stays open to show its empty state");
+    }
+
+    #[test]
+    fn task_view_canvas_dismisses_only_on_an_armed_left_mouse_click() {
+        assert!(should_dismiss_canvas_click(true, false, false, true), "armed left mouse click dismisses Task View");
+        assert!(!should_dismiss_canvas_click(false, false, false, true), "unarmed click does not dismiss");
+        assert!(!should_dismiss_canvas_click(true, true, false, true), "open context menu blocks canvas dismiss");
+        assert!(!should_dismiss_canvas_click(true, false, true, true), "already closing does not re-dismiss");
+        assert!(!should_dismiss_canvas_click(true, false, false, false), "Space or non-left click does not dismiss");
+    }
+
+    #[test]
+    fn clicking_task_view_canvas_to_close_a_card_menu_keeps_task_view_open_while_a_later_click_dismisses_it() {
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        // Case A: menu open -> left click on empty canvas reactivates Task View with button held
+        let mut d = CanvasDismiss::default();
+        d.on_menu_opened();
+        d.on_window_activated(false, true, t0);
+        d.on_canvas_left_down(false, false, t0 + Duration::from_millis(5));
+        assert!(!d.on_canvas_click(false, false, true), "click that closed the card menu must not dismiss Task View");
+        // Next intentional click dismisses Task View
+        d.on_canvas_left_down(false, false, t0 + Duration::from_millis(300));
+        assert!(d.on_canvas_click(false, false, true), "next left click on empty canvas dismisses Task View");
+
+        // Case A2: fast trackpad tap whose button released before WM_ACTIVATE still stays open
+        let mut tap = CanvasDismiss::default();
+        tap.on_menu_opened();
+        tap.on_window_activated(false, false, t0);
+        tap.on_canvas_left_down(false, false, t0 + Duration::from_millis(2));
+        assert!(!tap.on_canvas_click(false, false, true), "immediate tap right after menu close must not dismiss Task View");
+
+        // Case B: Escape or menu action reactivates Task View with no button down -> later click dismisses Task View
+        let mut esc = CanvasDismiss::default();
+        esc.on_menu_opened();
+        esc.on_window_activated(false, false, t0);
+        esc.on_canvas_left_down(false, false, t0 + MENU_DISMISS_TAP_GRACE + Duration::from_millis(20));
+        assert!(esc.on_canvas_click(false, false, true), "first click after Escape or menu action dismisses Task View");
+
+        // Case C: right or middle click closes the card menu (cancels suppression), then a left click dismisses Task View
+        let mut right_dismiss = CanvasDismiss::default();
+        right_dismiss.on_menu_opened();
+        right_dismiss.on_window_activated(false, true, t0);
+        right_dismiss.cancel(false);
+        right_dismiss.on_canvas_left_down(false, false, t0 + Duration::from_millis(20));
+        assert!(right_dismiss.on_canvas_click(false, false, true), "left click after right/middle-click menu dismiss closes Task View");
+
+        // Even without a canvas mouse-down event, held-button suppression expires cleanly after MENU_DISMISS_PRESS_GRACE
+        let mut bounded = CanvasDismiss::default();
+        bounded.on_menu_opened();
+        bounded.on_window_activated(false, true, t0);
+        bounded.on_canvas_left_down(false, false, t0 + MENU_DISMISS_PRESS_GRACE + Duration::from_millis(20));
+        assert!(bounded.on_canvas_click(false, false, true), "suppression expires so a later left click dismisses Task View");
+
+        // In-window menu closing without window reactivation clears stale menu_open on cancel or first click
+        let mut in_window = CanvasDismiss::default();
+        in_window.on_menu_opened();
+        in_window.cancel(false);
+        in_window.on_canvas_left_down(false, false, t0 + Duration::from_millis(50));
+        assert!(in_window.on_canvas_click(false, false, true), "clearing stale menu_open after an in-window menu lets a left click dismiss Task View");
+
+        // Drag off-window then cancel clears stale armed state
+        let mut stale = CanvasDismiss::default();
+        stale.on_canvas_left_down(false, false, t0);
+        stale.cancel(false);
+        assert!(!stale.on_canvas_click(false, false, true), "cancelled press does not dismiss Task View");
+    }
+
+    #[test]
+    fn task_view_backdrop_obeys_glass_setting_and_stays_translucent_when_enabled() {
+        for dark in [true, false] {
+            for on_glass in [true, false] {
+                for has_acrylic in [true, false] {
+                    let opaque = task_view_backdrop_fill(dark, false, on_glass, has_acrylic);
+                    assert_eq!(
+                        opaque.a, 1.0,
+                        "with glass setting off Task View paints a solid opaque panel (dark={dark}, on_glass={on_glass}, has_acrylic={has_acrylic})"
+                    );
+                    let fill = task_view_backdrop_fill(dark, true, on_glass, has_acrylic);
+                    assert!(
+                        fill.a > 0.0 && fill.a < 0.72,
+                        "with glass setting on Task View backdrop stays translucent (dark={dark}, on_glass={on_glass}, has_acrylic={has_acrylic}): alpha={}",
+                        fill.a
+                    );
+                }
+            }
+            let glass = task_view_backdrop_fill(dark, true, true, false);
+            let acrylic = task_view_backdrop_fill(dark, true, false, true);
+            let plain = task_view_backdrop_fill(dark, true, false, false);
+            assert!(glass.a < acrylic.a && acrylic.a < plain.a, "scrim deepens smoothly as blur falls back");
+        }
     }
 }
 

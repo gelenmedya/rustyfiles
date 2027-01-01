@@ -550,6 +550,7 @@ impl Actions for GpuiActions<'_> {
     fn open_switcher(&mut self, scope: Scope, backwards: bool, seq: u16) -> bool {
         let shared = self.shared.clone();
         let req = OpenRequest {
+            mode: switcher::SwitcherMode::AltTab,
             scope,
             backwards,
             hooked: true,

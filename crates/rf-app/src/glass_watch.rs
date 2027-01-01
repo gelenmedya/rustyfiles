@@ -190,6 +190,13 @@ impl PopupGlass {
         Self::flat_or(hwnd, || Self::start_panel(hwnd, dark))
     }
 
+    /// [`start_dock_panel`](Self::start_dock_panel) for a full-work-area overlay such as Task View (issue 4151):
+    /// square corners (`radius_px = 0`) and no system rounding so monitor edges stay flush.
+    pub fn start_dock_panel_square(hwnd: isize, dark: bool) -> PopupGlass {
+        let opts = rf_win::glass::GlassOptions { dark, radius_px: Some(0.0), cut_corners: false, shape: None, shadow: None, notch_ear: None };
+        Self::flat_or(hwnd, || Self::start_with_options(hwnd, dark, false, Some(opts)))
+    }
+
     /// [`start_panel_thin_rim`](Self::start_panel_thin_rim) for a popup of the dock, see [`start_dock_panel`](Self::start_dock_panel).
     pub fn start_dock_panel_thin_rim(hwnd: isize, dark: bool, rim_cap: f32) -> PopupGlass {
         Self::round_first(hwnd);

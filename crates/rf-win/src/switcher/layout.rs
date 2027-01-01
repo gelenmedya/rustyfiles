@@ -30,13 +30,24 @@ pub const MAX_HEIGHT_SHARE: f32 = 0.80;
 pub const MIN_FACTOR: f32 = 0.5;
 const FACTOR_STEP: f32 = 0.05;
 
+/// Task View card and spacing sizes (logical px at full size, issue 4151).
+pub const TV_CARD_W: f32 = 432.0;
+pub const TV_CARD_H: f32 = 308.0;
+pub const TV_INSET: f32 = 12.0;
+pub const TV_TITLE_H: f32 = 30.0;
+pub const TV_THUMB_H: f32 = 246.0;
+pub const TV_GAP: f32 = 18.0;
+pub const TV_PAD_X: f32 = 48.0;
+pub const TV_PAD_Y: f32 = 36.0;
+pub const TV_MIN_FACTOR: f32 = 0.40;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// Where the panel's client area goes, device px, screen coordinates, centred in the work area.
+    /// Where the panel's client area goes, device px, screen coordinates.
     pub window: Rect,
     pub cols: usize,
     pub rows: usize,
-    /// The cards shown (all of them unless even half size does not fit).
+    /// The cards shown (all of them unless even the minimum card size does not fit).
     pub visible: usize,
     /// Card size relative to full size.
     pub factor: f32,
@@ -45,16 +56,25 @@ pub struct Layout {
     card_w: i32,
     card_h: i32,
     gap: i32,
-    pad: i32,
+    left_offset: i32,
+    top_offset: i32,
     inset: i32,
     thumb_h: i32,
     row_h: i32,
-    /// The number of cards in the last row (1..=cols).
+    /// The number of cards in the last row (1..=cols, or 0 when there are no cards).
     last_row: usize,
 }
 
 fn columns_for(n: usize, avail_w: f32, card_w: f32) -> usize {
     let fit = (((avail_w + GAP) / (card_w + GAP)).floor() as usize).clamp(1, n.max(1));
+    // even the rows out: the fewest columns that keep the same number of rows
+    let rows = n.div_ceil(fit).max(1);
+    n.div_ceil(rows).max(1)
+}
+
+fn columns_for_px(n: usize, avail_w: i32, card_w: i32, gap: i32) -> usize {
+    let step = (card_w + gap).max(1);
+    let fit = (((avail_w + gap) / step).max(1) as usize).clamp(1, n.max(1));
     // even the rows out: the fewest columns that keep the same number of rows
     let rows = n.div_ceil(fit).max(1);
     n.div_ceil(rows).max(1)
@@ -109,10 +129,117 @@ pub fn plan(n: usize, work: Rect, scale: f32) -> Layout {
         card_w,
         card_h,
         gap,
-        pad,
+        left_offset: pad,
+        top_offset: pad,
         inset: px(INSET * factor, scale),
         thumb_h: px(THUMB_H * factor, scale),
         row_h: px(ROW_H * factor, scale),
+        last_row,
+    }
+}
+
+/// Full-work-area layout for Task View (`Win+Tab`), with larger centred window cards (issue 4151).
+pub fn plan_task_view(n: usize, work: Rect, scale: f32) -> Layout {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let work_w_px = work.width().max(0);
+    let work_h_px = work.height().max(0);
+    let gap = px(TV_GAP, scale);
+    let pad_x = px(TV_PAD_X, scale);
+    let pad_y = px(TV_PAD_Y, scale);
+    if n == 0 || work_w_px == 0 || work_h_px == 0 {
+        return Layout {
+            window: work,
+            cols: 1,
+            rows: 0,
+            visible: 0,
+            factor: 1.0,
+            scale,
+            card_w: 0,
+            card_h: 0,
+            gap,
+            left_offset: pad_x,
+            top_offset: pad_y,
+            inset: px(TV_INSET, scale),
+            thumb_h: px(TV_THUMB_H, scale),
+            row_h: px(TV_TITLE_H, scale),
+            last_row: 0,
+        };
+    }
+    let max_grid_w = (work_w_px - 2 * pad_x).max(0);
+    let max_grid_h = (work_h_px - 2 * pad_y).max(0);
+    let width_of = |c: usize, cw: i32| c as i32 * cw + c.saturating_sub(1) as i32 * gap;
+    let height_of = |r: usize, ch: i32| r as i32 * ch + r.saturating_sub(1) as i32 * gap;
+    let mut factor = 1.0f32;
+    let (mut cols, mut rows, mut card_w, mut card_h);
+    loop {
+        // Test fit in rounded device pixels so a 1 px rounding step cannot drop a row below (issue 4151).
+        card_w = px(TV_CARD_W * factor, scale);
+        card_h = px(TV_CARD_H * factor, scale);
+        cols = columns_for_px(n, max_grid_w, card_w, gap);
+        rows = n.div_ceil(cols);
+        if (height_of(rows, card_h) <= max_grid_h && width_of(cols, card_w) <= max_grid_w) || factor <= TV_MIN_FACTOR + 1e-4 {
+            break;
+        }
+        factor = (factor - FACTOR_STEP).max(TV_MIN_FACTOR);
+    }
+    let mut visible = n;
+    if height_of(rows, card_h) > max_grid_h {
+        let mut r = rows;
+        while r > 1 && height_of(r, card_h) > max_grid_h {
+            r -= 1;
+        }
+        rows = r;
+        visible = (rows * cols).min(n);
+    }
+    // On very small work areas, shrink below TV_MIN_FACTOR so cards stay inside the monitor.
+    let mut grid_w = cols as i32 * card_w + cols.saturating_sub(1) as i32 * gap;
+    let mut grid_h = height_of(rows, card_h);
+    if grid_h > work_h_px || grid_w > work_w_px {
+        if rows > 1 && grid_h > work_h_px {
+            rows = 1;
+            visible = cols.min(n);
+        }
+        let max_cw = ((work_w_px - cols.saturating_sub(1) as i32 * gap) / cols as i32).max(0);
+        let max_ch = ((work_h_px - rows.saturating_sub(1) as i32 * gap) / rows as i32).max(0);
+        let fit_w = if card_w > 0 { max_cw as f32 / card_w as f32 } else { 0.0 };
+        let fit_h = if card_h > 0 { max_ch as f32 / card_h as f32 } else { 0.0 };
+        let clamp = fit_w.min(fit_h).clamp(0.0, 1.0);
+        if max_cw == 0 || max_ch == 0 {
+            cols = 1;
+            rows = 0;
+            visible = 0;
+            card_w = 0;
+            card_h = 0;
+        } else {
+            factor *= clamp;
+            card_w = px(TV_CARD_W * factor, scale).min(max_cw);
+            card_h = px(TV_CARD_H * factor, scale).min(max_ch);
+        }
+        grid_w = cols as i32 * card_w + cols.saturating_sub(1) as i32 * gap;
+        grid_h = height_of(rows, card_h);
+    }
+    let last_row = if rows == 0 { 0 } else { visible - (rows - 1) * cols };
+    let left_offset = ((work_w_px - grid_w) / 2).max(0);
+    let top_offset = ((work_h_px - grid_h) / 2).max(0);
+    let inset = px(TV_INSET * factor, scale).min(card_h / 4).min(card_w / 4);
+    let row_h = px(TV_TITLE_H * factor, scale).min((card_h - 2 * inset).max(0));
+    let thumb_gap = px(6.0 * factor, scale);
+    let thumb_h = px(TV_THUMB_H * factor, scale).min((card_h - 2 * inset - row_h - thumb_gap).max(0));
+    Layout {
+        window: work,
+        cols,
+        rows,
+        visible,
+        factor,
+        scale,
+        card_w,
+        card_h,
+        gap,
+        left_offset,
+        top_offset,
+        inset,
+        thumb_h,
+        row_h,
         last_row,
     }
 }
@@ -124,8 +251,8 @@ impl Layout {
         let in_row = if row + 1 == self.rows { self.last_row } else { self.cols };
         // a row that is not full is centred
         let shift = (self.cols - in_row) as i32 * (self.card_w + self.gap) / 2;
-        let x = self.pad + shift + col as i32 * (self.card_w + self.gap);
-        let y = self.pad + row as i32 * (self.card_h + self.gap);
+        let x = self.left_offset + shift + col as i32 * (self.card_w + self.gap);
+        let y = self.top_offset + row as i32 * (self.card_h + self.gap);
         Rect::from_xywh(x, y, self.card_w, self.card_h)
     }
 
@@ -327,5 +454,145 @@ mod tests {
         assert_eq!((r.left + r.right) / 2, (b.left + b.right) / 2);
         // nothing known: the whole box
         assert_eq!(fit_picture((0, 0), b), b);
+    }
+
+    #[test]
+    fn task_view_fills_the_work_area_with_larger_cards_than_alt_tab() {
+        let alt = plan(4, FHD, 1.0);
+        let tv = plan_task_view(4, FHD, 1.0);
+        assert_eq!(tv.window, FHD, "Task View covers the full work area");
+        assert!(tv.window.width() > alt.window.width(), "Task View is wider than Alt+Tab");
+        assert!(tv.window.height() > alt.window.height(), "Task View is taller than Alt+Tab");
+        assert_eq!((tv.card(0).width(), tv.card(0).height()), (432, 308), "Task View cards open at 432x308");
+        assert!(tv.card(0).width() > alt.card(0).width(), "Task View cards are wider than Alt+Tab cards");
+        assert!(tv.card(0).height() > alt.card(0).height(), "Task View cards are taller than Alt+Tab cards");
+        // Alt+Tab geometry is unchanged
+        assert_eq!((alt.card(0).width(), alt.card(0).height()), (224, 176), "Alt+Tab card size stays 224x176");
+    }
+
+    #[test]
+    fn task_view_with_no_windows_keeps_the_work_area_and_shows_zero_cards() {
+        let l = plan_task_view(0, FHD, 1.0);
+        assert_eq!(l.window, FHD, "empty Task View still fills the work area");
+        assert_eq!((l.visible, l.rows, l.cols), (0, 0, 1), "empty Task View lays out zero cards");
+        assert_eq!(l.card_at(100, 100), None, "empty Task View has no card hit target");
+    }
+
+    #[test]
+    fn task_view_cards_fit_without_overlap_across_common_monitors_and_hidpi() {
+        let cases = [
+            (Rect::new(0, 0, 3440, 1440), 1.0),
+            (Rect::new(0, 0, 1920, 1080), 1.0),
+            (Rect::new(0, 0, 1366, 768), 1.0),
+            (Rect::new(0, 0, 1280, 720), 1.0),
+            (Rect::new(0, 0, 2880, 1620), 1.5),
+            (Rect::new(0, 0, 3840, 2160), 2.0),
+            (Rect::new(0, 0, 1920, 1080), 2.0),
+        ];
+        for (work, scale) in cases {
+            let client = Rect::new(0, 0, work.width(), work.height());
+            for n in [1, 4, 8, 12, 40] {
+                let l = plan_task_view(n, work, scale);
+                assert_eq!(l.window, work, "window covers work area for {work:?} at {scale}x");
+                assert!(l.visible > 0 && l.visible <= n, "at least one card fits for n={n} on {work:?} at {scale}x");
+                for i in 0..l.visible {
+                    let a = l.card(i);
+                    assert!(client.covers(&a), "card {i} of {n} stays inside {work:?} at {scale}x: {a:?}");
+                    assert!(a.covers(&l.picture(i)) && a.covers(&l.label(i)), "card {i} contents stay inside card: {a:?}");
+                    assert!(l.label(i).bottom <= l.picture(i).top, "title row stays above picture on card {i}");
+                    for j in i + 1..l.visible {
+                        let b = l.card(j);
+                        let apart = a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+                        assert!(apart, "cards {i} and {j} of {n} on {work:?} at {scale}x do not overlap: {a:?} vs {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn task_view_centres_cards_at_150_percent_and_with_a_negative_origin() {
+        let work = Rect::new(-2880, -200, 0, 1348);
+        let l = plan_task_view(3, work, 1.5);
+        assert_eq!(l.window, work, "negative-origin monitor work area is preserved");
+        assert_eq!((l.card(0).width(), l.card(0).height()), (648, 462), "432x308 scales once by 1.5");
+        let left_space = l.card(0).left;
+        let right_space = work.width() - l.card(2).right;
+        assert!((left_space - right_space).abs() <= 1, "cards are centred horizontally: {left_space} vs {right_space}");
+        let top_space = l.card(0).top;
+        let bottom_space = work.height() - l.card(0).bottom;
+        assert!((top_space - bottom_space).abs() <= 1, "cards are centred vertically: {top_space} vs {bottom_space}");
+    }
+
+    #[test]
+    fn task_view_handles_tiny_and_inverted_work_areas_without_overflow() {
+        let tiny = Rect::new(0, 0, 200, 120);
+        let l = plan_task_view(4, tiny, 1.0);
+        let client = Rect::new(0, 0, tiny.width(), tiny.height());
+        for i in 0..l.visible {
+            let c = l.card(i);
+            assert!(client.covers(&c), "card {i} stays inside tiny work area: {c:?}");
+            assert!(c.covers(&l.picture(i)) && c.covers(&l.label(i)), "card {i} contents stay inside tiny card");
+        }
+
+        let inverted = Rect::new(200, 200, 100, 50);
+        let inv = plan_task_view(3, inverted, 1.0);
+        assert_eq!((inv.visible, inv.rows), (0, 0), "inverted work area lays out zero cards");
+        assert_eq!(inv.card_at(0, 0), None, "inverted work area has no card hit target");
+    }
+
+    #[test]
+    fn task_view_does_not_drop_a_row_from_one_pixel_rounding_at_125_percent() {
+        let work = Rect::new(0, 0, 1600, 828);
+        let l = plan_task_view(9, work, 1.25);
+        assert_eq!(l.visible, 9, "all 9 cards fit on 1600x828 at 125% without dropping a row");
+        let client = Rect::new(0, 0, work.width(), work.height());
+        for i in 0..l.visible {
+            let a = l.card(i);
+            assert!(client.covers(&a), "card {i} stays inside 1600x828: {a:?}");
+            for j in i + 1..l.visible {
+                let b = l.card(j);
+                let apart = a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+                assert!(apart, "cards {i} and {j} do not overlap: {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn task_view_shows_all_cards_whenever_scaling_stops_above_minimum_factor() {
+        let works = [
+            Rect::new(0, 0, 1280, 720),
+            Rect::new(0, 0, 1366, 768),
+            Rect::new(0, 0, 1600, 828),
+            Rect::new(0, 0, 1600, 900),
+            Rect::new(0, 0, 1920, 1032),
+            Rect::new(0, 0, 1920, 1080),
+            Rect::new(0, 0, 2560, 1392),
+            Rect::new(0, 0, 3440, 1400),
+        ];
+        for work in works {
+            let client = Rect::new(0, 0, work.width(), work.height());
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for n in 1..=20 {
+                    let l = plan_task_view(n, work, scale);
+                    if l.factor > TV_MIN_FACTOR + 1e-4 {
+                        assert_eq!(
+                            l.visible, n,
+                            "stopping above minimum factor keeps all {n} cards visible on {work:?} at {scale}x (factor={})",
+                            l.factor
+                        );
+                    }
+                    for i in 0..l.visible {
+                        let a = l.card(i);
+                        assert!(client.covers(&a), "card {i} of {n} stays inside {work:?} at {scale}x: {a:?}");
+                        for j in i + 1..l.visible {
+                            let b = l.card(j);
+                            let apart = a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+                            assert!(apart, "cards {i} and {j} of {n} on {work:?} at {scale}x do not overlap: {a:?} vs {b:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -196,6 +196,22 @@ pub fn set_no_system_frame(hwnd: isize) {
     set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
 }
 
+/// Removes Windows 11's rounded corners and border line while keeping DWM non-client rendering enabled,
+/// so system backdrops such as Acrylic keep compositing on full-work-area overlays like Task View (issue 4151).
+pub fn set_square_no_border(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMNCRP_USEWINDOWSTYLE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    let h = HWND(hwnd as *mut _);
+    let set = |attr, value: u32| unsafe {
+        let _ = DwmSetWindowAttribute(h, attr, &value as *const u32 as _, std::mem::size_of::<u32>() as u32);
+    };
+    set(DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0 as u32);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+    set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+}
+
 /// The colour of the thin border Windows 11 draws around this window, as a COLORREF (0x00BBGGRR).
 pub fn set_border_color(hwnd: isize, colorref: u32) {
     use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
