@@ -242,8 +242,8 @@ pub struct SidebarTree {
     selected_in_view: bool,
     /// The window is an Open / Save dialog: a click goes to the folder there, whatever `sidebar_in_new_tab` says.
     in_dialog: bool,
-    /// The tree of one pinned folder (`sidebar_pins_tree`): its only root. The pin's own row in the sidebar stands for the root, so the
-    /// root's row is not drawn here (it is a row of no height, see `taller_rows`).
+    /// The tree of one pinned folder (`sidebar_pins_tree`) or one place of "Cloud and Linux" or "Network": its only root. The place's own row
+    /// in the sidebar stands for the root, so the root's row is not drawn here (it is a row of no height, see `taller_rows`).
     pin: Option<PathBuf>,
     /// The user's profile folder, asked once (the first root).
     home: Option<PathBuf>,
@@ -287,6 +287,8 @@ pub struct Holder {
     sub: Option<gpui::Subscription>,
     /// The pinned folders' own trees (`sidebar_pins_tree`), by the folder's key.
     pins: HashMap<String, (Entity<SidebarTree>, gpui::Subscription)>,
+    /// The trees of the places in the "Cloud and Linux" and "Network" sections while the folder tree is on, by the place's key.
+    sections: HashMap<String, (Entity<SidebarTree>, gpui::Subscription)>,
     /// Which tree the open folder is shown in, as one folder can be in several (a pinned Documents that lies in a pinned OneDrive).
     held: Option<Held>,
     /// The folder last clicked in a tree.
@@ -308,6 +310,8 @@ enum Held {
     Folders,
     /// The tree of the pinned folder with this key.
     Pin(String),
+    /// The tree of the place in "Cloud and Linux" or "Network" with this key: a folder was clicked in it.
+    Section(String),
 }
 
 /// Which tree shows the open folder `cur`. The one that had it keeps it while the folder is in there, so that a click in one tree
@@ -320,9 +324,23 @@ fn holder_of(held: Option<&Held>, clicked: Option<&str>, pins: &[String], cur: &
     match held {
         Some(Held::Folders) => return Some(Held::Folders),
         Some(Held::Pin(k)) if pins.contains(k) && is_under(k, cur) => return Some(Held::Pin(k.clone())),
+        Some(Held::Section(k)) if is_under(k, cur) => return Some(Held::Section(k.clone())),
         _ => {}
     }
     pins.iter().filter(|p| is_under(p, cur)).max_by_key(|p| p.len()).map(|p| Held::Pin(p.clone()))
+}
+
+/// Which of the `places` of "Cloud and Linux" and "Network" shows the open folder `cur` in its tree. A click in a place's tree keeps the folder there. In any
+/// other way it is the closest place's only where the Folders section can't show it (`in_folders`), as a WSL distribution: OneDrive's
+/// folder is mostly in the user's own, which is a root there. The place itself is its own row in the sidebar.
+fn section_holder<'a>(held: Option<&Held>, places: &'a [String], cur: &str, in_folders: bool) -> Option<&'a String> {
+    let mut has = places.iter().filter(|k| k.as_str() != cur && is_under(k, cur));
+    if let Some(Held::Section(h)) = held
+        && let Some(k) = has.clone().find(|k| *k == h)
+    {
+        return Some(k);
+    }
+    if in_folders { None } else { has.by_ref().max_by_key(|k| k.len()) }
 }
 
 impl Holder {
@@ -371,9 +389,9 @@ impl Holder {
         }
     }
 
-    /// Every tree of the window: the Folders section's and the pinned folders'.
+    /// Every tree of the window: the Folders section's, the pinned folders' and those of "Cloud and Linux" and "Network".
     pub(super) fn views(&self) -> Vec<Entity<SidebarTree>> {
-        self.view.iter().cloned().chain(self.pins.values().map(|(v, _)| v.clone())).collect()
+        self.view.iter().cloned().chain(self.pins.values().chain(self.sections.values()).map(|(v, _)| v.clone())).collect()
     }
 }
 
@@ -1623,6 +1641,7 @@ impl Workspace {
     /// Makes the tree when the setting is on (and drops it when it goes off). Called once per frame before the sidebar is built.
     pub(super) fn ensure_side_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_pin_trees(window, cx);
+        self.ensure_section_trees(window, cx);
         let on = cx.global::<crate::settings::Settings>().sidebar_tree;
         if !on {
             if self.side_tree.view.is_some() {
@@ -1683,6 +1702,85 @@ impl Workspace {
         }
     }
 
+    /// Makes a tree for each place in the "Cloud and Linux" and "Network" sections while the folder tree is on. A tree lists nothing
+    /// before it is opened, so a row neither starts a stopped WSL distribution (issue 2059) nor waits for a server. Folded or switched
+    /// off, a section lets go of its trees.
+    fn ensure_section_trees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        if !s.sidebar_tree {
+            self.side_tree.sections.clear();
+            return;
+        }
+        let open = |k: &str| !s.sidebar_section_folded(k) && !s.sidebar_hidden.iter().any(|h| h == k);
+        let places = self.places.read(cx);
+        let mut paths = Vec::new();
+        if open("cloud") {
+            paths.extend(super::visible_places(places.cloud.clone(), &s.hidden_places).into_iter().map(|c| c.path));
+        }
+        if open("network") {
+            // (a server itself has shares and no folders the tree can list)
+            paths.extend(places.network.iter().map(|(_, to)| to.clone()).filter(|to| to.is_absolute() && rf_win::network::server_root(to).is_none()));
+        }
+        let want: HashMap<String, PathBuf> = paths.into_iter().map(|p| (norm(&p), p)).collect();
+        self.side_tree.sections.retain(|k, _| want.contains_key(k));
+        let in_dialog = self.picker.is_some();
+        for (view, _) in self.side_tree.sections.values() {
+            if view.read(cx).in_dialog != in_dialog {
+                view.update(cx, |t, _| t.in_dialog = in_dialog);
+            }
+        }
+        for (key, path) in want {
+            if self.side_tree.sections.contains_key(&key) {
+                continue;
+            }
+            let (places, images, scroll) = (self.places.clone(), self.images.clone(), self.side_tree.scroll.clone());
+            let view = cx.new(|cx| SidebarTree::new(places, images, scroll, Some(path), cx));
+            let held = Held::Section(key.clone());
+            let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TreeEvent, window, cx| {
+                this.tree_clicked(held.clone(), ev);
+                this.on_tree_event(ev, window, cx)
+            });
+            self.side_tree.sections.insert(key, (view, sub));
+        }
+    }
+
+    /// Tells the trees of "Cloud and Linux" and "Network" the open folder before the rows are built. Whether it is shown in one of them, so that the
+    /// Folders section neither marks it nor opens its own branch to it.
+    pub(super) fn sync_section_trees(&mut self, cur: &Location, shown_elsewhere: bool, cx: &mut Context<Self>) -> bool {
+        let path = match cur {
+            Location::Path(p) if !rf_core::hyperdrive::is_cloud(p) => Some(p.clone()),
+            _ => None,
+        };
+        let cur_key = path.as_deref().map(norm);
+        if matches!(&self.side_tree.held, Some(Held::Section(k)) if !cur_key.as_deref().is_some_and(|c| is_under(k, c))) {
+            self.side_tree.held = None;
+        }
+        let keys: Vec<String> = self.side_tree.sections.keys().cloned().collect();
+        let holder = cur_key.as_deref().filter(|_| !shown_elsewhere).and_then(|c| {
+            let home = dirs::home_dir();
+            let mut roots = home.as_deref().into_iter().chain(self.places.read(cx).drives.iter().map(|d| d.root.as_path()));
+            let in_folders = !self.tree_folded(cx) && roots.any(|r| is_under(&norm(r), c));
+            section_holder(self.side_tree.held.as_ref(), &keys, c, in_folders)
+        });
+        let follow = cx.global::<crate::settings::Settings>().sidebar_tree_follow;
+        let scroll = self.side_tree.scroll_handle().clone();
+        let mut shown = false;
+        for key in &keys {
+            let view = self.side_tree.sections[key].0.clone();
+            let mine = holder == Some(key);
+            let lens = (mine && self.sidebar_lens && !self.sidebar_lens_claimed.get() && view.read(cx).has_selected_row()).then(|| {
+                self.sidebar_lens_claimed.set(true);
+                (crate::glass::key_of(cur), self.glass_hwnd)
+            });
+            view.update(cx, |t, cx| {
+                t.scroll = scroll.clone();
+                t.sync(path.as_deref(), false, !mine, lens, cx)
+            });
+            shown |= mine && (follow || view.read(cx).model.marked_row().is_some_and(|(_, own)| own));
+        }
+        shown
+    }
+
     fn tree_clicked(&mut self, held: Held, ev: &TreeEvent) {
         if let TreeEvent::Navigate(path) = ev {
             self.side_tree.held = Some(held);
@@ -1729,6 +1827,17 @@ impl Workspace {
     pub(super) fn pin_tree(&self, path: &Path, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
         let key = norm(path);
         let view = self.side_tree.pins.get(&key)?.0.clone();
+        Some(self.place_tree(view, key, row_h, p, cx))
+    }
+
+    /// The arrow of a row in "Cloud and Linux" or "Network", and the rows under it while it is open.
+    pub(super) fn section_tree(&self, path: &Path, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
+        let key = norm(path);
+        let view = self.side_tree.sections.get(&key)?.0.clone();
+        Some(self.place_tree(view, key, row_h, p, cx))
+    }
+
+    fn place_tree(&self, view: Entity<SidebarTree>, key: String, row_h: f32, p: &Palette, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let (open, can_open, slow) = view.read(cx).pin_state();
         if can_open && !open {
             view.update(cx, |t, cx| t.plain_folder(cx));
@@ -1761,7 +1870,7 @@ impl Workspace {
                     .child(Icon::new(if slow { L::LoaderCircle } else if open { L::ChevronDown } else { L::ChevronRight }).size(icon::XS).text_color(p.text_tertiary))
             })
             .into_any_element();
-        Some((arrow, open.then(|| view.into_any_element())))
+        (arrow, open.then(|| view.into_any_element()))
     }
 
     /// Whether the sidebar that is being built shows the tree (the setting is on; not the rail, but the sidebar that comes out of it
@@ -2081,6 +2190,23 @@ mod tests {
         assert_eq!(holder_of(Some(&Held::Folders), Some(job), &pins, job), Some(Held::Folders), "clicked in the Folders section");
         assert_eq!(holder_of(pin(docs).as_ref(), None, &pins, r"d:\other"), None, "in no pinned folder");
         assert_eq!(holder_of(None, None, &pins, r"c:\u\onedrive2\x"), None, "a name that only starts the same");
+    }
+
+    #[test]
+    fn a_section_places_tree_shows_what_the_folders_section_cannot_or_what_was_clicked_in_it() {
+        use super::{Held, section_holder, holder_of};
+        let clouds = [r"c:\u\onedrive".to_string(), r"\\wsl.localhost\ubuntu".to_string()];
+        let (onedrive, wsl) = (Some(&clouds[0]), Some(&clouds[1]));
+        assert_eq!(section_holder(None, &clouds, r"\\wsl.localhost\ubuntu\home", false), wsl);
+        assert_eq!(section_holder(None, &clouds, r"\\wsl.localhost\ubuntu", false), None, "the place is selected on its own row");
+        assert_eq!(section_holder(None, &clouds, r"\\wsl.localhost\debian\home", false), None);
+        assert_eq!(section_holder(None, &clouds, r"c:\u\onedrive\docs", true), None, "the Folders section shows it");
+        assert_eq!(section_holder(None, &clouds, r"c:\u\onedrive\docs", false), onedrive, "that section is folded");
+        let clicked = Held::Section(clouds[0].clone());
+        assert_eq!(section_holder(Some(&clicked), &clouds, r"c:\u\onedrive\docs", true), onedrive);
+        assert_eq!(section_holder(Some(&clicked), &clouds, r"c:\u\music", true), None, "gone to another folder");
+        // (a pinned folder around it does not take the click over)
+        assert_eq!(holder_of(Some(&clicked), None, &[r"c:\u".to_string()], r"c:\u\onedrive\docs"), Some(clicked));
     }
 
     /// Issue 3186: a tab that opens on Home scrolls the sidebar back to its top once, not at every frame, and only while the tree follows.

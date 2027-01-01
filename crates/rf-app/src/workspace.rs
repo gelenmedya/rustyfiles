@@ -11696,7 +11696,7 @@ impl Workspace {
         p: &Palette,
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + Styled + use<> {
         self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
     }
 
@@ -11758,7 +11758,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&str>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + Styled + use<> {
         let target2 = target.clone();
         let target3 = target.clone();
         let spring_to = target.clone();
@@ -12727,6 +12727,12 @@ impl Workspace {
                 col = col.child(row);
             }
         }
+        // (with the folder tree on, the places in "Cloud and Linux" and "Network" open in place too; not in the sidebar that comes out of
+        // the rail, where no icon may move, issue 5330)
+        let sections_tree = self.shows_tree(rail) && !rail_peek;
+        if sections_tree {
+            shown_elsewhere |= self.sync_section_trees(&cur, shown_elsewhere, cx);
+        }
         if !rail_peek {
             col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx);
         }
@@ -12916,13 +12922,16 @@ impl Workspace {
         if (!cloud.is_empty() || has_accounts) && shown("cloud") {
             col = col.child(self.sidebar_fold(header(t!("Bulut ve Linux")), t!("Bulut ve Linux"), "cloud", folded("cloud"), rail, p, cx));
         }
+        let cloud_shown: Vec<String> =
+            if shown("cloud") && !folded("cloud") { cloud.iter().map(|c| rf_core::navtree::norm(&c.path)).collect() } else { Vec::new() };
         if shown("cloud") && !folded("cloud") {
             for (i, c) in cloud.into_iter().enumerate() {
                 let loc = Location::Path(c.path.clone());
                 let active = cur == loc;
                 let names: &'static [&'static str] = if c.title.starts_with("WSL:") { &["utilities-terminal", "terminal"] } else { &["folder-cloud", "folder-remote"] };
+                let (arrow, branch) = if sections_tree { self.section_tree(&c.path, pin_row_h, p, cx) } else { None }.unzip();
                 // a sync root shows its provider's picture in the Windows look
-                col = col.child(self.sidebar_item_with_shell_icon(
+                let row = self.sidebar_item_with_shell_icon(
                     ("sb-cloud", i).into(),
                     c.icon,
                     p.accent,
@@ -12935,7 +12944,11 @@ impl Workspace {
                     cx,
                     names,
                     c.shell_icon.as_deref(),
-                ));
+                )
+                // (room for the arrow, and the name as close to the icon, as in the folder tree)
+                .when(arrow.is_some(), |row| row.pl(px(28.)).gap(px(4.)));
+                col = col.child(div().id(("sb-cloud-wrap", i)).relative().flex_shrink_0().child(row).children(arrow));
+                col = col.children(branch.flatten().map(|b| div().id(("sb-cloud-tree", i)).w_full().flex_shrink_0().child(b)));
             }
             #[cfg(windows)]
             if has_accounts {
@@ -13000,9 +13013,16 @@ impl Workspace {
             let active = cur == net;
             col = col.child(self.sidebar_item("sb-net-all".into(), L::Network, p.text_secondary, t!("Ağ").to_string(), net, active, false, None, p, cx, &["network-workgroup", "network-server", "folder-remote"]));
             for (i, (name, target)) in network.into_iter().enumerate() {
-                let loc = Location::Path(target);
+                let target_key = rf_core::navtree::norm(&target);
+                let loc = Location::Path(target.clone());
                 let active = cur == loc;
-                col = col.child(self.sidebar_item(("sb-net", i).into(), L::Network, p.text_secondary, name, loc, active, false, None, p, cx, &["folder-network", "folder-remote", "network-server"]));
+                // (a place that is in "Cloud and Linux" too opens there: one tree can't be drawn twice)
+                let (arrow, branch) = if sections_tree && !cloud_shown.contains(&target_key) { self.section_tree(&target, pin_row_h, p, cx) } else { None }.unzip();
+                let row = self
+                    .sidebar_item(("sb-net", i).into(), L::Network, p.text_secondary, name, loc, active, false, None, p, cx, &["folder-network", "folder-remote", "network-server"])
+                    .when(arrow.is_some(), |row| row.pl(px(28.)).gap(px(4.)));
+                col = col.child(div().id(("sb-net-wrap", i)).relative().flex_shrink_0().child(row).children(arrow));
+                col = col.children(branch.flatten().map(|b| div().id(("sb-net-tree", i)).w_full().flex_shrink_0().child(b)));
             }
             col = col.children(net_drive_rows);
         }
