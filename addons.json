@@ -1741,6 +1741,33 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.5.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.5.1/Guide.png"
       ]
+    },
+    {
+      "id": "rustmpc",
+      "name": "RustMPC",
+      "version": "0.3.2",
+      "license": "MIT",
+      "by": "community",
+      "author": "haryx5-ux",
+      "experimental": true,
+      "source": "https://github.com/haryx5-ux/rustmpc",
+      "files": {
+        "x64": {
+          "url": "https://github.com/haryx5-ux/rustmpc/releases/download/v0.3.2/rustmpc-0.3.2-x64.zip",
+          "sha256": "2b4f8d3624cc16c685947f756667f9745e00ad0c776a975801881af82cb81e48",
+          "size": 44865823
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.3.2/crates/app/assets/rustmpc-256.png",
+      "summary": "Sleek MPC-style video and music player. Plays out of the box, hardware decoded.",
+      "description": "RustMPC is dedicated to cloning the MPC experience in Rust: zero-copy D3D11 hardware decoding (DXVA2/software fallback), a native glass UI that repaints on demand, MPC playlist files (.mpcpl/.m3u/.m3u8/.pls) with full editing, repeat/shuffle modes, subtitle and audio track control, and a taskbar play/pause badge. Measured on par with MPC-BE for CPU on the same file (~4% total, fullscreen). Playback uses a bundled LGPL libmpv-2.dll beside the exe, so nothing else needs installing. No network requests, no telemetry, no self-update; everything stays local. It registers per-user Windows Open with entries on launch; --uninstall removes them. Settings live in %APPDATA%\\RustMPC and remain after removal. The accent follows look.json (checked once a second) with the Windows accent as fallback; --theme/--lang launch args are accepted.",
+      "usage": "Press Open, then open a file, folder or playlist (Ctrl+O), or drag media onto the window. Ctrl+7 shows the playlist; right-click gives the MPC-style menu. Settings are in the gear menu and %APPDATA%\\RustMPC\\settings.txt. Remove undoes the Open with registration; your settings file remains.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.3.2/screenshots/playing.png",
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.3.2/screenshots/playlist.png",
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.3.2/screenshots/splash.png"
+      ]
     }
   ]
 }
