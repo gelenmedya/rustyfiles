@@ -288,6 +288,15 @@ mod tests {
         assert_eq!(s.language, crate::i18n::Lang::En, "the language still stays");
     }
 
+    #[test]
+    fn resetting_the_files_view_turns_off_the_photoshop_provider_without_changing_layout() {
+        let mut s = Settings { prefer_windows_psd_thumbnails: true, default_view: crate::settings::DefaultView::Grid, ..Default::default() };
+        assert_eq!(sub_of_field("prefer_windows_psd_thumbnails"), Some(Sub::FilesView));
+        reset_fields(&mut s, Sub::FilesView);
+        assert!(!s.prefer_windows_psd_thumbnails);
+        assert_eq!(s.default_view, crate::settings::DefaultView::Grid);
+    }
+
     /// The reset-all puts every page's fields back, keeps the language (issue 2143) and the kept groups, and leaves no key
     /// for what it reset (the file is a fresh install's for those fields).
     #[test]

@@ -393,6 +393,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if s.animations != old.animations {
         cx.set_reduce_motion(!animations());
     }
+    #[cfg(windows)]
+    if s.prefer_windows_psd_thumbnails != old.prefer_windows_psd_thumbnails {
+        crate::image_cache::refresh_psd_provider();
+    }
     if window_changed {
         apply_window_theme(cx);
     }

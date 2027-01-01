@@ -7128,6 +7128,8 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let sharp_pixels = s.thumb_sharp_pixels;
     let (gif_badge, gif_corner) = (s.gif_badge, s.gif_badge_corner);
     let real_size = s.thumb_real_size;
+    #[cfg(windows)]
+    let prefer_psd = s.prefer_windows_psd_thumbnails;
     let (waves, hover_play) = (s.sound_waves, s.sound_hover_play);
     let (placeholder, preview_placeholder) = (s.windows_placeholder_icons, s.windows_preview_icons);
     #[cfg(windows)]
@@ -7210,6 +7212,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     t!("Küçük resim dosyaları gerçek boyutunda"),
                     Some(t!("Izgarada, kutucuğundan küçük olan resimler büyütülmez, kutucuğun ortasında kendi boyutunda gösterilir")),
                     switch("thumb-real-size", &pp, real_size, move |_, cx| settings::update(cx, |s| s.thumb_real_size = !real_size)),
+                )),
+                #[cfg(windows)]
+                Kid::of(sub(
+                    &pp,
+                    t!("Photoshop dosyalarında Windows küçük resimlerini kullan"),
+                    Some(t!("PSD, PSB ve PDD için Windows'ta kayıtlı küçük resim sağlayıcısını kullanır. Sağlayıcı yoksa veya resim veremezse rustyfiles kendi okuyucusunu kullanır.")),
+                    sw("windows-psd-thumbnails", &pp, prefer_psd, |s, v| s.prefer_windows_psd_thumbnails = v),
                 )),
                 Kid::of(sub(
                     &pp,

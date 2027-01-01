@@ -1929,6 +1929,8 @@ pub struct Settings {
     /// A picture smaller than its tile in the grid is drawn at its own size in the middle of it, not enlarged (issue 2542). Off by
     /// default.
     pub thumb_real_size: bool,
+    /// Use a registered Windows thumbnail provider for Photoshop files before our own decoder (issue 2725). Off by default.
+    pub prefer_windows_psd_thumbnails: bool,
     /// In the grid, sliding the pointer over a video's tile goes through its pictures. Off by default.
     pub tile_flip: bool,
     /// A sound file's tile in the grid shows its waveform instead of its cover or its type's icon. Off by default.
@@ -3396,6 +3398,7 @@ impl Default for Settings {
             thumb_app_badge: false,
             thumb_sharp_pixels: false,
             thumb_real_size: false,
+            prefer_windows_psd_thumbnails: false,
             tile_flip: false,
             sound_waves: false,
             sound_hover_play: false,
@@ -4923,6 +4926,27 @@ mod inactive_tab_style_tests {
             InactiveTabStyle::Off,
             "an unknown value falls back to off"
         );
+    }
+}
+
+#[cfg(test)]
+mod photoshop_thumbnail_settings_tests {
+    use super::Settings;
+
+    #[test]
+    fn photoshop_thumbnail_preference_defaults_off_and_round_trips() {
+        assert!(!Settings::default().prefer_windows_psd_thumbnails);
+        let existing: Settings = toml::from_str("preview_open = true\ndefault_view = \"grid\"").unwrap();
+        assert!(!existing.prefer_windows_psd_thumbnails);
+        assert_eq!(existing.default_view, super::DefaultView::Grid);
+        for enabled in [true, false] {
+            let settings = Settings { prefer_windows_psd_thumbnails: enabled, ..existing.clone() };
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.prefer_windows_psd_thumbnails, enabled);
+            assert_eq!(loaded.preview_open, existing.preview_open);
+            assert_eq!(loaded.default_view, existing.default_view);
+        }
     }
 }
 

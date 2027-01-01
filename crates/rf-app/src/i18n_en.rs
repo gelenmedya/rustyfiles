@@ -3978,6 +3978,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Çok küçük resimlerin pikselleri keskin", "Sharp pixels in very small pictures"),
     ("Kenarı en çok 128 piksel olan resimler (piksel sanatı, oyun dokuları) kutucuklarında bulanıklaşmadan büyütülür", "Pictures of at most 128 pixels a side (pixel art, game textures) are enlarged in their tiles without blur"),
     ("Küçük resim dosyaları gerçek boyutunda", "Small pictures at their real size"),
+    ("Photoshop dosyalarında Windows küçük resimlerini kullan", "Use Windows thumbnails for Photoshop files"),
+    ("PSD, PSB ve PDD için Windows'ta kayıtlı küçük resim sağlayıcısını kullanır. Sağlayıcı yoksa veya resim veremezse rustyfiles kendi okuyucusunu kullanır.", "Uses the registered Windows thumbnail provider for PSD, PSB and PDD. When no provider can give a picture, rustyfiles uses its own reader."),
     ("Izgarada, kutucuğundan küçük olan resimler büyütülmez, kutucuğun ortasında kendi boyutunda gösterilir", "In the grid, pictures smaller than their tile are not enlarged but shown at their own size in the middle of it"),
     ("Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi", "In the grid, the small icon of the app that opens the file, in the corner of its thumbnail"),
     ("Videoların üzerinde kaydırarak gezin", "Scrub through videos on hover"),

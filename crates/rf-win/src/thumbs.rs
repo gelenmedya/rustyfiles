@@ -407,6 +407,27 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
 type SourcedImage = (Bgra, Option<PictureSource>);
 
 fn sourced_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedImage> {
+    sourced_image_with_preference(path, size, kind, false)
+}
+
+/// The opt-in applies only to actual Photoshop files with a provider Windows recognises for their type (issue 2725).
+fn registered_photoshop_provider(path: &Path, kind: Kind, prefer: bool, registered: impl FnOnce(&str) -> bool) -> bool {
+    prefer && matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly)
+        && crate::psd_thumb::handles(path) && !path.is_dir()
+        && path.extension().and_then(|e| e.to_str()).is_some_and(|e| registered(&e.to_ascii_lowercase()))
+}
+
+fn photoshop_provider(path: &Path, kind: Kind, prefer: bool) -> Option<fn(&Path, u32) -> Option<Bgra>> {
+    // Third-party handlers must run through the registered helper, never in the file manager (issue 7052).
+    OUTSIDE_SHELL.get().copied().filter(|_| registered_photoshop_provider(path, kind, prefer, has_provider))
+}
+
+fn photoshop_preferred_thumbnail(shell: impl FnOnce() -> Option<Bgra>, local: impl FnOnce() -> Option<Bgra>) -> Option<SourcedImage> {
+    shell().map(|b| (b, Some(PictureSource::Thumbnail)))
+        .or_else(|| local().map(|b| (b, Some(PictureSource::Document))))
+}
+
+fn sourced_image_with_preference(path: &Path, size: u32, kind: Kind, prefer_psd: bool) -> anyhow::Result<SourcedImage> {
     if path.starts_with(stand_in_dir()) && !path.exists() {
         let _ = std::fs::create_dir_all(stand_in_dir());
         let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
@@ -430,6 +451,13 @@ fn sourced_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<SourcedIm
     }
     // (a placeholder that was downloaded since it was asked for: an ordinary file now)
     let kind = if matches!(kind, Kind::Cloud) { Kind::Thumbnail } else { kind };
+    if let Some(outside) = photoshop_provider(path, kind, prefer_psd) {
+        return match (photoshop_preferred_thumbnail(|| outside(path, size), || crate::psd_thumb::thumbnail(path, size)), kind) {
+            (Some(picture), _) => Ok(picture),
+            (None, Kind::Thumbnail) => shell_image(path, size, Kind::Icon),
+            (None, _) => Err(anyhow::anyhow!("no Photoshop picture for {}", path.display())),
+        };
+    }
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok((b, Some(PictureSource::Document)));
@@ -1526,13 +1554,15 @@ pub struct Request {
     /// If `path` turns out to be a folder, its icon is wanted and not the pictures in it (issue 4899). Asked of the worker: whoever
     /// draws a bookmark or a pin has only its path, and looking on the disk what it is could hold up the window.
     pub plain_folder: bool,
+    /// The Photoshop provider choice at the time the file view or preview pane asked for this cache key.
+    pub prefer_windows_psd: bool,
     /// When it was handed to the pool (for `Response::waited`).
     queued: std::time::Instant,
 }
 
 impl Request {
     pub fn new(key: u64, path: PathBuf, size: u32, kind: Kind) -> Self {
-        Self { key, path, size, kind, urgent: false, pane_bounds: None, fit: None, keep_icon: false, plain_folder: false, queued: std::time::Instant::now() }
+        Self { key, path, size, kind, urgent: false, pane_bounds: None, fit: None, keep_icon: false, plain_folder: false, prefer_windows_psd: false, queued: std::time::Instant::now() }
     }
 }
 
@@ -1751,7 +1781,7 @@ fn remade_thumbnail(req: &Request) -> Option<Arc<Bgra>> {
         && !four_colour_jpeg(&req.path))
         .then(|| crate::look::decode::own_picture_thumbnail(&req.path, req.size))
         .flatten();
-    let made = direct.or_else(|| get_image(&req.path, req.size, req.kind).ok())?;
+    let made = direct.or_else(|| sourced_image_with_preference(&req.path, req.size, req.kind, req.prefer_windows_psd).ok().map(|(picture, _)| picture))?;
     Some(Arc::new(fit_to(made, kept_px(req.size, req.fit))))
 }
 
@@ -1772,6 +1802,8 @@ const KEPT_FOLDER: u8 = 11;
 const KEPT_VIDEO: u8 = 13;
 // TIFFs kept under 1 lay as the pixels do in the file, without its orientation.
 const KEPT_TIFF: u8 = 12;
+// A provider picture is kept by Windows, not by our disk cache; its refresh generation must not mark a native picture fresh.
+const PSD_PROVIDER_REFRESH: u8 = 14;
 
 /// Whether `path` has the name of a video our own engine makes the picture of (`rustdecoder::container::EXTENSIONS`).
 fn is_video_name(path: &Path) -> bool {
@@ -1811,7 +1843,8 @@ fn make_or_read_with_cache(
     if req.plain_folder && req.path.is_dir() {
         return get_image(&req.path, req.size, Kind::Icon).ok().map(|b| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
     }
-    let make = || get_image(&req.path, req.size, req.kind).ok().map(|b| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
+    let make = || sourced_image_with_preference(&req.path, req.size, req.kind, req.prefer_windows_psd).ok()
+        .map(|(b, _)| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
     // A cloud placeholder's picture is not kept in our files: Windows keeps the provider's picture itself, and the type's icon it
     // falls back to would stay there under the same key once the file is downloaded (a download changes neither its size nor its
     // time).
@@ -1828,6 +1861,19 @@ fn make_or_read_with_cache(
     let dir_gen = req.path.parent().map(|dir| {
         picture_generation(dir, req.path.file_name().and_then(|s| s.to_str()).unwrap_or(""))
     }).unwrap_or(0);
+    // Windows keeps its provider's picture. An old native disk-cache entry would hide it, and saving a temporary native fallback
+    // under the provider's key would hide the next successful answer. Leave the existing cache alone when the provider is not used.
+    if photoshop_provider(&req.path, req.kind, req.prefer_windows_psd).is_some() {
+        let fit = req.fit.unwrap_or(0);
+        if needs_rebuild_for_gen(&req.path, req.size, fit, PSD_PROVIDER_REFRESH, dir_gen) {
+            let made = remade_thumbnail(req);
+            if made.is_some() {
+                mark_rebuilt_for_gen(&req.path, req.size, fit, PSD_PROVIDER_REFRESH, dir_gen);
+            }
+            return made;
+        }
+        return make();
+    }
     if !matches!(req.kind, Kind::ThumbnailOnly | Kind::CachedThumbnail)
         && req.path.to_str().is_some_and(has_own_picture)
         && dir_gen > 0
@@ -1943,7 +1989,7 @@ impl Lane {
                             let started = std::time::Instant::now();
                             let (image, source) = urgent_image(&req.path, req.size, req.kind, req.pane_bounds)
                                 .map(|b| (b, Some(PictureSource::File)))
-                                .or_else(|| sourced_image(&req.path, req.size, req.kind).ok())
+                                .or_else(|| sourced_image_with_preference(&req.path, req.size, req.kind, req.prefer_windows_psd).ok())
                                 .map_or((None, None), |(b, source)| (Some(Arc::new(b)), source));
                             on_done(Response { key: req.key, image, source, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: true });
                         }
@@ -2008,7 +2054,8 @@ fn is_quick(req: &Request) -> bool {
     matches!(req.kind, Kind::Icon)
         || is_common_picture(&req.path)
         || crate::embedded_thumb::handles(&req.path)
-        || crate::psd_thumb::handles(&req.path)
+        // A chosen shell provider can be slow. Do not query the registry here: requests are also queued on the UI thread.
+        || (crate::psd_thumb::handles(&req.path) && !req.prefer_windows_psd)
         || is_drawing(&req.path)
 }
 
@@ -2200,6 +2247,52 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn photoshop_thumbnail_preference_only_asks_for_registered_file_providers() {
+        use super::{Kind, registered_photoshop_provider};
+        use std::path::Path;
+        for ext in ["psd", "PSB", "Pdd"] {
+            let file = format!("picture.{ext}");
+            let path = Path::new(&file);
+            assert!(registered_photoshop_provider(path, Kind::Thumbnail, true, |e| e == ext.to_ascii_lowercase()));
+            assert!(registered_photoshop_provider(path, Kind::ThumbnailOnly, true, |_| true));
+            assert!(!registered_photoshop_provider(path, Kind::Thumbnail, true, |_| false));
+            assert!(!registered_photoshop_provider(path, Kind::Thumbnail, false, |_| panic!("The switch is off")));
+            assert!(!registered_photoshop_provider(path, Kind::Icon, true, |_| panic!("An icon was asked for")));
+            assert!(!registered_photoshop_provider(path, Kind::CachedThumbnail, true, |_| panic!("Only the cache was asked for")));
+        }
+        for file in ["photo.jpg", "book.pdf", "drawing.svg", "unknown"] {
+            assert!(!registered_photoshop_provider(Path::new(file), Kind::Thumbnail, true, |_| panic!("Not a Photoshop file")));
+        }
+        let dir = std::env::temp_dir().join(format!("rf-psd-provider-folder-{}.psd", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!registered_photoshop_provider(&dir, Kind::Thumbnail, true, |_| panic!("A folder is not a Photoshop file")));
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_photoshop_provider_picture_wins_and_the_reader_is_the_fallback() {
+        use super::{Bgra, PictureSource, photoshop_preferred_thumbnail};
+        let native = || Some(Bgra { width: 3, height: 2, data: vec![0; 24] });
+        let decorated = || Some(Bgra { width: 4, height: 4, data: vec![42; 64] });
+        let (b, source) = photoshop_preferred_thumbnail(decorated, || panic!("A working provider must win")).unwrap();
+        assert_eq!((b.width, b.height), (4, 4));
+        assert_eq!(source, Some(PictureSource::Thumbnail));
+        let (b, source) = photoshop_preferred_thumbnail(|| None, native).unwrap();
+        assert_eq!((b.width, b.height), (3, 2));
+        assert_eq!(source, Some(PictureSource::Document));
+        assert!(photoshop_preferred_thumbnail(|| None, || None).is_none());
+    }
+
+    #[test]
+    fn refreshing_the_provider_picture_does_not_mark_the_native_picture_fresh() {
+        use super::{PSD_PROVIDER_REFRESH, mark_rebuilt_for_gen, needs_rebuild_for_gen};
+        let path = std::path::PathBuf::from(format!("rf-psd-provider-refresh-{}\\image.psd", std::process::id()));
+        mark_rebuilt_for_gen(&path, 256, 256, PSD_PROVIDER_REFRESH, 20261230);
+        assert!(!needs_rebuild_for_gen(&path, 256, 256, PSD_PROVIDER_REFRESH, 20261230));
+        assert!(needs_rebuild_for_gen(&path, 256, 256, 1, 20261230), "The native disk picture still needs its F5 refresh");
+    }
+
     #[test]
     fn the_pane_converts_the_jxl_frame_profile_when_the_codec_is_installed() {
         use crate::look::decode::{JxlProblem, decode_jxl};

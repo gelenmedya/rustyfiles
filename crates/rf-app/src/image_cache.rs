@@ -170,6 +170,24 @@ fn file_picture_key(pane: bool, dir: &Path, name: &str, timestamps: &impl Hash, 
     key_of(&[&(if pane { "pane" } else { "thumb" }), &dir, &name, timestamps, &file_size, &size, &generation, &dir_gen])
 }
 
+/// Only Photoshop files that can be read locally follow the Windows provider preference.
+fn prefers_windows_psd_thumbnail(ext: &str, is_dir: bool, cloud: bool, enabled: bool) -> bool {
+    enabled && !is_dir && !cloud && ["psd", "psb", "pdd"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+// A request already in flight must not fill a slot for a different preference. Only new Photoshop provider slots are needed;
+// the native pictures remain usable when the switch is off.
+static PSD_PROVIDER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+pub(crate) fn refresh_psd_provider() {
+    PSD_PROVIDER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn photoshop_picture_key(key: u64, prefer: bool, generation: u64) -> u64 {
+    if prefer { key_of(&[&"photoshop-provider", &key, &generation]) } else { key }
+}
+
 #[cfg(windows)]
 fn cached_thumbnail_key(pane: bool, dir: &Path, e: &Entry, size: (u32, Option<u32>, bool)) -> u64 {
     // Refresh Windows' cached picture on F5 too (#4192), separately from the cloud fallback.
@@ -1402,6 +1420,10 @@ impl ImageCache {
             self.release_evicted(cx);
             return (r, None);
         }
+        let prefer_psd = wants_thumb && !rf_win::ftp::is_remote(dir)
+            && prefers_windows_psd_thumbnail(&e.ext, e.is_dir(), e.is_cloud_placeholder(),
+                cfg!(windows) && !crate::background::side_process()
+                    && cx.global::<crate::settings::Settings>().prefer_windows_psd_thumbnails);
         let key = if per_file && e.is_dir() && !wants_thumb {
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
             key_of(&[&"dirpathL", &dir, &&*e.name, &e.modified_ms, &e.attrs, &key_size, &generation])
@@ -1409,6 +1431,7 @@ impl ImageCache {
             // (whether the file is online-only too: once it is downloaded, its size and time are the same, and the type's icon a
             // placeholder fell back to was kept in its place, issue 1745)
             let key = file_picture_key(urgent && wants_thumb, dir, &e.name, &(e.modified_ms, e.created_ms, cloud), e.size, key_size);
+            let key = photoshop_picture_key(key, prefer_psd, PSD_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed));
             bounds.map_or(key, |box_px| key_of(&[&key, &box_px]))
         } else {
             key_of(&[&"dirL", &key_size])
@@ -1432,7 +1455,10 @@ impl ImageCache {
                 let mut req = Request::new(key, path, size, kind);
                 req.urgent = urgent && wants_thumb;
                 #[cfg(windows)]
-                { req.pane_bounds = bounds; }
+                {
+                    req.pane_bounds = bounds;
+                    req.prefer_windows_psd = prefer_psd;
+                }
                 req.fit = fit;
                 // a shortcut's, a program's own icon: kept in our thumbnail files (see rf-win's `make_or_read`)
                 req.keep_icon = own && !wants_thumb && !e.is_dir();
@@ -1866,6 +1892,24 @@ mod tests {
         assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &6u64, 1024, 384), "a changed mtime is a new picture");
         assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 2048, 384), "a changed file size is a new picture");
         assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 1024, 1280), "another size is another picture");
+    }
+
+    #[test]
+    fn only_enabled_photoshop_files_use_separate_provider_cache_slots() {
+        use super::{photoshop_picture_key, prefers_windows_psd_thumbnail};
+        for ext in ["psd", "PSB", "Pdd"] {
+            assert!(prefers_windows_psd_thumbnail(ext, false, false, true));
+            assert!(!prefers_windows_psd_thumbnail(ext, false, false, false));
+            assert!(!prefers_windows_psd_thumbnail(ext, true, false, true));
+            assert!(!prefers_windows_psd_thumbnail(ext, false, true, true));
+        }
+        for ext in ["jpg", "pdf", "svg", ""] {
+            assert!(!prefers_windows_psd_thumbnail(ext, false, false, true));
+        }
+        assert_eq!(photoshop_picture_key(42, false, 1), 42, "Native pictures keep their key");
+        assert_ne!(photoshop_picture_key(42, true, 1), 42, "Provider pictures have a separate key");
+        assert_ne!(photoshop_picture_key(42, true, 1), photoshop_picture_key(42, true, 2),
+            "Switching the provider back on makes its pictures again");
     }
 
     /// Issue #4192: pressing F5 invalidates in-memory thumbnail and preview keys for that folder even when both mtime
