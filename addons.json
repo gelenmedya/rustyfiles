@@ -1748,6 +1748,40 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "rustyflyouts",
+      "name": "RustyFlyouts",
+      "version": "0.1.0",
+      "license": "MIT",
+      "source": "https://github.com/nk34player/RustyFlyouts",
+      "by": "community",
+      "author": "nk34player",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/nk34player/RustyFlyouts/releases/download/v0.1.0/rustyflyouts-0.1.0-x64.zip",
+          "sha256": "c85d4511207fe7d5e99d2a285a4e8dfced3897f14e15603804f845ff0de0d0de",
+          "size": 327993
+        },
+        "arm64": {
+          "url": "https://github.com/nk34player/RustyFlyouts/releases/download/v0.1.0/rustyflyouts-0.1.0-arm64.zip",
+          "sha256": "22027e111bcc9f6a87ff8dfd25ee696a8b206f37ddde859db7ae09bde99e4c41",
+          "size": 304974
+        }
+      },
+      "icon": "https://github.com/nk34player/RustyFlyouts/releases/download/v0.1.0/icon.png",
+      "summary": "Shows popups for music, track changes, lock keys and volume, with a volume slider for each program.",
+      "description": "Shows cover art and playback controls when you press a media key. Also shows the new track when it changes, Caps, Num and Scroll Lock changes, and the volume.\n\nMakes no network requests. Uses a keyboard hook that acts only on volume, media and lock keys, and keeps nothing you type. By default the volume keys open its popup instead of the Windows one. If rustyfiles is set to hide the Windows volume popup, the volume keys stay with rustyfiles. To know this, RustyFlyouts reads rustyfiles' settings.toml and never writes to it. Starting at sign-in is off by default. The program is not signed.",
+      "usage": "Press Open to start it and show its menu. The same menu is on its tray icon. There you can turn each popup on or off, move it, start it at sign-in or edit the settings file. Press a volume key or Ctrl+Alt+V for volume (Ctrl+Alt+Shift+V if your keyboard layout types a character with AltGr+V). Remove closes it and deletes its sign-in entry. Settings stay in %APPDATA%\\rustyflyouts.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/nk34player/RustyFlyouts/v0.1.0/docs/media.png",
+        "https://raw.githubusercontent.com/nk34player/RustyFlyouts/v0.1.0/docs/media-light.png",
+        "https://raw.githubusercontent.com/nk34player/RustyFlyouts/v0.1.0/docs/next-up.png",
+        "https://raw.githubusercontent.com/nk34player/RustyFlyouts/v0.1.0/docs/volume.png",
+        "https://raw.githubusercontent.com/nk34player/RustyFlyouts/v0.1.0/docs/lock-keys.png"
+      ]
     }
   ]
 }
