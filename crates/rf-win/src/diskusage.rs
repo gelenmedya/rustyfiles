@@ -50,6 +50,9 @@ use crate::wide::{from_wide, long_path};
 const DIR: u8 = 1;
 /// A further name (hard link) of a file already counted at another place in the tree.
 const LINK: u8 = 2;
+const UNREADABLE: u8 = 4;
+
+mod cache;
 /// No parent: the root.
 const NONE: u32 = u32::MAX;
 
@@ -75,6 +78,9 @@ pub struct Progress {
 pub struct DiskTree {
     root: PathBuf,
     parent: Vec<u32>,
+    // NTFS record numbers, shared by a file's hard links. The helper omits sequence numbers.
+    records: Vec<u64>,
+    link_targets: Vec<(u32, u32)>,
     name_off: Vec<u32>,
     name_len: Vec<u16>,
     size: Vec<u64>,
@@ -100,6 +106,7 @@ struct Chunk {
     parent: u32,
     names: Vec<u8>,
     lens: Vec<u16>,
+    records: Vec<u64>,
     sizes: Vec<u64>,
     allocs: Vec<u64>,
     /// File ids of the files that have one (0: not known), by their place in this listing.
@@ -112,7 +119,7 @@ struct Build<'a> {
     chunks: &'a Mutex<Vec<Chunk>>,
     cancel: &'a AtomicBool,
     progress: &'a Progress,
-    skipped: &'a AtomicU32,
+    skipped: &'a Mutex<Vec<u32>>,
     /// For a listing that does not say the size on disk: the size rounded up to whole clusters.
     cluster: Option<u64>,
 }
@@ -242,12 +249,30 @@ fn ids_name_one_file(root: &Path) -> bool {
     }
 }
 
+fn allocated_bytes(dir: &Path, d: &Found, cluster: Option<u64>) -> u64 {
+    let (name, a, size) = (d.name.as_str(), d.attrs, d.size);
+    let is_dir = a & attrs::DIRECTORY != 0;
+    match d.alloc {
+        _ if is_dir => 0,
+        // A file compressed by Windows (CompactOS, `compact /exe`) lists 0 bytes on disk: its data
+        // lives in a stream of its own (measured: a 1.36 MB text file listed 0, GetCompressedFileSizeW
+        // said 98304). Ask for that one file as Properties does; not for cloud placeholders, which
+        // also take 0 and must not be opened.
+        Some(0) if size > 0 && a & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) == 0 => {
+            crate::fileinfo::size_on_disk(&dir.join(name), size).unwrap_or(0)
+        }
+        Some(n) => n,
+        None => cluster.map_or(size, |cl| size.div_ceil(cl) * cl),
+    }
+}
+
 fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     if b.cancel.load(Ordering::Relaxed) {
         return;
     }
     let (mut names, mut lens, mut sizes, mut allocs, mut ids, mut flags, mut subs) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut records = Vec::new();
     let (mut bytes, mut entries) = (0u64, 0u64);
     let r = list(&dir, &mut |d| {
         if d.name == "." || d.name == ".." {
@@ -257,21 +282,11 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         if a & attrs::REPARSE_POINT != 0 {
             return;
         }
-        let name = d.name;
+        records.push(cache::record(d.id as u64));
         let is_dir = a & attrs::DIRECTORY != 0;
         let size = if is_dir { 0 } else { d.size };
-        let alloc = match d.alloc {
-            _ if is_dir => 0,
-            // A file compressed by Windows (CompactOS, `compact /exe`) lists 0 bytes on disk: its data
-            // lives in a stream of its own (measured: a 1.36 MB text file listed 0, GetCompressedFileSizeW
-            // said 98304). Ask for that one file as Properties does; not for cloud placeholders, which
-            // also take 0 and must not be opened.
-            Some(0) if size > 0 && a & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) == 0 => {
-                crate::fileinfo::size_on_disk(&dir.join(&name), size).unwrap_or(0)
-            }
-            Some(n) => n,
-            None => b.cluster.map_or(size, |cl| size.div_ceil(cl) * cl),
-        };
+        let alloc = allocated_bytes(&dir, &d, b.cluster);
+        let name = d.name;
         if is_dir {
             subs.push((flags.len() as u32, name.clone()));
         } else if d.id != 0 {
@@ -286,7 +301,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         entries += 1;
     });
     if r.is_err() {
-        b.skipped.fetch_add(1, Ordering::Relaxed);
+        b.skipped.lock().push(id);
     }
     if lens.is_empty() {
         return;
@@ -299,7 +314,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         let child = base + k;
         sc.spawn(move |sc| walk(sc, b, sub, child));
     }
-    b.chunks.lock().push(Chunk { base, parent: id, names, lens, sizes, allocs, ids, flags });
+    b.chunks.lock().push(Chunk { base, parent: id, names, lens, records, sizes, allocs, ids, flags });
 }
 
 fn pool() -> rayon::ThreadPool {
@@ -320,13 +335,15 @@ impl DiskTree {
     pub fn build(root: &Path, cancel: &AtomicBool, progress: &Progress) -> DiskTree {
         let next = AtomicU32::new(1);
         let chunks = Mutex::new(Vec::new());
-        let skipped = AtomicU32::new(0);
+        let skipped = Mutex::new(Vec::new());
         let cluster = crate::foldersize::cluster_size(root);
         let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped, cluster };
         pool().scope(|sc| walk(sc, &b, root.to_path_buf(), 0));
         let total = next.load(Ordering::Relaxed) as usize;
-        let (skipped, cancelled) = (skipped.load(Ordering::Relaxed), cancel.load(Ordering::Relaxed));
-        DiskTree::assemble(root, total, chunks.into_inner(), skipped, cancelled, ids_name_one_file(root))
+        let (skipped, cancelled) = (skipped.into_inner(), cancel.load(Ordering::Relaxed));
+        let mut tree = DiskTree::assemble(root, total, chunks.into_inner(), skipped.len() as u32, cancelled, ids_name_one_file(root));
+        for id in skipped { tree.flags[id as usize] |= UNREADABLE; }
+        tree
     }
 
     /// Lays the listed directories out as the arrays, whichever way they were found (the walk, the file table). `total` is the
@@ -338,6 +355,8 @@ impl DiskTree {
         let mut t = DiskTree {
             root: root.to_path_buf(),
             parent: vec![NONE; total],
+            records: vec![0; total],
+            link_targets: Vec::new(),
             name_off: vec![0; total],
             name_len: vec![0; total],
             size: vec![0; total],
@@ -363,6 +382,7 @@ impl DiskTree {
             for (k, (&len, &f)) in c.lens.iter().zip(&c.flags).enumerate() {
                 let i = c.base as usize + k;
                 t.parent[i] = c.parent;
+                t.records[i] = c.records[k];
                 t.name_off[i] = t.names.len() as u32;
                 t.name_len[i] = len;
                 t.flags[i] = f;
@@ -388,6 +408,13 @@ impl DiskTree {
             }
         }
         drop(ids);
+        t.total_up();
+        t
+    }
+
+    fn total_up(&mut self) {
+        let total = self.len();
+        let t = self;
         // ids reserved by a cancelled walk but never filled keep parent NONE and size 0; a
         // child's id is always greater than its parent's, so one pass backwards totals everything
         for i in (1..total).rev() {
@@ -400,7 +427,6 @@ impl DiskTree {
                 t.dir_files[ps] = t.dir_files[ps].saturating_add(files);
             }
         }
-        t
     }
 
     /// Builds the tree of `root` from a volume's file table instead of walking it (#1155). `root` lies on the volume the table is
@@ -456,6 +482,7 @@ impl DiskTree {
             let (rec, id) = queue[at];
             at += 1;
             let (mut names, mut lens, mut sizes, mut allocs, mut ids, mut flags) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut records = Vec::new();
             for &k in kids(rec) {
                 let l = &table.links[k as usize];
                 let Some(e) = counts(l) else { continue };
@@ -475,6 +502,7 @@ impl DiskTree {
                     // (the record is the file: its names are hard links, counted once as the walk counts them)
                     ids.push((lens.len() as u32, u128::from(l.record) + 1));
                 }
+                records.push(l.record as u64);
                 lens.push(cut as u16);
                 names.extend_from_slice(&name.as_bytes()[..cut]);
                 sizes.push(if e.dir() { 0 } else { e.size });
@@ -488,7 +516,7 @@ impl DiskTree {
             next = next.checked_add(lens.len() as u32)?;
             progress.entries.fetch_add(lens.len() as u64, Ordering::Relaxed);
             progress.bytes.fetch_add(sizes.iter().sum::<u64>(), Ordering::Relaxed);
-            chunks.push(Chunk { base, parent: id, names, lens, sizes, allocs, ids, flags });
+            chunks.push(Chunk { base, parent: id, names, lens, records, sizes, allocs, ids, flags });
         }
         // (a file table is a local NTFS volume's: its record numbers name one file each)
         Some(DiskTree::assemble(root, next as usize, chunks, 0, false, true))
@@ -521,6 +549,7 @@ impl DiskTree {
             if i == keep as usize {
                 (self.size[i], self.alloc[i]) = (size, alloc);
             } else {
+                self.link_targets.push((i as u32, keep));
                 self.flags[i] |= LINK;
                 (self.size[i], self.alloc[i]) = (0, 0);
             }
@@ -560,7 +589,7 @@ impl DiskTree {
     /// Bytes held (arrays and names).
     pub fn memory(&self) -> usize {
         let n = self.parent.capacity();
-        n * (4 + 4 + 2 + 8 + 8 + 4 + 1) + self.dir_files.capacity() * (4 + 4 + 4) + self.names.capacity()
+        self.records.capacity() * 8 + self.link_targets.capacity() * 8 + n * (4 + 4 + 2 + 8 + 8 + 4 + 1) + self.dir_files.capacity() * (4 + 4 + 4) + self.names.capacity()
     }
 
     pub fn name(&self, i: u32) -> &str {
@@ -713,6 +742,7 @@ fn is_ntfs(letter: char) -> bool {
 
 /// A walk running in the background. Dropping it (closing the tab) stops the walk.
 pub struct DiskScan {
+    cached: Arc<Mutex<Option<cache::Summary>>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<Progress>,
     result: Arc<Mutex<Option<DiskTree>>>,
@@ -727,9 +757,25 @@ impl DiskScan {
     /// that is the result, and when it gives `None` or panics the folders are walked as ever. `fast` runs on the scan's own thread
     /// and gets the same cancel flag and counters as the walk.
     pub fn start_with(root: PathBuf, fast: impl FnOnce(&Path, &AtomicBool, &Progress) -> Option<DiskTree> + Send + 'static) -> DiskScan {
-        let scan = DiskScan { cancel: Arc::default(), progress: Arc::default(), result: Arc::default() };
+        Self::start_cached(root, fast, None, false)
+    }
+
+    /// The cache location is resolved on the worker, including the user and privilege scope.
+    pub fn start_cached(root: PathBuf, fast: impl FnOnce(&Path, &AtomicBool, &Progress) -> Option<DiskTree> + Send + 'static,
+        location: Option<fn() -> Option<PathBuf>>, force: bool) -> DiskScan {
+        let scan = DiskScan { cached: Arc::default(), cancel: Arc::default(), progress: Arc::default(), result: Arc::default() };
+        let cached = scan.cached.clone();
         let (cancel, progress, result) = (scan.cancel.clone(), scan.progress.clone(), scan.result.clone());
         let _ = std::thread::Builder::new().name("rf-diskusage".into()).spawn(move || {
+            let store = location.and_then(|dir| cache::Store::open(&root, dir()?));
+            if !force && let Some(store) = &store {
+                if let Some(tree) = store.refresh(&root, &cancel, &cached) {
+                    *result.lock() = Some(tree);
+                    return;
+                }
+                *cached.lock() = None;
+            }
+            if cancel.load(Ordering::Relaxed) { return; }
             let quick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fast(&root, &cancel, &progress))).unwrap_or_else(|_| {
                 log::warn!("disk usage: the file table path panicked, walking instead");
                 None
@@ -743,9 +789,17 @@ impl DiskScan {
                     DiskTree::build(&root, &cancel, &progress)
                 }
             };
+            if let Some(store) = store && !t.cancelled() && !cancel.load(Ordering::Relaxed) {
+                store.save(&t, &cancel);
+            }
             *result.lock() = Some(t);
         });
         scan
+    }
+
+    /// Last completed snapshot, shown read-only until the journal has been reconciled.
+    pub fn cached_summary(&self) -> Option<(i64, u64, u64, Vec<(String, u64)>)> {
+        self.cached.lock().clone()
     }
 
     /// (entries, bytes) found so far.
@@ -774,7 +828,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn temp_tree(tag: &str) -> PathBuf {
+    pub(super) fn temp_tree(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("rf-diskusage-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("a/deep")).unwrap();

@@ -100,6 +100,7 @@ pub struct DiskUsageView {
     area: Size<Pixels>,
     cells: Option<((u32, Metric, i32, i32), Vec<Cell>)>,
     started: std::time::Instant,
+    checked_at: i64,
     /// The folders the mouse's Back button came up from, the last one first: its Forward button goes down them again (issue 1495).
     ahead: Vec<u32>,
     /// The folder that was shown when F5 started a new scan: shown again when the new tree arrives (issue 2172).
@@ -107,11 +108,33 @@ pub struct DiskUsageView {
     _poll: Option<Task<()>>,
 }
 
+// Keep filenames under the current user's profile even for a portable copy on a shared drive.
+#[cfg(windows)]
+fn cache_dir() -> Option<PathBuf> {
+    use std::sync::atomic::Ordering;
+    let user = rf_elevate::win::user_sid()?;
+    let elevated = rf_elevate::win::is_elevated();
+    let helper = crate::admin_helper::ON.load(Ordering::Relaxed);
+    let dir = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("rustyfiles")))?;
+    Some(dir.join("disk-usage").join(format!("{user}-{elevated}-{helper}")))
+}
+
+fn start_scan(root: PathBuf, force: bool) -> DiskScan {
+    #[cfg(windows)]
+    { DiskScan::start_cached(root, crate::admin_helper::fast_tree, Some(cache_dir), force) }
+    #[cfg(not(windows))]
+    {
+        let _ = force;
+        DiskScan::start_with(root, crate::admin_helper::fast_tree)
+    }
+}
+
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
-            scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
+            scan: Some(start_scan(root.clone(), false)),
             root,
             progress: (0, 0),
             tree: None,
@@ -128,6 +151,7 @@ impl DiskUsageView {
             area: size(px(600.), px(400.)),
             cells: None,
             started: std::time::Instant::now(),
+            checked_at: 0,
             ahead: Vec::new(),
             reopen: None,
             _poll: None,
@@ -143,7 +167,7 @@ impl DiskUsageView {
             return;
         }
         self.reopen = self.tree.as_ref().map(|t| t.path(self.cur));
-        self.scan = Some(DiskScan::start_with(self.root.clone(), crate::admin_helper::fast_tree));
+        self.scan = Some(start_scan(self.root.clone(), true));
         self.tree = None;
         self.progress = (0, 0);
         self.cur = 0;
@@ -175,6 +199,7 @@ impl DiskUsageView {
                         v.cur = v.reopen.take().and_then(|p| t.find(&p)).unwrap_or(0);
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
+                        v.checked_at = chrono::Utc::now().timestamp_millis();
                         v.refresh_kids();
                         cx.notify();
                         return true;
@@ -888,7 +913,7 @@ impl Render for DiskUsageView {
         let focus = hover.or(selected.last().copied()).unwrap_or(cur);
         let foot = {
             let path = t.path(focus);
-            let mut s = format!("{}  ·  {}", path.to_string_lossy(), crate::rtl::size_after_name(&format::size(t.weight(focus, metric))));
+            let mut s = format!("{}  ·  {}  ·  {}", format::datetime_full(self.checked_at), path.to_string_lossy(), crate::rtl::size_after_name(&format::size(t.weight(focus, metric))));
             if t.is_dir(focus) {
                 s.push_str(&format!("  ·  {}", format!("{} {}", count(t.files(focus) as u64), t!("dosya"))));
             }
@@ -957,6 +982,14 @@ impl DiskUsageView {
     fn render_scanning(&self, p: &Palette) -> impl IntoElement {
         let (entries, bytes) = self.progress;
         let secs = self.started.elapsed().as_secs();
+        #[cfg(windows)]
+        let cached = self.scan.as_ref().and_then(DiskScan::cached_summary);
+        #[cfg(not(windows))]
+        let cached: Option<(i64, u64, u64, Vec<(String, u64)>)> = None;
+        let (entries, bytes, preview, stamp) = match cached {
+            Some((time, count, size, rows)) => (count, size, rows, Some(time)),
+            None => (entries, bytes, Vec::new(), None),
+        };
         v_flex()
             .size_full()
             .items_center()
@@ -964,7 +997,18 @@ impl DiskUsageView {
             .gap_2()
             .child(Icon::new(L::ChartPie).size(px(40.)).text_color(p.accent))
             .child(div().text_color(p.text).child(t!("Disk kullanımı hesaplanıyor…")))
+            .when_some(stamp, |d, time| d.child(div().text_sm().text_color(p.accent)
+                .child(format!("{} · {}", t!("Önbellek"), format::datetime_full(time)))))
             .child(div().text_sm().text_color(p.text_secondary).child(format!("{} {} · {} · {} s", count(entries), t!("öğe"), format::size(bytes), secs)))
+            .children(preview.into_iter().map(|(name, size)| {
+                let share = (size as f64 / bytes.max(1) as f64).min(1.) as f32;
+                v_flex().w(relative(0.7)).max_w(px(460.)).gap_1()
+                    .child(h_flex().gap_2().text_sm().text_color(p.text)
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                        .child(div().flex_shrink_0().text_color(p.text_secondary).child(format!("≈ {}", format::size(size)))))
+                    .child(div().h(px(4.)).rounded_full().bg(p.pressed)
+                        .child(div().h_full().rounded_full().bg(p.accent).w(relative(share))))
+            }))
             .child(div().text_xs().text_color(p.text_tertiary).child(t!("Sekmeyi kapatmak taramayı durdurur")))
     }
 }

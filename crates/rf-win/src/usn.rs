@@ -71,6 +71,16 @@ pub enum Gap {
 /// Bounded: more than `max` folders means "too much changed", reported as [`Gap::Lost`] (a walk
 /// is then cheaper than listing them one by one).
 pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize) -> Result<(HashSet<u64>, i64), Gap> {
+    read_changes(path, id, from, max, false)
+}
+
+/// The disk cache also needs newly allocated directory records (their numbers may have
+/// been reused), and must not reuse a subtree after its access permissions changed.
+pub(crate) fn disk_changes(path: &Path, id: u64, from: i64, max: usize) -> Result<(HashSet<u64>, i64), Gap> {
+    read_changes(path, id, from, max, true)
+}
+
+fn read_changes(path: &Path, id: u64, from: i64, max: usize, disk: bool) -> Result<(HashSet<u64>, i64), Gap> {
     let h = open(path).ok_or(Gap::Unreadable)?;
     let j = {
         let mut jd = USN_JOURNAL_DATA_V0::default();
@@ -105,10 +115,19 @@ pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize) -> Result<(H
         while off + std::mem::size_of::<USN_RECORD_V2>() <= got as usize {
             // records are 8-byte aligned in the buffer; read the header without assuming more
             let rec: USN_RECORD_V2 = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const USN_RECORD_V2) };
+            if disk && (rec.MajorVersion != 2 || rec.RecordLength < 60 || rec.RecordLength as usize > got as usize - off) {
+                return Err(Gap::Lost);
+            }
             if rec.RecordLength == 0 {
                 break;
             }
             if rec.MajorVersion == 2 {
+                if disk && rec.FileAttributes & rf_core::attrs::DIRECTORY != 0 {
+                    const SECURITY_CHANGE: u32 = 0x800;
+                    const FILE_CREATE: u32 = 0x100;
+                    if rec.Reason & SECURITY_CHANGE != 0 { return Err(Gap::Lost); }
+                    if rec.Reason & FILE_CREATE != 0 { folders.insert(rec.FileReferenceNumber); }
+                }
                 folders.insert(rec.ParentFileReferenceNumber);
                 if folders.len() > max {
                     return Err(Gap::Lost);
@@ -116,12 +135,14 @@ pub fn changed_folders(path: &Path, id: u64, from: i64, max: usize) -> Result<(H
             }
             off += rec.RecordLength as usize;
         }
+        if disk && off != got as usize { return Err(Gap::Lost); }
         if next <= at {
             break;
         }
         at = next;
         req.StartUsn = next;
     }
+    if disk && at < j.next { return Err(Gap::Lost); }
     Ok((folders, at))
 }
 
