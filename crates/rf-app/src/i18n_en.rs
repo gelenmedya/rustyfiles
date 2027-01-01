@@ -4666,6 +4666,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Çalıştırma iznini kaldır", "Remove executable"),
     ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
     ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
+    // Win+R Run dialog in Windows shell mode (keylayer.rs)
+    ("Win+R rustyfiles'ın Çalıştır penceresini açsın", "Win+R opens rustyfiles' Run window"),
+    ("rustyfiles Explorer'ın yerine çalışırken Win+R, Windows'unki yerine rustyfiles'ın kendi Çalıştır penceresini açar.", "When rustyfiles runs as the Windows shell, Win+R opens rustyfiles' own Run window instead of Windows'."),
+    ("Type the name of a program, folder, document, or Internet resource.", "Type the name of a program, folder, document, or Internet resource."),
+    ("cmd, ms-settings:, C:\\...", "cmd, ms-settings:, C:\\..."),
 ];
 
 

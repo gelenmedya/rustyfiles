@@ -587,6 +587,10 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_run_dialog(&mut self) -> bool {
+        if self.cx.try_global::<Settings>().is_some_and(|s| s.shell_own_run) {
+            open_rustyfiles_run_dialog(self.cx);
+            return true;
+        }
         rf_win::shell::open_run_dialog()
     }
 
@@ -1290,6 +1294,125 @@ mod win_e_tests {
     }
 }
 
+/// Splits a Run dialog line into `(target, arguments)`.
+///
+/// Handles double-quoted paths (`"C:\Program Files\App\app.exe" --flag`) and unquoted paths
+/// containing spaces (`C:\Program Files\Common Files` or `C:\Program Files\App\app.exe --flag`)
+/// by testing whitespace-separated prefixes with `exists`, falling back to splitting at the first
+/// whitespace when no prefix exists on disk (e.g. `cmd /k echo hi`).
+fn resolve_run_command(line: &str, exists: impl Fn(&std::path::Path) -> bool) -> Option<(String, String)> {
+    let s = line.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('"') {
+        return match rest.find('"') {
+            Some(end) => {
+                let target = rest[..end].trim().to_string();
+                let args = rest[end + 1..].trim().to_string();
+                (!target.is_empty()).then_some((target, args))
+            }
+            None => {
+                let target = rest.trim().to_string();
+                (!target.is_empty()).then_some((target, String::new()))
+            }
+        };
+    }
+    if exists(std::path::Path::new(s)) {
+        return Some((s.to_string(), String::new()));
+    }
+    // Check whitespace boundaries from longest prefix to shortest so an unquoted path with spaces
+    // followed by arguments still resolves cleanly.
+    let breaks: Vec<usize> = s.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).collect();
+    for &idx in breaks.iter().rev() {
+        let prefix = s[..idx].trim_end();
+        if !prefix.is_empty() && exists(std::path::Path::new(prefix)) {
+            return Some((prefix.to_string(), s[idx..].trim().to_string()));
+        }
+    }
+    match breaks.first() {
+        Some(&idx) => Some((s[..idx].to_string(), s[idx..].trim().to_string())),
+        None => Some((s.to_string(), String::new())),
+    }
+}
+
+/// Expands `%VAR%` environment references using `lookup`. Leaves unknown variables unchanged.
+fn expand_env_with(input: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() && let Some(val) = lookup(name) {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(name);
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+static LAST_RUN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Opens rustyfiles' own styled Run dialog (for Win+R in Windows shell mode when `shell_own_run` is on).
+fn open_rustyfiles_run_dialog(cx: &mut App) {
+    let initial = LAST_RUN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    open_rustyfiles_run_dialog_with(initial, None, cx);
+}
+
+fn open_rustyfiles_run_dialog_with(initial: String, error: Option<String>, cx: &mut App) {
+    let placeholder = crate::t!("cmd, ms-settings:, C:\\...").to_string();
+    let base_msg = crate::t!("Type the name of a program, folder, document, or Internet resource.");
+    let message = match error {
+        Some(err) => format!("{base_msg}\n\n{err}"),
+        None => base_msg.to_string(),
+    };
+    let run_btn = crate::prompt::Button::new(crate::t!("Çalıştır"), crate::prompt::Kind::Primary, move |val, _, cx| {
+        let raw = val.unwrap_or_default().trim().to_string();
+        if raw.is_empty() {
+            return Err(crate::t!("Type the name of a program, folder, document, or Internet resource.").to_string());
+        }
+        *LAST_RUN.lock().unwrap_or_else(|e| e.into_inner()) = raw.clone();
+        // Run filesystem checks and ShellExecute off the UI thread; on failure reopen the dialog with the error.
+        cx.spawn(async move |cx| {
+            let raw_bg = raw.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let expanded = expand_env_with(&raw_bg, |k| std::env::var(k).ok());
+                    let Some((target, args)) = resolve_run_command(&expanded, |p| p.exists()) else {
+                        return Err("empty command".to_string());
+                    };
+                    rf_win::shell::run_program(std::path::Path::new(&target), &args, None).map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            if let Err(err) = result {
+                log::warn!("win+r: could not run {raw:?}: {err}");
+                cx.update(|cx| open_rustyfiles_run_dialog_with(raw, Some(err), cx));
+            }
+        })
+        .detach();
+        Ok(())
+    });
+    crate::prompt::show_standalone(
+        crate::t!("Çalıştır"),
+        Some(message),
+        Some((initial, placeholder)),
+        vec![run_btn, crate::prompt::Button::cancel()],
+        cx,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1806,6 +1929,33 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Snip), false, &shared(), &mut f);
         assert_eq!((f.snips, f.files, f.desktops), (1, 0, 0));
         assert_eq!(f.lines, vec!["win+shift+s: screen snip started"]);
+    }
+
+    #[test]
+    fn resolve_run_command_and_expand_env_handle_spaces_quotes_and_vars() {
+        let existing = |p: &std::path::Path| {
+            matches!(p.to_str(), Some(r"C:\Program Files\Common Files") | Some(r"C:\Program Files\My App\app.exe"))
+        };
+        assert_eq!(super::resolve_run_command("", existing), None);
+        assert_eq!(super::resolve_run_command("   ", existing), None);
+        assert_eq!(super::resolve_run_command("notepad", existing), Some(("notepad".into(), "".into())));
+        assert_eq!(super::resolve_run_command("cmd /k echo hi", existing), Some(("cmd".into(), "/k echo hi".into())));
+        assert_eq!(
+            super::resolve_run_command(r"C:\Program Files\Common Files", existing),
+            Some((r"C:\Program Files\Common Files".into(), "".into()))
+        );
+        assert_eq!(
+            super::resolve_run_command(r"C:\Program Files\My App\app.exe --flag 1", existing),
+            Some((r"C:\Program Files\My App\app.exe".into(), "--flag 1".into()))
+        );
+        assert_eq!(
+            super::resolve_run_command(r#""C:\Program Files\App\app.exe" --flag 1"#, existing),
+            Some((r"C:\Program Files\App\app.exe".into(), "--flag 1".into()))
+        );
+        assert_eq!(
+            super::expand_env_with(r"%TEMP%\logs\%MISSING%", |k| (k == "TEMP").then(|| r"C:\Temp".into())),
+            r"C:\Temp\logs\%MISSING%"
+        );
     }
 
     #[test]

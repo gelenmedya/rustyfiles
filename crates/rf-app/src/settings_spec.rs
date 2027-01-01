@@ -819,6 +819,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // (new in M33, design 6.11: group "As the Windows shell")
     p("dock_leave_win_shift_s", Some(ShortcutsGlobal), Top),
     p("dock_leave_win_v", Some(ShortcutsGlobal), Top),
+    p("shell_own_run", Some(ShortcutsGlobal), Top),
     p("emoji_panel", Some(ShortcutsGlobal), Top),
     p("emoji_panel_stay_open", Some(ShortcutsGlobal), Child),
     p("usb_stop_hotkey", Some(ShortcutsGlobal), Top),
