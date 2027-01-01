@@ -4662,6 +4662,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Çalıştırma iznini kaldır", "Remove executable"),
     ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
     ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
+    // Unified command palette with mode-switching prefixes (issue 7551)
+    ("Tek birleşik komut paleti", "Unified command palette"),
+    ("Geçmiş klasörler, komutlar, hızlı atlama ve sekmeler tek panelde öneklerle (>, #, @) ve Tab ile açılır. Kapalıyken her kısayol kendi panelini açar.", "Opens past folders, commands, Quick Jump and tabs in one panel with prefixes (>, #, @) and Tab cycling. When off, each shortcut opens its own panel."),
+    ("Geçmiş klasörler", "Past Folders"),
+    ("Hızlı atlama", "Quick Jump"),
+    ("Mod değiştir", "Cycle mode"),
+    ("Aç / Çalıştır", "Open / Run"),
 ];
 
 

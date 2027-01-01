@@ -807,6 +807,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.9 input/shortcuts
     p("keybindings", Some(Shortcuts), Top),
     p("palette_folder_history", Some(Shortcuts), Top),
+    p("palette_unified", Some(Shortcuts), Top),
     p("tab_focus_cycle", Some(Shortcuts), Top),
     p("tab_switches_panes", Some(Shortcuts), Top),
     p("backspace_to_parent", Some(Shortcuts), Top),
@@ -1567,6 +1568,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("emoji_panel", "Win+. ile rustyfiles emoji panelini aç", Shown::Switch),
     ("emoji_panel_stay_open", "Emoji ekledikten sonra paneli açık tut", Shown::Switch),
     ("palette_folder_history", "Komut paletinde geçmiş klasörleri göster", Shown::Switch),
+    ("palette_unified", "Tek birleşik komut paleti", Shown::Switch),
     ("tab_focus_cycle", "Tab ile gezinme", Shown::Name),
     ("tab_switches_panes", "Tab ile gezinme", Shown::Name),
     ("usb_stop_hotkey", "USB sürücüyü zorla durdurma ya da yeniden bağlama kısayolu", Shown::Switch),

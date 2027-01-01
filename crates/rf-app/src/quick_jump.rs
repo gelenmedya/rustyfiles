@@ -45,7 +45,7 @@ pub enum Origin {
 }
 
 impl Origin {
-    fn tag(self) -> Option<&'static str> {
+    pub(crate) fn tag(self) -> Option<&'static str> {
         match self {
             Origin::OpenRustyFiles => Some(crate::t!("Open")),
             Origin::OpenExplorer => Some(crate::t!("Explorer")),
@@ -82,7 +82,7 @@ impl Entry {
 
 /// What happened when searching the disk index (for a subtle hint when no indexed drives answered).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IndexHint {
+pub(crate) enum IndexHint {
     Ready,
     Building,
     Off,
@@ -105,7 +105,7 @@ const MAX_ROWS: usize = 40;
 const ROW_H: f32 = 38.;
 const ROW_GAP: f32 = 2.;
 // Baloo starts a process per query. Keep local matches immediate while a word is being typed.
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(if cfg!(target_os = "linux") { 160 } else { 60 });
+pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(if cfg!(target_os = "linux") { 160 } else { 60 });
 
 /// Case-folded key for deduplicating Windows paths regardless of trailing separators.
 pub(crate) fn path_key(p: &Path) -> String {
@@ -279,7 +279,7 @@ pub(crate) fn merge_rows(
 
 /// Queries rustyfiles' whole-disk name index (falling back to Everything when running and no built-in root is ready).
 /// Blocking: must run off the UI thread.
-fn search_disk(query: &str, mode: JumpMode, index_on: bool, include_hidden: bool) -> (Vec<Entry>, IndexHint) {
+pub(crate) fn search_disk(query: &str, mode: JumpMode, index_on: bool, include_hidden: bool) -> (Vec<Entry>, IndexHint) {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return (Vec::new(), IndexHint::Ready);

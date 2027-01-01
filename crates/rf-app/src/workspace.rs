@@ -6435,15 +6435,187 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The tabs listed by the palette's tab search: this window's open tabs, then the recently closed ones (last closed first).
+    fn collect_palette_tabs(&self, cx: &App) -> Vec<crate::command_palette::TabEntry> {
+        use crate::command_palette::TabEntry;
+        let open = self.tabs.iter().enumerate().map(|(i, t)| {
+            let v = t.view().read(cx);
+            let detail = v.location().path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            TabEntry { label: v.title(cx), detail, closed: false, id: i }
+        });
+        // a closed tab's name goes through the translation as an open tab's does (`FolderView::title`): `Location::title` is
+        // Turkish, so a closed Home tab read "Ana Sayfa" in the English interface
+        let closed = self.closed.iter().enumerate().rev().take(30).map(|(i, loc)| TabEntry {
+            label: crate::i18n::td(&loc.title()),
+            detail: loc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            closed: true,
+            id: i,
+        });
+        open.chain(closed).collect()
+    }
+
+    /// Gathers Quick Jump data (open rustyfiles folders, bookmarks, recent folders, index flags).
+    fn collect_quick_jump_data(&self, recent: &[crate::folder_history::Visit], cx: &mut Context<Self>) -> (Option<PathBuf>, Vec<crate::quick_jump::Entry>, bool, bool) {
+        let current_dir = self.active_tab().read(cx).current_dir();
+        let mut open_rusty = open_folders_active_first(Some(cx.entity_id()), cx);
+        if self.picker.is_none() {
+            for t in &self.tabs {
+                for v in std::iter::once(&t.left).chain(t.right.as_ref()) {
+                    if let Some(p) = v.read(cx).location().path() {
+                        if !open_rusty.iter().any(|o| o.as_os_str().eq_ignore_ascii_case(p.as_os_str())) {
+                            open_rusty.push(p.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+        let bookmarks = (*crate::bookmarks::items(cx)).clone();
+        let mut locals = Vec::new();
+        for p in open_rusty {
+            locals.push(crate::quick_jump::Entry::folder(p, crate::quick_jump::Origin::OpenRustyFiles));
+        }
+        locals.extend(crate::quick_jump::local_bookmarks(&bookmarks));
+        for v in recent {
+            locals.push(crate::quick_jump::Entry::folder(v.path.clone(), crate::quick_jump::Origin::Recent));
+        }
+        let (index_on, include_hidden) = {
+            let st = cx.global::<crate::settings::Settings>();
+            (st.name_index, st.show_hidden)
+        };
+        (current_dir, locals, index_on, include_hidden)
+    }
+
+    /// Handles navigation, reveal-in-folder and typed-path events from Quick Jump or the unified palette's Quick Jump mode.
+    fn handle_quick_jump_event(&mut self, ev: &crate::quick_jump::QuickJumpEvent, to_name: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::quick_jump::QuickJumpEvent;
+        let is_save_picker = self.picker().is_some_and(|s| s.req.mode == rustyfiles_dialog::proto::Mode::Save);
+        let restore_focus = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>, prefer_name: bool| {
+            if prefer_name && let Some(s) = this.picker() {
+                s.name.update(cx, |st, cx| st.focus(window, cx));
+            } else {
+                this.focus_active(window, cx);
+            }
+        };
+        match ev {
+            QuickJumpEvent::Dismiss => restore_focus(self, window, cx, to_name),
+            QuickJumpEvent::NavigateFolder(dir) => {
+                self.navigate(Location::Path(dir.clone()), window, cx);
+                // In a Save dialog, keep the typed file name untouched and return focus to it so Enter saves right away.
+                restore_focus(self, window, cx, is_save_picker || to_name);
+            }
+            QuickJumpEvent::PickFile { path, reveal_only } => {
+                let tab = self.active_tab().clone();
+                if self.picker.is_some() && !*reveal_only {
+                    crate::picker::pick_address_file(self, tab, path.clone(), window, cx);
+                } else if let Some(parent) = path.parent().map(Path::to_path_buf) {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let same_dir = tab.read(cx).current_dir().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(parent.as_os_str()));
+                    if same_dir {
+                        if !name.is_empty() {
+                            tab.update(cx, |v, cx| v.select_now(name, cx));
+                        }
+                    } else {
+                        if !name.is_empty() {
+                            tab.update(cx, |v, _| v.set_reselect(name));
+                        }
+                        self.navigate(Location::Path(parent), window, cx);
+                    }
+                    restore_focus(self, window, cx, false);
+                }
+            }
+            QuickJumpEvent::TypedPath(raw) => {
+                if let Some(loc) = parse_location(raw) {
+                    match loc {
+                        #[cfg(windows)]
+                        loc if loc.cloud_address().is_some() => {
+                            if self.picker.is_none() && crate::hyperdrive::enabled() {
+                                self.navigate(loc, window, cx);
+                            }
+                            self.focus_active(window, cx);
+                        }
+                        Location::Path(p) => {
+                            let tab = self.active_tab().clone();
+                            let probe = p.clone();
+                            let work = cx.background_spawn(async move { probe.is_file() });
+                            cx.spawn_in(window, async move |this, cx| {
+                                let is_file = work.await;
+                                let _ = this.update_in(cx, |ws, window, cx| {
+                                    if is_file && ws.picker.is_some() {
+                                        crate::picker::pick_address_file(ws, tab, p, window, cx);
+                                    } else if is_file && let Some(parent) = p.parent().map(Path::to_path_buf) {
+                                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        if !name.is_empty() {
+                                            tab.update(cx, |v, _| v.set_reselect(name));
+                                        }
+                                        ws.navigate(Location::Path(parent), window, cx);
+                                        ws.focus_active(window, cx);
+                                    } else {
+                                        ws.navigate(Location::Path(p), window, cx);
+                                        if is_save_picker {
+                                            if let Some(s) = ws.picker() {
+                                                s.name.update(cx, |st, cx| st.focus(window, cx));
+                                            }
+                                        } else {
+                                            ws.focus_active(window, cx);
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
+                        other => {
+                            self.navigate(other, window, cx);
+                            restore_focus(self, window, cx, is_save_picker || to_name);
+                        }
+                    }
+                } else {
+                    restore_focus(self, window, cx, to_name);
+                }
+            }
+        }
+    }
+
+    /// Prunes remembered folders that were moved or deleted since the palette opened.
+    fn prune_gone_palette_folders(&self, pal: &Entity<crate::command_palette::CommandPalette>, past: Vec<crate::folder_history::Visit>, cx: &mut Context<Self>) {
+        if past.is_empty() {
+            return;
+        }
+        let pal = pal.downgrade();
+        cx.spawn(async move |_, cx| {
+            let gone = cx
+                .background_spawn(async move {
+                    let gone = crate::folder_history::gone(&past);
+                    crate::folder_history::forget_gone(&gone);
+                    gone
+                })
+                .await;
+            if !gone.is_empty() {
+                let _ = pal.update(cx, |p, cx| p.leave_out(&gone, cx));
+            }
+        })
+        .detach();
+    }
+
     /// The command palette (Ctrl+Shift+P), with past folders among the commands unless the setting turned that off.
     fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let with_folders = cx.global::<crate::settings::Settings>().palette_folder_history;
         self.toggle_palette(crate::command_palette::PaletteMode::Commands { with_folders }, window, cx)
     }
 
-    /// Opens the palette listing what `mode` says, or closes it when it is open.
+    /// Opens the palette listing what `mode` says (or the unified palette when `palette_unified` is on), or closes it when it is open.
     fn toggle_palette(&mut self, mode: crate::command_palette::PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::command_palette::{CommandPalette, PaletteEvent, PaletteMode};
+        use crate::command_palette::{CommandPalette, PaletteEvent, PaletteMode, UnifiedMode};
+        let unified = cx.global::<crate::settings::Settings>().palette_unified && self.picker.is_none();
+        if unified {
+            let target = match mode {
+                PaletteMode::Folders => UnifiedMode::Folders,
+                PaletteMode::Commands { .. } => UnifiedMode::Commands,
+                PaletteMode::Tabs => UnifiedMode::Tabs,
+            };
+            self.toggle_unified_palette(target, window, cx);
+            return;
+        }
         self.narrow_sidebar_open = false;
         self.quick_jump = None;
         self._quick_jump_sub = None;
@@ -6461,74 +6633,99 @@ impl Workspace {
             PaletteMode::Commands { with_folders: false } => Vec::new(),
             _ => crate::folder_history::snapshot(),
         };
-        // the tab search: this window's open tabs, then the closed ones, the last closed first
-        let tabs = if mode == PaletteMode::Tabs {
-            use crate::command_palette::TabEntry;
-            let open = self.tabs.iter().enumerate().map(|(i, t)| {
-                let v = t.view().read(cx);
-                let detail = v.location().path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                TabEntry { label: v.title(cx), detail, closed: false, id: i }
-            });
-            // a closed tab's name goes through the translation as an open tab's does (`FolderView::title`): `Location::title` is
-            // Turkish, so a closed Home tab read "Ana Sayfa" in the English interface
-            let closed = self.closed.iter().enumerate().rev().take(30).map(|(i, loc)| TabEntry {
-                label: crate::i18n::td(&loc.title()),
-                detail: loc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-                closed: true,
-                id: i,
-            });
-            open.chain(closed).collect()
-        } else {
-            Vec::new()
-        };
+        let tabs = if mode == PaletteMode::Tabs { self.collect_palette_tabs(cx) } else { Vec::new() };
         // (the terminal commands are offered only where a terminal can start)
         let terminal = self.active_tab().read(cx).location().path().is_some_and(crate::ctx_menu::can_open_terminal);
         let past = folders.clone();
         let pal = cx.new(|cx| CommandPalette::new(mode, folders, tabs, terminal, window, cx));
         // The list opens at once with what is remembered; a folder moved or deleted since leaves it a moment later.
-        if !past.is_empty() {
-            let pal = pal.downgrade();
-            cx.spawn(async move |_, cx| {
-                let gone = cx
-                    .background_spawn(async move {
-                        let gone = crate::folder_history::gone(&past);
-                        crate::folder_history::forget_gone(&gone);
-                        gone
-                    })
-                    .await;
-                if !gone.is_empty() {
-                    let _ = pal.update(cx, |p, cx| p.leave_out(&gone, cx));
-                }
-            })
-            .detach();
-        }
+        self.prune_gone_palette_folders(&pal, past, cx);
         self._palette_sub = Some(cx.subscribe_in(&pal, window, |this, _, ev: &PaletteEvent, window, cx| {
-            this.palette = None;
-            this._palette_sub = None;
-            this.focus_active(window, cx);
-            match ev {
-                PaletteEvent::Dismiss => {}
-                PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
-                PaletteEvent::Navigate(p) => {
-                    if let Some(loc) = parse_location(&p.to_string_lossy()) {
-                        this.navigate(loc, window, cx);
-                    }
-                }
-                PaletteEvent::Tab { closed: false, id } => {
-                    if *id < this.tabs.len() {
-                        this.activate(*id, window, cx);
-                    }
-                }
-                PaletteEvent::Tab { closed: true, id } => {
-                    if *id < this.closed.len() {
-                        let loc = this.closed.remove(*id);
-                        this.open_tab(loc, window, cx);
-                    }
-                }
-            }
-            cx.notify();
+            this.dispatch_palette_event(ev, window, cx);
         }));
         self.palette = Some(pal);
+        cx.notify();
+    }
+
+    /// Opens the unified command palette in `target` mode, switches modes if already open in another mode, or closes it if already in `target`.
+    fn toggle_unified_palette(&mut self, target: crate::command_palette::UnifiedMode, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::command_palette::{CommandPalette, JumpData, PaletteEvent};
+        self.narrow_sidebar_open = false;
+        self.quick_jump = None;
+        self._quick_jump_sub = None;
+        if let Some(existing) = self.palette.as_ref() {
+            if existing.read(cx).is_unified() {
+                let switched = existing.update(cx, |p, cx| p.switch_or_keep(target, window, cx));
+                if switched {
+                    cx.notify();
+                    return;
+                }
+            }
+            self.palette = None;
+            self._palette_sub = None;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.active_view().read(cx).renaming.is_some() {
+            self.active_view().update(cx, |v, cx| v.cancel_rename(window, cx));
+        }
+        let with_folders = cx.global::<crate::settings::Settings>().palette_folder_history;
+        let folders = crate::folder_history::snapshot();
+        let past = folders.clone();
+        let tabs = self.collect_palette_tabs(cx);
+        let (current_dir, locals, index_on, include_hidden) = self.collect_quick_jump_data(&folders, cx);
+        let jump = JumpData { current_dir, locals, index_on, include_hidden };
+        let terminal = self.active_tab().read(cx).location().path().is_some_and(crate::ctx_menu::can_open_terminal);
+        let pal = cx.new(|cx| CommandPalette::new_unified(target, with_folders, folders, tabs, jump, terminal, window, cx));
+        self.prune_gone_palette_folders(&pal, past, cx);
+        self._palette_sub = Some(cx.subscribe_in(&pal, window, |this, _, ev: &PaletteEvent, window, cx| {
+            this.dispatch_palette_event(ev, window, cx);
+        }));
+        self.palette = Some(pal);
+        cx.notify();
+    }
+
+    fn dispatch_palette_event(&mut self, ev: &crate::command_palette::PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::command_palette::PaletteEvent;
+        use crate::quick_jump::QuickJumpEvent;
+        self.palette = None;
+        self._palette_sub = None;
+        match ev {
+            PaletteEvent::Dismiss => self.focus_active(window, cx),
+            PaletteEvent::Run(action) => {
+                self.focus_active(window, cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+            PaletteEvent::Navigate(p) => {
+                self.focus_active(window, cx);
+                if let Some(loc) = parse_location(&p.to_string_lossy()) {
+                    self.navigate(loc, window, cx);
+                }
+            }
+            PaletteEvent::Tab { closed: false, id } => {
+                self.focus_active(window, cx);
+                if *id < self.tabs.len() {
+                    self.activate(*id, window, cx);
+                }
+            }
+            PaletteEvent::Tab { closed: true, id } => {
+                self.focus_active(window, cx);
+                if *id < self.closed.len() {
+                    let loc = self.closed.remove(*id);
+                    self.open_tab(loc, window, cx);
+                }
+            }
+            PaletteEvent::JumpFolder(dir) => {
+                self.handle_quick_jump_event(&QuickJumpEvent::NavigateFolder(dir.clone()), false, window, cx);
+            }
+            PaletteEvent::JumpFile { path, reveal_only } => {
+                self.handle_quick_jump_event(&QuickJumpEvent::PickFile { path: path.clone(), reveal_only: *reveal_only }, false, window, cx);
+            }
+            PaletteEvent::JumpTypedPath(raw) => {
+                self.handle_quick_jump_event(&QuickJumpEvent::TypedPath(raw.clone()), false, window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -6634,6 +6831,10 @@ impl Workspace {
     /// bookmarks, recent folders, or fuzzy-search every indexed drive.
     pub(crate) fn toggle_quick_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::quick_jump::{JumpMode, QuickJump, QuickJumpEvent};
+        if cx.global::<crate::settings::Settings>().palette_unified && self.picker.is_none() {
+            self.toggle_unified_palette(crate::command_palette::UnifiedMode::QuickJump, window, cx);
+            return;
+        }
         self.palette = None;
         self._palette_sub = None;
         if self.quick_jump.take().is_some() {
@@ -6688,92 +6889,7 @@ impl Workspace {
             this.quick_jump = None;
             this._quick_jump_sub = None;
             let to_name = std::mem::take(&mut this.quick_jump_return_to_name);
-            let is_save_picker = this.picker().is_some_and(|s| s.req.mode == rustyfiles_dialog::proto::Mode::Save);
-            let restore_focus = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>, prefer_name: bool| {
-                if prefer_name && let Some(s) = this.picker() {
-                    s.name.update(cx, |st, cx| st.focus(window, cx));
-                } else {
-                    this.focus_active(window, cx);
-                }
-            };
-            match ev {
-                QuickJumpEvent::Dismiss => restore_focus(this, window, cx, to_name),
-                QuickJumpEvent::NavigateFolder(dir) => {
-                    this.navigate(Location::Path(dir.clone()), window, cx);
-                    // In a Save dialog, keep the typed file name untouched and return focus to it so Enter saves right away.
-                    restore_focus(this, window, cx, is_save_picker || to_name);
-                }
-                QuickJumpEvent::PickFile { path, reveal_only } => {
-                    let tab = this.active_tab().clone();
-                    if this.picker.is_some() && !*reveal_only {
-                        crate::picker::pick_address_file(this, tab, path.clone(), window, cx);
-                    } else if let Some(parent) = path.parent().map(Path::to_path_buf) {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let same_dir = tab.read(cx).current_dir().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(parent.as_os_str()));
-                        if same_dir {
-                            if !name.is_empty() {
-                                tab.update(cx, |v, cx| v.select_now(name, cx));
-                            }
-                        } else {
-                            if !name.is_empty() {
-                                tab.update(cx, |v, _| v.set_reselect(name));
-                            }
-                            this.navigate(Location::Path(parent), window, cx);
-                        }
-                        restore_focus(this, window, cx, false);
-                    }
-                }
-                QuickJumpEvent::TypedPath(raw) => {
-                    if let Some(loc) = parse_location(raw) {
-                        match loc {
-                            #[cfg(windows)]
-                            loc if loc.cloud_address().is_some() => {
-                                if this.picker.is_none() && crate::hyperdrive::enabled() {
-                                    this.navigate(loc, window, cx);
-                                }
-                                this.focus_active(window, cx);
-                            }
-                            Location::Path(p) => {
-                                let tab = this.active_tab().clone();
-                                let probe = p.clone();
-                                let work = cx.background_spawn(async move { probe.is_file() });
-                                cx.spawn_in(window, async move |this, cx| {
-                                    let is_file = work.await;
-                                    let _ = this.update_in(cx, |ws, window, cx| {
-                                        if is_file && ws.picker.is_some() {
-                                            crate::picker::pick_address_file(ws, tab, p, window, cx);
-                                        } else if is_file && let Some(parent) = p.parent().map(Path::to_path_buf) {
-                                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                            if !name.is_empty() {
-                                                tab.update(cx, |v, _| v.set_reselect(name));
-                                            }
-                                            ws.navigate(Location::Path(parent), window, cx);
-                                            ws.focus_active(window, cx);
-                                        } else {
-                                            ws.navigate(Location::Path(p), window, cx);
-                                            if is_save_picker {
-                                                if let Some(s) = ws.picker() {
-                                                    s.name.update(cx, |st, cx| st.focus(window, cx));
-                                                }
-                                            } else {
-                                                ws.focus_active(window, cx);
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            }
-                            other => {
-                                this.navigate(other, window, cx);
-                                restore_focus(this, window, cx, is_save_picker || to_name);
-                            }
-                        }
-                    } else {
-                        restore_focus(this, window, cx, to_name);
-                    }
-                }
-            }
+            this.handle_quick_jump_event(ev, to_name, window, cx);
             cx.notify();
         }));
         self.quick_jump = Some(qj);
@@ -10309,7 +10425,8 @@ impl Workspace {
                 }))
             })
             .when(!chrome.compact, |d| {
-                d.child(mode_btn("omni-cmd", L::SquareChevronRight, self.palette.is_some(), t!("Komut paleti  (Ctrl+Shift+P)"), "Ctrl+Shift+P", cx, |this, window, cx| {
+                let cmd_open = self.palette.as_ref().is_some_and(|pal| pal.read(cx).is_commands_mode());
+                d.child(mode_btn("omni-cmd", L::SquareChevronRight, cmd_open, t!("Komut paleti  (Ctrl+Shift+P)"), "Ctrl+Shift+P", cx, |this, window, cx| {
                     this.toggle_command_palette(window, cx)
                 }))
             })

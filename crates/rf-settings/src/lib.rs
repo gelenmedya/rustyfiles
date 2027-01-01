@@ -2513,6 +2513,9 @@ pub struct Settings {
     /// The command palette (Ctrl+Shift+P) lists past folders among the commands once something is typed (`folder_history`). Off:
     /// commands only; Ctrl+P still searches past folders.
     pub palette_folder_history: bool,
+    /// Unifies the command palette, past folders, Quick Jump and tab search into one panel with mode-switching prefixes (`>`, `#`, `@`)
+    /// and `Tab` / `Shift+Tab` cycling (issue 7551). Off by default so each shortcut keeps opening its own panel.
+    pub palette_unified: bool,
     /// Tab and Shift+Tab go round the window's parts: the tab bar (Left and Right pick a tab, Enter brings it forward), the folder
     /// tree when it is shown (its own keys), the left pane and the right one of a split tab. Off: Tab walks the address bar, the tree
     /// and the list, as before.
@@ -3642,6 +3645,7 @@ impl Default for Settings {
             quick_search_allow_fullscreen: false,
             quick_search_bar_moved: None,
             palette_folder_history: true,
+            palette_unified: false,
             tab_focus_cycle: false,
             tab_switches_panes: false,
             emoji_panel: false,

@@ -693,6 +693,19 @@ mod tests {
         assert!(back.emoji_panel && back.emoji_panel_stay_open && !back.shell_clip_panel);
     }
 
+    /// Issue 7551: the unified command palette is opt-in and off by default for existing configs.
+    #[test]
+    fn unified_command_palette_is_off_by_default_and_round_trips() {
+        assert!(!Settings::default().palette_unified);
+        let old = Settings::parse_lenient("").unwrap();
+        assert!(!old.palette_unified);
+        let bad = Settings::parse_lenient("palette_unified = \"yes\"\n").unwrap();
+        assert!(!bad.palette_unified);
+        let s = Settings { palette_unified: true, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.palette_unified);
+    }
+
     /// Issue 4296 (design 6.11): the two keys left to other programs are new settings, off by default, and a file from before reads them off.
     #[test]
     fn the_keys_left_to_other_programs_are_off_by_default() {

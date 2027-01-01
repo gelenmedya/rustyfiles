@@ -215,6 +215,10 @@ pub enum PaletteEvent {
     Navigate(PathBuf),
     /// A tab of the tab search: an open one to switch to, or a closed one to open again (`TabEntry::id`).
     Tab { closed: bool, id: usize },
+    /// Quick Jump actions when the unified palette is in Quick Jump mode (`#` or `:`).
+    JumpFolder(PathBuf),
+    JumpFile { path: PathBuf, reveal_only: bool },
+    JumpTypedPath(String),
 }
 
 /// One tab the tab search lists.
@@ -241,6 +245,157 @@ pub enum PaletteMode {
     Tabs,
 }
 
+/// Active mode of the unified command palette (`palette_unified`, issue 7551).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnifiedMode {
+    /// Default (no prefix): past folders.
+    Folders,
+    /// `>`: commands (and past folders once typing, if `palette_folder_history` is on).
+    Commands,
+    /// `#` or `:`: Quick Jump across open windows, bookmarks, recent folders and indexed drives.
+    QuickJump,
+    /// `@` or `t:`: open and recently closed tabs.
+    Tabs,
+}
+
+impl UnifiedMode {
+    pub const ALL: [UnifiedMode; 4] = [UnifiedMode::Folders, UnifiedMode::Commands, UnifiedMode::QuickJump, UnifiedMode::Tabs];
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            UnifiedMode::Folders => "",
+            UnifiedMode::Commands => ">",
+            UnifiedMode::QuickJump => "#",
+            UnifiedMode::Tabs => "@",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            UnifiedMode::Folders => UnifiedMode::Commands,
+            UnifiedMode::Commands => UnifiedMode::QuickJump,
+            UnifiedMode::QuickJump => UnifiedMode::Tabs,
+            UnifiedMode::Tabs => UnifiedMode::Folders,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            UnifiedMode::Folders => UnifiedMode::Tabs,
+            UnifiedMode::Commands => UnifiedMode::Folders,
+            UnifiedMode::QuickJump => UnifiedMode::Commands,
+            UnifiedMode::Tabs => UnifiedMode::QuickJump,
+        }
+    }
+
+    fn icon(self) -> L {
+        match self {
+            UnifiedMode::Folders => L::Clock,
+            UnifiedMode::Commands => L::Command,
+            UnifiedMode::QuickJump => L::Search,
+            UnifiedMode::Tabs => L::PanelTop,
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            UnifiedMode::Folders => crate::t!("Geçmiş klasörlerde ara…"),
+            UnifiedMode::Commands => crate::t!("Komut ara veya yol yaz…"),
+            UnifiedMode::QuickJump => crate::t!("Quick jump: open folders, bookmarks, or search drives…"),
+            UnifiedMode::Tabs => crate::t!("Sekmelerde ara…"),
+        }
+    }
+
+    fn pill_label(self) -> String {
+        match self {
+            UnifiedMode::Folders => crate::t!("Geçmiş klasörler").to_string(),
+            UnifiedMode::Commands => format!("> {}", crate::t!("Komutlar")),
+            UnifiedMode::QuickJump => format!("# {}", crate::t!("Hızlı atlama")),
+            UnifiedMode::Tabs => format!("@ {}", crate::t!("Sekmeler")),
+        }
+    }
+
+    fn palette_mode(self, with_folders: bool) -> PaletteMode {
+        match self {
+            UnifiedMode::Folders => PaletteMode::Folders,
+            UnifiedMode::Commands => PaletteMode::Commands { with_folders },
+            UnifiedMode::QuickJump => PaletteMode::Folders,
+            UnifiedMode::Tabs => PaletteMode::Tabs,
+        }
+    }
+}
+
+/// Strip a `t:` / `T:` tabs alias prefix only when it is not a Windows drive path like `T:\work`.
+fn strip_tab_alias(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("t:").or_else(|| s.strip_prefix("T:"))?;
+    if rest.starts_with(['\\', '/']) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Parses a mode-switching prefix from the start of the unified palette input and returns the active mode plus the stripped query.
+pub(crate) fn parse_unified_prefix(raw: &str) -> (UnifiedMode, &str) {
+    let s = raw.trim_start();
+    if let Some(rest) = s.strip_prefix('>') {
+        (UnifiedMode::Commands, rest.trim_start())
+    } else if let Some(rest) = s.strip_prefix('#').or_else(|| s.strip_prefix(':')) {
+        (UnifiedMode::QuickJump, rest.trim_start())
+    } else if let Some(rest) = s.strip_prefix('@') {
+        (UnifiedMode::Tabs, rest.trim_start())
+    } else if let Some(rest) = strip_tab_alias(s) {
+        (UnifiedMode::Tabs, rest.trim_start())
+    } else {
+        (UnifiedMode::Folders, s)
+    }
+}
+
+/// Replaces the leading mode prefix in `raw` with `target`'s prefix while keeping the query text intact.
+pub(crate) fn replace_unified_prefix(raw: &str, target: UnifiedMode) -> String {
+    let (_, query) = parse_unified_prefix(raw);
+    format!("{}{query}", target.prefix())
+}
+
+/// Returns `(prefix_text, placeholder)` when a non-default unified mode prefix (`>`, `#`, `:`, `@`, `t:`)
+/// is present with no query typed after it. Because the input value is non-empty, `InputState` hides its
+/// own placeholder unless we draw it right after the prefix.
+pub(crate) fn prefixed_placeholder(raw: &str) -> Option<(&str, &'static str)> {
+    let (mode, query) = parse_unified_prefix(raw);
+    if mode == UnifiedMode::Folders || !query.is_empty() {
+        return None;
+    }
+    Some((raw, mode.placeholder()))
+}
+
+/// Whether the given palette state is showing commands (not past folders, Quick Jump, or tabs).
+fn commands_mode_active(unified: Option<UnifiedMode>, mode: PaletteMode) -> bool {
+    match unified {
+        Some(active) => active == UnifiedMode::Commands,
+        None => matches!(mode, PaletteMode::Commands { .. }),
+    }
+}
+
+/// Local data supplied to the unified palette for Quick Jump mode (`#` / `:`).
+pub(crate) struct JumpData {
+    pub current_dir: Option<PathBuf>,
+    pub locals: Vec<crate::quick_jump::Entry>,
+    pub index_on: bool,
+    pub include_hidden: bool,
+}
+
+struct UnifiedState {
+    active: UnifiedMode,
+    with_folders: bool,
+    jump: JumpData,
+    indexed: Vec<crate::quick_jump::Entry>,
+    jump_rows: Vec<crate::quick_jump::Entry>,
+    jump_typed_path: Option<String>,
+    hint: crate::quick_jump::IndexHint,
+    search_gen: u64,
+    _search_task: Option<Task<()>>,
+    _explorer_task: Option<Task<()>>,
+}
+
 /// One row under the typed path's row.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
@@ -263,6 +418,7 @@ const FOLDERS_AMONG_COMMANDS: usize = 5;
 pub struct CommandPalette {
     input: Entity<InputState>,
     mode: PaletteMode,
+    unified: Option<UnifiedState>,
     cmds: Vec<Cmd>,
     folders: Vec<crate::folder_history::Visit>,
     tabs: Vec<TabEntry>,
@@ -383,16 +539,138 @@ impl CommandPalette {
             PaletteMode::Tabs => crate::t!("Sekmelerde ara…"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
-            InputEvent::Change => this.refilter(cx),
-            InputEvent::PressEnter { .. } => this.run_selected(cx),
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => this.refilter(window, cx),
+            InputEvent::PressEnter { secondary, .. } => {
+                let reveal_only = *secondary && this.unified.as_ref().is_some_and(|u| u.active == UnifiedMode::QuickJump);
+                this.run_selected(reveal_only, cx);
+            }
             _ => {}
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         let cmds = if matches!(mode, PaletteMode::Folders | PaletteMode::Tabs) { Vec::new() } else { offered(commands(), terminal) };
-        let mut this = Self { input, mode, cmds, folders, tabs, filtered: Vec::new(), path: None, selected: 0, scroll: ScrollHandle::new(), _sub: sub };
-        this.refilter(cx);
+        let mut this = Self { input, mode, unified: None, cmds, folders, tabs, filtered: Vec::new(), path: None, selected: 0, scroll: ScrollHandle::new(), _sub: sub };
+        this.refilter(window, cx);
         this
+    }
+
+    /// Creates the unified command palette (issue 7551) with mode-switching prefixes (`>`, `#`/`:`, `@`/`t:`), Tab cycling and
+    /// clickable mode pills.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_unified(
+        initial: UnifiedMode,
+        with_folders: bool,
+        folders: Vec<crate::folder_history::Visit>,
+        tabs: Vec<TabEntry>,
+        jump: JumpData,
+        terminal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder(initial.placeholder());
+            let prefix = initial.prefix();
+            if !prefix.is_empty() {
+                s = s.default_value(prefix);
+            }
+            s
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => this.refilter(window, cx),
+            InputEvent::PressEnter { secondary, .. } => {
+                let reveal_only = *secondary && this.unified.as_ref().is_some_and(|u| u.active == UnifiedMode::QuickJump);
+                this.run_selected(reveal_only, cx);
+            }
+            _ => {}
+        });
+        input.update(cx, |s, cx| {
+            let len = s.value().len();
+            s.set_selected_range(len..len, cx);
+            s.focus(window, cx);
+        });
+
+        // Load open File Explorer folders off the UI thread so IShellWindows COM never blocks rendering.
+        let explorer_task = cx.spawn_in(window, async move |this, cx| {
+            let open = cx.background_executor().spawn(async move { rf_win::look::target::open_explorer_folders() }).await;
+            if open.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let Some(u) = this.unified.as_mut() else { return };
+                let insert_at = u.jump.locals.iter().take_while(|e| e.origin == crate::quick_jump::Origin::OpenRustyFiles).count();
+                let entries = open.into_iter().map(|p| crate::quick_jump::Entry::folder(p, crate::quick_jump::Origin::OpenExplorer));
+                u.jump.locals.splice(insert_at..insert_at, entries);
+                if u.active == UnifiedMode::QuickJump {
+                    this.rebuild_unified_jump_rows(false, cx);
+                }
+            });
+        });
+
+        let cmds = offered(commands(), terminal);
+        let unified = UnifiedState {
+            active: initial,
+            with_folders,
+            jump,
+            indexed: Vec::new(),
+            jump_rows: Vec::new(),
+            jump_typed_path: None,
+            hint: crate::quick_jump::IndexHint::Ready,
+            search_gen: 0,
+            _search_task: None,
+            _explorer_task: Some(explorer_task),
+        };
+        let mut this = Self {
+            input,
+            mode: initial.palette_mode(with_folders),
+            unified: Some(unified),
+            cmds,
+            folders,
+            tabs,
+            filtered: Vec::new(),
+            path: None,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            _sub: sub,
+        };
+        this.refilter(window, cx);
+        this
+    }
+
+    /// Whether the palette is running in unified prefix mode.
+    pub fn is_unified(&self) -> bool {
+        self.unified.is_some()
+    }
+
+    /// Whether the palette is currently showing commands (not past folders, Quick Jump, or tabs).
+    pub fn is_commands_mode(&self) -> bool {
+        commands_mode_active(self.unified.as_ref().map(|u| u.active), self.mode)
+    }
+
+    /// If the unified palette is open in a different mode than `target`, switches to `target` and returns `true`;
+    /// otherwise returns `false` so the caller can close the palette (toggle behavior).
+    pub fn switch_or_keep(&mut self, target: UnifiedMode, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(u) = self.unified.as_ref() else { return false };
+        if u.active == target {
+            return false;
+        }
+        self.switch_unified_mode(target, window, cx);
+        true
+    }
+
+    /// Switches the unified palette to `target`, preserving any typed query after the prefix.
+    fn switch_unified_mode(&mut self, target: UnifiedMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unified.is_none() {
+            return;
+        }
+        let raw = self.input.read(cx).value().to_string();
+        let next_raw = replace_unified_prefix(&raw, target);
+        self.input.update(cx, |s, cx| {
+            s.set_placeholder(target.placeholder(), window, cx);
+            s.set_value(next_raw, window, cx);
+            s.focus(window, cx);
+        });
+        // `InputState::set_value` does not emit `InputEvent::Change`, so refilter explicitly.
+        self.refilter(window, cx);
     }
 
     /// Whether the keyboard is in the palette's box.
@@ -400,11 +678,126 @@ impl CommandPalette {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    fn refilter(&mut self, cx: &mut Context<Self>) {
+    fn rebuild_unified_jump_rows(&mut self, reset_selection: bool, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
+        let (_, query) = parse_unified_prefix(&raw);
+        let Some(u) = self.unified.as_mut() else { return };
+        let (typed, rows) = crate::quick_jump::merge_rows(
+            crate::quick_jump::JumpMode::Workspace,
+            u.jump.current_dir.as_deref(),
+            query,
+            &u.jump.locals,
+            &u.indexed,
+        );
+        u.jump_typed_path = typed;
+        u.jump_rows = rows;
+        let total = self.rows();
+        if reset_selection || total == 0 {
+            self.selected = 0;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        } else if self.selected >= total {
+            self.selected = total - 1;
+        }
+        cx.notify();
+    }
+
+    fn refilter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refilter_inner(Some(window), cx);
+    }
+
+    fn refilter_inner(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let raw = self.input.read(cx).value().to_string();
+        if let Some(u) = self.unified.as_mut() {
+            let (active, query) = parse_unified_prefix(&raw);
+            let query = query.to_string();
+            let changed_mode = u.active != active;
+            if changed_mode {
+                u.active = active;
+                u._search_task = None;
+                u.search_gen = u.search_gen.wrapping_add(1);
+                u.indexed.clear();
+                u.jump_rows.clear();
+                u.jump_typed_path = None;
+                u.hint = crate::quick_jump::IndexHint::Ready;
+                if let Some(win) = window {
+                    self.input.update(cx, |s, cx| s.set_placeholder(active.placeholder(), win, cx));
+                    self.mode = active.palette_mode(u.with_folders);
+                    if active == UnifiedMode::QuickJump {
+                        self.start_unified_jump_search(query, win, cx);
+                        return;
+                    }
+                    self.finish_unified_non_jump(active, &query, cx);
+                    return;
+                }
+            }
+            self.mode = active.palette_mode(u.with_folders);
+            if active == UnifiedMode::QuickJump {
+                if let Some(win) = window {
+                    self.start_unified_jump_search(query, win, cx);
+                } else {
+                    self.rebuild_unified_jump_rows(false, cx);
+                }
+                return;
+            }
+            self.finish_unified_non_jump(active, &query, cx);
+            return;
+        }
+
         // (the tab search takes no typed path)
         self.path = as_path(&raw).filter(|_| self.mode != PaletteMode::Tabs).map(|_| PathBuf::from(raw.trim().trim_matches('"')));
         self.filtered = if self.mode == PaletteMode::Tabs { filter_tabs(&self.tabs, &raw.trim().to_lowercase()) } else { filter(self.mode, &self.cmds, &self.folders, &raw) };
+        self.selected = 0;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn start_unified_jump_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(u) = self.unified.as_mut() else { return };
+        self.path = None;
+        self.filtered.clear();
+        u.search_gen = u.search_gen.wrapping_add(1);
+        let generation = u.search_gen;
+        if query.trim().is_empty() {
+            u._search_task = None;
+            u.indexed.clear();
+            u.hint = crate::quick_jump::IndexHint::Ready;
+            self.rebuild_unified_jump_rows(true, cx);
+            return;
+        }
+        u.indexed.clear();
+        let (index_on, include_hidden) = (u.jump.index_on, u.jump.include_hidden);
+        self.rebuild_unified_jump_rows(true, cx);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::quick_jump::SEARCH_DEBOUNCE).await;
+            let (hits, hint) = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::quick_jump::search_disk(&query, crate::quick_jump::JumpMode::Workspace, index_on, include_hidden)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(u) = this.unified.as_mut() else { return };
+                if u.active != UnifiedMode::QuickJump || u.search_gen != generation {
+                    return;
+                }
+                u.indexed = hits;
+                u.hint = hint;
+                this.rebuild_unified_jump_rows(false, cx);
+            });
+        });
+        if let Some(u) = self.unified.as_mut() {
+            u._search_task = Some(task);
+        }
+    }
+
+    fn finish_unified_non_jump(&mut self, active: UnifiedMode, query: &str, cx: &mut Context<Self>) {
+        // (the tab search takes no typed path)
+        self.path = as_path(query).filter(|_| active != UnifiedMode::Tabs).map(|_| PathBuf::from(query.trim().trim_matches('"')));
+        self.filtered = if active == UnifiedMode::Tabs {
+            filter_tabs(&self.tabs, &query.trim().to_lowercase())
+        } else {
+            filter(self.mode, &self.cmds, &self.folders, query)
+        };
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -416,17 +809,41 @@ impl CommandPalette {
         self.folders.retain(|v| !gone.contains(&v.path));
         if self.folders.len() != before {
             let selected = self.selected;
-            self.refilter(cx);
+            self.refilter_inner(None, cx);
             self.selected = selected.min(self.rows().saturating_sub(1));
         }
     }
 
     /// The rows drawn (and walked by Up/Down): the path row and the listed others (`listed`).
     fn rows(&self) -> usize {
+        if let Some(u) = self.unified.as_ref()
+            && u.active == UnifiedMode::QuickJump
+        {
+            return u.jump_rows.len() + usize::from(u.jump_typed_path.is_some());
+        }
         listed(self.mode, self.filtered.len()) + usize::from(self.path.is_some())
     }
 
-    fn run_selected(&mut self, cx: &mut Context<Self>) {
+    fn run_selected(&mut self, reveal_only: bool, cx: &mut Context<Self>) {
+        if let Some(u) = self.unified.as_ref()
+            && u.active == UnifiedMode::QuickJump
+        {
+            let mut ix = self.selected;
+            if let Some(raw) = &u.jump_typed_path {
+                if ix == 0 {
+                    cx.emit(PaletteEvent::JumpTypedPath(raw.clone()));
+                    return;
+                }
+                ix -= 1;
+            }
+            let Some(entry) = u.jump_rows.get(ix) else { return };
+            if entry.is_dir {
+                cx.emit(PaletteEvent::JumpFolder(entry.path.clone()));
+            } else {
+                cx.emit(PaletteEvent::JumpFile { path: entry.path.clone(), reveal_only });
+            }
+            return;
+        }
         let mut ix = self.selected;
         if let Some(p) = &self.path {
             if ix == 0 {
@@ -444,6 +861,55 @@ impl CommandPalette {
             }
             None => {}
         }
+    }
+
+    fn jump_row(&self, ix: usize, icon: L, label: String, tag: Option<&'static str>, detail: String, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let sel = ix == self.selected;
+        rf_ui::a11y::option(h_flex().id(("pal-qj", ix)), label.clone(), sel)
+            .h(px(ROW_H))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2p5()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .text_sm()
+            .cursor_pointer()
+            .when(sel, |d| d.bg(p.selection))
+            .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
+            .child(Icon::new(icon).size(icon::MD).text_color(if sel { p.accent } else { p.text_secondary }))
+            .child(div().flex_shrink_0().max_w(px(220.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .when_some(tag, |d, t| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .bg(p.hover)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child(t),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(detail),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                this.selected = ix;
+                this.run_selected(ev.modifiers().control, cx);
+            }))
+            .into_any_element()
     }
 
     fn row(&self, ix: usize, icon: L, label: String, keys: SharedString, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -474,9 +940,9 @@ impl CommandPalette {
                         .child(keys),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.selected = ix;
-                this.run_selected(cx);
+                this.run_selected(ev.modifiers().control, cx);
             }))
             .into_any_element()
     }
@@ -492,35 +958,108 @@ impl Render for CommandPalette {
             .max_h(px(VISIBLE as f32 * ROW_H + (VISIBLE - 1) as f32 * ROW_GAP))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
+        let unified_active = self.unified.as_ref().map(|u| u.active);
+        let in_unified_jump = unified_active == Some(UnifiedMode::QuickJump);
         let mut ix = 0;
-        if let Some(path) = self.path.clone() {
-            list = list.child(self.row(ix, L::FolderOpen, format!("{} {}", crate::t!("Git:"), path.display()), "Enter".into(), &p, cx));
-            ix += 1;
+        let scrolls;
+        if in_unified_jump {
+            let (typed, rows) = self.unified.as_ref().map(|u| (u.jump_typed_path.clone(), u.jump_rows.clone())).unwrap_or_default();
+            if let Some(raw) = typed {
+                list = list.child(self.jump_row(ix, L::FolderOpen, format!("{} {raw}", crate::t!("Git:")), None, "Enter".into(), &p, cx));
+                ix += 1;
+            }
+            for e in rows {
+                let icon = match (e.origin, e.is_dir) {
+                    (crate::quick_jump::Origin::OpenRustyFiles, _) => L::FolderOpen,
+                    (crate::quick_jump::Origin::OpenExplorer, _) => L::AppWindow,
+                    (crate::quick_jump::Origin::Bookmark, _) => L::Bookmark,
+                    (crate::quick_jump::Origin::Recent, _) => L::Clock,
+                    (crate::quick_jump::Origin::Indexed, true) => L::Folder,
+                    (crate::quick_jump::Origin::Indexed, false) => L::File,
+                };
+                let detail = if e.is_dir {
+                    e.path.to_string_lossy().into_owned()
+                } else {
+                    e.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
+                };
+                list = list.child(self.jump_row(ix, icon, e.name, e.origin.tag(), detail, &p, cx));
+                ix += 1;
+            }
+            scrolls = ix > VISIBLE;
+        } else {
+            if let Some(path) = self.path.clone() {
+                list = list.child(self.row(ix, L::FolderOpen, format!("{} {}", crate::t!("Git:"), path.display()), "Enter".into(), &p, cx));
+                ix += 1;
+            }
+            let visible: Vec<Row> = self.filtered.iter().take(listed(self.mode, self.filtered.len())).cloned().collect();
+            scrolls = visible.len() > VISIBLE;
+            for r in visible {
+                let (icon, label, keys): (L, String, SharedString) = match r {
+                    Row::Cmd(ci) => {
+                        let c = &self.cmds[ci];
+                        (c.icon, c.label.to_string(), c.shown_keys(&cx.global::<crate::settings::Settings>().keybindings))
+                    }
+                    Row::Folder(path) => (
+                        L::Folder,
+                        rf_core::history::display_name(&path),
+                        path.to_string_lossy().into_owned().into(),
+                    ),
+                    // (a closed tab says so before its place)
+                    Row::Tab(ti) => {
+                        let t = &self.tabs[ti];
+                        let detail = if t.closed { format!("{} · {}", crate::t!("Kapatıldı"), t.detail) } else { t.detail.clone() };
+                        (if t.closed { L::RotateCcw } else { L::PanelTop }, t.label.clone(), detail.into())
+                    }
+                };
+                list = list.child(self.row(ix, icon, label, keys, &p, cx));
+                ix += 1;
+            }
         }
-        let visible: Vec<Row> = self.filtered.iter().take(listed(self.mode, self.filtered.len())).cloned().collect();
-        let scrolls = visible.len() > VISIBLE;
-        for r in visible {
-            let (icon, label, keys): (L, String, SharedString) = match r {
-                Row::Cmd(ci) => {
-                    let c = &self.cmds[ci];
-                    (c.icon, c.label.to_string(), c.shown_keys(&cx.global::<crate::settings::Settings>().keybindings))
-                }
-                Row::Folder(path) => (
-                    L::Folder,
-                    rf_core::history::display_name(&path),
-                    path.to_string_lossy().into_owned().into(),
-                ),
-                // (a closed tab says so before its place)
-                Row::Tab(ti) => {
-                    let t = &self.tabs[ti];
-                    let detail = if t.closed { format!("{} · {}", crate::t!("Kapatıldı"), t.detail) } else { t.detail.clone() };
-                    (if t.closed { L::RotateCcw } else { L::PanelTop }, t.label.clone(), detail.into())
-                }
-            };
-            list = list.child(self.row(ix, icon, label, keys, &p, cx));
-            ix += 1;
-        }
-        let card_w = palette_width(f32::from(window.viewport_size().width));
+        let max_w = if unified_active.is_some() { UNIFIED_PALETTE_MAX_W } else { PALETTE_MAX_W };
+        let card_w = palette_width_capped(f32::from(window.viewport_size().width), max_w);
+        let input_icon = match unified_active {
+            Some(m) => m.icon(),
+            None => if self.mode == PaletteMode::Folders { L::Clock } else { L::Command },
+        };
+        let hint_text = self.unified.as_ref().filter(|u| u.active == UnifiedMode::QuickJump).and_then(|u| match u.hint {
+            crate::quick_jump::IndexHint::Building => Some(crate::t!("File index is building — showing open, bookmarked and recent folders")),
+            crate::quick_jump::IndexHint::Off => Some(crate::t!("Enable the file index in Settings to search all drives")),
+            crate::quick_jump::IndexHint::Ready => None,
+        });
+        let mode_pills = unified_active.map(|active| {
+            let mut bar = h_flex().id("palette-mode-pills").px_1().gap_1p5().flex_wrap().items_center();
+            for m in UnifiedMode::ALL {
+                let is_active = m == active;
+                let pill_id = match m {
+                    UnifiedMode::Folders => "pal-pill-folders",
+                    UnifiedMode::Commands => "pal-pill-commands",
+                    UnifiedMode::QuickJump => "pal-pill-quickjump",
+                    UnifiedMode::Tabs => "pal-pill-tabs",
+                };
+                bar = bar.child(
+                    h_flex()
+                        .id(pill_id)
+                        .px_2()
+                        .py_0p5()
+                        .gap_1()
+                        .items_center()
+                        .rounded(rf_ui::tokens::radius::PILL)
+                        .border_1()
+                        .border_color(if is_active { p.accent } else { p.border })
+                        .bg(if is_active { p.selection } else { p.hover })
+                        .text_xs()
+                        .text_color(if is_active { p.accent } else { p.text_secondary })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.selection))
+                        .child(Icon::new(m.icon()).size(icon::XS).text_color(if is_active { p.accent } else { p.text_tertiary }))
+                        .child(m.pill_label())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_unified_mode(m, window, cx);
+                        })),
+                );
+            }
+            bar
+        });
         // scrim + card
         div()
             .id("palette-scrim")
@@ -548,6 +1087,23 @@ impl Render for CommandPalette {
                     .border_color(p.border)
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_action(cx.listener(|this, _: &rf_ui::input::NextField, window, cx| {
+                        // `rf_ui::input` binds Tab to `NextField`; handle it here so focus stays in the palette and cycles modes.
+                        if let Some(u) = this.unified.as_ref() {
+                            let next = u.active.next();
+                            this.switch_unified_mode(next, window, cx);
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &rf_ui::input::PreviousField, window, cx| {
+                        if let Some(u) = this.unified.as_ref() {
+                            let prev = u.active.prev();
+                            this.switch_unified_mode(prev, window, cx);
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
                     .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                         let n = this.rows();
                         match ev.keystroke.key.as_str() {
@@ -570,29 +1126,139 @@ impl Render for CommandPalette {
                             _ => {}
                         }
                     }))
-                    .child(crate::text_menu::palette_input(&self.input, &p, if self.mode == PaletteMode::Folders { L::Clock } else { L::Command }))
+                    .child({
+                        let raw_text = self.input.read(cx).value().to_string();
+                        let hint = unified_active.and_then(|_| prefixed_placeholder(&raw_text)).map(|(prefix, text)| (prefix.to_string(), text));
+                        let font_family = cx.global::<rf_ui::Theme>().font_family.clone();
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(crate::text_menu::palette_input(&self.input, &p, input_icon))
+                            .when_some(hint, |d, (prefix, text)| {
+                                // Match `Input::filled` + `frame` geometry so the hint sits directly after the prefix.
+                                d.child(
+                                    h_flex()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(rf_ui::tokens::input::PALETTE_HEIGHT)
+                                        .px(rf_ui::tokens::input::FIELD_X)
+                                        .py(rf_ui::tokens::input::PAD_Y)
+                                        .gap(rf_ui::tokens::space::BADGE_X)
+                                        .items_center()
+                                        .line_height(rf_ui::tokens::input::LINE)
+                                        .text_size(rf_ui::tokens::typography::BODY.size)
+                                        .font_family(font_family)
+                                        .child(div().w(icon::SM).flex_shrink_0())
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .items_center()
+                                                .child(div().flex_shrink_0().opacity(0.).whitespace_nowrap().child(prefix))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .pl(px(6.))
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_color(p.text_tertiary)
+                                                        .child(text),
+                                                ),
+                                        ),
+                                )
+                            })
+                    })
+                    .children(mode_pills)
                     .child(div().relative().child(list).when(scrolls, |d| {
                         d.child(Scrollbar::vertical("palette-scrollbar", &self.scroll, ScrollbarMode::Always))
                     }))
                     .when(self.rows() == 0, |d| {
-                        let none = match self.mode {
-                            PaletteMode::Commands { .. } => crate::t!("Eşleşen komut yok"),
-                            PaletteMode::Folders if self.folders.is_empty() => crate::t!("Henüz gezilen klasör yok"),
-                            PaletteMode::Folders => crate::t!("Eşleşen klasör yok"),
-                            PaletteMode::Tabs => crate::t!("Eşleşen sekme yok"),
+                        let none = if in_unified_jump {
+                            crate::t!("No matching folders or files")
+                        } else {
+                            match self.mode {
+                                PaletteMode::Commands { .. } => crate::t!("Eşleşen komut yok"),
+                                PaletteMode::Folders if self.folders.is_empty() => crate::t!("Henüz gezilen klasör yok"),
+                                PaletteMode::Folders => crate::t!("Eşleşen klasör yok"),
+                                PaletteMode::Tabs => crate::t!("Eşleşen sekme yok"),
+                            }
                         };
                         d.child(div().p_3().text_sm().text_color(p.text_secondary).child(none))
+                    })
+                    .when(unified_active.is_some(), |d| {
+                        let keycap = |label: &'static str| {
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.hover)
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .whitespace_nowrap()
+                                .child(label)
+                        };
+                        let action_hint = |key: &'static str, label: &'static str| {
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(keycap(key))
+                                .child(div().text_size(px(11.)).text_color(p.text_tertiary).whitespace_nowrap().child(label))
+                        };
+                        d.child(
+                            h_flex()
+                                .id("palette-unified-footer")
+                                .px_2()
+                                .pt_1p5()
+                                .pb_0p5()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_x_3()
+                                .gap_y_1()
+                                .items_center()
+                                .border_t_1()
+                                .border_color(p.divider)
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_x_2p5()
+                                        .gap_y_1()
+                                        .items_center()
+                                        .child(action_hint("Tab", crate::t!("Mod değiştir")))
+                                        .child(action_hint("Enter", crate::t!("Aç / Çalıştır")))
+                                        .when(in_unified_jump, |r| r.child(action_hint("Ctrl+Enter", crate::t!("Klasörde göster"))))
+                                        .child(action_hint("Esc", crate::t!("Kapat"))),
+                                )
+                                .when_some(hint_text, |d, h| {
+                                    d.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(p.text_tertiary).child(h))
+                                }),
+                        )
                     }),
             )
     }
 }
 
 const PALETTE_MAX_W: f32 = 580.;
+const UNIFIED_PALETTE_MAX_W: f32 = 640.;
 const PALETTE_MIN_W: f32 = 220.;
 const PALETTE_SIDE_MARGIN: f32 = 16.;
 
+#[cfg(test)]
 fn palette_width(viewport_w: f32) -> f32 {
-    (viewport_w - 2. * PALETTE_SIDE_MARGIN).clamp(PALETTE_MIN_W, PALETTE_MAX_W)
+    palette_width_capped(viewport_w, PALETTE_MAX_W)
+}
+
+fn palette_width_capped(viewport_w: f32, max_w: f32) -> f32 {
+    (viewport_w - 2. * PALETTE_SIDE_MARGIN).clamp(PALETTE_MIN_W, max_w)
 }
 
 #[cfg(test)]
@@ -734,5 +1400,71 @@ mod tests {
         assert_eq!(as_path(r"C:\Windows"), Some(PathBuf::from(r"C:\Windows")));
         assert!(as_path("yeni").is_none());
         assert_eq!(as_path("~/Downloads").is_some(), cfg!(not(windows)));
+    }
+
+    #[test]
+    fn unified_prefixes_switch_modes_and_preserve_drive_paths() {
+        use super::{UnifiedMode, parse_unified_prefix, replace_unified_prefix};
+        assert_eq!(parse_unified_prefix(""), (UnifiedMode::Folders, ""));
+        assert_eq!(parse_unified_prefix("down"), (UnifiedMode::Folders, "down"));
+        assert_eq!(parse_unified_prefix(r"C:\Windows"), (UnifiedMode::Folders, r"C:\Windows"));
+        assert_eq!(parse_unified_prefix(r"T:\Projects"), (UnifiedMode::Folders, r"T:\Projects"), "drive T: is not the tabs alias");
+        assert_eq!(parse_unified_prefix(r"t:/work"), (UnifiedMode::Folders, r"t:/work"));
+        assert_eq!(parse_unified_prefix(">"), (UnifiedMode::Commands, ""));
+        assert_eq!(parse_unified_prefix("> new folder"), (UnifiedMode::Commands, "new folder"));
+        assert_eq!(parse_unified_prefix("#"), (UnifiedMode::QuickJump, ""));
+        assert_eq!(parse_unified_prefix("# docs"), (UnifiedMode::QuickJump, "docs"));
+        assert_eq!(parse_unified_prefix(": rust"), (UnifiedMode::QuickJump, "rust"));
+        assert_eq!(parse_unified_prefix("@"), (UnifiedMode::Tabs, ""));
+        assert_eq!(parse_unified_prefix("@ down"), (UnifiedMode::Tabs, "down"));
+        assert_eq!(parse_unified_prefix("t: down"), (UnifiedMode::Tabs, "down"));
+        assert_eq!(parse_unified_prefix("T:proj"), (UnifiedMode::Tabs, "proj"));
+
+        // Mode cycling wraps in both directions.
+        assert_eq!(UnifiedMode::Folders.next(), UnifiedMode::Commands);
+        assert_eq!(UnifiedMode::Commands.next(), UnifiedMode::QuickJump);
+        assert_eq!(UnifiedMode::QuickJump.next(), UnifiedMode::Tabs);
+        assert_eq!(UnifiedMode::Tabs.next(), UnifiedMode::Folders);
+        assert_eq!(UnifiedMode::Folders.prev(), UnifiedMode::Tabs);
+        assert_eq!(UnifiedMode::Tabs.prev(), UnifiedMode::QuickJump);
+        assert_eq!(UnifiedMode::QuickJump.prev(), UnifiedMode::Commands);
+        assert_eq!(UnifiedMode::Commands.prev(), UnifiedMode::Folders);
+
+        // Switching mode preserves the query text after the prefix.
+        assert_eq!(replace_unified_prefix(">down", UnifiedMode::QuickJump), "#down");
+        assert_eq!(replace_unified_prefix("# docs", UnifiedMode::Tabs), "@docs");
+        assert_eq!(replace_unified_prefix("@down", UnifiedMode::Folders), "down");
+        assert_eq!(replace_unified_prefix("t: down", UnifiedMode::Commands), ">down");
+        assert_eq!(replace_unified_prefix("down", UnifiedMode::Commands), ">down");
+    }
+
+    #[test]
+    fn placeholder_shows_after_empty_mode_prefixes_only() {
+        use super::{UnifiedMode, prefixed_placeholder};
+        assert_eq!(prefixed_placeholder(""), None);
+        assert_eq!(prefixed_placeholder("down"), None);
+        assert_eq!(prefixed_placeholder(">"), Some((">", UnifiedMode::Commands.placeholder())));
+        assert_eq!(prefixed_placeholder("> "), Some(("> ", UnifiedMode::Commands.placeholder())));
+        assert_eq!(prefixed_placeholder("#"), Some(("#", UnifiedMode::QuickJump.placeholder())));
+        assert_eq!(prefixed_placeholder(":"), Some((":", UnifiedMode::QuickJump.placeholder())));
+        assert_eq!(prefixed_placeholder("@"), Some(("@", UnifiedMode::Tabs.placeholder())));
+        assert_eq!(prefixed_placeholder("t:"), Some(("t:", UnifiedMode::Tabs.placeholder())));
+        assert_eq!(prefixed_placeholder(">new"), None);
+        assert_eq!(prefixed_placeholder("#docs"), None);
+        assert_eq!(prefixed_placeholder("@tab"), None);
+        assert_eq!(prefixed_placeholder(r"T:\work"), None);
+    }
+
+    #[test]
+    fn command_palette_button_is_active_only_in_commands_mode() {
+        use super::{PaletteMode, UnifiedMode, commands_mode_active};
+        assert!(commands_mode_active(None, PaletteMode::Commands { with_folders: true }));
+        assert!(commands_mode_active(None, PaletteMode::Commands { with_folders: false }));
+        assert!(!commands_mode_active(None, PaletteMode::Folders));
+        assert!(!commands_mode_active(None, PaletteMode::Tabs));
+        assert!(commands_mode_active(Some(UnifiedMode::Commands), PaletteMode::Commands { with_folders: true }));
+        assert!(!commands_mode_active(Some(UnifiedMode::Folders), PaletteMode::Folders));
+        assert!(!commands_mode_active(Some(UnifiedMode::QuickJump), PaletteMode::Folders));
+        assert!(!commands_mode_active(Some(UnifiedMode::Tabs), PaletteMode::Tabs));
     }
 }

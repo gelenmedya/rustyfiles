@@ -8294,6 +8294,13 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Yazdıkça daha önce gidilen klasörler komutlarla birlikte listelenir. Ctrl+P her zaman yalnızca geçmiş klasörlerde arar.")),
             sw("palette-folders", p, s.palette_folder_history, |s, v| s.palette_folder_history = v),
         ),
+        card(
+            p,
+            L::Command,
+            t!("Tek birleşik komut paleti"),
+            Some(t!("Geçmiş klasörler, komutlar, hızlı atlama ve sekmeler tek panelde öneklerle (>, #, @) ve Tab ile açılır. Kapalıyken her kısayol kendi panelini açar.")),
+            sw("palette-unified", p, s.palette_unified, |s, v| s.palette_unified = v),
+        ),
         section(p, t!("Gezinme")),
         card(
             p,
