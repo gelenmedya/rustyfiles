@@ -409,6 +409,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_autohide_search", Some(Dock), Child),
     p("dock_thin_when_idle", Some(DockLook), Child),
     p("dock_animation_speed", Some(DockLook), Top),
+    p("dock_hide_start", Some(DockStart), Top),
     p("dock_start_logo_round", Some(DockStart), Top),
     p("dock_leave_digits", Some(DockStart), Top),
     p("dock_start_main_only", Some(Dock), Child),
@@ -528,6 +529,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_own_calendar", Some(DockTray), Top),
     p("dock_calendar_url", Some(DockTray), Child),
     p("dock_clock_seconds", Some(DockTray), Top),
+    p("dock_hide_clock", Some(DockTray), Top),
     p("dock_clock_hide_date", Some(DockTray), Top),
     p("dock_own_notifications", Some(DockTray), Top),
     p("dock_battery_level", Some(DockTray), Top),
@@ -973,6 +975,10 @@ pub(crate) enum Needs {
     SeparateIslands,
     /// The normal battery icon is shown (not the filled block look, which always shows the number).
     NormalBatteryIcon,
+    /// The Dock shows its Start button (`dock_hide_start` off, issue 8332): the button's own looks do nothing otherwise.
+    StartButton,
+    /// The Dock shows its clock (`dock_hide_clock` off, issue 8332): what the clock's text says does nothing otherwise.
+    Clock,
 }
 
 /// Whether rustyfiles is the Windows shell (never on Linux, which has no Dock).
@@ -1006,6 +1012,8 @@ impl Needs {
             Needs::AsShellNoHistory => as_shell() && !s.shell_clip_panel,
             Needs::SeparateIslands => s.dock_enabled && !s.dock_unified && !s.dock_backdrop_always,
             Needs::NormalBatteryIcon => s.dock_enabled && !s.dock_battery_block,
+            Needs::StartButton => s.dock_enabled && !s.dock_hide_start,
+            Needs::Clock => s.dock_enabled && !s.dock_hide_clock,
         }
     }
 
@@ -1022,6 +1030,8 @@ impl Needs {
             }),
             Needs::Switcher => Some(|s| s.shell_own_switcher = true),
             Needs::TrayHost => Some(|s| s.shell_tray_host = true),
+            Needs::StartButton => Some(|s| s.dock_hide_start = false),
+            Needs::Clock => Some(|s| s.dock_hide_clock = false),
             Needs::Nothing | Needs::DockOn | Needs::AutoHide | Needs::HyperIsland | Needs::Glass | Needs::StartBeside | Needs::AsShell | Needs::AsShellNoHistory | Needs::SeparateIslands | Needs::NormalBatteryIcon => None,
         }
     }
@@ -1044,6 +1054,8 @@ impl Needs {
             Needs::TrayHost => t!("Programların tepsi simgeleri Dock'ta değil: bu ayar yalnızca “Programların tepsi simgeleri Dock'ta” açıkken işe yarar."),
             Needs::SeparateIslands => t!("Bu ayar yalnızca ayrı adalar düzeninde geçerlidir; Tek ada veya Her zaman tek çubuk seçiliyken kullanılamaz."),
             Needs::NormalBatteryIcon => t!("Bu ayar yalnızca normal pil simgesini değiştirir; dolu blok görünümü sayıyı her zaman gösterir."),
+            Needs::StartButton => t!("Başlat düğmesi gizli: bu ayar yalnızca “Başlat düğmesini göster” açıkken işe yarar."),
+            Needs::Clock => t!("Saat gizli: bu ayar yalnızca “Saati göster” açıkken işe yarar."),
         }
     }
 }

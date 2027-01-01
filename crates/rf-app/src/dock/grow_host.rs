@@ -541,7 +541,9 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     // (the island's search may be a round button: the panel's field starts at its size, left.rs's `button`)
     let button = host::vertical(cx) || super::plan::shown_search(host::content_on(mon, cx).search) == Some(rf_win::dock::monitors::Search::Button);
     let field_units = if button { super::plan::SEARCH_BUTTON } else { super::plan::SEARCH_W };
-    let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_units));
+    let start = host::left_island_on(mon, cx).is_none_or(|l| l.read(cx).shows_start(cx));
+    let field_left = if start { super::plan::SEARCH_LEFT } else { super::plan::SIDE_PAD };
+    let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_left, field_units));
     let animate = crate::settings::animations();
     let now = backdrop::now_ms();
     let work_top = host::monitor_work(cx).map_or(grown.top, |(_, w)| w.top);
