@@ -201,6 +201,7 @@ impl<'a> Staged<'a> {
             || (bytes == 0 && from.read(&mut [0])? != 0) {
             return Err(std::io::Error::other("source changed during copying"));
         }
+        copy_user_xattrs(&from, &file);
         file.set_permissions(std::fs::Permissions::from_mode(md.mode() & 0o777))?;
         file.set_times(std::fs::FileTimes::new().set_accessed(md.accessed()?).set_modified(md.modified()?))?;
         // Anonymous files are synced independently. Named exFAT parts
@@ -1359,6 +1360,26 @@ mod tests {
         assert!(transfer(Transfer::Copy, &[d.join("a.txt")], &d, &t).unwrap());
         assert_eq!(std::fs::read(d.join("a (2).txt")).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_batch_copy_keeps_the_comment_of_a_read_only_file() {
+        let d = scratch("batch-xattrs");
+        let src = d.join("notes.txt");
+        let dst = d.join("copy.txt");
+        std::fs::write(&src, b"notes").unwrap();
+        if xattr(&src, Some(b"from the beach")).is_none() {
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Exercise the batch path even when the test folder lacks O_TMPFILE (issue 5636).
+        let dir = std::fs::File::open(&d).unwrap();
+        let mut staged = Staged::prepare(&src, &dir, true).unwrap();
+        staged.publish(&dir, &dst).unwrap();
+        assert_eq!(xattr(&dst, None).as_deref(), Some(&b"from the beach"[..]));
+        assert_eq!(std::fs::metadata(&dst).unwrap().mode() & 0o777, 0o444);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
