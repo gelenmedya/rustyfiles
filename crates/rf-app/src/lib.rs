@@ -1894,7 +1894,9 @@ pub fn main() {
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
     let no_session = arg.as_deref() == Some(workspace::NO_SESSION_ARG);
     // `--downloads`: HyperDownload's window (a running rustyfiles opens it; a first start opens it beside its own window)
-    let downloads_window = arg.as_deref() == Some(downloads_view::LAUNCH_ARG);
+    let downloads_page = arg.as_deref() == Some(downloads_view::PAGE_ARG);
+    let downloads_window = downloads_page || arg.as_deref() == Some(downloads_view::LAUNCH_ARG);
+    let downloads_msg = if downloads_page { downloads_view::PAGE_ARG } else { downloads_view::LAUNCH_ARG };
     // (`--hd-follow=` is not a folder either: it was handed to Explorer, which opened Documents, and the download was never shown)
     let arg = arg.filter(|_| !new_window && !no_session && !downloads_window && hd_follow.is_none());
     let win_e = arg.as_deref() == Some(workspace::WIN_E_ARG);
@@ -2148,7 +2150,7 @@ pub fn main() {
         _ if pick.is_some() => format!("{}{}", picker::PICK_PREFIX, pick.as_deref().unwrap_or_default()),
         _ if new_window => rf_win::jumplist::NEW_WINDOW_ARG.to_string(),
         _ if no_session => workspace::NO_SESSION_ARG.to_string(),
-        _ if downloads_window => downloads_view::LAUNCH_ARG.to_string(),
+        _ if downloads_window => downloads_msg.to_string(),
         _ if quick_search => quick_search::LAUNCH_ARG.to_string(),
         _ if hd_follow.is_some() => format!("{}{}", hyperdownload::FOLLOW_PREFIX, hd_follow.as_deref().unwrap_or_default()),
         _ if no_window || background_start => search_pipe::START_MSG.to_string(),
@@ -2275,7 +2277,7 @@ pub fn main() {
         });
     }
     if downloads_window {
-        let _ = ipc_tx.unbounded_send(downloads_view::LAUNCH_ARG.to_string());
+        let _ = ipc_tx.unbounded_send(downloads_msg.to_string());
     }
     if let Some(rx) = shell_select {
         let tx = ipc_tx.clone();

@@ -1606,7 +1606,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("addons_in_start", "Eklentiler Başlat menüsünde", Shown::Switch),
     ("hd_downloads", "İndirme klasörü", Shown::Name),
     ("hd_own_window", "İndirilenler ayrı pencerede açılsın", Shown::Switch),
-    ("hd_downloads_in_tab", "İndirilenler rustyfiles sekmesinde açılsın", Shown::Switch),
+    ("hd_downloads_in_tab", "İndirme penceresi", Shown::Name),
     ("hd_torrent_notices", "Torrent başlayınca ve bitince bildir", Shown::Switch),
     ("hypertask_key", "Ctrl+Shift+Esc HyperTask'i açsın", Shown::Switch),
     ("hypersnip_snip", "Ekran alıntısını hypersnip alsın", Shown::Switch),
@@ -2223,7 +2223,7 @@ pub(crate) mod tests {
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
-        "dock_cc_hidden",
+        "dock_cc_hidden", "hd_downloads_in_tab",
     ];
 
     /// Issue 6082: a setting with a row on a page has a title, so the Changed list shows it as a row with a reset of its own and
