@@ -1748,6 +1748,32 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "orchard",
+      "name": "Orchard",
+      "version": "0.1.1",
+      "license": "MIT",
+      "by": "community",
+      "author": "Zeebro",
+      "experimental": true,
+      "source": "https://github.com/zeebro581-ZEE/orchard",
+      "files": {
+        "x64": {
+          "url": "https://github.com/zeebro581-ZEE/orchard/releases/download/v0.1.1/orchard-0.1.1-x64.zip",
+          "sha256": "a95323cf9855d101ac1b1d9f1e17837d929ef1e7c9f9db85436eaa1e5c90c527",
+          "size": 172649517
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://github.com/zeebro581-ZEE/orchard/releases/download/v0.1.1/orchard-256.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/zeebro581-ZEE/orchard/38b48f1dcff628dbd8e93d84076a005f65112ac1/docs/gallery.png",
+        "https://raw.githubusercontent.com/zeebro581-ZEE/orchard/v0.1.1/docs/widgets.png"
+      ],
+      "summary": "A wallpaper gallery with a glass clock, and a Mac-style desktop: menu bar, Dock, search and 26 kinds of widgets",
+      "description": "Made by Zeebro. Hold the mouse button on the empty desktop and it becomes a card in a gallery of your wallpapers, with a clock that can stand behind the subject of a photo. The Mac-style desktop is off until you turn it on: a menu bar, a Dock that takes the place of Windows' taskbar while it is on, search, and widgets in up to three sizes, such as prayer times with the time since the last adhan, weather, calendar, photos and reminders. Network: the weather widget sends the position of the city you picked to api.open-meteo.com every half hour; the currency widget asks open.er-api.com for rates twice a day and sends nothing. Without these two widgets Orchard stays offline. The prayer, Qibla and sun widgets can ask Windows for your location; it is used and kept on this computer only. No telemetry. Orchard follows rustyfiles' light or dark theme and accent; text size and font are its own. Settings, notes and copies of your wallpapers stay in %APPDATA%\\orchard after removal. Removing it takes away the sign-in entry and puts back the taskbar and your screen saver settings.",
+      "usage": "Press Open for the gallery, or hold the mouse button on the empty desktop, or press Ctrl+Alt+W. rustyfiles needs live wallpaper support turned on. Everything else is in the menu of the tray icon: Mac desktop, Lock view, Start with Windows and Use rustyfiles' colors. Right-click a widget for its size, city and settings, or Edit Widgets to add more. The Dock appears only while rustyfiles' own Dock is off."
     }
   ]
 }
