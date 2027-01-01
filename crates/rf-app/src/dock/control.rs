@@ -271,6 +271,7 @@ pub struct Keys {
     /// the left (issue 3158): the islands are laid out again.
     pub left_centre: Option<u8>,
     pub merge_left: bool,
+    pub collapse_to_running: bool,
     /// The previews and the menu of the middle island's icons: read from the file when they are asked for.
     pub hover_previews: bool,
     /// HyperIsland: the running dock starts or stops it when it reads the file.
@@ -481,6 +482,7 @@ impl Keys {
             apps_left: s.dock_apps_left,
             left_centre: (s.dock_left_centre || s.dock_apps_left).then_some(s.dock_left_centre_space),
             merge_left: s.dock_merge_left,
+            collapse_to_running: s.dock_collapse_to_running,
             hover_previews: s.dock_hover_previews,
             hyperisland: s.dock_hyperisland,
             app_menu: s.dock_app_menu,
@@ -1000,6 +1002,7 @@ mod tests {
             |s| s.dock_clock_clips = true,
             |s| s.dock_side_tall = true,
             |s| s.dock_merge_left = true,
+            |s| s.dock_collapse_to_running = true,
             |s| s.dock_side_same = false,
             |s| s.dock_side_size = 125,
             |s| s.dock_other_same = false,

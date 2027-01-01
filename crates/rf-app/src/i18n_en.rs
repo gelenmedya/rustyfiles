@@ -3391,6 +3391,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Dock'taki, Dock'un sağ tık menüsündeki ve Başlat'taki Görev Yöneticisi bu programı açar. Program seçilmediyse Windows'unki açılır.", "Task Manager on the Dock, in its right-click menu and in Start opens this program. While none is chosen, Windows' own opens."),
     ("Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.", "A Task Manager icon is added to the end of the middle island."),
     ("Sabitlenenlerle çalışanlar arasında ayırıcı", "Divider between pinned and running apps"),
+    ("Boş alana tıklayınca yalnızca çalışanları göster", "Click empty space to show only running apps"),
+    ("Orta adadaki boş alana sol tıklamak, çalışmayan sabit uygulamaları gizleyip yeniden gösterir.", "Left-clicking empty space on the middle island toggles hiding idle pinned apps."),
     ("Son kullanılan uygulamalar", "Recent apps"),
     ("Son kullanılıp kapatılan en çok üç uygulama, çalışan uygulamalardan sonra kendi çizgisinin ardında durur; bir tıkla yeniden açılır. Sabitlenmiş ya da çalışan uygulamalar burada tekrarlanmaz. Hangi uygulamaların çalıştığı yalnızca bu bilgisayarda, bu anahtar açıkken tutulur.", "Up to three apps you used last and closed stand after the running apps, behind a line of their own; one click opens them again. Pinned and running apps are not repeated there. Which apps ran is kept on this PC only, and only while this is on."),
     // (issue 705: the Turkish is the maintainer's to give; until then the key is the English)

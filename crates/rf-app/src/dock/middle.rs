@@ -303,6 +303,7 @@ pub struct MiddleIsland {
     /// leave out (`recent_apps::with_recents`).
     running_everywhere: Vec<String>,
     last_foreground: isize,
+    collapsed_to_running: bool,
     /// The item a button went down on and where (window units): it becomes a drag when the pointer moves sideways far enough.
     press_at: Option<(usize, f32, f32)>,
     /// The drag in progress (`reorder.rs`).
@@ -436,6 +437,7 @@ impl MiddleIsland {
             last_shape: None,
             running_everywhere: Vec::new(),
             last_foreground: 0,
+            collapsed_to_running: false,
             press_at: None,
             drag: None,
             settle: None,
@@ -626,6 +628,8 @@ impl MiddleIsland {
             items.retain(|i| !matches!(i, DockItem::App(a) if !a.pinned && !a.running() && left.iter().any(|l| l.key == a.key || l.launch == a.launch)));
         }
         left.extend(split_idle_pins(&mut items, self.mon.is_home(), pins_left, pins_main_only));
+        let collapse = self.collapsed_to_running && cx.try_global::<Settings>().is_some_and(|s| s.dock_collapse_to_running);
+        collapse_idle_pins(&mut items, collapse);
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);
         let attention_changed = wanting != self.wanting;
@@ -997,6 +1001,11 @@ impl MiddleIsland {
             } else {
                 crate::shell::keylayer::toggle_show_desktop();
             }
+        } else if clicks == 1
+            && super::empty::middle_is_empty(self.last_glass, &self.last_icons, point)
+            && cx.try_global::<Settings>().is_some_and(|s| s.dock_collapse_to_running)
+        {
+            self.collapse_after_double(cx);
         }
         self.pressed();
     }
@@ -1043,6 +1052,22 @@ impl MiddleIsland {
             let _ = this.update(cx, |me, cx| {
                 if let Some(ix) = me.items.iter().position(|i| same_item(i, &item)) {
                     me.click(ix, shift, cx);
+                }
+            });
+        }));
+    }
+
+    /// Toggles `collapsed_to_running` once no second click arrives (so a double-click on empty glass still runs Show Desktop /
+    /// HyperIsland without collapsing the pins first; issue 7905).
+    fn collapse_after_double(&mut self, cx: &mut Context<Self>) {
+        // SAFETY: it reads a system setting and takes nothing.
+        let wait = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.min(GAP_WAIT_MS);
+        self.gap_click = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(u64::from(wait))).await;
+            let _ = this.update(cx, |me, cx| {
+                if cx.try_global::<Settings>().is_some_and(|s| s.dock_collapse_to_running) {
+                    me.collapsed_to_running = !me.collapsed_to_running;
+                    me.apply(me.last_groups.clone(), me.last_foreground, cx);
                 }
             });
         }));
@@ -3205,6 +3230,18 @@ fn split_idle_pins(items: &mut Vec<DockItem>, home: bool, pins_left: bool, pins_
     left
 }
 
+/// Hides idle pinned apps while the middle island is collapsed to running apps (`dock_collapse_to_running`, issue 7905).
+fn collapse_idle_pins(items: &mut Vec<DockItem>, collapsed: bool) {
+    if !collapsed {
+        return;
+    }
+    let _ = take_idle_pins(items);
+    while matches!(items.first(), Some(DockItem::Separator)) {
+        items.remove(0);
+    }
+    model::drop_lone_separator(items);
+}
+
 /// Whether a left press on the middle island is the show-desktop gesture: the *second* press of a double click, on the island's empty
 /// glass or on the running mark strip under an icon (issue 1835). The strip has no left button action of its own and the icons fill
 /// the island, so without it the only reachable glass is a sliver under the marks. With the names on, only the mark's own band at
@@ -3232,6 +3269,7 @@ mod tests {
     use super::format_task_title;
     use super::nth_app;
     use super::pins_here;
+    use super::collapse_idle_pins;
     use super::split_idle_pins;
     use super::split_own_left;
     use super::take_idle_pins;
@@ -3488,6 +3526,26 @@ mod tests {
         assert!(split_idle_pins(&mut sec_empty, false, false, true).is_empty());
         assert!(app_keys(&sec_empty).is_empty());
         assert!(!sec_empty.iter().any(|i| matches!(i, DockItem::Separator)));
+    }
+
+    #[test]
+    fn collapse_idle_pins_hides_only_idle_pins_and_stray_separators() {
+        use super::{DockItem, Task, model};
+        use rf_win::dock::{IconSource, Launch, PinnedApp};
+        let app_keys = |items: &[DockItem]| -> Vec<String> {
+            items.iter().filter_map(|i| match i { DockItem::App(a) => Some(a.key.clone()), _ => None }).collect()
+        };
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let task = |hwnd: isize, id: &str| Task { hwnd, title: id.into(), pid: hwnd as u32, exe: None, app_id: Some(id.into()), minimized: false, relaunch: None };
+        let pins = vec![pin("a"), pin("b")];
+        let mut untouched = model::shape(model::merge(&pins, vec![("c".to_string(), vec![task(1, "c")])], 0), model::HiddenPlaces::NONE, "", true, false);
+        let before_keys = app_keys(&untouched);
+        collapse_idle_pins(&mut untouched, false);
+        assert_eq!(app_keys(&untouched), before_keys);
+
+        collapse_idle_pins(&mut untouched, true);
+        assert!(!matches!(untouched.first(), Some(DockItem::Separator)));
+        assert_eq!(app_keys(&untouched), ["c"]);
     }
 
     #[test]

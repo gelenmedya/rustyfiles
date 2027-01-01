@@ -2745,6 +2745,8 @@ pub struct Settings {
     pub dock_show_task_manager: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
+    /// Left-clicking empty space on the middle Dock island toggles hiding idle pinned apps (off; issue 7905).
+    pub dock_collapse_to_running: bool,
     /// The apps used last, when they are neither pinned nor running, stand after the running apps behind a line of their own, as the
     /// macOS Dock keeps them (off; `rf_win::dock::recents`). Which apps ran is kept in `dock-recents.json` only while this is on.
     pub dock_recent_apps: bool,
@@ -3725,6 +3727,7 @@ impl Default for Settings {
             dock_hide_downloads: false,
             dock_show_task_manager: false,
             dock_running_divider: false,
+            dock_collapse_to_running: false,
             dock_recent_apps: false,
             dock_switcher_hover_selects: false,
             dock_switcher_leave_grave: false,
