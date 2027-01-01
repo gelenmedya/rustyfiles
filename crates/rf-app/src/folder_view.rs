@@ -922,18 +922,6 @@ fn group_id<'a>(g: GroupBy, e: &'a Entry, ctx: &DayCtx, table: &mut GroupTable<'
     }
 }
 
-#[derive(Default)]
-struct NameTargets {
-    icon: Option<Bounds<Pixels>>,
-    label: Option<Bounds<Pixels>>,
-}
-
-impl NameTargets {
-    fn touches(&self, area: Bounds<Pixels>) -> bool {
-        self.icon.is_some_and(|b| b.intersects(&area)) || self.label.is_some_and(|b| b.intersects(&area))
-    }
-}
-
 struct Marquee {
     start: Point<Pixels>,
     cur: Point<Pixels>,
@@ -2783,7 +2771,7 @@ pub struct FolderView {
     icon_hit: bool,
     /// The press was on the text of one of the row's other cells (its date, type, size…; set by `held_text`).
     text_hit: bool,
-    /// The last press was on a Details row beside its name and icon, which `details_name_only` leaves to the list's empty space: it
+    /// The last press was on a Details row beside its Name column, which `details_name_only` leaves to the list's empty space: it
     /// was still inside the columns (issue 5929).
     row_space_hit: bool,
     /// A middle-click landed on an item and was left to bubble (e.g. a plain file for auto-scroll);
@@ -2944,7 +2932,8 @@ pub struct FolderView {
     pointer_away: bool,
     /// Rubber-band selection in list-content coordinates.
     marquee: Option<Marquee>,
-    name_targets: HashMap<u32, NameTargets>,
+    /// Where each row's Name column was laid out (the list's own coordinates), kept only with `details_name_only` on.
+    name_cells: HashMap<u32, Bounds<Pixels>>,
     /// Where the selection box reaches now (window px, inside the list's area) and how far the pointer is past the area's top
     /// (negative) or bottom (positive) edge, which scrolls the list (`marquee_moved`).
     marquee_at: Point<Pixels>,
@@ -3417,7 +3406,7 @@ impl FolderView {
             prefetch_serial: 0,
             pointer_away: false,
             marquee: None,
-            name_targets: HashMap::new(),
+            name_cells: HashMap::new(),
             marquee_at: Point::default(),
             marquee_over: 0.,
             marquee_scrolling: false,
@@ -10179,7 +10168,7 @@ impl FolderView {
         point(pos.x - b.origin.x - off.x, pos.y - b.origin.y - off.y)
     }
 
-    /// A press on the list's empty space starts a selection box. `in_row`: it was on a row, beside its name (`row_space_hit`).
+    /// A press on the list's empty space starts a selection box. `in_row`: it was on a row, beside its Name column (`row_space_hit`).
     fn begin_marquee(&mut self, ev: &MouseDownEvent, in_row: bool, cx: &App) {
         if !can_marquee(self.error.is_some(), self.visible.len()) {
             return;
@@ -10275,7 +10264,7 @@ impl FolderView {
                                 r
                             };
                             if let Some(&ei) = self.visible.get(vi) {
-                                if !names_only || self.name_targets.get(&ei).is_some_and(|t| t.touches(area)) {
+                                if box_takes_details_row(names_only, self.name_cells.get(&ei), area) {
                                     sel.insert(ei);
                                 }
                             }
@@ -13052,17 +13041,17 @@ impl FolderView {
         .detach();
     }
 
-    // Use the clipped label and icon as laid out, including font, scaling and hidden extensions (#2784).
-    fn name_target(d: Div, vi: usize, ei: u32, icon: bool, hover: bool, hand: bool, cx: &Context<Self>) -> AnyElement {
+    // With `details_name_only` the Name column is the whole target of a row, as wide as it is laid out (#2784). WHY the column and not
+    // the icon and the name's text alone: a name of one character left almost nothing to click (issue 8530).
+    fn name_target(d: Div, vi: usize, ei: u32, hover: bool, hand: bool, cx: &Context<Self>) -> AnyElement {
         let view = cx.entity();
         d.relative().child(canvas(move |mut bounds, _, cx| {
             view.update(cx, |this, _| {
                 bounds.origin = this.content_point(bounds.origin);
-                let targets = this.name_targets.entry(ei).or_default();
-                if icon { targets.icon = Some(bounds); } else { targets.label = Some(bounds); }
+                this.name_cells.insert(ei, bounds);
             });
         }, |_, _, _, _| {}).absolute().inset_0().size_full())
-        .id((if icon { "details-icon" } else { "details-label" }, vi))
+        .id(("details-name", vi))
         .when(hand, |d| d.cursor_pointer())
         .when(hover, |d| d.on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_row(vi, *on, cx))))
         .into_any_element()
@@ -13070,7 +13059,7 @@ impl FolderView {
 
     fn hits_name(&self, ei: u32, pos: Point<Pixels>) -> bool {
         let at = self.content_point(pos);
-        self.name_targets.get(&ei).is_some_and(|t| t.touches(Bounds::from_corners(at, at)))
+        self.name_cells.get(&ei).is_some_and(|cell| cell.contains(&at))
     }
 
     fn render_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -13103,7 +13092,7 @@ impl FolderView {
         let names_only = prefs.details_name_only;
         // Keep rows that scrolled out of view until the selection box is released (#2784).
         if self.marquee.is_none() {
-            self.name_targets.clear();
+            self.name_cells.clear();
         }
         let alternating = prefs.alternating_rows;
         let go_on = stripes_go_on(cx);
@@ -13355,10 +13344,8 @@ impl FolderView {
                         .when_some(name_colors.as_ref().and_then(|c| c.of(e)), |d, c| d.text_color(c))
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .map(|d| crate::rtl::cut_name(d, name.clone()));
-                    let plain = if names_only {
-                        Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
-                    } else { plain.into_any_element() };
+                        .map(|d| crate::rtl::cut_name(d, name.clone()))
+                        .into_any_element();
                     if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
                         h_flex()
@@ -13484,9 +13471,7 @@ impl FolderView {
                             row_icons.side,
                             e.link,
                             overlay,
-                        ), self.part_frac(ei))).map(|d| if names_only {
-                            Self::name_target(d, vi, ei, true, hover_select, hand, cx)
-                        } else { d.into_any_element() }))
+                        ), self.part_frac(ei))))
                         .child(name_el)
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
@@ -13496,23 +13481,11 @@ impl FolderView {
                         .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
                         // of the name and scrolled it, issue 449)
-                        // Right-clicking the blank space to the right of the name opens the folder's background menu only when
-                        // selection is limited to name and icon (issues 2553, 3711); with full-row selection the whole row belongs
-                        // to the item.
-                        .when(!renaming_row, |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .when(names_only, |d| {
-                                        d.on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right_down(window, cx)),
-                                        )
-                                    }),
-                            )
-                        })
-                        .children(cloud_badge.filter(|_| grow == 0.)),
+                        // (the room to the right of the name belongs to the item, whether the whole row does or only this column:
+                        // issues 3711, 8530)
+                        .when(!renaming_row, |d| d.child(div().flex_1().h_full()))
+                        .children(cloud_badge.filter(|_| grow == 0.))
+                        .map(|d| if names_only { Self::name_target(d, vi, ei, hover_select, hand, cx) } else { d.into_any_element() }),
                 )
                 // the columns after Name: clipped to what the pane shows and scrolled sideways together (issues 342, 372)
                 .child(div().h_full().flex().items_center().flex_shrink(1.).min_w_0().mr(px(-grow)).overflow_hidden().child(h_flex().h_full().items_center().flex_shrink_0().relative().left(px(-h_off - grow))
@@ -18598,6 +18571,12 @@ fn picked_column(columns: bool, auto: bool, sel: &[(PathBuf, bool)]) -> Option<P
     }
 }
 
+/// Whether a selection box over `area` takes a Details row it crosses. `name_cell`: where the row's Name column was laid out, which the
+/// box has to touch under `details_name_only` (#2784, issue 8530).
+fn box_takes_details_row(names_only: bool, name_cell: Option<&Bounds<Pixels>>, area: Bounds<Pixels>) -> bool {
+    !names_only || name_cell.is_some_and(|cell| cell.intersects(&area))
+}
+
 /// Whether a right-click on a Details row opens the item's menu (`true`) or falls through to the folder's background menu (`false`).
 fn details_right_click_hits_item(names_only: bool, renaming_row: bool, hits_name: bool) -> bool {
     !names_only || renaming_row || hits_name
@@ -18605,7 +18584,7 @@ fn details_right_click_hits_item(names_only: bool, renaming_row: bool, hits_name
 
 /// Whether a middle-click on a Details row goes up to the parent folder (`true`) instead of
 /// targeting the row's item (`false`). Only when `middle_click_up` is on and the click lands
-/// outside the name/icon under `details_name_only` (#4349).
+/// outside the Name column under `details_name_only` (#4349).
 fn details_middle_click_goes_up(names_only: bool, hit_name: bool, middle_click_up: bool) -> bool {
     middle_click_up && names_only && !hit_name
 }
@@ -18646,16 +18625,20 @@ mod row_press_tests {
         assert!(details_middle_click_goes_up(true, false, true), "outside the name in name-only Details mode goes up");
     }
 
+    /// Issue 8530: the whole Name column counts, however short the name in it is; the other columns do not.
     #[test]
-    fn details_box_must_reach_the_icon_or_the_visible_label() {
-        use super::{Bounds, NameTargets, point, px};
+    fn details_box_must_reach_the_name_column() {
+        use super::{Bounds, box_takes_details_row, point, px};
         let rect = |x, y, r, b| Bounds::from_corners(point(px(x), px(y)), point(px(r), px(b)));
-        let targets = NameTargets { icon: Some(rect(18., 7., 34., 23.)), label: Some(rect(42., 5., 93., 25.)) };
-        assert!(targets.touches(rect(20., 10., 20., 10.)));
-        assert!(targets.touches(rect(92., 0., 120., 90.)));
-        assert!(!targets.touches(rect(35., 0., 41., 90.)));
-        assert!(!targets.touches(rect(94., 0., 400., 90.)));
-        assert!(!targets.touches(rect(0., 0., 400., 4.)));
+        let cell = rect(4., 30., 304., 60.);
+        let takes = |area| box_takes_details_row(true, Some(&cell), area);
+        assert!(takes(rect(20., 40., 24., 44.)), "over the icon");
+        assert!(takes(rect(250., 40., 280., 44.)), "right of a short name, still in the column");
+        assert!(takes(rect(300., 0., 500., 90.)), "drawn from the other columns into this one");
+        assert!(!takes(rect(304., 0., 500., 90.)), "only over the other columns");
+        assert!(!takes(rect(0., 0., 400., 30.)), "over the row above");
+        assert!(!box_takes_details_row(true, None, rect(0., 0., 400., 90.)), "a row that was never drawn");
+        assert!(box_takes_details_row(false, None, rect(304., 0., 500., 90.)), "the whole row counts with the setting off");
     }
 
     use super::{ViewMode, row_press_band};

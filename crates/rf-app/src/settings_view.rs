@@ -7403,8 +7403,8 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(card(
         p,
         L::ListChecks,
-        t!("Ayrıntılar'da yalnızca ad ve simge seçsin"),
-        Some(t!("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.")),
+        t!("Ayrıntılar'da yalnızca Ad sütunu seçsin"),
+        Some(t!("Diğer sütunlar boş alan gibi davranır. Seçim kutusu yalnızca Ad sütununa değdiğinde öğeyi seçer.")),
         sw("details-name-only", p, s.details_name_only, |s, v| s.details_name_only = v),
     ));
     v.push(card(p, L::FolderUp, t!("Yukarı çıkınca önceki klasörü seç"), None, sw("prev-sel", p, s.select_previous_on_up, |s, v| s.select_previous_on_up = v)));
