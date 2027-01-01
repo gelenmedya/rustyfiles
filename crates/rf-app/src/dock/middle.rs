@@ -27,6 +27,9 @@
 //! (`empty.rs`). The pointer resting on a running app's icon: a preview of its windows
 //! (`hover_preview.rs`). Both are anchored on the icon's centre AT REST (it does not move while the icons grow). The pins are the
 //! Windows taskbar's until the user pins or unpins from the menu, then the dock's own list (`own_pins.rs`).
+//!
+//! Tab on the desktop brings the keyboard to the icons (`app_keys.rs`): a ring marks one, the arrows move it, Enter clicks it, and Esc
+//! or Tab goes back to the desktop.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,6 +44,7 @@ use rf_win::dock::magnify::{self, Frame, Presence};
 use rf_win::dock::{DockItem, IconSource, PinnedApp, Place, hit, model};
 use rf_win::tasklist::Task;
 
+use super::app_keys::{self, Did, Ring};
 use super::backdrop::IslandGlass;
 use super::host::{self, Kind, MonId};
 use super::reorder::{self, Landing};
@@ -199,6 +203,29 @@ fn bell_duration(cx: &App) -> u32 {
     plan::hover_duration(crate::settings::animations(), plan::animation_speed(cx.try_global::<crate::settings::Settings>()))
 }
 
+/// The keyboard on the icons ([`MiddleIsland::take_keyboard`]).
+struct Keys {
+    ring: Ring,
+    /// The island's window, in front meanwhile.
+    hwnd: isize,
+    /// The desktop's window, which gets the keyboard back.
+    desktop: isize,
+    since: Instant,
+    been_front: bool,
+    _watch: gpui::Task<()>,
+}
+
+/// The window of the island with the ring, and the desktop's (0, 0: the keyboard is elsewhere). Beside [`Keys`], because a panel asks
+/// while an island may be in the middle of its own update, where it cannot be read.
+struct KeysFrom(isize, isize);
+
+impl gpui::Global for KeysFrom {}
+
+/// The window in front, as the one a panel or a menu that opens now gives the keyboard back to ([`app_keys::go_back_to`]).
+pub(super) fn front_to_go_back_to(cx: &gpui::App) -> isize {
+    app_keys::go_back_to(rf_win::dock::foreground_root(), cx.try_global::<KeysFrom>().map(|k| (k.0, k.1)))
+}
+
 pub struct MiddleIsland {
     glass: Rc<RefCell<IslandGlass>>,
     /// The monitor whose dock this island is on: its scale and size, its apps (`rf_win::dock::monitors`) and its thin state are its own.
@@ -334,6 +361,14 @@ pub struct MiddleIsland {
     /// With the pinned apps that are not running in the left island (`Settings::dock_pins_left`): those apps, with their icon's key and
     /// sources. This dock's middle island holds them and loads their pictures; its left island draws them (`left.rs`).
     left_pins: Vec<(rf_win::dock::DockApp, String, Vec<IconSource>)>,
+    /// `None`: the keyboard is elsewhere, and no icon tracks the focus.
+    keys: Option<Keys>,
+    /// The toolkit's focus, on the icon with the ring.
+    keys_focus: FocusHandle,
+    /// The island's window and the desktop's of the last ring, and the watch for the keyboard coming back after it
+    /// ([`app_keys::passes_on`]). From the first Tab on.
+    keys_last: Option<(isize, isize)>,
+    keys_back: Option<gpui::Subscription>,
 }
 
 impl MiddleIsland {
@@ -450,6 +485,10 @@ impl MiddleIsland {
             icon_seen: std::collections::HashMap::new(),
             badges: Vec::new(),
             left_pins: Vec::new(),
+            keys: None,
+            keys_focus: cx.focus_handle(),
+            keys_last: None,
+            keys_back: None,
         };
         // (the app menu tells it when the dock's own pin list changed)
         super::own_pins::register(cx.entity().downgrade(), cx);
@@ -668,6 +707,9 @@ impl MiddleIsland {
         // the slides after a drop and a press stay as they are; apps that came or went change the indices they go by
         let same_shape = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| item_name(a) == item_name(b));
         self.items = items;
+        if self.keys.as_mut().is_some_and(|k| !k.ring.follow(&self.items)) {
+            self.leave_keyboard(Some(Duration::ZERO), cx);
+        }
         hover_preview::windows_changed(&self.glass, &self.items, cx);
         // (other windows, or the same ones under other icons)
         self.min_told = None;
@@ -1664,6 +1706,118 @@ impl MiddleIsland {
         }
     }
 
+    // ---------------------------------------------------------------- the keyboard (issue 8043)
+
+    /// Whether the keyboard is on the icons.
+    pub(super) fn has_keyboard(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    /// Tab on the desktop, whose window is `desktop`: the island's window takes the foreground and the ring is on the first icon.
+    pub(super) fn take_keyboard(&mut self, desktop: isize, cx: &mut Context<Self>) -> bool {
+        if self.keys.is_some() || self.drag.is_some() {
+            return false;
+        }
+        let Some((handle, hwnd)) = host::island_window_on(self.mon, Kind::Middle, cx) else { return false };
+        let Some(ring) = Ring::first(&self.items) else { return false };
+        let focus = self.keys_focus.clone();
+        // (from a task, as in the tray strip: taking the foreground sends messages that the toolkit answers by updating the app)
+        let watch = cx.spawn(async move |this, cx| {
+            let got = rf_win::dock::tray_strip::take_keyboard(hwnd);
+            log::info!("dock: Tab on the desktop, {}", if got { "the keyboard is on the icons" } else { "Windows refused the foreground" });
+            let _ = cx.update(|cx| {
+                handle.update(cx, |_, window, cx| {
+                    window.focus(&focus, cx);
+                    let _ = this.update(cx, |me, cx| {
+                        if me.keys_back.is_none() {
+                            me.keys_back = Some(cx.observe_window_activation(window, |me, window, cx| me.window_activated(window.is_window_active(), cx)));
+                        }
+                    });
+                })
+            });
+            loop {
+                cx.background_executor().timer(super::tray_strip::KEY_WATCH_EVERY).await;
+                if !this.update(cx, |me, cx| me.keyboard_look(cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.keys = Some(Keys { ring, hwnd, desktop, since: Instant::now(), been_front: false, _watch: watch });
+        self.keys_last = Some((hwnd, desktop));
+        cx.set_global(KeysFrom(hwnd, desktop));
+        // (left from a drag that ended elsewhere, it would swallow the first Enter)
+        self.swallow_click = false;
+        cx.notify();
+        true
+    }
+
+    /// One look at the window in front while the keyboard is on the icons. False when it has left them.
+    fn keyboard_look(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(k) = &mut self.keys else { return false };
+        let front = rf_win::dock::foreground_root();
+        k.been_front |= front == k.hwnd;
+        let ours = app_keys::is_popup(rf_win::desktop::cover::is_ours(front), rf_win::desktop::cover::is_cover(front), rf_win::window::is_topmost(front));
+        let stays = app_keys::stays(k.hwnd, front, ours, k.been_front, k.since.elapsed().as_millis() as u64);
+        if !stays || !host::can_take_keyboard(self.mon, cx) {
+            self.leave_keyboard(None, cx);
+            return false;
+        }
+        true
+    }
+
+    /// The keyboard leaves the icons. The desktop gets it back after `back_after`, if the island still has it then; `None`: another
+    /// window has it already.
+    fn leave_keyboard(&mut self, back_after: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(Keys { hwnd, desktop, .. }) = self.keys.take() else { return };
+        cx.set_global(KeysFrom(0, 0));
+        cx.notify();
+        if let Some(wait) = back_after {
+            Self::keyboard_to_desktop(hwnd, desktop, wait, cx);
+        }
+    }
+
+    /// The desktop gets the keyboard after `wait`, if the island's window still has it then.
+    fn keyboard_to_desktop(hwnd: isize, desktop: isize, wait: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(wait).await;
+            use rf_win::dock::panel as geo;
+            if let Some(to) = geo::restore_to(desktop, rf_win::dock::foreground_root(), hwnd, geo::exists(desktop)) {
+                geo::give_back(to);
+            }
+        })
+        .detach();
+    }
+
+    /// The island's window became the active one (`active`) or stopped being it.
+    fn window_activated(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some((hwnd, last)) = self.keys_last else { return };
+        if let Some(desktop) = app_keys::passes_on(active, self.keys.is_some(), Some(last)) {
+            log::info!("dock: the keyboard came back to the icons without the ring and goes to the desktop");
+            Self::keyboard_to_desktop(hwnd, desktop, Duration::ZERO, cx);
+        }
+    }
+
+    /// A key while the keyboard is on the icons. True when the ring used it.
+    fn key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let m = ev.keystroke.modifiers;
+        let Some(key) = rf_win::dock::tray_strip::nav_key(&ev.keystroke.key, m.shift, m.control, m.alt).filter(|_| !m.platform) else { return false };
+        let vertical = host::vertical(cx);
+        let Some(k) = &mut self.keys else { return false };
+        match k.ring.key(key, ev.is_held, vertical, &self.items) {
+            Did::Nothing => return false,
+            Did::Moved => cx.notify(),
+            Did::Leave => self.leave_keyboard(Some(Duration::ZERO), cx),
+        }
+        true
+    }
+
+    /// A key came up while the keyboard is on the icons.
+    fn key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.keys.as_ref().is_some_and(|k| k.ring.key_up(&ev.keystroke.key) == Did::Leave) {
+            self.leave_keyboard(Some(Duration::ZERO), cx);
+        }
+    }
+
     /// A left click on item `ix`. With Shift held an app opens another instance, as on Windows' taskbar (issue 7126); a place opens as it does
     /// without it.
     fn click(&mut self, ix: usize, shift: bool, cx: &mut Context<Self>) {
@@ -1671,6 +1825,8 @@ impl MiddleIsland {
         if std::mem::take(&mut self.swallow_click) {
             return;
         }
+        // (what the click opens takes the keyboard; when nothing does, the desktop gets it back)
+        self.leave_keyboard(Some(super::tray_strip::CLICK_SETTLE), cx);
         // (a click answers the question a preview asks: it goes)
         hover_preview::clicked(cx);
         match self.items.get(ix).cloned() {
@@ -2122,7 +2278,7 @@ fn feel_keys(items: &[DockItem]) -> Vec<String> {
 }
 
 /// Whether two items are the same app or the same place, whatever has changed about it since (its windows, their titles).
-fn same_item(a: &DockItem, b: &DockItem) -> bool {
+pub(super) fn same_item(a: &DockItem, b: &DockItem) -> bool {
     match (a, b) {
         (DockItem::App(a), DockItem::App(b)) => feedback::key_of(a) == feedback::key_of(b),
         (DockItem::Place(a), DockItem::Place(b)) => a == b,
@@ -2526,6 +2682,9 @@ impl Render for MiddleIsland {
         let mut held_cell: Option<AnyElement> = None;
         let drop_fill = pal.hover_fill().hsla();
         let shadow_o = super::icon_shadow::opacity(pal, cx);
+        // the keyboard's ring, in the accent colour as the tray strip's
+        let keys_at = self.keys.as_ref().map(|k| k.ring.at());
+        let ring_ink = gpui::rgb(env.accent);
         for (ix, item) in self.items.iter().enumerate() {
             let Draw { x, w, held, dx, grow, up, opacity, mark, failed } = draws[ix];
             // (an app's or a place's picture on whole device pixels: `plan::whole_pixels`)
@@ -2622,6 +2781,7 @@ impl Render for MiddleIsland {
                         .items_center()
                         .when(show_title, |d| d.px(u(10.0)).gap(u(8.0)))
                         .when(!show_title, |d| d.justify_center())
+                        .when(keys_at == Some(ix), |d| d.track_focus(&self.keys_focus).child(div().absolute().inset_0().rounded(u(6.0)).border(u(2.0)).border_color(ring_ink)))
                         .child(icon_box)
                         .when(show_title, |d| {
                             d.child(
@@ -2787,7 +2947,7 @@ impl Render for MiddleIsland {
                     // the plate under the icon the pointer is on ("Highlight"): a little bigger than the icon, drawn first, under the picture.
                     // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so
                     // across the dock it reaches no further than the glass does from the icon; on a thin dock that is little or nothing.
-                    let plate = (highlight && self.hover_ix == Some(ix) && self.drag.is_none()).then(|| {
+                    let around = || {
                         let (along, toward_edge, away) = highlight_pads(w, baseline, glass_h / k);
                         let (pw, ph) = (w + 2.0 * along, w + away + toward_edge);
                         div()
@@ -2796,8 +2956,10 @@ impl Render for MiddleIsland {
                             .when(!vertical, |d| d.w(u(pw)).h(u(ph)))
                             .when(vertical, |d| d.h(u(pw)).w(u(ph)))
                             .rounded(u(4.0))
-                            .bg(pal.hover_fill().hsla())
-                    });
+                    };
+                    let plate = (highlight && self.hover_ix == Some(ix) && self.drag.is_none()).then(|| around().bg(pal.hover_fill().hsla()));
+                    // (the keyboard's ring has the plate's place and its limits)
+                    let ring = (keys_at == Some(ix)).then(|| around().border(u(2.0)).border_color(ring_ink));
                     rf_ui::a11y::toggle_button(div().id(("dock-item", ix)), item_name(item), in_front)
                         .absolute()
                         .map(|d| stand(d, edge, u(0.0), u(mb + baseline)))
@@ -2805,6 +2967,8 @@ impl Render for MiddleIsland {
                         .h(u(w))
                         .cursor_pointer()
                         .children(plate)
+                        .children(ring)
+                        .when(keys_at == Some(ix), |d| d.track_focus(&self.keys_focus))
                         .child(picture)
                         // The sound level over the picture, inside the icon's own box (the window's shape is cut around the icons: nothing
                         // may be drawn outside them): the symbol, the number and a thin bar, light on a dark plate in either theme.
@@ -2965,6 +3129,12 @@ impl Render for MiddleIsland {
                     .left(px(0.))
                     .top(px(0.))
                     .size_full()
+                    .on_key_down(cx.listener(|me, ev: &KeyDownEvent, _, cx| {
+                        if me.key_down(ev, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_key_up(cx.listener(|me, ev: &KeyUpEvent, _, cx| me.key_up(ev, cx)))
                     .on_mouse_move(cx.listener(move |me, ev: &MouseMoveEvent, _, cx| {
                         // (an icon being picked up or in the hand: the bell stays where it was held)
                         if me.drag_pointer(ev, cx) {

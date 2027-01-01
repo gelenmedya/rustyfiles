@@ -56,10 +56,10 @@ use super::tray_source::{self, IconKey, TrayClick, TrayIcon, TraySnapshot};
 /// How often a held button on an icon looks at the pointer.
 const POLL_EVERY: Duration = Duration::from_millis(16);
 /// How often the island with the keyboard in it looks at the foreground.
-const KEY_WATCH_EVERY: Duration = Duration::from_millis(100);
+pub(super) const KEY_WATCH_EVERY: Duration = Duration::from_millis(100);
 /// How long after a click from the keyboard the program has to take the foreground; if the island still has it then, the window that
 /// had the keyboard before gets it back.
-const CLICK_SETTLE: Duration = Duration::from_millis(400);
+pub(super) const CLICK_SETTLE: Duration = Duration::from_millis(400);
 /// The key the chevron's tooltip is told apart by.
 const CHEVRON_KEY: IconKey = u64::MAX;
 

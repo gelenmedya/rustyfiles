@@ -1187,6 +1187,12 @@ pub(super) fn is_fullscreen_on(mon: MonId, cx: &App) -> bool {
     cx.try_global::<Host>().and_then(|h| h.dock(mon)).is_some_and(|d| d.fullscreen)
 }
 
+/// Whether the keyboard can go to this monitor's dock: not with desktop only (`desktop_only`), which has no Dock to show, and not while
+/// a full-screen program hides it.
+pub(super) fn can_take_keyboard(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|h| !h.prefs.desktop_only && h.dock(mon).is_some_and(|d| !d.fullscreen))
+}
+
 /// A panel is being opened on this monitor.
 pub(super) fn force_active(mon: MonId, cx: &mut App) {
     if let Some(h) = host_mut(cx)
@@ -3307,7 +3313,9 @@ fn autohide_step(cx: &mut App) -> bool {
             // A dock without geometry counts as not covered: it must not tuck itself, let alone all docks.)
             // (only the dock of the monitor the search is on comes up with it)
             let searching = search.is_some_and(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
-            let kept = (busy && d.id == active) || wanting || searching;
+            // (the keyboard is on this dock's icons: issue 8043)
+            let walked = d.middle.as_ref().is_some_and(|m| m.read(cx).has_keyboard());
+            let kept = (busy && d.id == active) || wanting || searching || walked;
             let band = band_thickness_for(unit, side_unit, edge.is_vertical(), false);
             let near = over_band(layout::edge_axes(rect, edge), (px, py), band);
             cover_areas.push(match &d.geo {
@@ -4198,6 +4206,8 @@ fn open_island<V: Render + 'static>(
     let inner: Rc<RefCell<Option<Entity<V>>>> = Rc::new(RefCell::new(None));
     let slot = inner.clone();
     let handle = match cx.open_window_sync(opts, move |window, cx| {
+        // (Alt+F4 with the keyboard on the icons: the toolkit would remove the window, and the icons with it, issue 8043)
+        window.on_window_should_close(cx, |_, _| false);
         let view = build(window, cx);
         *slot.borrow_mut() = Some(view.clone());
         cx.new(|_| Frame { inner: view, mon, kind, inset: framed })
@@ -4625,6 +4635,14 @@ mod tests {
         let src = include_str!("host.rs").replace("\r\n", "\n");
         let made = src.split("fn open_island<").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(made.contains("show: false,") && !made.contains(&["show: ", "true"].concat()));
+    }
+
+    /// The toolkit removes a window that is asked to close, unless the window refuses (issue 8043).
+    #[test]
+    fn alt_f4_does_not_close_an_island() {
+        let src = include_str!("host.rs").replace("\r\n", "\n");
+        let made = src.split("fn open_island<").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(made.contains("on_window_should_close(cx, |_, _| false)"));
     }
 
     #[test]
