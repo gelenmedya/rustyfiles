@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 // The Dock (experimental): rustyfiles' own Dock at the bottom of the screen, the middle island of
 // the Windows app's dock (docs/design/dock.md). The apps you keep and the ones running, Downloads
@@ -32,6 +33,9 @@ extension AppSettings {
             }
         }
     }
+
+    /// The screen's edge the Dock is on.
+    enum DockEdge: String, CaseIterable { case bottom, left, right }
 
     enum DockMagnify: String, CaseIterable {
         case off, subtle, full
@@ -71,6 +75,11 @@ extension AppSettings {
     static var dockSize: DockSize {
         get { UserDefaults.standard.string(forKey: "dockSize").flatMap(DockSize.init(rawValue:)) ?? .medium }
         set { dockStore(newValue.rawValue, "dockSize") }
+    }
+
+    static var dockEdge: DockEdge {
+        get { UserDefaults.standard.string(forKey: "dockEdge").flatMap(DockEdge.init(rawValue:)) ?? .bottom }
+        set { dockStore(newValue.rawValue, "dockEdge") }
     }
 
     static var dockMagnify: DockMagnify {
@@ -1007,14 +1016,64 @@ final class Dock {
 
 // MARK: - Settings › Dock
 
+/// Opening at login, for the Dock: it is there from the start of the day, as the file manager is
+/// (DefaultFileManager.claim). What the user chose in Advanced or in System Settings comes first.
+@MainActor
+enum DockLogin {
+    /// The Dock asked for opening at login, so it may take that back.
+    nonisolated static let ownKey = "dockAddedLoginItem"
+    /// The user switched it in Advanced, on or off, or took away what the Dock had asked for: the
+    /// Dock leaves it alone from then on.
+    nonisolated static let handKey = "loginItemSetByHand"
+
+    static func setByHand(_ defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: handKey)
+        defaults.removeObject(forKey: ownKey)
+    }
+
+    /// The Dock was switched on or off. What System Settings says is read only then, so an item
+    /// switched off and on again there in between looks untouched. (Everything is given, so that
+    /// the self-test never touches the real login items.)
+    static func follow(_ on: Bool, status: SMAppService.Status, isFileManager: Bool, defaults: UserDefaults,
+                       register: () throws -> Void, unregister: () throws -> Void) throws {
+        guard !defaults.bool(forKey: handKey) else { return }
+        // the Dock asked for it and it is off or gone: the user did that in System Settings
+        if defaults.bool(forKey: ownKey), status != .enabled { return setByHand(defaults) }
+        if on {
+            // (`requiresApproval`: switched off in System Settings)
+            guard status != .enabled, status != .requiresApproval else { return }
+            try register()
+            defaults.set(true, forKey: ownKey)
+        } else if defaults.bool(forKey: ownKey) {
+            // the default file manager still needs it
+            if !isFileManager { try unregister() }
+            // only now: after an error the next switching off tries again
+            defaults.removeObject(forKey: ownKey)
+        }
+    }
+
+    /// A development copy (RF_NOFERRY) does not sign itself up.
+    static func follow(_ on: Bool) {
+        guard ProcessInfo.processInfo.environment["RF_NOFERRY"] == nil else { return }
+        let login = SMAppService.mainApp
+        do {
+            try follow(on, status: login.status, isFileManager: DefaultFileManager.isDefault, defaults: .standard,
+                       register: { try login.register() }, unregister: { try login.unregister() })
+        } catch { Log.write("the Dock's opening at login was not changed: \(error.localizedDescription)") }
+    }
+}
+
 extension SettingsContent {
     static func dockRows() -> [SettingsRow] {
         var rows: [SettingsRow] = [
             .card(
                 title: String(localized: "rustyfiles Dock"),
-                detail: String(localized: "A Dock of rustyfiles’ own: the apps you keep and the ones running, Downloads and the Trash. Mission Control, Spaces and the app switcher stay macOS’s. While it is on, rustyfiles keeps running when you close its last window."),
+                detail: String(localized: "A Dock of rustyfiles’ own: the apps you keep and the ones running, Downloads and the Trash. Mission Control, Spaces and the app switcher stay macOS’s. While it is on, rustyfiles keeps running when you close its last window. Turning it on also opens rustyfiles when you log in, unless you changed that in Advanced."),
                 icon: "panel-bottom",
-                control: .toggle(get: { AppSettings.dockEnabled }, set: { AppSettings.dockEnabled = $0 })),
+                control: .toggle(get: { AppSettings.dockEnabled }, set: { on in
+                    AppSettings.dockEnabled = on
+                    DockLogin.follow(on)
+                })),
         ]
         guard AppSettings.dockEnabled else { return rows }
         rows += [
@@ -1023,6 +1082,12 @@ extension SettingsContent {
                 detail: String(localized: "Keeps the macOS Dock out of sight while this Dock is on. It comes back when you turn this off or quit rustyfiles. If rustyfiles crashes or is force quit, open it and quit it again to get the macOS Dock back."),
                 icon: "eye-off",
                 control: .toggle(get: { AppSettings.dockHidesSystemDock }, set: { AppSettings.dockHidesSystemDock = $0 })),
+            .card(
+                title: String(localized: "Position on screen"), detail: nil, icon: "panel-bottom",
+                control: .choice(
+                    options: [("bottom", String(localized: "Bottom")), ("left", String(localized: "Left")), ("right", String(localized: "Right"))],
+                    get: { AppSettings.dockEdge.rawValue },
+                    set: { AppSettings.dockEdge = AppSettings.DockEdge(rawValue: $0) ?? .bottom })),
             .card(
                 title: String(localized: "Dock size"), detail: nil, icon: "zoom-in",
                 control: .choice(

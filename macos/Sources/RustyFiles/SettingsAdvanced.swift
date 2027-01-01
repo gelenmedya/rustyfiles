@@ -199,9 +199,9 @@ enum Editors {
 
 @MainActor
 enum SettingsFile {
-    /// What is true of this Mac only: the macOS Dock's settings to put back. Never written to a
-    /// file, and left out of files that have it.
-    static let ofThisMac: Set<String> = [SystemDock.savedKey]
+    /// What is true of this Mac only: the macOS Dock's settings to put back, and who chose opening
+    /// at login. Never written to a file, and left out of files that have it.
+    static let ofThisMac: Set<String> = [SystemDock.savedKey, DockLogin.ownKey, DockLogin.handKey]
 
     /// Everything rustyfiles keeps in its preferences (not window frames, not the saved session).
     private static var mine: [String: Any] {
@@ -235,11 +235,14 @@ enum SettingsFile {
         do {
             let data = try Data(contentsOf: url)
             guard let dict = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return }
+            let hadDock = AppSettings.dockEnabled
             take(dict, into: .standard)
             AppSettings.apply()
             Metrics.fontsChanged()
             NSApp.mainMenu = MainMenu.make()
             NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "import"])
+            // as its switch in Settings does
+            if AppSettings.dockEnabled != hadDock { DockLogin.follow(AppSettings.dockEnabled) }
         } catch { NSAlert(error: error).runModal() }
     }
 }
@@ -397,6 +400,7 @@ extension SettingsContent {
                 control: .toggle(get: { login }, set: { on in
                     do {
                         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                        DockLogin.setByHand()
                     } catch { NSAlert(error: error).runModal() }
                     NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "login"])
                 })),

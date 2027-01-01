@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.pwr_mgt
+import ServiceManagement
 import os
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
@@ -177,14 +178,16 @@ enum SelfTest {
         let dockImport = "com.rustyfiles.selftest.dockimport"
         if let d = UserDefaults(suiteName: dockImport) {
             d.removePersistentDomain(forName: dockImport)
-            d.set(["autohide": false], forKey: SystemDock.savedKey)
+            let local: [String: Any] = [SystemDock.savedKey: ["autohide": false], DockLogin.handKey: true]
+            for (k, v) in local { d.set(v, forKey: k) }
             let file: [String: Any] = [
-                "dockEnabled": true, "dockSize": "large", SystemDock.savedKey: ["autohide": true],
+                "dockEnabled": true, "dockSize": "large", SystemDock.savedKey: ["autohide": true], DockLogin.ownKey: true, DockLogin.handKey: false,
             ]
             check(Set(SettingsFile.toExport(file).keys) == ["dockEnabled", "dockSize"], "exported settings leave out what is true of this Mac only")
             SettingsFile.take(file, into: d)
             check(d.bool(forKey: "dockEnabled") && d.string(forKey: "dockSize") == "large", "imported settings include the Dock's")
-            check(d.dictionary(forKey: SystemDock.savedKey)?["autohide"] as? Bool == false, "imported settings don't replace the macOS Dock's saved settings")
+            check(d.dictionary(forKey: SystemDock.savedKey)?["autohide"] as? Bool == false && d.bool(forKey: DockLogin.handKey) && d.object(forKey: DockLogin.ownKey) == nil,
+                "imported settings don't replace the macOS Dock's saved settings or the choice about opening at login")
             check(Dock.concerns("import"), "imported Dock settings take effect at once")
             d.removePersistentDomain(forName: dockImport)
         }
@@ -289,6 +292,59 @@ enum SelfTest {
         dockLocked.stop()
         check(Dock.shared.menu(for: dockBin).items.first { $0.title == String(localized: "Empty Trash…") }?.isEnabled == true,
             "the Dock offers Empty Trash while it isn't known whether there is anything in it")
+        // opening at login (never the real login items): the Dock takes back only what it asked for
+        let dockDomain = "com.rustyfiles.selftest.docklogin"
+        if let d = UserDefaults(suiteName: dockDomain) {
+            var status = SMAppService.Status.notRegistered, refuses = false
+            func follow(_ on: Bool, fileManager: Bool = false) {
+                try? DockLogin.follow(on, status: status, isFileManager: fileManager, defaults: d, register: { status = .enabled }, unregister: {
+                    if refuses { throw FileOps.Failure(message: "refused") }
+                    status = .notRegistered
+                })
+            }
+            func fresh(_ s: SMAppService.Status) {
+                d.removePersistentDomain(forName: dockDomain)
+                status = s
+            }
+            fresh(.notRegistered)
+            follow(true)
+            let asked = status == .enabled
+            refuses = true
+            follow(false)
+            refuses = false
+            follow(false)
+            check(asked && status == .notRegistered, "opening at login that could not be switched off with the Dock is switched off the next time")
+            fresh(.enabled)
+            follow(true)
+            follow(false)
+            check(status == .enabled, "opening at login that was on before the Dock stays on after it")
+            fresh(.notRegistered)
+            follow(true)
+            DockLogin.setByHand(d)
+            follow(false)
+            check(status == .enabled, "opening at login switched on by hand stays on when the Dock goes off")
+            status = .notRegistered
+            follow(true)
+            check(status == .notRegistered, "opening at login switched off by hand stays off when the Dock goes on")
+            for taken in [SMAppService.Status.notRegistered, .requiresApproval, .notFound] {
+                for offFirst in [true, false] {
+                    fresh(.notRegistered)
+                    follow(true)
+                    status = taken
+                    if offFirst { follow(false) }
+                    follow(true)
+                    check(status == taken, "opening at login taken away in System Settings stays away when the Dock goes \(offFirst ? "off and on" : "on") (\(taken.rawValue))")
+                }
+            }
+            fresh(.requiresApproval)
+            follow(true)
+            check(status == .requiresApproval, "opening at login switched off in System Settings stays off")
+            fresh(.notRegistered)
+            follow(true)
+            follow(false, fileManager: true)
+            check(status == .enabled, "the default file manager still opens at login when the Dock goes off")
+            d.removePersistentDomain(forName: dockDomain)
+        }
         // Settings › Dock has no card to carry the mark, as it is its category's only page
         let dockSettings = SettingsView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
         dockSettings.show(category: .dock)
