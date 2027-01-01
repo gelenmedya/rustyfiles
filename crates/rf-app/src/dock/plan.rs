@@ -406,10 +406,10 @@ pub fn vertical_height(lines: &ClockLines, room: f32) -> f32 {
         .sum()
 }
 
-/// The width the vertical clock's text may take inside a side island `side_height` units thick: the thickness minus the island's
-/// padding at both sides and the clock block's own padding (issue 1932).
+/// The width the vertical clock's text may take inside a side island `side_height` units thick: the thickness minus the clock
+/// block's own horizontal padding (in vertical mode `RightIsland` applies `SIDE_PAD` vertically with `py`, not horizontally; #7276).
 pub fn vertical_room(side_height: f32) -> f32 {
-    (side_height - 2.0 * SIDE_PAD - CLOCK_PAD).max(CLOCK_PAD)
+    (side_height - CLOCK_PAD).max(CLOCK_PAD)
 }
 
 /// The right island's width with its usual two buttons (network and volume): padding, two buttons, a separator between gaps, the
@@ -1035,10 +1035,9 @@ mod tests {
     #[test]
     fn the_vertical_clock_breaks_at_separators_and_rejoins_whole() {
         let us = ClockLines { time: "10:34:32 am".into(), date: "11/12/2026".into() };
-        // the reporter's machine at rest: a 72-thick island leaves 48 units of room
-        let room = vertical_room(72.0);
-        assert_eq!(room, 48.0);
-        let lines = vertical_lines(&us, room);
+        // a 72-thick vertical island leaves 64 units after CLOCK_PAD (RightIsland applies SIDE_PAD vertically; #7276)
+        assert_eq!(vertical_room(72.0), 64.0);
+        let lines = vertical_lines(&us, 48.0);
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["10:34", "32 am", "11/12", "2026"], "{lines:?}");
         // joining the time pieces (with whatever separator each break took) and the date pieces gives each line back
@@ -1076,9 +1075,8 @@ mod tests {
     #[test]
     fn a_narrow_column_packs_the_shattered_clock_compact_again() {
         let us = ClockLines { time: "3:32 AM".into(), date: "12/18/2026".into() };
-        // the default 48-thick island leaves 24 units of room: the full-size pack is one token per line
-        let room = vertical_room(48.0);
-        assert_eq!(room, 24.0);
+        // a very narrow 24-unit room: the full-size pack is one token per line and recompacts at the readable floor
+        let room = 24.0;
         let lines = vertical_lines(&us, room);
         assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["3:32", "AM", "12/18", "2026"], "{lines:?}");
         // the font shrinks just enough for the widest line, never past the floor, and no line then wraps
@@ -1128,7 +1126,47 @@ mod tests {
         // an empty line never divides by zero and keeps the full size
         let empty = ClockLines { time: String::new(), date: String::new() };
         assert_eq!(vertical_scale(&empty, 48.0), 1.0);
-        assert_eq!(vertical_room(30.0), CLOCK_PAD, "a thinner-than-padding island still leaves the padding");
+        assert_eq!(vertical_room(12.0), CLOCK_PAD, "a thinner-than-padding island still leaves the padding");
+    }
+
+    /// Issue #7276: in a thin vertical Dock (`THIN_HEIGHT = 48.0`), `vertical_room` reflects the actual horizontal padding
+    /// (`CLOCK_PAD` only, giving 40 units), so 24h time stays on one line and long dates fit at full scale without clipping,
+    /// including at the smallest Dock size (50%).
+    #[test]
+    fn thin_vertical_clock_fits_time_and_long_dates_at_full_scale() {
+        let room = vertical_room(rf_win::dock::thin::THIN_HEIGHT);
+        assert_eq!(room, 40.0);
+        for (time, date, want_lines) in [
+            ("12:35", "29.12.2026", vec!["12:35", "29.12", "2026"]),
+            ("14:05:07", "12/29/2026", vec!["14:05", "07", "12/29", "2026"]),
+            ("3:32 AM", "2026-12-29", vec!["3:32", "AM", "2026", "12-29"]),
+            ("10:34:32 am", "11/12/2026", vec!["10:34", "32 am", "11/12", "2026"]),
+        ] {
+            let clock = ClockLines { time: time.into(), date: date.into() };
+            let lines = vertical_lines(&clock, room);
+            let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+            assert_eq!(texts, want_lines, "{time} / {date}");
+            let scale = vertical_scale(&clock, room);
+            assert_eq!(scale, 1.0, "{time} / {date} should stay at full scale in a 48-unit thin column");
+            // Fits inside the 48-unit column at both default (85%) and smallest (50%) Dock sizes
+            for dock_size in [0.85f32, 0.50] {
+                let col_px = rf_win::dock::thin::THIN_HEIGHT * dock_size;
+                let pad_px = CLOCK_PAD * dock_size;
+                for l in &lines {
+                    let w_px = clock_chars(&l.text) * (if l.time { CLOCK_TIME_CHAR } else { CLOCK_CHAR }) * scale * dock_size;
+                    assert!(w_px + pad_px <= col_px + 0.01, "{l:?} overflows at dock_size={dock_size}");
+                }
+            }
+        }
+        // A long weekday date still fits inside the thin column without overflowing
+        let weekday = ClockLines { time: "12:35".into(), date: "Tue 29 Dec".into() };
+        let w_lines = vertical_lines(&weekday, room);
+        let w_scale = vertical_scale(&weekday, room);
+        assert!(w_scale >= CLOCK_VERT_MIN_SCALE && w_scale <= 1.0);
+        for l in &w_lines {
+            let w = clock_chars(&l.text) * (if l.time { CLOCK_TIME_CHAR } else { CLOCK_CHAR }) * w_scale;
+            assert!(w <= room + 0.01, "{l:?} at {w_scale}");
+        }
     }
 
     /// On the right edge the side islands stand: a secondary monitor's are as long as Start over the search button, and the clock

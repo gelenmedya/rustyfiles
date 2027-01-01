@@ -1395,6 +1395,13 @@ pub fn side_drop_for(tall: bool, full_px: i32, unit: f32, side_unit: f32, sq: &S
     (full_px - now).clamp(0, full_px.max(0))
 }
 
+/// Whether side islands start at `MIDDLE_HEIGHT` and shrink with the middle island in thin mode (#7276):
+/// on vertical edges (`Left` / `Right`), side islands are always `MIDDLE_HEIGHT` wide at rest (`geo_for`),
+/// so they must also squeeze in lockstep with the middle island when a window is maximized.
+fn side_squeezes(unified: bool, side_tall: bool, edge: DockEdge) -> bool {
+    unified || side_tall || edge.is_vertical()
+}
+
 /// The middle island of this dock is drawn at this squeeze (called with every frame of it): side islands that are as tall as the dock
 /// get their glass, the part of their window that takes the pointer and their view's box for it. Nothing is done when the height is the
 /// one they have. Like the middle island's frame, the region and the glass go in one task from the message loop, the region first.
@@ -1403,9 +1410,7 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
     let unified = host.prefs.unified;
-    // (a vertical dock's side islands are columns as wide as the middle island at rest and keep that width while the dock is thin:
-    // the date needs it, see `size_pref::band_thickness_for`; as one island all of them follow the middle one)
-    let tall = unified || (host.prefs.side_tall && !edge.is_vertical());
+    let tall = side_squeezes(unified, host.prefs.side_tall, edge);
     let Some(dock) = host.dock_mut(mon) else { return };
     let Some(geo) = dock.geo else { return };
     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Right), edge).height(), geo.unit, geo.side_unit, sq);
@@ -1461,8 +1466,7 @@ pub fn request_layout(cx: &mut App) {
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
     let unified = host.prefs.unified;
-    // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
-    let tall = unified || (host.prefs.side_tall && !edge.is_vertical());
+    let tall = side_squeezes(unified, host.prefs.side_tall, edge);
     let mut jobs: Vec<(Job, bool)> = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
@@ -1893,7 +1897,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let (mon, area) = host.area_of(d).unwrap_or((d.monitor, d.monitor.rect));
             let (scale, size) = host.scale_size_of(d)?;
             let unit = rf_win::dock::size::unit(scale, size);
-            let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
+            let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
+            let fallback = band_thickness_for(unit, side_unit, edge.is_vertical(), super::thin::band_is_thin_on(d.id, cx));
             let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
             let maximized = (!always || hide_maximized) && super::thin::is_maximized_on(d.id, cx);
             // (the switch hides the bar for a MAXIMISED window, not for one merely snapped to the band)
@@ -4262,7 +4267,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     cx.set_global(env);
 
     let lines = super::right::clock_lines(super::right::clock_seconds_on(cx), cx);
-    let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None, None);
+    // Both Left and Right edges are vertical, so initialize the leading island to its vertical length (#7276).
+    let left = plan::left_length(true, Content::HOME.search, prefs.position.is_vertical(), prefs.merge_left, None, None);
     let widths = Widths { left, middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
     let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left);
 
@@ -5255,14 +5261,61 @@ mod tests {
         // smaller middle (75%: 60 px band) with larger side islands on bottom (150%: 72 px glass + 6 px margins = 78 px)
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, false), 78);
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, true), 78);
-        // vertical right-edge dock at 75% middle with 125% side islands (90 px column + 6 px margins = 96 px), thin or not: the side
-        // columns keep their width so that the date fits
+        // vertical dock at 75% middle with 125% side islands: full keeps the 90 px column + 6 px margins = 96 px;
+        // thin shrinks to the enlarged side floor (60 px + 6 px margins = 66 px), matching `side_drop_for` (#7276)
         assert_eq!(super::band_thickness_for(0.75, 1.25, true, false), 96);
-        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 96);
+        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 66);
+        // default equal scales on a vertical thin dock match the horizontal thin band (56 px at 100%)
+        assert_eq!(super::band_thickness_for(1.0, 1.0, true, true), 56);
         // tall side islands at 125% (60 px own height) inside a 100% middle dock (72 px full, 48 px thin):
         // going thin stops at 60 px so the enlarged side contents are never clipped
         let drop = super::side_drop_for(true, 72, 1.0, 1.25, &Squeeze::at(0.0));
         assert_eq!(72 - drop, 60);
+    }
+
+    #[test]
+    fn vertical_side_islands_shrink_in_lockstep_with_middle_in_thin_mode() {
+        use rf_win::dock::layout::{MIDDLE_HEIGHT, SIDE_HEIGHT, Widths, edge_axes, px};
+        use rf_win::dock::thin::{Squeeze, glass_height_px};
+        // Issue #7276: Left and Right edges must squeeze side islands to THIN_HEIGHT alongside the middle island.
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            assert!(super::side_squeezes(false, false, edge), "vertical edge {edge:?} always squeezes side islands");
+            assert!(super::side_squeezes(true, false, edge));
+        }
+        for edge in [DockEdge::Bottom, DockEdge::Top] {
+            assert!(!super::side_squeezes(false, false, edge), "horizontal default side islands are already SIDE_HEIGHT");
+            assert!(super::side_squeezes(false, true, edge));
+            assert!(super::side_squeezes(true, false, edge));
+        }
+        // Check desktop (full) and thin (maximized) cross-axis widths on Left and Right edges match Bottom thin mode.
+        let work = Rect::new(0, 0, 1920, 1080);
+        let widths = Widths { left: 88.0, middle: 400.0, right: 220.0 };
+        let sq_thin = Squeeze::at(0.0);
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            let islands = layout::islands_sized_on_edge(work, 1.0, 1.0, widths, true, edge, false, None);
+            let pl = layout::placements_on_edge(&islands, work, 1.0, false, edge);
+            // Desktop: all three islands share MIDDLE_HEIGHT (72 px) cross-axis width
+            assert_eq!(islands.left.width(), px(MIDDLE_HEIGHT, 1.0));
+            assert_eq!(islands.middle.width(), px(MIDDLE_HEIGHT, 1.0));
+            assert_eq!(islands.right.width(), px(MIDDLE_HEIGHT, 1.0));
+            // Thin (maximized): side_drop lowers Left and Right to match the thin middle island (48 px)
+            let tall = super::side_squeezes(false, false, edge);
+            let drop = super::side_drop_for(tall, edge_axes(islands.right, edge).height(), 1.0, 1.0, &sq_thin);
+            let left_thin = super::lowered_on_edge(pl.left.glass_in_window(), drop, edge);
+            let right_thin = super::lowered_on_edge(pl.right.glass_in_window(), drop, edge);
+            let mid_thin_w = glass_height_px(&sq_thin, 1.0, MIDDLE_HEIGHT);
+            assert_eq!(left_thin[2], mid_thin_w, "Start/search island matches thin apps width on {edge:?}");
+            assert_eq!(right_thin[2], mid_thin_w, "tray island matches thin apps width on {edge:?}");
+            assert_eq!(mid_thin_w, SIDE_HEIGHT);
+            // Flush with the screen edge: Left keeps its left edge, Right keeps its right edge
+            if edge == DockEdge::Left {
+                assert_eq!(left_thin[0], pl.left.glass_in_window()[0]);
+                assert_eq!(right_thin[0], pl.right.glass_in_window()[0]);
+            } else {
+                assert_eq!(left_thin[0] + left_thin[2], pl.left.glass_in_window()[0] + pl.left.glass_in_window()[2]);
+                assert_eq!(right_thin[0] + right_thin[2], pl.right.glass_in_window()[0] + pl.right.glass_in_window()[2]);
+            }
+        }
     }
 
     /// A window snapped to a third of the screen beside the middle island does not lie under the usual dock; it does lie under a tall
