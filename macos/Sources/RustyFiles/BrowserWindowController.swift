@@ -1,5 +1,12 @@
 import AppKit
 
+extension URL {
+    /// `standardizedFileURL` asks the disk, and on a share whose server is gone that takes seconds.
+    /// Shares mount under /Volumes, where tidying the text alone gives the same answer; elsewhere
+    /// the disk is still asked, so "/private/tmp" and "/tmp" stay one folder.
+    var standardizedForNavigation: URL { path.hasPrefix("/Volumes/") ? standardized : standardizedFileURL }
+}
+
 /// One tab: its folder, its own back/forward history, and what to restore when it comes back.
 @MainActor
 final class BrowserTab {
@@ -553,7 +560,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             // a folder opened from the sidebar takes the keyboard: the arrows work in the list at
             // once (the sidebar is mouse-only and would stay first responder); Columns marks its first row
             let opensFolder = url.isFileURL && item.kind != .trash
-            if item.kind == .drive, url.standardizedFileURL == self.tab.url, self.tab.error != nil {
+            if item.kind == .drive, url.standardizedForNavigation == self.tab.url, self.tab.error != nil {
                 // A drive may have become readable since the first attempt.
                 self.tab.error = nil
                 if self.list.viewMode == .columns { self.list.selectFirstIn = self.tab.url }
@@ -1171,7 +1178,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// work in the list at once. Columns marks its first row (`markFirst`), or with `markOrigin` the
     /// folder this one was left from when the click went up the path; a list already there only takes focus.
     func navigateTakingKeyboard(to url: URL, selecting name: String? = nil, markFirst: Bool, markOrigin: Bool = false) {
-        let target = url.isFileURL ? url.standardizedFileURL : url
+        let target = url.isFileURL ? url.standardizedForNavigation : url
         var name = name
         if target != tab.url, list.viewMode == .columns {
             let here = tab.url.path, up = target.path == "/" ? "/" : target.path + "/"
@@ -1186,7 +1193,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func navigate(to url: URL, selecting name: String? = nil) {
-        let url = url.isFileURL ? url.standardizedFileURL : url
+        let url = url.isFileURL ? url.standardizedForNavigation : url
         guard url != tab.url else { return }
         // Settings always gets a single pane: asked for from a split tab, it opens in a tab of
         // its own, as on Windows (a pane showing Settings could not be left again, issue 969)

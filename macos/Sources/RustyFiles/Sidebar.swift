@@ -98,7 +98,8 @@ final class SidebarView: FlippedView {
     private static let ejectStateChanged = Notification.Name("rfSidebarEjectStateChanged")
     private static var ejecting: Set<String> = []
 
-    static func isEjecting(_ volume: URL) -> Bool { ejecting.contains(volume.standardizedFileURL.path) }
+    // (asked while drawing: nothing ejecting, nothing to ask the disk)
+    static func isEjecting(_ volume: URL) -> Bool { !ejecting.isEmpty && ejecting.contains(volume.standardizedFileURL.path) }
 
     static func beginEject(_ volume: URL) -> Bool {
         guard ejecting.insert(volume.standardizedFileURL.path).inserted else { return false }

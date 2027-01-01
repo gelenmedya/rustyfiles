@@ -214,21 +214,29 @@ enum Clipboard {
 
 /// Watches one folder and calls `onChange` (debounced) when something in it is added,
 /// removed or renamed.
-final class DirectoryWatcher {
+/// (`@unchecked Sendable`: `pending` is only touched on the main queue.)
+final class DirectoryWatcher: @unchecked Sendable {
     private var source: DispatchSourceFileSystemObject?
     private var pending: DispatchWorkItem?
+
+    /// Not the main queue: cancelling a watch leaves the kernel on the source's queue, and on a
+    /// share whose server is gone that takes seconds.
+    private static let queue = DispatchQueue(label: "rustyfiles.watch", attributes: .concurrent)
 
     init?(url: URL, onChange: @escaping @MainActor () -> Void) {
         let fd = open(url.path, O_EVTONLY)
         guard fd >= 0 else { return nil }
-        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename, .link], queue: .main)
-        s.setEventHandler { [weak self] in
-            self?.pending?.cancel()
-            let work = DispatchWorkItem { MainActor.assumeIsolated { onChange() } }
-            self?.pending = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename, .link], queue: Self.queue)
+        // (@Sendable: these run off the main thread, whatever this class is bound to)
+        s.setEventHandler { @Sendable [weak self] in
+            DispatchQueue.main.async {
+                self?.pending?.cancel()
+                let work = DispatchWorkItem { MainActor.assumeIsolated { onChange() } }
+                self?.pending = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            }
         }
-        s.setCancelHandler { close(fd) }
+        s.setCancelHandler { @Sendable in close(fd) }
         s.resume()
         source = s
     }

@@ -37,6 +37,11 @@ enum SelfTest {
             check(SidebarListView.pinnedTreeIndex([pin], target: root, followTree: true) == nil, "pin fallback")
         }
 
+        let onShare = URL(fileURLWithPath: "/Volumes/share/a/../b", isDirectory: true)
+        check(onShare.standardizedForNavigation == URL(fileURLWithPath: "/Volumes/share/b", isDirectory: true)
+                && URL(fileURLWithPath: "/private/tmp", isDirectory: true).standardizedForNavigation.path == "/tmp",
+              "a folder on a share is tidied by its text, a local one as before")
+
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder
         check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
               "a missing sidebar order keeps the original layout")
