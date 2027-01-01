@@ -41,6 +41,7 @@ pub mod propcols;
 pub mod recent;
 pub mod search;
 mod stubs;
+pub mod templates;
 pub mod thumbnails;
 
 pub use platform::*;
