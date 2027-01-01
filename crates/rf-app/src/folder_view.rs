@@ -2489,8 +2489,11 @@ pub struct FolderView {
     /// Total Commander, and the arrow keys move the cursor and leave the marks alone.
     pub(crate) tc_on: bool,
     /// Settings → `tc_arrows_unmark` (set at every paint with `tc_on`): with Total Commander's keys, a move of the cursor without
-    /// Ctrl takes the marks off.
+    /// Ctrl lets go of what was selected the Explorer way (a click, a box, Ctrl+A, Shift) and keeps what Insert, Space and * marked.
     tc_unmark: bool,
+    /// The selected items that Total Commander's keys marked (Insert, Space, *): a part of `selected` (an item let go of is no mark
+    /// any more). The rest of `selected` was selected the Explorer way, which a plain move lets go of with `tc_arrows_unmark`.
+    tc_marks: HashSet<u32>,
     pub loading: bool,
     pub error: Option<String>,
     /// "Continue" on an "Access denied" folder is waiting for Windows' prompt and icacls ([`Self::grant_access`]).
@@ -3152,6 +3155,7 @@ impl FolderView {
             parent_row_h: px(0.),
             tc_on: false,
             tc_unmark: false,
+            tc_marks: HashSet::new(),
             loading: false,
             error: None,
             granting: false,
@@ -3701,10 +3705,15 @@ impl FolderView {
     }
 
     /// The keyboard goes onto the ".." row (Up from the first item, a click on the row). It is never selected: the items are let go,
-    /// except the marks of Total Commander's keys (Settings → `tc_keys`), which the arrows take off only with `tc_arrows_unmark`.
+    /// except the marks of Total Commander's keys (Settings → `tc_keys`), which stay; with `tc_arrows_unmark` what was selected the
+    /// Explorer way is let go of there too.
     fn focus_parent_row(&mut self, cx: &mut Context<Self>) {
-        if !self.tc_on || self.tc_unmark {
+        if !self.tc_on {
             self.selected.clear();
+            self.bump_selection();
+            self.tc_marks.clear();
+        } else if self.tc_unmark {
+            keep_only_marks(&mut self.selected, &mut self.tc_marks);
             self.bump_selection();
         }
         self.cursor = None;
@@ -5264,6 +5273,7 @@ impl FolderView {
             self.row_of_vi.clear();
             self.photo_layout = None;
             self.selected.clear();
+            self.tc_marks.clear();
             self.bump_selection();
             self.cursor = None;
             self.anchor = None;
@@ -5995,6 +6005,7 @@ impl FolderView {
             && let Some((_, h)) = self.bg_menu_after_load.take()
         {
             self.selected.clear();
+            self.tc_marks.clear();
             self.bump_selection();
             let me = cx.entity().downgrade();
             cx.defer(move |cx| {
@@ -6006,6 +6017,7 @@ impl FolderView {
             let found: Vec<usize> = self.visible.iter().enumerate().filter(|&(_, &i)| want.contains(&*self.entries[i as usize].name)).map(|(vi, _)| vi).collect();
             if !found.is_empty() {
                 self.selected.clear();
+                self.tc_marks.clear();
                 for &vi in &found {
                     self.selected.insert(self.visible[vi]);
                 }
@@ -6294,6 +6306,9 @@ impl FolderView {
         };
         let old_cursor = self.cursor;
         let old_anchor = self.anchor;
+        // (Total Commander's marks are carried by name as the selection is: a refresh of the folder keeps them marks)
+        let old_marks: Vec<u32> = self.tc_marks.iter().copied().filter(|i| self.selected.contains(i)).collect();
+        let mark_names: HashSet<Arc<str>> = old_marks.iter().map(|&i| self.entries[i as usize].name.clone()).collect();
         let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
         let anchor_name = self.anchor.and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
         let renaming_name = self.renaming.as_ref().map(|(i, _)| self.entries[*i as usize].name.clone());
@@ -6336,6 +6351,19 @@ impl FolderView {
                 .filter(|(_, e)| selected_names.contains(&e.name))
                 .map(|(i, _)| i as u32)
                 .collect(),
+        };
+        self.tc_marks = if old_marks.is_empty() {
+            HashSet::new()
+        } else {
+            match patched {
+                Some((remap, kept)) => old_marks
+                    .iter()
+                    .filter_map(|&i| remap.get(i as usize).copied().filter(|&j| j != u32::MAX))
+                    .chain((kept..self.entries.len()).filter(|&j| mark_names.contains(&self.entries[j].name)).map(|j| j as u32))
+                    .filter(|j| self.selected.contains(j))
+                    .collect(),
+                None => self.selected.iter().copied().filter(|&i| mark_names.contains(&self.entries[i as usize].name)).collect(),
+            }
         };
         self.bump_selection();
         self.focus_walk = false;
@@ -6565,6 +6593,7 @@ impl FolderView {
         }
         if let Some((first, last)) = group_span(&self.rows, label) {
             self.cursor = Some(select_between(&mut self.selected, &self.visible, first, last));
+            self.tc_marks.retain(|e| self.selected.contains(e));
             self.bump_selection();
             self.anchor = Some(first);
             self.focus_walk = false;
@@ -7612,6 +7641,8 @@ impl FolderView {
     fn select_only(&mut self, vi: usize) {
         self.auto_selected = false;
         self.selected.clear();
+        // (a selection made anew is the Explorer way's: no mark of Total Commander's keys is left)
+        self.tc_marks.clear();
         self.focus_walk = false;
         if let Some(&ei) = self.visible.get(vi) {
             self.selected.insert(ei);
@@ -7624,6 +7655,8 @@ impl FolderView {
     fn select_range(&mut self, from: usize, to: usize) {
         self.focus_walk = false;
         self.cursor = Some(select_between(&mut self.selected, &self.visible, from, to));
+        // (a marked item inside the range stays a mark; the others were let go of)
+        self.tc_marks.retain(|e| self.selected.contains(e));
         self.bump_selection();
     }
 
@@ -7792,16 +7825,17 @@ impl FolderView {
     }
 
     /// A move of the keyboard by an arrow, Page or Home / End key. In Total Commander's keys (Settings → `tc_keys`) it moves the
-    /// cursor only and the marks stay (they are what Insert, Space and * made), unless Settings → `tc_arrows_unmark` takes them off;
-    /// otherwise the selection follows the keyboard. `ctrl`: held with the key, the Explorer walk that leaves the selection alone.
+    /// cursor only and the marks stay (they are what Insert, Space and * made); with Settings → `tc_arrows_unmark` what was selected
+    /// the Explorer way (a click, a box, Ctrl+A, Shift) is let go of and the marks stay; otherwise the selection follows the keyboard.
+    /// `ctrl`: held with the key, the Explorer walk that leaves the selection alone.
     fn key_move_with(&mut self, delta: isize, ctrl: bool, cx: &mut Context<Self>) {
         match move_selection(ctrl, self.tc_on && self.view_mode != ViewMode::Columns, self.tc_unmark) {
             MoveSelection::Follow => self.move_cursor(delta, false, cx),
             MoveSelection::Keep => self.move_focus(delta, cx),
-            MoveSelection::Clear => {
-                // (only when the cursor can move: in an empty list or under a rename the marks stay)
+            MoveSelection::KeepMarks => {
+                // (only when the cursor can move: in an empty list or under a rename the selection stays)
                 if !self.visible.is_empty() && self.renaming.is_none() {
-                    self.selected.clear();
+                    keep_only_marks(&mut self.selected, &mut self.tc_marks);
                     self.bump_selection();
                 }
                 self.move_focus(delta, cx);
@@ -7823,7 +7857,7 @@ impl FolderView {
             return false;
         }
         let Some(vi) = space_target(self.cursor, self.visible.len()) else { return false };
-        toggle_mark(&mut self.selected, self.visible[vi]);
+        mark_key(&mut self.selected, &mut self.tc_marks, self.visible[vi], self.tc_unmark);
         self.bump_selection();
         self.cursor = Some(vi);
         self.anchor = Some(vi);
@@ -7838,7 +7872,7 @@ impl FolderView {
         if self.renaming.is_some() || self.visible.is_empty() {
             return false;
         }
-        toggle_all(&self.visible, &mut self.selected);
+        mark_all_key(&self.visible, &mut self.selected, &mut self.tc_marks, self.tc_unmark);
         self.bump_selection();
         self.focus_walk = true;
         cx.notify();
@@ -7884,7 +7918,7 @@ impl FolderView {
         }
         let Some((mark, next)) = insert_step(self.cursor, self.visible.len()) else { return };
         if let Some(&ei) = mark.and_then(|vi| self.visible.get(vi)) {
-            toggle_mark(&mut self.selected, ei);
+            mark_key(&mut self.selected, &mut self.tc_marks, ei, self.tc_unmark);
             self.bump_selection();
         }
         self.cursor = Some(next);
@@ -9303,6 +9337,7 @@ impl FolderView {
                     if !this.selected.remove(&ei) {
                         this.selected.insert(ei);
                     }
+                    this.tc_marks.remove(&ei);
                     this.bump_selection();
                     this.cursor = Some(vi);
                     this.anchor = Some(vi);
@@ -9464,6 +9499,7 @@ impl FolderView {
             match release {
                 Release::Deselect(e) if e == ei => {
                     self.selected.remove(&ei);
+                    self.tc_marks.remove(&ei);
                     self.bump_selection();
                     cx.notify();
                 }
@@ -11667,6 +11703,7 @@ impl FolderView {
         self.right_press = None;
         window.focus(&self.focus, cx);
         self.selected.clear();
+        self.tc_marks.clear();
         self.bump_selection();
         self.focus_walk = false;
         cx.notify();
@@ -13674,6 +13711,7 @@ impl FolderView {
                             }
                             if !(ev.modifiers.control || ev.modifiers.shift) && !this.selected.is_empty() {
                                 this.selected.clear();
+                                this.tc_marks.clear();
                                 this.bump_selection();
                                 this.focus_walk = false;
                                 cx.notify();
@@ -17396,6 +17434,10 @@ impl Render for FolderView {
         self.overlay_again.hwnd = crate::look::window::hwnd_of(window);
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
         self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
+        // (a mark is a selected item: whatever let an item go of took its mark off too)
+        if !self.tc_marks.is_empty() {
+            self.tc_marks.retain(|e| self.selected.contains(e));
+        }
         // (the tiles' height follows the names' lines, which follow the text size: issue 841)
         self.name_line = tile_name_line(f32::from(crate::settings::list_text_px(window)));
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
@@ -17633,6 +17675,7 @@ impl Render for FolderView {
                 }
                 let next: HashSet<u32> = this.visible.iter().copied().filter(|i| !this.selected.contains(i)).collect();
                 this.selected = next;
+                this.tc_marks.clear();
                 this.bump_selection();
                 this.focus_walk = false;
                 cx.notify();
@@ -17644,6 +17687,8 @@ impl Render for FolderView {
                     }
                     this.bump_selection();
                     this.focus_walk = true;
+                    // (Ctrl+Space is Explorer's key: what it selects is no mark of Total Commander's keys)
+                    this.tc_marks.remove(&ei);
                     cx.notify();
                 }
             }))
@@ -17673,6 +17718,7 @@ impl Render for FolderView {
                     return;
                 }
                 this.selected.clear();
+                this.tc_marks.clear();
                 this.bump_selection();
                 this.focus_walk = false;
                 cx.emit(FolderEvent::Escape);
@@ -18722,8 +18768,9 @@ enum MoveSelection {
     Follow,
     /// The cursor moves alone and the selection, the marks included, stays (Ctrl held, as in Explorer; Total Commander's keys).
     Keep,
-    /// Every mark and the selection are taken off, and the cursor moves (Settings → `tc_arrows_unmark`).
-    Clear,
+    /// What was selected the Explorer way is let go of, the marks of Total Commander's keys stay, and the cursor moves (Settings →
+    /// `tc_arrows_unmark`).
+    KeepMarks,
 }
 
 /// [`MoveSelection`] for a move with Ctrl held or not, in a list with Total Commander's keys (`tc_list`, not the Columns view) or
@@ -18733,8 +18780,43 @@ fn move_selection(ctrl: bool, tc_list: bool, unmark: bool) -> MoveSelection {
         (true, ..) => MoveSelection::Keep,
         (false, false, _) => MoveSelection::Follow,
         (false, true, false) => MoveSelection::Keep,
-        (false, true, true) => MoveSelection::Clear,
+        (false, true, true) => MoveSelection::KeepMarks,
     }
+}
+
+/// [`MoveSelection::KeepMarks`]: of the selection only the items Total Commander's keys marked stay (`marks`, which keeps only those
+/// still selected). Pure.
+fn keep_only_marks(selected: &mut HashSet<u32>, marks: &mut HashSet<u32>) {
+    marks.retain(|e| selected.contains(e));
+    selected.retain(|e| marks.contains(e));
+}
+
+/// Insert or Space in Total Commander's keys on the item `ei`: marked when it was not, unmarked when it was. With Settings →
+/// `tc_arrows_unmark` (`keep_selected`) an item selected the Explorer way (a click, a box) becomes a mark and stays selected: only a
+/// mark is unmarked. Without it the key toggles the selection, as before. Pure.
+fn mark_key(selected: &mut HashSet<u32>, marks: &mut HashSet<u32>, ei: u32, keep_selected: bool) {
+    if keep_selected && selected.contains(&ei) && !marks.contains(&ei) {
+        marks.insert(ei);
+        return;
+    }
+    toggle_mark(selected, ei);
+    if selected.contains(&ei) {
+        marks.insert(ei);
+    } else {
+        marks.remove(&ei);
+    }
+}
+
+/// * in Total Commander's keys: every shown item marked, else (each one is marked already) every mark and the selection taken off.
+/// With Settings → `tc_arrows_unmark` (`keep_selected`) "marked" counts the marks only, so * after Ctrl+A marks all; without it * goes
+/// by the selection, as before. Pure.
+fn mark_all_key(visible: &[u32], selected: &mut HashSet<u32>, marks: &mut HashSet<u32>, keep_selected: bool) {
+    if keep_selected && !visible.is_empty() && !visible.iter().all(|e| marks.contains(e)) {
+        *selected = visible.iter().copied().collect();
+    } else {
+        toggle_all(visible, selected);
+    }
+    *marks = selected.clone();
 }
 
 /// The item Space marks in Total Commander's keys: the one under the cursor (a cursor left past the end by a shorter listing is the
@@ -18874,23 +18956,131 @@ mod look_delete_tests {
 
 #[cfg(test)]
 mod move_selection_tests {
-    use super::{MoveSelection, insert_step, move_selection};
+    use super::{MoveSelection, add_between, insert_step, keep_only_marks, mark_all_key, mark_key, move_selection, select_between};
+    use std::collections::HashSet;
 
-    #[test]
-    fn a_plain_move_takes_the_marks_off_only_with_the_setting() {
-        assert_eq!(move_selection(false, false, false), MoveSelection::Follow, "upstream keys: the selection follows the cursor");
-        assert_eq!(move_selection(false, false, true), MoveSelection::Follow, "the setting alone changes nothing without the keys");
-        assert_eq!(move_selection(false, true, false), MoveSelection::Keep, "Total Commander: the marks stay");
-        assert_eq!(move_selection(false, true, true), MoveSelection::Clear, "Total Commander with the setting: the marks go");
+    fn set(v: &[u32]) -> HashSet<u32> {
+        v.iter().copied().collect()
+    }
+
+    /// What a plain arrow does to (`selected`, `marks`) with the keys and the setting as given, as `FolderView::key_move_with`
+    /// applies [`move_selection`]; `Follow` lands on `to`.
+    fn plain_move(selected: &mut HashSet<u32>, marks: &mut HashSet<u32>, tc: bool, unmark: bool, to: u32) {
+        match move_selection(false, tc, unmark) {
+            MoveSelection::Follow => {
+                *selected = set(&[to]);
+                marks.clear();
+            }
+            MoveSelection::Keep => {}
+            MoveSelection::KeepMarks => keep_only_marks(selected, marks),
+        }
     }
 
     #[test]
-    fn ctrl_moves_the_cursor_and_keeps_the_marks() {
+    fn a_plain_move_lets_go_of_the_explorer_selection_only_with_the_setting() {
+        assert_eq!(move_selection(false, false, false), MoveSelection::Follow, "upstream keys: the selection follows the cursor");
+        assert_eq!(move_selection(false, false, true), MoveSelection::Follow, "the setting alone changes nothing without the keys");
+        assert_eq!(move_selection(false, true, false), MoveSelection::Keep, "Total Commander: everything stays");
+        assert_eq!(move_selection(false, true, true), MoveSelection::KeepMarks, "with the setting: the marks stay, the rest goes");
+    }
+
+    #[test]
+    fn insert_marks_survive_a_plain_move() {
+        let (mut sel, mut marks) = (HashSet::new(), HashSet::new());
+        for ei in [1, 2, 3] {
+            mark_key(&mut sel, &mut marks, ei, true);
+        }
+        plain_move(&mut sel, &mut marks, true, true, 4);
+        assert_eq!(sel, set(&[1, 2, 3]));
+        assert_eq!(marks, set(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_mouse_selection_is_let_go_of_by_a_plain_move() {
+        // a click on 2, Ctrl+click on 5: no mark
+        let (mut sel, mut marks) = (set(&[2, 5]), HashSet::new());
+        plain_move(&mut sel, &mut marks, true, true, 3);
+        assert!(sel.is_empty() && marks.is_empty());
+        // Shift+arrows and Ctrl+A are the Explorer way too
+        let mut sel = HashSet::new();
+        select_between(&mut sel, &[0, 1, 2, 3], 0, 3);
+        plain_move(&mut sel, &mut marks, true, true, 3);
+        assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn marks_and_a_mouse_selection_together_keep_the_marks_only() {
+        let (mut sel, mut marks) = (HashSet::new(), HashSet::new());
+        mark_key(&mut sel, &mut marks, 1, true);
+        mark_key(&mut sel, &mut marks, 2, true);
+        sel.insert(7); // Ctrl+click
+        plain_move(&mut sel, &mut marks, true, true, 3);
+        assert_eq!(sel, set(&[1, 2]));
+        assert_eq!(marks, set(&[1, 2]));
+    }
+
+    #[test]
+    fn ctrl_moves_the_cursor_and_keeps_everything() {
         for (tc, unmark) in [(false, false), (true, false), (true, true), (false, true)] {
             assert_eq!(move_selection(true, tc, unmark), MoveSelection::Keep);
         }
         // Insert's own step is no move of this kind: it marks and steps, the other marks stay
         assert_eq!(insert_step(Some(1), 4), Some((Some(1), 2)));
+    }
+
+    #[test]
+    fn shift_extends_and_a_mark_inside_the_range_stays_one() {
+        let visible = [10, 11, 12, 13, 14];
+        let (mut sel, mut marks) = (HashSet::new(), HashSet::new());
+        mark_key(&mut sel, &mut marks, 11, true);
+        // Shift+Down from 11 to 12: the range is the selection, as before
+        select_between(&mut sel, &visible, 1, 2);
+        marks.retain(|e| sel.contains(e));
+        assert_eq!(sel, set(&[11, 12]));
+        // Ctrl+Shift+click adds a range to it
+        add_between(&mut sel, &visible, 3, 4);
+        assert_eq!(sel, set(&[11, 12, 13, 14]));
+        plain_move(&mut sel, &mut marks, true, true, 0);
+        assert_eq!(sel, set(&[11]), "only the mark is left");
+    }
+
+    #[test]
+    fn insert_on_a_mouse_selected_item_marks_it_and_a_second_insert_unmarks() {
+        let (mut sel, mut marks) = (set(&[4, 5]), HashSet::new());
+        mark_key(&mut sel, &mut marks, 4, true);
+        assert_eq!(sel, set(&[4, 5]), "it stays selected");
+        assert_eq!(marks, set(&[4]));
+        plain_move(&mut sel, &mut marks, true, true, 6);
+        assert_eq!(sel, set(&[4]));
+        mark_key(&mut sel, &mut marks, 4, true);
+        assert!(sel.is_empty() && marks.is_empty(), "Insert on a mark takes it off");
+    }
+
+    #[test]
+    fn star_marks_all_and_takes_all_off() {
+        let visible = [0, 1, 2];
+        let (mut sel, mut marks) = (set(&[0, 1, 2]), HashSet::new()); // Ctrl+A
+        mark_all_key(&visible, &mut sel, &mut marks, true);
+        assert_eq!(marks, set(&[0, 1, 2]), "after Ctrl+A, * makes them marks");
+        mark_all_key(&visible, &mut sel, &mut marks, true);
+        assert!(sel.is_empty() && marks.is_empty());
+        // without the setting * goes by the selection, as before
+        let (mut sel, mut marks) = (set(&[0, 1, 2]), HashSet::new());
+        mark_all_key(&visible, &mut sel, &mut marks, false);
+        assert!(sel.is_empty());
+    }
+
+    #[test]
+    fn without_the_setting_it_is_as_before() {
+        // Insert toggles the selection, a mouse-selected item included
+        let (mut sel, mut marks) = (set(&[4]), HashSet::new());
+        mark_key(&mut sel, &mut marks, 4, false);
+        assert!(sel.is_empty());
+        // and a plain move keeps everything, a mouse selection included
+        let (mut sel, mut marks) = (set(&[2, 5]), set(&[]));
+        mark_key(&mut sel, &mut marks, 1, false);
+        plain_move(&mut sel, &mut marks, true, false, 3);
+        assert_eq!(sel, set(&[1, 2, 5]));
     }
 }
 
@@ -19525,6 +19715,7 @@ impl FolderView {
     /// Nothing selected; the cursor stays where it is.
     pub(crate) fn select_no_items(&mut self, cx: &mut Context<Self>) {
         self.selected.clear();
+        self.tc_marks.clear();
         self.bump_selection();
         self.focus_walk = false;
         cx.notify();
@@ -19548,6 +19739,7 @@ impl FolderView {
     pub(crate) fn invert_selected_items(&mut self, cx: &mut Context<Self>) {
         let next: HashSet<u32> = self.visible.iter().copied().filter(|i| !self.selected.contains(i)).collect();
         self.selected = next;
+        self.tc_marks.clear();
         self.bump_selection();
         self.focus_walk = false;
         cx.notify();

@@ -1505,7 +1505,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("single_click", "Öğeleri tek tıklamayla aç", Shown::Name),
     ("tc_keys", "Total Commander tuşları", Shown::Switch),
     ("tc_confirm_ops", "Total Commander tuşları önce sorsun (F5, F6, F8)", Shown::Switch),
-    ("tc_arrows_unmark", "Total Commander tuşlarında oklar işaretleri kaldırsın", Shown::Switch),
+    ("tc_arrows_unmark", "Oklar fareyle yapılan seçimi bıraksın, Insert işaretleri kalsın", Shown::Switch),
     ("this_pc_opens_home", "Bu bilgisayar yerine Ana Sayfayı aç", Shown::Switch),
     ("type_to_filter", "Klasörde yazınca", Shown::Name),
     ("type_to_search", "Klasörde yazınca", Shown::Name),
