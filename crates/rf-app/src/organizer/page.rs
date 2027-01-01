@@ -2,7 +2,7 @@
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
-use rf_core::organize::Rule;
+use rf_core::organize::{Action, Rule};
 use rf_core::organize::summary::summary;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
@@ -54,6 +54,8 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
     let home = super::home();
     let words = summary(r, &super::tr, home.as_deref());
     let on = r.enabled;
+    // (a highlight rule has a colour and nothing to run)
+    let color = if let Action::Highlight { color } = r.action { Some(color) } else { None };
     let _ = cx;
     shell(p)
         .child(
@@ -73,6 +75,7 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                                 .gap_2()
                                 .items_center()
                                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).when(!on, |d| d.text_color(p.text_tertiary)).child(r.name.clone()))
+                                .when_some(color, |d, c| d.child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(rgb(c))))
                                 .when(r.auto, |d| d.child(div().px_1p5().rounded(px(4.)).border_1().border_color(p.accent).text_xs().text_color(p.accent).child(t!("otomatik")))),
                         )
                         .child(div().text_xs().text_color(p.text_secondary).child(words))
@@ -103,7 +106,7 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                 .pl(px(50.))
                 .gap_2()
                 .items_center()
-                .child(button(("org-run", id as usize), p, t!("Şimdi çalıştır"), move |window, cx| super::run_rule_now(id, window, cx)))
+                .when(color.is_none(), |d| d.child(button(("org-run", id as usize), p, t!("Şimdi çalıştır"), move |window, cx| super::run_rule_now(id, window, cx))))
                 .child(button(("org-edit", id as usize), p, t!("Kuralı değiştir"), move |window, cx| super::edit_rule(Some(id), None, window, cx)))
                 .child(button(("org-del", id as usize), p, t!("Sil"), move |window, cx| delete_dialog(id, window, cx)))
                 .child(div().flex_1())
@@ -132,7 +135,7 @@ fn delete_dialog(id: u32, window: &mut Window, cx: &mut App) {
 
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     super::ensure(cx);
-    let Organizer { file, problem, blocked } = cx.global::<Organizer>();
+    let Organizer { file, problem, blocked, .. } = cx.global::<Organizer>();
     let (rules, auto_on, problem, blocked) = (file.rules.clone(), file.auto_enabled, problem.clone(), *blocked);
     let protected = super::protected();
 
@@ -183,7 +186,8 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     }
     let n = rules.len();
     for (i, r) in rules.iter().enumerate() {
-        let refusal = super::refusal(&protected, &r.folder, r.subfolders).map(|w| w.text());
+        // (colours may show anywhere: nothing is moved)
+        let refusal = if r.only_colors() { None } else { super::refusal(&protected, &r.folder, r.subfolders).map(|w| w.text()) };
         out.push(rule_card(p, r, i == 0, i + 1 == n, refusal, cx));
     }
     out

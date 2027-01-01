@@ -35,6 +35,8 @@ use crate::theme::{self, Palette};
 mod auto_cols;
 /// The text of the heatmap's age column.
 mod file_age;
+/// The colours of the organizer's highlight rules.
+mod highlight;
 /// The folded groups of the folders left lately, for Back and Up.
 mod fold_memory;
 /// Columns for any Windows property (the "Diğer sütunlar…" columns).
@@ -2434,6 +2436,8 @@ pub struct FolderView {
     sorted_cache: Option<(SortSpec, u64, Arc<Vec<u32>>)>,
     /// Changes whenever `entries` do (cache key of `sorted_cache`).
     entries_gen: u64,
+    /// The colours of the organizer's highlight rules for `entries`.
+    highlights: highlight::Highlights,
     /// The sort of a big folder made off the interface thread (see `rebuild_after_sort`) and the number it was started under: a
     /// result is used only while nothing else has started or installed a view since.
     view_task: Option<Task<()>>,
@@ -3100,6 +3104,7 @@ impl FolderView {
             entries: Arc::new(Vec::new()),
             sorted_cache: None,
             entries_gen: 0,
+            highlights: Default::default(),
             view_task: None,
             view_job: 0,
             reveal_after_sort: false,
@@ -3891,9 +3896,8 @@ impl FolderView {
         let mut out = Vec::with_capacity(range.len());
         for vi in range {
             let Some(&ei) = self.visible.get(vi) else { break };
-            let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
-            let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
+            let heat = self.tint_of(ei, heat_now, p.dark);
             let picture = self.row_picture(&row_icons, ei, None, cx);
             let overlay = self.overlay_of(ei, row_icons.side, cx);
             let sync_mark = sync_box(self.sync_icons(ei, vi, false, true, &p, cx));
@@ -9222,8 +9226,8 @@ impl FolderView {
             .when(is_cursor && self.focus_walk && !renaming_here, |d| {
                 d.when(selected, |d| d.bg(focus_walk_fill(&p))).relative().child(focus_ring(&p, theme::RADIUS))
             })
-            // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
-            .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
+            // a highlight rule's colour or the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
+            .when_some((!selected).then(|| self.tint_of(ei, g.heat_now, p.dark)).flatten(), |d, h| d.bg(h))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
             .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
             .on_mouse_down(
@@ -13029,7 +13033,7 @@ impl FolderView {
             let calc_link = dir_path.filter(|_| dir_size.is_none());
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
-            let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
+            let heat = self.tint_of(ei, heat_now, p.dark);
             // (the rows next to it that are selected too: the fill and the pill join them; a group heading breaks the run)
             let sel_above = selected && r > 0 && display_row_selected(&self.rows, &self.visible, &self.selected, grouped, r - 1);
             let sel_below = selected && display_row_selected(&self.rows, &self.visible, &self.selected, grouped, r + 1);
@@ -17393,6 +17397,7 @@ impl Render for FolderView {
         if self.cloud_generation.is_some_and(|g| !crate::hyperdrive::is_current(g)) {
             self.load_inner(false, cx);
         }
+        self.ensure_highlights(cx);
         self.overlay_again.hwnd = crate::look::window::hwnd_of(window);
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
         self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
