@@ -49,8 +49,8 @@ pub fn take_over(s: &Settings) {
     sync(s);
 }
 
-/// Whether this process owns the helper, for these settings.
-fn owner(s: &Settings) -> bool {
+/// Whether this process owns the pointer effect's helper, for these settings.
+pub(crate) fn owner(s: &Settings) -> bool {
     if crate::background::DOCK_PROCESS.load(Ordering::Relaxed) {
         // (the shell's own Dock runs with its switch on whatever the file says: dock::parts::hold_on_as_shell)
         return crate::dock::parts::host_wanted(s) || std::env::var_os(rf_win::shellhost::ready::VAR).is_some();
