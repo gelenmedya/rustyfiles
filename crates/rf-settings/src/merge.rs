@@ -239,12 +239,23 @@ fn save_changes(path: &Path, mine: &Table, ch: Vec<Change>) -> Saved {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("toml.{}.{}.tmp", std::process::id(), n));
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+    if put_in_place(&tmp, path, &text, std::fs::File::sync_all).is_ok() {
         if replaced { Saved::ReplacedBroken } else { Saved::Wrote }
     } else {
         let _ = std::fs::remove_file(&tmp);
         Saved::Failed
     }
+}
+
+/// Writes `text` to `tmp`, waits until it is on the disk (`to_disk`), then renames it over `path`. Without the wait, Windows can keep
+/// the rename but lose the text when a blue screen or a power cut comes right after a save, and all settings are back at their
+/// defaults (issue 8850).
+fn put_in_place(tmp: &Path, path: &Path, text: &str, to_disk: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut new = std::fs::File::create(tmp)?;
+    std::io::Write::write_all(&mut new, text.as_bytes())?;
+    to_disk(&new)?;
+    drop(new);
+    std::fs::rename(tmp, path)
 }
 
 /// What a process last knew the settings file to hold, kept between its reads and its saves.
@@ -594,6 +605,26 @@ mod tests {
         let stamp = std::fs::metadata(&p).unwrap().modified().unwrap();
         assert_eq!(save_with(&p, &base, &base.clone()), Saved::Nothing);
         assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), stamp);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// Issue 8850: a blue screen right after a save lost all settings.
+    #[test]
+    fn the_old_settings_stay_until_the_new_ones_are_on_the_disk() {
+        let p = scratch("disk");
+        let tmp = p.with_extension("toml.tmp");
+        let now = || std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, "a = 1\n").unwrap();
+        put_in_place(&tmp, &p, "a = 2\n", |new| {
+            assert_eq!(new.metadata()?.len(), 6, "the new file has the whole text before the wait");
+            assert_eq!(now(), "a = 1\n", "the old file is still in place during the wait");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(now(), "a = 2\n");
+        // the disk fails: the old settings stay
+        assert!(put_in_place(&tmp, &p, "a = 3\n", |_| Err(std::io::Error::other("no"))).is_err());
+        assert_eq!(now(), "a = 2\n");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
