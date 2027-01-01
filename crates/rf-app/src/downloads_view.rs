@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::hd_history::{self, Entry};
+use rf_win::dock::power::Action as PowerAction;
 use crate::hyperdownload::Rpc;
 use crate::t;
 use crate::theme::{self, Palette};
@@ -180,6 +181,13 @@ fn fetch(rpc: &Option<Rpc>) -> (Option<Rpc>, Option<Vec<Live>>) {
     (Some(r), Some(list))
 }
 
+/// Those of the downloads that ran (`ran`) and are not listed any more which ended with an error.
+fn failed_of(rpc: &Option<Rpc>, ran: Option<std::collections::HashMap<String, bool>>, live: Option<&[Live]>) -> std::collections::HashSet<String> {
+    let (Some(rpc), Some(ran), Some(live)) = (rpc, ran, live) else { return Default::default() };
+    let status = |gid: &String| rpc.call("aria2.tellStatus", vec![json!(gid)]).ok();
+    QueueWatch { ran }.left(live).into_iter().filter(|gid| status(gid).is_some_and(|s| s.get("status").and_then(Value::as_str) == Some("error"))).collect()
+}
+
 /// What to ask about the disk `folder` is on: its drive (`C:\`), and where there are no drive letters the folder itself, since
 /// another disk can be mounted anywhere above it.
 fn volume_root(folder: &std::path::Path) -> PathBuf {
@@ -195,6 +203,77 @@ fn look_at_disk(list: &[Entry]) -> (Vec<bool>, Option<u64>) {
     (there, free)
 }
 
+/// What "When the queue finishes" goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueState {
+    /// Nothing has run since it was chosen.
+    Idle,
+    /// Downloads run, or wait for their turn.
+    Running,
+    /// Nothing runs, and not because all is done: the computer stays on.
+    Held,
+    Finished,
+}
+
+/// The downloads that ran since "When the queue finishes" was chosen. Paused or failed ones counted as finished, and the computer was
+/// turned off with everything still to download.
+#[derive(Default)]
+struct QueueWatch {
+    /// ... and whether each was paused when last seen.
+    ran: std::collections::HashMap<String, bool>,
+}
+
+impl QueueWatch {
+    /// Those that ran and are not in the list any more: they ended, one way or another.
+    fn left(&self, live: &[Live]) -> Vec<String> {
+        self.ran.iter().filter(|(gid, paused)| !**paused && !live.iter().any(|d| d.gid == **gid)).map(|(gid, _)| gid.clone()).collect()
+    }
+
+    /// `failed`: those of `left` that ended with an error.
+    fn look(&mut self, live: &[Live], failed: &std::collections::HashSet<String>) -> QueueState {
+        let mut running = false;
+        for d in live {
+            if !d.seeding && matches!(d.status.as_str(), "active" | "waiting") {
+                running = true;
+                self.ran.insert(d.gid.clone(), false);
+            } else if let Some(paused) = self.ran.get_mut(&d.gid) {
+                *paused = !d.seeding;
+            }
+        }
+        // (one that was paused and then taken off the list was given up, not finished)
+        self.ran.retain(|gid, paused| !*paused || live.iter().any(|d| d.gid == *gid));
+        if running {
+            QueueState::Running
+        } else if self.ran.is_empty() {
+            QueueState::Idle
+        } else if self.ran.values().any(|paused| *paused) || self.ran.keys().all(|gid| failed.contains(gid)) {
+            QueueState::Held
+        } else {
+            QueueState::Finished
+        }
+    }
+}
+
+/// What the computer does once the downloads have finished, and how it is going.
+struct WhenDone {
+    action: PowerAction,
+    watch: QueueWatch,
+    /// Everything is down: the computer does it at this moment, unless it is taken back or something downloads again.
+    at: Option<std::time::Instant>,
+}
+
+/// How long the user has to say no.
+const SAY_NO: Duration = Duration::from_secs(30);
+
+/// The words the Dock's menu has for them.
+fn power_name(action: PowerAction) -> &'static str {
+    match action {
+        PowerAction::Hibernate => t!("Hazırda beklet"),
+        PowerAction::Shutdown => t!("Bilgisayarı kapat"),
+        _ => t!("Uyku"),
+    }
+}
+
 pub struct DownloadsView {
     rpc: Option<Rpc>,
     /// `None`: the add-on is not running.
@@ -205,6 +284,8 @@ pub struct DownloadsView {
     selected: Option<PathBuf>,
     free: Option<u64>,
     history_gen: u64,
+    /// Chosen on this page and for this once: it is gone with the page, and with the next start.
+    when_done: Option<WhenDone>,
     /// In a window of its own (no "open in window" button then).
     windowed: bool,
     focus: FocusHandle,
@@ -216,8 +297,15 @@ impl DownloadsView {
         let focus = cx.focus_handle();
         let watch = cx.spawn(async move |this, cx| {
             loop {
-                let Ok(rpc) = this.update(cx, |v, _| v.rpc.clone()) else { break };
-                let (rpc, live) = cx.background_executor().spawn(async move { fetch(&rpc) }).await;
+                let Ok((rpc, ran)) = this.update(cx, |v, _| (v.rpc.clone(), v.when_done.as_ref().map(|w| w.watch.ran.clone()))) else { break };
+                let (rpc, live, failed) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (rpc, live) = fetch(&rpc);
+                        let failed = failed_of(&rpc, ran, live.as_deref());
+                        (rpc, live, failed)
+                    })
+                    .await;
                 let reload = this.update(cx, |v, cx| {
                     v.rpc = rpc;
                     let total: u64 = live.as_ref().map_or(0, |l| l.iter().map(|d| d.speed).sum());
@@ -237,6 +325,7 @@ impl DownloadsView {
                         v.live = live;
                         cx.notify();
                     }
+                    v.look_when_done(&failed, cx);
                     (v.history_gen != hd_history::generation()).then(hd_history::generation)
                 });
                 match reload {
@@ -266,7 +355,86 @@ impl DownloadsView {
                 cx.background_executor().timer(EVERY).await;
             }
         });
-        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), selected: None, free: None, history_gen: 0, windowed, focus, _watch: watch }
+        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), selected: None, free: None, history_gen: 0, when_done: None, windowed, focus, _watch: watch }
+    }
+
+    /// "When the queue finishes", at each look at the add-on: the half minute starts when nothing is left to download, and it is
+    /// called off when something downloads again.
+    fn look_when_done(&mut self, failed: &std::collections::HashSet<String>, cx: &mut Context<Self>) {
+        let Some(w) = self.when_done.as_mut() else { return };
+        // (an add-on that does not answer has not finished: the computer stays on, but a count that began goes on, since the add-on
+        // ends by itself when it has nothing left to do)
+        let state = match &self.live {
+            Some(live) => w.watch.look(live, failed),
+            None if w.at.is_some() => QueueState::Finished,
+            None => QueueState::Idle,
+        };
+        let had = w.at;
+        w.at = if state == QueueState::Finished { had.or_else(|| Some(std::time::Instant::now() + SAY_NO)) } else { None };
+        if had.is_some() || w.at.is_some() {
+            cx.notify();
+        }
+        if w.at.is_some_and(|at| std::time::Instant::now() >= at) {
+            let action = w.action;
+            self.when_done = None;
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = rf_win::dock::power::perform(action) {
+                        log::warn!("downloads: the computer could not do {action:?}: {e:#}");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    fn when_done_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let now = self.when_done.as_ref().map(|w| w.action);
+        let pick = |label: &'static str, action: Option<PowerAction>| {
+            let me = me.clone();
+            Item::action(label, MenuIcon::None, move |_, cx| {
+                let _ = me.update(cx, |v, cx| {
+                    v.when_done = action.map(|action| WhenDone { action, watch: QueueWatch::default(), at: None });
+                    cx.notify();
+                });
+            })
+            .checked(now == action)
+        };
+        let mut items = vec![pick(t!("Hiçbir şey"), None), Item::Separator, pick(power_name(PowerAction::Sleep), Some(PowerAction::Sleep))];
+        if rf_win::dock::power::hibernate_offered() {
+            items.push(pick(power_name(PowerAction::Hibernate), Some(PowerAction::Hibernate)));
+        }
+        items.push(pick(power_name(PowerAction::Shutdown), Some(PowerAction::Shutdown)));
+        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+    }
+
+    /// The line that says what the computer is about to do, with the button that calls it off.
+    fn render_when_done(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let w = self.when_done.as_ref()?;
+        let left = w.at?.saturating_duration_since(std::time::Instant::now()).as_secs_f32().ceil() as u64;
+        let text = t!("Kuyruk tamamlandı: {s} sn sonra {action}").replace("{s}", &left.to_string()).replace("{action}", power_name(w.action));
+        let me = cx.entity().downgrade();
+        let no = crate::settings_view::button("dl-when-done-no", p, t!("İptal"), move |_, cx| {
+            let _ = me.update(cx, |v, cx| {
+                v.when_done = None;
+                cx.notify();
+            });
+        });
+        let row = h_flex()
+            .mx_5()
+            .mb_3()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.accent.opacity(0.6))
+            .bg(p.accent.opacity(0.14))
+            .child(Icon::new(L::Power).size(icon::MD).text_color(p.accent))
+            .child(div().flex_1().text_sm().child(text))
+            .child(no);
+        Some(row.into_any_element())
     }
 
     /// Selects a finished download row and moves keyboard focus to this view so Delete works right away.
@@ -594,6 +762,7 @@ impl Render for DownloadsView {
             .size_full()
             .text_color(p.text)
             .child(self.render_header_el(&p, cx))
+            .children(self.render_when_done(&p, cx))
             .child(div().h(px(1.)).bg(p.divider))
             .child(list)
     }
@@ -608,7 +777,9 @@ impl DownloadsView {
             }
         });
         let pop = (!self.windowed).then(|| icon_button("dl-window", L::PictureInPicture2, t!("Ayrı pencerede aç"), p).on_click(|_, _, cx| open_window(cx)));
-        let _ = cx;
+        let when_done = icon_button("dl-when-done", L::Power, t!("Kuyruk bitince…"), p).on_click(cx.listener(|v, _, window, cx| v.when_done_menu(window, cx)));
+        // (chosen: it says what)
+        let chosen = self.when_done.as_ref().map(|w| div().text_xs().text_color(p.accent).child(power_name(w.action)));
         v_flex()
             .gap_2()
             .px_5()
@@ -622,6 +793,9 @@ impl DownloadsView {
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("hyperdownload"))
                     .child(div().flex_1())
                     .when(total > 0, |d| d.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(ember()).child(crate::transfer_view::speed_text(total as f64))))
+                    .children(chosen)
+                    // (rf-linux has no power actions yet)
+                    .children(cfg!(windows).then_some(when_done))
                     .child(add)
                     .children(pop),
             )
@@ -1111,5 +1285,35 @@ mod source_tip_tests {
         assert!(super::should_ask_recycle(DeletePref::PermanentOnly, true));
         assert!(!super::should_ask_recycle(DeletePref::Never, false));
         assert!(!super::should_ask_recycle(DeletePref::Never, true));
+    }
+
+    #[test]
+    fn a_paused_or_failed_queue_has_not_finished() {
+        use super::{Live, QueueState, QueueWatch};
+        let row = |gid: &str, status: &str, seeding: bool| Live { gid: gid.into(), status: status.into(), seeding, ..Default::default() };
+        let none = std::collections::HashSet::new();
+        let mut q = QueueWatch::default();
+        assert_eq!(q.look(&[row("old", "paused", false)], &none), QueueState::Idle, "nothing ran");
+        assert_eq!(q.look(&[row("a", "active", false), row("b", "waiting", false), row("old", "paused", false)], &none), QueueState::Running);
+        assert_eq!(q.look(&[row("a", "paused", false), row("b", "paused", false)], &none), QueueState::Held, "all paused by hand");
+        assert_eq!(q.look(&[row("a", "active", false), row("b", "paused", false)], &none), QueueState::Running);
+        assert_eq!(q.look(&[row("b", "paused", false)], &none), QueueState::Held);
+        assert_eq!(q.look(&[row("b", "active", false)], &none), QueueState::Running);
+        assert_eq!(q.look(&[row("b", "active", true), row("old", "paused", false)], &none), QueueState::Finished, "it seeds; the old one never ran");
+
+        // all of them failed: no reason to turn the computer off; some did: the rest is done
+        let mut q = QueueWatch::default();
+        q.look(&[row("a", "active", false), row("b", "active", false)], &none);
+        let mut left = q.left(&[]);
+        left.sort();
+        assert_eq!(left, ["a", "b"]);
+        assert_eq!(q.look(&[], &left.iter().cloned().collect()), QueueState::Held);
+        assert_eq!(q.look(&[], &["a".to_string()].into()), QueueState::Finished);
+
+        // paused, then taken off the list: given up
+        let mut q = QueueWatch::default();
+        q.look(&[row("a", "active", false)], &none);
+        q.look(&[row("a", "paused", false)], &none);
+        assert_eq!(q.look(&[], &none), QueueState::Idle);
     }
 }
