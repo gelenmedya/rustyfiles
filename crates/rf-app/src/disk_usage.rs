@@ -110,7 +110,7 @@ pub struct DiskUsageView {
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
+            // On eligible NTFS volumes with the administrator switch on, try the file table first (#1155).
             scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
             progress: (0, 0),
@@ -957,6 +957,10 @@ impl DiskUsageView {
     fn render_scanning(&self, p: &Palette) -> impl IntoElement {
         let (entries, bytes) = self.progress;
         let secs = self.started.elapsed().as_secs();
+        #[cfg(windows)]
+        let preview = self.scan.as_ref().map(DiskScan::largest_so_far).unwrap_or_default();
+        #[cfg(not(windows))]
+        let preview: Vec<(String, u64)> = Vec::new();
         v_flex()
             .size_full()
             .items_center()
@@ -965,6 +969,15 @@ impl DiskUsageView {
             .child(Icon::new(L::ChartPie).size(px(40.)).text_color(p.accent))
             .child(div().text_color(p.text).child(t!("Disk kullanımı hesaplanıyor…")))
             .child(div().text_sm().text_color(p.text_secondary).child(format!("{} {} · {} · {} s", count(entries), t!("öğe"), format::size(bytes), secs)))
+            .children(preview.into_iter().map(|(name, size)| {
+                let share = (size as f64 / bytes.max(1) as f64).min(1.) as f32;
+                v_flex().w(relative(0.7)).max_w(px(460.)).gap_1()
+                    .child(h_flex().gap_2().text_sm().text_color(p.text)
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                        .child(div().flex_shrink_0().text_color(p.text_secondary).child(format!("≈ {}", format::size(size)))))
+                    .child(div().h(px(4.)).rounded_full().bg(p.pressed)
+                        .child(div().h_full().rounded_full().bg(p.accent).w(relative(share))))
+            }))
             .child(div().text_xs().text_color(p.text_tertiary).child(t!("Sekmeyi kapatmak taramayı durdurur")))
     }
 }

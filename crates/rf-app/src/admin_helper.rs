@@ -131,12 +131,12 @@ const MAX_RECORD: u32 = 100_000_000;
 
 /// Disk usage's first try (#1155): the folder's tree from the volume's file table, asked of the helper. `None` whenever it is not
 /// to be used or does not work, and the caller walks the folders as it always did: the switch is off, the folder is not on a fixed
-/// local NTFS drive on a spinning disk (an SSD walks faster than the table is read), no task, an old helper that does not know the
+/// local NTFS drive eligible for the file table, no task, an old helper that does not know the
 /// request, a wrong or slow or cut answer, a cancel. Blocks: runs on the scan's own thread.
 ///
 /// Only the drive letter goes to the helper; it answers names, sizes and folders of that volume, and the tree is cut from it here.
 pub fn fast_tree(root: &std::path::Path, cancel: &AtomicBool, progress: &rf_win::diskusage::Progress) -> Option<rf_win::diskusage::DiskTree> {
-    use rf_win::mft::{Name, Record, Table};
+    use rf_win::mft::Table;
     if !ON.load(Ordering::Relaxed) {
         // (on the scan's thread: the same question the walk would have asked the helper first)
         if rf_win::diskusage::mft_volume(root).is_some() {
@@ -154,16 +154,7 @@ pub fn fast_tree(root: &std::path::Path, cancel: &AtomicBool, progress: &rf_win:
             if l.record > MAX_RECORD {
                 return;
             }
-            table.add(Record {
-                number: l.record as u64,
-                dir: l.dir,
-                names: vec![Name { parent: l.parent as u64, name: l.name.to_string() }],
-                size: l.size,
-                alloc: l.alloc,
-                has_size: !l.dir,
-                attrs: if l.dir { 0x10 } else { 0x20 },
-                ..Default::default()
-            });
+            table.add_resolved(l.record, l.parent, l.name, l.dir, l.size, l.alloc);
         },
         |n| progress.entries.store(n, Ordering::Relaxed),
     );

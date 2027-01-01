@@ -368,6 +368,24 @@ pub struct Table {
 }
 
 impl Table {
+    /// The helper already merged these records. Copy each borrowed name directly into the pool.
+    pub fn add_resolved(&mut self, number: u32, parent: u32, name: &str, dir: bool, size: u64, alloc: u64) {
+        let n = number as usize;
+        if self.entries.len() <= n {
+            self.entries.resize(n + 1, Entry::default());
+        }
+        let e = &mut self.entries[n];
+        e.flags |= Entry::USED | if dir { Entry::DIR } else { Entry::SIZED };
+        e.attrs = if dir { 0x10 } else { 0x20 };
+        if !dir {
+            e.size = size;
+            e.alloc = alloc;
+        }
+        let off = self.pool.len() as u32;
+        self.pool.push_str(name);
+        self.links.push(Link { record: number, parent, off, len: name.len() as u32 });
+    }
+
     /// Adds a parsed record (in any order: an extension record may come before its base).
     pub fn add(&mut self, r: Record) {
         let Ok(number) = u32::try_from(r.base.unwrap_or(r.number)) else {
