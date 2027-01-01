@@ -1745,7 +1745,7 @@
     {
       "id": "rustmpc",
       "name": "RustMPC",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "license": "MIT",
       "by": "community",
       "author": "haryx5-ux",
@@ -1753,20 +1753,20 @@
       "source": "https://github.com/haryx5-ux/rustmpc",
       "files": {
         "x64": {
-          "url": "https://github.com/haryx5-ux/rustmpc/releases/download/v0.4.0/rustmpc-0.4.0-x64.zip",
-          "sha256": "d5769a1126735af095b1e705f65c3ee6b3c7b398432109dbf9d7d669785b2f40",
-          "size": 45826267
+          "url": "https://github.com/haryx5-ux/rustmpc/releases/download/v0.5.0/rustmpc-0.5.0-x64.zip",
+          "sha256": "01a478b5f37584d44d12f3f4d30f47548989f0fa37f85fbe8590da024b47064c",
+          "size": 45977405
         }
       },
       "uninstall": "--uninstall",
-      "icon": "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.4.0/crates/app/assets/rustmpc-256.png",
+      "icon": "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.5.0/crates/app/assets/rustmpc-256.png",
       "summary": "Sleek MPC-style video and music player. Plays out of the box, hardware decoded.",
-      "description": "RustMPC is dedicated to cloning the MPC experience in Rust: zero-copy D3D11 hardware decoding (DXVA2/software fallback), a native glass UI that repaints on demand, MPC playlist files (.mpcpl/.m3u/.m3u8/.pls) with full editing, repeat/shuffle modes, subtitle and audio track control, a music mode with album art and a Music tab in the library, and a taskbar play/pause badge. Measured on par with MPC-BE for CPU on the same file (~4% total, fullscreen). Playback uses a bundled LGPL libmpv-2.dll beside the exe, so nothing else needs installing. No network requests, no telemetry, no self-update; everything stays local. It registers per-user Windows Open with entries on launch; --uninstall removes them. Settings live in %APPDATA%\\RustMPC and remain after removal. The accent follows look.json (checked once a second) with the Windows accent as fallback; --theme/--lang launch args are accepted.",
+      "description": "RustMPC is dedicated to cloning the MPC experience in Rust: zero-copy D3D11 hardware decoding (DXVA2/software fallback), a native glass UI that repaints on demand, MPC playlist files (.mpcpl/.m3u/.m3u8/.pls) with full editing, repeat/shuffle modes, subtitle download (your own free SubDL key, plus keyless SubtitleCat; auto-download on play can be turned off), seek-bar frame preview, an MPC-structured right-click menu, single-instance forwarding, file associations, a mini-player, and a music mode with synced lyrics and album art and a Music tab in the library, and a taskbar play/pause badge. Measured on par with MPC-BE for CPU on the same file (~4% total, fullscreen). Playback uses a bundled LGPL libmpv-2.dll beside the exe, so nothing else needs installing. No telemetry and no self-update; the only network requests are the subtitle and lyrics lookups described above, both with Settings toggles. It registers per-user Windows Open with entries on launch; --uninstall removes them. Settings live in %APPDATA%\\RustMPC and remain after removal. The accent follows look.json (checked once a second) with the Windows accent as fallback; --theme/--lang launch args are accepted.",
       "usage": "Press Open, then open a file, folder or playlist (Ctrl+O), or drag media onto the window (CJK file names and paths work). Ctrl+7 shows the playlist, Ctrl+L the library; right-click gives the MPC-style menu. Settings are in the gear menu and %APPDATA%\\RustMPC\\settings.txt. Remove undoes the Open with registration; your settings file remains.",
       "screenshots": [
-        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.4.0/screenshots/playing.png",
-        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.4.0/screenshots/playlist.png",
-        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.4.0/screenshots/splash.png"
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.5.0/screenshots/playing.png",
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.5.0/screenshots/playlist.png",
+        "https://raw.githubusercontent.com/haryx5-ux/rustmpc/v0.5.0/screenshots/splash.png"
       ]
     }
   ]
