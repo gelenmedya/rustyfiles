@@ -248,7 +248,7 @@ mod tests {
             Some(r#"--create-symlink "C:\a\link" "C:\b\target" 1"#)
         );
         assert_eq!(command_line(&[(p(r"C:\a\link"), p(r"C:\b"), false)]).as_deref(), Some(r#"--create-symlink "C:\a\link" "C:\b" 0"#));
-        assert_eq!(command_line(&[(p(r"C:\a\" --x"), p(r"C:\b"), false)]), None);
+        assert_eq!(command_line(&[(p(r#"C:\a\" --x"#), p(r"C:\b"), false)]), None);
         assert_eq!(command_line(&[(p(r"C:\a\"), p(r"C:\b"), false)]), None);
         assert_eq!(command_line(&[(p(""), p(r"C:\b"), false)]), None);
         assert!(!valid_helper_path(r"C:\a\..\b"));
