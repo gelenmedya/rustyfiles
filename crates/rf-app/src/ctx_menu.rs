@@ -1743,6 +1743,11 @@ impl FolderView {
                 let own = self.location().path().is_some() && !st.toolbar_hidden.iter().any(|h| h == "more");
                 let mut v = no_room;
                 v.push(Item::Separator);
+                // (the archive's name encoding, only where a legacy page can apply: issue 5200)
+                if let Some(archive) = self.location().path().and_then(crate::archive_view::open_archive_by_name).filter(|a| crate::archive_view::name_codepage_applies(a)) {
+                    v.push(Item::Separator);
+                    v.push(Item::sub(t!("Dosya adı kodlaması"), icon(L::Languages), encoding_items(&me, &archive)));
+                }
                 v.extend(keyed.into_iter().filter(|(k, _)| own && (k.is_empty() || !left_out(k))).map(|(_, it)| it));
                 crate::fluent_menu::without_stray_separators(v)
             }
@@ -1882,6 +1887,30 @@ fn move_targets<'a>(shown: impl Iterator<Item = &'a str>, selected: &[PathBuf]) 
     let mut names: Vec<(String, &str)> = shown.map(|n| (n.to_lowercase(), n)).filter(|(low, _)| !picked.contains(low)).collect();
     names.sort_by(|a, b| rf_core::sort::natural_cmp(&a.0, &b.0));
     names.into_iter().take(MOVE_TO_MAX).map(|(_, n)| n.to_string()).collect()
+}
+
+/// The "Dosya adı kodlaması" submenu's rows for `archive` (issue 5200): picking one re-reads
+/// the archive at its root in that encoding.
+fn encoding_items(me: &Me, archive: &std::path::Path) -> Vec<Item> {
+    crate::archive_view::NAME_CODEPAGE_ROWS
+        .iter()
+        .map(|(page, label)| {
+            let page = *page;
+            let archive = archive.to_path_buf();
+            let chosen = crate::archive_view::name_codepage(&archive) == page;
+            Item::action(crate::i18n::t(label), MenuIcon::None, act(me, move |v, _, cx| {
+                // (re-picking the current page would only reset the view, issue 5200)
+                if crate::archive_view::name_codepage(&archive) == page {
+                    return;
+                }
+                crate::archive_view::set_name_codepage(&archive, page);
+                // (at the root: a subfolder's path still holds the old page's names, issue 5200)
+                v.navigate(Location::Path(archive.clone()), cx);
+                v.refresh(cx);
+            }))
+            .checked(chosen)
+        })
+        .collect()
 }
 
 /// "Seç": select all, select none, invert (the same commands as the toolbar's "..." menu); `has_selection` enables "Hiçbirini seçme".

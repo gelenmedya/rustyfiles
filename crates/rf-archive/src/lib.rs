@@ -157,6 +157,9 @@ pub struct Options {
     /// extraction with an error, whatever the header claimed (a private security report: a small crafted archive selected for the
     /// preview could fill the temp folder). `None`: no limit (an extraction the user asked for, with its progress and its Cancel).
     pub max_bytes: Option<u64>,
+    /// Reading names only: the code page (e.g. 936 for GBK) legacy-coded names are read in,
+    /// whatever the user's region; `None` = Automatic (issue 5200).
+    pub name_codepage: Option<u32>,
     /// Extraction only: what becomes of files whose names the destination has already, by their path in it. A file that is not in
     /// here keeps both.
     pub taken: HashMap<PathBuf, Taken>,
@@ -1007,11 +1010,11 @@ fn list_stored(path: &Path, opts: &Options) -> Result<Vec<(usize, ArchiveEntry)>
     match kind {
         Kind::Zip if opened.is_some() => {
             // our own reader lists anything with a readable directory (split sets too)
-            Ok(own_entries(&opened.unwrap()).into_iter().enumerate().collect())
+            Ok(own_entries(&opened.unwrap(), opts.name_codepage).into_iter().enumerate().collect())
         }
         Kind::Zip => {
             let mut za = zip::ZipArchive::new(BufReader::new(open_source(path)?)).context(crate::tr::tr("Zip dosyası okunamadı"))?;
-            let names = names::Names::of_zip(&mut za);
+            let names = names::Names::of_zip_page(&mut za, opts.name_codepage);
             let mut out = Vec::with_capacity(za.len());
             for i in 0..za.len() {
                 let f = za.by_index_raw(i).context(crate::tr::tr("Zip girdisi okunamadı"))?;
@@ -1030,7 +1033,7 @@ fn list_stored(path: &Path, opts: &Options) -> Result<Vec<(usize, ArchiveEntry)>
             }
             Ok(out)
         }
-        Kind::SevenZ if opened.is_some() => Ok(own_entries(&opened.unwrap()).into_iter().enumerate().collect()),
+        Kind::SevenZ if opened.is_some() => Ok(own_entries(&opened.unwrap(), opts.name_codepage).into_iter().enumerate().collect()),
         Kind::SevenZ => {
             let ar = open_7z_archive(path, opts)?;
             Ok(ar
@@ -1998,10 +2001,10 @@ fn extract_zip(
         if a.needs_password() {
             a.verify_password().map_err(own::map_err)?;
         }
-        return own::extract(a, false, dest, &Only::new(opts), collision, progress, cancelled);
+        return own::extract(a, false, dest, &Only::new(opts), collision, opts.name_codepage, progress, cancelled);
     }
     let mut za = zip::ZipArchive::new(BufReader::new(open_source(archive)?)).context(crate::tr::tr("Zip dosyası okunamadı"))?;
-    let names = names::Names::of_zip(&mut za);
+    let names = names::Names::of_zip_page(&mut za, opts.name_codepage);
     // Validate every name first so a hostile archive writes nothing at all.
     let mut total = 0u64;
     let mut first_encrypted = None;
@@ -2056,8 +2059,8 @@ fn own_archive(path: &Path, opts: &Options) -> Result<Option<rarchive::Archive>>
 }
 
 /// An archive's members as listed by our own reader.
-fn own_entries(a: &rarchive::Archive) -> Vec<ArchiveEntry> {
-    let names = names::Names::of(a);
+fn own_entries(a: &rarchive::Archive, page: Option<u32>) -> Vec<ArchiveEntry> {
+    let names = names::Names::of_page(a, page);
     a.entries()
         .iter()
         .map(|e| ArchiveEntry {
@@ -2155,7 +2158,7 @@ fn extract_7z(
         if a.needs_password() {
             a.verify_password().map_err(own::map_err)?;
         }
-        return own::extract(a, false, dest, &Only::new(opts), collision, progress, cancelled);
+        return own::extract(a, false, dest, &Only::new(opts), collision, opts.name_codepage, progress, cancelled);
     }
     let ar = open_7z_archive(archive, opts)?;
     let encrypted = sz_is_encrypted(&ar);
@@ -6166,6 +6169,115 @@ mod tests {
         assert!(own_zip(&zip_path, &Options::default()).is_none(), "expected zip::ZipArchive fallback path");
         let res = extract_zip(&zip_path, &dest, &Options::default(), &collision::CollisionFilter::default(), &mut |_| {}, &|| false);
         assert!(res.is_err(), "crafted ZIP64 (zip fallback) must fail cleanly without panicking");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a zip with GBK names lists in the chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_zip_with_gbk_names_lists_in_the_chosen_page() {
+        let dir = tmp("gbk-names");
+        let zip = dir.join("old.zip");
+        fs::write(&zip, crate::names::gbk_zip_bytes()).unwrap();
+        if crate::names::legacy_oem_codepage() != 936 {
+            let base: Vec<String> = list_with(&zip, &Options::default()).unwrap().into_iter().map(|e| e.path).collect();
+            assert_ne!(base, ["仪表/", "仪表.txt"], "baseline reads the names in the region's page, not GBK");
+        }
+        let opts = Options { name_codepage: Some(936), ..Default::default() };
+        let paths: Vec<String> = list_with(&zip, &opts).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["仪表/", "仪表.txt"], "names read in GBK");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a zip with GBK names extracts under the chosen page's names.
+    #[test]
+    #[cfg(windows)]
+    fn a_zip_with_gbk_names_extracts_in_the_chosen_page() {
+        let dir = tmp("gbk-names-out");
+        let zip = dir.join("old.zip");
+        fs::write(&zip, crate::names::gbk_zip_bytes()).unwrap();
+        let dest = dir.join("out");
+        let opts = Options { name_codepage: Some(936), ..Default::default() };
+        extract_with(&zip, &dest, &opts, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("仪表.txt")).unwrap(), "hello", "the member is extracted under its chosen-page name");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a RAR4 with GBK names lists and extracts in the chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_rar4_with_gbk_names_uses_the_chosen_page() {
+        let dir = tmp("gbk-rar4");
+        let arch = dir.join("old.rar");
+        fs::write(&arch, crate::rar::fixture::rar4_raw(&[(b"\xD2\xC7\xB1\xED.txt", 0o100644, b"hello".as_slice())])).unwrap();
+        let opts = Options { name_codepage: Some(936), ..Default::default() };
+        let paths: Vec<String> = list_with(&arch, &opts).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["仪表.txt"], "the RAR4 name is read in GBK");
+        let dest = dir.join("out");
+        extract_with(&arch, &dest, &opts, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("仪表.txt")).unwrap(), "hello");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a member is renamed by its name in the chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_member_is_renamed_by_its_name_in_the_chosen_page() {
+        let dir = tmp("gbk-rename");
+        let zip = dir.join("old.zip");
+        fs::write(&zip, crate::names::gbk_zip_bytes()).unwrap();
+        let opts = Options { name_codepage: Some(936), ..Default::default() };
+        rename(&zip, "仪表.txt", "renamed.txt", &opts, &mut |_| {}, &|| false).unwrap();
+        let paths: Vec<String> = list_with(&zip, &opts).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["仪表/", "renamed.txt"], "the GBK-named member was found by its chosen-page name");
+        delete(&zip, &["renamed.txt".to_string()], &opts, &mut |_| {}, &|| false).unwrap();
+        let paths: Vec<String> = list_with(&zip, &opts).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["仪表/"], "the renamed member deletes by its chosen-page name");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a password ZIP that only the zip-crate fallback can open extracts in the chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_password_zip_fallback_extracts_in_the_chosen_page() {
+        use zip::unstable::write::FileOptionsExt;
+        // a letter outside plain English that this PC's code page has (as in zip_password_in_the_code_page_of_the_region)
+        let Some((pw, bytes)) = ["şifre", "密码", "é1", "пароль"].iter().find_map(|p| Some((*p, names::password_bytes(p).get(1)?.clone()))) else { return };
+        let dir = tmp("gbk-pw");
+        let arch = dir.join("old.zip");
+        let mut zw = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        zw.start_file("aaaa.txt", zip::write::SimpleFileOptions::default().with_deprecated_encryption(&bytes).unwrap()).unwrap();
+        zw.write_all(b"hello").unwrap();
+        let mut data = zw.finish().unwrap().into_inner();
+        // the name bytes become GBK, without the UTF-8 flag
+        let mut patched = 0;
+        for at in 0..=data.len() - 8 {
+            if data[at..].starts_with(b"aaaa.txt") {
+                data[at..at + 8].copy_from_slice(b"\xD2\xC7\xB1\xED.txt");
+                patched += 1;
+            }
+        }
+        assert_eq!(patched, 2, "the placeholder name stands in the local header and the directory");
+        fs::write(&arch, &data).unwrap();
+        let dest = dir.join("out");
+        let mut opts = pw_opts(pw);
+        opts.name_codepage = Some(936);
+        extract_with(&arch, &dest, &opts, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("仪表.txt")).unwrap(), "hello", "the fallback reader extracts under the chosen-page name");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: a split ZIP lists in the chosen page.
+    #[test]
+    #[cfg(windows)]
+    fn a_split_zip_with_gbk_names_lists_in_the_chosen_page() {
+        let dir = tmp("gbk-split");
+        let zip = dir.join("gbk.zip");
+        fs::write(&zip, crate::names::gbk_zip_bytes()).unwrap();
+        let first = split_into(&zip, &dir, "parts", 2);
+        let opts = Options { name_codepage: Some(936), ..Default::default() };
+        let paths: Vec<String> = list_with(&first, &opts).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["仪表/", "仪表.txt"], "split volumes list in the chosen page");
         let _ = fs::remove_dir_all(&dir);
     }
 }

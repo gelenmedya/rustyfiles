@@ -21,7 +21,7 @@ fn open(path: &Path, opts: &Options) -> Result<rarchive::Archive> {
 fn extractable(path: &Path, opts: &Options) -> Result<rarchive::Archive> {
     let a = open(path, opts)?;
     if let Some((e, why)) = a.unsupported() {
-        return Err(anyhow!("{} (\"{}\")", crate::own::describe(&why), crate::names::Names::of(&a).of_entry(e)));
+        return Err(anyhow!("{} (\"{}\")", crate::own::describe(&why), crate::names::Names::of_page(&a, opts.name_codepage).of_entry(e)));
     }
     Ok(a)
 }
@@ -35,7 +35,7 @@ pub fn check_password(path: &Path, opts: &Options) -> Result<()> {
 pub fn list(path: &Path, opts: &Options) -> Result<Vec<ArchiveEntry>> {
     let a = open(path, opts)?;
     // legacy (OEM) names and DOS-only times, which RAR 1.5-4 archives mostly have
-    Ok(super::own_entries(&a)
+    Ok(super::own_entries(&a, opts.name_codepage)
         .into_iter()
         .map(|e| ArchiveEntry { size: if e.is_dir { 0 } else { e.size }, packed: if e.is_dir { 0 } else { e.packed }, ..e })
         .collect())
@@ -65,7 +65,7 @@ pub fn extract(
         }
         a.verify_password().map_err(crate::own::map_err)?;
     }
-    crate::own::extract(a, true, dest, &crate::Only::new(opts), collision, progress, cancelled)
+    crate::own::extract(a, true, dest, &crate::Only::new(opts), collision, opts.name_codepage, progress, cancelled)
 }
 
 #[cfg(test)]
@@ -167,6 +167,11 @@ pub(crate) mod fixture {
     /// A RAR 4 archive made on Unix: names, modes with the file type, and bytes (for a link, what it points to).
     #[cfg_attr(windows, allow(dead_code))]
     pub fn rar4(items: &[(&str, u32, &str)]) -> Vec<u8> {
+        rar4_raw(&items.iter().map(|(name, mode, data)| (name.as_bytes(), *mode, data.as_bytes())).collect::<Vec<_>>())
+    }
+
+    /// [`rar4`] with names and contents as raw bytes (a legacy-coded name, issue 5200).
+    pub fn rar4_raw(items: &[(&[u8], u32, &[u8])]) -> Vec<u8> {
         fn block(kind: u8, flags: u16, rest: &[u8]) -> Vec<u8> {
             let mut b = vec![kind];
             b.extend_from_slice(&flags.to_le_bytes());
@@ -183,14 +188,14 @@ pub(crate) mod fixture {
             let size = (data.len() as u32).to_le_bytes();
             let mut h = [size, size].concat();
             h.push(3); // host os: Unix
-            h.extend_from_slice(&crc32fast::hash(data.as_bytes()).to_le_bytes());
+            h.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
             h.extend_from_slice(&0x5000_0000u32.to_le_bytes()); // DOS time
             h.extend_from_slice(&[29, 0x30]); // unpack version, stored
             h.extend_from_slice(&(name.len() as u16).to_le_bytes());
             h.extend_from_slice(&mode.to_le_bytes());
-            h.extend_from_slice(name.as_bytes());
+            h.extend_from_slice(name);
             out.extend(block(0x74, if dir { 0x80E0 } else { 0x8000 }, &h));
-            out.extend_from_slice(data.as_bytes());
+            out.extend_from_slice(data);
         }
         out.extend(block(0x7b, 0x4000, &[]));
         out

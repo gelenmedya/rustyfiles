@@ -784,7 +784,8 @@ fn rewrite_zip(
     ctx: &mut CompressCtx,
 ) -> Result<u64> {
     let mut za = zip::ZipArchive::new(BufReader::new(open_source(archive)?)).context(crate::tr::tr("Zip dosyası okunamadı"))?;
-    let names = names::Names::of_zip(&mut za);
+    // The same names the listing showed, in the chosen page (issue 5200): `removed`/`map` compare against them.
+    let names = names::Names::of_zip_page(&mut za, opts.name_codepage);
     let mut encrypted = false;
     let mut keep_bytes = 0u64;
     for i in 0..za.len() {

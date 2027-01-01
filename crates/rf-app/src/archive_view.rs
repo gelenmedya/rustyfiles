@@ -178,10 +178,78 @@ pub fn set_password(archive: &Path, pw: Option<Zeroizing<String>>) {
     }
 }
 
+/// The name encodings the "…" menu offers for an archive (issue 5200): (code page, label as written).
+pub(crate) const NAME_CODEPAGE_ROWS: &[(Option<u32>, &str)] = &[
+    (None, "Otomatik"),
+    (Some(936), "Basitleştirilmiş Çince (GBK)"),
+    (Some(950), "Geleneksel Çince (Big5)"),
+    (Some(932), "Japonca (Shift JIS)"),
+    (Some(949), "Korece (EUC-KR)"),
+    (Some(1251), "Kiril (Windows-1251)"),
+    (Some(866), "Kiril (CP866)"),
+    (Some(1254), "Türkçe (Windows-1254)"),
+    (Some(857), "Türkçe (CP857)"),
+];
+
+/// The name page chosen for an archive this session, by the archive's own path (issue 5200):
+/// keyed by path only, like the passwords — a different archive later written to the same path
+/// inherits the page (keying by date would reset the choice after our own edits).
+static CHOSEN_CODEPAGES: Mutex<Option<HashMap<PathBuf, u32>>> = Mutex::new(None);
+
+/// The chosen name page of `archive` this session (issue 5200); `None` = Automatic.
+pub fn name_codepage(archive: &Path) -> Option<u32> {
+    let kept = kept_by(archive);
+    CHOSEN_CODEPAGES.lock().unwrap().as_ref().and_then(|m| m.get(&kept).copied())
+}
+
+/// Chooses how `archive`'s legacy-coded names are read for this session (issue 5200); a page the
+/// menu does not offer falls back to Automatic. Only the cached listing is dropped (it was read
+/// in the old page); extracted copies stay, keyed by member name. Other tabs and panes on this
+/// archive keep their old-decoded paths until they reload at the root, and an already-open
+/// preview keeps its tree.
+pub fn set_name_codepage(archive: &Path, page: Option<u32>) {
+    let page = page.filter(|p| NAME_CODEPAGE_ROWS.iter().any(|(row, _)| *row == Some(*p)));
+    let kept = kept_by(archive);
+    let mut g = CHOSEN_CODEPAGES.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    match page {
+        Some(p) => {
+            m.insert(kept, p);
+        }
+        None => {
+            m.remove(&kept);
+        }
+    }
+    drop(g);
+    forget_listing(archive);
+}
+
+/// Drops only the cached listing and password probe of `archive`. WHY not the copies: they are
+/// keyed by member name and invalidate themselves, and dropping them would lose nested
+/// archives' passwords (their key would move) (issue 5200).
+fn forget_listing(archive: &Path) {
+    if let Some(c) = LISTINGS.lock().unwrap().as_mut() {
+        c.remove(archive);
+    }
+    if let Some(c) = PROBES.lock().unwrap().as_mut() {
+        c.remove(archive);
+    }
+}
+
+/// Whether the name-encoding menu applies to `archive`: ZIP-family or RAR names, split volumes
+/// included (issue 5200).
+pub fn name_codepage_applies(archive: &Path) -> bool {
+    let n = lower_name(archive);
+    if let Some((ext, _)) = split_part(&n) {
+        return matches!(ext, "zip" | "jar" | "apk" | "nupkg" | "vsix" | "rar");
+    }
+    [".zip", ".jar", ".apk", ".nupkg", ".vsix", ".rar"].iter().any(|s| n.ends_with(s))
+}
+
 pub fn options(archive: &Path) -> rf_archive::Options {
     let kept = kept_by(archive);
     let password = PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(&kept).cloned());
-    rf_archive::Options { password, ..Default::default() }
+    rf_archive::Options { password, name_codepage: name_codepage(archive), ..Default::default() }
 }
 
 /// Prefix of a listing error that asks for the archive's password.
@@ -246,7 +314,7 @@ pub fn browse(archive: PathBuf, inner: PathBuf) -> Result<Vec<Entry>, String> {
 
 /// [`password_gate`] for showing a folder: with passwords not remembered, an archive whose list is known needs none.
 pub fn browse_gate(archive: &Path) -> Option<bool> {
-    let known = || LISTINGS.lock().unwrap().as_ref().and_then(|c| c.get(archive)).is_some_and(|(t, _)| *t == mtime_ms(archive));
+    let known = || LISTINGS.lock().unwrap().as_ref().and_then(|c| c.get(archive)).is_some_and(|(t, p, _)| *t == mtime_ms(archive) && *p == name_codepage(archive));
     if !remember_passwords() && known() { None } else { password_gate(archive) }
 }
 
@@ -329,17 +397,17 @@ fn nested_refusal(cx: &mut gpui::App, archive: &Path, place: &Path) -> bool {
 
 /// Paste / drop into an archive's folder view: adds `sources` under `inner`.
 pub fn add_into(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: Vec<PathBuf>) {
-    add_into_with(cx, archive, inner, sources, None);
+    add_into_with(cx, archive, inner, sources, None, None);
 }
 
 /// The saved copy of a file that was opened from `archive` takes its place there (`archive_edits`, issue 6454), as long as `was` is
 /// still what the archive holds.
-pub(crate) fn put_back(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, copy: PathBuf, was: Arc<Mutex<rf_archive::Member>>) {
-    add_into_with(cx, archive, inner, vec![copy], Some(was));
+pub(crate) fn put_back(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, copy: PathBuf, was: Arc<Mutex<rf_archive::Member>>, page: Option<u32>) {
+    add_into_with(cx, archive, inner, vec![copy], Some(was), page);
 }
 
 /// [`add_into`]; `back`: the one source goes back to the member it was taken from, and nothing is asked.
-fn add_into_with(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: Vec<PathBuf>, back: Option<Arc<Mutex<rf_archive::Member>>>) {
+fn add_into_with(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: Vec<PathBuf>, back: Option<Arc<Mutex<rf_archive::Member>>>, back_page: Option<u32>) {
     if nested_refusal(cx, &archive, &inner) {
         return;
     }
@@ -361,7 +429,11 @@ fn add_into_with(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: 
             rf_win::fileops::refuse_look_alike(&started)?;
             writing(&started, true);
             let cancel = t.cancel.clone();
-            let opts = options(&started);
+            let mut opts = options(&started);
+            // (a save goes by the names it was opened under, even if the page changed since, issue 5200)
+            if back.is_some() {
+                opts.name_codepage = back_page;
+            }
             // names already inside: asked as a copy into a folder asks (Discord thread 1584951157380485440: a file pasted over one of
             // the same name always came in as "name (2)"); no answer is a cancel
             let added = (|| {
@@ -403,7 +475,7 @@ fn add_into_with(cx: &mut gpui::App, archive: PathBuf, inner: PathBuf, sources: 
             finish_write(&done, cx);
             let Some(wrong) = asks_done.lock().unwrap().take() else { return };
             let (archive, inner, sources) = (done.clone(), inner.clone(), again.clone());
-            crate::status_center::ask_password_in_front(cx, done, wrong, move |cx| add_into_with(cx, archive.clone(), inner.clone(), sources.clone(), back_again.clone()));
+            crate::status_center::ask_password_in_front(cx, done, wrong, move |cx| add_into_with(cx, archive.clone(), inner.clone(), sources.clone(), back_again.clone(), back_page));
         })),
     );
 }
@@ -650,7 +722,7 @@ pub fn watch_plan(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 type Listing = Arc<Vec<rf_archive::ArchiveEntry>>;
 
-static LISTINGS: Mutex<Option<HashMap<PathBuf, (i64, Listing)>>> = Mutex::new(None);
+static LISTINGS: Mutex<Option<HashMap<PathBuf, (i64, Option<u32>, Listing)>>> = Mutex::new(None);
 static PROBES: Mutex<Option<HashMap<PathBuf, (i64, bool)>>> = Mutex::new(None);
 
 fn mtime_ms(p: &Path) -> i64 {
@@ -664,22 +736,26 @@ fn mtime_ms(p: &Path) -> i64 {
 
 fn listing(archive: &Path) -> anyhow::Result<Listing> {
     let m = mtime_ms(archive);
+    let opts = options(archive);
+    let page = opts.name_codepage;
     {
         let g = LISTINGS.lock().unwrap();
-        if let Some((t, l)) = g.as_ref().and_then(|c| c.get(archive)) {
-            if *t == m {
+        if let Some((t, p, l)) = g.as_ref().and_then(|c| c.get(archive)) {
+            if *t == m && *p == page {
                 return Ok(l.clone());
             }
         }
     }
-    let opts = options(archive);
     let l: Listing = Arc::new(rf_archive::list_with(archive, &opts)?);
-    let mut g = LISTINGS.lock().unwrap();
-    let c = g.get_or_insert_with(HashMap::new);
-    if c.len() > 32 {
-        c.clear();
+    // (a switch during the read must not cache the old page's names, issue 5200)
+    if name_codepage(archive) == page {
+        let mut g = LISTINGS.lock().unwrap();
+        let c = g.get_or_insert_with(HashMap::new);
+        if c.len() > 32 {
+            c.clear();
+        }
+        c.insert(archive.to_path_buf(), (m, page, l.clone()));
     }
-    c.insert(archive.to_path_buf(), (m, l.clone()));
     Ok(l)
 }
 
@@ -1908,6 +1984,68 @@ mod tests {
             }
         }
         bytes
+    }
+
+    /// Issue 5200: a chosen name page is kept per archive for this session, and a page nobody
+    /// offered falls back to Automatic.
+    #[test]
+    fn a_chosen_name_page_is_kept_per_archive_and_an_unoffered_page_falls_back_to_automatic() {
+        let _one = PASSWORD_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // no files needed: options()/kept_by touch no disk
+        let (zip_a, zip_b) = (Path::new("C:\\t\\a.zip").to_path_buf(), Path::new("C:\\t\\b.zip").to_path_buf());
+        assert_eq!(options(&zip_a).name_codepage, None, "Automatic until chosen");
+        set_name_codepage(&zip_a, Some(936));
+        assert_eq!(options(&zip_a).name_codepage, Some(936), "the chosen page is kept for this archive");
+        assert_eq!(options(&zip_b).name_codepage, None, "another archive keeps its own choice");
+        set_name_codepage(&zip_a, Some(9999));
+        assert_eq!(options(&zip_a).name_codepage, None, "a page nobody offered falls back to Automatic");
+        set_name_codepage(&zip_a, None);
+        assert_eq!(options(&zip_a).name_codepage, None, "Automatic again once cleared");
+    }
+
+    /// Issue 5200: switching the chosen page re-reads the listing (the cached one was read in
+    /// the old page). On a zh-CN PC Automatic already reads GBK, so the before/after split shows
+    /// only off-region; CI runs en-US.
+    #[test]
+    fn switching_the_chosen_name_page_rereads_the_listing() {
+        let _one = PASSWORD_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set(crate::i18n::Lang::En);
+        let dir = std::env::temp_dir().join(format!("rf-name-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("old.zip");
+        // GBK bytes for 仪表.txt, no UTF-8 flag (the builder above)
+        std::fs::write(&zip, coded_zip(&[b"\xD2\xC7\xB1\xED.txt"])).unwrap();
+        let before: Vec<String> = list_inside(&zip, Path::new("")).unwrap().into_iter().map(|e| e.name.to_string()).collect();
+        set_name_codepage(&zip, Some(936));
+        let after: Vec<String> = list_inside(&zip, Path::new("")).unwrap().into_iter().map(|e| e.name.to_string()).collect();
+        assert_eq!(after, ["仪表.txt"], "{before:?} read again in the chosen page");
+        // dragging the file out takes it under the chosen-page name
+        let out = extract_items(&[zip.join("仪表.txt")], &|| false, &mut |_| {}).unwrap();
+        assert_eq!(out[0].file_name().unwrap().to_string_lossy(), "仪表.txt", "dragged out under its chosen-page name");
+        assert_eq!(std::fs::read_to_string(&out[0]).unwrap(), "1", "the dragged-out copy holds the member's bytes");
+        let found = search_inside(&zip, Path::new(""), &zip, &|n| n == "仪表.txt", 10).unwrap();
+        assert_eq!(found.len(), 1, "search finds the member by its chosen-page name");
+        set_name_codepage(&zip, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 5200: the menu applies to ZIP-family and RAR names, split volumes included.
+    #[test]
+    fn name_codepage_applies_to_zip_family_and_rar_names() {
+        for p in ["a.zip", "a.ZIP", "a.jar", "a.apk", "a.nupkg", "a.vsix", "a.zip.001", "x.part1.rar", "a.rar"] {
+            assert!(name_codepage_applies(Path::new(p)), "{p} takes the menu");
+        }
+        for p in ["a.7z", "a.tar", "a.tar.gz", "a.iso", "a.txt", "a.001", "x.tar.gz.001"] {
+            assert!(!name_codepage_applies(Path::new(p)), "{p} gets no menu");
+        }
+    }
+
+    /// Issue 5200: the offered pages are Automatic first, then in a fixed order.
+    #[test]
+    fn the_offered_name_pages_are_automatic_first_in_a_fixed_order() {
+        let pages: Vec<Option<u32>> = NAME_CODEPAGE_ROWS.iter().map(|(p, _)| *p).collect();
+        assert_eq!(pages, [None, Some(936), Some(950), Some(932), Some(949), Some(1251), Some(866), Some(1254), Some(857)], "Automatic first, then the offered pages in order");
     }
 
     /// The archive's paths, sorted, folders without their slash.

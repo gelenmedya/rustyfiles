@@ -29,6 +29,8 @@ pub(crate) struct Opened {
     inner_dir: PathBuf,
     /// The member as it was taken out, or as it was last written back: a save goes to that one only, whatever is at its place by then.
     was: Arc<Mutex<rf_archive::Member>>,
+    /// The name page the member was read under: a save goes by those names even if the page changed since (issue 5200).
+    page: Option<u32>,
     /// The copy as it was taken out, or as it last went into the archive.
     stamp: Stamp,
     /// Its changes go into the archive (asked once).
@@ -55,14 +57,15 @@ pub(crate) fn opened(paths: &[PathBuf], copies: &[PathBuf]) -> Vec<Opened> {
             }
             let inner_dir = inner.parent().map(Path::to_path_buf).unwrap_or_default();
             let stamp = stamp(copy)?;
-            let was = rf_archive::member(&archive, &inner.to_string_lossy(), &crate::archive_view::options(&archive))
+            let opts = crate::archive_view::options(&archive);
+            let was = rf_archive::member(&archive, &inner.to_string_lossy(), &opts)
                 .map_err(|e| log::warn!("archive: the opened copy is not followed: {e:#}"))
                 .ok()??;
             // (the archive was replaced between the two looks at it)
             if was.size() != stamp.1 {
                 return None;
             }
-            Some(Opened { copy: copy.clone(), archive, inner_dir, was: Arc::new(Mutex::new(was)), stamp, agreed: false })
+            Some(Opened { copy: copy.clone(), archive, inner_dir, was: Arc::new(Mutex::new(was)), page: opts.name_codepage, stamp, agreed: false })
         })
         .collect()
 }
@@ -147,7 +150,7 @@ pub(crate) fn follow(cx: &mut App, files: futures::channel::oneshot::Receiver<Ve
                 let Some(now) = cx.background_executor().spawn(async move { stamp(&copy) }).await else { continue };
                 files[i].stamp = now;
                 let f = files[i].clone();
-                cx.update(|cx| crate::archive_view::put_back(cx, f.archive, f.inner_dir, f.copy, f.was));
+                cx.update(|cx| crate::archive_view::put_back(cx, f.archive, f.inner_dir, f.copy, f.was, f.page));
             }
             for i in refused.into_iter().rev() {
                 files.remove(i);
@@ -210,6 +213,7 @@ mod tests {
             archive: "a.zip".into(),
             inner_dir: "".into(),
             was: std::sync::Arc::new(std::sync::Mutex::new(was.clone())),
+            page: None,
             stamp: (None, len),
             agreed: false,
         };

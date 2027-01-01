@@ -10483,6 +10483,8 @@ impl Workspace {
         // inside an archive opened like a folder the Extract button stands on the bar even when it is not turned on, and extracts that
         // archive whatever is selected in it: a ZIP opened by a double click had no way out but the right click on the file outside it
         let in_archive = tab.location().path().is_some_and(|p| crate::archive_view::open_archive_by_name(p).is_some());
+        // in such an archive the "…" menu stands on the bar even when it is not turned on: it holds the name-encoding choice (issue 5200)
+        let in_codepage_archive = tab.location().path().and_then(|p| crate::archive_view::open_archive_by_name(p)).is_some_and(|a| crate::archive_view::name_codepage_applies(&a));
         // the Extract button (discussion 677) is for a selection of archives only; worked out only while the button is on, and only for a
         // selection a glance can take in
         let archives_sel = in_archive || has_sel
@@ -10848,7 +10850,7 @@ impl Workspace {
                     this.with_tab(cx, |v, cx| v.set_layout(ViewMode::Columns, GridStyle::Tiles, cx))
                 }),
                 // (with commands the bar has no room for it is there in any case: it is the only way to them)
-                "more" => (some_left_out || on("more") && {
+                "more" => (some_left_out || in_codepage_archive || on("more") && {
                     let (undo, redo) = crate::undo::next_labels();
                     !crate::ctx_menu::more_all_disabled(cx.global::<crate::settings::Settings>(), undo.is_some(), redo.is_some(), has_sel)
                 })

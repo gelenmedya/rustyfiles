@@ -598,17 +598,18 @@ fn write_copies(sh: &Shared) -> io::Result<()> {
 
 /// Extracts with rarchive: members decode in parallel (low priority, so the machine stays
 /// responsive) and go straight to their files; this thread reports progress and relays
-/// cancellation.
+/// cancellation. Names are read in `name_codepage`, or guessed when it is `None` (issue 5200).
 pub(crate) fn extract(
     a: rarchive::Archive,
     rar: bool,
     dest: &Path,
     only: &crate::Only,
     collision: &crate::collision::CollisionFilter,
+    name_codepage: Option<u32>,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
-    let names = names::Names::of(&a);
+    let names = names::Names::of_page(&a, name_codepage);
     // Validate every name before writing anything.
     let (mut total, mut small) = (0u64, 0usize);
     let mut new_dirs = std::collections::HashSet::new();
