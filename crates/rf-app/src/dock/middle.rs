@@ -92,6 +92,8 @@ const PRESS_DIM: f32 = 0.78;
 const GAP_WAIT_MS: u32 = 250;
 /// How long an app's sound level stays on its icon after the wheel was turned over it.
 const VOL_HUD_FOR: Duration = Duration::from_millis(1300);
+/// The side of a muted app's mark on a small icon (a task button, the left island), in dock units.
+pub(super) const MUTED_SMALL: f32 = 11.0;
 /// How often the island checks that the pointer is still over its window while the magnification bell is up (issue 6338).
 const LEAVE_WATCH_EVERY: Duration = Duration::from_millis(80);
 /// A wheel event that comes in pixels (a touchpad): this many are a line.
@@ -103,6 +105,41 @@ struct VolHud {
     key: String,
     level: Option<rf_win::appvolume::Level>,
     serial: u64,
+}
+
+/// What a left click on an icon is, by the keys held with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClickKind {
+    Plain,
+    /// Shift: another instance of the app, as on Windows' taskbar (issue 7126).
+    Another,
+    /// Ctrl: a running app's sound is muted, or heard again (issue 8622).
+    Mute,
+}
+
+impl ClickKind {
+    /// (Shift leads: with both keys the click stays what it was before Ctrl had a meaning)
+    pub(super) fn of(keys: &Modifiers) -> ClickKind {
+        match (keys.shift, keys.control) {
+            (true, _) => ClickKind::Another,
+            (false, true) => ClickKind::Mute,
+            _ => ClickKind::Plain,
+        }
+    }
+}
+
+/// The mark of a muted app, `side` px wide, for the bottom left of its picture (the top right is the app's own badge, the bottom right
+/// the attention dot): without it a muted app is just silent and nobody knows why (issue 8622). The colours are [`level_square`]'s.
+pub(super) fn muted_mark(side: f32) -> Div {
+    div()
+        .absolute()
+        .size(px(side))
+        .rounded_full()
+        .bg(gpui::hsla(0., 0., 0., 0.82))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(L::VolumeX).size(px(side * 0.68)).text_color(gpui::hsla(0., 0., 1., 1.)))
 }
 
 /// What the icon shows for a level: the symbol, the number, and how much of the bar is filled. An app without a sound session gets the
@@ -267,6 +304,12 @@ pub struct MiddleIsland {
     vol_rest: (String, f32),
     /// Counts the showings of a level: the timer that ends one ends only its own.
     vol_serial: u64,
+    /// The programs that play sound and whether they are muted, as Windows told last (empty: none is muted), and the apps of this dock
+    /// that are theirs (by key), whose icons carry the mark.
+    sounds: rf_win::sysstatus::appmute::Sounds,
+    muted: Vec<String>,
+    /// Counts the looks for the muted apps: an answer that comes after a newer question is dropped.
+    muted_serial: u64,
     rest_items: Vec<(f32, f32)>,
     rest_prefix: f32,
     /// What the minimize targets were last told for (see `tell_min_targets`): the glass's place, the unit and whether the dock is
@@ -351,6 +394,25 @@ impl MiddleIsland {
             }
         })
         .detach();
+        // the apps that are muted in the volume mixer, by whoever muted them (issue 8622): their icons carry a mark
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let mutes = rf_win::sysstatus::appmute::subscribe(move |sounds| {
+            let _ = tx.unbounded_send(sounds.clone());
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            let _mutes = mutes;
+            while let Some(sounds) = rx.next().await {
+                let told = this.update(cx, |me, cx| {
+                    me.sounds = sounds;
+                    me.find_muted(cx);
+                });
+                if told.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // the taskbar's pins: read now and then again, off the UI thread - by the home dock's island only, which hands the list to the
         // islands of the other docks (the list is the same on every monitor and is read once)
         let (pins, pins_loaded) = if mon.is_home() {
@@ -419,6 +481,9 @@ impl MiddleIsland {
             vol_hud: None,
             vol_rest: (String::new(), 0.0),
             vol_serial: 0,
+            sounds: Vec::new(),
+            muted: Vec::new(),
+            muted_serial: 0,
             rest_items: Vec::new(),
             rest_prefix: 0.0,
             min_told: None,
@@ -668,6 +733,9 @@ impl MiddleIsland {
         // the slides after a drop and a press stay as they are; apps that came or went change the indices they go by
         let same_shape = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| item_name(a) == item_name(b));
         self.items = items;
+        if !self.sounds.is_empty() {
+            self.find_muted(cx);
+        }
         hover_preview::windows_changed(&self.glass, &self.items, cx);
         // (other windows, or the same ones under other icons)
         self.min_told = None;
@@ -1004,7 +1072,7 @@ impl MiddleIsland {
     /// The left button came up at `at` (the window's logical px; also when that is outside the window, where the pointer was captured). An
     /// icon in the hand is first moved to where the button came up, so that a release well outside the dock (the moves out there are not
     /// delivered) puts it back instead of dropping it at the last place it was seen.
-    fn released_at(&mut self, at: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
+    fn released_at(&mut self, at: Point<Pixels>, kind: ClickKind, cx: &mut Context<Self>) {
         let at = self.on_dock_axes(at, cx);
         let k = host::size_on(self.mon, cx);
         let point = (f32::from(at.x) / k, f32::from(at.y) / k);
@@ -1021,9 +1089,9 @@ impl MiddleIsland {
         if let Some(ix) = edge_click {
             // (a press that became a drag is not a click: `click` answers that at once)
             if self.gap_pressed && !self.swallow_click {
-                self.click_after_double(ix, shift, cx);
+                self.click_after_double(ix, kind, cx);
             } else {
-                self.click(ix, shift, cx);
+                self.click(ix, kind, cx);
             }
         }
     }
@@ -1034,7 +1102,7 @@ impl MiddleIsland {
     /// WHY NOT the whole double-click time: it is half a second by default, and a program beside whose icon one clicked seemed to open
     /// late (Discord, 1.3.5-beta.2). The second click of a double click comes sooner than this; a slower one still shows the desktop,
     /// after the icon's click.
-    fn click_after_double(&mut self, ix: usize, shift: bool, cx: &mut Context<Self>) {
+    fn click_after_double(&mut self, ix: usize, kind: ClickKind, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(ix).cloned() else { return };
         // SAFETY: it reads a system setting and takes nothing.
         let wait = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.min(GAP_WAIT_MS);
@@ -1042,7 +1110,7 @@ impl MiddleIsland {
             cx.background_executor().timer(Duration::from_millis(u64::from(wait))).await;
             let _ = this.update(cx, |me, cx| {
                 if let Some(ix) = me.items.iter().position(|i| same_item(i, &item)) {
-                    me.click(ix, shift, cx);
+                    me.click(ix, kind, cx);
                 }
             });
         }));
@@ -1365,15 +1433,67 @@ impl MiddleIsland {
             }
             return;
         }
-        let mine = a.windows.clone();
-        // every window that has an icon on a dock (all monitors'): a sound belongs to the NEAREST process with a window
-        let mut all: Vec<isize> = self.last_groups.iter().flat_map(|(_, tasks)| tasks.iter().map(|t| t.hwnd)).collect();
-        all.extend(self.items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.windows.iter().copied()) } else { None }).flatten());
+        let (mine, all) = (a.windows.clone(), self.all_windows());
         cx.spawn(async move |this, cx| {
             let level = cx.background_executor().spawn(async move { rf_win::appvolume::nudge(&mine, &all, notches, i32::from(step)) }).await;
             let _ = this.update(cx, |me, cx| me.volume_shown(key, level, cx));
         })
         .detach();
+    }
+
+    /// Every window that has an icon on a dock (all monitors'): a sound belongs to the NEAREST process with a window.
+    fn all_windows(&self) -> Vec<isize> {
+        let mut all: Vec<isize> = self.last_groups.iter().flat_map(|(_, tasks)| tasks.iter().map(|t| t.hwnd)).collect();
+        all.extend(self.items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.windows.iter().copied()) } else { None }).flatten());
+        all
+    }
+
+    /// Ctrl and a click on a running app's icon, here or on the left island: the app is muted, or heard again as loud as it was (issue
+    /// 8622). The icon shows the level for a moment, as the wheel does; an app that has played nothing says so and nothing is changed.
+    /// The mark that stays comes from Windows' answer ([`find_muted`](Self::find_muted)).
+    pub(super) fn toggle_mute(&mut self, a: &rf_win::dock::DockApp, cx: &mut Context<Self>) {
+        let (key, mine, all) = (a.key.clone(), a.windows.clone(), self.all_windows());
+        cx.spawn(async move |this, cx| {
+            let level = cx.background_executor().spawn(async move { rf_win::appvolume::toggle_mute(&mine, &all) }).await;
+            let _ = this.update(cx, |me, cx| me.volume_shown(key, level, cx));
+        })
+        .detach();
+    }
+
+    /// Looks for the apps of this dock that are muted: when Windows tells of a mute, and while there is one, when windows come or go.
+    fn find_muted(&mut self, cx: &mut Context<Self>) {
+        self.muted_serial += 1;
+        if self.sounds.is_empty() {
+            if !std::mem::take(&mut self.muted).is_empty() {
+                self.level_changed(cx);
+            }
+            return;
+        }
+        let serial = self.muted_serial;
+        let (sounds, all) = (self.sounds.clone(), self.all_windows());
+        let apps: Vec<(String, Vec<isize>)> = self
+            .items
+            .iter()
+            .filter_map(|i| if let DockItem::App(a) = i { Some(a) } else { None })
+            .chain(self.left_pins.iter().map(|(a, _, _)| a))
+            .filter(|a| a.running())
+            .map(|a| (a.key.clone(), a.windows.clone()))
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let muted = cx.background_executor().spawn(async move { rf_win::appvolume::muted_keys(&sounds, &apps, &all) }).await;
+            let _ = this.update(cx, |me, cx| {
+                if me.muted_serial == serial && me.muted != muted {
+                    me.muted = muted;
+                    me.level_changed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the app's icon carries the mark of a muted app.
+    pub(super) fn is_muted(&self, key: &str) -> bool {
+        self.muted.iter().any(|k| k == key)
     }
 
     /// A sound level (the app's own, or the system's with `dock_scroll_volume_overall`) was turned (or found to be none): its icon
@@ -1632,6 +1752,9 @@ impl MiddleIsland {
                 Some((a, key, srcs))
             })
             .collect();
+        if !self.sounds.is_empty() {
+            self.find_muted(cx);
+        }
         self.load_icons(cx);
         let n = self.left_pins.len();
         if let Some(left) = host::left_island_on(self.mon, cx) {
@@ -1648,13 +1771,13 @@ impl MiddleIsland {
     /// click on its icon: it starts, comes to the front, or goes down when it is in front, as on Windows' taskbar.
     pub(super) fn open_app_number(&mut self, n: usize, cx: &mut Context<Self>) {
         if let Some(ix) = nth_app(&self.items, n) {
-            self.click(ix, false, cx);
+            self.click(ix, ClickKind::Plain, cx);
         }
     }
 
-    /// A left click on item `ix`. With Shift held an app opens another instance, as on Windows' taskbar (issue 7126); a place opens as it does
-    /// without it.
-    fn click(&mut self, ix: usize, shift: bool, cx: &mut Context<Self>) {
+    /// A left click on item `ix`. With Shift held an app opens another instance, as on Windows' taskbar (issue 7126), and with Ctrl a running
+    /// app is muted or heard again (issue 8622); a place opens as it does without them, and so does an app that is not running with Ctrl.
+    fn click(&mut self, ix: usize, kind: ClickKind, cx: &mut Context<Self>) {
         // (the button that let an icon go is not a click on it)
         if std::mem::take(&mut self.swallow_click) {
             return;
@@ -1662,7 +1785,8 @@ impl MiddleIsland {
         // (a click answers the question a preview asks: it goes)
         hover_preview::clicked(cx);
         match self.items.get(ix).cloned() {
-            Some(DockItem::App(app)) if shift => self.another_instance(&app, cx),
+            Some(DockItem::App(app)) if kind == ClickKind::Another => self.another_instance(&app, cx),
+            Some(DockItem::App(app)) if kind == ClickKind::Mute && app.running() => self.toggle_mute(&app, cx),
             Some(DockItem::App(app)) => self.click_app(ix, app, cx),
             Some(DockItem::Place(p)) => super::actions::open_place(p, super::open_here::wish_place(self.mon, cx)),
             _ => {}
@@ -2570,6 +2694,8 @@ impl Render for MiddleIsland {
                         (DockItem::App(a), Some(h)) if h.key == a.key => Some(vol_hud_look(h.level)),
                         _ => None,
                     };
+                    // (at the bottom left, as on the big icons; not while the level stands there)
+                    let muted = matches!(item, DockItem::App(a) if self.is_muted(&a.key)) && hud.is_none();
                     let pressed = self.pressed_ix == Some(ix);
                     // (the dock's own tints, which follow its tone: pressed, the app in front, a running one, a pin)
                     let btn_bg = if pressed {
@@ -2589,6 +2715,7 @@ impl Render for MiddleIsland {
                         .child(picture)
                         // (the badge at the top right, the attention dot at the bottom right, as on the big icons: issue 3215)
                         .when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(-1.0)).right(u(-1.0)).size(u(side))))
+                        .when(muted, |d| d.child(muted_mark(MUTED_SMALL * k).bottom(u(-2.0)).left(u(-2.0))))
                         .when(wants, |d| {
                             let r = (icon_side * 0.34).clamp(6.0, 9.0);
                             d.child(div().absolute().bottom(u(-1.0)).right(u(-1.0)).size(u(r)).rounded_full().bg(look::attention_dot().hsla()).border(u(1.0)).border_color(gpui::hsla(0., 0., 1., 0.9)))
@@ -2679,7 +2806,7 @@ impl Render for MiddleIsland {
                             if !super::left::is_left_click(ev) { return; }
                             // (the click is the icon's: `released_at`, which comes next, does not make another of the same press)
                             me.press_at = None;
-                            me.click(ix, ev.modifiers().shift, cx)
+                            me.click(ix, ClickKind::of(&ev.modifiers()), cx)
                         }))
                         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill))
                         .on_drag_move::<ExternalPaths>(cx.listener(move |me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
@@ -2743,9 +2870,13 @@ impl Render for MiddleIsland {
                         }),
                         _ => None,
                     };
-                    let has_marks = badge.is_some() || dot.is_some();
+                    // a muted app's mark, at the bottom left; the level covers the icon while it is shown
+                    let muted = matches!(item, DockItem::App(a) if self.is_muted(&a.key) && self.vol_hud.as_ref().is_none_or(|h| h.key != a.key));
+                    let muted = muted.then(|| (w * 0.38).clamp(MUTED_SMALL, 18.0) * posed / w);
+                    let has_marks = badge.is_some() || dot.is_some() || muted.is_some();
                     let marks = |d: gpui::Div| {
                         d.when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(0.0)).right(u(0.0)).size(u(side))))
+                            .when_some(muted, |d, side| d.child(muted_mark(side * k).bottom(u(0.0)).left(u(0.0))))
                             .when_some(dot, |d, r| {
                                 d.child(
                                     div()
@@ -2844,7 +2975,7 @@ impl Render for MiddleIsland {
                             if !super::left::is_left_click(ev) { return; }
                             // (the click is the icon's: `released_at`, which comes next, does not make another of the same press)
                             me.press_at = None;
-                            me.click(ix, ev.modifiers().shift, cx)
+                            me.click(ix, ClickKind::of(&ev.modifiers()), cx)
                         }))
                         // files dragged from anywhere and let go on an app: the app opens them (issue 41); the icon takes the dock's
                         // quiet highlight while they are over it
@@ -2973,8 +3104,8 @@ impl Render for MiddleIsland {
                     .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.row_right_click(ev.position, ev.modifiers.shift, cx)))
                     .on_mouse_up(MouseButton::Middle, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.row_middle_click(ev.position, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.pressed_at(ev.position, ev.click_count, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, ev.modifiers.shift, cx)))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, ev.modifiers.shift, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, ClickKind::of(&ev.modifiers), cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, ClickKind::of(&ev.modifiers), cx)))
                     .on_hover(cx.listener(|me, hovered: &bool, _, cx| {
                         if !*hovered {
                             me.pointer_left(cx);
@@ -3235,6 +3366,16 @@ mod tests {
     use super::split_idle_pins;
     use super::split_own_left;
     use super::take_idle_pins;
+
+    #[test]
+    fn ctrl_mutes_and_shift_still_opens_another_instance() {
+        use super::ClickKind;
+        let held = |control, shift| ClickKind::of(&gpui::Modifiers { control, shift, ..Default::default() });
+        assert_eq!(held(false, false), ClickKind::Plain);
+        assert_eq!(held(true, false), ClickKind::Mute);
+        assert_eq!(held(false, true), ClickKind::Another);
+        assert_eq!(held(true, true), ClickKind::Another, "with both keys the click is what it was");
+    }
 
     #[test]
     fn a_thin_island_at_the_screens_edge_keeps_its_left_end() {

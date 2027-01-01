@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
+    AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
@@ -182,14 +182,16 @@ fn pids_of(windows: &[isize]) -> Vec<u32> {
 }
 
 /// A sound session that is in use: the process that plays it, whether it is the system's own sounds, and the handle on its level.
-struct Session {
-    pid: u32,
+pub(crate) struct Session {
+    pub(crate) pid: u32,
     system: bool,
+    /// The session itself: what its events are asked of (`sysstatus::appmute`).
+    pub(crate) control: IAudioSessionControl,
     volume: ISimpleAudioVolume,
 }
 
 /// The output devices that are in use, each with its id (the system's own list: `EnumAudioEndpoints`).
-fn endpoints(en: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
+pub(crate) fn endpoints(en: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
     let mut out = Vec::new();
     // SAFETY: COM calls on interfaces the caller owns; each result is checked.
     unsafe {
@@ -203,7 +205,7 @@ fn endpoints(en: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
     out
 }
 
-fn enumerator() -> Option<IMMDeviceEnumerator> {
+pub(crate) fn enumerator() -> Option<IMMDeviceEnumerator> {
     // SAFETY: the apartment is joined once per thread (a second call only says it already is); the enumerator is the caller's.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -214,10 +216,15 @@ fn enumerator() -> Option<IMMDeviceEnumerator> {
 /// The sessions of one output device that are in use; the system's own sounds only when `system` (they are no program's, but the
 /// mixer has a row for them, as Windows' own has).
 fn device_sessions(dev: &IMMDevice, system: bool) -> Vec<Session> {
+    // SAFETY: a COM call on an interface the caller owns; the result is checked.
+    unsafe { dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }.map(|m| manager_sessions(&m, system)).unwrap_or_default()
+}
+
+/// The same, asked of the device's session manager.
+pub(crate) fn manager_sessions(manager: &IAudioSessionManager2, system: bool) -> Vec<Session> {
     let mut out = Vec::new();
-    // SAFETY: COM calls on interfaces this function owns; each result is checked.
+    // SAFETY: COM calls on interfaces this function or its caller owns; each result is checked.
     unsafe {
-        let Ok(manager) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
         let Ok(list) = manager.GetSessionEnumerator() else { return out };
         for i in 0..list.GetCount().unwrap_or(0) {
             let Ok(control) = list.GetSession(i) else { continue };
@@ -231,7 +238,7 @@ fn device_sessions(dev: &IMMDevice, system: bool) -> Vec<Session> {
             }
             let Ok(pid) = two.GetProcessId() else { continue };
             let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { continue };
-            out.push(Session { pid, system: is_system, volume });
+            out.push(Session { pid, system: is_system, control, volume });
         }
     }
     out
@@ -250,22 +257,40 @@ fn sessions_of(app_windows: &[isize], all_windows: &[isize]) -> Vec<Session> {
     if app.is_empty() {
         return Vec::new();
     }
-    let mut windowed = pids_of(all_windows);
-    for p in &app {
-        if !windowed.contains(p) {
-            windowed.push(*p);
-        }
-    }
     let all = sessions();
     if all.is_empty() {
         return all;
     }
+    let owner = owners(app.iter().copied().chain(pids_of(all_windows)).collect());
+    all.into_iter().filter(|s| owner(s.pid).is_some_and(|o| app.contains(&o))).collect()
+}
+
+/// Whose a sound is, by [`owner_of`] and the processes as they are now, when `windowed` are the processes with a window on the dock.
+fn owners(windowed: Vec<u32>) -> impl Fn(u32) -> Option<u32> {
     let tree = parents();
+    // SAFETY: it only returns this process's number.
     let mut stop = vec![unsafe { GetCurrentProcessId() }];
     stop.extend(winops::shell_pid());
     // (an app whose window IS this process's or the shell's has no sessions by this rule: the walk ends at once)
-    let owner = |pid: u32| owner_of(pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop);
-    all.into_iter().filter(|s| owner(s.pid).is_some_and(|o| app.contains(&o))).collect()
+    move |pid| owner_of(pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop)
+}
+
+/// The keys of the apps that are muted: each has a sound, and none that is heard. `sounds`: the processes that play, each with whether it
+/// is muted; `apps`: the processes of each app's windows. Pure.
+pub fn muted_apps(sounds: &[(u32, bool)], apps: &[(String, Vec<u32>)], owner: &dyn Fn(u32) -> Option<u32>) -> Vec<String> {
+    let owned: Vec<(u32, bool)> = sounds.iter().filter_map(|(pid, muted)| Some((owner(*pid)?, *muted))).collect();
+    let muted = |pids: &[u32]| {
+        let mut mine = owned.iter().filter(|(o, _)| pids.contains(o)).peekable();
+        mine.peek().is_some() && mine.all(|(_, m)| *m)
+    };
+    apps.iter().filter(|(_, pids)| muted(pids)).map(|(key, _)| key.clone()).collect()
+}
+
+/// [`muted_apps`] for apps given by their windows. Blocks as the rest of this module does; asks nothing of the audio service.
+pub fn muted_keys(sounds: &[(u32, bool)], apps: &[(String, Vec<isize>)], all_windows: &[isize]) -> Vec<String> {
+    let apps: Vec<(String, Vec<u32>)> = apps.iter().map(|(key, windows)| (key.clone(), pids_of(windows))).collect();
+    let owner = owners(apps.iter().flat_map(|(_, pids)| pids.iter().copied()).chain(pids_of(all_windows)).collect());
+    muted_apps(sounds, &apps, &owner)
 }
 
 /// Every program's sound session as the system lists it now, for a probe: the process that plays, the process the dock would give
@@ -278,7 +303,7 @@ pub fn probe(all_windows: &[isize]) -> Vec<(u32, Option<u32>, Option<Level>)> {
     sessions().iter().map(|s| (s.pid, owner_of(s.pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop), level_of(s))).collect()
 }
 
-fn level_of(s: &Session) -> Option<Level> {
+pub(crate) fn level_of(s: &Session) -> Option<Level> {
     // SAFETY: plain getters of an interface this module holds.
     unsafe { Some(Level { volume: s.volume.GetMasterVolume().ok()?, muted: s.volume.GetMute().map(|b| b.as_bool()).unwrap_or(false) }) }
 }
@@ -312,6 +337,22 @@ pub fn nudge(app_windows: &[isize], all_windows: &[isize], notches: i32, step: i
         }
     }
     Some(next)
+}
+
+/// Mutes the app, or takes the mute off when it is muted already, and returns the level it has now; `None` when it has no sound session.
+/// The level itself stays as it is, so the app is heard again as loud as it was (issue 8622).
+pub fn toggle_mute(app_windows: &[isize], all_windows: &[isize]) -> Option<Level> {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mine = sessions_of(app_windows, all_windows);
+    let levels: Vec<Level> = mine.iter().filter_map(level_of).collect();
+    let now = combined(&levels)?;
+    for s in &mine {
+        // SAFETY: a plain setter; a session that ended meanwhile refuses, which changes nothing.
+        unsafe {
+            let _ = s.volume.SetMute(!now.muted, std::ptr::null());
+        }
+    }
+    Some(Level { muted: !now.muted, ..now })
 }
 
 // ------------------------------------------------------------------ the mixer: every output device, and the programs that play on it
@@ -570,6 +611,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// Issue 8622: a browser plays from a helper process (20, a child of its window's process 10), and is muted only when all it plays is.
+    #[test]
+    fn an_app_is_marked_muted_when_it_plays_and_nothing_of_it_is_heard() {
+        let owner = |pid: u32| match pid {
+            10 | 20 | 21 => Some(10),
+            30 => Some(30),
+            _ => None,
+        };
+        let apps = [("browser".to_string(), vec![10]), ("player".to_string(), vec![30]), ("silent".to_string(), vec![40])];
+        let keys = |sounds: &[(u32, bool)]| muted_apps(sounds, &apps, &owner);
+        assert_eq!(keys(&[(20, true), (30, false)]), ["browser"]);
+        assert_eq!(keys(&[(20, true), (21, true), (30, true)]), ["browser", "player"]);
+        assert!(keys(&[(20, true), (21, false)]).is_empty(), "one tab is still heard");
+        assert!(keys(&[(99, true)]).is_empty(), "a sound of no app on the dock");
+        assert!(keys(&[]).is_empty());
+    }
 
     #[test]
     fn the_mixer_names_a_program_by_its_file_and_lists_it_once() {
