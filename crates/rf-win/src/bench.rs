@@ -706,13 +706,16 @@ pub struct Machine {
     pub disk: String,
 }
 
+/// The processor's name, as Task Manager shows it; empty when Windows does not know it.
+pub(crate) fn processor_name() -> String {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    reg_string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default().trim().to_string()
+}
+
 pub fn machine(test_dir: &Path) -> Machine {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let cpu = reg_string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let cpu = processor_name();
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     let ram_gb = if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { ((m.ullTotalPhys as f64) / (1u64 << 30) as f64).round() as u32 } else { 0 };
     let product = reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName").unwrap_or_default();

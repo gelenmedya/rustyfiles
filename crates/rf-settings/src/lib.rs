@@ -1806,6 +1806,11 @@ pub struct Settings {
     pub menu: MenuPrefs,
     /// The conversion dialogs' kept rows, by family and format ("picture:JPEG"): see `convert_defaults`.
     pub convert_defaults: std::collections::BTreeMap<String, Vec<usize>>,
+    /// The user chooses which graphics card (or the CPU) encodes a converted video. Off: rustyfiles finds the best one out with a
+    /// short test, because Windows alone takes the card the program runs on, on a laptop with two the slow one.
+    pub video_converter_manual: bool,
+    /// The encoder chosen for a format ("h264", "hevc", "av1") while that is on: a key of `rf_convert::encoder::Encoder`.
+    pub video_converters: std::collections::BTreeMap<String, String>,
     pub smooth_scroll: bool,
 
     // ---- Appearance
@@ -3354,6 +3359,8 @@ impl Default for Settings {
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             convert_defaults: Default::default(),
+            video_converter_manual: false,
+            video_converters: Default::default(),
             smooth_scroll: true,
             show_scrollbar: true,
             scrollbar_always: false,

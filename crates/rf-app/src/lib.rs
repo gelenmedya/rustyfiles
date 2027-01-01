@@ -32,6 +32,9 @@ mod convert_defaults;
 mod convert_ring;
 mod convert_table;
 mod convert_video;
+mod video_converter;
+#[cfg(windows)]
+mod settings_video;
 #[cfg(windows)]
 mod convert_video_helper;
 #[cfg(windows)]

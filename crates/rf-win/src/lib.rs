@@ -147,6 +147,7 @@ pub mod app_icon;
 pub mod convert;
 pub mod convert_audio;
 pub mod convert_video;
+pub mod video_encoders;
 pub mod convert_documents;
 pub mod device_eject;
 pub mod scrollbars;

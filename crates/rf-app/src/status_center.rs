@@ -2712,11 +2712,12 @@ pub fn convert_audio(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_
 /// helper and removes the half file. The files that could not be converted are said at the end, as for pictures.
 pub fn convert_videos(cx: &mut App, sources: Vec<std::path::PathBuf>, target: rf_convert::VideoTarget, options: rf_convert::VideoOptions) {
     let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), target.label());
+    let choice = crate::video_converter::Choice::of(cx.global::<crate::settings::Settings>());
     let (reread, noted) = reread_after();
     start_with(cx, title, move |t| {
         noted.note_made(&sources.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect::<Vec<_>>());
         let progress = |permille: u32, name: &str| (t.on_progress)(1000, permille, Some(name.to_string()));
-        let outcomes = crate::convert_video::convert_all(&sources, target, &options, &t.cancel, &progress);
+        let outcomes = crate::convert_video::convert_all(&sources, target, &options, &choice, &t.cancel, &progress);
         let failed: Vec<(String, String)> = outcomes
             .iter()
             .filter_map(|(source, r)| r.as_ref().err().map(|e| (rf_core::history::display_name(source), format!("{e:#}"))))

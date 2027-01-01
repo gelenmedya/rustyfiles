@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::encoder::Encoder;
+
 /// What a video can be turned into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VideoTarget {
@@ -216,11 +218,13 @@ pub struct VideoOptions {
     pub gif_side: u32,
     /// Where in the video the picture is taken, in seconds (a time past the end gives the last frame).
     pub at_secs: f64,
+    /// What encodes the pictures of an MP4.
+    pub encoder: Encoder,
 }
 
 impl Default for VideoOptions {
     fn default() -> Self {
-        Self { short_side: None, quality: VideoQuality::Medium, fps: 10, gif_side: 480, at_secs: 0.0 }
+        Self { short_side: None, quality: VideoQuality::Medium, fps: 10, gif_side: 480, at_secs: 0.0, encoder: Encoder::Windows }
     }
 }
 
@@ -431,12 +435,13 @@ impl VideoJob {
             self.options.fps.to_string(),
             self.options.gif_side.to_string(),
             format!("{}", (self.options.at_secs.max(0.0) * 1000.0).round() as u64),
+            self.options.encoder.key(),
         ]
     }
 
     /// The job the arguments say; `None` when they do not make one (the helper then does nothing).
     pub fn from_args(args: &[String]) -> Option<Self> {
-        let [source, dest, target, short, quality, fps, gif_side, at_ms] = args else { return None };
+        let [source, dest, target, short, quality, fps, gif_side, at_ms, encoder] = args else { return None };
         let short: u32 = short.parse().ok()?;
         Some(Self {
             source: PathBuf::from(source),
@@ -448,6 +453,7 @@ impl VideoJob {
                 fps: fps.parse::<u32>().ok()?.clamp(1, 30),
                 gif_side: gif_side.parse::<u32>().ok()?.clamp(16, 4096),
                 at_secs: at_ms.parse::<u64>().ok()? as f64 / 1000.0,
+                encoder: Encoder::of_key(encoder)?,
             },
         })
     }
@@ -643,7 +649,7 @@ mod tests {
             source: PathBuf::from(r"C:\a b\clip.mkv"),
             dest: PathBuf::from(r"C:\a b\clip.mp4"),
             target: VideoTarget::Mp4Hevc,
-            options: VideoOptions { short_side: Some(720), quality: VideoQuality::High, fps: 15, gif_side: 640, at_secs: 12.5 },
+            options: VideoOptions { short_side: Some(720), quality: VideoQuality::High, fps: 15, gif_side: 640, at_secs: 12.5, encoder: Encoder::Card { vendor: 0x10de, device: 0x27e0, nth: 0 } },
         };
         assert_eq!(VideoJob::from_args(&job.to_args()), Some(job));
         let mut args = VideoJob {

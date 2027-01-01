@@ -8,14 +8,20 @@
 //! WHAT IT CAN DO. Read the one video named on its command line (read only) and write the one new file named there, which the caller
 //! has made empty a moment before. It opens no window, makes no connection and logs nothing: its stdout is the protocol, one line at a
 //! time: `P <0-1000>` progress, `N <text>` a note, then `OK`, or `E <text>` for why it failed. It still looks at what it is asked: a
-//! source that is a file of a container the converter takes, and a new file of the extension of the target.
+//! source that is a file of a container the converter takes, and a new file of the extension of the target. A failure another encoder
+//! may not have is told as `X <text>`.
+//!
+//! `--convert-video-helper test <encoder> <target> <new file>` is the speed test of an encoder (`video_converter`): `S <pictures a
+//! second>`, then `OK`.
 
 use std::io::Write;
 use std::path::Path;
 
-use rf_convert::VideoJob;
+use rf_convert::{Encoder, VideoJob, VideoTarget};
 
 pub const ARG: &str = "--convert-video-helper";
+/// The first argument after [`ARG`] for the speed test (a conversion has a full path there).
+pub const TEST: &str = "test";
 
 pub fn is_arg(first: Option<&str>) -> bool {
     first == Some(ARG)
@@ -65,6 +71,11 @@ fn allowed(job: &VideoJob) -> bool {
 /// Runs the helper on the arguments after its flag; the exit code of the process.
 pub fn run(args: &[String]) -> i32 {
     let mut lines = Lines { last: -1 };
+    if let [first, encoder, target, dest] = args
+        && first == TEST
+    {
+        return test(&lines, encoder, target, Path::new(dest));
+    }
     let Some(job) = VideoJob::from_args(args).filter(allowed) else {
         lines.say("E the converter was not asked for a video it takes");
         return 2;
@@ -77,7 +88,28 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            lines.say(&format!("E {e:#}"));
+            let kind = if rf_win::convert_video::another_encoder_may_do(&e) { "X" } else { "E" };
+            lines.say(&format!("{kind} {e:#}"));
+            1
+        }
+    }
+}
+
+/// The speed test: a made-up clip into the empty MP4 file the caller made.
+fn test(lines: &Lines, encoder: &str, target: &str, dest: &Path) -> i32 {
+    let empty = dest.is_absolute() && rf_convert::ext_of(dest) == "mp4" && std::fs::metadata(dest).is_ok_and(|m| m.is_file() && m.len() == 0);
+    let (Some(encoder), Some(target), true) = (Encoder::of_key(encoder), VideoTarget::of_key(target), empty) else {
+        lines.say("E the converter was not asked for a test it knows");
+        return 2;
+    };
+    match rf_win::convert_video::speed(encoder, target, dest) {
+        Ok(speed) => {
+            lines.say(&format!("S {speed:.1}"));
+            lines.say("OK");
+            0
+        }
+        Err(e) => {
+            lines.say(&format!("X {e:#}"));
             1
         }
     }

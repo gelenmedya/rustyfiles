@@ -3,6 +3,9 @@
 //! another (an encoder fills the PC by itself), progress by time inside the file, a stop kills the helper and removes the half file.
 //!
 //! The helper writes a temporary file beside the video. Only a finished conversion gets the requested name or a free number.
+//!
+//! An encoder that fails at a video, at its start or in the middle, is not the end of it: the video is begun again on the next one of
+//! the order `video_converter` gives, the CPU last.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -13,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, SharedString, Window};
 use rf_ui::IconName as L;
+use rf_convert::encoder::{self, Encoder};
 use rf_convert::video::{self, VideoJob, VideoOptions, VideoQuality, VideoTarget};
 
 use crate::fluent_menu::{Item, MenuIcon};
@@ -34,13 +38,29 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// The encoder failed, or the helper with it: another encoder may do it.
+#[derive(Debug)]
+struct EncoderFailed(String);
+
+impl std::fmt::Display for EncoderFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EncoderFailed {}
+
 /// What the helper's output says.
 #[derive(Debug, PartialEq)]
-enum Line {
+pub(crate) enum Line {
     Progress(u32),
+    /// The speed test's pictures a second.
+    Speed(f64),
     Note(String),
     Done,
     Failed(String),
+    /// Failed at something another encoder may do.
+    EncoderFailed(String),
 }
 
 fn parse_line(line: &str) -> Option<Line> {
@@ -52,15 +72,40 @@ fn parse_line(line: &str) -> Option<Line> {
     match kind {
         "P" => Some(Line::Progress(rest.trim().parse::<u32>().ok()?.min(1000))),
         "N" => Some(Line::Note(rest.to_string())),
+        "S" => rest.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(Line::Speed),
         "E" => Some(Line::Failed(rest.to_string())),
+        "X" => Some(Line::EncoderFailed(rest.to_string())),
         _ => None,
     }
 }
 
 /// Converts one video: `source` into `target`, next to it. `progress(permille)` is told how far the file is. Gives the new file.
-/// `cancel` set stops it at once (the helper is ended and the half file removed; the error is [`Cancelled`]).
-pub fn convert_one(source: &Path, target: VideoTarget, options: &VideoOptions, cancel: &AtomicBool, progress: &dyn Fn(u32)) -> anyhow::Result<PathBuf> {
-    convert_with(source, target, options, |job| run_helper(job, cancel, progress))
+/// `cancel` set stops it at once (the helper is ended and the half file removed; the error is [`Cancelled`]). The encoders of `order`
+/// are tried one after another; those that failed where a later one did not are put behind it, for the next file.
+pub fn convert_one(source: &Path, target: VideoTarget, options: &VideoOptions, order: &mut Vec<Encoder>, cancel: &AtomicBool, progress: &dyn Fn(u32)) -> anyhow::Result<PathBuf> {
+    let mut failed = Vec::new();
+    let made = convert_with(source, target, options, |job| {
+        let id = file_id(&job.dest);
+        failed = on_the_first_that_does(order, |encoder| {
+            // What an encoder before this one had written goes, but only from our own file (see `convert_with`).
+            if file_id(&job.dest) != id {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+            }
+            std::fs::OpenOptions::new().write(true).truncate(true).open(&job.dest)?;
+            let job = VideoJob { source: job.source.clone(), dest: job.dest.clone(), target, options: VideoOptions { encoder, ..*options } };
+            run_helper(job.to_args(), cancel, SILENCE, None, &|| {}, &mut |line| match line {
+                Line::Progress(p) => progress(p),
+                Line::Note(n) => log::warn!("convert {}: {n}", source.display()),
+                _ => {}
+            })
+        })?;
+        Ok(())
+    })?;
+    for encoder in failed {
+        encoder::put_last(order, encoder);
+        crate::video_converter::forget(target, encoder);
+    }
+    Ok(made)
 }
 
 fn convert_with(source: &Path, target: VideoTarget, options: &VideoOptions, run: impl FnOnce(&VideoJob) -> anyhow::Result<()>) -> anyhow::Result<PathBuf> {
@@ -102,7 +147,29 @@ pub(crate) fn file_id(path: &Path) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-fn run_helper(job: &VideoJob, cancel: &AtomicBool, progress: &dyn Fn(u32)) -> anyhow::Result<()> {
+/// Runs `work` on the encoders of `order` until one does it, and gives those that failed before it. A failure that is not the
+/// encoder's (a video that cannot be read, a stop) ends it at once. When none does it, the error is the first one's: it is the one
+/// that was meant to do the work.
+fn on_the_first_that_does(order: &[Encoder], mut work: impl FnMut(Encoder) -> anyhow::Result<()>) -> anyhow::Result<Vec<Encoder>> {
+    let mut failed = Vec::new();
+    let mut first = None;
+    for &encoder in order {
+        match work(encoder) {
+            Ok(()) => return Ok(failed),
+            Err(e) if e.downcast_ref::<EncoderFailed>().is_some() => {
+                log::warn!("the video encoder {} failed: {e:#}", encoder.key());
+                failed.push(encoder);
+                first.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(first.unwrap_or_else(|| anyhow::anyhow!("no encoder")))
+}
+
+/// Starts a helper with `args` and gives `heard` what it says, to its end. It is ended when `cancel` is set, when it is quiet for
+/// `silence`, and when it takes longer than `limit`. `tick` is called a few times a second.
+pub(crate) fn run_helper(args: Vec<String>, cancel: &AtomicBool, silence: Duration, limit: Option<Duration>, tick: &dyn Fn(), heard: &mut dyn FnMut(Line)) -> anyhow::Result<()> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     #[cfg(windows)]
@@ -110,7 +177,7 @@ fn run_helper(job: &VideoJob, cancel: &AtomicBool, progress: &dyn Fn(u32)) -> an
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
     cmd.arg(crate::convert_video_helper::ARG)
-        .args(job.to_args())
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -130,29 +197,31 @@ fn run_helper(job: &VideoJob, cancel: &AtomicBool, progress: &dyn Fn(u32)) -> an
             }
         }
     })?;
-    let mut last_heard = Instant::now();
+    let begun = Instant::now();
+    let mut last_heard = begun;
     let outcome: anyhow::Result<()> = loop {
         if cancel.load(Ordering::Relaxed) {
             break Err(Cancelled.into());
         }
+        tick();
+        if limit.is_some_and(|l| begun.elapsed() > l) {
+            break Err(EncoderFailed("not done in time".into()).into());
+        }
         match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Line::Progress(p)) => {
-                last_heard = Instant::now();
-                progress(p);
-            }
-            Ok(Line::Note(n)) => {
-                last_heard = Instant::now();
-                log::warn!("convert {}: {n}", job.source.display());
-            }
             Ok(Line::Done) => break Ok(()),
             Ok(Line::Failed(why)) => break Err(anyhow::anyhow!("{why}")),
+            Ok(Line::EncoderFailed(why)) => break Err(EncoderFailed(why).into()),
+            Ok(line) => {
+                last_heard = Instant::now();
+                heard(line);
+            }
             Err(RecvTimeoutError::Timeout) => {
-                if last_heard.elapsed() > SILENCE {
-                    break Err(anyhow::anyhow!("{}", t!("Dönüştürücü yanıt vermedi ve sonlandırıldı")));
+                if last_heard.elapsed() > silence {
+                    break Err(EncoderFailed(t!("Dönüştürücü yanıt vermedi ve sonlandırıldı").to_string()).into());
                 }
             }
             // the output closed with no word of the end: the helper crashed (a driver, a decoder)
-            Err(RecvTimeoutError::Disconnected) => break Err(anyhow::anyhow!("{}", t!("Dönüştürücü beklenmedik biçimde kapandı"))),
+            Err(RecvTimeoutError::Disconnected) => break Err(EncoderFailed(t!("Dönüştürücü beklenmedik biçimde kapandı").to_string()).into()),
         }
     };
     if outcome.is_err() {
@@ -168,11 +237,14 @@ pub fn convert_all(
     sources: &[PathBuf],
     target: VideoTarget,
     options: &VideoOptions,
+    choice: &crate::video_converter::Choice,
     cancel: &AtomicBool,
     progress: &dyn Fn(u32, &str),
 ) -> Vec<(PathBuf, anyhow::Result<PathBuf>)> {
     let n = sources.len().max(1) as u32;
     let mut out = Vec::new();
+    // (once for the whole selection; a test of the encoders that takes a while is said where the file's name stands)
+    let Some(mut order) = crate::video_converter::order(target, choice, cancel, &|| progress(0, t!("Bilgisayarınız için en iyi dönüştürücü bulunuyor…"))) else { return out };
     for (i, source) in sources.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -181,7 +253,7 @@ pub fn convert_all(
         let i = i as u32;
         progress(i * 1000 / n, &name);
         let r = if rf_convert::is_video(&rf_convert::ext_of(source)) {
-            convert_one(source, target, options, cancel, &|p| progress((i * 1000 + p) / n, &name))
+            convert_one(source, target, options, &mut order, cancel, &|p| progress((i * 1000 + p) / n, &name))
         } else {
             Err(anyhow::anyhow!("not a video the converter takes"))
         };
@@ -265,6 +337,7 @@ pub fn options_from_rows(res: usize, quality: usize, fps: usize, side: usize, ti
         fps: GIF_FPS.get(fps).copied().unwrap_or(d.fps),
         gif_side: GIF_SIDES.get(side).copied().unwrap_or(d.gif_side),
         at_secs: FRAME_TIMES.get(time).copied().unwrap_or(d.at_secs),
+        encoder: d.encoder,
     }
 }
 
@@ -375,8 +448,42 @@ mod tests {
         assert_eq!(parse_line("OK\n"), Some(Line::Done));
         assert_eq!(parse_line("E the file is broken"), Some(Line::Failed("the file is broken".into())));
         assert_eq!(parse_line("N no sound"), Some(Line::Note("no sound".into())));
+        assert_eq!(parse_line("X the card said no"), Some(Line::EncoderFailed("the card said no".into())));
+        assert_eq!(parse_line("S 152.9"), Some(Line::Speed(152.9)));
+        assert_eq!(parse_line("S 0"), None, "no speed at all");
         assert_eq!(parse_line("hello"), None);
         assert_eq!(parse_line("P x"), None);
+    }
+
+    #[test]
+    fn a_failed_encoder_gives_way_to_the_next_one_down_to_the_cpu() {
+        let card = |device| Encoder::Card { vendor: 0x10de, device, nth: 0 };
+        let order = [card(1), card(2), Encoder::Cpu];
+        let mut tried = Vec::new();
+        let failed = on_the_first_that_does(&order, |e| {
+            tried.push(e);
+            if e == Encoder::Cpu { Ok(()) } else { Err(EncoderFailed("driver".into()).into()) }
+        });
+        assert_eq!((tried, failed.unwrap()), (order.to_vec(), vec![card(1), card(2)]));
+
+        // none of them does it: what is told is why the one that was meant to failed
+        let mut n = 0;
+        let none = on_the_first_that_does(&order, |_| {
+            n += 1;
+            Err(EncoderFailed(format!("reason {n}")).into())
+        });
+        assert_eq!((none.unwrap_err().to_string().as_str(), n), ("reason 1", 3));
+
+        // a video that cannot be read, and a stop, are not tried again on the others
+        for (is_stop, n) in [(true, 1), (false, 1)] {
+            let mut tries = 0;
+            let r = on_the_first_that_does(&order, |_| {
+                tries += 1;
+                if is_stop { Err(Cancelled.into()) } else { Err(anyhow::anyhow!("not a video")) }
+            });
+            assert!(r.is_err());
+            assert_eq!(tries, n);
+        }
     }
 
     #[test]

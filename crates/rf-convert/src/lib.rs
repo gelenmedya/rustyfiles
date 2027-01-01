@@ -20,6 +20,7 @@ pub mod audio;
 pub mod doc;
 mod doc_read;
 mod doc_write;
+pub mod encoder;
 mod equation;
 pub mod mp3;
 mod mp3_tables;
@@ -40,6 +41,7 @@ pub use doc::{
 pub use equation::equation_text;
 pub use pdf::PicturePdf;
 pub use text::{TextFormat, convert_text_file, text_targets};
+pub use encoder::Encoder;
 pub use video::{Encoders, VideoJob, VideoOptions, VideoQuality, VideoTarget, is_video, video_targets};
 
 use std::io::{Cursor, Write};

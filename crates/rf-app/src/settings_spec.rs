@@ -752,6 +752,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dual_pane_split", Some(DualPane), State),
     // 1.6 contextmenu
     p("menu", Some(ContextMenu), Top),
+    p("video_converter_manual", Some(ContextMenu), Top),
+    p("video_converters", Some(ContextMenu), Child),
     p("menu_show_all", Some(ContextMenu), Top),
     p("menu_programs_no_open_with", Some(ContextMenu), Top),
     p("show_flatten", Some(ContextMenu), Top),
@@ -1557,6 +1559,8 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("preview_position", "Önizleme paneli yeri", Shown::Name),
     ("open_packaged_alone", "Windows'un kendi uygulamaları klasörü değil, yalnızca dosyayı açsın", Shown::Switch),
     ("menu", "Menüdeki komutlar", Shown::Name),
+    ("video_converter_manual", "Video dönüştürücülerini elle seç", Shown::Switch),
+    ("video_converters", "Video dönüştürücülerini elle seç", Shown::Name),
     ("menu_show_all", "Tüm komutları göster", Shown::Switch),
     ("menu_programs_no_open_with", "Programlarda \"Şununla aç\" olmasın", Shown::Switch),
     ("menu_side_buttons", "Benzer komutlar satırın yanında düğme olarak", Shown::Switch),
@@ -2196,7 +2200,7 @@ pub(crate) mod tests {
     }
 
     /// The page code the labels were read from (`LABELS`), kept per file so tie rules never cross between pages.
-    fn page_sources() -> [&'static str; 11] {
+    fn page_sources() -> [&'static str; 12] {
         [
             include_str!("settings_view.rs"),
             include_str!("open_rules_page.rs"),
@@ -2209,6 +2213,7 @@ pub(crate) mod tests {
             include_str!("dock/menu_card.rs"),
             include_str!("dock/status_card.rs"),
             include_str!("dock/cc_card.rs"),
+            include_str!("settings_video.rs"),
         ]
     }
 
@@ -2216,7 +2221,7 @@ pub(crate) mod tests {
     /// stands after the title for `every_label_is_drawn_with_its_field` to find. For these it asks less: the page's file draws the
     /// title and uses the field. A field whose write is found does not belong here.
     const WRITTEN_APART: &[&str] = &[
-        "dialog_windows_off", "accent_active_tab", "accent_address_bar", "accent_commandbar", "icon_theme", "icon_theme_pack", "app_icon",
+        "video_converters", "dialog_windows_off", "accent_active_tab", "accent_address_bar", "accent_commandbar", "icon_theme", "icon_theme_pack", "app_icon",
         "theme_folder", "backdrop", "selection_fade_ms", "toolbar_hidden", "toolbar_extra", "toolbar_order", "toolbar_right_order",
         "toolbar_look", "toolbar_commands", "history_excluded", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
         "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",

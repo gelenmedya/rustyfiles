@@ -1,6 +1,6 @@
 //! `rustyfiles convert <files...> --to <format> [--quality 1-100] [--max <px>] [--metadata remove|keep|nolocation] [--first-frame]`: the converter from a terminal or a script (step 1d of
 //! the converter's plan). The same work as the right-click menu's Convert (`rf_win::convert::pictures`): the new files go next to the
-//! originals and never replace a file. No window, no settings: it prints one line a file ("source -> new" or "source: why") where the
+//! originals and never replace a file. No window, and of the settings only which encoder makes a video: it prints one line a file ("source -> new" or "source: why") where the
 //! caller reads (`state_api::write_out`), and exits 0 when every file was converted, 1 when some were not, 2 for a command it cannot
 //! read (with the usage).
 
@@ -266,7 +266,8 @@ fn convert_all(job: &Job, files: &[PathBuf]) -> Vec<(bool, String)> {
     let (videos, files): (Vec<PathBuf>, Vec<PathBuf>) = files.iter().cloned().partition(|f| rf_convert::is_video(&ext(f)));
     match video_target(job.format) {
         Some(target) => {
-            for (source, result) in crate::convert_video::convert_all(&videos, target, &job.video, &never, &|_, _| {}) {
+            let choice = crate::settings::Settings::load_readonly().map(|s| crate::video_converter::Choice::of(&s)).unwrap_or_default();
+            for (source, result) in crate::convert_video::convert_all(&videos, target, &job.video, &choice, &never, &|_, _| {}) {
                 lines.push(outcome_line(&rf_win::convert::Outcome { source, result }));
             }
         }

@@ -3893,6 +3893,11 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Sağ tık menüsünde yönetici olarak çalıştırma, yeni sekmede açma, sola döndürme ve diğer panele taşıma, ana komutun satırının solunda küçük bir düğmedir. Kapalıyken her biri ayrı bir satırdır.")),
         sw("menu-side", p, s.menu_side_buttons, |s, v| s.menu_side_buttons = v),
     ));
+    #[cfg(windows)]
+    {
+        v.push(section(p, t!("Video dönüştürme")));
+        v.push(crate::settings_video::converter_card(p, s, cx));
+    }
     v.push(section(p, t!("Ekstralar")));
     let (pp, ring_click) = (*p, s.menu.convert_ring_click);
     v.push(toggle_expander(

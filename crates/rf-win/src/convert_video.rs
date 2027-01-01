@@ -17,12 +17,15 @@ use std::sync::{Once, OnceLock};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rf_convert::audio::{Mp3Sink, PcmSink};
+use rf_convert::Encoder;
 use rf_convert::video::{self, GifWriter, VideoJob, VideoOptions, VideoTarget};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR};
+
+use crate::video_encoders::{INTEL, Ready, encoders_of_card, ready};
 
 /// What the work tells its caller.
 pub trait Reporter {
@@ -44,10 +47,30 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// What went wrong is the video's or the disk's, not the encoder's: another encoder would fail at it as well.
+#[derive(Debug)]
+struct NotTheEncoder(String);
+
+impl std::fmt::Display for NotTheEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTheEncoder {}
+
+/// Whether a conversion that ended with `e` is worth trying on another encoder.
+pub fn another_encoder_may_do(e: &anyhow::Error) -> bool {
+    const DISK_FULL: [HRESULT; 2] = [HRESULT(0x8007_0070_u32 as i32), HRESULT(0x8007_0027_u32 as i32)];
+    e.downcast_ref::<NotTheEncoder>().is_none()
+        && e.downcast_ref::<Stopped>().is_none()
+        && !e.chain().any(|c| c.downcast_ref::<windows::core::Error>().is_some_and(|w| DISK_FULL.contains(&w.code())))
+}
+
 static START: Once = Once::new();
 
 /// COM (multithreaded) on this thread and Media Foundation in this process. The latter once; it is never shut down (the process ends).
-fn startup() {
+pub(crate) fn startup() {
     START.call_once(|| unsafe {
         let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     });
@@ -398,7 +421,7 @@ impl Reshape {
 }
 
 /// Says in `picture` how many bytes it holds, when the decoder did not. Windows' AV1 decoder fills its buffers and leaves their length
-/// at 0, and the encoders refuse such a picture with E_INVALIDARG (0x80070057, issue 4334). Only pictures that Windows' processor had
+/// at 0, and the encoders refuse such a picture with E_INVALIDARG (0x80070057, issue 7741). Only pictures that Windows' processor had
 /// to turn or resize on the way came with a length.
 fn say_length(picture: &IMFSample) -> Result<()> {
     unsafe {
@@ -461,24 +484,16 @@ struct OwnEncoder {
 impl OwnEncoder {
     /// The encoder the Sink Writer chose for its stream `sink`, when it is one whose output has to be unwrapped: its class.
     fn needed(writer: &IMFSinkWriter, sink: u32) -> Option<GUID> {
-        let writer: IMFSinkWriterEx = writer.cast().ok()?;
-        for i in 0.. {
-            let (mut category, mut transform) = (GUID::zeroed(), None);
-            unsafe { writer.GetTransformForStream(sink, i, Some(&mut category), &mut transform) }.ok()?;
-            if category == MFT_CATEGORY_VIDEO_ENCODER {
-                let about = unsafe { transform?.GetAttributes() }.ok()?;
-                let mut vendor = [0u16; 32];
-                unsafe { about.GetString(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &mut vendor, None) }.ok()?;
-                let intel = String::from_utf16_lossy(&vendor).starts_with("VEN_8086");
-                return if intel { unsafe { about.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.ok() } else { None };
-            }
-        }
-        None
+        encoder_of(writer, sink).filter(|(vendor, _)| *vendor == Some(INTEL)).map(|(_, clsid)| clsid)
     }
 
-    /// Starts the encoder of class `clsid`, from pictures of type `from` to video of type `to`.
-    fn start(clsid: GUID, from: &IMFMediaType, to: &IMFMediaType) -> Result<OwnEncoder> {
-        let activate = list_encoders(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, MFVideoFormat_AV1)
+    /// Starts the encoder of class `clsid` (of the card `on`, when one is chosen), from pictures of type `from` to video of type `to`.
+    fn start(clsid: GUID, on: Option<&Ready>, from: &IMFMediaType, to: &IMFMediaType) -> Result<OwnEncoder> {
+        let listed = match on {
+            Some(card) => encoders_of_card(card.luid, MFVideoFormat_AV1),
+            None => list_encoders(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, MFVideoFormat_AV1),
+        };
+        let activate = listed
             .into_iter()
             .find(|a| unsafe { a.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.is_ok_and(|c| c == clsid))
             .ok_or_else(|| anyhow!("the encoder is gone"))?;
@@ -489,6 +504,9 @@ impl OwnEncoder {
             // it, at the same quality and size)
             if let Ok(settings) = encoder.cast::<ICodecAPI>() {
                 let _ = settings.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+            }
+            if let Some(card) = on {
+                encoder.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, card.manager.as_raw() as usize)?;
             }
             encoder.SetOutputType(0, to, 0)?;
             encoder.SetInputType(0, from, 0)?;
@@ -588,8 +606,9 @@ fn pump(reader: &IMFSourceReader, writer: &IMFSinkWriter, lanes: &mut [Lane], du
     while lanes.iter().any(|l| !l.ended) {
         let (mut actual, mut flags, mut ts) = (0u32, 0u32, 0i64);
         let mut sample: Option<IMFSample> = None;
-        unsafe { reader.ReadSample(ANY_STREAM, 0, Some(&mut actual), Some(&mut flags), Some(&mut ts), Some(&mut sample))? };
-        ensure!(flags & FLAG_ERROR == 0, "Windows could not read the video to its end");
+        let unread = || NotTheEncoder("Windows could not read the video to its end".into());
+        unsafe { reader.ReadSample(ANY_STREAM, 0, Some(&mut actual), Some(&mut flags), Some(&mut ts), Some(&mut sample)) }.with_context(unread)?;
+        ensure!(flags & FLAG_ERROR == 0, unread());
         let Some(lane) = lanes.iter_mut().find(|l| l.reader_idx == actual) else {
             // (a stream that was not asked for: nothing to do, and no sample to keep)
             continue;
@@ -639,6 +658,62 @@ fn finish(writer: &IMFSinkWriter, rep: &mut dyn Reporter) -> Result<()> {
     check(rep, 1.0)
 }
 
+/// Where the pictures are encoded: what the job's [`Encoder`] means in this process.
+enum On {
+    Windows,
+    Card(Ready),
+    Cpu,
+}
+
+impl On {
+    fn new(encoder: Encoder) -> Result<On> {
+        Ok(match encoder {
+            Encoder::Windows => On::Windows,
+            Encoder::Cpu => On::Cpu,
+            card => On::Card(ready(card)?),
+        })
+    }
+
+    fn card(&self) -> Option<&Ready> {
+        if let On::Card(c) = self { Some(c) } else { None }
+    }
+
+    fn writer(&self, dest: &Path) -> Result<IMFSinkWriter> {
+        let about = writer_attributes(&MFTranscodeContainerType_MPEG4, !matches!(self, On::Cpu))?;
+        if let On::Card(card) = self {
+            // (the Sink Writer takes the encoder of the card this device is on)
+            unsafe { about.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &card.manager)? };
+        }
+        create_writer(dest, &about)
+    }
+
+    /// Whether the encoder the Sink Writer took for `sink` is the one asked for: it may quietly take another one.
+    fn is_used(&self, writer: &IMFSinkWriter, sink: u32) -> bool {
+        match self {
+            On::Windows | On::Cpu => true,
+            On::Card(card) => encoder_of(writer, sink).is_some_and(|(vendor, _)| vendor == Some(card.vendor)),
+        }
+    }
+}
+
+/// The encoder the Sink Writer chose for its stream `sink`: its card's vendor (none: it runs on the CPU) and its class.
+fn encoder_of(writer: &IMFSinkWriter, sink: u32) -> Option<(Option<u16>, GUID)> {
+    let writer: IMFSinkWriterEx = writer.cast().ok()?;
+    for i in 0.. {
+        let (mut category, mut transform) = (GUID::zeroed(), None);
+        unsafe { writer.GetTransformForStream(sink, i, Some(&mut category), &mut transform) }.ok()?;
+        if category == MFT_CATEGORY_VIDEO_ENCODER {
+            // (an encoder with no attributes at all is one of the CPU's)
+            let Ok(about) = (unsafe { transform?.GetAttributes() }) else { return Some((None, GUID::zeroed())) };
+            let mut vendor = [0u16; 32];
+            let said = unsafe { about.GetString(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &mut vendor, None) }.is_ok();
+            let vendor = said.then(|| String::from_utf16_lossy(&vendor)).and_then(|v| u16::from_str_radix(v.strip_prefix("VEN_")?.get(..4)?, 16).ok());
+            return Some((vendor, unsafe { about.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.unwrap_or_default()));
+        }
+    }
+    None
+}
+
 fn writer_attributes(container: &GUID, hardware: bool) -> Result<IMFAttributes> {
     let a = attributes(4)?;
     unsafe {
@@ -676,17 +751,101 @@ fn decode_error_context(subtype: Option<&GUID>, fallback: &'static str) -> Strin
     }
 }
 
+/// A writer of the new MP4 `dest` with its stream of pictures set up on the encoder `on`: the writer, the stream, and the encoder
+/// when it is one we run ourselves. The sound's stream is added after it, then the writer begins.
+fn start_pictures(dest: &Path, target: VideoTarget, on: &On, w: u32, h: u32, info: &VideoInfo, quality: video::VideoQuality) -> Result<(IMFSinkWriter, u32, Option<OwnEncoder>)> {
+    let hevc = target == VideoTarget::Mp4Hevc;
+    let av1 = target == VideoTarget::Mp4Av1;
+    let mut writer = on.writer(dest)?;
+    let share = if av1 {
+        video::AV1_SHARE
+    } else if hevc {
+        video::HEVC_SHARE
+    } else {
+        1.0
+    };
+    let bitrate = video::video_bitrate_share(w, h, info.fps(), quality, share);
+    unsafe {
+        let out = video_type(if av1 { &MFVideoFormat_AV1 } else if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, info)?;
+        out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+        if !hevc && !av1 {
+            // (High profile: what a phone or a TV plays, and what the encoders do best)
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?;
+        }
+        let mut sink_v = writer.AddStream(&out)?;
+        let pictures = video_type(&MFVideoFormat_NV12, w, h, info)?;
+        writer
+            .SetInputMediaType(sink_v, &pictures, None)
+            .with_context(|| if av1 { "this PC's AV1 encoder does not take this video" } else if hevc { "this PC's HEVC encoder does not take this video" } else { "Windows' H.264 encoder does not take this video" })?;
+        ensure!(on.is_used(&writer, sink_v), "the graphics card's encoder does not take this video");
+        let mut encoder = None;
+        if let Some(clsid) = OwnEncoder::needed(&writer, sink_v).filter(|_| av1) {
+            // (a new writer, which gets the finished frames: the first one is let go of before, with its file and its encoder)
+            drop(writer);
+            encoder = Some(OwnEncoder::start(clsid, on.card(), &pictures, &out).context("this PC's AV1 encoder does not take this video")?);
+            writer = on.writer(dest)?;
+            sink_v = writer.AddStream(&out)?;
+            writer.SetInputMediaType(sink_v, &out, None)?;
+        }
+        Ok((writer, sink_v, encoder))
+    }
+}
+
+/// How many pictures the speed test encodes: a second or two on a slow card.
+const TEST_PICTURES: i64 = 60;
+
+/// Encodes a short made-up Full HD clip into `dest` on `encoder`: the pictures it does in a second, the time it takes to start left
+/// out (a card that sleeps takes long once, and a conversion starts it once).
+pub fn speed(encoder: Encoder, target: VideoTarget, dest: &Path) -> Result<f64> {
+    startup();
+    let info = VideoInfo { width: 1920, height: 1080, fps_num: 30, fps_den: 1, rotation: 0, par: (1, 1) };
+    let (w, h) = (info.width as usize, info.height as usize);
+    let on = On::new(encoder)?;
+    let (writer, sink, mut own) = start_pictures(dest, target, &on, info.width, info.height, &info, video::VideoQuality::Medium)?;
+    unsafe { writer.BeginWriting()? };
+    // (a slope that moves, so that no picture is the same as the one before)
+    let buffers: Vec<IMFMediaBuffer> = (0..8)
+        .map(|n| {
+            let mut data = vec![128u8; w * h * 3 / 2];
+            for (i, v) in data[..w * h].iter_mut().enumerate() {
+                *v = ((i % w) / 8 + i / w / 4 + n * 9) as u8;
+            }
+            memory_buffer(&data)
+        })
+        .collect::<Result<_>>()?;
+    let length = 10_000_000 / info.fps_num as i64;
+    let write = |frame: &IMFSample| Ok(unsafe { writer.WriteSample(sink, frame)? });
+    let begun = std::time::Instant::now();
+    for n in 0..TEST_PICTURES {
+        let picture = unsafe {
+            let s = MFCreateSample()?;
+            s.AddBuffer(&buffers[n as usize % buffers.len()])?;
+            s.SetSampleTime(n * length)?;
+            s.SetSampleDuration(length)?;
+            s
+        };
+        match &mut own {
+            Some(e) => e.encode(&picture, write)?,
+            None => write(&picture)?,
+        }
+    }
+    if let Some(e) = &mut own {
+        e.finish(write)?;
+    }
+    unsafe { writer.Finalize()? };
+    Ok(TEST_PICTURES as f64 / begun.elapsed().as_secs_f64())
+}
+
 fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
-    let hevc = job.target == VideoTarget::Mp4Hevc;
-    let av1 = job.target == VideoTarget::Mp4Av1;
-    let (reader, streams) = open(&job.source)?;
-    let vidx = streams.video.ok_or_else(|| anyhow!("this file has no picture"))?;
+    // (before the video is opened: NVIDIA's encoder does not start in a process whose reader was made before its library was loaded)
+    let on = On::new(job.options.encoder)?;
+    let (reader, streams) = open(&job.source).map_err(|e| NotTheEncoder(format!("{e:#}")))?;
+    let vidx = streams.video.ok_or_else(|| NotTheEncoder("this file has no picture".into()))?;
     let native = unsafe { reader.GetNativeMediaType(vidx, 0)? };
     let info = real_rate(&job.source, video_info(&native)?);
     let duration = duration_100ns(&reader);
     let (sw, sh) = info.upright();
     let (mut w, mut h) = video::fit_short_side(sw, sh, job.options.short_side);
-    let fps = info.fps();
 
     // the sound: taken along when Windows can decode it, said when not
     let mut audio = None;
@@ -701,46 +860,18 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     }
     let subtype = unsafe { native.GetGUID(&MF_MT_SUBTYPE) }.ok();
     unsafe { reader.SetCurrentMediaType(vidx, None, &video_type(&MFVideoFormat_NV12, w, h, &info)?) }
-        .with_context(|| decode_error_context(subtype.as_ref(), "Windows cannot change this video's size and colours for the encoder"))?;
+        .with_context(|| NotTheEncoder(decode_error_context(subtype.as_ref(), "Windows cannot change this video's size and colours for the encoder")))?;
     // (10-bit video turned or resized by the processor comes without its colour: issue 3479)
     let mut reshape = None;
     if colour_is_lost(&job.source, w, h, &info) {
-        let r = Reshape::at_native_size(&reader, vidx, &info, job.options.short_side)?;
+        let r = Reshape::at_native_size(&reader, vidx, &info, job.options.short_side).map_err(|e| NotTheEncoder(format!("{e:#}")))?;
         (w, h) = (r.to.0, r.to.1);
         reshape = Some(r);
     }
 
-    let mut writer = create_writer(&job.dest, &writer_attributes(&MFTranscodeContainerType_MPEG4, true)?)?;
-    let share = if av1 {
-        video::AV1_SHARE
-    } else if hevc {
-        video::HEVC_SHARE
-    } else {
-        1.0
-    };
-    let bitrate = video::video_bitrate_share(w, h, fps, job.options.quality, share);
+    let (writer, sink_v, encoder) = start_pictures(&job.dest, job.target, &on, w, h, &info, job.options.quality)?;
     let mut lanes = Vec::new();
     unsafe {
-        let out = video_type(if av1 { &MFVideoFormat_AV1 } else if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, &info)?;
-        out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-        if !hevc && !av1 {
-            // (High profile: what a phone or a TV plays, and what the encoders do best)
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?;
-        }
-        let mut sink_v = writer.AddStream(&out)?;
-        let pictures = video_type(&MFVideoFormat_NV12, w, h, &info)?;
-        writer
-            .SetInputMediaType(sink_v, &pictures, None)
-            .with_context(|| if av1 { "this PC's AV1 encoder does not take this video" } else if hevc { "this PC's HEVC encoder does not take this video" } else { "Windows' H.264 encoder does not take this video" })?;
-        let mut encoder = None;
-        if let Some(clsid) = OwnEncoder::needed(&writer, sink_v).filter(|_| av1) {
-            // (a new writer, which gets the finished frames: the first one is let go of before, with its file and its encoder)
-            drop(writer);
-            encoder = Some(OwnEncoder::start(clsid, &pictures, &out).context("this PC's AV1 encoder does not take this video")?);
-            writer = create_writer(&job.dest, &writer_attributes(&MFTranscodeContainerType_MPEG4, true)?)?;
-            sink_v = writer.AddStream(&out)?;
-            writer.SetInputMediaType(sink_v, &out, None)?;
-        }
         lanes.push(Lane { reader_idx: vidx, sink_idx: sink_v, video: true, ended: false, reshape: reshape.take(), encoder });
         if let Some((aidx, pcm)) = audio {
             let sink_a = writer.AddStream(&aac_type(pcm, job.options.quality)?)?;
@@ -1086,19 +1217,34 @@ fn gif(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
 
 /// The encoders of `category` for `subtype` Windows lists on this PC.
 fn list_encoders(category: GUID, major: GUID, subtype: GUID) -> Vec<IMFActivate> {
+    list_encoders_of(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_LOCALMFT.0, category, major, subtype)
+}
+
+/// Whether Windows lists an encoder for `subtype` that runs on the CPU.
+pub(crate) fn cpu_encoder_listed(subtype: GUID) -> bool {
+    !list_encoders_of(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_LOCALMFT.0, MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, subtype).is_empty()
+}
+
+fn list_encoders_of(flags: i32, category: GUID, major: GUID, subtype: GUID) -> Vec<IMFActivate> {
     startup();
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: major, guidSubtype: subtype };
-    let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_LOCALMFT.0);
+    let flags = MFT_ENUM_FLAG(flags);
     let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut n = 0u32;
     let ok = unsafe { MFTEnumEx(category, flags, None, Some(&output), &mut list, &mut n) }.is_ok();
+    let found = take_list(list, n);
+    if ok { found } else { Vec::new() }
+}
+
+/// The `n` entries of a list Media Foundation made, and the list let go of.
+pub(crate) fn take_list(list: *mut Option<IMFActivate>, n: u32) -> Vec<IMFActivate> {
     let mut found = Vec::new();
     if !list.is_null() {
         // (each entry is ours to release; taking it out makes it so)
         found.extend((0..n as usize).filter_map(|i| unsafe { std::ptr::read(list.add(i)) }));
         unsafe { CoTaskMemFree(Some(list as *const c_void)) };
     }
-    if ok { found } else { Vec::new() }
+    found
 }
 
 /// Whether Windows lists an encoder of `category` for `subtype` on this PC.
@@ -1161,7 +1307,7 @@ mod tests {
         assert!((info.fps() - 29.97).abs() < 0.01);
     }
 
-    /// Issue 4334: a picture as Windows' AV1 decoder gives it, with a length of 0.
+    /// Issue 7741: a picture as Windows' AV1 decoder gives it, with a length of 0.
     #[test]
     fn a_picture_without_a_length_gets_its_own() {
         startup();
@@ -1253,6 +1399,16 @@ mod tests {
         assert!(vp9.contains("VP9"), "{vp9}");
         assert_eq!(decode_error_context(Some(&MFVideoFormat_H264), "fallback"), "fallback");
         assert_eq!(decode_error_context(None, "fallback"), "fallback");
+    }
+
+    /// Another encoder is tried when the encoder failed, and not when the video, the disk or the user ended it.
+    #[test]
+    fn only_an_encoders_failure_is_tried_on_another_one() {
+        let windows = |code: u32| anyhow::Error::from(windows::core::Error::from_hresult(HRESULT(code as i32)));
+        assert!(another_encoder_may_do(&windows(0xC00D_36B4).context("this PC's AV1 encoder does not take this video")));
+        assert!(!another_encoder_may_do(&windows(0xC00D_36B4).context(NotTheEncoder("no decoder".into()))));
+        assert!(!another_encoder_may_do(&windows(0x8007_0070).context("Windows could not finish the file")));
+        assert!(!another_encoder_may_do(&Stopped.into()));
     }
 
     /// Windows' reader and writer were given a plain path: past 260 characters nothing in Convert could open a video or make one.
