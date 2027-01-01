@@ -459,35 +459,100 @@ pub struct Bookmark {
     pub url: String,
 }
 
-/// Chrome's and Edge's bookmark files (every profile), with their change times: re-read only
-/// when one changes.
+const BOOKMARK_BROWSERS: [(&str, &str); 2] = [("Chrome", "Google\\Chrome"), ("Edge", "Microsoft\\Edge")];
+
+/// A browser profile folder that has a `Bookmarks` file, found by the folders themselves
+/// (never opening `Local State`; commit e1da9702e, issue 7537).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BookmarkProfile {
+    pub browser: &'static str,
+    pub folder: String,
+    /// Stable setting key, e.g. `"Edge/Default"` or `"Chrome/Profile 1"`.
+    pub key: String,
+    pub path: PathBuf,
+}
+
+/// Chrome's and Edge's bookmark files for the selected profiles, with their change times: re-read
+/// only when the selected files or one of their timestamps change.
 static BOOKMARKS: Mutex<Option<(Vec<(PathBuf, Option<SystemTime>)>, Arc<Vec<Bookmark>>)>> = Mutex::new(None);
 
 /// The browsers' profile list changes rarely: read at most every 30 s (not per keystroke).
-fn bookmark_files() -> Vec<PathBuf> {
-    static FILES: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
-    if let Some((at, f)) = FILES.lock().unwrap().as_ref() {
+fn cached_bookmark_profiles() -> Vec<BookmarkProfile> {
+    static PROFILES: Mutex<Option<(Instant, Vec<BookmarkProfile>)>> = Mutex::new(None);
+    if let Some((at, p)) = PROFILES.lock().unwrap().as_ref() {
         if at.elapsed() < Duration::from_secs(30) {
-            return f.clone();
+            return p.clone();
         }
     }
-    let f = find_bookmark_files();
-    *FILES.lock().unwrap() = Some((Instant::now(), f.clone()));
-    f
+    let p = find_bookmark_profiles();
+    *PROFILES.lock().unwrap() = Some((Instant::now(), p.clone()));
+    p
 }
 
-fn find_bookmark_files() -> Vec<PathBuf> {
+fn bookmark_files(chosen: Option<&[String]>) -> Vec<PathBuf> {
+    cached_bookmark_profiles()
+        .into_iter()
+        .filter(|p| bookmark_profile_selected(p, chosen))
+        .map(|p| p.path)
+        .collect()
+}
+
+pub(crate) fn find_bookmark_profiles() -> Vec<BookmarkProfile> {
     let Some(local) = dirs::data_local_dir() else { return Vec::new() };
-    ["Google\\Chrome", "Microsoft\\Edge"].iter().flat_map(|browser| bookmark_files_in(&local.join(browser).join("User Data"))).collect()
+    BOOKMARK_BROWSERS
+        .iter()
+        .flat_map(|&(browser, dir)| bookmark_profiles_in(browser, &local.join(dir).join("User Data")))
+        .collect()
 }
 
-/// The `Bookmarks` file of every profile folder in a browser's "User Data", found by the folders themselves. WHY NOT FROM `Local State`,
+/// Whether `profile` is searched with the current `quick_search_bookmark_profiles` setting.
+/// `None` keeps only each browser's `Default` profile so inactive secondary profiles stay out
+/// until the user turns them on (issue 7537).
+pub(crate) fn bookmark_profile_selected(profile: &BookmarkProfile, chosen: Option<&[String]>) -> bool {
+    match chosen {
+        None => profile.folder.eq_ignore_ascii_case("Default"),
+        Some(list) => list.iter().any(|k| k.eq_ignore_ascii_case(&profile.key)),
+    }
+}
+
+fn profile_sort_key(folder: &str) -> (bool, String, Option<u32>, String) {
+    let is_default = folder.eq_ignore_ascii_case("Default");
+    let (prefix, num) = match folder.rsplit_once(' ') {
+        Some((head, tail)) => match tail.parse::<u32>() {
+            Ok(n) => (head.to_ascii_lowercase(), Some(n)),
+            Err(_) => (folder.to_ascii_lowercase(), None),
+        },
+        None => (folder.to_ascii_lowercase(), None),
+    };
+    (!is_default, prefix, num, folder.to_string())
+}
+
+/// The `Bookmarks` files of every profile folder in a browser's "User Data", found by the folders themselves. WHY NOT FROM `Local State`,
 /// which lists the profiles: the browser keeps the key of its saved passwords in that file too, so a guard program reported a search in
 /// Start as an attempt on the passwords. Nothing here opens it.
-fn bookmark_files_in(user_data: &Path) -> Vec<PathBuf> {
+fn bookmark_profiles_in(browser: &'static str, user_data: &Path) -> Vec<BookmarkProfile> {
     let Ok(entries) = std::fs::read_dir(user_data) else { return Vec::new() };
-    let mut out: Vec<PathBuf> =
-        entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path().join("Bookmarks")).filter(|f| f.is_file()).collect();
+    let mut out: Vec<BookmarkProfile> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let folder = e.file_name().to_str()?.to_string();
+            let path = e.path().join("Bookmarks");
+            path.is_file().then(|| BookmarkProfile {
+                browser,
+                key: format!("{browser}/{folder}"),
+                folder,
+                path,
+            })
+        })
+        .collect();
+    out.sort_by_key(|p| profile_sort_key(&p.folder));
+    out
+}
+
+#[cfg(test)]
+fn bookmark_files_in(user_data: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = bookmark_profiles_in("", user_data).into_iter().map(|p| p.path).collect();
     out.sort();
     out
 }
@@ -524,9 +589,9 @@ pub fn parse_bookmarks(json: &[u8]) -> Vec<Bookmark> {
     out
 }
 
-fn bookmarks() -> Arc<Vec<Bookmark>> {
+fn bookmarks(chosen: Option<&[String]>) -> Arc<Vec<Bookmark>> {
     let files: Vec<(PathBuf, Option<SystemTime>)> =
-        bookmark_files().into_iter().map(|f| { let m = std::fs::metadata(&f).ok().and_then(|m| m.modified().ok()); (f, m) }).collect();
+        bookmark_files(chosen).into_iter().map(|f| { let m = std::fs::metadata(&f).ok().and_then(|m| m.modified().ok()); (f, m) }).collect();
     if let Some((stamp, list)) = BOOKMARKS.lock().unwrap().as_ref() {
         if *stamp == files {
             return list.clone();
@@ -1196,7 +1261,7 @@ fn near_paths(query: &str) -> Vec<Item> {
 
 /// Searches every source for `query` (blocks: run off the UI thread).
 /// `here`: the folder the commands are for, when they are on (`Settings::quick_search_commands`); `None` in it: no folder is open.
-fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>) -> Found {
+fn search(query: &str, engine: WebSearch, with_bookmarks: bool, bookmark_profiles: Option<&[String]>, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>) -> Found {
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
         return Found { items: vec![item], index_building: false, index_off: false };
@@ -1206,7 +1271,7 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
     }
     let near = near_paths(query);
     if !near.is_empty() {
-        let items = near.into_iter().chain(search_local(query, engine, false)).collect();
+        let items = near.into_iter().chain(search_local(query, engine, false, None)).collect();
         return Found { items, index_building: false, index_off: false };
     }
     if fold(query.trim()).is_empty() {
@@ -1217,7 +1282,7 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
     if commands.alone {
         return Found { items: commands.rows, index_building: false, index_off: false };
     }
-    let mut local = search_local(query, engine, with_bookmarks);
+    let mut local = search_local(query, engine, with_bookmarks, bookmark_profiles);
     let mut files = search_files(query, index_on);
     let answer = crate::calc::answer(query);
     // the apps stand above the files: one that is only nearly what was typed comes when nothing at all is exactly it
@@ -1317,22 +1382,22 @@ fn app_items(listed: &[rf_win::apps::App], pinned: &[rf_win::apps::App], q: &str
 
 /// The sources that need no file index and answer at once: installed apps, bookmarks (when asked for) and the web search, in that
 /// order. The dock's search shows these on every keystroke and the files when they arrive. `query` must not be blank.
-pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool) -> Vec<Item> {
-    search_local_with(query, engine, with_bookmarks, &[])
+pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool, bookmark_profiles: Option<&[String]>) -> Vec<Item> {
+    search_local_with(query, engine, with_bookmarks, bookmark_profiles, &[])
 }
 
 /// What Start's search shows before the files come: the place a typed path names (`C:\Tools`, `%appdata%`), as HyperSearch has it, or
 /// [`search_local_with`]. WHY: the path was looked up by HyperSearch alone, and Start offered to search the web for `%appdata%`
 /// (Discord, 2026-12-30).
-pub(crate) fn search_start(query: &str, engine: WebSearch, with_bookmarks: bool, pinned: &[rf_win::apps::App]) -> Vec<Item> {
+pub(crate) fn search_start(query: &str, engine: WebSearch, with_bookmarks: bool, bookmark_profiles: Option<&[String]>, pinned: &[rf_win::apps::App]) -> Vec<Item> {
     if let Some(item) = direct_file_path(query) {
         return vec![item];
     }
-    near_paths(query).into_iter().chain(search_local_with(query, engine, with_bookmarks, pinned)).collect()
+    near_paths(query).into_iter().chain(search_local_with(query, engine, with_bookmarks, bookmark_profiles, pinned)).collect()
 }
 
 /// [`search_local`] with the shortcuts pinned to Start among the apps.
-pub(crate) fn search_local_with(query: &str, engine: WebSearch, with_bookmarks: bool, pinned: &[rf_win::apps::App]) -> Vec<Item> {
+pub(crate) fn search_local_with(query: &str, engine: WebSearch, with_bookmarks: bool, bookmark_profiles: Option<&[String]>, pinned: &[rf_win::apps::App]) -> Vec<Item> {
     let q = fold(query.trim());
     let (_, lift) = lifts(query);
     let mut items = Vec::new();
@@ -1362,7 +1427,7 @@ pub(crate) fn search_local_with(query: &str, engine: WebSearch, with_bookmarks: 
     items.extend(crate::settings_rows::find(&q, &lift));
     // bookmarks
     if with_bookmarks {
-        let mut b: Vec<Item> = bookmarks()
+        let mut b: Vec<Item> = bookmarks(bookmark_profiles)
             .iter()
             .filter_map(|bm| {
                 let host = bm.url.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").trim_start_matches("www.");
@@ -2026,8 +2091,9 @@ impl QuickSearch {
         self.searched = Some(query.clone());
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
+        let bookmark_profiles = s.quick_search_bookmark_profiles.clone();
         let (commands_on, here) = (s.quick_search_commands, self.here.clone());
-        let work = cx.background_spawn(async move { search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(here.as_ref())) });
+        let work = cx.background_spawn(async move { search(&query, engine, with_bookmarks, bookmark_profiles.as_deref(), index_on, show_recent, commands_on.then_some(here.as_ref())) });
         self._search = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -3058,6 +3124,32 @@ mod tests {
         assert!(missing.is_empty());
     }
 
+    #[test]
+    fn bookmark_profiles_sort_default_first_and_default_to_only_default() {
+        use super::{bookmark_profile_selected, bookmark_profiles_in};
+        let root = std::env::temp_dir().join(format!("rf-bookmark-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for profile in ["Profile 10", "Profile 2", "Profile 1", "default", "Crashpad"] {
+            std::fs::create_dir_all(root.join(profile)).unwrap();
+        }
+        std::fs::write(root.join("Local State"), br#"{"profile":{"info_cache":{"Profile 9":{}}}}"#).unwrap();
+        for profile in ["Profile 10", "Profile 2", "Profile 1", "default"] {
+            std::fs::write(root.join(profile).join("Bookmarks"), b"{}").unwrap();
+        }
+        let profiles = bookmark_profiles_in("Edge", &root);
+        let _ = std::fs::remove_dir_all(&root);
+        let folders: Vec<&str> = profiles.iter().map(|p| p.folder.as_str()).collect();
+        assert_eq!(folders, ["default", "Profile 1", "Profile 2", "Profile 10"]);
+        let keys_for = |chosen: Option<&[String]>| -> Vec<&str> {
+            profiles.iter().filter(|p| bookmark_profile_selected(p, chosen)).map(|p| p.key.as_str()).collect()
+        };
+        assert_eq!(keys_for(None), ["Edge/default"]);
+        assert!(keys_for(Some(&[])).is_empty(), "turning off every profile does not fall back to Default");
+        assert_eq!(keys_for(Some(&["edge/profile 1".to_string()])), ["Edge/Profile 1"]);
+        assert_eq!(keys_for(Some(&["Edge/default".to_string(), "Edge/Profile 2".to_string()])), ["Edge/default", "Edge/Profile 2"]);
+        assert!(!bookmark_profile_selected(&profiles[0], Some(&["Chrome/default".to_string()])));
+    }
+
     #[cfg(windows)]
     #[test]
     fn ctrl_shift_enter_runs_only_programs_as_administrator() {
@@ -3310,7 +3402,7 @@ mod tests {
         let look_up = |path: &std::path::Path, dir| {
             let path_text = path.display();
             [path_text.to_string(), format!("  \"{path_text}\"  "), format!("'{path_text}'")]
-                .map(|query| (search(&query, WebSearch::Google, false, false, false, None), path.to_path_buf(), dir))
+                .map(|query| (search(&query, WebSearch::Google, false, None, false, false, None), path.to_path_buf(), dir))
         };
         let results = look_up(&file, false).into_iter().chain(look_up(&folder, true));
         let missing = super::direct_file_path(&folder.join("missing.png").display().to_string());
@@ -3335,7 +3427,7 @@ mod tests {
         let letter = std::env::var("SystemDrive").unwrap().to_ascii_uppercase();
         let root = std::path::PathBuf::from(format!("{letter}\\"));
         for query in [letter.clone(), letter.to_lowercase(), format!(" {letter} "), format!("{letter}\\"), format!("{letter}/")] {
-            let found = search(&query, WebSearch::Google, false, false, false, None).items;
+            let found = search(&query, WebSearch::Google, false, None, false, false, None).items;
             assert_eq!(found[0].target, Target::Path { path: root.clone(), dir: true }, "{query:?}");
             assert!(found[0].title.contains(&format!("({letter})")), "{:?}", found[0].title);
         }
@@ -3348,7 +3440,7 @@ mod tests {
     /// Start had only the web search for a path (Discord, 2026-12-30).
     #[test]
     fn start_opens_a_typed_path_too() {
-        let start = |q: &str| super::search_start(q, crate::settings::WebSearch::Google, false, &[]);
+        let start = |q: &str| super::search_start(q, crate::settings::WebSearch::Google, false, None, &[]);
         let root = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap());
         let found = start("%systemroot%");
         assert_eq!(found.len(), 1);
@@ -3393,7 +3485,7 @@ mod tests {
         assert_eq!(paths(&root.join("shell-startup.log").display().to_string()), above);
         assert_eq!(paths(&root.join(r"no\such\folder").display().to_string()), above);
         // the web search stays, below them
-        let found = search(&root.join("nope").display().to_string(), WebSearch::Google, false, false, false, None);
+        let found = search(&root.join("nope").display().to_string(), WebSearch::Google, false, None, false, false, None);
         assert_eq!(found.items[0].target, above[0]);
         assert_eq!(found.items.last().unwrap().section, Section::Web);
         // and what is no drive path is left to the search
@@ -3409,7 +3501,7 @@ mod tests {
             ("http://[::1]:8080/test", "http://[::1]:8080/test"),
             ("www.example.com/path", "https://www.example.com/path"),
         ] {
-            let found = search(query, WebSearch::Google, false, false, false, None);
+            let found = search(query, WebSearch::Google, false, None, false, false, None);
             assert_eq!(found.items.len(), 1);
             let item = &found.items[0];
             assert_eq!(item.section, Section::Web);

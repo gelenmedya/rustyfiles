@@ -2486,6 +2486,10 @@ pub struct Settings {
     pub web_search: WebSearch,
     /// Chrome's and Edge's bookmarks are searched too (read on this PC only).
     pub quick_search_bookmarks: bool,
+    /// Which Chrome and Edge profiles' bookmarks HyperSearch and Start search, as `"Browser/Folder"` keys
+    /// (e.g. `"Edge/Default"`, `"Chrome/Profile 1"`). `None`: only each browser's `Default` profile (secondary
+    /// profiles stay out until opted in, issue 7537); `Some(list)`: only those chosen profiles.
+    pub quick_search_bookmark_profiles: Option<Vec<String>>,
     /// Maximum file and folder matches shown in HyperSearch (issue 1847).
     pub quick_search_file_limit: usize,
     /// HyperSearch fills the rows its matching leaves empty with names that are nearly what was typed: a typo, letters left out
@@ -3632,6 +3636,7 @@ impl Default for Settings {
             quick_search_keys: "alt-space".into(),
             web_search: WebSearch::Google,
             quick_search_bookmarks: true,
+            quick_search_bookmark_profiles: None,
             quick_search_file_limit: crate::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_typos: false,
             quick_search_recent: true,

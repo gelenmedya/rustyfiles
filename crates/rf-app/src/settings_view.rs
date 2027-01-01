@@ -2855,6 +2855,13 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("qs-win-key", p, s.quick_search_win_key, |s, v| s.quick_search_win_key = v),
         ));
     }
+    let bookmark_profiles = bookmark_profiles_pick(cx);
+    let chosen_profiles = s.quick_search_bookmark_profiles.clone();
+    let default_profile_keys: Vec<String> = bookmark_profiles
+        .iter()
+        .filter(|prof| crate::quick_search::bookmark_profile_selected(prof, None))
+        .map(|prof| prof.key.clone())
+        .collect();
     cards.extend([
         card(
             p,
@@ -2896,12 +2903,16 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
                 |s, v| s.web_search = v,
             ),
         ),
-        card(
+        toggle_expander(
+            "qs-bookmarks",
             p,
             L::Bookmark,
             t!("Chrome ve Edge yer imlerini de ara"),
             Some(t!("Yer imleri bu bilgisayarda okunur, hiçbir yere gönderilmez")),
-            sw("qs-bookmarks", p, s.quick_search_bookmarks, |s, v| s.quick_search_bookmarks = v),
+            s.quick_search_bookmarks,
+            |s, v| s.quick_search_bookmarks = v,
+            move || bookmark_profile_rows(&pp, bookmark_profiles, chosen_profiles, default_profile_keys),
+            cx,
         ),
         card(
             p,
@@ -11167,6 +11178,86 @@ fn program_key_name(key: &str) -> &'static str {
         "beta_updates" => t!("Güncelleme kanalı"),
         _ => t!("Kurulu tema"),
     }
+}
+
+/// Child rows under "Search Chrome and Edge bookmarks too" (issue 7537): one switch per discovered
+/// profile folder so secondary profiles stay off until turned on.
+fn bookmark_profile_rows(
+    p: &Palette,
+    profiles: Vec<crate::quick_search::BookmarkProfile>,
+    chosen: Option<Vec<String>>,
+    defaults_at_click: Vec<String>,
+) -> Vec<Kid> {
+    let mut kids = vec![Kid::of(sub(
+        p,
+        t!("Aranacak tarayıcı profilleri"),
+        Some(t!("Başlangıçta yalnızca her tarayıcının Default profili aranır; diğer profilleri buradan açabilirsiniz.")),
+        div().into_any_element(),
+    ))];
+    fn toggle(key: String, defaults: Vec<String>, cx: &mut App) {
+        settings::update(cx, |s| {
+            let mut list = s.quick_search_bookmark_profiles.clone().unwrap_or(defaults);
+            if list.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
+                list.retain(|k| !k.eq_ignore_ascii_case(&key));
+            } else {
+                list.push(key);
+                list.sort_by_key(|k| k.to_ascii_lowercase());
+            }
+            s.quick_search_bookmark_profiles = Some(list);
+        });
+    }
+    if profiles.is_empty() {
+        kids.push(Kid::of(
+            h_flex()
+                .min_h(px(40.))
+                .pl(px(56.))
+                .pr_4()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("Yer imi olan Chrome ya da Edge profili bulunamadı")))
+                .into_any_element(),
+        ));
+    }
+    for prof in profiles {
+        let on = crate::quick_search::bookmark_profile_selected(&prof, chosen.as_deref());
+        let key = prof.key.clone();
+        let defaults = defaults_at_click.clone();
+        kids.push(Kid::of(
+            h_flex()
+                .min_h(px(40.))
+                .pl(px(56.))
+                .pr_4()
+                .gap_3()
+                .items_center()
+                .child(Icon::new(L::Globe).size(icon::SM).text_color(p.text_secondary))
+                .child(div().flex_1().min_w_0().text_sm().text_ellipsis().overflow_hidden().whitespace_nowrap().child(format!("{} · {}", prof.browser, prof.folder)))
+                .child(switch(
+                    ElementId::Name(SharedString::from(format!("qs-bm-prof-{}", prof.key))),
+                    p,
+                    on,
+                    move |_, cx| toggle(key.clone(), defaults.clone(), cx),
+                ))
+                .into_any_element(),
+        ));
+    }
+    kids
+}
+
+/// Chrome and Edge profile folders that hold a `Bookmarks` file, scanned off the UI thread
+/// (never reading `Local State`; commit e1da9702e, issue 7537).
+fn bookmark_profiles_pick(cx: &mut App) -> Vec<crate::quick_search::BookmarkProfile> {
+    static PICK: parking_lot::Mutex<Option<(std::time::Instant, Vec<crate::quick_search::BookmarkProfile>)>> = parking_lot::Mutex::new(None);
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let fresh = PICK.lock().as_ref().is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30));
+    if !fresh && !LOOKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        cx.spawn(async move |cx| {
+            let pick = cx.background_executor().spawn(async { crate::quick_search::find_bookmark_profiles() }).await;
+            *PICK.lock() = Some((std::time::Instant::now(), pick));
+            LOOKING.store(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+    PICK.lock().as_ref().map(|(_, p)| p.clone()).unwrap_or_default()
 }
 
 /// The drives to pick from for the drives-to-index card (issue 736), read off the UI thread like

@@ -2,8 +2,8 @@
 
 rustyfiles has no telemetry, analytics, crash reporting or accounts. It keeps settings and local data on your PC.
 This can include logs and a cache of events from calendars you add. Some features make requests in the background.
-HyperSearch and Start's search read the bookmarks of Chrome and Edge to show them as results. They stay on your PC, and
-"Search Chrome and Edge bookmarks too" in Settings turns it off.
+HyperSearch and Start's search read the bookmarks of each browser's Default profile in Chrome and Edge to show them as results.
+They stay on your PC; "Search Chrome and Edge bookmarks too" in Settings turns it off or lets you choose which profiles are searched.
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person
 installing or operating it. The connections it can make are listed here, each with what starts it and how to control it.

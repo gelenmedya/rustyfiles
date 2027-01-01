@@ -336,12 +336,12 @@ mod tests {
             let t = std::time::Instant::now();
             let mut rows = 0;
             for _ in 0..runs {
-                rows = crate::quick_search::search_local(q, crate::settings::WebSearch::Google, true).len();
+                rows = crate::quick_search::search_local(q, crate::settings::WebSearch::Google, true, None).len();
             }
             eprintln!("search_local({q:?}) with bookmarks: {} rows, {} us each", rows, t.elapsed().as_micros() / runs as u128);
         }
         let t = std::time::Instant::now();
-        let rows = crate::quick_search::search_local("not", crate::settings::WebSearch::Google, false);
+        let rows = crate::quick_search::search_local("not", crate::settings::WebSearch::Google, false, None);
         let merged = entries("", &rows, &[], Files::Pending);
         eprintln!("entries: {} rows ({} us, first call incl. nothing cached)", merged.len(), t.elapsed().as_micros());
     }
