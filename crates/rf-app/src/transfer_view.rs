@@ -641,7 +641,7 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::Con
                 .child(div().text_xs().text_color(p.text_secondary).child(failure_text(v)))
                 .child(h_flex().gap_2().items_center().child(details).child(div().flex_1()).child(dismiss))
         }
-        Stage::Result(Outcome::Done) => {
+        Stage::Result(outcome @ (Outcome::Done | Outcome::WithSkips(_))) => {
             let open = v.open_dest.clone().map(|dir| {
                 text_button(("card-open", id), p, t!("Hedefi aç"), false, move |_, cx| {
                     // (after this window's own update: see `workspace::show_in_folder_from`)
@@ -659,12 +659,14 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView, chosen: crate::settings::Con
             });
             // a button the operation brought itself (the folder organizer's "Geri al")
             let own = v.action.clone().map(|(label, run)| text_button(("card-act", id), p, label, false, move |_, cx| run(cx)));
+            let (icon, color, status) = if let Outcome::WithSkips(n) = outcome {
+                (L::CircleSlash, p.text_secondary, crate::status_center::skipped_text(n))
+            } else {
+                (L::CircleCheck, green, v.took_ms.map(crate::status_center::completed_in).unwrap_or_else(|| t!("Tamamlandı").to_string()))
+            };
             shell
-                .child(title(L::CircleCheck, green, v.title.clone()))
-                .child(div().text_xs().text_color(p.text_secondary).child(match v.took_ms {
-                    Some(ms) => crate::status_center::completed_in(ms),
-                    None => t!("Tamamlandı").to_string(),
-                }))
+                .child(title(icon, color, v.title.clone()))
+                .child(div().text_xs().text_color(p.text_secondary).child(status))
                 .child(h_flex().gap_2().items_center().children(open).children(undo).children(own).child(div().flex_1()).child(dismiss))
         }
         Stage::Result(Outcome::Cancelled) => shell

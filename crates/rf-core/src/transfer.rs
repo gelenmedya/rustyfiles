@@ -442,6 +442,7 @@ pub const MAX_CARDS: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Done,
+    WithSkips(usize),
     Cancelled,
     Failed,
 }
@@ -482,7 +483,7 @@ pub fn card_stage(c: &CardIn) -> Stage {
         Some(Outcome::Failed) => Stage::Result(Outcome::Failed),
         // the result of an operation whose card never showed would be a flash out of nowhere
         Some(_) if c.ran_ms < CARD_APPEAR_MS => Stage::Hidden,
-        Some(Outcome::Done) if c.since_end_ms < CARD_DONE_MS => Stage::Result(Outcome::Done),
+        Some(outcome @ (Outcome::Done | Outcome::WithSkips(_))) if c.since_end_ms < CARD_DONE_MS => Stage::Result(outcome),
         Some(Outcome::Cancelled) if c.since_end_ms < CARD_CANCELLED_MS => Stage::Result(Outcome::Cancelled),
         Some(_) => Stage::Hidden,
     }

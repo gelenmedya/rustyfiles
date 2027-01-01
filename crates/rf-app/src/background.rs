@@ -234,7 +234,7 @@ pub fn op_finished(ops: &Entity<Ops>, id: u64, cx: &mut App) {
         match phase {
             OpPhase::Done => rf_win::sound::notify(),
             OpPhase::Failed(_) => rf_win::sound::error(),
-            OpPhase::Cancelled | OpPhase::Running => {}
+            OpPhase::WithSkips(_) | OpPhase::Cancelled | OpPhase::Running => {}
         }
     }
     if !toast {
@@ -242,6 +242,7 @@ pub fn op_finished(ops: &Entity<Ops>, id: u64, cx: &mut App) {
     }
     let (head, body) = match phase {
         OpPhase::Done => (t!("İşlem tamamlandı"), title),
+        OpPhase::WithSkips(n) => return rf_win::tray::notify(&crate::status_center::skipped_text(n), &title),
         OpPhase::Failed(e) => (t!("İşlem başarısız oldu"), format!("{title}\n{e}")),
         OpPhase::Cancelled | OpPhase::Running => return,
     };

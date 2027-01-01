@@ -34,8 +34,27 @@ fn progress_current(cur: String) -> String {
 pub enum OpPhase {
     Running,
     Done,
+    WithSkips(usize),
     Cancelled,
     Failed(String),
+}
+
+fn skipped_answers(answers: &[rf_win::fastcopy::Resolve]) -> usize {
+    answers.iter().filter(|a| matches!(a, rf_win::fastcopy::Resolve::Skip)).count()
+}
+
+// A transfer can finish without an error even when every item was skipped (issue 8970).
+fn finished_phase(result: Result<bool, String>, skipped: usize) -> OpPhase {
+    match result {
+        Ok(true) if skipped > 0 => OpPhase::WithSkips(skipped),
+        Ok(true) => OpPhase::Done,
+        Ok(false) => OpPhase::Cancelled,
+        Err(e) => OpPhase::Failed(e),
+    }
+}
+
+pub(crate) fn skipped_text(n: usize) -> String {
+    crate::organizer::plural(n, t!("1 öğe atlandı"), t!("{n} öğe atlandı"))
 }
 
 /// A button's label and what it does.
@@ -221,6 +240,7 @@ enum Ev {
     Progress(u32, u32, Option<String>),
     /// The copy thread asks about names that already exist and waits for the reply.
     Ask(Vec<rf_win::fastcopy::Conflict>, crate::conflict_dialog::Reply),
+    Skipped(usize),
     /// The work thread found items another program holds and waits for the "in use" window's answer (try again or not).
     InUse(Vec<std::path::PathBuf>, rf_win::fileops::Held, std::sync::mpsc::Sender<bool>),
     /// The copy thread found too little room in the folder (bytes needed, bytes free) and waits for the reply.
@@ -590,6 +610,7 @@ impl OpState {
         let outcome = match &self.phase {
             OpPhase::Running => None,
             OpPhase::Done => Some(Outcome::Done),
+            OpPhase::WithSkips(n) => Some(Outcome::WithSkips(*n)),
             OpPhase::Cancelled => Some(Outcome::Cancelled),
             OpPhase::Failed(_) => Some(Outcome::Failed),
         };
@@ -805,6 +826,12 @@ fn start_tracked(
             }
         };
         waits.store(false, Ordering::Relaxed);
+        if let Some(answers) = &answer {
+            let n = skipped_answers(answers);
+            if n != 0 {
+                let _ = atx.unbounded_send(Ev::Skipped(n));
+            }
+        }
         answer
     }));
     let htx = tx.clone();
@@ -867,6 +894,7 @@ fn start_tracked(
     cx.spawn(async move |cx| {
         let mut ended = false;
         let mut ok = false;
+        let mut skipped = 0;
         while let Some(first) = rx.next().await {
             let mut evs = vec![first];
             while let Ok(e) = rx.try_recv() {
@@ -887,6 +915,7 @@ fn start_tracked(
                                 op.question = Some(Question { count: list.len(), list: list.clone(), reply: reply.clone() });
                                 asks.push((list, reply));
                             }
+                            Ev::Skipped(n) => skipped += n,
                             Ev::Title(title) => op.title = title,
                             Ev::InUse(items, held, reply) => {
                                 op.current = Some(t!("Kullanımda").to_string());
@@ -912,11 +941,7 @@ fn start_tracked(
                                 op.ended = Some(Instant::now());
                                 op.question = None;
                                 ok = matches!(r, Ok(true));
-                                op.phase = match r {
-                                    Ok(true) => OpPhase::Done,
-                                    Ok(false) => OpPhase::Cancelled,
-                                    Err(e) => OpPhase::Failed(e),
-                                };
+                                op.phase = finished_phase(r, skipped);
                                 op.done = op.total;
                             }
                         }
@@ -3222,6 +3247,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
             Some(end) => completed_in(end.duration_since(op.started).as_millis() as u64),
             None => t!("Tamamlandı").to_string(),
         }, p.accent, L::CircleCheck),
+        OpPhase::WithSkips(n) => (skipped_text(*n), p.text_secondary, L::CircleSlash),
         OpPhase::Cancelled => (t!("İptal edildi").to_string(), p.text_secondary, L::CircleSlash),
         OpPhase::Failed(e) => (format!("{} {}", t!("Hata:"), crate::i18n::td(e)), p.danger, L::CircleAlert),
     };
@@ -3929,6 +3955,27 @@ mod tests {
         let v = asking.view();
         assert_eq!(v.question, None);
         assert!(!v.brief.asking);
+    }
+
+    #[test]
+    fn a_skipped_conflict_is_reported_even_when_the_copy_returns_ok() {
+        let n = super::skipped_answers(&[Resolve::Skip]);
+        let mut skipped = op(1, "copy", super::finished_phase(Ok(true), n), 0, 1);
+        skipped.started = ago(10_000);
+        skipped.ended = Some(ago(1000));
+        assert!(matches!(skipped.phase, OpPhase::WithSkips(1)));
+        assert_eq!(skipped.view().stage, Stage::Result(xfer::Outcome::WithSkips(1)));
+        skipped.ended = Some(ago(5000));
+        assert_eq!(skipped.view().stage, Stage::Hidden);
+    }
+
+    #[test]
+    fn only_explicit_skips_count_and_they_do_not_hide_a_failure_or_cancellation() {
+        let n = super::skipped_answers(&[Resolve::Replace, Resolve::Skip, Resolve::KeepBoth, Resolve::As("new".into()), Resolve::Skip]);
+        assert!(matches!(super::finished_phase(Ok(true), n), OpPhase::WithSkips(2)));
+        assert!(matches!(super::finished_phase(Ok(true), 0), OpPhase::Done));
+        assert!(matches!(super::finished_phase(Ok(false), n), OpPhase::Cancelled));
+        assert!(matches!(super::finished_phase(Err("disk full".into()), n), OpPhase::Failed(e) if e == "disk full"));
     }
 
     #[test]
