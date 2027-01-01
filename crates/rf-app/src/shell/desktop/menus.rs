@@ -149,11 +149,24 @@ const DESKTOP_MENU_FERRY: u32 = 6;
 const DESKTOP_MENU_FERRY_BASE: u32 = 10_000;
 /// The rows of the classic menu's View and Sort by: this plus the row's place in `classic_subs`' list.
 const DESKTOP_MENU_LAYOUT: u32 = 100;
+const PICTURE_SCALES: [u8; 11] = [50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150];
+
+/// Show the largest picture that fits just once, including a saved in-between size from another monitor.
+fn picture_scales(max_percent: u8, saved_percent: u8) -> Vec<u8> {
+    let max = max_percent.clamp(50, 150);
+    let mut scales: Vec<u8> = PICTURE_SCALES.iter().copied().filter(|s| *s < max).collect();
+    scales.push(saved_percent.clamp(50, max));
+    scales.push(max);
+    scales.sort_unstable();
+    scales.dedup();
+    scales
+}
 
 /// What a row of the classic menu's View or Sort by does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum LayoutCmd {
     Size(IconSize),
+    PictureScale(u8),
     Room(Room),
     AutoArrange(bool),
     Align(bool),
@@ -164,6 +177,8 @@ enum LayoutCmd {
 /// How the desktop is laid out now: what the marks in View and Sort by stand on.
 struct LayoutNow {
     size: IconSize,
+    scale: u8,
+    picture_max: u8,
     room: Room,
     sort: SortName,
     descending: bool,
@@ -189,6 +204,10 @@ fn classic_subs(ctx: &BgCtx, now: &LayoutNow) -> (Vec<ExtraSub>, Vec<LayoutCmd>)
             Row::Sep | Row::More => SubRow::Separator,
             Row::Cmd(cmd, enabled) => match cmd {
                 ViewCmd::Size(s) => row(format!("{}\t{}", size_label(s), size_hint(s)), LayoutCmd::Size(s), enabled, dot(now.size == s)),
+                ViewCmd::PictureScale => SubRow::Sub(ExtraSub {
+                    label: t!("Simge görseli ölçeği").into(),
+                    rows: picture_scales(now.picture_max, now.scale).into_iter().map(|s| row(format!("{s}%"), LayoutCmd::PictureScale(s), enabled, dot(now.scale.min(now.picture_max) == s))).collect(),
+                }),
                 ViewCmd::Spacing => SubRow::Sub(ExtraSub {
                     label: t!("Simge aralığı").into(),
                     rows: Room::ALL.iter().map(|&r| row(room_label(r).into(), LayoutCmd::Room(r), enabled, dot(now.room == r))).collect(),
@@ -217,6 +236,7 @@ impl DesktopView {
     fn run_layout(&mut self, cmd: LayoutCmd, cx: &mut Context<Self>) {
         match cmd {
             LayoutCmd::Size(s) => self.set_icon_size(s, cx),
+            LayoutCmd::PictureScale(s) => self.set_picture_scale(s, cx),
             LayoutCmd::Room(r) => self.set_room(r, cx),
             LayoutCmd::AutoArrange(on) => self.set_auto_arrange_mode(on, cx),
             LayoutCmd::Align(on) => self.set_align(on, cx),
@@ -417,10 +437,14 @@ impl DesktopView {
     fn open_background_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
         let read_only = self.read_only();
-        let (size, room, sort, align, auto) = {
+        let (size, scale, room, sort, align, auto) = {
             let st = self.store.get();
-            (st.icon_size_step(), st.room, st.sort, st.align_to_grid, st.auto_arrange)
+            (st.icon_size_step(), st.picture_percent(), st.room, st.sort, st.align_to_grid, st.auto_arrange)
         };
+        // Only offer one choice for the largest picture that fits the existing tile without moving the name.
+        let picture_max = self.tl.filter(|tl| tl.icon > 0).map_or(150, |tl| {
+            ((tl.tile_w.min(tl.label_top()) * 100 + tl.icon / 2) / tl.icon).clamp(50, 150) as u8
+        });
         let (undo, redo) = crate::undo::next_labels();
         let ctx = BgCtx {
             read_only,
@@ -450,7 +474,7 @@ impl DesktopView {
                     ExtraItem { id: DESKTOP_MENU_PERSONALIZE, label: t!("Kişiselleştir").into(), enabled: true },
                     ExtraItem { id: DESKTOP_MENU_OPEN_IN_RF, label: t!("rustyfiles'ta aç").into(), enabled: true },
                 ];
-                let (subs, does) = classic_subs(&ctx, &LayoutNow { size, room, sort: sort.key, descending: sort.descending, align, auto, shown });
+                let (subs, does) = classic_subs(&ctx, &LayoutNow { size, scale, picture_max, room, sort: sort.key, descending: sort.descending, align, auto, shown });
                 let hidden = crate::ctx_menu::native_hidden_filter(menu_set, &[], &dir);
                 let (tx, rx) = oneshot::channel();
                 rf_win::sta::run_menu(move |owner| {
@@ -492,6 +516,9 @@ impl DesktopView {
                 Row::Sep | Row::More => Item::Separator,
                 Row::Cmd(cmd, enabled) => match cmd {
                     ViewCmd::Size(s) => Item::action(size_label(s), dot(size == s), act(&me, move |v, _, cx| v.set_icon_size(s, cx))).hint(size_hint(s)),
+                    ViewCmd::PictureScale => Item::sub(t!("Simge görseli ölçeği"), MenuIcon::None, picture_scales(picture_max, scale).into_iter().map(|s| {
+                        Item::action(format!("{s}%"), dot(scale.min(picture_max) == s), act(&me, move |v, _, cx| v.set_picture_scale(s, cx)))
+                    }).collect()),
                     ViewCmd::Spacing => Item::sub(t!("Simge aralığı"), MenuIcon::None, room_items.clone()),
                     ViewCmd::AutoArrange => Item::action(t!("Simgeleri otomatik düzenle"), MenuIcon::None, act(&me, move |v, _, cx| v.set_auto_arrange_mode(!auto, cx))).checked(auto),
                     ViewCmd::AlignToGrid => Item::action(t!("Simgeleri kılavuz çizgisine hizala"), MenuIcon::None, act(&me, move |v, _, cx| v.set_align(!align, cx))).checked(align),
@@ -777,7 +804,7 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: it brings gpui's own `test`)
-    use super::{BgCtx, DESKTOP_MENU_LAYOUT, IconSize, LayoutCmd, LayoutNow, Room, SortName, SubMark, SubRow, classic_subs, should_use_classic};
+    use super::{BgCtx, DESKTOP_MENU_LAYOUT, IconSize, LayoutCmd, LayoutNow, PICTURE_SCALES, Room, SortName, SubMark, SubRow, classic_subs, picture_scales, should_use_classic};
 
     #[test]
     fn classic_menu_setting_matrix() {
@@ -791,11 +818,21 @@ mod tests {
         assert!(should_use_classic(true, true, true));
     }
 
+    #[test]
+    fn picture_scales_show_the_largest_size_only_once() {
+        let normal = vec![50, 60, 70, 80, 90, 100, 110, 117];
+        assert_eq!(picture_scales(117, 100), normal);
+        assert_eq!(picture_scales(117, 150), normal, "a previously saved larger scale selects the same largest picture");
+        assert_eq!(picture_scales(117, 115), vec![50, 60, 70, 80, 90, 100, 110, 115, 117]);
+        assert_eq!(picture_scales(120, 120), vec![50, 60, 70, 80, 90, 100, 110, 120]);
+        assert_eq!(picture_scales(150, 150), PICTURE_SCALES);
+    }
+
     /// A Discord report, 2026-12-26: Windows' own menu on our desktop has View and Sort by, with the marks where they belong.
     #[test]
     fn the_classic_menu_has_view_and_sort_by() {
         let ctx = |hide_sort| BgCtx { hide_sort, ..Default::default() };
-        let now = LayoutNow { size: IconSize::Medium, room: Room::Normal, sort: SortName::Size, descending: true, align: true, auto: false, shown: true };
+        let now = LayoutNow { size: IconSize::Medium, scale: 100, picture_max: 117, room: Room::Normal, sort: SortName::Size, descending: true, align: true, auto: false, shown: true };
         let (subs, does) = classic_subs(&ctx(false), &now);
         assert_eq!(subs.len(), 2);
         fn flat<'a>(rows: &'a [SubRow], out: &mut Vec<(u32, &'a str, SubMark)>) {
@@ -811,9 +848,11 @@ mod tests {
         subs.iter().for_each(|s| flat(&s.rows, &mut rows));
         assert_eq!(rows.len(), does.len());
         assert!(rows.iter().enumerate().all(|(i, r)| r.0 == DESKTOP_MENU_LAYOUT + i as u32), "a row's id is its place in the list");
+        assert_eq!(rows.iter().filter(|r| r.1 == "117%").count(), 1, "the largest picture that fits is offered once");
+        assert!(!rows.iter().any(|r| r.1 == "120%" || r.1 == "150%"), "no choices beyond the visible limit");
         let marked: Vec<LayoutCmd> = rows.iter().zip(&does).filter(|(r, _)| r.2 != SubMark::None).map(|(_, d)| *d).collect();
         use LayoutCmd as C;
-        assert_eq!(marked, [C::Size(IconSize::Medium), C::Room(Room::Normal), C::Align(false), C::ShowIcons(false), C::Sort(SortName::Size)]);
+        assert_eq!(marked, [C::Size(IconSize::Medium), C::PictureScale(100), C::Room(Room::Normal), C::Align(false), C::ShowIcons(false), C::Sort(SortName::Size)]);
         assert!(rows.last().is_some_and(|r| r.2 == SubMark::None) && rows.iter().any(|r| r.1.ends_with("\t\u{2193}")), "the way the order runs");
         assert_eq!(classic_subs(&ctx(true), &now).0.len(), 1, "Sort by hidden in Settings");
     }

@@ -74,6 +74,23 @@ impl TileLayout {
         (self.tile_w.saturating_sub(self.icon) / 2, self.top)
     }
 
+    /// The picture alone may grow into spare space above/below it, never over the label or outside the tile.
+    /// Its requested size is limited by the space available in the existing cell.
+    pub(super) fn picture_rect(&self, bounds: &TileBounds, percent: u8) -> Rect {
+        let (top, bottom) = if bounds.label_y < bounds.icon_y {
+            (bounds.icon_y.saturating_sub(self.gap), bounds.rect.height().max(0) as u32)
+        } else {
+            (0, bounds.label_y)
+        };
+        let side = scaled(self.icon, u32::from(percent.clamp(50, 150)))
+            .min(self.tile_w).min(bottom.saturating_sub(top));
+        let x = self.tile_w.saturating_sub(side) / 2;
+        let max_y = bottom.saturating_sub(side).max(top);
+        let y = (i64::from(bounds.icon_y) + (i64::from(self.icon) - i64::from(side)).div_euclid(2))
+            .clamp(i64::from(top), i64::from(max_y)) as i32;
+        Rect::from_size(x as i32, y, side, side)
+    }
+
     /// Where the label's first line begins, from the tile's top.
     pub fn label_top(&self) -> u32 {
         self.top + self.icon + self.gap
@@ -164,6 +181,37 @@ mod tests {
         // a nonsense scale and a metrics of zero do not panic
         let z = TileLayout::new(GridMetrics { icon_px: 0, pitch_x: 0, pitch_y: 0 }, 0);
         assert_eq!((z.tile_w, z.text_w()), (0, 0));
+    }
+
+    #[test]
+    fn the_picture_scales_without_moving_the_label_or_leaving_its_space() {
+        for size in IconSize::ALL {
+            for dpi in [100, 125, 150, 200] {
+                let tl = TileLayout::new(metrics(size, dpi), dpi);
+                let cell = Rect::from_size(120, 700, tl.tile_w, tl.pitch_y);
+                let normal = tl.bounds(cell, 2, Rect::new(0, 0, 1920, 1080));
+                let above = tl.bounds(cell, 8, Rect::new(0, 0, 1920, normal.rect.bottom));
+                for b in [normal, above] {
+                    let base = tl.picture_rect(&b, 100);
+                    assert_eq!(base, Rect::from_size(tl.icon_at().0 as i32, b.icon_y as i32, tl.icon, tl.icon));
+                    let small = tl.picture_rect(&b, 50);
+                    assert_eq!(small.width() as u32, scaled(tl.icon, 50));
+                    let large = tl.picture_rect(&b, 150);
+                    assert!(large.width() > base.width(), "{size:?} {dpi}");
+                    for percent in (50..=150).step_by(10) {
+                        let p = tl.picture_rect(&b, percent);
+                        assert!(p.left >= 0 && p.right <= tl.tile_w as i32);
+                        assert!(p.top >= 0 && p.bottom <= b.rect.height());
+                        assert!((p.left + p.right - tl.tile_w as i32).abs() <= 1);
+                        if b.label_y < b.icon_y {
+                            assert!(p.top >= (b.icon_y - tl.gap) as i32);
+                        } else {
+                            assert!(p.bottom <= b.label_y as i32);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

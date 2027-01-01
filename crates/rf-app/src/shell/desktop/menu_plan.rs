@@ -305,6 +305,7 @@ pub fn paste_enabled(ctx: &BgCtx) -> bool {
 pub enum ViewCmd {
     /// One of the three sizes; the chosen one is marked with a dot.
     Size(IconSize),
+    PictureScale,
     /// "Simge aralığı": how much room is between the icons, one of `Room::ALL` in a menu of its own (issue 4108).
     Spacing,
     AutoArrange,
@@ -321,7 +322,7 @@ pub fn view_menu(ctx: &BgCtx) -> Vec<Row<ViewCmd>> {
     join(vec![
         vec![Row::Cmd(Size(IconSize::Large), true), Row::Cmd(Size(IconSize::Medium), true), Row::Cmd(Size(IconSize::Small), true)],
         // (the arrangement is our own layout file: allowed in the protected preview, like moving an icon)
-        vec![Row::Cmd(Spacing, true), Row::Cmd(AutoArrange, true), Row::Cmd(AlignToGrid, true)],
+        vec![Row::Cmd(PictureScale, true), Row::Cmd(Spacing, true), Row::Cmd(AutoArrange, true), Row::Cmd(AlignToGrid, true)],
         vec![Row::Cmd(ShowIcons, !ctx.icons_forced_hidden)],
     ])
 }
@@ -749,6 +750,7 @@ mod tests {
                 Row::Cmd(Size(IconSize::Medium), true),
                 Row::Cmd(Size(IconSize::Small), true),
                 Row::Sep,
+                Row::Cmd(PictureScale, true),
                 Row::Cmd(Spacing, true),
                 Row::Cmd(AutoArrange, true),
                 Row::Cmd(AlignToGrid, true),

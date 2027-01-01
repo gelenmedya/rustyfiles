@@ -815,6 +815,14 @@ impl DesktopView {
         self.refresh_peers(cx);
     }
 
+    pub(super) fn set_picture_scale(&mut self, percent: u8, cx: &mut Context<Self>) {
+        self.touch_layout();
+        self.store.edit().set_picture_percent(percent);
+        self.schedule_save(cx);
+        self.repaint_peers(cx);
+        cx.notify();
+    }
+
     pub(super) fn set_room(&mut self, room: rf_core::desktop::grid::Room, cx: &mut Context<Self>) {
         self.touch_layout();
         self.store.edit().set_room(room);

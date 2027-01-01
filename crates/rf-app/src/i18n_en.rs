@@ -3357,6 +3357,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Büyük simgeler", "Large icons"),
     ("Orta boyutlu simgeler", "Medium icons"),
     ("Küçük simgeler", "Small icons"),
+    ("Simge görseli ölçeği", "Icon image scale"),
     ("Simge aralığı", "Icon spacing"),
     ("Dar", "Narrow"),
     ("Geniş", "Wide"),

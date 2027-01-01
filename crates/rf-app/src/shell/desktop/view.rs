@@ -351,7 +351,7 @@ struct Frame {
     /// Font size of the labels in logical pixels.
     font: f32,
     family: SharedString,
-    icon_px: u32,
+    picture_percent: u8,
     /// The names without the extra room (`crowded_names`).
     crowded: BTreeSet<ItemId>,
 }
@@ -792,6 +792,12 @@ impl DesktopView {
     pub(super) fn refresh_peers(&self, cx: &mut Context<Self>) {
         let (me, peers) = (cx.entity_id(), self.peers.clone());
         peers.for_others(me, cx, |v, cx| v.recompute(cx));
+    }
+
+    /// Only the picture changed; the other monitors need to draw again, not resolve their layouts.
+    pub(super) fn repaint_peers(&self, cx: &mut Context<Self>) {
+        let (me, peers) = (cx.entity_id(), self.peers.clone());
+        peers.for_others(me, cx, |_, cx| cx.notify());
     }
 
     pub(super) fn read_only(&self) -> bool {
@@ -1289,7 +1295,7 @@ impl DesktopView {
 
     /// The picture of a plain folder, or of a shortcut to one, as HyperGlass, when the setting asks for it: `None` = this item is not drawn as glass, `Some(None)` = its
     /// glass is being made. `at`: the icon's place on the canvas.
-    fn glass_for(&mut self, it: &DesktopItem, at: (i32, i32), frame: &Frame, cx: &mut Context<Self>) -> Option<Option<Arc<RenderImage>>> {
+    fn glass_for(&mut self, it: &DesktopItem, at: (i32, i32), icon_px: u32, frame: &Frame, cx: &mut Context<Self>) -> Option<Option<Arc<RenderImage>>> {
         let link = !it.is_dir && std::path::Path::new(&it.name).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
         if !(it.is_dir || link) || it.is_virtual() || !cx.global::<crate::settings::Settings>().hyperglass_icons {
             return None;
@@ -1302,8 +1308,8 @@ impl DesktopView {
             return None;
         }
         let now = self.halo_frame;
-        let count = if frame.folder_thumbs && !it.cloud_placeholder { glass_icon::Shape::papers(frame.icon_px, self.map.window_scale) } else { 0 };
-        let of = InsideOf { link, modified_ms: it.modified_ms, count, side: frame.icon_px, refreshed: rf_win::thumbs::picture_generation(&dir, &it.name), path };
+        let count = if frame.folder_thumbs && !it.cloud_placeholder { glass_icon::Shape::papers(icon_px, self.map.window_scale) } else { 0 };
+        let of = InsideOf { link, modified_ms: it.modified_ms, count, side: icon_px, refreshed: rf_win::thumbs::picture_generation(&dir, &it.name), path };
         let inside = match self.glass_inside.entry(it.id.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -1335,7 +1341,7 @@ impl DesktopView {
             wall: wall.and_then(|w| w.0),
             colour: wall.filter(|w| w.0.is_none()).map(|w| w.1),
             at: (on_picture(at.0), on_picture(at.1)),
-            side: frame.icon_px,
+            side: icon_px,
             inside: reading,
         };
         let icon = self.glass.entry(it.id.clone()).or_insert_with(|| GlassIcon { have: None, asked: GlassPlace { side: 0, ..place.clone() }, seen: now });
@@ -1476,9 +1482,8 @@ impl DesktopView {
         line.child(one().left(px(0.)).top(px(0.)).text_color(white(label_shadow::TEXT_ALPHA)))
     }
 
-    fn icon_for(&mut self, it: &DesktopItem, frame: &Frame, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    fn icon_for(&mut self, it: &DesktopItem, picture_side: u32, px: u32, frame: &Frame, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let b = self.backend.clone()?;
-        let px = frame.icon_px;
         match it.origin {
             Origin::Virtual(k) => {
                 // The Recycle Bin has a picture for full and one for empty: the state is part of the key, so the shell is asked again
@@ -1501,7 +1506,7 @@ impl DesktopView {
                 self.images.update(cx, |c, cx| {
                     if thumbs && !it.cloud_placeholder {
                         // Even a small preview shows the same folder pictures. Fit the shell's answer on the worker.
-                        c.thumbnail_fit(&dir, &e, frame.tl.icon, px, cx)
+                        c.thumbnail_fit(&dir, &e, picture_side, px, cx)
                     } else {
                         // The list's 32 px icon was stretched even at 100 % (a medium desktop icon is 48 px).
                         c.icon_sized(&dir, &e, px, cx)
@@ -1553,14 +1558,17 @@ impl DesktopView {
         let previous = self.label_layout.insert(it.id.clone(), LabelLayout { hit: bounds.hit, area });
         let r = bounds.rect.offset(shift.0, shift.1);
         let (x, y, w, h) = self.map.rect(r);
-        let (icon_x, icon_y) = (tl.icon_at().0, bounds.icon_y);
-        let icon_l = frame.icon_px as f32 / self.map.window_scale;
+        let picture = tl.picture_rect(&bounds, frame.picture_percent);
+        let (icon_x, icon_y) = (picture.left, picture.top);
+        let picture_side = picture.width().max(1) as u32;
+        let icon_px = self.map.picture_px(picture_side);
+        let icon_l = icon_px as f32 / self.map.window_scale;
 
-        let glass = self.glass_for(it, (bounds.rect.left + icon_x as i32, bounds.rect.top + icon_y as i32), frame, cx);
+        let glass = self.glass_for(it, (bounds.rect.left + icon_x, bounds.rect.top + icon_y), icon_px, frame, cx);
         let waits_for_glass = matches!(glass, Some(None));
         let image = match glass {
             Some(image) => image,
-            None => self.icon_for(it, frame, cx),
+            None => self.icon_for(it, picture_side, icon_px, frame, cx),
         };
         if let (true, Some(im)) = (ghost, &image) {
             // (a one-line name may stand out on both sides, as `one_line_w` lets it)
@@ -1574,8 +1582,8 @@ impl DesktopView {
             };
             self.drag_icons.push(super::drag_picture::Shown {
                 image: im.clone(),
-                at: (bounds.rect.left + icon_x as i32, bounds.rect.top + icon_y as i32),
-                side: frame.icon_px,
+                at: (bounds.rect.left + icon_x, bounds.rect.top + icon_y),
+                side: icon_px,
                 name,
             });
         }
@@ -1902,7 +1910,8 @@ impl Render for DesktopView {
                 let family = cx.global::<crate::settings::InterfaceFont>().0.clone();
                 let drop_y = label_shadow::drop_offset(b.label_shadow, self.map.window_scale);
                 let work = b.specs.get(b.canvas).map_or(Rect::from_size(0, 0, canvas_px.w, canvas_px.h), |s| s.work);
-                Some(Frame { p, tl, work, show_ext, thumbs, folder_thumbs, drop_y, font: self.map.len(tl.font as f32), family, icon_px: self.map.picture_px(tl.icon), crowded: BTreeSet::new() })
+                let picture_percent = self.store.get().picture_percent();
+                Some(Frame { p, tl, work, show_ext, thumbs, folder_thumbs, drop_y, font: self.map.len(tl.font as f32), family, picture_percent, crowded: BTreeSet::new() })
             }
             _ => None,
         };

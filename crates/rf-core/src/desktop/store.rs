@@ -176,6 +176,8 @@ pub struct Store {
     /// More or less room between the icons than that spacing has (issue 4108).
     #[serde(default, skip_serializing_if = "Room::is_normal")]
     pub room: Room,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) picture_percent: Option<u8>,
     /// monitor device path -> "WxH@pct" -> that layout
     #[serde(default)]
     pub layouts: BTreeMap<String, BTreeMap<String, MonitorLayout>>,
@@ -198,6 +200,7 @@ impl Default for Store {
             imported_from_explorer: false,
             spacing: None,
             room: Room::default(),
+            picture_percent: None,
             layouts: BTreeMap::new(),
             dirty: false,
             blocked: None,
@@ -206,6 +209,17 @@ impl Default for Store {
 }
 
 impl Store {
+    pub fn picture_percent(&self) -> u8 {
+        self.picture_percent.unwrap_or(100).clamp(50, 150)
+    }
+
+    pub fn set_picture_percent(&mut self, percent: u8) {
+        if percent != self.picture_percent() && (50..=150).contains(&percent) {
+            self.picture_percent = (percent != 100).then_some(percent);
+            self.mark();
+        }
+    }
+
     pub fn icon_size_step(&self) -> IconSize {
         IconSize::from_px(self.icon_size)
     }
@@ -496,6 +510,27 @@ mod tests {
         assert!(text(&s).contains("\"room\":\"extra_wide\""));
         assert_eq!(serde_json::from_str::<Store>(&text(&s)).unwrap().room, Room::ExtraWide);
         assert_eq!(serde_json::from_str::<Store>("{\"version\":1}").unwrap().room, Room::Normal, "a file from before it");
+    }
+
+    #[test]
+    fn changing_the_picture_keeps_the_grid_and_free_positions() {
+        for align in [false, true] {
+            let mut s = Store { align_to_grid: align, clock: 1, ..Store::default() };
+            let mut l = MonitorLayout::default();
+            l.items.insert("u:a".into(), Slot { col: 1, row: 2, dx: 7, dy: -3, at: 1 });
+            s.layouts.entry("m".into()).or_default().insert("1920x1080@150".into(), l);
+            let layouts = serde_json::to_value(&s.layouts).unwrap();
+            let before = [100, 125, 150, 200].map(|dpi| s.metrics_at(dpi));
+            for percent in [50, 75, 110, 150, 90, 100] {
+                s.set_picture_percent(percent);
+                assert_eq!([100, 125, 150, 200].map(|dpi| s.metrics_at(dpi)), before);
+                assert_eq!(serde_json::to_value(&s.layouts).unwrap(), layouts);
+                assert_eq!(s.clock, 1);
+                let saved = serde_json::to_string(&s).unwrap();
+                assert_eq!(serde_json::from_str::<Store>(&saved).unwrap().picture_percent(), percent);
+            }
+            assert!(!serde_json::to_string(&s).unwrap().contains("picture_percent"));
+        }
     }
 
     #[test]
