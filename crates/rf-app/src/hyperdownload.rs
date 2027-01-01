@@ -43,7 +43,8 @@ pub fn register_host() {
 /// the rustyfiles that shows them.
 fn host_file(settings: &crate::settings::Settings, data: &Path, me: Option<&Path>) -> Value {
     let downloads = download_folder(settings).unwrap_or_else(|| data.to_path_buf());
-    json!({ "data": data, "downloads": downloads, "rustyfiles": me })
+    // (askFirst: a web download from a browser waits until rustyfiles has looked where it goes, see `before_start`)
+    json!({ "data": data, "downloads": downloads, "rustyfiles": me, "askFirst": settings.hd_ask_existing || !settings.hd_categories.is_empty() })
 }
 
 /// [`register_host`] with the settings as they are NOW.
@@ -546,6 +547,135 @@ fn ask_files(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, rep
     }
 }
 
+/// What to do about a file that has the name of the one to download.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Taken {
+    Replace,
+    KeepBoth,
+    Cancel,
+}
+
+/// The question about the file `there`, for a main window; the answer goes back to the download's thread.
+struct AskTaken {
+    there: PathBuf,
+    /// The new file's size, when the server said it.
+    size: u64,
+    reply: std::sync::mpsc::Sender<Taken>,
+}
+
+/// Shows the question once no other dialog is up (showing it would put that one away unanswered). Closed without an answer it is
+/// "cancel"; without a main window both files are kept.
+async fn ask_taken(q: AskTaken, cx: &mut gpui::AsyncApp) {
+    use crate::prompt::{Button, Kind};
+    while cx.update(|cx| crate::prompt::is_open(cx)) {
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+    }
+    let old = std::fs::symlink_metadata(&q.there).map(|m| m.len()).unwrap_or(0);
+    cx.update(|cx| {
+        let mains = crate::workspace::main_windows(cx);
+        let win = cx.active_window().filter(|w| mains.iter().any(|m| m.window_id() == w.window_id())).or_else(|| mains.first().copied());
+        let Some(win) = win else {
+            let _ = q.reply.send(Taken::KeepBoth);
+            return;
+        };
+        let mut text = format!("{}\n{}: {}", q.there.display(), crate::t!("Var olan"), rf_core::format::size(old));
+        if q.size > 0 {
+            text.push_str(&format!("\n{}: {}", crate::t!("Yeni"), rf_core::format::size(q.size)));
+        }
+        let answer = |label: &'static str, kind: Kind, taken: Taken| {
+            let reply = q.reply.clone();
+            Button::new(label, kind, move |_, _, _| {
+                let _ = reply.send(taken);
+                Ok(())
+            })
+        };
+        let buttons = vec![
+            answer(crate::t!("İkisini de tut"), Kind::Primary, Taken::KeepBoth),
+            answer(crate::t!("Değiştir"), Kind::Normal, Taken::Replace),
+            answer(crate::t!("İptal"), Kind::Normal, Taken::Cancel),
+        ];
+        let _ = win.update(cx, |_, window, cx| crate::prompt::show(crate::t!("Bu klasörde aynı adlı bir dosya var"), Some(text), None, buttons, window, cx));
+    });
+}
+
+/// Looks at a web download that was added paused before it starts, and starts it. `Ok(false)`: the user cancelled it. `ours`: it was
+/// added here, so when the add-on does not know the wait (an older one, or a download that goes on with an unfinished file) it is
+/// started here all the same, and one the user paused in the browser stays paused. Blocking.
+fn before_start(rpc: &Rpc, gid: &str, ours: bool, categories: &[crate::settings::HdCategory], ask: Option<&futures::channel::mpsc::UnboundedSender<AskTaken>>, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+    let v = rpc.call("aria2.tellStatus", vec![json!(gid)])?;
+    let waits = v["status"] == "paused" && v["hdAwaitingDir"] == true;
+    if waits && (ask.is_some() || !categories.is_empty()) {
+        // (the server says the name and the size; without an answer the link's own name is all there is, and nothing is asked)
+        let v = rpc.call("hd.probe", vec![json!(gid)]).unwrap_or(v);
+        let mut there = v.pointer("/files/0/path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from);
+        let text = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or_default();
+        let link = text("/files/0/uris/0/uri");
+        let name = there.as_ref().and_then(|p| p.file_name()).map_or_else(|| label_of(link), |n| n.to_string_lossy().into_owned());
+        if let Some(folder) = crate::hd_categories::folder_for(categories, &name, &[link, text("/hdReferer")]) {
+            match rpc.call("aria2.changeOption", vec![json!(gid), json!({ "dir": folder.display().to_string() })]) {
+                Ok(_) => there = there.map(|p| folder.join(p.file_name().unwrap_or_default())),
+                // (a drive that is not there: it goes to the usual folder rather than nowhere)
+                Err(e) => log::warn!("hyperdownload: {}: {e}", folder.display()),
+            }
+        }
+        if let Some(ask) = ask
+            && let Some(there) = there.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())) {
+            let (reply, answer) = std::sync::mpsc::channel();
+            let size = v["totalLength"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let asked = ask.unbounded_send(AskTaken { there: there.clone(), size, reply }).is_ok();
+            let taken = loop {
+                match answer.recv_timeout(Duration::from_millis(300)) {
+                    Ok(taken) => break taken,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if asked && !cancelled() => {}
+                    Err(_) => break Taken::Cancel,
+                }
+            };
+            match taken {
+                Taken::Cancel => {
+                    let _ = rpc.call("aria2.remove", vec![json!(gid)]);
+                    let _ = rpc.call("aria2.removeDownloadResult", vec![json!(gid)]);
+                    return Ok(false);
+                }
+                // (when the bin does not take it, it stays and the new one gets a number: nothing is lost)
+                Taken::Replace => {
+                    if let Err(e) = to_the_bin(&there) {
+                        log::warn!("{}: {e}", there.display());
+                    }
+                }
+                Taken::KeepBoth => {}
+            }
+        }
+    }
+    if waits || (ours && v_is_paused(rpc, gid)) {
+        rpc.call("aria2.unpause", vec![json!(gid)])?;
+    }
+    Ok(true)
+}
+
+fn v_is_paused(rpc: &Rpc, gid: &str) -> bool {
+    rpc.call("aria2.tellStatus", vec![json!(gid)]).is_ok_and(|v| v["status"] == "paused")
+}
+
+/// Sends one file to the Recycle Bin. Blocking.
+fn to_the_bin(p: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // (hyperdownload's folder may be written with `/`, and the bin's record must name the place as Windows writes it)
+        let p = PathBuf::from(p.to_string_lossy().replace('/', "\\"));
+        let tracker = Arc::new(rf_win::fileops::Tracker::new(Box::new(|_, _, _| {}), Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        let left = rf_win::fastrecycle::recycle(std::slice::from_ref(&p), &tracker);
+        if !left.is_empty() {
+            rf_win::fileops::delete_tracked(&left, false, tracker).map_err(|e| format!("{e:#}"))?;
+        }
+        if std::fs::symlink_metadata(&p).is_err() { Ok(()) } else { Err("the Recycle Bin did not take it".into()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        Err("no Recycle Bin".into())
+    }
+}
+
 /// What is downloaded: a link (http, https, magnet) or a `.torrent` file.
 #[derive(Clone, Debug)]
 pub enum Source {
@@ -663,7 +793,20 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
     .detach();
     let card_of_thread = card.clone();
     // (read here, on the interface thread: the download's own thread has no settings of its own)
-    let notices = cx.global::<crate::settings::Settings>().hd_torrent_notices;
+    let (notices, ask_existing, categories) = {
+        let s = cx.global::<crate::settings::Settings>();
+        // (a link pasted into a folder goes to that folder)
+        let usual = download_folder(s).is_some_and(|d| d == dir);
+        (s.hd_torrent_notices, s.hd_ask_existing, if usual { s.hd_categories.clone() } else { Vec::new() })
+    };
+    let (taken_tx, mut taken_rx) = futures::channel::mpsc::unbounded::<AskTaken>();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt;
+        while let Some(q) = taken_rx.next().await {
+            ask_taken(q, cx).await;
+        }
+    })
+    .detach();
     let id = crate::status_center::start_with_id(
         cx,
         title,
@@ -674,7 +817,11 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
                 Err(Unavailable::NotInstalled) => anyhow::bail!("{}", crate::t!("hyperdownload kurulu değil: Ayarlar › Eklentiler'den kurabilirsiniz")),
                 Err(Unavailable::NoAnswer(e)) => anyhow::bail!("{e}"),
             };
-            let options = json!({ "dir": dir.display().to_string() });
+            let mut options = json!({ "dir": dir.display().to_string() });
+            let looks_first = (ask_existing || !categories.is_empty()) && matches!(&source, Source::Link(u) if u.starts_with("http://") || u.starts_with("https://"));
+            if looks_first {
+                (options["pause"], options["hd-ask-dir"]) = (json!("true"), json!("true"));
+            }
             let gid = match &source {
                 Source::Link(u) => rpc.call("aria2.addUri", vec![json!([u]), options]),
                 Source::TorrentFile(p) => {
@@ -685,6 +832,17 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui::App) {
             }
             .map_err(anyhow::Error::msg)?;
             let gid = gid.as_str().unwrap_or_default().to_string();
+            // (one from a browser may wait although the setting was switched off since: it is started then)
+            if looks_first || matches!(source, Source::Follow(_)) {
+                let stop = || t.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                match before_start(&rpc, &gid, looks_first, &categories, ask_existing.then_some(&taken_tx), &stop) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(false),
+                    Err(e) if is_forgotten(&e) => return Ok(false),
+                    Err(e) if looks_first => anyhow::bail!("{e}"),
+                    Err(e) => log::warn!("hyperdownload: {e}"),
+                }
+            }
             let mut paused = false;
             let mut last_status = String::new();
             let mut asked = false;
@@ -918,6 +1076,7 @@ mod tests {
         assert_eq!(host["downloads"], json!("chosen-folder"));
         assert_eq!(host["data"], json!("data-folder"));
         assert_eq!(host["rustyfiles"], json!("rustyfiles.exe"));
+        assert_eq!(host["askFirst"], json!(false));
         // none chosen: Windows' Downloads folder (or the data folder where Windows names none), never an empty text
         s.hd_downloads = "  ".into();
         let host = host_file(&s, data, None);

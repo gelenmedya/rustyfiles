@@ -847,6 +847,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("hd_own_window", Some(AddonHyperDownload), Top),
     p("hd_downloads_in_tab", Some(AddonHyperDownload), Top),
     p("hd_torrent_notices", Some(AddonHyperDownload), Top),
+    p("hd_ask_existing", Some(AddonHyperDownload), Top),
+    p("hd_categories", Some(AddonHyperDownload), Top),
     p("hd_pinned_top", Some(AddonHyperDownload), State),
     // 1.10 HyperTask
     p("dock_hypertask", Some(AddonHyperTask), Top),
@@ -1608,6 +1610,8 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("hd_own_window", "İndirilenler ayrı pencerede açılsın", Shown::Switch),
     ("hd_downloads_in_tab", "İndirilenler rustyfiles sekmesinde açılsın", Shown::Switch),
     ("hd_torrent_notices", "Torrent başlayınca ve bitince bildir", Shown::Switch),
+    ("hd_ask_existing", "İndirilen dosya zaten varsa sor", Shown::Switch),
+    ("hd_categories", "İndirme kategorileri", Shown::Name),
     ("hypertask_key", "Ctrl+Shift+Esc HyperTask'i açsın", Shown::Switch),
     ("hypersnip_snip", "Ekran alıntısını hypersnip alsın", Shown::Switch),
     ("hyperdrive_enabled", "hyperdrive hesaplarını göster", Shown::Switch),
@@ -2196,11 +2200,12 @@ pub(crate) mod tests {
     }
 
     /// The page code the labels were read from (`LABELS`), kept per file so tie rules never cross between pages.
-    fn page_sources() -> [&'static str; 11] {
+    fn page_sources() -> [&'static str; 12] {
         [
             include_str!("settings_view.rs"),
             include_str!("open_rules_page.rs"),
             include_str!("addons_page.rs"),
+            include_str!("hd_categories.rs"),
             include_str!("snip/mod.rs"),
             include_str!("thumb_cache.rs"),
             include_str!("ferry.rs"),
@@ -2223,7 +2228,7 @@ pub(crate) mod tests {
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
-        "dock_cc_hidden",
+        "dock_cc_hidden", "hd_categories",
     ];
 
     /// Issue 6082: a setting with a row on a page has a title, so the Changed list shows it as a row with a reset of its own and

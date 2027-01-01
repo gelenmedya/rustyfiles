@@ -603,7 +603,8 @@ impl DownloadsView {
     fn render_header_el(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let total: u64 = self.live.as_ref().map_or(0, |l| l.iter().map(|d| d.speed).sum());
         let add = crate::settings_view::button("dl-add", p, t!("Bağlantı ekle"), |window, cx| {
-            if let Some(dir) = dirs::download_dir() {
+            // (the folder chosen in Settings, as for a browser's download)
+            if let Some(dir) = crate::hyperdownload::download_folder(cx.global::<crate::settings::Settings>()) {
                 crate::hyperdownload::ask_link(dir, window, cx);
             }
         });

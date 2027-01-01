@@ -253,6 +253,18 @@ pub struct SidebarGroup {
     pub folded: bool,
 }
 
+/// A category of downloads (`Settings::hd_categories`): web downloads that fit it go to its folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HdCategory {
+    pub name: String,
+    pub folder: std::path::PathBuf,
+    /// File endings without the dot, in small letters.
+    pub endings: Vec<String>,
+    /// Sites ("example.com", its subdomains too).
+    pub sites: Vec<String>,
+}
+
 /// A project (`Settings::projects`): a set of pinned folders and folder groups under a name of its own. The open project's folders are
 /// in `Settings::pinned` and `Settings::sidebar_groups` meanwhile, and its lists here are empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2325,6 +2337,10 @@ pub struct Settings {
     /// A torrent that starts or finishes says so in a Windows notification, with Watch for a video and Show in folder when it is
     /// done (on: the owner asked for it, 2026-12-24, "torrent indirmesi başlayınca bir de bildirim versin, bitince vs.").
     pub hd_torrent_notices: bool,
+    /// Folders for downloads of a kind or from a site, the first that fits (none by default).
+    pub hd_categories: Vec<HdCategory>,
+    /// A web download whose file is already in its folder asks what to do instead of getting a number (off).
+    pub hd_ask_existing: bool,
     /// With a hyperdownload that has a window of its own: its sidebar row opens rustyfiles' Downloads page instead (off: the owner
     /// chose hyperdownload's own window, 2026-12-24; the page stays for whoever prefers it).
     pub hd_downloads_in_tab: bool,
@@ -3570,6 +3586,8 @@ impl Default for Settings {
             hd_pinned_top: false,
             hd_own_window: false,
             hd_torrent_notices: true,
+            hd_ask_existing: false,
+            hd_categories: Vec::new(),
             hd_downloads_in_tab: false,
             hyperdrive_enabled: false,
             hyperdrive_letters: Default::default(),
