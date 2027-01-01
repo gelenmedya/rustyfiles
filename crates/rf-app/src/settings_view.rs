@@ -9736,6 +9736,24 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::FilesCopy);
     out.push(section(p, t!("Kopyalama motoru")));
+    #[cfg(windows)]
+    out.push(card(
+        p,
+        L::Copy,
+        t!("Yapıştırırken ve sürüklerken kullanılacak program"),
+        Some(t!("Sürücüdeki dosyaları seçtiğiniz program kopyalar veya taşır. İlerlemeyi kendi penceresinde gösterir. Bu işlemler rustyfiles içinde geri alınamaz.")),
+        dropdown(
+            "copy-program",
+            p,
+            s.copy_program,
+            vec![
+                (crate::settings::CopyProgram::Default, t!("Varsayılan ayarları kullan").into()),
+                (crate::settings::CopyProgram::Fiu, "Fiu".into()),
+                (crate::settings::CopyProgram::TeraCopy, "TeraCopy".into()),
+            ],
+            |s, v| s.copy_program = v,
+        ),
+    ));
     out.extend(vec![
         card(
             p,

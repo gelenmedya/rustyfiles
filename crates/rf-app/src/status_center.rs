@@ -1095,7 +1095,98 @@ pub(crate) fn transfer_paste(
     dest: std::path::PathBuf,
     after: impl FnOnce(Vec<std::path::PathBuf>, &mut App) + 'static,
 ) {
-    transfer_inner(cx, kind, sources, dest, None, Some(Box::new(after)), Some(window));
+    transfer_user(cx, Some(window), kind, sources, dest, after);
+}
+
+/// Only an ordinary paste or drop goes to another program (issues 3930 and 615). An undo or a job that needs
+/// to know exactly what arrived still goes through transfer_inner.
+pub(crate) fn transfer_user(
+    cx: &mut App,
+    window: Option<AnyWindowHandle>,
+    kind: Transfer,
+    sources: Vec<std::path::PathBuf>,
+    dest: std::path::PathBuf,
+    after: impl FnOnce(Vec<std::path::PathBuf>, &mut App) + 'static,
+) {
+    #[cfg(windows)]
+    {
+        use crate::settings::{CopyProgram, Settings};
+        let program = cx.global::<Settings>().copy_program;
+        if program != CopyProgram::Default && !rf_core::hyperdrive::is_cloud(&dest) && !sources.iter().any(|p| rf_core::hyperdrive::is_cloud(p)) {
+            return give_to_program(cx, window, program, kind, sources, dest, after);
+        }
+    }
+    transfer_inner(cx, kind, sources, dest, None, Some(Box::new(after)), window);
+}
+
+/// Pasting beside the originals needs our duplicate names. A move there does nothing.
+#[cfg(windows)]
+fn can_send_to_program(sources: &[std::path::PathBuf], dest: &Path) -> bool {
+    crate::workspace::can_hand_over(sources, dest)
+        && !sources.iter().any(|s| s.parent().is_some_and(|p| p == dest || p.as_os_str().eq_ignore_ascii_case(dest.as_os_str())))
+}
+
+#[cfg(windows)]
+fn give_to_program(
+    cx: &mut App,
+    window: Option<AnyWindowHandle>,
+    program: crate::settings::CopyProgram,
+    kind: Transfer,
+    sources: Vec<std::path::PathBuf>,
+    dest: std::path::PathBuf,
+    after: impl FnOnce(Vec<std::path::PathBuf>, &mut App) + 'static,
+) {
+    use crate::settings::CopyProgram;
+    let owner = window.or_else(|| cx.active_window());
+    cx.spawn(async move |cx| {
+        let (sources, dest, eligible, exe) = cx.background_spawn(async move {
+            let eligible = can_send_to_program(&sources, &dest);
+            let exe = if eligible {
+                match program {
+                    CopyProgram::Fiu => rf_win::fiu::installed(),
+                    CopyProgram::TeraCopy => rf_win::teracopy::installed(),
+                    CopyProgram::Default => None,
+                }
+            } else {
+                None
+            };
+            (sources, dest, eligible, exe)
+        }).await;
+        if !eligible {
+            cx.update(|cx| transfer_inner(cx, kind, sources, dest, None, Some(Box::new(after)), window));
+            return;
+        }
+        if exe.is_some() && kind == Transfer::Move {
+            cx.update(|cx| crate::workspace::release_paths(&sources, cx));
+        }
+        let result = cx.background_spawn(async move {
+            let exe = exe?;
+            let temp = std::env::temp_dir();
+            crate::workspace::sweep_old_drops(&temp);
+            let lists = crate::workspace::drops_dir(&temp);
+            Some(match program {
+                CopyProgram::Fiu => rf_win::fiu::hand_over(&exe, kind, &sources, &dest, &lists),
+                CopyProgram::TeraCopy => rf_win::teracopy::hand_over(&exe, kind, &sources, &dest, &lists),
+                CopyProgram::Default => return None,
+            })
+        }).await;
+        cx.update(|cx| {
+            // A start tells us nothing about what arrived. Never retry a possible move or record an undo for it.
+            let problem = match result {
+                Some(Ok(())) => None,
+                Some(Err(e)) => Some(e.to_string()),
+                None => Some(t!("Programın kurulu olduğunu kontrol edin. Fiu için rustyfiles uygulamasını yönetici olarak çalıştırmadan açın.").to_string()),
+            };
+            if let Some(text) = problem {
+                log::warn!("{program:?}: {text}");
+                let target = owner.and_then(|w| paste_prompt_window(w, cx)).or_else(|| cx.active_window());
+                if let Some(w) = target {
+                    let _ = w.update(cx, |_, window, cx| crate::prompt::notice(t!("Kopyalama programı başlatılamadı"), text, window, cx));
+                }
+            }
+            after(Vec::new(), cx);
+        });
+    }).detach();
 }
 
 /// Opens the dialog for a question that came while another one had it (only with the setting that asks every question there).
@@ -3412,6 +3503,18 @@ fn fmt_duration_with(secs: f32, (sec, min, hour): (&str, &str, &str)) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn a_paste_beside_even_one_original_stays_here() {
+        use std::path::PathBuf;
+        let files = [PathBuf::from(r"C:\First\a.txt"), PathBuf::from(r"C:\Second\b.txt")];
+        assert!(super::can_send_to_program(&files, std::path::Path::new(r"D:\Other")));
+        assert!(!super::can_send_to_program(&files, std::path::Path::new(r"C:\second")));
+        assert!(!super::can_send_to_program(&files, std::path::Path::new(r"C:\First\")));
+        assert!(!super::can_send_to_program(&files, std::path::Path::new(r"\\server\share")));
+        assert!(!super::can_send_to_program(&[std::env::temp_dir().join("drag.txt")], std::path::Path::new(r"D:\Other")));
+    }
+
     /// Issue 7499: in Arabic the button is at the left end of the bar.
     #[test]
     fn the_popup_opens_on_the_side_of_its_button() {

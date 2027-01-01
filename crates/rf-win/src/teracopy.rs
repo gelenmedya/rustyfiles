@@ -65,11 +65,7 @@ fn arguments(kind: Transfer, list: &Path, dest: &Path) -> String {
 /// One full path per line, UTF-8 with its mark, as TeraCopy writes its own lists. The folder and the file are both made new under a
 /// name nobody can guess, so that nothing put there before is written to.
 fn write_list(sources: &[PathBuf], lists: &Path) -> std::io::Result<PathBuf> {
-    use std::hash::{BuildHasher, Hasher};
-    std::fs::create_dir_all(lists)?;
-    // (each RandomState has keys of its own, drawn from the system's random source)
-    let here = lists.join(format!("teracopy-{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
-    std::fs::create_dir(&here)?;
+    let here = new_list_dir(lists, "teracopy")?;
     let list = here.join("list.txt");
     let mut text = String::from("\u{feff}");
     for s in sources {
@@ -78,6 +74,15 @@ fn write_list(sources: &[PathBuf], lists: &Path) -> std::io::Result<PathBuf> {
     }
     std::fs::File::create_new(&list)?.write_all(text.as_bytes())?;
     Ok(list)
+}
+
+pub(crate) fn new_list_dir(lists: &Path, program: &str) -> std::io::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    std::fs::create_dir_all(lists)?;
+    // (each RandomState has keys of its own, drawn from the system's random source)
+    let here = lists.join(format!("{program}-{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    std::fs::create_dir(&here)?;
+    Ok(here)
 }
 
 #[cfg(test)]
