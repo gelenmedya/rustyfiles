@@ -2295,6 +2295,8 @@ pub struct Settings {
     pub copy_speed_limit: u32,
     /// Run copy and move jobs one at a time in FIFO order (issue 4717).
     pub copy_queue_one: bool,
+    /// On Linux, queue transfers separately for each destination disk (issue 7978).
+    pub copy_queue_per_disk: bool,
     /// The menu of a right-button drop also offers the copy and the move to TeraCopy, when it is installed (issues 3930 and 615). Off.
     pub teracopy_in_drop_menu: bool,
     /// Where a running operation's progress is shown (see [`TransferProgress`]).
@@ -3558,6 +3560,7 @@ impl Default for Settings {
             wsl_drop_zone: false,
             copy_speed_limit: 0,
             copy_queue_one: false,
+            copy_queue_per_disk: false,
             teracopy_in_drop_menu: false,
             status_clear_hours: 0,
             transfer_progress: TransferProgress::StatusBar,
@@ -4938,6 +4941,16 @@ fn following_pinned_folders_is_opt_in() {
     s.sidebar_tree_follow_pins = true;
     let saved = toml::to_string_pretty(&s).unwrap();
     assert!(Settings::parse_lenient(&saved).unwrap().sidebar_tree_follow_pins);
+}
+
+#[cfg(test)]
+#[test]
+fn existing_copy_queues_stay_global_until_the_user_selects_separate_disks() {
+    let mut s = Settings::parse_lenient("copy_queue_one = true").unwrap();
+    assert!(s.copy_queue_one && !s.copy_queue_per_disk);
+    s.copy_queue_per_disk = true;
+    let saved = toml::to_string_pretty(&s).unwrap();
+    assert!(Settings::parse_lenient(&saved).unwrap().copy_queue_per_disk);
 }
 
 #[cfg(test)]
