@@ -801,15 +801,9 @@ fn hide_begin(cx: &mut App) -> Option<(WindowHandle<HoverTipView>, isize)> {
     let h = cx.global_mut::<HoverTipHost>();
     if let Some(cancel) = h.contents_cancel.take() { cancel.store(true, Ordering::Relaxed); }
     h.shown = false;
-    let gone = h.shown_data.take();
+    h.shown_data.take();
     h.generation += 1;
     h.looker = None;
-    // the card is gone: a walk it started stops (`FolderView::hover_card_closed`)
-    if let Some(d) = gone
-        && let (Some(list), Some(path)) = (d.measure, d.path)
-    {
-        let _ = list.update(cx, |v, cx| v.hover_card_closed(&path, cx));
-    }
     Some((handle, hwnd))
 }
 

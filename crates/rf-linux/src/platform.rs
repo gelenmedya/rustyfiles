@@ -2573,6 +2573,8 @@ pub mod foldersize {
         Partial(u64),
         Provisional(FolderSize),
         Done(FolderSize),
+        /// Windows only so far: never returned here, the app's match is shared.
+        Unreadable,
     }
 
     /// Everything under one folder, counted without following links: a symbolic link is neither

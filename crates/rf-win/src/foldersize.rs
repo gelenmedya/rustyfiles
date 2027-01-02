@@ -279,7 +279,10 @@ fn worker(s: &'static Sched) {
 
 fn finish(s: &Sched, job: &Job) {
     let slot = &job.batch.slots[job.i];
-    if !slot.properties && !job.batch.stop.load(Ordering::Relaxed) {
+    if !slot.properties && slot.unreadable.load(Ordering::Relaxed) {
+        // a 0 remembered from before would stand in for it again
+        shared_cache().invalidate(&job.root);
+    } else if !slot.properties && !job.batch.stop.load(Ordering::Relaxed) {
         let size = slot.c.snapshot(slot.cluster.get().copied().flatten().is_some());
         shared_cache().insert_at(&job.root, size, slot.mtime.get().copied().flatten());
     }
@@ -484,6 +487,9 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
     if offline_dirs > 0 || r.is_err() {
         slot.partial.store(true, Ordering::Relaxed);
     }
+    if r.is_err() && dir == job.root {
+        slot.unreadable.store(true, Ordering::Relaxed);
+    }
     if let Err(code) = r {
         log::debug!("foldersize: {} failed ({code})", dir.display());
     }
@@ -515,6 +521,8 @@ struct Slot {
     /// Properties includes synced items, so its results cannot share the automatic size cache.
     properties: bool,
     partial: AtomicBool,
+    /// The folder asked about could not be listed itself: it has no size, rather than 0.
+    unreadable: AtomicBool,
     allocation_missing: AtomicBool,
     /// Directories queued or being listed for this folder.
     pending: AtomicUsize,
@@ -534,6 +542,8 @@ pub enum SizeState {
     /// fresh one replace it silently.
     Provisional(FolderSize),
     Done(FolderSize),
+    /// Finished, but the folder itself could not be listed.
+    Unreadable,
 }
 
 /// Sizes of several folders, measured together by the shared workers. Each folder finishes on
@@ -579,6 +589,9 @@ impl SizeBatch {
     pub fn state(&self, i: usize) -> SizeState {
         let s = &self.slots[i];
         if s.done.load(Ordering::Acquire) {
+            if s.unreadable.load(Ordering::Relaxed) {
+                return SizeState::Unreadable;
+            }
             SizeState::Done(s.c.snapshot(s.cluster.get().copied().flatten().is_some()))
         } else if let Some(seed) = s.seed {
             SizeState::Provisional(seed)
@@ -1221,7 +1234,9 @@ mod tests {
         let (r1, r2) = (tree("batch1"), tree("batch2"));
         std::fs::write(r2.join("extra.bin"), vec![0u8; 24_000]).unwrap();
         let missing = PathBuf::from(r"C:\definitely\not\here\rf");
-        let b = SizeBatch::start(vec![r1.clone(), r2.clone(), r1.join("empty"), missing]);
+        // (a 0 remembered from an earlier measurement goes too)
+        shared_cache().insert(&missing, FolderSize::default());
+        let b = SizeBatch::start(vec![r1.clone(), r2.clone(), r1.join("empty"), missing.clone()]);
         wait(&b);
         let bytes = |i| match b.state(i) {
             SizeState::Done(s) => (s.bytes, s.files, s.dirs),
@@ -1230,7 +1245,8 @@ mod tests {
         assert_eq!(bytes(0), (76_000, 3, 3));
         assert_eq!(bytes(1), (100_000, 4, 3));
         assert_eq!(bytes(2), (0, 0, 0));
-        assert_eq!(bytes(3), (0, 0, 0)); // unreadable: empty, but finished
+        assert_eq!(b.state(3), SizeState::Unreadable); // finished, and not 0
+        assert_eq!(shared_cache().last_known(&missing), None);
         assert_eq!(shared_cache().get(&r2).map(|s| s.bytes), Some(100_000));
         // second time from the cache, same answer
         let b2 = SizeBatch::start(vec![r2.clone()]);

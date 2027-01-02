@@ -414,15 +414,53 @@ pub(crate) fn item_tip_card(
 
 /// What a folder's hover card shows as its size, from where the folder's measurement stands: with Settings › "Calculate a folder's
 /// size on hover" (`live`) the line is always there ("Calculating size…" until the walk has counted something, then the running
-/// total as in the Size column); without it only a finished size is.
-fn tip_size_text(size: Option<DirSize>, on_disk: bool, live: bool) -> Option<String> {
+/// total as in the Size column); without it only a finished size is. A folder `asked` for (by a hover card or "Calculate size")
+/// reads "Calculating size…" until it is done, in both cases.
+fn tip_size_text(size: Option<DirSize>, on_disk: bool, live: bool, asked: bool) -> Option<String> {
+    if asked && matches!(size, Some(DirSize::Partial(_))) {
+        return Some(t!("Boyut hesaplanıyor…").to_string());
+    }
     if !live {
         return size.and_then(|z| z.measured_text(on_disk));
     }
     Some(match size {
-        Some(z @ (DirSize::Done(_) | DirSize::Partial(1..))) => z.text(on_disk),
+        Some(z @ (DirSize::Done(_) | DirSize::Unreadable | DirSize::Partial(1..))) => z.text(on_disk),
         _ => t!("Boyut hesaplanıyor…").to_string(),
     })
+}
+
+/// A folder's Size cell: "Calculating…" while one asked for is measured, else the size or running total; `None` offers
+/// "Calculate size".
+fn column_size_text(size: Option<DirSize>, on_disk: bool, step: Option<usize>, asked: bool) -> Option<String> {
+    match size? {
+        DirSize::Partial(_) if asked => Some(t!("Hesaplanıyor…").to_string()),
+        z => z.shown(on_disk, step),
+    }
+}
+
+/// How long a tab must show another folder before the sizes of the one it left are forgotten.
+const SIZES_KEPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A tab goes to `loading`: the finished sizes of the folder it leaves go into `kept`, and those `kept` for `loading` come back
+/// if it was left less than [`SIZES_KEPT`] ago. Sizes of `loading`'s own folders are not kept: that is a reload, which measures afresh.
+fn carry_sizes(
+    kept: &mut std::collections::HashMap<PathBuf, (DirSize, std::time::Instant)>,
+    current: &std::collections::HashMap<PathBuf, DirSize>,
+    loading: Option<&Path>,
+    now: std::time::Instant,
+) -> Vec<(PathBuf, DirSize)> {
+    kept.retain(|_, (_, left)| now.duration_since(*left) < SIZES_KEPT);
+    for (path, size) in current {
+        if matches!(size, DirSize::Done(_) | DirSize::Unreadable) && path.parent() != loading {
+            kept.insert(path.clone(), (*size, now));
+        }
+    }
+    let back: Vec<(PathBuf, DirSize)> =
+        kept.iter().filter(|(path, _)| loading.is_some() && path.parent() == loading).map(|(path, (size, _))| (path.clone(), *size)).collect();
+    for (path, _) in &back {
+        kept.remove(path);
+    }
+    back
 }
 
 /// Whether a hover measurement is due for a folder whose size stands at `size`: never asked for, or Everything did not know it
@@ -2307,6 +2345,8 @@ pub(crate) enum DirSize {
     /// Sizes from Everything, which does not know this one (and the disk is not walked for it unless asked: "Calculate size" is
     /// offered again).
     Unknown,
+    /// The folder itself could not be listed: a dash, not 0.
+    Unreadable,
 }
 
 impl From<rf_win::foldersize::SizeState> for DirSize {
@@ -2316,6 +2356,7 @@ impl From<rf_win::foldersize::SizeState> for DirSize {
             // a size remembered from the last run stands in until the new measurement ends; the
             // fresh value then replaces it without any marking
             rf_win::foldersize::SizeState::Provisional(s) | rf_win::foldersize::SizeState::Done(s) => DirSize::Done(s),
+            rf_win::foldersize::SizeState::Unreadable => DirSize::Unreadable,
         }
     }
 }
@@ -2333,6 +2374,7 @@ impl DirSize {
             DirSize::Partial(b) => format!("{}…", format::size_in_step(b, step)),
             DirSize::Done(s) => format::size_in_step(Self::bytes(s, on_disk), step),
             DirSize::Unknown => String::new(),
+            DirSize::Unreadable => "—".into(),
         }
     }
 
@@ -2345,6 +2387,7 @@ impl DirSize {
         match self {
             DirSize::Partial(_) | DirSize::Unknown => None,
             DirSize::Done(size) => Some(format::size(Self::bytes(size, on_disk))),
+            DirSize::Unreadable => Some(self.text(on_disk)),
         }
     }
 
@@ -2356,7 +2399,10 @@ impl DirSize {
 
 #[cfg(test)]
 mod folder_tooltip_size_tests {
-    use super::{DirSize, hover_wants_size, tip_size_text};
+    use super::{DirSize, carry_sizes, column_size_text, hover_wants_size, tip_size_text};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
     use rf_core::format;
 
     fn done(bytes: u64, allocated: u64) -> DirSize {
@@ -2365,25 +2411,67 @@ mod folder_tooltip_size_tests {
 
     #[test]
     fn hover_card_without_hover_sizes_shows_finished_sizes_only() {
-        assert_eq!(tip_size_text(None, false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, false), None);
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, false), Some(format::size(1000)));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, false), Some(format::size(4096)));
+        assert_eq!(tip_size_text(None, false, false, false), None);
+        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, false, false), None);
+        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, false, false), None);
+        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, false, false), None);
+        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, false, false), Some(format::size(1000)));
+        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, false, false), Some(format::size(4096)));
     }
 
     #[test]
     fn hover_card_with_hover_sizes_always_has_a_size_line() {
         let calculating = Some(crate::i18n::t("Boyut hesaplanıyor…").to_string());
         // the card just opened, the walk just started, or Everything did not know it: "Calculating size…"
-        assert_eq!(tip_size_text(None, false, true), calculating);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, true), calculating);
-        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, true), calculating);
+        assert_eq!(tip_size_text(None, false, true, false), calculating);
+        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, true, false), calculating);
+        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, true, false), calculating);
         // the running total, as the Size column shows it
-        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, true), Some(format!("{}…", format::size(5000))));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, true), Some(format::size(1000)));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, true), Some(format::size(4096)));
+        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, true, false), Some(format!("{}…", format::size(5000))));
+        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, true, false), Some(format::size(1000)));
+        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, true, false), Some(format::size(4096)));
+    }
+
+    #[test]
+    fn an_asked_folder_reads_calculating_until_done() {
+        let column = Some(crate::i18n::t("Hesaplanıyor…").to_string());
+        let tip = Some(crate::i18n::t("Boyut hesaplanıyor…").to_string());
+        for z in [DirSize::Partial(0), DirSize::Partial(5000)] {
+            assert_eq!(column_size_text(Some(z), false, None, true), column);
+            assert_eq!(tip_size_text(Some(z), false, false, true), tip);
+            assert_eq!(tip_size_text(Some(z), false, true, true), tip);
+        }
+        // not asked for: the running total
+        assert_eq!(column_size_text(Some(DirSize::Partial(5000)), false, None, false), Some(format!("{}…", format::size(5000))));
+        assert_eq!(column_size_text(Some(done(1000, 4096)), false, None, true), Some(format::size(1000)));
+        assert_eq!(column_size_text(Some(DirSize::Unknown), false, None, true), None);
+        assert_eq!(column_size_text(None, false, None, false), None);
+    }
+
+    #[test]
+    fn an_unreadable_folder_reads_a_dash() {
+        let dash = Some("—".to_string());
+        assert_eq!(column_size_text(Some(DirSize::Unreadable), false, None, true), dash);
+        assert_eq!(tip_size_text(Some(DirSize::Unreadable), false, false, false), dash);
+        assert_eq!(tip_size_text(Some(DirSize::Unreadable), false, true, true), dash);
+        assert!(!hover_wants_size(Some(DirSize::Unreadable)));
+    }
+
+    #[test]
+    fn finished_sizes_come_back_within_two_seconds() {
+        let (a, b) = (Path::new(r"C:\a"), Path::new(r"C:\b"));
+        let sizes: HashMap<PathBuf, DirSize> = [(a.join("done"), done(1000, 4096)), (a.join("running"), DirSize::Partial(5))].into();
+        let want = vec![(a.join("done"), done(1000, 4096))];
+        let start = Instant::now();
+        for (away, back) in [(Duration::from_millis(1900), want.clone()), (Duration::from_secs(2), vec![])] {
+            let mut kept = HashMap::new();
+            assert_eq!(carry_sizes(&mut kept, &sizes, Some(b), start), vec![]);
+            assert_eq!(carry_sizes(&mut kept, &HashMap::new(), Some(a), start + away), back);
+        }
+        // a reload of the same folder measures afresh
+        let mut kept = HashMap::new();
+        assert_eq!(carry_sizes(&mut kept, &sizes, Some(a), start), vec![]);
+        assert!(kept.is_empty());
     }
 
     #[test]
@@ -3056,6 +3144,8 @@ pub struct FolderView {
     hover_detail_target: Option<(PathBuf, u64)>,
     /// The folder whose measurement its hover card started (`hover_card_opened`): stopped with the card, unless it finished.
     hover_walk: Option<PathBuf>,
+    /// Finished sizes of folders this tab left a moment ago, with when (`carry_sizes`).
+    kept_sizes: std::collections::HashMap<PathBuf, (DirSize, std::time::Instant)>,
     hover_detail_serial: u64,
     /// The grouped Grid's tile under the pointer, and over how many of its slices (`grid_slices`: a row is drawn as several slices, each
     /// a clipped copy of the whole row, so the pointer is over one copy of a tile at a time and a hover style lit only that slice's
@@ -3643,6 +3733,7 @@ impl FolderView {
             hover_pick: None,
             hover_detail_target: None,
             hover_walk: None,
+            kept_sizes: Default::default(),
             hover_detail_serial: 0,
             grid_hover: None,
             col_pick: None,
@@ -5661,7 +5752,11 @@ impl FolderView {
             self.props_reset();
             self.sel_duration_reset();
             self.sortx_reset();
+            self.hover_walk = None;
+            let loading = self.location().path().map(Path::to_path_buf);
+            let back = carry_sizes(&mut self.kept_sizes, &self.folder_sizes, loading.as_deref(), std::time::Instant::now());
             self.folder_sizes.clear();
+            self.folder_sizes.extend(back);
             self.size_queue.clear();
             for (b, _) in self.size_batches.drain(..) {
                 b.cancel();
@@ -10037,7 +10132,6 @@ impl FolderView {
             {
                 self.hover_detail_target = None;
                 self.hover_detail_serial += 1;
-                self.stop_hover_walk(&path);
             }
             return;
         }
@@ -10102,9 +10196,6 @@ impl FolderView {
         }
         self.hover_detail_serial += 1;
         let serial = self.hover_detail_serial;
-        if let Some(prev) = self.hover_walk.clone() {
-            self.stop_hover_walk(&prev);
-        }
         self.hover_detail_target = Some((path.clone(), serial));
         if self.entries[ei as usize].is_dir() {
             return;
@@ -10169,25 +10260,24 @@ impl FolderView {
         if crate::archive_view::is_browsable_path_by_name(path) {
             return;
         }
+        // one hover measurement at a time: the one before stops
+        if let Some(prev) = self.hover_walk.take() {
+            self.stop_hover_walk(&prev);
+        }
         self.folder_sizes.remove(path);
         self.hover_walk = Some(path.to_path_buf());
         self.folder_size(path.to_path_buf(), cx);
         cx.notify();
     }
 
-    /// The hover card of `path` is gone (`hover_tip`'s `hide_begin`).
-    pub(crate) fn hover_card_closed(&mut self, path: &Path, _cx: &mut Context<Self>) {
-        self.stop_hover_walk(path);
-    }
-
-    /// Stops the measurement a hover card started for `path`, if it is still running: the walk is cancelled (a batch shared with other
-    /// folders runs on, since only a whole batch can be) and the folder goes back to "not measured", so its link works again. A size
-    /// that is done stays.
+    /// Stops the hover measurement of `path` if it is still running, when a card starts one for another folder: the walk is cancelled
+    /// (a batch shared with other folders runs on, since only a whole batch can be) and the folder goes back to "not measured", so
+    /// its link works again. A size that is done stays.
     fn stop_hover_walk(&mut self, path: &Path) {
-        if self.hover_walk.as_deref() != Some(path) {
+        // one asked for by "Calculate size" too runs on
+        if self.size_walk_only.contains(path) {
             return;
         }
-        self.hover_walk = None;
         if !matches!(self.folder_sizes.get(path), Some(DirSize::Partial(_))) {
             return;
         }
@@ -11429,20 +11519,22 @@ impl FolderView {
     /// The size line of a folder's hover card now (`tip_size_text`).
     fn hover_size_text(&self, path: &Path, cx: &App) -> Option<String> {
         let s = cx.global::<crate::settings::Settings>();
-        tip_size_text(self.folder_sizes.get(path).copied(), s.folder_size_on_disk, self.hover_measures(cx))
+        tip_size_text(self.folder_sizes.get(path).copied(), s.folder_size_on_disk, self.hover_measures(cx), self.size_asked(path))
     }
 
     /// The folder under the pointer got a new size (the walk's running total, or its end): the open hover card shows it.
     fn push_hover_size(&self, cx: &mut Context<Self>) {
-        if !self.hover_measures(cx) {
-            return;
-        }
         let Some((path, _)) = self.hover_detail_target.clone() else { return };
-        if !self.folder_sizes.contains_key(&path) {
+        if !(self.hover_measures(cx) || self.size_asked(&path)) || !self.folder_sizes.contains_key(&path) {
             return;
         }
         let text = self.hover_size_text(&path, cx);
         crate::hover_tip::update_folder_size(&path, text, cx);
+    }
+
+    /// Whether `path`'s size was asked for, by a hover card or "Calculate size", not measured along with the whole listing.
+    fn size_asked(&self, path: &Path) -> bool {
+        self.hover_walk.as_deref() == Some(path) || self.size_walk_only.contains(path)
     }
 
     /// The "Calculate size" link of a folder: the disk is walked, whatever Everything said, network drives included.
@@ -11542,6 +11634,7 @@ impl FolderView {
                     v.walk_sizes(unknown, cx);
                 }
                 v.resort_for_sizes(cx);
+                v.push_hover_size(cx);
                 cx.notify();
             });
         })
@@ -13773,11 +13866,8 @@ impl FolderView {
             // only those clicked ("Boyutu hesapla"); measured in the background.
             let dir_path = (show_size && measurable && self.entries[ei as usize].is_dir()).then(|| self.path_of(ei)).flatten();
             let dir_size: Option<String> = dir_path.clone().and_then(|p| {
-                if folder_sizes {
-                    self.folder_size(p, cx).shown(on_disk, size_step)
-                } else {
-                    self.folder_sizes.get(&p).and_then(|s| s.shown(on_disk, size_step))
-                }
+                let size = if folder_sizes { Some(self.folder_size(p.clone(), cx)) } else { self.folder_sizes.get(&p).copied() };
+                column_size_text(size, on_disk, size_step, self.size_asked(&p))
             });
             let calc_link = dir_path.filter(|_| dir_size.is_none());
             let e = &self.entries[ei as usize];
