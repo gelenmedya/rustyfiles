@@ -236,8 +236,13 @@ pub fn apply(event: Event, cx: &mut App) {
         }
     }
     if let Event::Push(ref a) = event {
-        let hide_music = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_hide_music_fullscreen);
-        if hide_music && a.kind() == rules::Kind::Music && rules::suppress_in_fullscreen(a.kind(), target_is_fullscreen(cx), hide_music) {
+        let full_mode = cx.try_global::<Hyper>().is_some_and(|h| h.mode == Mode::Full);
+        let (hide_music, hide_all) = cx
+            .try_global::<crate::settings::Settings>()
+            .map_or((false, false), |s| (s.dock_hyperisland_hide_music_fullscreen, full_mode && s.dock_hyperisland_hide_fullscreen));
+        if (hide_all || (hide_music && a.kind() == rules::Kind::Music))
+            && rules::suppress_in_fullscreen_with(a.kind(), target_is_fullscreen(cx), hide_music, hide_all)
+        {
             return;
         }
     }
@@ -361,8 +366,11 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
     }
     let mon = host::active(cx);
     let full_screen = host::is_fullscreen_on(mon, cx);
-    if full_screen && rf_win::dock::fullscreen::exclusive_full_screen() {
-        // (never over exclusive full screen: a game drawing straight to the screen would break or drop out of it; the times still run)
+    let full_mode = cx.try_global::<Hyper>().is_some_and(|h| h.mode == Mode::Full);
+    let hide_fullscreen = full_mode && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_hide_fullscreen);
+    if full_screen && (hide_fullscreen || rf_win::dock::fullscreen::exclusive_full_screen()) {
+        // (never over exclusive full screen, or any full screen when `dock_hyperisland_hide_fullscreen` is on; dropping an add-on
+        // request here answers "off" on the pipe so the add-on can fall back)
         schedule(cx);
         return;
     }

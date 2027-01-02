@@ -468,6 +468,11 @@ pub fn suppress_in_fullscreen(kind: Kind, full_screen: bool, hide_music_fullscre
     full_screen && hide_music_fullscreen && kind == Kind::Music
 }
 
+/// [`suppress_in_fullscreen`] with an additional switch that hides all HyperIsland alerts in full screen (borderless included). Pure.
+pub fn suppress_in_fullscreen_with(kind: Kind, full_screen: bool, hide_music_fullscreen: bool, hide_all_fullscreen: bool) -> bool {
+    (full_screen && hide_all_fullscreen) || suppress_in_fullscreen(kind, full_screen, hide_music_fullscreen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,6 +734,26 @@ mod tests {
             Kind::AddOn,
         ] {
             assert!(!suppress_in_fullscreen(kind, true, true), "{kind:?} still shows in full screen");
+        }
+    }
+
+    #[test]
+    fn all_alerts_can_be_suppressed_in_full_screen() {
+        for kind in [
+            Kind::Volume,
+            Kind::Brightness,
+            Kind::Headset,
+            Kind::Power,
+            Kind::Language,
+            Kind::SafeToRemove,
+            Kind::Music,
+            Kind::Transfer,
+            Kind::LockKey,
+            Kind::AddOn,
+        ] {
+            assert!(suppress_in_fullscreen_with(kind, true, false, true), "{kind:?} stays hidden in full screen");
+            assert!(!suppress_in_fullscreen_with(kind, false, false, true), "{kind:?} shows outside full screen");
+            assert!(!suppress_in_fullscreen_with(kind, true, false, false), "{kind:?} shows when both switches are off");
         }
     }
 }
