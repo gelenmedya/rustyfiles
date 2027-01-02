@@ -69,6 +69,8 @@ struct State {
     theme_shown: usize,
     /// Each theme's name and author, folded, in the list's order: what the search looks in (made once when the list arrives).
     theme_hay: Vec<String>,
+    /// Each add-on's search text, folded, with the ids and language it was made for.
+    addon_hay: (Vec<String>, &'static str, Vec<String>),
     /// The store's themes that are in the themes folder, by id: read with the list (off the interface thread), then kept up to date
     /// by Install and Remove.
     theme_installed: std::collections::HashSet<String>,
@@ -362,16 +364,17 @@ fn start_theme_order(cx: &mut App) {
 /// about the add-on (`words_of`: its name, its maker, what it is and what it does, in the user's language and in the list's own).
 /// Nothing typed: all of them.
 fn matching_addons(list: &[AddonInfo], query: &str, words_of: impl Fn(&AddonInfo) -> String) -> Vec<usize> {
+    let hay: Vec<String> = list.iter().map(|a| store_fold(&words_of(a))).collect();
+    matching_hay(&hay, query)
+}
+
+/// The indexes whose folded search text holds every typed word. Nothing typed: all of them.
+fn matching_hay(hay: &[String], query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(store_fold).collect();
     if words.is_empty() {
-        return (0..list.len()).collect();
+        return (0..hay.len()).collect();
     }
-    (0..list.len())
-        .filter(|&i| {
-            let hay = store_fold(&words_of(&list[i]));
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
-        .collect()
+    (0..hay.len()).filter(|&i| words.iter().all(|w| hay[i].contains(w.as_str()))).collect()
 }
 
 /// Everything the page says about an add-on, as one text for the search (both the active language and English, issue 6538).
@@ -2542,7 +2545,18 @@ fn store(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         let st = state(cx);
         (st.addon_sort, st.stats.clone())
     };
-    let shown = sorted_addons(&manifest.addons, matching_addons(&manifest.addons, &query, addon_words), sort, &stats);
+    let shown = {
+        let lang = crate::i18n::active().code();
+        let st = state(cx);
+        if st.addon_hay.1 != lang || st.addon_hay.0.len() != manifest.addons.len() || st.addon_hay.0.iter().zip(&manifest.addons).any(|(id, a)| id != &a.id) {
+            st.addon_hay = (
+                manifest.addons.iter().map(|a| a.id.clone()).collect(),
+                lang,
+                manifest.addons.iter().map(|a| store_fold(&addon_words(a))).collect(),
+            );
+        }
+        sorted_addons(&manifest.addons, matching_hay(&state(cx).addon_hay.2, &query), sort, &stats)
+    };
     // (other words or another order: the list starts over)
     let asked = (query, sort);
     if state(cx).addon_first_for != asked {
