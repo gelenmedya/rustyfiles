@@ -537,16 +537,24 @@ impl SourceVersion {
         }
     }
 
-    fn remove(&self, path: &Path) -> std::io::Result<()> {
-        if *self != Self::of(&std::fs::symlink_metadata(path)?) {
+    /// Deletes the source at `path`, whose copy is at `copy`.
+    fn remove(&self, path: &Path, copy: &Path) -> std::io::Result<()> {
+        let md = std::fs::symlink_metadata(path)?;
+        if *self != Self::of(&md) {
             return Err(std::io::Error::other("the source changed during the move"));
+        }
+        // Only the moved folder itself was looked for at the destination: a file deleted from it there, before the move ended, was
+        // deleted here as well. (Not told by its number: some network and FUSE mounts give a file another one each time.)
+        let there = std::fs::symlink_metadata(copy)?;
+        if there.file_type() != md.file_type() || (md.is_file() && there.len() != md.len()) {
+            return Err(std::io::Error::other("the copy is no longer at the destination"));
         }
         if self.file.is_some() { std::fs::remove_file(path) } else { std::fs::remove_dir(path) }
     }
 }
 
 /// Copies `src` (file or folder) to `dst`, merging into a folder that is there. `Ok(false)`: cancelled.
-fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<(PathBuf, SourceVersion)>>) -> bool {
+fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<(PathBuf, PathBuf, SourceVersion)>>) -> bool {
     if run.cancelled() {
         return false;
     }
@@ -642,7 +650,7 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<
     }
     // (a folder in which something stayed is not empty: a move leaves it)
     if let Some(copied) = copied && run.stayed == stayed {
-        copied.push((src.to_owned(), SourceVersion::of(&md)));
+        copied.push((src.to_owned(), dst.to_owned(), SourceVersion::of(&md)));
     }
     true
 }
@@ -906,11 +914,11 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
                 run.fail(dst, &e);
                 continue;
             }
-            for (path, version) in copied {
+            for (path, copy, version) in copied {
                 if run.cancelled() {
                     return Ok(false);
                 }
-                if let Err(e) = version.remove(&path) {
+                if let Err(e) = version.remove(&path, &copy) {
                     run.fail(&path, &e);
                     continue 'items;
                 }
@@ -1440,6 +1448,30 @@ mod tests {
             assert!(!dst.join(".a.rf-part").exists());
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// One file deleted, or cut short, in the folder it was moved into before the move ended: its original stays.
+    #[test]
+    fn a_move_keeps_the_original_of_a_file_lost_at_the_destination() {
+        for cut in [false, true] {
+            let d = scratch("lost-child");
+            let (src, dst) = (d.join("folder"), d.join("out/folder"));
+            std::fs::create_dir(&src).unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            for name in ["a", "b"] {
+                std::fs::write(src.join(name), name.repeat(8)).unwrap();
+            }
+            let lost = dst.join("a");
+            let t = Tracker::new(Box::new(move |total, done, _| {
+                if done == total {
+                    if cut { std::fs::write(&lost, b"a").unwrap() } else { std::fs::remove_file(&lost).unwrap() }
+                }
+            }), Arc::new(Default::default()));
+            assert!(transfer(Transfer::Move, std::slice::from_ref(&src), &d.join("out"), &t).is_err());
+            assert_eq!(std::fs::read(src.join("a")).unwrap(), b"aaaaaaaa", "cut: {cut}");
+            assert_eq!(std::fs::read(dst.join("b")).unwrap(), b"bbbbbbbb");
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     /// A directory merge takes the copy-and-remove path even on one filesystem.
