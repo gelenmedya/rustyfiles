@@ -506,12 +506,16 @@ pub fn mkdir_inside(cx: &mut gpui::App, archive: PathBuf, inner_dir: String, nam
 }
 
 /// `name`, `name (2)`, … — the first one not among `taken` (case-insensitive).
-pub fn unique_name(base: &str, ext: &str, taken: &[String]) -> String {
-    let lower: Vec<String> = taken.iter().map(|t| t.to_lowercase()).collect();
+pub fn unique_name(base: &str, ext: &str, taken: &[impl AsRef<str>]) -> String {
+    // the names are scanned as they are: lowercasing every name in a huge archive folder to
+    // pick one new name was the whole cost of the pick
     let mut n = 1;
     loop {
         let cand = if n == 1 { format!("{base}{ext}") } else { format!("{base} ({n}){ext}") };
-        if !lower.contains(&cand.to_lowercase()) {
+        if !taken.iter().any(|t| {
+            let t = t.as_ref();
+            t.eq_ignore_ascii_case(&cand) || (!t.is_ascii() && t.to_lowercase() == cand.to_lowercase())
+        }) {
             return cand;
         }
         n += 1;
