@@ -2877,7 +2877,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ekran kenarına uzaklık", "Distance from the screen edge"),
     ("Dock'un durduğu kenardan ne kadar açıkta durduğu. 0'da kenara bitişiktir; böylece kenara dek savrulan işaretçi Dock'un üstüne düşer. Büyütülmüş pencereler için ayrılan yer de buna uyar.", "How far the Dock floats from its edge of the screen. At 0 it touches the edge, so moving the mouse all the way there lands on the Dock. The space kept for maximized windows changes with it."),
     ("Kenara bitişik", "Flush"),
-    ("Simgeler işaretçinin altında Mac'in Dock'undaki gibi büyür: Hafif 1,25 katına, Tam 1,55 katına kadar.", "Icons grow on hover like the Mac's Dock: Subtle up to 1.25 times, Full up to 1.55."),
+    ("Yalnızca vurgu: simgeler boyutunu korur ve işaretçinin altındaki aydınlanır. Hafif: 1,25 katına kadar büyürler. Tam: 1,55 katına kadar.", "Highlight only: icons keep their size and the one under the pointer lights up. Subtle: they grow up to 1.25 times. Full: up to 1.55."),
     ("Hafif", "Subtle"),
     ("Tam", "Full"),
     ("Salt okunur önizleme", "Read-only preview"),

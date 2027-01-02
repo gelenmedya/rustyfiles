@@ -49,6 +49,7 @@ use rf_win::dock::tray_strip::{self as ts, ClickKind, DropTarget, Geometry, Layo
 use rf_win::dock::tray_tip as rules;
 
 use super::host::{self, Kind};
+use super::hover_plate;
 use super::look::{Env, Palette};
 use super::right::RightIsland;
 use super::tray_source::{self, IconKey, TrayClick, TrayIcon, TraySnapshot};
@@ -709,6 +710,9 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
     // the cell a button is held on (until it turns into a drag, which has its own look): the press plate
     let press_bg = pal.press_plate().hsla();
     let pressed = st.press.as_ref().filter(|p| !p.press.dragging).map(|p| p.source);
+    // ("Highlight only": the cells stand on the same fading plate as the Dock's icons)
+    let soft = hover_plate::on(pal, cx);
+    let plate_at = |colours, on: bool, source: Source| hover_plate::plate(Some((on, pressed == Some(source))), px(6. * k), colours);
     let n = st.lay.visible.len();
     let dragging = st.drag.as_ref().map(|d| d.key);
     let target = st.drag.as_ref().map(|d| d.target);
@@ -733,8 +737,9 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .border_2()
             .border_color(if on_cursor { ring } else { transparent_black() })
             .cursor_pointer()
-            .when(hot, |d| d.bg(hover_bg))
-            .when(pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
+            .when_some(soft, |d, c| d.child(plate_at(c, hot, Source::Strip(j))))
+            .when(hot && soft.is_none(), |d| d.bg(hover_bg))
+            .when(soft.is_none() && pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
             .when(dragging == Some(key), |d| d.opacity(0.35))
             .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
         let [hx, hy, hw, hh] = ts::hit_cell_box_with_chevron(j, st.lay.chevron);
@@ -783,8 +788,10 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .border_color(if chevron_cursor { ring } else { transparent_black() })
             .cursor_pointer()
             .when(overflow_rect(cx).is_some(), |d| d.bg(hover_bg))
-            .when(chevron_hot, |d| d.bg(if target == Some(DropTarget::Chevron) { drop_bg } else { hover_bg }))
-            .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
+            .when_some(soft, |d, c| d.child(plate_at(c, chevron_hot, Source::Chevron)))
+            .when(target == Some(DropTarget::Chevron), |d| d.bg(drop_bg))
+            .when(soft.is_none() && chevron_hot && target != Some(DropTarget::Chevron), |d| d.bg(hover_bg))
+            .when(soft.is_none() && pressed == Some(Source::Chevron), |d| d.bg(press_bg))
             .child(Icon::new(chevron_icon).rotate(radians(chevron_angle)).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
         let [hx, hy, hw, hh] = ts::hit_chevron_box(n);
         let hit = rf_ui::a11y::toggle_button(div().id(("tray-chevron-hit", n)), if overflow_rect(cx).is_some() { crate::t!("Gizle") } else { crate::t!("Gizli simgeleri göster") }, overflow_rect(cx).is_some())

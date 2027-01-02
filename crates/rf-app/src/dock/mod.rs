@@ -62,6 +62,7 @@ mod grow_host;
 mod grow_head;
 mod grow_view;
 mod host;
+mod hover_plate;
 // HyperIsland: a capsule above the middle island for short alerts (a setting, off by default)
 pub(crate) mod hyperisland;
 pub(crate) use host::{dock_edge, secondary_dock_monitors};

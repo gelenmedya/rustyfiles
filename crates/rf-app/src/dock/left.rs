@@ -21,6 +21,7 @@ use rf_win::weather_location::LocatedWeather;
 
 use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
+use super::hover_plate::Answers as _;
 use super::plan::{self, WeatherPicture};
 use super::start_button::{self, StartButton};
 use super::weather_text;
@@ -897,6 +898,10 @@ fn own_start(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_own_start)
 }
 
+/// How far the plate under the Start logo reaches beside it (dock units), in the island of its own: more, and its corners stood out of
+/// the round end of the glass.
+const LOGO_PLATE: f32 = 2.0;
+
 /// Whether hovering the Start logo grows it: follows the dock's magnification strength so both `Off` and `Highlight` keep it still (#3368).
 fn start_hover_grows(magnify: crate::settings::DockMagnify) -> bool {
     magnify.strength() != rf_win::dock::magnify::Strength::Off
@@ -956,6 +961,8 @@ impl Render for LeftIsland {
         // (a button held down on the search field: a plate stronger than the hover's, so that the press can be seen)
         let plate = pal.press_plate().hsla();
         let drop_fill = pal.hover_fill().hsla();
+        // ("Highlight only": the logo and the buttons stand on the same fading plate as the icons)
+        let soft = super::hover_plate::on(pal, cx);
         let secondary = pal.text_secondary().hsla();
 
         // the Start button: the plate, the logo's size and whether more frames are needed all come from its states at this moment
@@ -1069,7 +1076,41 @@ impl Render for LeftIsland {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(div().relative().flex_shrink_0().size(px(logo_size * k)).flex().items_center().justify_center().child(logo_el))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .size(px(logo_size * k))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(soft, |d, colours| {
+                        // (in the shared island the plate is the icons' own; alone the logo's is as high as the glass lets the island's
+                        // other buttons be, with a little room round the logo)
+                        let (along, toward_edge, away) = if merged {
+                            super::middle::highlight_pads(logo_size, self.shared_baseline, self.shared_room.1 / k)
+                        } else {
+                            (LOGO_PLATE, LOGO_PLATE, LOGO_PLATE)
+                        };
+                        let side = logo_size + (2.0 * along).min(toward_edge + away);
+                        let held = Some((self.button.is_hovered(), self.button.is_pressed()));
+                        let plate = super::hover_plate::plate(held, px(super::hover_plate::radius(side) * k), colours);
+                        let [a, t, w] = [along, toward_edge, away].map(|v| px(-v * k));
+                        d.child(
+                            div()
+                                .id("dock-logo-plate")
+                                .absolute()
+                                .map(|d| match edge {
+                                    DockEdge::Bottom => d.left(a).right(a).top(w).bottom(t),
+                                    DockEdge::Top => d.left(a).right(a).bottom(w).top(t),
+                                    DockEdge::Right => d.top(a).bottom(a).left(w).right(t),
+                                    DockEdge::Left => d.top(a).bottom(a).right(w).left(t),
+                                })
+                                .child(plate),
+                        )
+                    })
+                    .child(logo_el),
+            )
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().top_0().left_0().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
             // A right click opens the Start button's own menu of system tools in a standalone pop-up window (issue 156).
@@ -1128,7 +1169,7 @@ impl Render for LeftIsland {
                         cx.defer(move |cx| super::panel::start_field_context_menu(pos, cx));
                     })
             })
-            .when(!field_hidden, |d| d.cursor_pointer().hover(move |s| s.bg(pressed)).active(move |s| s.bg(plate)))
+            .when(!field_hidden, |d| d.cursor_pointer().answers(soft, px(search_radius), pressed, plate))
             .child(search_icon(plan::FIELD_ICON * search_k, self.search_scale(window), secondary))
             // what is being typed in the panel above is shown here too; the panel's own field takes the keys (this window is never
             // activated, so it cannot)
@@ -1246,8 +1287,7 @@ impl Render for LeftIsland {
                             .rounded(px(8. * pk))
                             .cursor_pointer()
                             .when(dragged.is_some_and(|(from, _)| from == i), |d| d.opacity(0.35))
-                            .hover(move |s| s.bg(hover))
-                            .active(move |s| s.bg(plate))
+                            .answers(soft, px(8. * pk), hover, plate)
                             .relative()
                             .child(face)
                             .children(level)

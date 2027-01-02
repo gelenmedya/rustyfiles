@@ -43,6 +43,7 @@ use rf_win::tasklist::Task;
 
 use super::backdrop::IslandGlass;
 use super::host::{self, Kind, MonId};
+use super::hover_plate::Answers as _;
 use super::reorder::{self, Landing};
 use super::{app_menu, feedback, hover_preview};
 use super::icon_levels::{self, LevelStore};
@@ -266,6 +267,8 @@ pub struct MiddleIsland {
     /// (a preview opens 400 ms after the pointer came, when the bell is still easing in, and the pointer then goes into the preview, so
     /// the bell shrinks away).
     hover_ix: Option<usize>,
+    /// The plate under it with "Highlight only", and the ones still fading out (`hover_plate.rs`).
+    plates: super::hover_plate::Plates,
     /// The sound level the wheel last set for an app, drawn on its icon for a moment.
     vol_hud: Option<VolHud>,
     /// The part of a notch the wheel has turned so far, and the app it was turned over (a fine wheel gives parts of a notch).
@@ -421,6 +424,7 @@ impl MiddleIsland {
             refreshing: false,
             dirty: false,
             hover_ix: None,
+            plates: Default::default(),
             vol_hud: None,
             vol_rest: (String::new(), 0.0),
             vol_serial: 0,
@@ -2564,6 +2568,31 @@ impl Render for MiddleIsland {
         host::set_side_squeeze(mon, &sq, cx);
 
         let mut cells: Vec<AnyElement> = Vec::with_capacity(self.items.len());
+        // The plate under the icon the pointer is on ("Highlight only"): a little bigger than the icon, drawn first, under every picture.
+        // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so across the
+        // dock it reaches no further than the glass does from the icon; on a thin dock that is little or nothing.
+        let plate_ms = super::backdrop::now_ms();
+        let on_icon = self.hover_ix.filter(|ix| highlight && !titles && self.drag.is_none() && self.items.get(*ix).is_some_and(|i| !matches!(i, DockItem::Separator)));
+        let strength_of = |ix| if self.pressed_ix == Some(ix) { super::hover_plate::PRESSED } else { super::hover_plate::HOVER };
+        self.plates.follow(on_icon.map(|ix| (ix, strength_of(ix))), plate_ms, super::hover_plate::Pace::now(cx));
+        for (ix, level) in self.plates.draw(plate_ms) {
+            let Some((x, w)) = draws.get(ix).map(|d| plan::whole_pixels(d.x, d.w, scale)) else { continue };
+            let (along, toward_edge, away) = highlight_pads(w, baseline, glass_h / k);
+            let (pw, ph) = (w + 2.0 * along, w + away + toward_edge);
+            cells.push(
+                div()
+                    .absolute()
+                    .map(|d| stand(d, edge, u(x - along), u(mb + baseline - toward_edge)))
+                    .when(!vertical, |d| d.w(u(pw)).h(u(ph)))
+                    .when(vertical, |d| d.h(u(pw)).w(u(ph)))
+                    .rounded(u(super::hover_plate::radius(pw.min(ph))))
+                    .bg(super::hover_plate::tint(level, super::hover_plate::colours(pal)))
+                    .into_any_element(),
+            );
+        }
+        if self.plates.moving(plate_ms) {
+            window.request_animation_frame();
+        }
         // the icon in the hand is drawn last, over the others
         let mut held_cell: Option<AnyElement> = None;
         let drop_fill = pal.hover_fill().hsla();
@@ -2659,7 +2688,7 @@ impl Render for MiddleIsland {
                         .rounded(u(6.0))
                         .bg(btn_bg)
                         .opacity(opacity)
-                        .hover(move |s| s.bg(hover_bg))
+                        .answers(super::hover_plate::on(pal, cx), u(6.0), hover_bg, pal.press_plate().hsla())
                         .cursor_pointer()
                         .flex()
                         .flex_row()
@@ -2828,27 +2857,12 @@ impl Render for MiddleIsland {
                         let g = grow * w;
                         marks(hang(div().absolute(), edge, u(dx - g), u(-up - g)).w(u(w + 2.0 * g)).h(u(w + 2.0 * g)).opacity(opacity).child(picture)).into_any_element()
                     };
-                    // the plate under the icon the pointer is on ("Highlight"): a little bigger than the icon, drawn first, under the picture.
-                    // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so
-                    // across the dock it reaches no further than the glass does from the icon; on a thin dock that is little or nothing.
-                    let plate = (highlight && self.hover_ix == Some(ix) && self.drag.is_none()).then(|| {
-                        let (along, toward_edge, away) = highlight_pads(w, baseline, glass_h / k);
-                        let (pw, ph) = (w + 2.0 * along, w + away + toward_edge);
-                        div()
-                            .absolute()
-                            .map(|d| hang(d, edge, u(-along), u(-away)))
-                            .when(!vertical, |d| d.w(u(pw)).h(u(ph)))
-                            .when(vertical, |d| d.h(u(pw)).w(u(ph)))
-                            .rounded(u(4.0))
-                            .bg(pal.hover_fill().hsla())
-                    });
                     rf_ui::a11y::toggle_button(div().id(("dock-item", ix)), item_name(item), in_front)
                         .absolute()
                         .map(|d| stand(d, edge, u(0.0), u(mb + baseline)))
                         .w(u(w))
                         .h(u(w))
                         .cursor_pointer()
-                        .children(plate)
                         .child(picture)
                         // The sound level over the picture, inside the icon's own box (the window's shape is cut around the icons: nothing
                         // may be drawn outside them): the symbol, the number and a thin bar, light on a dark plate in either theme.
@@ -3064,7 +3078,7 @@ impl Render for MiddleIsland {
 /// stops short of the next icon (`icon_gap()` apart). The icon stands `baseline` above the glass's edge and the glass is `glass_h` high:
 /// across the dock the plate keeps `PLATE_INSET` inside the glass, as Windows' plate keeps inside the taskbar, and what would stand out
 /// of the glass would not be shown anyway (a thin dock leaves little room).
-fn highlight_pads(w: f32, baseline: f32, glass_h: f32) -> (f32, f32, f32) {
+pub(super) fn highlight_pads(w: f32, baseline: f32, glass_h: f32) -> (f32, f32, f32) {
     const PLATE_INSET: f32 = 2.0;
     let along = (w * 0.33).clamp(4.0, (rf_win::dock::layout::icon_gap() * 0.8).max(4.0));
     let below = (baseline - PLATE_INSET).max(0.0);

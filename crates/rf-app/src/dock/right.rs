@@ -37,6 +37,7 @@ use rf_win::sysstatus::network::NetworkSnapshot;
 
 use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
+use super::hover_plate::{self, Answers as _};
 use super::clip_strip::{self, ClipStrip, Phase};
 use super::level_bar::{Kind as Bar, LevelBar};
 use super::look::Palette;
@@ -965,7 +966,7 @@ fn run_status(which: Status, cx: &mut App) {
 /// One of the island's own buttons as it looks; what it does is `run_status`, started by the island when a press ends on it
 /// (`RightIsland::status_poll`), because the same press may turn into a drag. (`k` is the dock's size factor: the lengths are dock
 /// units.)
-fn icon_button(id: &'static str, icon: L, pal: Palette, k: f32) -> impl IntoElement {
+fn icon_button(id: &'static str, icon: L, soft: Option<hover_plate::Colours>, pal: Palette, k: f32) -> impl IntoElement {
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     div()
         .id(id)
@@ -975,8 +976,7 @@ fn icon_button(id: &'static str, icon: L, pal: Palette, k: f32) -> impl IntoElem
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(soft, px(8. * k), hover, pressed)
         // (18, not 16: the island's symbols looked small for its height, issue 455)
         .child(Icon::new(icon).size(px(STATUS_GLYPH * k)).text_color(pal.text().hsla()))
 }
@@ -984,7 +984,7 @@ fn icon_button(id: &'static str, icon: L, pal: Palette, k: f32) -> impl IntoElem
 /// The network button, with the speed beside its symbol when there is one to show (`dock_network_speed`). A Wi-Fi signal of fewer than
 /// full bars is drawn over the whole symbol in a faint tone, as Windows' taskbar does: the symbols of fewer bars have no top arcs, so
 /// alone they sat low in the button beside the others, and read as a weak signal even at two bars of three (#2376).
-fn network_button(icon: L, speed: Option<&net_speed::Texts>, pal: Palette, k: f32) -> gpui::AnyElement {
+fn network_button(icon: L, speed: Option<&net_speed::Texts>, soft: Option<hover_plate::Colours>, pal: Palette, k: f32) -> gpui::AnyElement {
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     let glyph = px(STATUS_GLYPH * k);
     let weak = matches!(icon, L::WifiZero | L::WifiLow | L::WifiHigh);
@@ -999,8 +999,7 @@ fn network_button(icon: L, speed: Option<&net_speed::Texts>, pal: Palette, k: f3
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(soft, px(8. * k), hover, pressed)
         .child(
             div()
                 .relative()
@@ -1033,12 +1032,11 @@ fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
             .justify_center()
             .rounded(px(8. * k))
             .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(pressed))
+            .answers(hover_plate::on(pal, cx), px(8. * k), hover, pressed)
             .child(battery_level_block(&super::cc_model::battery_block(&snap), pal, k))
             .into_any_element();
     }
-    let Some(snap) = snap.filter(|_| level) else { return icon_button("dock-battery", icon, pal, k).into_any_element() };
+    let Some(snap) = snap.filter(|_| level) else { return icon_button("dock-battery", icon, hover_plate::on(pal, cx), pal, k).into_any_element() };
     let color: gpui::Hsla = match super::cc_model::battery_tone(&snap) {
         super::cc_model::BatteryTone::Plain => pal.text().hsla(),
         super::cc_model::BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
@@ -1055,8 +1053,7 @@ fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(hover_plate::on(pal, cx), px(8. * k), hover, pressed)
         .child(Icon::new(icon).size(px(14. * k)).text_color(color));
     if let Some(p) = snap.percent {
         b = b.child(
@@ -1229,9 +1226,9 @@ fn read_language() -> rf_win::inputlang::Current {
 /// The input-language button: the language's short name ("TUR", "ENG") in a button of the others' size, as Windows' taskbar writes it.
 /// The IME's mode button is the same with the IME's symbol ("あ", "A", "中"), larger, as Windows' does (`id` tells them apart).
 /// Before the first reading with a window in front there is no name yet: the symbol stands in.
-fn lang_button(id: &'static str, code: &str, pal: Palette, k: f32) -> gpui::AnyElement {
+fn lang_button(id: &'static str, code: &str, soft: Option<hover_plate::Colours>, pal: Palette, k: f32) -> gpui::AnyElement {
     if code.is_empty() {
-        return icon_button(id, L::Languages, pal, k).into_any_element();
+        return icon_button(id, L::Languages, soft, pal, k).into_any_element();
     }
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     let (size, line) = if code.chars().count() == 1 { (14., 18.) } else { (11., 14.) };
@@ -1243,8 +1240,7 @@ fn lang_button(id: &'static str, code: &str, pal: Palette, k: f32) -> gpui::AnyE
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(soft, px(8. * k), hover, pressed)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(pal.text().hsla())
         .child(div().text_size(px(size * k)).line_height(px(line * k)).child(SharedString::from(code.to_string())))
@@ -1254,8 +1250,8 @@ fn lang_button(id: &'static str, code: &str, pal: Palette, k: f32) -> gpui::AnyE
 /// The input language's button while the window in front types through an IME: the IME in use by its own icon, as Windows' taskbar
 /// shows it (`rf_win::inputlang::active_tool`); a keyboard while the IME in use cannot be told (with "a different input method for
 /// each app window" on) or its icon is not read yet.
-fn ime_button(icon: Option<std::sync::Arc<RenderImage>>, pal: Palette, k: f32) -> gpui::AnyElement {
-    let Some(icon) = icon else { return icon_button("dock-ime", L::Keyboard, pal, k).into_any_element() };
+fn ime_button(icon: Option<std::sync::Arc<RenderImage>>, soft: Option<hover_plate::Colours>, pal: Palette, k: f32) -> gpui::AnyElement {
+    let Some(icon) = icon else { return icon_button("dock-ime", L::Keyboard, soft, pal, k).into_any_element() };
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     div()
         .id("dock-ime")
@@ -1265,8 +1261,7 @@ fn ime_button(icon: Option<std::sync::Arc<RenderImage>>, pal: Palette, k: f32) -
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(soft, px(8. * k), hover, pressed)
         .child(gpui::img(icon).size(px(20. * k)))
         .into_any_element()
 }
@@ -1390,7 +1385,7 @@ impl OwnTip {
 
 /// The bell, wearing its badge while there are notifications: the count on an accent pill at the glyph's top-right corner, in the
 /// colour that goes on the accent, as macOS' dock badge (issue 1953, where it was an 8-unit dot and easy to miss).
-fn bell_button(pal: Palette, badge: Option<usize>, k: f32, on_click: impl Fn(&mut App) + 'static) -> impl IntoElement {
+fn bell_button(soft: Option<hover_plate::Colours>, pal: Palette, badge: Option<usize>, k: f32, on_click: impl Fn(&mut App) + 'static) -> impl IntoElement {
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     // the accent the app wears (Settings > Appearance moves it, and the Windows accent is the default) with the colour that goes on
     // it, as the dock's panels take their pair: `Look`'s two colours.
@@ -1407,8 +1402,7 @@ fn bell_button(pal: Palette, badge: Option<usize>, k: f32, on_click: impl Fn(&mu
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
+        .answers(soft, px(8. * k), hover, pressed)
         .child(Icon::new(L::Bell).size(px(STATUS_GLYPH * k)).text_color(pal.text().hsla()))
         .when_some(badge, |d, count| {
             d.child(
@@ -2089,6 +2083,7 @@ impl Render for RightIsland {
         // (the row stands on the panel's glass then, and takes the panel's tone; issue 4160)
         let pal = if grown.is_some() { super::panel::palette(cx) } else { pal };
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
+        let soft = hover_plate::on(pal, cx);
         // every length below is a dock unit (the default size's logical px) times the side islands' size factor
         let k = super::host::side_size_on(self.mon, cx);
         self.sync_clock_measure(window, cx);
@@ -2160,8 +2155,7 @@ impl Render for RightIsland {
             .rounded(px(8. * k))
             .cursor_pointer()
             .when(open == Some(super::panel::CALENDAR), |d| d.bg(hover))
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(pressed))
+            .answers(soft, px(8. * k), hover, pressed)
             .font_features(clock_features())
             .children(clock_lines)
             .when(!vertical, |d| {
@@ -2216,16 +2210,16 @@ impl Render for RightIsland {
             let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col());
             for (i, which) in buttons.iter().copied().enumerate() {
                 let button = match which {
-                    Status::Eject => icon_button("dock-eject", L::Eject, pal, k).into_any_element(),
-                    Status::Security => icon_button("dock-security", L::ShieldCheck, pal, k).into_any_element(),
+                    Status::Eject => icon_button("dock-eject", L::Eject, soft, pal, k).into_any_element(),
+                    Status::Security => icon_button("dock-security", L::ShieldCheck, soft, pal, k).into_any_element(),
                     // (as Windows' taskbar: the IME in use by its icon while the window in front types through one, else the language)
-                    Status::Language if self.lang.ime_layout => ime_button(self.lang_icon(), pal, k),
-                    Status::Language => lang_button("dock-language", &self.lang.code, pal, k),
+                    Status::Language if self.lang.ime_layout => ime_button(self.lang_icon(), soft, pal, k),
+                    Status::Language => lang_button("dock-language", &self.lang.code, soft, pal, k),
                     // (nothing to type in: a cross drawn as the other symbols are, as Windows' taskbar draws its own, not the letter)
-                    Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
-                    Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
-                    Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), pal, k),
-                    Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
+                    Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, soft, pal, k).into_any_element(),
+                    Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, soft, pal, k),
+                    Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), soft, pal, k),
+                    Status::Volume => icon_button("dock-volume", volume_icon, soft, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),
                 };
                 let status_label = match which {
@@ -2336,7 +2330,7 @@ impl Render for RightIsland {
                             .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k))).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Bell, *on, cx)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
-                            .child(bell_button(pal, badge, k, move |cx| open_notifications(mon, cx))),
+                            .child(bell_button(soft, pal, badge, k, move |cx| open_notifications(mon, cx))),
                     )
                 })
                 .when(home && show_desktop_on(cx), |d| {

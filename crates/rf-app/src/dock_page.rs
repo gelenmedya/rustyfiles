@@ -621,7 +621,7 @@ fn look_rows() -> Vec<Entry> {
             dock,
             L::ZoomIn,
             t!("Simge büyütme"),
-            Some(t!("Simgeler işaretçinin altında Mac'in Dock'undaki gibi büyür: Hafif 1,25 katına, Tam 1,55 katına kadar.")),
+            Some(t!("Yalnızca vurgu: simgeler boyutunu korur ve işaretçinin altındaki aydınlanır. Hafif: 1,25 katına kadar büyürler. Tam: 1,55 katına kadar.")),
             Control::Magnify(|s| s.dock_magnify, |s, v| s.dock_magnify = v),
         ),
         e(
