@@ -20,8 +20,8 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// The identity kept in `dir`, or a new one written there (the folder is made when missing).
-    pub fn load_or_create(dir: &Path) -> anyhow::Result<Identity> {
+    /// A sender running beside the app must never create or replace its identity.
+    pub fn load(dir: &Path) -> anyhow::Result<Option<Identity>> {
         let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
         // (a file that is there and can't be read right now is an error, not a reason for a new identity: every paired device would
         // take this one for a stranger. One that is missing or empty, as a first start cut short leaves it, is made anew)
@@ -30,9 +30,15 @@ impl Identity {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
-        if let (Some(cert), Some(key)) = (kept(&cert_path)?, kept(&key_path)?) {
-            return Ok(Identity::from_parts(CertificateDer::from(cert), key));
+        Ok(kept(&cert_path)?.zip(kept(&key_path)?).map(|(cert, key)| Identity::from_parts(CertificateDer::from(cert), key)))
+    }
+
+    /// The identity kept in `dir`, or a new one written there (the folder is made when missing).
+    pub fn load_or_create(dir: &Path) -> anyhow::Result<Identity> {
+        if let Some(me) = Self::load(dir)? {
+            return Ok(me);
         }
+        let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
         std::fs::create_dir_all(dir).with_context(|| format!("cannot make {}", dir.display()))?;
         let key = rcgen::KeyPair::generate().context("cannot make a key")?;
         let params = rcgen::CertificateParams::new(vec!["rustyfiles".to_string()]).context("certificate parameters")?;
@@ -84,6 +90,18 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reading_an_incomplete_identity_leaves_both_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert = dir.path().join(super::CERT_FILE);
+        let key = dir.path().join(super::KEY_FILE);
+        std::fs::write(&cert, b"saved").unwrap();
+        std::fs::write(&key, b"").unwrap();
+        assert!(super::Identity::load(dir.path()).unwrap().is_none());
+        assert_eq!(std::fs::read(cert).unwrap(), b"saved");
+        assert!(std::fs::read(key).unwrap().is_empty());
+    }
+
     #[test]
     fn an_identity_is_made_once_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
