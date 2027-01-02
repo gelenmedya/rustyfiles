@@ -733,6 +733,22 @@ pub fn rect_of(hwnd: isize) -> Option<[i32; 4]> {
     Some([r.left, r.top, r.right, r.bottom])
 }
 
+/// Whether `hwnd` is on the screen and any of it lies within `r` (`[left, top, right, bottom]`, device px): not hidden, minimised or
+/// on another virtual desktop. A window before it in the Z order may cover it all the same.
+pub fn lies_within(hwnd: isize, r: [i32; 4]) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let h = HWND(hwnd as *mut _);
+    let mut cloaked = 0u32;
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return false;
+        }
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), std::mem::size_of::<u32>() as u32);
+    }
+    cloaked == 0 && rect_of(hwnd).is_some_and(|o| o[0] < r[2] && r[0] < o[2] && o[1] < r[3] && r[1] < o[3])
+}
+
 /// Scale factor (e.g. `1.0`, `1.25`, `1.5`, `2.0`) of the monitor nearest screen point `(x, y)` (device px).
 pub fn scale_at_screen(x: i32, y: i32) -> f32 {
     use windows::Win32::Foundation::POINT;
@@ -823,10 +839,10 @@ pub fn raise_no_activate(hwnd: isize) {
     }
 }
 
-/// Topmost visible, non-cloaked root window containing screen point `(x, y)` (device px), skipping `skip` (`0` when none).
+/// Topmost visible, non-cloaked root window containing screen point `(x, y)` (device px), leaving the windows in `skip` out.
 /// Walks Z-order without sending `WM_NCHITTEST` so it is safe while another window is dragging.
 /// A window that lets the pointer through there ([`lets_pointer_through`]) does not count, though its rectangle holds the point.
-pub fn root_window_at_screen_excluding(x: i32, y: i32, skip: isize) -> isize {
+pub fn root_window_at_screen_excluding(x: i32, y: i32, skip: &[isize]) -> isize {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -836,7 +852,7 @@ pub fn root_window_at_screen_excluding(x: i32, y: i32, skip: isize) -> isize {
         let mut h = GetTopWindow(None).unwrap_or_default();
         while !h.0.is_null() {
             let raw = h.0 as isize;
-            if raw != skip && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+            if !skip.contains(&raw) && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
                 let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
                 if ex & WS_EX_TRANSPARENT.0 == 0 {
                     let mut cloaked: u32 = 0;
@@ -1190,7 +1206,7 @@ mod window_at_point_tests {
         let at = |ours: &[isize], skip| {
             let mut found = 0;
             for _ in 0..20 {
-                found = super::root_window_at_screen_excluding(43, 43, skip);
+                found = super::root_window_at_screen_excluding(43, 43, &[skip]);
                 if ours.contains(&found) {
                     break;
                 }

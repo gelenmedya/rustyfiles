@@ -7668,6 +7668,15 @@ pub mod window {
     pub fn reveal_workspace(_hwnd: isize) {}
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}
-    pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: &[isize]) -> isize { 0 }
+    pub fn lies_within(_hwnd: isize, _r: [i32; 4]) -> bool { false }
     pub fn in_sight(_hwnd: isize) -> bool { true }
+}
+
+pub mod step_aside {
+    pub struct StepAside;
+    impl StepAside {
+        pub fn to(&self, _alpha: u8) {}
+    }
+    pub fn step_aside(_hwnd: isize, _alpha: u8, _animate: bool) -> StepAside { StepAside }
 }

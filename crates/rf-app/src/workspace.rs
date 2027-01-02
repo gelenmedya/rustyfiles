@@ -357,6 +357,10 @@ struct TabDragPopupHost {
     can_split: bool,
     /// The dragged tab shows Settings, which a window has once.
     settings: bool,
+    /// The rustyfiles window the tab is over, seen through the one it is dragged from (`through_the_source`); 0: none.
+    behind: isize,
+    /// What holds the window the tab is dragged from see-through (the tracker's). A release that closes that window keeps it until then.
+    aside: std::rc::Weak<rf_win::step_aside::StepAside>,
     _tracker: Option<Task<()>>,
 }
 
@@ -400,6 +404,7 @@ fn take_tab_drag_state(cx: &mut App) -> (Option<isize>, Option<SnappedTab>) {
     h.shown = false;
     h.last_cursor = None;
     h.last_move = None;
+    h.behind = 0;
     h._tracker = None;
     (h.made.map(|(_, hwnd)| hwnd), h.snapped.take())
 }
@@ -413,6 +418,86 @@ fn hide_tab_drag_popup(cx: &mut App) {
         // Hide the single reusable popup (like hover_tip.rs) outside the current App borrow: destroying and recreating it per drag
         // causes a visible D3D swapchain cold-start delay and Invalid window handle errors in gpui-pre-windows.
         cx.spawn(async move |_| rf_win::dock::panel::hide(hwnd)).detach();
+    }
+}
+
+/// How much is left of the window a tab is dragged from while it steps aside, of 255 (35 %): the window behind it can be read, and the
+/// one in front is still seen to be there.
+const ASIDE_ALPHA: u8 = 89;
+
+/// Where a dragged tab is, for the window it comes from.
+#[derive(Clone, Copy)]
+struct TabPlace {
+    /// Another rustyfiles window, which could take the tab, lies behind that window at least in part.
+    covers_another: bool,
+    /// The tab is shown in another window's tab bar.
+    snapped: bool,
+    /// The pointer is over the window's own tabs.
+    over_own_tabs: bool,
+    /// The pointer is over the window, and nothing else lies on top of it there.
+    over_own_window: bool,
+    /// The window has other tabs, so letting go over its folder means something: a split, or a window of its own for the tab.
+    other_tabs: bool,
+}
+
+/// How much is left of the window a tab is dragged from, of 255; `None`: all of it. It goes see-through so that the windows behind it can
+/// be found: not over its own tabs, where the tab may only change its place, and not over its folder while that takes the tab. Once its
+/// only tab stands in another window's tabs there is nothing left in it, and it is gone before it closes.
+fn source_strength(p: TabPlace) -> Option<u8> {
+    if p.snapped && !p.other_tabs {
+        return Some(0);
+    }
+    let aside = p.covers_another && (p.snapped || !p.over_own_tabs && !(p.over_own_window && p.other_tabs));
+    aside.then_some(ASIDE_ALPHA)
+}
+
+/// Whether the tab is over what lies behind the window it comes from, not over that window: its only tab can do nothing there.
+fn through_the_source(p: TabPlace) -> bool {
+    p.over_own_window && !p.over_own_tabs && !p.other_tabs
+}
+
+/// Of the window a tab is dragged from, what stays the same during the drag.
+struct TabSource {
+    hwnd: isize,
+    other_tabs: bool,
+    /// The width of its column of tabs, when it has them there.
+    column_w: Option<f32>,
+    scale: f32,
+    /// The other windows that could take the tab.
+    others: Vec<isize>,
+}
+
+impl TabSource {
+    fn of(hwnd: isize, handle: AnyWindowHandle, cx: &mut App) -> Option<Self> {
+        let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+        let (mut own, mut others) = (None, Vec::new());
+        for (h, ws) in list {
+            let Some(ws) = ws.upgrade().filter(|w| w.read(cx).picker.is_none()) else { continue };
+            let Ok((raw, scale)) = h.update(cx, |_, w, _| (crate::look::window::hwnd_of(w), w.scale_factor().max(0.01))) else { continue };
+            if h.window_id() == handle.window_id() {
+                own = Some((ws.read(cx).tabs.len() > 1, ws.read(cx).tab_column_w(cx), scale));
+            } else {
+                others.push(raw);
+            }
+        }
+        own.map(|(other_tabs, column_w, scale)| Self { hwnd, other_tabs, column_w, scale, others })
+    }
+
+    /// Where the tab is with the pointer at `c`. `on_top`: the window there. `aside`: the window is see-through now (its tabs then have to
+    /// be hit, as another window's have, before it comes back; until then a little beside them still counts).
+    fn place(&self, c: (i32, i32), on_top: isize, snapped: bool, aside: bool) -> TabPlace {
+        let rect = rf_win::window::rect_of(self.hwnd).unwrap_or_default();
+        let over_own_tabs = match self.column_w {
+            Some(w) => tab_column_snap_hit(c, rect, self.scale, w, !aside),
+            None => tab_bar_snap_hit(c, rect, self.scale, !aside),
+        };
+        TabPlace {
+            covers_another: self.others.iter().any(|&w| rf_win::window::lies_within(w, rect)),
+            snapped,
+            over_own_tabs,
+            over_own_window: on_top == self.hwnd,
+            other_tabs: self.other_tabs,
+        }
     }
 }
 
@@ -521,6 +606,10 @@ fn show_tab_drag_popup(
         let mut snapped_hwnd: isize = 0;
         let mut button_up_since: Option<std::time::Instant> = None;
         let mut saw_owner_fg = false;
+        let source = cx.update(|cx| TabSource::of(owner_hwnd, owner_handle, cx));
+        // The window the tab comes from is see-through while this is held. However the drag ends, this goes with the task, and the window
+        // comes back.
+        let mut aside: Option<std::rc::Rc<rf_win::step_aside::StepAside>> = None;
         loop {
             // Give WM_LBUTTONUP 150 ms to reach GPUI before treating an up hardware button as a lost release (otherwise the 16 ms poll can cancel a real drop).
             let button_lost = if rf_win::dock::panel::any_button_down() {
@@ -539,7 +628,28 @@ fn show_tab_drag_popup(
             // Another app (e.g. Snipping Tool) took foreground, Escape was pressed, or MouseUp never arrived after release: end the drag.
             let external_cancel = fg_lost || button_lost || rf_win::dock::dragkeys::escape_down();
             let cursor = rf_win::dock::panel::cursor();
-            let under = cursor.map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, hwnd));
+            let mut under = cursor.map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, &[hwnd]));
+            let mut behind = 0;
+            if let (Some(source), Some(c)) = (&source, cursor)
+                && !external_cancel
+            {
+                let place = source.place(c, under, snapped_hwnd != 0, aside.is_some());
+                match (source_strength(place), &aside) {
+                    (Some(alpha), Some(aside)) => aside.to(alpha),
+                    (Some(alpha), None) => {
+                        let held = std::rc::Rc::new(rf_win::step_aside::step_aside(owner_hwnd, alpha, crate::settings::animations()));
+                        cx.update(|cx| cx.global_mut::<TabDragPopupHost>().aside = std::rc::Rc::downgrade(&held));
+                        aside = Some(held);
+                    }
+                    (None, _) => aside = None,
+                }
+                if through_the_source(place) {
+                    let next = rf_win::window::root_window_at_screen_excluding(c.0, c.1, &[hwnd, owner_hwnd]);
+                    if source.others.contains(&next) {
+                        (under, behind) = (next, next);
+                    }
+                }
+            }
             let under_rect = (under != 0 && under != owner_hwnd).then(|| rf_win::window::rect_of(under)).flatten();
             let snapped_rect = (snapped_hwnd != 0).then(|| rf_win::window::rect_of(snapped_hwnd)).flatten();
             let (step, next_snapped): (TabDragStep, isize) = cx.update(|cx| {
@@ -572,6 +682,7 @@ fn show_tab_drag_popup(
                     return (TabDragStep::Stop, 0);
                 }
                 let Some(c) = cursor else { return (TabDragStep::Noop, snapped_hwnd) };
+                cx.global_mut::<TabDragPopupHost>().behind = behind;
                 let now = std::time::Instant::now();
                 // 1. Already snapped into another window's tab bar: reorder live or tear back out.
                 if let Some(mut snap) = cx.global_mut::<TabDragPopupHost>().snapped.take() {
@@ -10145,6 +10256,9 @@ impl Workspace {
     fn tab_released_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         // (before the state is taken, which lets go of the window the tab is over)
         let split = tab_split::split_in_other_window(cx);
+        let behind = cx.try_global::<TabDragPopupHost>().map_or(0, |h| h.behind);
+        // (held until this is over: let go of with the drag's state, a window about to close came back for a moment first)
+        let aside = cx.try_global::<TabDragPopupHost>().and_then(|h| h.aside.upgrade());
         let (popup_hwnd, snapped) = take_tab_drag_state(cx);
         let ix = TAB_DRAGGED.swap(-1, std::sync::atomic::Ordering::Relaxed);
         if ix < 0 || ev.button != MouseButton::Left || !cx.has_active_drag() {
@@ -10162,7 +10276,9 @@ impl Workspace {
         // Over this window the release can still be another window's (issue 4266). The window under the pointer is found as the drag's
         // pill finds it (`show_tab_drag_popup`): at the pointer, leaving the pill out, without a message to any window.
         let on_top = if inside {
-            rf_win::dock::panel::cursor().map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, popup_hwnd.unwrap_or(0)))
+            let on_top = rf_win::dock::panel::cursor().map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, &[popup_hwnd.unwrap_or(0)]));
+            // (seen through this window, the one behind it is what the tab was shown to go into)
+            if behind != 0 && on_top == crate::look::window::hwnd_of(window) { behind } else { on_top }
         } else {
             0
         };
@@ -10214,6 +10330,7 @@ impl Workspace {
         let (x, y) = ((f32::from(ev.position.x) * scale).round() as i32, (f32::from(ev.position.y) * scale).round() as i32);
         // Hide the drag popup and query WindowFromPoint outside the App borrow: both send synchronous Win32 messages to GPUI windows.
         cx.spawn_in(window, async move |this, cx| {
+            let _aside = aside;
             if let Some(hwnd) = popup_hwnd {
                 rf_win::dock::panel::hide(hwnd);
             }
@@ -20101,6 +20218,33 @@ mod picker_single_pane_tests {
         // Grabbed past pill width on a wide tab: clamped to pill's right edge so pill stays under cursor.
         let r = tab_drag_popup_rect((500, 100), Point::new(px(160.), px(10.)), pill, 1.5);
         assert_eq!((r.left, r.top, r.right - r.left, r.bottom - r.top), (380, 85, 120, 51));
+    }
+
+    /// The window a tab is dragged from goes see-through only where that helps to find another window.
+    #[test]
+    fn the_window_a_tab_leaves_steps_aside_for_the_one_behind_it() {
+        use super::{ASIDE_ALPHA, TabPlace, source_strength, through_the_source};
+        let source_steps_aside = |p| source_strength(p) == Some(ASIDE_ALPHA);
+        let outside = TabPlace { covers_another: true, snapped: false, over_own_tabs: false, over_own_window: false, other_tabs: true };
+        assert!(source_steps_aside(outside), "out of the window");
+        assert!(!source_steps_aside(TabPlace { covers_another: false, ..outside }), "no other window behind it");
+        assert!(!source_steps_aside(TabPlace { over_own_tabs: true, over_own_window: true, ..outside }), "among its own tabs");
+        let over = TabPlace { over_own_window: true, ..outside };
+        assert!(!source_steps_aside(over), "its folder takes the tab: a split, or a window of its own");
+        assert!(!through_the_source(over));
+        let only = TabPlace { other_tabs: false, ..over };
+        assert!(source_steps_aside(only), "a window's only tab can do nothing over it");
+        assert!(through_the_source(only));
+        assert!(!through_the_source(TabPlace { over_own_tabs: true, ..only }), "back among its tabs it is the window's again");
+        assert!(!through_the_source(TabPlace { over_own_window: false, ..only }), "another window lies on top there already");
+        assert!(source_steps_aside(TabPlace { snapped: true, over_own_window: true, ..outside }), "shown in another window's tabs");
+        assert_eq!(source_strength(TabPlace { snapped: true, covers_another: false, ..outside }), None);
+        // its only tab stands in the other window's tabs: nothing is left in it, wherever it lies; pulled out again it is as before
+        for covers_another in [true, false] {
+            assert_eq!(source_strength(TabPlace { snapped: true, covers_another, ..only }), Some(0));
+            assert_eq!(source_strength(TabPlace { covers_another, ..only }), covers_another.then_some(ASIDE_ALPHA));
+        }
+        assert_eq!(source_strength(TabPlace { over_own_tabs: true, ..only }), None);
     }
 
     #[test]
