@@ -1935,11 +1935,39 @@ pub fn pins_to_move(cx: &App, sources: &[PathBuf]) -> Vec<PathBuf> {
 pub fn pins_follow_batch(cx: &mut App, pairs: &[(PathBuf, PathBuf)]) {
     crate::layouts::follow(cx, pairs);
     crate::bookmarks::follow(cx, pairs);
-    let mut after = cx.global::<crate::settings::Settings>().clone();
-    if follow_together(&mut after, pairs) {
-        crate::settings::update(cx, move |s| *s = after);
+    if tracked_may_follow(cx.global::<crate::settings::Settings>(), pairs) {
+        let mut after = cx.global::<crate::settings::Settings>().clone();
+        if follow_together(&mut after, pairs) {
+            crate::settings::update(cx, move |s| *s = after);
+        }
     }
     crate::organizer::follow(cx, pairs);
+}
+
+/// Whether any folder the settings track (the lists [`follow_in`] rewrites) is one of the batch's sources or
+/// inside one: a batch rename of ordinary files then skips cloning the settings and rescanning every tracked
+/// list once per file. A network address can be tracked under another spelling, so those batches always scan.
+fn tracked_may_follow(s: &crate::settings::Settings, pairs: &[(PathBuf, PathBuf)]) -> bool {
+    use crate::workspace::network_pin;
+    if pairs.iter().any(|(from, _)| network_pin::address(from).is_some()) {
+        return true;
+    }
+    let mut tracked: Vec<PathBuf> = Vec::new();
+    tracked.extend(s.pinned.iter().flatten().cloned());
+    tracked.extend(s.pinned_names.iter().map(|(p, _)| p.clone()));
+    tracked.extend(s.drive_places.iter().cloned());
+    tracked.extend(s.drive_place_icons.iter().map(|(p, _)| p.clone()));
+    tracked.extend(s.folder_aliases.values().cloned());
+    tracked.extend(s.background_image.iter().cloned());
+    tracked.extend(s.dialog_folders.values().chain(s.dialog_last_folders.values()).map(PathBuf::from));
+    tracked.extend(s.sidebar_groups.iter().chain(&s.projects_outside_groups).flat_map(|g| g.folders.iter().cloned()));
+    tracked.extend(s.projects_outside_pinned.iter().flatten().cloned());
+    for project in &s.projects {
+        tracked.extend(project.pinned.iter().cloned());
+        tracked.extend(project.groups.iter().flat_map(|g| g.folders.iter().cloned()));
+    }
+    let ancestors: std::collections::HashSet<&std::path::Path> = tracked.iter().flat_map(|p| p.ancestors()).collect();
+    pairs.iter().any(|(from, _)| ancestors.contains(from.as_path()))
 }
 
 /// [`follow_in`] for the items of one batch, which may take each other's names (two that swap, numbers that shift by one): each goes
