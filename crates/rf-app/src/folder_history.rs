@@ -78,7 +78,30 @@ fn take_in(st: &mut Store, on_disk: Vec<Visit>) {
     let Store { visits, forgotten, excluded, .. } = st;
     // (another process's file may still hold a folder left out since)
     visits.retain(|v| !is_excluded(&v.path, excluded));
-    visits.retain(|v| !forgotten.iter().any(|(k, at)| v.last_ms <= *at && (k.is_empty() || *k == key(&v.path))));
+    // The forgotten folders by key, latest first: the list only grows in a run, and checking
+    // every visit against every one of them (remaking the visit's key each time) got slower
+    // with every folder taken out. Nothing is dropped from the list: another process can
+    // still write a forgotten folder back, and it has to be taken out again then.
+    if forgotten.len() < 32 {
+        visits.retain(|v| {
+            let k = key(&v.path);
+            !forgotten.iter().any(|(fk, at)| v.last_ms <= *at && (fk.is_empty() || *fk == k))
+        });
+    } else {
+        let mut latest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+        let mut all: Option<i64> = None;
+        for (k, at) in forgotten.iter() {
+            if k.is_empty() {
+                all = Some(all.map_or(*at, |a: i64| a.max(*at)));
+            } else {
+                latest.entry(k.as_str()).and_modify(|a| *a = (*a).max(*at)).or_insert(*at);
+            }
+        }
+        visits.retain(|v| {
+            let forgotten_at = all.into_iter().chain(latest.get(key(&v.path).as_str()).copied()).max();
+            !forgotten_at.is_some_and(|at| v.last_ms <= at)
+        });
+    }
 }
 
 /// The same folder whatever its case or a trailing separator (Windows paths). On Linux "Work" and "work" are two folders.
@@ -246,12 +269,24 @@ pub fn is_listed(p: &Path) -> bool {
     STORE.lock().listed.iter().any(|l| l == p)
 }
 
+/// Remembers a forgotten folder, once: forgetting the same folder again keeps only the latest
+/// time, and forgetting all of them makes the earlier entries redundant. Nothing else is
+/// trimmed, for the reason in [`take_in`].
+fn remember_forgotten(st: &mut Store, k: String, now: i64) {
+    if k.is_empty() {
+        st.forgotten.retain(|(_, at)| *at > now);
+    } else {
+        st.forgotten.retain(|(fk, _)| *fk != k);
+    }
+    st.forgotten.push((k, now));
+}
+
 /// Takes a folder out of the history, or all of them.
 pub fn forget(folder: Option<&Path>) {
     let k = folder.map(key).unwrap_or_default();
     let mut st = STORE.lock();
     st.visits.retain(|v| !k.is_empty() && key(&v.path) != k);
-    st.forgotten.push((k, now_ms()));
+    remember_forgotten(&mut st, k, now_ms());
     drop(st);
     std::thread::spawn(save);
 }
@@ -279,7 +314,9 @@ pub fn forget_gone(folders: &[PathBuf]) {
     let mut st = STORE.lock();
     st.visits.retain(|v| !keys.contains(&key(&v.path)));
     let now = now_ms();
-    st.forgotten.extend(keys.into_iter().map(|k| (k, now)));
+    for k in keys {
+        remember_forgotten(&mut st, k, now);
+    }
     drop(st);
     std::thread::spawn(save);
 }
@@ -446,6 +483,14 @@ mod tests {
         let mut st = Store { forgotten: vec![(String::new(), 10)], ..Default::default() };
         take_in(&mut st, disk());
         assert!(st.visits.is_empty(), "all of them");
+        // forgetting the same folder again keeps one entry, at the latest time; forgetting
+        // all of them replaces the earlier entries
+        let mut st = Store::default();
+        remember_forgotten(&mut st, key(Path::new(r"C:\A")), 10);
+        remember_forgotten(&mut st, key(Path::new(r"C:\a")), 20);
+        assert_eq!(st.forgotten, [(key(Path::new(r"C:\a")), 20)]);
+        remember_forgotten(&mut st, String::new(), 30);
+        assert_eq!(st.forgotten, [(String::new(), 30)]);
     }
 
     #[test]
