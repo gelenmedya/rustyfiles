@@ -73,6 +73,7 @@ pub(crate) enum Page {
     AddonInalterm,
     AddonHypersnip,
     AddonHyperdrive,
+    AddonRustyTree,
     Ferry,
     Organizer,
     Language,
@@ -89,7 +90,7 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
         Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
@@ -103,7 +104,7 @@ impl Page {
         Page::HyperSearch, Page::SearchFiles,
         Page::Shortcuts, Page::ShortcutsGlobal, Page::Mouse, Page::HyperMouse,
         Page::AddonStore, Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip,
-        Page::AddonHyperdrive, Page::Ferry, Page::Organizer,
+        Page::AddonHyperdrive, Page::AddonRustyTree, Page::Ferry, Page::Organizer,
         Page::Language, Page::Updates, Page::Backup, Page::Performance, Page::Permissions, Page::Tools, Page::Diagnostics,
         Page::Privacy,
         Page::About, Page::Help,
@@ -161,6 +162,7 @@ impl Page {
             Page::AddonInalterm => "addons/inalterm",
             Page::AddonHypersnip => "addons/hypersnip",
             Page::AddonHyperdrive => "addons/hyperdrive",
+            Page::AddonRustyTree => "addons/rustytree",
             Page::Ferry => "addons/ferry",
             Page::Organizer => "addons/organizer",
             Page::Language => "system/language",
@@ -2214,7 +2216,7 @@ pub(crate) mod tests {
             assert!(seen.insert(page.address()), "{page:?} shares its address");
         }
         let list = include_str!("../../../addons.json");
-        for page in [Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip, Page::AddonHyperdrive] {
+        for page in [Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip, Page::AddonHyperdrive, Page::AddonRustyTree] {
             let id = page.address().strip_prefix("addons/").unwrap();
             assert!(list.contains(&format!("\"id\": \"{id}\"")), "{id} is not an add-on of addons.json");
         }
@@ -2538,7 +2540,7 @@ impl Knob {
     #[test]
     fn every_settings_text_has_a_turkish_source_and_its_english() {
         const SAME_IN_BOTH: &[&str] = &[
-            "Dock", "Alt+Tab", "HyperTask", "HyperSearch", "HyperIsland", "HyperMouse", "hyperdownload", "Ferry", "inalterm", "hypersnip", "hyperdrive",
+            "Dock", "Alt+Tab", "HyperTask", "HyperSearch", "HyperIsland", "HyperMouse", "hyperdownload", "Ferry", "inalterm", "hypersnip", "hyperdrive", "RustyTree",
             "Terminal", "Normal", "SATA SSD", "NVMe SSD",
         ];
         let en: HashMap<&str, &str> = crate::i18n_en::EN.iter().copied().collect();

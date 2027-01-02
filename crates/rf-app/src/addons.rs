@@ -15,6 +15,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -1375,8 +1376,89 @@ mod hypersnip_tests {
     }
 }
 
+// ---------------------------------------------------------------- RustyTree's entry in Windows' menu
+
+/// The first RustyTree that knows `--menu on|off`. An older one passes over `--menu` and takes the "on" for a folder to scan: it
+/// would open a window for it, so it is never asked.
+const RUSTYTREE_KNOWS_MENU: &str = "2612.29.7";
+
+/// Whether this version of RustyTree can be asked to change its entry. Pure.
+fn rustytree_knows_menu(version: &str) -> bool {
+    !newer(RUSTYTREE_KNOWS_MENU, version)
+}
+
+/// "Scan with RustyTree" in Windows' menu of folders and drives, as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RustyTreeMenu {
+    pub on: bool,
+    /// The installed RustyTree is new enough to change it.
+    pub can_change: bool,
+}
+
+/// Looks at the entry (blocking). It is read from the registry, where RustyTree writes it, because RustyTree's own settings and
+/// another RustyTree change it too.
+#[cfg(windows)]
+pub fn rustytree_menu() -> RustyTreeMenu {
+    // (`RUSTYTREE_MENU_KEY`: the key RustyTree's test copies use in its place, so that a try leaves the user's menu alone)
+    let base = std::env::var("RUSTYTREE_MENU_KEY").unwrap_or_else(|_| r"Software\Classes".into());
+    // (one of the two is enough, as for RustyTree's own switch)
+    let on = ["Directory", "Drive"].iter().any(|k| {
+        windows_registry::CURRENT_USER.open(format!(r"{base}\{k}\shell\RustyTree\command")).is_ok_and(|k| k.get_string("").is_ok())
+    });
+    RustyTreeMenu { on, can_change: installed(crate::ctx_menu::RUSTYTREE).is_some_and(|i| rustytree_knows_menu(&i.version)) }
+}
+
+/// (RustyTree is a Windows program: its page is not shown here)
+#[cfg(not(windows))]
+pub fn rustytree_menu() -> RustyTreeMenu {
+    RustyTreeMenu { on: false, can_change: false }
+}
+
+/// Lets RustyTree put its entry in or take it out (blocking), without a window. RustyTree does it and not rustyfiles, so the text's
+/// language and the path that outlives an update stay its own matter. Says what the menu has afterwards, whatever RustyTree answered.
+pub fn set_rustytree_menu(on: bool) -> (RustyTreeMenu, Result<(), String>) {
+    let run = || -> Result<(), String> {
+        let failed = || t!("RustyTree menüyü değiştiremedi.").to_string();
+        // (asked now: the add-on can have changed since the card was drawn)
+        let i = installed(crate::ctx_menu::RUSTYTREE).filter(|i| rustytree_knows_menu(&i.version)).ok_or_else(failed)?;
+        let exe = dir_of(crate::ctx_menu::RUSTYTREE).ok_or_else(failed)?.join(&i.version).join(&i.exe);
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["--menu", if on { "on" } else { "off" }]);
+        if let Some(look) = crate::addon_look::path() {
+            cmd.env("RUSTYFILES_LOOK", look);
+        }
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(code) if code.success() => return Ok(()),
+                Some(_) => return Err(failed()),
+                None if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(failed());
+                }
+            }
+        }
+    };
+    let said = run();
+    let now = rustytree_menu();
+    // (RustyTree leaves an entry that starts another RustyTree alone, and calls that done)
+    let said = said.and_then(|()| if now.on == on { Ok(()) } else { Err(t!("Menüdeki satır başka bir RustyTree'yi açıyor. Onu o RustyTree'nin ayarlarından kapatın.").into()) });
+    (now, said)
+}
+
 #[cfg(test)]
 mod tests {
+    /// An older RustyTree takes the "on" of `--menu on` for a folder and opens a window for it.
+    #[test]
+    fn only_a_rustytree_that_knows_the_switch_is_asked() {
+        assert!(!super::rustytree_knows_menu("2612.28.10"));
+        assert!(!super::rustytree_knows_menu("2612.29.6"));
+        assert!(super::rustytree_knows_menu("2612.29.7") && super::rustytree_knows_menu("2612.29.10") && super::rustytree_knows_menu("2701.2.1"));
+    }
+
     /// The real list and one real release file (GitHub sends that one on to another host). Needs the network.
     #[test]
     #[ignore = "downloads from the network"]

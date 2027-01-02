@@ -73,7 +73,7 @@ pub(crate) fn find_bridge() {
 
 /// The add-on RustyTree's id in `addons.json`, and the name of the key it writes for "Scan with RustyTree" in Windows' menu, which
 /// is that entry's verb (told by it: the entry's text is in RustyTree's language).
-const RUSTYTREE: &str = "rustytree";
+pub(crate) const RUSTYTREE: &str = "rustytree";
 
 static HAS_RUSTYTREE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

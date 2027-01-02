@@ -86,6 +86,7 @@ pub enum Sub {
     AddonInalterm,
     AddonHypersnip,
     AddonHyperdrive,
+    AddonRustyTree,
     Ferry,
     Organizer,
     Performance,
@@ -154,7 +155,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order its category lists them.
-pub static SUBS: [SubInfo; 60] = [
+pub static SUBS: [SubInfo; 61] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
@@ -221,6 +222,7 @@ pub static SUBS: [SubInfo; 60] = [
     s(Sub::AddonInalterm, Cat::Addons, L::SquareTerminal, "inalterm", "rustyfiles'ın terminali olarak inalterm", true),
     s(Sub::AddonHypersnip, Cat::Addons, L::Scissors, "hypersnip", "Ekran alıntıları, çizim araçları, kendi ayarları", true),
     s(Sub::AddonHyperdrive, Cat::Addons, L::Cloud, "hyperdrive", "Bulut hesapları sürücü olarak", true),
+    s(Sub::AddonRustyTree, Cat::Addons, L::LayoutPanelLeft, "RustyTree", "Windows'un sağ tık menüsündeki satırı, kendi ayarları", true),
     s(Sub::Ferry, Cat::Addons, L::Send, "Ferry", "Yakındaki cihazlara dosya gönderme", true),
     s(Sub::Organizer, Cat::Addons, L::WandSparkles, "Dosya düzenleyici", "Klasörleri kurallarla düzenleme", true),
     // System (design 1.11, M21): General's language and backup, the updates from About, Advanced's pages; the speed test is a part
@@ -449,6 +451,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::AddonInalterm => Sub::AddonInalterm,
         P::AddonHypersnip => Sub::AddonHypersnip,
         P::AddonHyperdrive => Sub::AddonHyperdrive,
+        P::AddonRustyTree => Sub::AddonRustyTree,
         P::Ferry => Sub::Ferry,
         P::Organizer => Sub::Organizer,
         P::Language => Sub::GeneralLanguage,
@@ -538,6 +541,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::AddonInalterm => "inalterm",
         Sub::AddonHypersnip => "hypersnip",
         Sub::AddonHyperdrive => "hyperdrive",
+        Sub::AddonRustyTree => "rustytree",
         Sub::Ferry => "ferry",
         Sub::Organizer => "organizer",
         Sub::Performance => "performance",
@@ -655,7 +659,7 @@ mod tests {
 
     /// The sub-pages the redesign made, or moved to a category it renamed (5.1, M14 on): their pair is their new address, no old
     /// argument (the old ones that named the moved pages are in `MOVED`).
-    const NEW_SUBS: [Sub; 28] = [
+    const NEW_SUBS: [Sub; 29] = [
         Sub::Overview,
         Sub::WindowsExplorer,
         Sub::WindowsStartup,
@@ -684,6 +688,7 @@ mod tests {
         Sub::AddonInalterm,
         Sub::AddonHypersnip,
         Sub::AddonHyperdrive,
+        Sub::AddonRustyTree,
     ];
     /// The categories it made, or gave a new address (`directlook` is `preview` since M19; the old name still opens DirectLook).
     const NEW_CATS: [Cat; 4] = [Cat::Overview, Cat::Windows, Cat::Look, Cat::Advanced];

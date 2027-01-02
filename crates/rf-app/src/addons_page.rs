@@ -93,6 +93,10 @@ struct State {
     /// hypersnip's drawing tools after a region (its own settings file, read off the interface thread when its card first shows them).
     hypersnip_tools: Option<bool>,
     hypersnip_tools_reading: bool,
+    /// RustyTree's entry in Windows' menu as last looked at, when that was, and whether it is being looked at or changed now.
+    rustytree_menu: Option<addons::RustyTreeMenu>,
+    rustytree_menu_read: Option<std::time::Instant>,
+    rustytree_menu_busy: bool,
     /// Each add-on's stars and downloads, by id: the numbers kept on disk at once, GitHub's when they have come.
     stats: HashMap<String, addons::Stats>,
     /// The numbers were asked for (once for a list; the page's Refresh asks again), and whether the next asking is the Refresh's.
@@ -1320,7 +1324,7 @@ fn decode_logo(bytes: &[u8], url: &str) -> Option<Arc<RenderImage>> {
 
 /// The add-ons with a page of their own in Settings (design 1.10, M23), in the order the left list shows them: the ones
 /// `has_settings` names.
-const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
+const PAGES: [(&str, crate::settings_nav::Sub); 6] = {
     use crate::settings_nav::Sub;
     [
         (crate::hyperdownload::ID, Sub::AddonHyperDownload),
@@ -1328,6 +1332,7 @@ const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
         (crate::ctx_menu::INALTERM, Sub::AddonInalterm),
         ("hypersnip", Sub::AddonHypersnip),
         ("hyperdrive", Sub::AddonHyperdrive),
+        (crate::ctx_menu::RUSTYTREE, Sub::AddonRustyTree),
     ]
 };
 
@@ -1398,7 +1403,7 @@ fn open_addon_page(id: &str, cx: &mut App) {
 
 /// Whether an add-on has settings of its own in rustyfiles (its card gets a "Settings" button).
 fn has_settings(id: &str) -> bool {
-    id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && id == "hyperdrive")
+    id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && (id == "hyperdrive" || id == crate::ctx_menu::RUSTYTREE))
 }
 
 /// hypersnip's drawing tools as its card shows them: read from its file the first time (true, its default, until then).
@@ -1438,6 +1443,63 @@ fn set_hypersnip_tools(on: bool, cx: &mut App) {
                     st.errors.insert("hypersnip".into(), e);
                     st.hypersnip_tools = None;
                 }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// What went wrong with RustyTree's menu entry in the page's state (apart from its install and update, which its row in the store shows).
+const RUSTYTREE_MENU: &str = "rustytree-menu";
+
+/// RustyTree's entry in Windows' menu as its card shows it (`None` until the first look). Looked at again while the page is drawn,
+/// at most once a second: RustyTree's own settings change the same entry, and a switch that kept its first answer would lie.
+fn rustytree_menu(cx: &mut App) -> Option<addons::RustyTreeMenu> {
+    let st = state(cx);
+    let due = st.rustytree_menu_read.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+    if due && !st.rustytree_menu_busy && !crate::settings_view::collecting() {
+        st.rustytree_menu_busy = true;
+        cx.spawn(async move |cx| {
+            let now = cx.background_spawn(async { addons::rustytree_menu() }).await;
+            cx.update(|cx| {
+                let st = state(cx);
+                st.rustytree_menu_busy = false;
+                st.rustytree_menu_read = Some(std::time::Instant::now());
+                // (drawn again only for something new: a look that always drew would never end)
+                if st.rustytree_menu.replace(now) != Some(now) {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+    state(cx).rustytree_menu
+}
+
+/// The card's switch: shown at once, done by RustyTree in the background; then it shows what the menu really has.
+fn set_rustytree_menu(on: bool, cx: &mut App) {
+    let st = state(cx);
+    // (one at a time: two RustyTrees writing the same keys could leave half an entry)
+    if st.rustytree_menu_busy {
+        return;
+    }
+    st.rustytree_menu_busy = true;
+    st.rustytree_menu = Some(addons::RustyTreeMenu { on, can_change: true });
+    st.errors.remove(RUSTYTREE_MENU);
+    // (the entry's text is in the language of the look file, unless RustyTree has one of its own)
+    crate::addon_look::refresh(cx);
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let (now, said) = cx.background_spawn(async move { addons::set_rustytree_menu(on) }).await;
+        cx.update(|cx| {
+            let st = state(cx);
+            st.rustytree_menu_busy = false;
+            st.rustytree_menu_read = Some(std::time::Instant::now());
+            st.rustytree_menu = Some(now);
+            if let Err(e) = said {
+                log::warn!("add-on: RustyTree's menu entry was not changed: {e}");
+                st.errors.insert(RUSTYTREE_MENU.into(), e);
             }
             cx.refresh_windows();
         });
@@ -1612,6 +1674,40 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 t!("Ctrl+Shift+Esc HyperTask'i açsın"),
                 Some(t!("Ctrl+Shift+Esc tuşlarına basınca Windows'un Görev Yöneticisi yerine HyperTask açılır. Yönetici izni ya da kayıt defteri değişikliği gerekmez; rustyfiles çalışırken geçerlidir. HyperTask kurulu değilse ya da açılamazsa Windows'un Görev Yöneticisi açılır.")),
                 crate::settings_view::switch("addon-hypertask-key", p, key_on, move |_, cx| crate::settings::update(cx, |s| s.hypertask_key = !key_on)),
+            ));
+        }
+        crate::ctx_menu::RUSTYTREE => {
+            let menu = rustytree_menu(cx);
+            let error = state(cx).errors.get(RUSTYTREE_MENU).cloned();
+            let old = menu.is_some_and(|m| !m.can_change);
+            let desc = if old {
+                t!("Bunu buradan değiştirmek için RustyTree 2612.29.7 ya da daha yenisi gerekir. Eklenti mağazasından güncelleyin.")
+            } else {
+                t!("Dosya Gezgini'nde klasör ve sürücülerin sağ tık menüsüne \"RustyTree ile tara\" satırını koyar. rustyfiles'ın kendi menüsündeki satırın anahtarı Sağ tık menüsü sayfasındadır.")
+            };
+            let control = match menu {
+                Some(_) if old => button("addon-rustytree-update", p, t!("Eklenti mağazası"), |_, cx| {
+                    crate::settings_view::open_place(crate::settings_nav::Place::sub(crate::settings_nav::Sub::Addons), cx);
+                    cx.refresh_windows();
+                }),
+                Some(m) => crate::settings_view::switch("addon-rustytree-menu", p, m.on, move |_, cx| set_rustytree_menu(!m.on, cx)),
+                // (not known yet: no switch that could turn over under the pointer)
+                None => div().into_any_element(),
+            };
+            out.push(card(p, L::LayoutPanelLeft, t!("Windows'un sağ tık menüsünde RustyTree ile tara"), Some(error.as_deref().unwrap_or(desc)), control));
+            // (an older RustyTree does not know `--settings` and opens as it always does, with its settings one click away)
+            out.push(card(
+                p,
+                L::Settings,
+                t!("RustyTree'nin kendi ayarları"),
+                Some(t!("Renkler, dil ve RustyTree'nin diğer ayarları kendi penceresindedir.")),
+                button("addon-rustytree-own-settings", p, t!("Aç"), |_, cx| {
+                    cx.spawn(async move |cx| {
+                        let Some(exe) = cx.background_spawn(async { addons::program(crate::ctx_menu::RUSTYTREE) }).await else { return };
+                        let _ = cx.update(|cx| start_program(exe, Some("--settings"), cx));
+                    })
+                    .detach();
+                }),
             ));
         }
         _ => {}
