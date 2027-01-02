@@ -1019,6 +1019,12 @@ impl Render for LookWindow {
                             crate::look::app::step(matches!(k, "right" | "down"));
                         }
                     }
+                    // (the time of a 3D model that moves; its K comes as a video's, below)
+                    "home" | "end" if v.viewer.name() == "model" => {
+                        if v.viewer.on_key(k, m, window, cx) {
+                            cx.notify();
+                        }
+                    }
                     // (held down, a key is one press: play and pause would flicker)
                     _ if !ev.is_held => v.viewer_key(k, window, cx),
                     _ => {}
