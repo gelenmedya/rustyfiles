@@ -225,8 +225,11 @@ pub struct SidebarTree {
     slid_marked: Option<(NodeId, u16)>,
     slid_cursor: Option<(NodeId, u16)>,
     slid_width: f32,
-    /// The deepest level among the rows, with the number of rows it was counted for.
-    deepest: (usize, u16),
+    /// The deepest level among the rows, with the rows' generation it was counted for.
+    deepest: (u64, u16),
+    /// What `taller` was worked out for: the rows' generation, the text size, the drive-space switches
+    /// and the drives' roots, so an unchanged frame does not rescan every row for the roots.
+    taller_for: Option<(u64, u32, u32, bool, bool, Vec<(PathBuf, bool)>)>,
     epoch: Instant,
     goal: Option<Goal>,
     last_roots: Vec<(PathBuf, String, RootKind)>,
@@ -531,7 +534,8 @@ impl SidebarTree {
             slid_marked: None,
             slid_cursor: None,
             slid_width: 0.,
-            deepest: (0, 0),
+            deepest: (u64::MAX, 0),
+            taller_for: None,
             epoch: Instant::now(),
             goal: None,
             last_roots: Vec::new(),
@@ -1104,8 +1108,8 @@ impl SidebarTree {
         let at_row = |i: usize| rows.get(i).map(|r| (r.id, r.depth));
         let marked = mark.and_then(|(i, _)| at_row(i));
         let cursor = if focused { self.model.cursor_row().and_then(at_row) } else { None };
-        if rows.len() != self.deepest.0 {
-            self.deepest = (rows.len(), rows.iter().map(|r| r.depth).max().unwrap_or(0));
+        if self.model.rows_gen() != self.deepest.0 {
+            self.deepest = (self.model.rows_gen(), rows.iter().map(|r| r.depth).max().unwrap_or(0));
         }
         let mut moved_for = None;
         if (width - self.slid_width).abs() > 0.5 {
@@ -1137,6 +1141,23 @@ impl SidebarTree {
     /// The drive whose root this folder is.
     fn drive_at<'a>(&self, path: &Path, cx: &'a App) -> Option<&'a rf_win::drives::Drive> {
         self.places.read(cx).drives.iter().find(|d| d.root == path)
+    }
+
+    /// `taller`, kept while the rows, text size, drive-space switches and drives hold.
+    fn refresh_taller(&mut self, rem: f32, cx: &App) {
+        let s = cx.global::<crate::settings::Settings>();
+        let key = (
+            self.model.rows_gen(),
+            rem.to_bits(),
+            self.row_h.to_bits(),
+            s.sidebar_drive_bars,
+            s.sidebar_drive_space,
+            self.places.read(cx).drives.iter().map(|d| (d.root.clone(), d.no_media)).collect::<Vec<_>>(),
+        );
+        if self.taller_for.as_ref() != Some(&key) {
+            self.taller = self.taller_rows(rem, cx);
+            self.taller_for = Some(key);
+        }
     }
 
     /// See `taller`. The text under a name grows with the interface's text size (`rem`).
@@ -1483,7 +1504,7 @@ impl Render for SidebarTree {
         let p = Palette::for_window(window);
         self.plain_folder(cx);
         self.row_h = tree_row_h(cx.global::<crate::settings::Settings>());
-        self.taller = self.taller_rows(f32::from(window.rem_size()), cx);
+        self.refresh_taller(f32::from(window.rem_size()), cx);
         let now = self.now();
         // the row that was clicked stays under the pointer when branches above it have closed, as far as the sidebar can scroll
         if let Some((id, was)) = self.hold.take()
