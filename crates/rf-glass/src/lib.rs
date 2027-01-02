@@ -68,6 +68,7 @@ mod capture;
 pub mod check;
 mod cover;
 mod crossproc;
+mod drag;
 mod engine;
 mod geom;
 mod gpu;
@@ -388,6 +389,11 @@ pub(crate) enum Cmd {
     RevealStart,
     /// Cross-process snip reveal ended: restore `WDA_EXCLUDEFROMCAPTURE`, flush DWM, and resume capture.
     RevealEnd,
+    /// The user has taken hold of the window's title, and let go of it (`drag.rs`).
+    DragStart { hwnd: isize },
+    DragEnd { hwnd: isize },
+    /// A dragged window is about to stand with its client area at `at` (screen px): its glass is drawn for that place now, and `done` told.
+    MoveTo { hwnd: isize, at: (i32, i32), done: Sender<()> },
 }
 
 impl Cmd {
@@ -410,6 +416,9 @@ impl Cmd {
             Cmd::ScanNow => "scan",
             Cmd::RevealStart => "reveal_start",
             Cmd::RevealEnd => "reveal_end",
+            Cmd::DragStart { .. } => "drag_start",
+            Cmd::DragEnd { .. } => "drag_end",
+            Cmd::MoveTo { .. } => "move_to",
         }
     }
 }
@@ -789,6 +798,7 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
     lumas().remove(&hwnd);
     present_seqs().remove(&hwnd);
     states().insert(hwnd, GlassState::Starting);
+    drag::follow(hwnd);
     // the other processes of ours find this window by the mark and leave it out of their pictures when it is above one of theirs
     crossproc::mark(hwnd, true);
     if !send(Cmd::Attach { hwnd, opts }) {

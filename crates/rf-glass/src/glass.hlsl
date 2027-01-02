@@ -32,6 +32,7 @@ cbuffer CB : register(b0)
     float4 uD;      // x: light angle deg  y: outer shadow opacity at the outline (0 = none)  z: shadow offset down CSS px  w: how far the shadow reaches, CSS px
     float4 uTint;   // rgb, a
     float4 uPass;   // xy: source texel size (down pass)  zw: output size px (down pass)
+                    // glass pass: xy: where the window is in the region, when that holds the whole monitor (else 0)
     float4 uExt;    // x: non-finite check 0/1  y: debug 0 = normal, 1 = write raw offsets, 2 = no rim shift (zoom term only)  z: region pad px
                     // w: 1 = point sampling of the sharp backdrop (what the screenshot shows), 0 = bilinear
     float4 uSub;    // xy: shift of the glass centre from the window centre, device px (sub pixel placement; also where a SHAPE sits inside a larger window)
@@ -310,7 +311,7 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
         float dRim = (RimShift(t2, B, T) - RimShift(t1, B, T)) / (max(t2 - t1, 1e-4) * B);
         float squeeze = max(1.0, abs(1.0 + dRim));
         float lod = min(SigmaToLod(uLensA.y * s) + 0.5 * log2(squeeze), MAX_LOD);
-        float2 uv = (pos + uExt.z + v * s) / uWin.zw;
+        float2 uv = (pos + uExt.z + uPass.xy + v * s) / uWin.zw;
         float3 c = tA.SampleLevel(sLin, uv, lod).rgb;
 
         // the window's grade, then brighter, then the lens's own tint
@@ -453,7 +454,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
     float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(Dc / B), B, B * uA.x) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
-    float2 q0 = pos.xy + uExt.z + v0 * s;
+    float2 q0 = pos.xy + uExt.z + uPass.xy + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
     // quad, in practice the top row's and the left column's, so the footprint in the bent corners differed between the left and the right
     // side of a symmetric window (up to 20 of 255).
@@ -494,7 +495,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
 
-        float2 rp = pos.xy + uExt.z;                // this pixel in region px
+        float2 rp = pos.xy + uExt.z + uPass.xy;     // this pixel in region px
         // STEP 4: frost, the blur is in the region pyramid, taken before the displacement.
         // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible;
         // dissolved/borderless edges (`edgeRim == 0`) keep uniform full frost all the way to the edge.

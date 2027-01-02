@@ -389,6 +389,23 @@ pub(super) struct Gpu {
 }
 
 impl Gpu {
+    /// Waits until the card has done all it was asked for so far (20 ms at most).
+    pub(super) unsafe fn finish(&self) {
+        let mut q: Option<ID3D11Query> = None;
+        let _ = self.dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q));
+        let Some(q) = q else { return };
+        self.ctx.End(&q);
+        self.ctx.Flush();
+        let start = std::time::Instant::now();
+        let mut done = 0i32;
+        while start.elapsed() < std::time::Duration::from_millis(20) {
+            if self.ctx.GetData(&q, Some(&mut done as *mut i32 as *mut c_void), 4, 0).is_ok() && done != 0 {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
     /// A device on one adapter (the one a monitor is attached to).
     pub(super) unsafe fn on_adapter(ad: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> R<Gpu> {
         if no_d3d11() {
@@ -950,7 +967,77 @@ pub(super) unsafe fn prep_with(r: &Renderer, region: &Region, src: &Source, extr
         cb.pass = [1.0 / sw as f32, 1.0 / sh as f32, dw as f32, dh as f32];
         r.pass(&r.ps_down, &region.rtv[m], dw, dh, &region.srv[m - 1], &cb);
     }
+    cb.pass = [0.0; 4]; // (the glass pass reads its window's place there, see `within`)
     Prepared { cb }
+}
+
+/// A draw out of a region that holds the whole monitor (`prep` for a window as large as the monitor): the glass reads it where the window
+/// stands, `geo.origin`.
+pub(super) fn within(region: &Region, src: &Source, geo: &Geometry, look: &Look) -> Prepared {
+    let mut cb = make_cb(geo, look, src.desktop_size(), region, false);
+    cb.pass = [geo.origin.0 as f32, geo.origin.1 as f32, 0.0, 0.0];
+    Prepared { cb }
+}
+
+/// A small copy of a monitor's picture, asked for now and read later without waiting for the card: tells whether the picture changed.
+/// (Something tiny can be missed: behind the frost nobody sees it either.)
+pub(super) struct Glance {
+    tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    staging: ID3D11Texture2D,
+    waiting: bool,
+}
+
+impl Glance {
+    const W: u32 = 192;
+    const H: u32 = 108;
+
+    pub(super) unsafe fn new(g: &Gpu) -> R<Glance> {
+        let fmt = DXGI_FORMAT_R10G10B10A2_UNORM;
+        let tex = tex2d(g, Self::W, Self::H, 1, fmt, D3D11_BIND_RENDER_TARGET.0 as u32)?;
+        let rtv = rtv_mip(g, &tex, fmt, 0)?;
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        tex.GetDesc(&mut d);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut st = None;
+        g.dev.CreateTexture2D(&d, None, Some(&mut st))?;
+        Ok(Glance { tex, rtv, staging: st.ok_or_else(fail)?, waiting: false })
+    }
+
+    pub(super) unsafe fn ask(&mut self, r: &Renderer, src: &Source) {
+        // the crop pass with a source "as large as" the copy: the whole picture, one sample per texel
+        let mut cb = Cb { reg: [0.0, 0.0, Self::W as f32, Self::H as f32], ..Cb::default() };
+        mark_source(&mut cb, src);
+        r.pass(&r.ps_crop, &self.rtv, Self::W, Self::H, &src.srv, &cb);
+        r.g.ctx.CopyResource(&self.staging, &self.tex);
+        r.g.ctx.Flush();
+        self.waiting = true;
+    }
+
+    /// The fingerprint of the picture that was asked for; `None` while the card is not done, or nothing was asked.
+    pub(super) unsafe fn answer(&mut self, g: &Gpu) -> Option<u64> {
+        if !self.waiting {
+            return None;
+        }
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        g.ctx.Map(&self.staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)).ok()?;
+        self.waiting = false;
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for y in 0..Self::H {
+            let row = std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize), (Self::W * 4) as usize);
+            for px in row.as_chunks::<4>().0 {
+                h = (h ^ u32::from_le_bytes(*px) as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        g.ctx.Unmap(&self.staging, 0);
+        Some(h)
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.waiting
+    }
 }
 
 /// Pass 3: the glass into `rtv`, which is `geo.w` x `geo.h`.
@@ -1037,6 +1124,21 @@ pub(super) unsafe fn offscreen_renderer(force_warp: bool) -> Result<Renderer, St
 #[cfg(test)]
 pub(super) unsafe fn render_on(r: &Renderer, src_bgra: &[u8], src_w: u32, src_h: u32, geo: &Geometry, look: &Look) -> Result<Vec<u8>, String> {
     render_on_lenses(r, src_bgra, src_w, src_h, geo, look, &LensList::default())
+}
+
+/// `render_on` out of a region that holds the whole picture, as a dragged window is drawn.
+#[cfg(test)]
+pub(super) unsafe fn render_within(r: &Renderer, src_bgra: &[u8], src_w: u32, src_h: u32, geo: &Geometry, look: &Look) -> Result<Vec<u8>, String> {
+    let e = |er: windows::core::Error| er.to_string();
+    let src = Source::new(&r.g, src_w, src_h, Some(src_bgra)).map_err(e)?;
+    let region = Region::new(&r.g, src_w, src_h, region_pad(geo.scale)).map_err(e)?;
+    prep(r, &region, &src, &Geometry { w: src_w, h: src_h, origin: (0, 0), shape: None, shadow: None, notch_ear: None, ..*geo }, look, true);
+    let mut p = within(&region, &src, geo, look);
+    p.set_lenses(look, &LensList::default());
+    let off = tex2d(&r.g, geo.w, geo.h, 1, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32).map_err(e)?;
+    let rtv = rtv_mip(&r.g, &off, DXGI_FORMAT_B8G8R8A8_UNORM, 0).map_err(e)?;
+    glass_pass(r, &region, &p, geo, &rtv);
+    readback(&r.g, &off, geo.w, geo.h, 4).map_err(e)
 }
 
 /// The same with lenses.
