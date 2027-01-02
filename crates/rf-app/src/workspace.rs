@@ -1271,9 +1271,11 @@ pub struct Workspace {
     pane_rooms: [std::rc::Rc<std::cell::Cell<f32>>; 2],
     /// HyperDownload is installed: the sidebar has its row (looked at on start and when the Add-ons page changes something).
     hd_installed: bool,
+    /// RustySweep is installed: the sidebar has its row at the foot, beside HyperDownload and the Recycle Bin.
+    rs_installed: bool,
     /// The tab being opened now stays a single pane whatever "Open new tabs in dual pane" says (`open_tab_selecting`).
     single_pane_once: bool,
-    /// `addons::CHANGES` when `hd_installed` was looked at.
+    /// `addons::CHANGES` when `hd_installed` and `rs_installed` were looked at.
     hd_seen: u64,
     last_session: Vec<String>,
     _bulk_sub: Option<Subscription>,
@@ -4153,6 +4155,7 @@ impl Workspace {
             crumb_room_right: Default::default(),
             pane_rooms: Default::default(),
             hd_installed: crate::addons::installed(crate::hyperdownload::ID).is_some(),
+            rs_installed: crate::addons::installed("rustysweep").is_some(),
             single_pane_once: false,
             hd_seen: crate::addons::CHANGES.load(std::sync::atomic::Ordering::Relaxed),
             last_session: Vec::new(),
@@ -12539,6 +12542,71 @@ impl Workspace {
         Some(list.into_any_element())
     }
 
+    /// A row at the foot of the sidebar that starts an installed add-on's own windowed program (RustySweep).
+    /// It has the same metrics as the places' rows, but is an action (it launches the add-on) rather than a Location.
+    fn sidebar_program_item(
+        &self,
+        id: &'static str,
+        icon: L,
+        icon_color: Hsla,
+        label: String,
+        program: PathBuf,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rail = self.sidebar_rail;
+        let from_rail = self.in_rail_peek();
+        let metrics = crate::settings::explorer_metrics();
+        let (windows_theme, compact, medium, extra_compact, text_percent, icon_px) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (
+                s.windows_file_explorer_theme,
+                s.sidebar_compact || s.sidebar_extra_compact,
+                s.sidebar_medium && !s.sidebar_compact && !s.sidebar_extra_compact,
+                s.sidebar_extra_compact,
+                s.sidebar_text_percent,
+                sidebar_icon_px(s),
+            )
+        };
+        let icon_px = if rail || from_rail { icon_px.max(RAIL_ICON) } else { icon_px };
+        let text_scale = if text_percent == 0 { 1. } else { f32::from(text_percent.clamp(75, 125)) / 100. };
+        let row_h = sidebar_row_height(sidebar_row_base_height(metrics, windows_theme, rail, from_rail), compact, medium, extra_compact);
+        let gap = if windows_theme { 4. } else { 8. };
+        let peek_text_w = (self.sidebar_w - (RAIL_W + icon_px) / 2. - gap - if windows_theme { 8. + crate::settings::text_rem() / 2. } else { crate::settings::text_rem() }).max(0.);
+        let hover = p.hover;
+        let aria = label.clone();
+        let text = v_flex().overflow_hidden().child(
+            crate::rtl::at_start(div().whitespace_nowrap().overflow_hidden().text_ellipsis(), label),
+        );
+        let text = if rail { div().w(px(0.)).overflow_hidden().invisible().child(text.w(px(peek_text_w))) } else { text.flex_1() };
+        h_flex()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(aria)
+            .flex_shrink_0()
+            .min_h(px(row_h))
+            .when(windows_theme, |d| d.pl(if rail { px(8.) } else { px(24.) }).pr(px(8.)))
+            .when(!windows_theme, |d| d.px_2())
+            .when(from_rail, |d| d.pl(px(rail_peek_icon_pad(windows_theme, icon_px, crate::settings::text_rem()))))
+            .when(!compact && !medium, |d| d.py_1())
+            .when(medium, |d| d.py(px(2.)))
+            .items_center()
+            .when(rail, |d| d.justify_center())
+            .when(!rail, |d| d.gap(px(gap)))
+            .rounded(if self.sidebar_lens { crate::glass::row_radius(32.) } else { theme::RADIUS_SM })
+            .map(|d| if metrics { d.text_size(px(12.)) } else { d.text_sm() })
+            .when(text_percent != 0, |d| {
+                if metrics { d.text_size(px(12. * text_scale)) } else { d.text_size(px(14. * text_scale)).line_height(px((20. * text_scale).round())) }
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(Icon::new(icon).size(px(icon_px)).text_color(icon_color))
+            .child(text)
+            .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                crate::addons_page::start_program_with(program.clone(), Vec::<String>::new(), cx);
+            }))
+    }
+
     fn render_sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // (the places' rows are recorded again as they are made, for the keyboard of Tab's round: see `sidebar_key`)
         self.sidebar_kb_rows.borrow_mut().clear();
@@ -12546,6 +12614,7 @@ impl Workspace {
         if changes != self.hd_seen {
             self.hd_seen = changes;
             self.hd_installed = crate::addons::installed(crate::hyperdownload::ID).is_some();
+            self.rs_installed = crate::addons::installed("rustysweep").is_some();
         }
         let cur = self.active_tab().read(cx).location().clone();
         let places = self.places.read(cx);
@@ -13308,6 +13377,13 @@ impl Workspace {
             if bin_layout.hd_in_list {
                 col = col.child(row);
             } else {
+                bottom.push(row.into_any_element());
+            }
+        }
+        // RustySweep's own window, while the add-on is installed: with HyperDownload and the Recycle Bin at the foot
+        if self.rs_installed {
+            if let Some(exe) = crate::addons::program("rustysweep") {
+                let row = self.sidebar_program_item("sb-rustysweep", L::Sparkles, p.accent, "RustySweep".into(), exe, p, cx);
                 bottom.push(row.into_any_element());
             }
         }
