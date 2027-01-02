@@ -501,6 +501,7 @@ extension SettingsContent {
                 title: String(localized: "Cache"), detail: String(localized: "Thumbnails, and files taken out of archives to be opened."), icon: "database",
                 control: .buttons([(String(localized: "Clear"), {
                     ThumbnailCache.shared.clear()
+                    FinderAliasCache.shared.clear()
                     try? FileManager.default.removeItem(at: ArchiveStore.scratchFolder())
                 })])),
             // Developer tools live here now, as on Windows (cc774b1)

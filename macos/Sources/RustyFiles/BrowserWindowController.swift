@@ -1778,6 +1778,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     @objc func refresh(_ sender: Any?) {
         if tab.isHome { return list.reloadHome() }
+        if tab.url.isFileURL { FinderAliasCache.shared.forget(under: tab.url.path) }
         reload()
     }
     @objc func openSelection(_ sender: Any?) { list.openSelected() }

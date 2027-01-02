@@ -295,10 +295,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         [commandBar, header, scroll, tileScroll, status, message, searchSpinner, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
         for col in millerLeft + [millerNext] {
             col.isHidden = true
-            col.icon = { [weak self] item, path in self?.display.icon(item, path: path) ?? NSImage() }
+            col.icon = { [weak self] item, path, aliasFolder in
+                self?.display.icon(item, path: path, aliasFolder: aliasFolder) ?? NSImage()
+            }
             col.onOpenFolder = { [weak self] u in (self?.onColumnFolder ?? self?.onOpenFolder)?(u) }
             col.onPick = { [weak self] u in (self?.onColumnFile ?? self?.onReveal)?(u) }
-            col.onMenu = { [weak self] u, isDir, isPackage in self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage) }
+            col.onMenu = { [weak self] u, isDir, isPackage, aliasTarget in
+                self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage, aliasTarget: aliasTarget)
+            }
             col.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
             card.addSubview(col)
         }
@@ -379,13 +383,101 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         card.needsLayout = true
     }
 
+    private func cachedAliasFolder(for item: FileItem, path: String) -> URL? {
+        guard archive == nil, !item.isDir, !item.link, !path.isEmpty else { return nil }
+        let key = FinderAliasCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
+        return FinderAliasCache.shared.cached(key)?.folderURL
+    }
+
+    private func aliasFolderState(for item: FileItem, path: String) -> (key: String, isFolder: Bool) {
+        guard archive == nil, !item.isDir, !item.link, !path.isEmpty else { return ("", false) }
+        guard viewMode == .columns || FinderAliasCache.shared.count > 0 else { return ("", false) }
+        let key = FinderAliasCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
+        if let cached = FinderAliasCache.shared.cached(key) {
+            return (key, cached.folderURL != nil)
+        }
+        guard viewMode == .columns else { return ("", false) }
+        requestAliasResolution(for: item, path: path, key: key)
+        return (key, false)
+    }
+
+    private func requestAliasResolution(for item: FileItem, path: String, key: String) {
+        guard archive == nil, viewMode == .columns, !item.isDir, !item.link, !path.isEmpty else { return }
+        let expectedDir = url
+        FinderAliasCache.shared.request(URL(fileURLWithPath: path), key: key) { [weak self] resolution in
+            guard let self, self.archive == nil, self.url == expectedDir else { return }
+            self.refreshAliasRow(path: path, key: key, resolution: resolution)
+            if self.viewMode == .columns, resolution.folderURL != nil,
+               self.selectedRows.count == 1,
+               let row = self.selectedRows.first,
+               self.folder?.childPath(row: UInt32(row)) == path
+            {
+                self.updateMillerNext()
+            }
+        }
+    }
+
+    func refreshAliasRow(path: String, key: String, resolution: FinderAliasResolution) {
+        guard resolution.folderURL != nil, archive == nil, let folder = displayedFolder else { return }
+        if viewMode.isGrid {
+            for itemView in tiles.visibleItems() {
+                guard let tileItem = itemView as? TileItem,
+                      tileItem.path == path,
+                      tileItem.aliasKey == key,
+                      !tileItem.tile.isThumbnail,
+                      let r = tiles.indexPath(for: tileItem).map(gridRow),
+                      let entry = folder.item(row: UInt32(r))
+                else { continue }
+                tileItem.tile.picture.image = display.icon(entry, path: path, aliasFolder: true)
+            }
+            return
+        }
+        let matchingRows: [Int] = {
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            if !isGathered,
+               let row = folder.rowOf(name: name).map(Int.init),
+               folder.childPath(row: UInt32(row)) == path {
+                return [row]
+            }
+            let visible = table.rows(in: table.visibleRect)
+            guard visible.length > 0 else { return [] }
+            return (visible.location..<(visible.location + visible.length)).filter {
+                folder.childPath(row: UInt32($0)) == path
+            }
+        }()
+        for row in matchingRows {
+            guard let item = folder.item(row: UInt32(row)),
+                  FinderAliasCache.key(path, size: item.size, modifiedMs: item.modifiedMs) == key
+            else { continue }
+            if viewMode == .columns, let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? FileRowView {
+                rowView.chevron = true
+            }
+            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NameCellView, cell.aliasKey == key {
+                let inColumn = viewMode == .columns
+                cell.trailPad = !inColumn ? 8 : 5 + 24 - 4
+                cell.imageView?.image = display.icon(item, path: path, aliasFolder: true)
+                cell.needsLayout = true
+            }
+        }
+    }
+
     private func updateMillerNext() {
         guard viewMode == .columns else { return }
         var next: URL?
-        if selectedRows.count == 1, let row = selectedRows.first, let item = folder?.item(row: UInt32(row)), item.isDir, !display.isPackage(item),
-            let p = folder?.childPath(row: UInt32(row))
+        if archive == nil, selectedRows.count == 1, let row = selectedRows.first,
+           let item = folder?.item(row: UInt32(row)),
+           let p = folder?.childPath(row: UInt32(row))
         {
-            next = URL(fileURLWithPath: p)
+            if item.isDir, !display.isPackage(item) {
+                next = URL(fileURLWithPath: p)
+            } else if !item.isDir, !item.link {
+                let key = FinderAliasCache.key(p, size: item.size, modifiedMs: item.modifiedMs)
+                if let cached = FinderAliasCache.shared.cached(key) {
+                    next = cached.folderURL
+                } else {
+                    requestAliasResolution(for: item, path: p, key: key)
+                }
+            }
         }
         if next != millerNext.dir {
             millerNext.show(next, showHidden: showHidden)
@@ -1014,7 +1106,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if card.subviews.contains(privacyButton) { privacyButton.isHidden = true }
         header.sortKey = sortKey
         header.ascending = ascending
-        if !same { ThumbnailCache.shared.forget(under: url.path) }
+        if !same {
+            ThumbnailCache.shared.forget(under: url.path)
+        }
         applyColumnWidths()
         reloadItems()
         // the table takes its new height now, not at the next layout: a list that got shorter
@@ -2021,7 +2115,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         guard row >= 0, AppSettings.singleClick != .never, modifiers.intersection([.command, .shift]).isEmpty,
             let item = folder?.item(row: UInt32(row))
         else { return }
-        if AppSettings.singleClick == .always || (item.isDir && !display.isPackage(item)) { openSelected() }
+        let path = folder?.childPath(row: UInt32(row)) ?? ""
+        if AppSettings.singleClick == .always || (item.isDir && !display.isPackage(item)) || cachedAliasFolder(for: item, path: path) != nil {
+            openSelected()
+        }
     }
 
     var onGoUp: (() -> Void)?
@@ -2089,9 +2186,25 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 }
             } else if archive == nil && rows.count == 1 && DiskImages.isDiskImage(u) {
                 onOpenDiskImage?(u)
-            } else if archive == nil, rows.count == 1, let target = FinderAlias.folder(u) {
-                // a Finder alias of a folder opens that folder here, not in Finder (issue 2344)
-                (AppSettings.foldersInNewTab ? onOpenInNewTab : onOpenFolder)?(target)
+            } else if archive == nil, rows.count == 1, !item.link {
+                let key = FinderAliasCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
+                if let cached = FinderAliasCache.shared.cached(key) {
+                    if let target = cached.folderURL {
+                        (AppSettings.foldersInNewTab ? onOpenInNewTab : onOpenFolder)?(target)
+                    } else {
+                        files.append(u)
+                    }
+                } else {
+                    let expectedDir = url
+                    FinderAliasCache.shared.request(u, key: key) { [weak self] res in
+                        guard let self, self.archive == nil, self.url == expectedDir else { return }
+                        if let target = res.folderURL {
+                            (AppSettings.foldersInNewTab ? self.onOpenInNewTab : self.onOpenFolder)?(target)
+                        } else {
+                            self.openLocalFile(u)
+                        }
+                    }
+                }
             } else {
                 files.append(u)
             }
@@ -2109,13 +2222,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             } done: { urls in urls.forEach { NSWorkspace.shared.open($0) } }
             return
         }
-        for u in files {
-            // Settings › File types: the user's own app for this kind of file
-            if let app = OpenRules.opener(for: u) {
-                NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-            } else {
-                NSWorkspace.shared.open(u)
-            }
+        for u in files { openLocalFile(u) }
+    }
+
+    private func openLocalFile(_ u: URL) {
+        // Settings › File types: the user's own app for this kind of file
+        if let app = OpenRules.opener(for: u) {
+            NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(u)
         }
     }
 
@@ -2194,15 +2309,36 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     /// The menu of an item in a side column of the Columns view: open it, here or in a new tab,
     /// show it in its folder, copy it or its path, put it in the Trash, its properties.
-    func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool) -> NSMenu {
+    func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool, aliasTarget: URL? = nil) -> NSMenu {
         let b = MenuBuilder()
         b.add(String(localized: "Open"), "folder-open") { [weak self] in
-            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u) }
+            if isDir && !isPackage {
+                self?.onOpenFolder?(u)
+            } else if let aliasTarget {
+                self?.onOpenFolder?(aliasTarget)
+            } else if !isDir && !isPackage {
+                let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let key = FinderAliasCache.key(
+                    u.path,
+                    size: UInt64(max(vals?.fileSize ?? 0, 0)),
+                    modifiedMs: Int64(((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000).rounded())
+                )
+                FinderAliasCache.shared.request(u, key: key) { [weak self] res in
+                    if let target = res.folderURL {
+                        self?.onOpenFolder?(target)
+                    } else {
+                        NSWorkspace.shared.open(u)
+                    }
+                }
+            } else {
+                NSWorkspace.shared.open(u)
+            }
         }
         if isPackage {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
-        } else if isDir {
-            b.add(String(localized: "Open in new tab"), "plus") { [weak self] in self?.onOpenInNewTab?(u) }
+        } else if isDir || aliasTarget != nil {
+            let tabTarget = aliasTarget ?? u
+            b.add(String(localized: "Open in new tab"), "plus") { [weak self] in self?.onOpenInNewTab?(tabTarget) }
         }
         b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in self?.onReveal?(u) }
         b.separator()
@@ -2655,7 +2791,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         v.groupCount = groupTitles[row].flatMap { groupCounts[$0] }
         v.groupFolded = foldedRows.contains(row)
         v.inColumn = viewMode == .columns
-        v.chevron = v.inColumn && displayedFolder?.item(row: UInt32(row)).map { $0.isDir && !display.isPackage($0) } == true
+        let aliasFolder: Bool = {
+            guard v.inColumn,
+                  let item = displayedFolder?.item(row: UInt32(row)),
+                  let path = displayedFolder?.childPath(row: UInt32(row))
+            else { return false }
+            return aliasFolderState(for: item, path: path).isFolder
+        }()
+        v.chevron = v.inColumn && (displayedFolder?.item(row: UInt32(row)).map { $0.isDir && !display.isPackage($0) } == true || aliasFolder)
         v.striped = AppSettings.alternatingRows && row % 2 == 1
         v.detailTip = AppSettings.hoverDetails && !foldedRows.contains(row) ? { [weak self] in self?.hoverDetails(row: row) } : nil
         // the glass lens is a Details-view look; in Columns it hid the selected row of a column just opened
@@ -2677,9 +2820,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }()
             // Columns: icon and name where MillerRows draws them, the name ending before its arrow
             let inColumn = viewMode == .columns
+            let path = folder.childPath(row: UInt32(row)) ?? ""
+            let thumbKey = ThumbnailCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
+            let alias = aliasFolderState(for: item, path: path)
+            let isAliasFolder = alias.isFolder
             cell.lead = inColumn ? 12 : ListGeometry.lead + 8
             // (the row box ends 5 short of the column; the field starts and pads its text by 2)
-            cell.trailPad = !inColumn ? 8 : item.isDir && !display.isPackage(item) ? 5 + 24 - 4 : 5 + 8 - 4
+            cell.trailPad = !inColumn ? 8 : ((item.isDir && !display.isPackage(item)) || isAliasFolder) ? 5 + 24 - 4 : 5 + 8 - 4
             cell.textHeight = inColumn ? ceil(Metrics.textSm.ascender - Metrics.textSm.descender) : nil
             cell.topInset = groupTitles[row] == nil ? 0 : GroupMetrics.header
             // as on Windows: the tags' colours beside the name while their column is off (issue 7148)
@@ -2691,12 +2838,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             cell.textField?.stringValue = display.name(item)
             cell.textField?.textColor = Palette.of(tableView).text
             if renaming?.row != row, let f = cell.textField { Self.plainLabel(f) }
-            let path = folder.childPath(row: UInt32(row)) ?? ""
-            let thumbKey = ThumbnailCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
             cell.thumbPath = thumbKey
-            cell.imageView?.image = display.icon(item, path: path)
+            cell.aliasKey = alias.key
+            cell.imageView?.image = display.icon(item, path: path, aliasFolder: isAliasFolder)
             // Settings › Show thumbnails: a picture or video shows itself in the row, as in the tiles
-            if AppSettings.showThumbnails, AppSettings.detailsThumbnails, !item.isDir, archive == nil, !path.isEmpty {
+            if AppSettings.showThumbnails, AppSettings.detailsThumbnails, !item.isDir, !isAliasFolder, archive == nil, !path.isEmpty {
                 let isLink = item.link
                 if let thumb = ThumbnailCache.shared.cached(thumbKey) {
                     cell.imageView?.image = isLink ? display.withLinkBadge(thumb) : thumb
@@ -3177,14 +3323,17 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
         let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
         item.thumbKey = thumbKey
+        let alias = aliasFolderState(for: entry, path: path)
+        item.aliasKey = alias.key
         let isLink = entry.link
-        if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(thumbKey) {
+        let isAliasFolder = alias.isFolder
+        if AppSettings.showThumbnails, !isAliasFolder, let thumb = ThumbnailCache.shared.cached(thumbKey) {
             tile.picture.image = isLink ? display.withLinkBadge(thumb) : thumb
             tile.isThumbnail = true
         } else {
-            tile.picture.image = display.icon(entry, path: path)
+            tile.picture.image = display.icon(entry, path: path, aliasFolder: isAliasFolder)
             tile.isThumbnail = false
-            if !entry.isDir && AppSettings.showThumbnails && archive == nil {
+            if !entry.isDir && !isAliasFolder && AppSettings.showThumbnails && archive == nil {
                 let scale = collectionView.window?.backingScaleFactor ?? 2
                 ThumbnailCache.shared.request(path, key: thumbKey, scale: scale) { [weak item, weak self] image in
                     guard let self, let item, item.thumbKey == thumbKey else { return }

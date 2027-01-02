@@ -386,6 +386,8 @@ final class TileItem: NSCollectionViewItem {
     /// The thumbnail asked for (`ThumbnailCache.key`): an answer for an older version of the
     /// file, arriving late, is not put over the newer one (issue 1976).
     var thumbKey = ""
+    /// Key for async Finder alias updates on this tile, decoupled from ThumbnailCache.
+    var aliasKey = ""
 
     var tile: TileView { view as! TileView }
 

@@ -28,6 +28,9 @@ enum SelfTest {
         try? Data(repeating: 7, count: 3_000_000).write(to: a.appendingPathComponent("big.bin"))
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
+        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == "columnsFinderAlias" {
+            return columnsFinderAlias(root) { finish(root) }
+        }
 
         do {
             let pin = SidebarView.Item(kind: .pinned, title: "Pin", icon: "folder", url: root)
@@ -835,7 +838,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { columnsFinderAlias(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2416,6 +2419,229 @@ enum SelfTest {
                 for (key, value) in zip(keys, was) { if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) } }
                 wc.close()
                 done()
+            }
+        }
+    }
+
+    /// 23b. Columns view + Finder aliases (issue 7647): selecting a folder alias resolves off the
+    /// main thread, adds a disclosure chevron + folder badge, and opens the target in the next column
+    /// while preserving the parent column; file/broken aliases stay un-chevroned and leave it blank.
+    private static func columnsFinderAlias(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("columns-alias")
+        let docs = base.appendingPathComponent("Documents")
+        let regular = docs.appendingPathComponent("RegularFolder")
+        let target = base.appendingPathComponent("TargetFolder")
+        let targetNested = target.appendingPathComponent("nested-folder")
+        let brokenTarget = base.appendingPathComponent("BrokenTarget")
+        for d in [regular, targetNested, brokenTarget] {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        let plainFile = docs.appendingPathComponent("plain-file.txt")
+        fm.createFile(atPath: regular.appendingPathComponent("regular-file.txt").path, contents: Data("r".utf8))
+        fm.createFile(atPath: target.appendingPathComponent("target-file.txt").path, contents: Data("t".utf8))
+        fm.createFile(atPath: plainFile.path, contents: Data("p".utf8))
+
+        let folderAliasURL = docs.appendingPathComponent("TargetFolderAlias")
+        let fileAliasURL = docs.appendingPathComponent("PlainFileAlias")
+        let brokenAliasURL = docs.appendingPathComponent("BrokenFolderAlias")
+        if let data = try? target.bookmarkData(options: [.suitableForBookmarkFile], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try? URL.writeBookmarkData(data, to: folderAliasURL)
+        }
+        if let data = try? plainFile.bookmarkData(options: [.suitableForBookmarkFile], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try? URL.writeBookmarkData(data, to: fileAliasURL)
+        }
+        if let data = try? brokenTarget.bookmarkData(options: [.suitableForBookmarkFile], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try? URL.writeBookmarkData(data, to: brokenAliasURL)
+        }
+        try? fm.removeItem(at: brokenTarget)
+
+        let d = UserDefaults.standard, keys = ["viewMode", "syncLayout", "adaptiveLayout", "columnViewStartAtFolder", "groupBy", "foldersInNewTab"]
+        let was = keys.map { d.object(forKey: $0) }
+        AppSettings.groupBy = .none
+        AppSettings.columnViewStartAtFolder = false
+        AppSettings.syncLayout = true
+        AppSettings.adaptiveLayout = false
+        AppSettings.foldersInNewTab = false
+
+        FinderAliasCache.shared.clear()
+        let wc = AppDelegate.shared.openWindow(at: docs)
+        wc.window?.setContentSize(NSSize(width: 1700, height: 700))
+        let list = wc.list
+        list.setViewMode(.columns)
+
+        func waitUntil(_ ready: @escaping @MainActor () -> Bool, timeout: TimeInterval = 5, then next: @escaping @MainActor (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(timeout)
+            @MainActor func poll() {
+                wc.window?.contentView?.layoutSubtreeIfNeeded()
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+
+        func rowIndex(_ name: String) -> Int? { list.folder?.rowOf(name: name).map(Int.init) }
+        func select(_ name: String) {
+            guard let r = rowIndex(name) else { return }
+            list.table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        }
+        func rowView(_ name: String) -> FileRowView? {
+            guard let r = rowIndex(name) else { return nil }
+            return list.table.rowView(atRow: r, makeIfNecessary: true) as? FileRowView
+        }
+        func cellView(_ name: String) -> NameCellView? {
+            guard let r = rowIndex(name) else { return nil }
+            return list.table.view(atColumn: 0, row: r, makeIfNecessary: true) as? NameCellView
+        }
+        func nextColumnNames() -> [String] {
+            (0..<list.millerNext.count).compactMap { list.millerNext.item($0)?.name }
+        }
+
+        waitUntil({ list.folder?.count() == 5 }) { listed in
+            check(listed, "Columns alias: Documents lists regular folder, file, folder alias, file alias, broken alias")
+            // Test A: Regular folder baseline
+            select("RegularFolder")
+            waitUntil({ list.millerNext.dir?.standardizedFileURL == regular.standardizedFileURL && nextColumnNames() == ["regular-file.txt"] }) { okA in
+                check(okA && rowView("RegularFolder")?.chevron == true, "Columns alias Test A: regular folder opens in next column with chevron")
+                // Test B: Finder alias to folder
+                select("TargetFolderAlias")
+                waitUntil({
+                    list.millerNext.dir?.standardizedFileURL == target.standardizedFileURL
+                        && nextColumnNames() == ["nested-folder", "target-file.txt"]
+                        && rowView("TargetFolderAlias")?.chevron == true
+                }) { okB in
+                    let aliasImg = cellView("TargetFolderAlias")?.imageView?.image
+                    let plainImg = cellView("plain-file.txt")?.imageView?.image
+                    let aliasBytes = aliasImg?.tiffRepresentation
+                    let plainBytes = plainImg?.tiffRepresentation
+                    check(okB && list.url?.standardizedFileURL == docs.standardizedFileURL,
+                          "Columns alias Test B: folder alias shows target contents in next column, keeps parent column, and shows chevron")
+                    check(aliasBytes != nil && plainBytes != nil && aliasBytes != plainBytes,
+                          "Columns alias visual: folder alias icon is distinct from plain file icon")
+                    // File alias: no chevron, blank next column
+                    select("PlainFileAlias")
+                    waitUntil({ list.millerNext.dir == nil }) { okFileAlias in
+                        check(okFileAlias && rowView("PlainFileAlias")?.chevron == false,
+                              "Columns alias: file alias leaves next column blank with no chevron")
+                        // Test E: Broken alias stays responsive and blank
+                        select("BrokenFolderAlias")
+                        waitUntil({ list.millerNext.dir == nil }) { okBroken in
+                            check(okBroken && rowView("BrokenFolderAlias")?.chevron == false,
+                                  "Columns alias Test E: broken alias leaves next column blank with no chevron")
+                            // Test D: Rapid selection switching (Regular -> FolderAlias -> Regular), wait past
+                            // alias resolution completion to ensure late arrival does not overwrite RegularFolder.
+                            FinderAliasCache.shared.forget(under: docs.path)
+                            select("RegularFolder")
+                            select("TargetFolderAlias")
+                            select("RegularFolder")
+                            let aliasItem = rowIndex("TargetFolderAlias").flatMap { list.folder?.item(row: UInt32($0)) }
+                            let aliasKey = aliasItem.map { FinderAliasCache.key(folderAliasURL.path, size: $0.size, modifiedMs: $0.modifiedMs) } ?? ""
+                            waitUntil({
+                                list.millerNext.dir?.standardizedFileURL == regular.standardizedFileURL
+                                    && nextColumnNames() == ["regular-file.txt"]
+                                    && FinderAliasCache.shared.cached(aliasKey)?.folderURL?.standardizedFileURL == target.standardizedFileURL
+                            }) { okD in
+                                check(okD && rowView("TargetFolderAlias")?.chevron == true,
+                                      "Columns alias Test D: rapid selection switch keeps RegularFolder even after late TargetFolderAlias resolution")
+                                // Side-column behavior: MillerColumn menu includes Open in new tab & click avoids sync stall
+                                let sideCol = MillerColumn(frame: NSRect(x: 0, y: 0, width: 250, height: 400))
+                                var sideOpened: URL?
+                                var sidePicked: URL?
+                                sideCol.onOpenFolder = { sideOpened = $0 }
+                                sideCol.onPick = { sidePicked = $0 }
+                                sideCol.show(docs, showHidden: false)
+                                waitUntil({ sideCol.count == 5 }) { sideLoaded in
+                                    let aliasIdx = (0..<sideCol.count).first { sideCol.item($0)?.name == "TargetFolderAlias" } ?? -1
+                                    if aliasIdx >= 0 {
+                                        // Cached alias opens target on click
+                                        sideCol.clicked(aliasIdx, double: false)
+                                    }
+                                    let sideMenu = list.sideColumnMenu(folderAliasURL, isDir: false, isPackage: false, aliasTarget: target)
+                                    let hasNewTab = sideMenu.items.contains { $0.title == String(localized: "Open in new tab") }
+                                    // Uncached single-click picks without synchronous stall
+                                    FinderAliasCache.shared.invalidate(path: folderAliasURL.path)
+                                    if aliasIdx >= 0 { sideCol.clicked(aliasIdx, double: false) }
+                                    check(sideLoaded && sideOpened?.standardizedFileURL == target.standardizedFileURL
+                                          && sidePicked?.standardizedFileURL == folderAliasURL.standardizedFileURL && hasNewTab,
+                                          "Columns alias side column: cached click opens target, uncached single-click picks without stall, and menu offers Open in new tab")
+                                    // Keyboard → into TargetFolderAlias and ← back to Documents
+                                    select("TargetFolderAlias")
+                                    waitUntil({ list.millerNext.dir?.standardizedFileURL == target.standardizedFileURL }) { readyKey in
+                                        let rightArrow = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                                          windowNumber: wc.window?.windowNumber ?? 0, context: nil,
+                                                                          characters: String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)),
+                                                                          charactersIgnoringModifiers: String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)),
+                                                                          isARepeat: false, keyCode: 124)!
+                                        _ = list.handleKey(rightArrow)
+                                        waitUntil({ list.url?.standardizedFileURL == target.standardizedFileURL }) { okRight in
+                                            check(readyKey && okRight, "Columns alias keyboard: Right Arrow navigates into resolved target folder")
+                                            let leftArrow = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                                             windowNumber: wc.window?.windowNumber ?? 0, context: nil,
+                                                                             characters: String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)),
+                                                                             charactersIgnoringModifiers: String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)),
+                                                                             isARepeat: false, keyCode: 123)!
+                                            _ = list.handleKey(leftArrow)
+                                            waitUntil({ list.url?.standardizedFileURL == base.standardizedFileURL }) { okLeft in
+                                                check(okLeft, "Columns alias keyboard: Left Arrow goes up to TargetFolder parent")
+                                                // Test C: Open folder alias navigates to target
+                                                wc.navigate(to: docs, selecting: "TargetFolderAlias")
+                                                waitUntil({ list.url?.standardizedFileURL == docs.standardizedFileURL && list.millerNext.dir?.standardizedFileURL == target.standardizedFileURL }) { _ in
+                                                    list.openSelected()
+                                                    waitUntil({ list.url?.standardizedFileURL == target.standardizedFileURL }) { okC in
+                                                        check(okC, "Columns alias Test C: opening folder alias navigates to TargetFolder")
+                                                        // Refresh invalidates alias cache after target deletion & recreation
+                                                        wc.navigate(to: docs, selecting: "TargetFolderAlias")
+                                                        waitUntil({ list.url?.standardizedFileURL == docs.standardizedFileURL && list.millerNext.dir?.standardizedFileURL == target.standardizedFileURL }) { _ in
+                                                            try? fm.removeItem(at: target)
+                                                            wc.refresh(nil)
+                                                            waitUntil({ list.millerNext.dir == nil && rowView("TargetFolderAlias")?.chevron == false }) { okDeleted in
+                                                                try? fm.createDirectory(at: targetNested, withIntermediateDirectories: true)
+                                                                fm.createFile(atPath: target.appendingPathComponent("target-file.txt").path, contents: Data("t".utf8))
+                                                                wc.refresh(nil)
+                                                                waitUntil({ list.millerNext.dir?.standardizedFileURL == target.standardizedFileURL && rowView("TargetFolderAlias")?.chevron == true }) { okRecreated in
+                                                                    check(okDeleted && okRecreated,
+                                                                          "Columns alias refresh: Cmd+R invalidates cache after target deletion and picks up recreated target")
+                                                                    // Details & Grid views must not trigger background alias lookups or overwrite Details thumbnails.
+                                                                    FinderAliasCache.shared.clear()
+                                                                    list.setViewMode(.details)
+                                                                    wc.window?.contentView?.layoutSubtreeIfNeeded()
+                                                                    let plainItem = rowIndex("plain-file.txt").flatMap { list.folder?.item(row: UInt32($0)) }
+                                                                    let plainKey = plainItem.map { FinderAliasCache.key(plainFile.path, size: $0.size, modifiedMs: $0.modifiedMs) } ?? ""
+                                                                    let sentinelThumb = NSImage(size: NSSize(width: 16, height: 16))
+                                                                    if let cell = cellView("plain-file.txt") {
+                                                                        cell.aliasKey = plainKey
+                                                                        cell.imageView?.image = sentinelThumb
+                                                                    }
+                                                                    list.refreshAliasRow(path: plainFile.path, key: plainKey, resolution: .notAlias)
+                                                                    let keptThumb = cellView("plain-file.txt")?.imageView?.image === sentinelThumb
+                                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                                                        let detailsCount = FinderAliasCache.shared.count
+                                                                        list.setViewMode(.tiles)
+                                                                        wc.window?.contentView?.layoutSubtreeIfNeeded()
+                                                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                                                            let tilesCount = FinderAliasCache.shared.count
+                                                                            check(keptThumb && detailsCount == 0 && tilesCount == 0,
+                                                                                  "Columns alias scoping: Details preserves thumbnails on .notAlias and Details/Tiles trigger no background alias lookups")
+                                                                            FinderAliasCache.shared.clear()
+                                                                            for (key, value) in zip(keys, was) { if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) } }
+                                                                            wc.close()
+                                                                            done()
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -19,20 +19,24 @@ final class MillerColumn: OverlayScrollView {
     var onPick: ((URL) -> Void)?
     /// A middle click on a folder: a new tab (issue 325).
     var onOpenInNewTab: ((URL) -> Void)?
-    /// A right click on an item: its menu (folder_view.rs, issue 183).
-    var onMenu: ((URL, Bool, Bool) -> NSMenu?)?
+    /// A right click on an item: its menu (`url`, `isDir`, `isPackage`, `aliasTarget`).
+    var onMenu: ((URL, Bool, Bool, URL?) -> NSMenu?)?
 
     func isPackage(_ item: FileItem) -> Bool {
         item.isDir && ItemDisplay.isPackageDirectory(named: item.name)
     }
-    var icon: ((FileItem, String) -> NSImage)?
+    var icon: ((FileItem, String, Bool) -> NSImage)?
 
     private(set) var dir: URL?
     private var folder: Folder?
     /// Why `dir` could not be listed, shown in place of its items.
     private(set) var problem: String?
-    private var loadID = 0
+    private(set) var loadID = 0
     private let rows = MillerRows()
+
+    func refreshRows() {
+        rows.needsDisplay = true
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -100,12 +104,35 @@ final class MillerColumn: OverlayScrollView {
     func clicked(_ i: Int, double: Bool, modifiers: NSEvent.ModifierFlags = []) {
         guard let dir, let item = item(i) else { return }
         let url = dir.appendingPathComponent(item.name)
+        let openFileDirectly = double || (AppSettings.singleClick == .always && modifiers.intersection([.command, .shift, .control]).isEmpty)
         if item.isDir && !isPackage(item) {
             onOpenFolder?(url)
-        } else if let target = FinderAlias.folder(url) {
-            // a Finder alias of a folder opens that folder (issue 2344)
-            onOpenFolder?(target)
-        } else if double || (AppSettings.singleClick == .always && modifiers.intersection([.command, .shift, .control]).isEmpty) {
+        } else if !item.isDir && !item.link {
+            let aliasKey = FinderAliasCache.key(url.path, size: item.size, modifiedMs: item.modifiedMs)
+            if let cached = FinderAliasCache.shared.cached(aliasKey) {
+                if let target = cached.folderURL {
+                    onOpenFolder?(target)
+                } else if openFileDirectly {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    onPick?(url)
+                }
+            } else if openFileDirectly {
+                let expectedDir = dir
+                let expectedLoadID = loadID
+                FinderAliasCache.shared.request(url, key: aliasKey) { [weak self] res in
+                    guard let self, self.dir == expectedDir, self.loadID == expectedLoadID else { return }
+                    if let target = res.folderURL {
+                        self.onOpenFolder?(target)
+                    } else {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } else {
+                // Keep single-click responsive on uncached aliases; main column will resolve async.
+                onPick?(url)
+            }
+        } else if openFileDirectly {
             // Files › Open items with a single click, for files in side columns (issue 1511)
             NSWorkspace.shared.open(url)
         } else {
@@ -181,10 +208,24 @@ final class MillerRows: HoverView {
                     Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.stripe)
                 }
                 let path = dir.appendingPathComponent(item.name).path
-                if let image = column.icon?(item, path) {
+                var isFolderAlias = false
+                if !item.isDir && !item.link && !column.isPackage(item) {
+                    let aliasKey = FinderAliasCache.key(path, size: item.size, modifiedMs: item.modifiedMs)
+                    if let cached = FinderAliasCache.shared.cached(aliasKey) {
+                        isFolderAlias = cached.folderURL != nil
+                    } else {
+                        let expectedDir = dir
+                        let expectedLoadID = column.loadID
+                        FinderAliasCache.shared.request(URL(fileURLWithPath: path), key: aliasKey) { [weak column] res in
+                            guard let column, column.dir == expectedDir, column.loadID == expectedLoadID else { return }
+                            if res.folderURL != nil { column.refreshRows() }
+                        }
+                    }
+                }
+                if let image = column.icon?(item, path, isFolderAlias) {
                     image.draw(in: NSRect(x: r.minX + 8, y: r.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: item.hidden || Clipboard.isCut(path) ? 0.5 : 1, respectFlipped: true, hints: nil)
                 }
-                let chevron = item.isDir && !column.isPackage(item)
+                let chevron = (item.isDir && !column.isPackage(item)) || isFolderAlias
                 let font = on ? Metrics.textSmMedium : Metrics.textSm
                 Draw.text(item.name, in: NSRect(x: r.minX + 32, y: r.minY, width: r.width - 32 - (chevron ? 24 : 8), height: r.height), font: font, color: on ? p.text : p.textSecondary)
                 if chevron { Draw.icon("chevron-right", in: NSRect(x: r.maxX - 20, y: r.minY, width: 12, height: r.height), size: 12, color: p.textTertiary) }
@@ -207,15 +248,23 @@ final class MillerRows: HoverView {
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2, let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i),
-            item.isDir, !column.isPackage(item)
-        else { return }
-        column.onOpenInNewTab?(dir.appendingPathComponent(item.name))
+        guard event.buttonNumber == 2, let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i) else { return }
+        let url = dir.appendingPathComponent(item.name)
+        if item.isDir, !column.isPackage(item) {
+            column.onOpenInNewTab?(url)
+        } else if !item.isDir && !item.link,
+                  let target = FinderAliasCache.shared.cached(FinderAliasCache.key(url.path, size: item.size, modifiedMs: item.modifiedMs))?.folderURL {
+            column.onOpenInNewTab?(target)
+        }
     }
 
     /// A right click in another column opens that item's menu.
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i) else { return nil }
-        return column.onMenu?(dir.appendingPathComponent(item.name), item.isDir, column.isPackage(item))
+        let url = dir.appendingPathComponent(item.name)
+        let aliasTarget: URL? = (!item.isDir && !item.link && !column.isPackage(item))
+            ? FinderAliasCache.shared.cached(FinderAliasCache.key(url.path, size: item.size, modifiedMs: item.modifiedMs))?.folderURL
+            : nil
+        return column.onMenu?(url, item.isDir, column.isPackage(item), aliasTarget)
     }
 }

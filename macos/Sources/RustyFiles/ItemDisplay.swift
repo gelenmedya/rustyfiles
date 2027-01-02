@@ -73,7 +73,7 @@ final class ItemDisplay {
         item.isDir && Self.isPackageDirectory(named: item.name)
     }
 
-    func icon(_ item: FileItem, path: String) -> NSImage {
+    func icon(_ item: FileItem, path: String, aliasFolder: Bool = false) -> NSImage {
         let base: NSImage
         let cacheKey: String
         if isPackage(item) {
@@ -93,6 +93,9 @@ final class ItemDisplay {
                 base = folderIcon
                 cacheKey = "dir"
             }
+        } else if aliasFolder {
+            base = folderIcon
+            cacheKey = "dir"
         } else {
             if let cached = iconByExt[item.ext] {
                 base = cached
@@ -104,7 +107,7 @@ final class ItemDisplay {
             }
             cacheKey = "ext\u{0}\(item.ext)"
         }
-        guard item.link else { return base }
+        guard item.link || aliasFolder else { return base }
         if let hit = linkIcons.object(forKey: cacheKey as NSString) { return hit }
         let badged = withLinkBadge(base)
         linkIcons.setObject(badged, forKey: cacheKey as NSString)

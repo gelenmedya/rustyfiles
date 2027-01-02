@@ -400,7 +400,7 @@ final class FileRowView: NSTableRowView, NSViewToolTipOwner {
     /// Columns: the row is laid out as the side columns' rows are (MillerRows).
     var inColumn = false
     /// Columns: a folder, so the arrow at the right, as in the side columns.
-    var chevron = false
+    var chevron = false { didSet { if chevron != oldValue { needsDisplay = true } } }
 
     /// The fill of a selected, hovered or shaded row.
     var box: NSRect {
@@ -464,6 +464,8 @@ final class NameCellView: NSTableCellView {
     private static let dot: CGFloat = 8, dotGap: CGFloat = 2
     /// The file this cell shows now: a thumbnail that arrives late is for it or it is dropped.
     var thumbPath = ""
+    /// Key for async Finder alias updates on this cell, decoupled from ThumbnailCache.
+    var aliasKey = ""
 
     override init(frame: NSRect) {
         super.init(frame: frame)
