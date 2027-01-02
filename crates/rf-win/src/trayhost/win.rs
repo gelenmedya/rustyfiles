@@ -43,9 +43,9 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Shell::SHFreeShared;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumPropsExW, FindWindowExW, GWL_EXSTYLE, GWL_STYLE,
+    AllowSetForegroundWindow, CS_DBLCLKS, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumPropsExW, FindWindowExW, GWL_EXSTYLE, GWL_STYLE,
     FindWindowW, GetClassNameW, GetMessageW, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HICON, HWND_BROADCAST, HWND_MESSAGE, HWND_TOPMOST, ICONINFO,
-    IDC_ARROW, IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW,
+    IDC_ARROW, IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSGFLT_ALLOW, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW,
     SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, STYLESTRUCT, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
     SendNotifyMessageW, SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WINDOWPOS, WM_CLOSE,
     WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
@@ -514,6 +514,15 @@ impl TrayWindow for Win32Window {
             // 1x1, hidden and click-through; `mirror` gives it Explorer's rectangle
             let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, class, w!(""), WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, None, None, Some(hinst.into()), None)
                 .map_err(|e| format!("CreateWindowExW: {e}"))?;
+            // The dock can run as administrator while most tray programs do not. Without this, UIPI stops their
+            // Shell_NotifyIcon WM_COPYDATA at our window, which is the first Shell_TrayWnd they find, so their icons
+            // reach neither the dock nor Explorer; only other elevated programs showed (Throne, after a cold
+            // reboot, while Tailscale and muse-pc-use at medium integrity never appeared, even restarted).
+            // Explorer's own tray window accepts these calls from every level; ours must too. Only WM_COPYDATA,
+            // the one message the tray protocol is made of, is let through.
+            if let Err(e) = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None) {
+                log::warn!("tray host: WM_COPYDATA stays filtered by UIPI, icons of programs that do not run as administrator will not arrive: {e}");
+            }
             self.hwnd = Some(hwnd);
             self.child = CreateWindowExW(Default::default(), child_class, w!(""), WS_CHILD, 0, 0, 1, 1, Some(hwnd), None, Some(hinst.into()), None).ok();
             let bc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(band_proc), hInstance: hinst.into(), lpszClassName: BAND_CLASS_W, ..Default::default() };

@@ -223,13 +223,14 @@ the SDK header) and every number lives in `rf_win::tray_wire`, nowhere else:
 * that a hidden `Shell_TrayWnd` is found by `FindWindow` and by the lookup in shell32 (the other implementations do it; a program that
   tests the window's visibility would be an exception: `RUSTYFILES_TRAY_VISIBLE=1` makes it visible and click-through);
 * that shell32 waits about 4 s for the taskbar's answer (the forward limit below is set from it);
-* **integrity levels (UIPI).** The window is made at the dock's own integrity level (medium) and no message filter is set on it
-  (`ChangeWindowMessageFilterEx` is NOT called: widening who may send to a window that parses what it receives is a decision for
-  after the first try, and whether `WM_COPYDATA` can be allowed at all is not checked here). Senders at a HIGHER level (elevated
-  programs) can send to a medium window. Whether Explorer's own `Shell_TrayWnd` carries a filter that lets a LOWER-level sender
-  through is not known here. If it does, such a sender's tray call goes to our window first and may be refused by the system before
-  our code sees it, so its icon would fail while the host runs. Not measured; step 9 of the first try asks for a note of any
-  program that runs at a low level.
+* **integrity levels (UIPI).** The window is made at the dock's own integrity level, and the dock can run as administrator
+  while most tray programs do not. Measured on a real machine after a cold reboot (2026-12-30): with the dock elevated, the
+  only icon in the tray was Throne's, itself elevated; Tailscale and muse-pc-use at medium integrity never appeared, and
+  restarting Tailscale's GUI did not help, because UIPI stopped their `Shell_NotifyIcon` `WM_COPYDATA` at our window, the first
+  `Shell_TrayWnd` they find, so the calls reached neither the dock nor Explorer. The window therefore allows that one message
+  through its filter (`ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW)` right after it is made, a warning in the
+  log if that fails), as Explorer's own tray window accepts these calls from every level. Nothing else is let through: the
+  forwarded `WM_COMMAND` and `WM_USER` ranges still stop at an elevated host, which no tray program needs.
 
 If a made-up byte block is the only evidence for a layout, a test says "from the document". A parse that does not fit is a count
 and the message is still passed on; nothing is dropped because the host did not understand it.
