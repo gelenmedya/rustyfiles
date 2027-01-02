@@ -185,28 +185,43 @@ unsafe fn rfc3161_time(encoded: &[u8]) -> Option<i64> {
     }
 }
 
-/// The first signer of a message: names from its certificate, digest and timestamp, plus the raw
-/// nested signatures (copied out) it carries.
-unsafe fn parse_signer(msg: *const c_void, store: HCERTSTORE) -> Option<(Signature, Vec<Vec<u8>>)> {
+/// The certificate of a message's first signer, from those the message carries; null when it is not among them. Free it with
+/// CertFreeCertificateContext.
+unsafe fn signer_certificate(info: &CMSG_SIGNER_INFO, store: HCERTSTORE) -> *mut CERT_CONTEXT {
+    let key = CERT_INFO { Issuer: info.Issuer, SerialNumber: info.SerialNumber, ..Default::default() };
     unsafe {
-        let mut len = 0u32;
-        CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, None, &mut len).ok()?;
-        // u64 words so the CMSG_SIGNER_INFO inside is properly aligned
-        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-        CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, Some(buf.as_mut_ptr().cast()), &mut len).ok()?;
-        let info = &*(buf.as_ptr() as *const CMSG_SIGNER_INFO);
-
-        let mut sig = Signature { digest: digest_name(&oid_text(info.HashAlgorithm.pszObjId.0)), ..Default::default() };
-
-        let key = CERT_INFO { Issuer: info.Issuer, SerialNumber: info.SerialNumber, ..Default::default() };
-        let ctx = CertFindCertificateInStore(
+        CertFindCertificateInStore(
             store,
             windows::Win32::Security::Cryptography::CERT_QUERY_ENCODING_TYPE(ENCODING),
             0,
             CERT_FIND_SUBJECT_CERT,
             Some((&key as *const CERT_INFO).cast()),
             None,
-        );
+        )
+    }
+}
+
+/// The first signer's info of a message, in u64 words so the CMSG_SIGNER_INFO inside is properly aligned.
+unsafe fn signer_info(msg: *const c_void) -> Option<Vec<u64>> {
+    unsafe {
+        let mut len = 0u32;
+        CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, None, &mut len).ok()?;
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, Some(buf.as_mut_ptr().cast()), &mut len).ok()?;
+        Some(buf)
+    }
+}
+
+/// The first signer of a message: names from its certificate, digest and timestamp, plus the raw
+/// nested signatures (copied out) it carries.
+unsafe fn parse_signer(msg: *const c_void, store: HCERTSTORE) -> Option<(Signature, Vec<Vec<u8>>)> {
+    unsafe {
+        let buf = signer_info(msg)?;
+        let info = &*(buf.as_ptr() as *const CMSG_SIGNER_INFO);
+
+        let mut sig = Signature { digest: digest_name(&oid_text(info.HashAlgorithm.pszObjId.0)), ..Default::default() };
+
+        let ctx = signer_certificate(info, store);
         if !ctx.is_null() {
             let name = |flags: u32| -> String {
                 let mut b = [0u16; 512];
@@ -325,6 +340,53 @@ pub fn read(path: &Path) -> Option<Signatures> {
     Some(Signatures { list, verdict: verify(&w) })
 }
 
+/// Hands `f` the signer's certificate of the file's signature `index` (as [`read`] lists them) and the store of the certificates the
+/// signature carries, so that a chain can be built from it.
+fn with_certificate<T>(path: &Path, index: usize, f: impl FnOnce(*const CERT_CONTEXT, HCERTSTORE) -> T) -> Option<T> {
+    let of_message = |msg: *const c_void, store: HCERTSTORE| unsafe {
+        let info = signer_info(msg)?;
+        let ctx = signer_certificate(&*(info.as_ptr() as *const CMSG_SIGNER_INFO), store);
+        if ctx.is_null() {
+            return None;
+        }
+        let r = f(ctx, store);
+        let _ = CertFreeCertificateContext(Some(ctx));
+        Some(r)
+    };
+    let w = wide(path);
+    unsafe {
+        let Some(nested) = index.checked_sub(1) else { return with_message(Some(&w), None, of_message) };
+        let (_, blobs) = with_message(Some(&w), None, |msg, store| parse_signer(msg, store))?;
+        let blob = blobs.iter().filter(|b| with_message(None, Some(b), |msg, store| parse_signer(msg, store)).is_some()).nth(nested)?;
+        with_message(None, Some(blob), of_message)
+    }
+}
+
+/// Windows' own window for the certificate of signature `index` (issue 7754), over `owner`; back when it is closed. It only shows:
+/// not for the interface thread.
+pub fn show_certificate(path: &Path, index: usize, owner: isize) -> anyhow::Result<()> {
+    use windows::Win32::Security::Cryptography::UI::{CRYPTUI_DISABLE_EDITPROPERTIES, CRYPTUI_VIEWCERTIFICATE_STRUCTW, CryptUIDlgViewCertificateW};
+    let shown = with_certificate(path, index, |ctx, mut store| {
+        let view = CRYPTUI_VIEWCERTIFICATE_STRUCTW {
+            dwSize: std::mem::size_of::<CRYPTUI_VIEWCERTIFICATE_STRUCTW>() as u32,
+            hwndParent: HWND(owner as *mut c_void),
+            dwFlags: CRYPTUI_DISABLE_EDITPROPERTIES,
+            pCertContext: ctx,
+            cStores: 1,
+            rghStores: &mut store,
+            ..Default::default()
+        };
+        let mut changed = windows::core::BOOL::default();
+        unsafe { CryptUIDlgViewCertificateW(&view, &mut changed) }
+    });
+    match shown {
+        // (closed with its X or Esc)
+        Some(Err(e)) if e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() => Ok(()),
+        Some(r) => Ok(r?),
+        None => anyhow::bail!("the signature carries no certificate of its signer"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +437,11 @@ mod tests {
             assert!(first.digest == "sha256" || first.digest == "sha1", "{c}: {s:?}");
             assert_eq!(s.verdict, Ok(()), "{c}: {s:?}");
             assert!(s.list.iter().any(|x| x.timestamp_ms.is_some()), "{c}: {s:?}");
+            // each signature's own certificate is found again for Windows' window (issue 7754)
+            for i in 0..s.list.len() {
+                assert_eq!(with_certificate(p, i, |ctx, _| !ctx.is_null()), Some(true), "{c}: {i}");
+            }
+            assert_eq!(with_certificate(p, s.list.len(), |_, _| ()), None, "{c}");
             eprintln!("{c}: {s:?}");
             break;
         }

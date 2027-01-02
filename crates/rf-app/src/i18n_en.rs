@@ -2219,6 +2219,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu öğe izinlerini üst klasörden devralmıyor.", "This item does not inherit permissions from its parent folder."),
     ("İzinleri değiştirmek için Windows'un Güvenlik penceresini kullanın (yönetici izni isteyebilir).", "To change permissions, use Windows' Security window (it may ask for administrator permission)."),
     ("Windows özellikleri…", "Windows properties…"),
+    ("Sertifikayı göster…", "View certificate…"),
     ("Program", "Program"),
     ("Dosya açıklaması", "File description"),
     ("Dosya sürümü", "File version"),

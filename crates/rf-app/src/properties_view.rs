@@ -2324,6 +2324,16 @@ impl PropsView {
         out
     }
 
+    /// Windows' window for the certificate of the chosen signature (issue 7754).
+    fn show_certificate(&self, index: usize, window: &Window) {
+        let (path, owner) = (self.paths[0].clone(), Self::hwnd(window));
+        rf_win::sta::run(move |_| {
+            if let Err(e) = rf_win::signature::show_certificate(&path, index, owner) {
+                log::warn!("certificate of a signature: {e:#}");
+            }
+        });
+    }
+
     fn render_signatures(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(s) = &self.signatures else { return vec![] };
         let mut out = Vec::new();
@@ -2383,7 +2393,11 @@ impl PropsView {
             out.push(card(
                 p,
                 vec![
-                    section(p, t!("İmza ayrıntıları")),
+                    h_flex()
+                        .items_center()
+                        .child(div().flex_1().child(section(p, t!("İmza ayrıntıları"))))
+                        .child(link_button(p, "sig-cert", L::ExternalLink, t!("Sertifikayı göster…")).on_click(cx.listener(move |v, _, window, _| v.show_certificate(sel, window))))
+                        .into_any_element(),
                     row(p, t!("İmzalayan"), g.signer.clone()),
                     row(p, t!("Veren"), g.issuer.clone()),
                     row(p, t!("Özet algoritması"), g.digest.clone()),
