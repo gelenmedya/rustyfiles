@@ -13770,7 +13770,7 @@ impl FolderView {
         let range = range.start.min(total)..range.end.min(total);
         let p = Palette::for_window(window);
         // the items a copy or a move is still writing here (a folder copied in shows up before its files are all in)
-        let arriving = self.location().path().map(crate::status_center::arriving_names_in).unwrap_or_default();
+        let arriving = self.location().path().and_then(crate::status_center::arriving_names_in);
         let list_text = crate::settings::list_text_px(window);
         let search_mode = self.is_search();
         let prefs = cx.global::<crate::settings::Settings>();
@@ -14041,7 +14041,7 @@ impl FolderView {
                     let plain = if names_only {
                         Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
                     } else { plain.into_any_element() };
-                    if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
+                    if arriving.as_ref().is_some_and(|names| names.contains(&e.name)) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
                         h_flex()
                             .min_w_0()
