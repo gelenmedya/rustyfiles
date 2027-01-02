@@ -1397,6 +1397,10 @@ pub struct Settings {
     /// Width used only while the Windows File Explorer look is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explorer_sidebar_width: Option<f32>,
+    /// The most of the sidebar's height the pinned folders take above the folder tree, 0 to 1 (drag the line between the two; issue
+    /// 3847). None: 45%, as while there was nothing to drag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_pins_share: Option<f32>,
     /// Sidebar sections the user turned off ("home", "drives", "devices", "cloud", "libraries", "network", "tags", "recycle").
     pub sidebar_hidden: Vec<String>,
     /// Set once a build where "devices" has a switch of its own has read the file (see `migrate`).
@@ -3260,6 +3264,7 @@ impl Default for Settings {
             sidebar_medium: false,
             sidebar_extra_compact: false,
             explorer_sidebar_width: None,
+            sidebar_pins_share: None,
             sidebar_hidden: Vec::new(),
             sidebar_devices_split: false,
             sidebar_folded: Vec::new(),

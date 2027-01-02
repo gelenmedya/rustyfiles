@@ -1143,6 +1143,8 @@ pub struct Workspace {
     /// `rf_win::dock::thin::Intent`), not for a pointer passing over the rail on its way to the list.
     rail_hovering: bool,
     rail_intent: rf_win::dock::thin::Intent,
+    /// The pinned folders above the folder tree, scrolled on their own (issue 3847: the drag of their edge needs their full height).
+    pins_scroll: ScrollHandle,
     preview_w: f32,
     /// The width of the row the preview pane floats over, when the last frame floated it (issue 3408).
     floating_preview_row: Option<f32>,
@@ -4084,6 +4086,7 @@ impl Workspace {
             rail_peek_since: std::time::Instant::now(),
             rail_hovering: false,
             rail_intent: rf_win::dock::thin::Intent::default(),
+            pins_scroll: ScrollHandle::new(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
             floating_preview_row: None,
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
@@ -9137,6 +9140,15 @@ impl Workspace {
         self.set_pane_width(true, w, cx);
     }
 
+    /// The line under the pinned folders is dragged (issue 3847): how much of the sidebar they may take above the folder tree.
+    fn pins_edge_dragged(&mut self, e: &DragMoveEvent<ResizePins>, _: &mut Window, cx: &mut Context<Self>) {
+        let all = f32::from(self.pins_scroll.bounds().size.height + self.pins_scroll.max_offset().y);
+        let share = pins_share_at(f32::from(e.event.position.y - e.bounds.top()), all, f32::from(e.bounds.size.height));
+        if (share - pins_share(cx.global::<crate::settings::Settings>().sidebar_pins_share)).abs() > 0.001 {
+            crate::settings::update_live(cx, |s| s.sidebar_pins_share = Some(share));
+        }
+    }
+
     /// The width the column of tabs takes from the window, 0 without one.
     fn vertical_tabs_w(&self, cx: &App) -> f32 {
         let s = cx.global::<crate::settings::Settings>();
@@ -12644,7 +12656,7 @@ impl Workspace {
             }));
         // Home and the pinned folders. With the folder tree on they stand above the sidebar's scrolling part and stay in view while the
         // tree is scrolled (issue 177: "the Pinned section is pushed out of view when the user scrolls down the folder tree"); a long
-        // list of pins scrolls on its own, in at most 45% of the sidebar.
+        // list of pins scrolls on its own, in at most 45% of the sidebar, or as much as the user gave it (`pins_share`).
         let mut head = v_flex()
             .id("sidebar-pins")
             .w_full()
@@ -12879,8 +12891,9 @@ impl Workspace {
                     .pt_1()
                     .pb_1()
                     .flex_shrink_0()
-                    .max_h(relative(0.45))
+                    .max_h(relative(pins_share(cx.global::<crate::settings::Settings>().sidebar_pins_share)))
                     .overflow_y_scroll()
+                    .track_scroll(&self.pins_scroll)
                     .border_b_1()
                     .border_color(if explorer_look { section_divider } else { p.divider }),
             )
@@ -13360,7 +13373,29 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .on_drag_move(cx.listener(Self::pins_edge_dragged))
                     .children(pins_top)
+                    // the line under the pinned folders is dragged; a double click puts it back where it was at first. (A strip in a
+                    // box of no height: nothing moves for it. Below the line it lies over the tree's own padding.)
+                    .children(pins_apart.then(|| {
+                        div().relative().w_full().h_0().flex_shrink_0().child(
+                            div()
+                                .id("sidebar-pins-resize")
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(-4.))
+                                .h(px(7.))
+                                .cursor_row_resize()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|ev, _, cx| {
+                                    if ev.click_count() == 2 {
+                                        crate::settings::update(cx, |s| s.sidebar_pins_share = None);
+                                    }
+                                })
+                                .on_drag(ResizePins, |_, _, _, cx| cx.new(|_| ResizeGhost)),
+                        )
+                    }))
                     .child(col)
                     // the folder tree's sideways bar, while a deep row has the tree moved or able to move (issue 359)
                     .children((!rail).then(|| self.tree_sideways_bar(bar_room, colors.thumb, colors.active, cx)).flatten())
@@ -14823,6 +14858,31 @@ fn split_share(at: f32, start: f32, size: f32) -> f32 {
     if size <= 0.0 { 0.5 } else { ((at - start) / size).clamp(SPLIT_MIN, SPLIT_MAX) }
 }
 
+/// The line between the pinned folders and the folder tree in the sidebar (issue 3847).
+#[derive(Clone)]
+struct ResizePins;
+
+/// The most of the sidebar the pinned folders take above the folder tree, until the user drags the line under them.
+const PINS_SHARE: f32 = 0.45;
+/// What a drag leaves to either side: about two rows.
+const PINS_LEAST: f32 = 72.;
+
+/// The share in the settings, kept to what a drag can give (settings.toml may hold anything).
+fn pins_share(saved: Option<f32>) -> f32 {
+    saved.filter(|s| s.is_finite()).map_or(PINS_SHARE, |s| s.clamp(0.05, 0.95))
+}
+
+/// The share for a pointer `y` below the sidebar's top, `height` being the sidebar's and `all` the pinned folders' with nothing
+/// scrolled away. From the last of them down they all show, and the share is no less than the usual one: a folder pinned later
+/// shows too.
+fn pins_share_at(y: f32, all: f32, height: f32) -> f32 {
+    if height <= 0. {
+        return PINS_SHARE;
+    }
+    let y = if y >= all { all.max(PINS_SHARE * height) } else { y };
+    pins_share(Some(y.min(height - PINS_LEAST).max(PINS_LEAST) / height))
+}
+
 struct ResizeGhost;
 impl Render for ResizeGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -15922,6 +15982,22 @@ mod split_tests {
         assert_eq!(split_share(0.0, 100.0, 1000.0), SPLIT_MIN);
         assert_eq!(split_share(5000.0, 100.0, 1000.0), SPLIT_MAX);
         assert_eq!(split_share(10.0, 0.0, 0.0), 0.5, "a tab with no size yet");
+    }
+
+    /// (issue 3847)
+    #[test]
+    fn the_line_under_the_pinned_folders_goes_with_the_pointer_and_leaves_both_sides_room() {
+        use super::{PINS_LEAST, PINS_SHARE, pins_share, pins_share_at};
+        assert_eq!(pins_share(None), PINS_SHARE, "never dragged: as it was");
+        assert_eq!(pins_share(Some(f32::NAN)), PINS_SHARE);
+        assert_eq!(pins_share(Some(7.)), 0.95);
+        // a sidebar 800 px high, pins that need 600
+        assert_eq!(pins_share_at(400., 600., 800.), 0.5);
+        assert_eq!(pins_share_at(780., 600., 800.), 0.75, "all of them, and no more");
+        assert_eq!(pins_share_at(-50., 600., 800.), PINS_LEAST / 800.);
+        assert_eq!(pins_share_at(790., 5000., 800.), (800. - PINS_LEAST) / 800., "the tree keeps some rows");
+        assert_eq!(pins_share_at(300., 200., 800.), PINS_SHARE, "all of a few: the next one pinned shows too");
+        assert_eq!(pins_share_at(100., 600., 0.), PINS_SHARE, "a sidebar with no size yet");
     }
 }
 
