@@ -378,6 +378,22 @@ extension SettingsContent {
             title: String(localized: "Bar position"),
             detail: String(localized: "Drag the bar by its icon. A double click on the icon puts it back in its own place."), icon: "layout-panel-top",
             control: .buttons([(String(localized: "Reset"), { AppSettings.hyperSearchBarMoved = .zero })]))
+        let remember = SettingsRow.card(
+            title: String(localized: "Remember what you open in HyperSearch"),
+            detail: String(localized: "Shows what you open most under Recent, and puts what you chose for the same letters first. The list stays on this Mac, without web pages and bookmarks. Turning this off deletes it."), icon: "clock",
+            control: .toggle(get: { AppSettings.hyperSearchRemember }, set: { AppSettings.hyperSearchRemember = $0 }))
+        let webSearch = SettingsRow.card(
+            title: String(localized: "Web search"),
+            detail: String(localized: "HyperSearch's last row looks the typed text up with this search engine."), icon: "globe",
+            control: .choice(options: HyperSearchWeb.engines.map { ($0.id, $0.name) }, get: { AppSettings.hyperSearchWeb }, set: { AppSettings.hyperSearchWeb = $0 }))
+        let bookmarks = SettingsRow.card(
+            title: String(localized: "Search Chrome and Edge bookmarks"),
+            detail: String(localized: "HyperSearch lists the bookmarks of every profile. They need Full Disk Access for rustyfiles: System Settings opens at that list when this goes on."), icon: "bookmark",
+            control: .toggle(get: { AppSettings.hyperSearchBookmarks }, set: { AppSettings.hyperSearchBookmarks = $0 }))
+        let safari = SettingsRow.card(
+            title: String(localized: "Search Safari bookmarks"),
+            detail: String(localized: "Safari's bookmarks need Full Disk Access for rustyfiles: System Settings opens at that list when this goes on."), icon: "bookmark",
+            control: .toggle(get: { AppSettings.hyperSearchSafari }, set: { AppSettings.hyperSearchSafari = $0 }))
         return [
             .section(String(localized: "Starting and closing")),
             .card(
@@ -419,7 +435,7 @@ extension SettingsContent {
                     : [(String(localized: "Install"), { TerminalCommand.installInteractive() })])),
              .card(
                  title: "HyperSearch",
-                detail: String(localized: "A search field over whatever app is in front: it finds apps, files and folders by name. Return opens the item or starts the app, ⌘Return shows it in its folder."),
+                detail: String(localized: "A search field over whatever app is in front: it finds apps, System Settings pages, files and folders by name. Return opens the item or starts the app, ⌘Return shows it in its folder."),
                 icon: "search",
                 control: .toggle(get: { AppSettings.hyperSearch }, set: { AppSettings.hyperSearch = $0 })),
             .card(
@@ -428,6 +444,10 @@ extension SettingsContent {
                 control: .choice(
                     options: GlobalHotKey.searchChoices.filter { $0.id != AppSettings.globalHotKey }.map { ($0.id, $0.title) },
                     get: { AppSettings.hyperSearchHotKey }, set: { AppSettings.hyperSearchHotKey = $0 })),
+            remember,
+            webSearch,
+            bookmarks,
+            safari,
              barLook,
              barPosition,
             .card(
