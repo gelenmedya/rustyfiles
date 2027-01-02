@@ -41,6 +41,8 @@ pub enum Command {
     Start,
     /// The size slider moved or was let go.
     Size(rf_win::dock::size_live::Msg),
+    /// HyperIsland's size or place was moved in Settings: the capsule is shown at it at once, without waiting for the file.
+    Hyper(HyperMsg),
     /// A test run only (a dock started with `RUSTYFILES_TOASTS_FAKE`, whose notifications are made up): open or close the bell's
     /// panel. The bell itself follows the real pointer and buttons, so a script cannot press it.
     ToggleNotifications,
@@ -62,7 +64,8 @@ pub fn parse_command(line: &str) -> Command {
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
         "start" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleStart,
-        other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        other => rf_win::dock::size_live::parse_message(other)
+            .map_or_else(|| parse_hyper_message(other).map_or(Command::Nothing, Command::Hyper), Command::Size),
     }
 }
 
@@ -85,6 +88,75 @@ pub fn send_pin_path(path: &std::path::Path) -> bool {
 /// The file such a message names (not a [`Command`], which is `Copy` and holds no path).
 pub fn pin_path(line: &str) -> Option<std::path::PathBuf> {
     line.trim().strip_prefix(PIN_PATH).map(Into::into)
+}
+
+/// HyperIsland's size and place while their rows in Settings are used: `stamp` drops a step that arrives after a newer one (the pipe
+/// gives each message its own thread), `released` says the row was let go. The file follows on its own; this only makes the capsule
+/// show the value while it is chosen, instead of jumping once the file lands after the drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HyperMsg {
+    pub stamp: u64,
+    pub size: u8,
+    pub place: u8,
+    pub released: bool,
+}
+
+pub fn hyper_message(m: HyperMsg) -> String {
+    format!("hyper {} {} {} {}", m.stamp, m.size.min(3), m.place.min(4), u8::from(m.released))
+}
+
+/// The message a line is, or `None` for another line or a malformed one.
+pub fn parse_hyper_message(line: &str) -> Option<HyperMsg> {
+    let mut it = line.split_whitespace();
+    if it.next()? != "hyper" {
+        return None;
+    }
+    let stamp = it.next()?.parse::<u64>().ok()?;
+    let size = it.next()?.parse::<u8>().ok()?.min(3);
+    let place = it.next()?.parse::<u8>().ok()?.min(4);
+    let released = match it.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    it.next().is_none().then_some(HyperMsg { stamp, size, place, released })
+}
+
+/// The one step waiting to be sent: a newer step replaces it (it carries the newer value), a release is always sent.
+static HYPER_STEP: std::sync::Mutex<Option<HyperMsg>> = std::sync::Mutex::new(None);
+static HYPER_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+static HYPER_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Tells the running dock HyperIsland's size and place at once (the UI thread never waits for the pipe: one worker writes the newest
+/// step). Does nothing for a dock that is off or a test copy that must leave the real dock alone.
+pub fn send_hyper(size: u8, place: u8, released: bool) {
+    if !may_send_size() {
+        return;
+    }
+    let stamp = HYPER_STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let m = HyperMsg { stamp, size: size.min(3), place: place.min(4), released };
+    if let Ok(mut slot) = HYPER_STEP.lock() {
+        *slot = Some(m);
+    }
+    HYPER_WAKE.notify_one();
+    static WORKER: std::sync::Once = std::sync::Once::new();
+    WORKER.call_once(|| {
+        let _ = std::thread::Builder::new().name("rf-hyper-row".into()).spawn(|| {
+            loop {
+                let m = {
+                    let Ok(mut slot) = HYPER_STEP.lock() else { return };
+                    loop {
+                        if let Some(m) = slot.take() {
+                            break m;
+                        }
+                        let Ok(next) = HYPER_WAKE.wait(slot) else { return };
+                        slot = next;
+                    }
+                };
+                let _ = rf_win::single_instance::send_to(APP, &hyper_message(m));
+            }
+        });
+    });
 }
 
 /// What the main rustyfiles does about the dock for a given setting and a given state of the world.
@@ -297,6 +369,10 @@ pub struct Keys {
     pub hover_previews: bool,
     /// HyperIsland: the running dock starts or stops it when it reads the file.
     pub hyperisland: bool,
+    /// HyperIsland's own size: changed, the running dock reads the file at once and shows the capsule at it (the row's preview).
+    pub hyperisland_size: u8,
+    /// Where HyperIsland stands: changed, the running dock reads the file at once and shows it there (the row's preview).
+    pub hyperisland_place: u8,
     pub app_menu: bool,
     /// The rows hidden from that menu.
     pub app_menu_hidden: Vec<String>,
@@ -512,6 +588,8 @@ impl Keys {
             merge_left: s.dock_merge_left,
             hover_previews: s.dock_hover_previews,
             hyperisland: s.dock_hyperisland,
+            hyperisland_size: s.dock_hyperisland_size.min(3),
+            hyperisland_place: s.dock_hyperisland_place.min(4),
             app_menu: s.dock_app_menu,
             app_menu_hidden: s.dock_app_menu_hidden.clone(),
             menu_hidden: s.dock_menu_hidden.clone(),
@@ -927,6 +1005,12 @@ mod tests {
         assert_eq!(parse_command("STOP now"), Command::Nothing);
         assert_eq!(pin_path("pin-path C:\\Işık\\My phone.lnk\r"), Some("C:\\Işık\\My phone.lnk".into()));
         assert!(pin_path("reload").is_none() && pin_path("pin-path").is_none());
+        // HyperIsland's live preview: its own line, cut to the values it has
+        assert_eq!(parse_command("hyper 7 2 1 0"), Command::Hyper(HyperMsg { stamp: 7, size: 2, place: 1, released: false }));
+        assert_eq!(parse_command("hyper 8 9 9 1\r"), Command::Hyper(HyperMsg { stamp: 8, size: 3, place: 4, released: true }));
+        assert_eq!(parse_command("hyper 7 2 1"), Command::Nothing);
+        assert_eq!(parse_command("hyper x 2 1 0"), Command::Nothing);
+        assert_eq!(parse_command("hyper 7 2 1 0 5"), Command::Nothing);
     }
 
     #[test]

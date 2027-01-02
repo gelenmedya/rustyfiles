@@ -30,6 +30,7 @@ impl SettingsExt for Settings {
         rf_win::dock::layout::set_field_radius(self.dock_search_radius);
         rf_win::dock::layout::set_edge_gap(self.dock_edge_gap as f32);
         rf_win::dock::layout::set_icon_gap(self.dock_icon_gap as f32);
+        rf_win::dock::hyperisland::set_zoom(rf_win::dock::hyperisland::size_zoom(self.dock_hyperisland_size));
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, &self.index_let_in, self.index_hard_drives, &self.index_drives, &self.index_clouds);
@@ -1695,6 +1696,18 @@ mod dock_tests {
         assert!(back.dock_hyperisland_hide_music_fullscreen, "hide music in full screen survives a save and a load");
         assert!(!Settings::parse_lenient("dock_hyperisland = 3\n").unwrap().dock_hyperisland, "a wrong value falls back to off");
         assert!(!Settings::parse_lenient("dock_hyperisland_hide_music_fullscreen = 3\n").unwrap().dock_hyperisland_hide_music_fullscreen, "a wrong value falls back to off");
+        // (the size: the shipped one is the middle step, so a file from before it and a wrong value both read as it)
+        assert_eq!(Settings::default().dock_hyperisland_size, 1, "the shipped size");
+        assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_hyperisland_size, 1, "a file from before it: the shipped size");
+        let sized = Settings { dock_hyperisland_size: 3, ..Default::default() };
+        assert_eq!(Settings::parse_lenient(&toml::to_string_pretty(&sized).unwrap()).unwrap().dock_hyperisland_size, 3, "the chosen size survives a save and a load");
+        assert_eq!(Settings::parse_lenient("dock_hyperisland_size = \"large\"\n").unwrap().dock_hyperisland_size, 1, "a wrong value falls back to the shipped size");
+        // (the place: above the Dock, the shipped one, is the middle of nothing: 0)
+        assert_eq!(Settings::default().dock_hyperisland_place, 0, "above the Dock");
+        assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_hyperisland_place, 0, "a file from before it: above the Dock");
+        let placed = Settings { dock_hyperisland_place: 3, ..Default::default() };
+        assert_eq!(Settings::parse_lenient(&toml::to_string_pretty(&placed).unwrap()).unwrap().dock_hyperisland_place, 3, "the chosen place survives a save and a load");
+        assert_eq!(Settings::parse_lenient("dock_hyperisland_place = \"top\"\n").unwrap().dock_hyperisland_place, 0, "a wrong value falls back to above the Dock");
     }
 
     #[test]

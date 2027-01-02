@@ -373,6 +373,25 @@ pub fn compact_width(kind: Kind) -> f32 {
 pub const MIN_W: f32 = 96.0;
 pub const MAX_W: f32 = 380.0;
 
+static ZOOM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000); // 1.0
+
+/// The size the capsule and its words are drawn at, as a share of their designed size: 1.0 unless Settings > Dock > HyperIsland's
+/// size says otherwise. The Dock's own size is not this (`monitor_work`'s scale is the monitor's), so a small Dock can have a large
+/// island and the other way round; the geometry functions below multiply their unit by it, the app its frame and type sizes.
+pub fn zoom() -> f32 {
+    f32::from_bits(ZOOM_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Sets that size (a share of the designed one; clamped to what still reads as the same island).
+pub fn set_zoom(z: f32) {
+    ZOOM_BITS.store(z.clamp(0.6, 1.6).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The designed size steps of Settings > Dock > HyperIsland (small, the shipped one, large, extra large), as a zoom. Pure.
+pub fn size_zoom(step: u8) -> f32 {
+    [0.85, 1.0, 1.15, 1.3][usize::from(step.min(3))]
+}
+
 /// The compact width of `a`, from what it says: the symbol's plate and the padding, the words at about 7.5 px a letter (the
 /// island's 13 px semibold), the level bar for the volume and the brightness. The island grows to its content, as the iPhone's does.
 pub fn content_width(a: &Activity) -> f32 {
@@ -424,24 +443,74 @@ pub fn rect_for(form: Form, kind: Option<Kind>, anchor: Rect, unit: f32, full_sc
 
 /// [`rect_for`] with the compact width given (from [`content_width`]).
 pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f32, full_screen: bool) -> Rect {
+    rect_sized_at(form, kind, compact_w, anchor, unit, full_screen, zoom())
+}
+
+/// [`rect_sized`] at a given zoom (see [`zoom`]): pure, so a test can pin what a size step does without touching the process's.
+fn rect_sized_at(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f32, full_screen: bool, zoom: f32) -> Rect {
+    let unit = unit * zoom;
     let px = |v: f32| (v * unit).round() as i32;
     let bottom = if full_screen { anchor.bottom - px(FULL_SCREEN_LIFT) } else { anchor.top - px(GAP) };
-    let (w, h) = match form {
+    let (w, h) = form_px(form, kind, compact_w, unit);
+    let centre = (anchor.left + anchor.right) / 2;
+    let left = centre - w / 2;
+    Rect::new(left, bottom - h, left + w, bottom)
+}
+
+/// A form's size in device px for a `unit`, before a place has anything to say: the compact width, the small circle beside it, or
+/// the expanded form's own width and height.
+fn form_px(form: Form, kind: Kind, compact_w: f32, unit: f32) -> (i32, i32) {
+    let px = |v: f32| (v * unit).round() as i32;
+    match form {
         Form::Hidden => (px(compact_w), 0),
         Form::Compact => (px(compact_w), px(COMPACT_H)),
         Form::CompactAndMinimal => (px(compact_w) + px(GAP) + px(MINIMAL_D), px(COMPACT_H)),
         Form::Expanded => (px(EXPANDED_W), px(expanded_height(kind))),
-    };
-    let centre = (anchor.left + anchor.right) / 2;
-    let left = centre - w / 2;
-    Rect::new(left, bottom - h, left + w, bottom)
+    }
+}
+
+/// Where HyperIsland stands (Settings > Dock > HyperIsland): above the Dock (the shipped place), or on an edge of the work area,
+/// for people whose Dock is not where they look or who want it out of the way of a program.
+pub const PLACE_DOCK: u8 = 0;
+pub const PLACE_TOP: u8 = 1;
+pub const PLACE_BOTTOM: u8 = 2;
+pub const PLACE_LEFT: u8 = 3;
+pub const PLACE_RIGHT: u8 = 4;
+
+/// [`rect_sized`] on one edge of `work` instead of above the Dock: `place` is [`PLACE_TOP`], [`PLACE_BOTTOM`], [`PLACE_LEFT`] or
+/// [`PLACE_RIGHT`] (anything else: the bottom edge). The capsule is centred along that edge with [`GAP`] between them.
+pub fn placed(form: Form, kind: Kind, compact_w: f32, work: Rect, unit: f32, place: u8) -> Rect {
+    let unit = unit * zoom();
+    let size = form_px(form, kind, compact_w, unit);
+    on_edge(size, work, unit, place)
+}
+
+/// [`placed`] for a whole window of `size` logical px (the frame HyperIsland moves in), so the capsule keeps its place inside it.
+pub fn placed_size(size: (f32, f32), work: Rect, unit: f32, place: u8) -> Rect {
+    let unit = unit * zoom();
+    let px = |v: f32| (v * unit).round() as i32;
+    on_edge((px(size.0), px(size.1)), work, unit, place)
+}
+
+/// A rectangle of `size` device px centred on the chosen edge of `work`, [`GAP`] away from it. Pure.
+fn on_edge(size: (i32, i32), work: Rect, unit: f32, place: u8) -> Rect {
+    let (w, h) = size;
+    let gap = (GAP * unit).round() as i32;
+    let x = work.left + (work.width() - w) / 2;
+    let y = work.top + (work.height() - h) / 2;
+    match place {
+        PLACE_TOP => Rect::new(x, work.top + gap, x + w, work.top + gap + h),
+        PLACE_LEFT => Rect::new(work.left + gap, y, work.left + gap + w, y + h),
+        PLACE_RIGHT => Rect::new(work.right - gap - w, y, work.right - gap, y + h),
+        _ => Rect::new(x, work.bottom - gap - h, x + w, work.bottom - gap),
+    }
 }
 
 /// Where a capsule (or the window it moves in) of `size` device px stands beside the middle island of a dock that is not at the bottom:
 /// on the island's side facing the desktop, centred on it, inside the `work` area. Risen from the glass's top as on the bottom edge it
 /// was off the screen on a top dock, and hung over the screen's side on a vertical one.
 pub fn beside_dock(anchor: Rect, work: Rect, edge: DockEdge, unit: f32, (w, h): (i32, i32)) -> Rect {
-    let gap = (GAP * unit).round() as i32;
+    let gap = (GAP * unit * zoom()).round() as i32;
     let (w, h) = (w.min(work.width().max(1)), h.min(work.height().max(1)));
     let (x, y) = (anchor.left + (anchor.width() - w) / 2, anchor.top + (anchor.height() - h) / 2);
     let (x, y) = match edge {
@@ -551,6 +620,45 @@ mod tests {
         assert_eq!(i.form(), Form::Hidden);
         assert!(i.refresh(song(true)));
         assert_eq!(i.form(), Form::Hidden, "a closed island stays closed");
+    }
+
+    /// The size setting's steps (Settings > Dock > HyperIsland): the shipped size is the middle, and a step changes the capsule's
+    /// height, width and its room in the same share.
+    #[test]
+    fn the_size_setting_has_its_steps_and_moves_the_whole_capsule() {
+        assert_eq!([0u8, 1, 2, 3, 4].map(size_zoom), [0.85, 1.0, 1.15, 1.3, 1.3], "out of range: the largest, never a surprise");
+        let anchor = Rect::new(100, 800, 500, 872);
+        let at = |zoom: f32| rect_sized_at(Form::Compact, Kind::Volume, 220.0, anchor, 1.0, false, zoom);
+        let one = at(1.0);
+        let two = at(2.0);
+        assert_eq!((two.width(), two.height()), (one.width() * 2, one.height() * 2), "the whole capsule, not only its height");
+        assert_eq!(two.bottom, anchor.top - (GAP * 2.0).round() as i32, "the gap above the dock grows with it");
+        assert_eq!(one.bottom, anchor.top - (GAP * 1.0).round() as i32, "the gap above the dock");
+        let big = at(size_zoom(3));
+        assert!(big.height() > at(size_zoom(1)).height() && big.height() < two.height());
+    }
+
+    /// The place setting: the capsule centred on the edge it names, the gap to that edge as above the Dock, and the window it moves
+    /// in placed on the same edge so the capsule keeps its place inside it.
+    #[test]
+    fn the_place_setting_stands_the_capsule_on_the_edge_it_names() {
+        let work = Rect::new(0, 0, 1600, 900);
+        let gap = GAP.round() as i32;
+        let top = placed(Form::Compact, Kind::Volume, 220.0, work, 1.0, PLACE_TOP);
+        assert_eq!(((top.left + top.right) / 2, top.top), (800, gap), "centred along the top edge");
+        let bottom = placed(Form::Compact, Kind::Volume, 220.0, work, 1.0, PLACE_BOTTOM);
+        assert_eq!(bottom.bottom, work.bottom - gap);
+        let left = placed(Form::Compact, Kind::Volume, 220.0, work, 1.0, PLACE_LEFT);
+        assert_eq!(left.left, gap);
+        assert_eq!((left.top + left.bottom) / 2, 450, "centred along the left edge");
+        let right = placed(Form::Compact, Kind::Volume, 220.0, work, 1.0, PLACE_RIGHT);
+        assert_eq!(right.right, work.right - gap);
+        // the window holds the capsule at the same edge
+        let frame = placed_size((300.0, 200.0), work, 1.0, PLACE_RIGHT);
+        assert!(frame.left <= right.left && frame.right >= right.right && frame.top <= right.top && frame.bottom >= right.bottom);
+        // without a place the old rule stands: above the Dock (or the anchor given)
+        let anchor = Rect::new(100, 700, 500, 772);
+        assert_eq!(placed(Form::Compact, Kind::Volume, 220.0, anchor, 1.0, PLACE_DOCK).bottom, anchor.bottom - gap);
     }
 
     #[test]

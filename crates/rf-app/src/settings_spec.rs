@@ -493,6 +493,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_middle_click_close", Some(DockApps), Top),
     p("dock_click_next_window", Some(DockApps), Top),
     p("dock_hyperisland_hide_music_fullscreen", Some(DockApps), Child),
+    p("dock_hyperisland_size", Some(DockApps), Child),
+    p("dock_hyperisland_place", Some(DockApps), Child),
     p("dock_scroll_volume_step", Some(DockApps), Top),
     p("dock_ignore_attention", Some(DockApps), Top),
     p("dock_all_desktops", Some(DockApps), Top),

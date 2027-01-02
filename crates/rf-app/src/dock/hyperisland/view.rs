@@ -16,6 +16,12 @@ use super::Event;
 use crate::glass_watch::{self, PopupGlass};
 use crate::t;
 
+/// One of the capsule's own lengths, as designed in `rf_win::dock::hyperisland`, at the size the setting gives (`rules::zoom`).
+/// The capsule and its words grow together: a larger island is the same island, not a larger window around the same small text.
+fn z(v: f32) -> Pixels {
+    px(v * rules::zoom())
+}
+
 pub struct HyperView {
     hwnd: isize,
     popup: Option<PopupGlass>,
@@ -180,6 +186,10 @@ impl HyperView {
 
     /// The glass's shape and the window's region become the capsule's (device px in the window), from the message loop.
     fn follow(&mut self, shape: [f32; 4], radius: f32, dark: bool, cx: &mut Context<Self>) {
+        // (whole device pixels: a shape that moved a tenth of one is the same shape, and the glass and the window's region are
+        // not set again for it — a resize or a slide then sends them once per pixel, not once per frame)
+        let shape = shape.map(f32::round);
+        let radius = radius.round();
         if self.sent == Some(shape) {
             return;
         }
@@ -357,7 +367,7 @@ impl Render for HyperView {
             _ => 0,
         };
         // Keep the compact row until the spring has made room for both lines and their hit boxes.
-        let body = if let Activity::AddOn(n) = &a && !n.actions.is_empty() && notice_id != 0 && cap[3] >= 96.0 {
+        let body = if let Activity::AddOn(n) = &a && !n.actions.is_empty() && notice_id != 0 && cap[3] >= 96.0 * rules::zoom() {
             self.note_track(&a, None);
             let head = capsule(&a, None, minimal.as_ref(), ink);
             notice_card(head, notice_id, &n.actions, &look, cx)
@@ -386,7 +396,7 @@ impl Render for HyperView {
             .size_full()
             .when_some(font, |d, f| d.font_family(f))
             .child(div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).rounded(px(radius)).bg(capsule_background(fill, ink.capsule, super::super::look::plain() || super::super::look::popup_no_glass())))
-            .text_size(px(13.))
+            .text_size(z(13.))
             .text_color(ink.text)
             .track_focus(&self.focus)
             // (a drag on the track's bar goes on wherever the pointer is, until the button comes up)
@@ -405,7 +415,7 @@ impl Render for HyperView {
             }))
             .child(
                 // (the content fades in as the capsule opens: nothing is squeezed while it is still a pill)
-                div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).overflow_hidden().opacity(if cap[3] < 20.0 { 0.0 } else { 1.0 }).child(body)
+                div().absolute().left(px(cap[0])).top(px(cap[1])).w(px(cap[2])).h(px(cap[3])).overflow_hidden().opacity(if cap[3] < 20.0 * rules::zoom() { 0.0 } else { 1.0 }).child(body)
                 .id(("hyperisland-body", notice_id))
                 .cursor_pointer()
                 .when(notice_id != 0, |d| d.on_hover(move |over, _, cx| super::hover_notice(notice_id, *over, cx)))
@@ -419,7 +429,7 @@ impl Render for HyperView {
                     }
                     // Keep what was drawn under the pointer. Another notice can arrive before the timer fires.
                     let notice = match &a {
-                        Activity::AddOn(n) if form != Form::Hidden && cap[3] >= 20.0 && n.open.is_some() => Some(n.clone()),
+                        Activity::AddOn(n) if form != Form::Hidden && cap[3] >= 20.0 * rules::zoom() && n.open.is_some() => Some(n.clone()),
                         Activity::AddOn(_) => return,
                         _ => None,
                     };
@@ -454,7 +464,7 @@ impl Render for HyperView {
 /// Give the words and the buttons separate lines, inset from the round ends even at maximum label length.
 fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], look: &Look, cx: &mut Context<HyperView>) -> AnyElement {
     let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
-    let mut buttons = h_flex().w_full().gap(px(8.)).justify_center();
+    let mut buttons = h_flex().w_full().gap(z(8.)).justify_center();
     for (i, action) in actions.iter().enumerate() {
         let action = action.clone();
         let button = rf_ui::a11y::button(
@@ -465,8 +475,8 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
         )
             .min_w_0()
             .max_w(relative(if actions.len() == 2 { 0.48 } else { 1.0 }))
-            .h(px(28.))
-            .px(px(12.))
+            .h(z(28.))
+            .px(z(12.))
             .flex()
             .items_center()
             .justify_center()
@@ -475,7 +485,7 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
             .bg(look.pal.field_fill().hsla())
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .child(div().min_w_0().truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(action.label.clone()))
+            .child(div().min_w_0().truncate().text_size(z(12.)).font_weight(FontWeight::SEMIBOLD).child(action.label.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.pending_click = None;
@@ -487,8 +497,8 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
             }));
         buttons = buttons.child(button);
     }
-    v_flex().size_full().px(px(28.)).justify_center().gap(px(10.))
-        .child(div().w_full().h(px(rules::COMPACT_H)).flex_shrink_0().child(head))
+    v_flex().size_full().px(z(28.)).justify_center().gap(z(10.))
+        .child(div().w_full().h(z(rules::COMPACT_H)).flex_shrink_0().child(head))
         .child(buttons)
         .into_any_element()
 }
@@ -496,10 +506,10 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
 /// The level as a line: the part that is filled in the accent colour. `None` width: it takes the room it is given.
 fn level_line(level: f32, width: Option<f32>, ink: Ink) -> Div {
     let fill = div().h_full().rounded_full().bg(ink.accent);
-    let line = div().h(px(5.)).rounded_full().bg(ink.track);
+    let line = div().h(z(5.)).rounded_full().bg(ink.track);
     match width {
-        Some(w) => line.w(px(w)).child(fill.w(px(w * level.clamp(0.0, 1.0)))),
-        None => line.flex_1().min_w(px(40.)).child(fill.w(relative(level.clamp(0.0, 1.0)))),
+        Some(w) => line.w(z(w)).child(fill.w(z(w * level.clamp(0.0, 1.0)))),
+        None => line.flex_1().min_w(z(40.)).child(fill.w(relative(level.clamp(0.0, 1.0)))),
     }
 }
 
@@ -516,25 +526,25 @@ fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Op
     let (main, second, level) = words_of(a);
     let plate = match cover {
         // (the track's cover, when it has one, in place of the symbol)
-        Some(c) => gpui::img(c).size(px(24.)).flex_shrink_0().rounded(px(6.)).into_any_element(),
-        None => div().size(px(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent)).into_any_element(),
+        Some(c) => gpui::img(c).size(z(24.)).flex_shrink_0().rounded(z(6.)).into_any_element(),
+        None => div().size(z(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(z(13.)).text_color(ink.accent)).into_any_element(),
     };
-    let mut row = h_flex().size_full().pl(px(6.)).pr(px(14.)).gap(px(10.)).items_center().justify_center().child(plate);
+    let mut row = h_flex().size_full().pl(z(6.)).pr(z(14.)).gap(z(10.)).items_center().justify_center().child(plate);
     // (the end box keeps 36px as a floor for a percent value and grows to a wider word such as the muted word of #3421
     // while the level bar gives up the room: a fixed 36px box wrapped that word onto two lines)
     // (a running operation says what it is before its bar: "Copying 12 items ━━━━ 40%")
     if let Activity::Transfer { title, state: TransferState::Running, fraction: Some(_) } = a {
-        row = row.child(div().max_w(px(165.)).min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
+        row = row.child(div().max_w(z(165.)).min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
     }
     row = match (a, level) {
-        (_, Some(l)) => row.child(level_line(l, None, ink)).child(div().min_w(px(36.)).flex_shrink_0().whitespace_nowrap().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
+        (_, Some(l)) => row.child(level_line(l, None, ink)).child(div().min_w(z(36.)).flex_shrink_0().whitespace_nowrap().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
         (Activity::AddOn(n), None) => {
             // The sender comes first on the quiet line so a long file name never hides it.
             let detail = second.map_or_else(|| n.app.clone(), |s| format!("{} · {s}", n.app));
             row.child(
                 v_flex().flex_1().min_w_0()
-                    .child(div().w_full().truncate().line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(main))
-                    .child(div().w_full().truncate().text_size(px(11.)).line_height(px(13.)).text_color(ink.quiet).child(detail)),
+                    .child(div().w_full().truncate().line_height(z(16.)).font_weight(FontWeight::SEMIBOLD).child(main))
+                    .child(div().w_full().truncate().text_size(z(11.)).line_height(z(13.)).text_color(ink.quiet).child(detail)),
             )
         }
         (_, None) => row.child(
@@ -542,14 +552,14 @@ fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Op
                 .flex_1()
                 .min_w_0()
                 .justify_center()
-                .gap(px(6.))
+                .gap(z(6.))
                 .items_baseline()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(main))
-                .children(second.map(|s| div().truncate().text_size(px(11.)).text_color(ink.quiet).child(s))),
+                .children(second.map(|s| div().truncate().text_size(z(11.)).text_color(ink.quiet).child(s))),
         ),
     };
     row.children(minimal.map(|m| {
-        div().size(px(22.)).flex_shrink_0().rounded_full().bg(ink.track).flex().items_center().justify_center().child(Icon::new(icon_of(m)).size(px(11.)).text_color(ink.quiet))
+        div().size(z(22.)).flex_shrink_0().rounded_full().bg(ink.track).flex().items_center().justify_center().child(Icon::new(icon_of(m)).size(z(11.)).text_color(ink.quiet))
             // The circle has no label and belongs to a different activity from the words beside it.
             .id("hi-minimal")
             .when(matches!(a, Activity::AddOn(_)) || matches!(m, Activity::AddOn(_)), |d| d.on_mouse_down(MouseButton::Left, |ev, _, cx| {
@@ -571,7 +581,7 @@ fn sliding(old: impl Fn() -> AnyElement, new: impl Fn() -> AnyElement, t: f32, w
     let (old_o, new_o) = (1.0 - moved, 0.35 + 0.65 * moved);
     let mut strip = div().relative().size_full();
     for k in 1..=3 {
-        let behind = speed * TRAIL_PX * k as f32 / 3.0;
+        let behind = speed * TRAIL_PX * rules::zoom() * k as f32 / 3.0;
         let faint = 0.30 * speed * (1.0 - k as f32 / 4.0);
         strip = strip.child(at(old_x + behind, old(), faint * old_o)).child(at(new_x + behind, new(), faint * new_o));
     }
@@ -585,7 +595,7 @@ fn seek_bar(p: &super::sources::Player, scrub: Option<f32>, bar: Rc<Cell<Bounds<
     let now = std::time::Instant::now();
     let at = scrub.unwrap_or_else(|| t.fraction_at(now, p.playing));
     let gone = scrub.map_or_else(|| t.position_at(now, p.playing), |s| (t.duration_ms as f64 * f64::from(s)) as u64);
-    let time = |ms: u64| div().w(px(TIME_W)).flex_shrink_0().text_size(px(11.)).text_color(ink.quiet).whitespace_nowrap().child(clock(ms));
+    let time = |ms: u64| div().w(z(TIME_W)).flex_shrink_0().text_size(z(11.)).text_color(ink.quiet).whitespace_nowrap().child(clock(ms));
     let can = p.can_seek;
     let line = div().id("hi-seek");
     let line = if can {
@@ -595,8 +605,8 @@ fn seek_bar(p: &super::sources::Player, scrub: Option<f32>, bar: Rc<Cell<Bounds<
     };
     let line = line
         .relative()
-        .w(px(BAR_W))
-        .h(px(16.))
+        .w(z(BAR_W))
+        .h(z(16.))
         .flex()
         .items_center()
         .when(can, |d| d.cursor_pointer())
@@ -609,7 +619,7 @@ fn seek_bar(p: &super::sources::Player, scrub: Option<f32>, bar: Rc<Cell<Bounds<
                 this.scrub_to(ev.position.x, cx);
             }
         }));
-    Some(h_flex().gap(px(TIME_GAP)).items_center().child(time(gone).text_right()).child(line).child(time(t.duration_ms)))
+    Some(h_flex().gap(z(TIME_GAP)).items_center().child(time(gone).text_right()).child(line).child(time(t.duration_ms)))
 }
 
 /// The expanded form: the activity larger and centred; the music gets its track's bar and three buttons, a level its full-width line.
@@ -626,17 +636,17 @@ fn expanded(
     let (main, second, level) = words_of(a);
     let head_label = main.clone();
     let symbol = match cover {
-        Some(c) => gpui::img(c).size(px(44.)).flex_shrink_0().rounded(px(9.)).into_any_element(),
-        None => div().size(px(32.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(17.)).text_color(ink.accent)).into_any_element(),
+        Some(c) => gpui::img(c).size(z(44.)).flex_shrink_0().rounded(z(9.)).into_any_element(),
+        None => div().size(z(32.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(z(17.)).text_color(ink.accent)).into_any_element(),
     };
     // (which program plays, small, under the artist; with more than one, "Spotify · 2/3", and a click turns to the next)
     let app = player.as_ref().filter(|p| !p.app.is_empty()).map(|p| {
         let line = h_flex()
-            .gap(px(5.))
+            .gap(z(5.))
             .items_center()
-            .text_size(px(11.))
+            .text_size(z(11.))
             .text_color(ink.quiet)
-            .children(app_icon.map(|i| gpui::img(i).size(px(13.)).flex_shrink_0()))
+            .children(app_icon.map(|i| gpui::img(i).size(z(13.)).flex_shrink_0()))
             .child(div().truncate().child(super::super::cc_model::media_source_line(&p.app, p.source, p.sources)));
         if p.sources < 2 {
             return line.into_any_element();
@@ -644,7 +654,7 @@ fn expanded(
         rf_ui::a11y::button(line.id("hi-source"), t!("Sonraki kaynak"))
             .cursor_pointer()
             .hover(move |s| s.text_color(ink.text))
-            .child(Icon::new(L::Repeat).size(px(11.)))
+            .child(Icon::new(L::Repeat).size(z(11.)))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {
                 // (not the player's click: the line turns the card, it does not open the program)
                 cx.stop_propagation();
@@ -653,11 +663,11 @@ fn expanded(
             .into_any_element()
     });
     let app = match a {
-        Activity::AddOn(n) => Some(div().truncate().text_size(px(11.)).text_color(ink.quiet).child(n.app.clone()).into_any_element()),
+        Activity::AddOn(n) => Some(div().truncate().text_size(z(11.)).text_color(ink.quiet).child(n.app.clone()).into_any_element()),
         _ => app,
     };
     let head = h_flex()
-        .gap(px(10.))
+        .gap(z(10.))
         .items_center()
         .justify_center()
         .when(matches!(a, Activity::AddOn(_)), |d| d.max_w_full())
@@ -665,8 +675,8 @@ fn expanded(
         .child(
             v_flex()
                 .min_w_0()
-                .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(main))
-                .children(second.map(|s| div().truncate().text_size(px(12.)).text_color(ink.quiet).child(s)))
+                .child(div().truncate().text_size(z(15.)).font_weight(FontWeight::SEMIBOLD).child(main))
+                .children(second.map(|s| div().truncate().text_size(z(12.)).text_color(ink.quiet).child(s)))
                 .children(app),
         );
     // (the cover and the words bring the player forward)
@@ -687,7 +697,7 @@ fn expanded(
     let button = |id: &'static str, icon: L, t: rf_win::sysstatus::media::Transport, big: bool, on: bool, tip: &'static str| {
         let d = if big { 36.0 } else { 30.0 };
         rf_ui::a11y::menu_button(div().id(id), tip, on)
-            .size(px(d))
+            .size(z(d))
             .rounded_full()
             .flex()
             .items_center()
@@ -707,13 +717,13 @@ fn expanded(
             }))
     };
     let gap = if matches!(a, Activity::Music { .. }) { 8. } else { 12. };
-    let mut col = v_flex().size_full().items_center().justify_center().gap(px(gap)).px(px(PAD)).child(head).children(track);
+    let mut col = v_flex().size_full().items_center().justify_center().gap(z(gap)).px(z(PAD)).child(head).children(track);
     if let Activity::Music { playing, .. } = a {
         use rf_win::sysstatus::media::Transport;
         let can = player.unwrap_or_default();
         col = col.child(
             h_flex()
-                .gap(px(14.))
+                .gap(z(14.))
                 .items_center()
                 .child(button("hi-prev", L::SkipBack, Transport::Previous, false, can.can_previous, t!("Önceki")))
                 .child(button("hi-toggle", if *playing { L::Pause } else { L::Play }, Transport::PlayPause, true, can.can_toggle, if *playing { t!("Duraklat") } else { t!("Oynat") }))
