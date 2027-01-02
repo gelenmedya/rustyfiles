@@ -2764,6 +2764,10 @@ pub struct FolderView {
     grid_size: u8,
     /// The height of one line of a tile's name as drawn last (`tile_name_line`): it grows with the text size, and the tiles with it.
     name_line: f32,
+    /// The height of one line of an RTL tile's name as drawn last (`rtl_tile_line_h`).
+    rtl_name_line: f32,
+    /// Whether any item currently in `self.visible` contains RTL text (so Tiles rows make room for 4 lines).
+    has_rtl_visible: bool,
     /// The rows the open Grid Tiles rename box may grow to: the room from its name to the bottom of the shown list, as last drawn
     /// (issue 4857).
     rename_rows: usize,
@@ -3504,6 +3508,8 @@ impl FolderView {
             list_fit: None,
             grid_size: DEFAULT_GRID_SIZE,
             name_line: TILE_NAME_LINE,
+            rtl_name_line: RTL_TILE_NAME_LINE,
+            has_rtl_visible: false,
             rename_rows: 0,
             row_size: DEFAULT_ROW_SIZE,
             col_drag: None,
@@ -5722,6 +5728,7 @@ impl FolderView {
             self.shell_address = None;
             self.search_stage = None;
             self.visible.clear();
+            self.has_rtl_visible = false;
             // (issue 3669: the grouped rows belong to the old listing. Keeping them lets Photos read
             // visible indices that are already gone while the next folder loads)
             self.rows.clear();
@@ -6437,6 +6444,9 @@ impl FolderView {
         } else {
             let start = self.visible.len() as u32;
             self.visible.extend(start..self.entries.len() as u32);
+            if !self.has_rtl_visible {
+                self.has_rtl_visible = self.entries[start as usize..].iter().any(|e| crate::rtl::has_rtl(&e.name));
+            }
         }
         if done {
             self.resort_for_sizes(cx);
@@ -7126,6 +7136,7 @@ impl FolderView {
             }
             (self.rows, self.row_of_vi, self.visible) = (rows, row_of_vi, visible);
         }
+        self.has_rtl_visible = self.visible.iter().any(|&i| crate::rtl::has_rtl(&self.entries[i as usize].name));
         // Never act on items the user can't see (filtered out / hidden).
         retain_visible_selection(&mut self.selected, &self.visible);
         self.bump_selection();
@@ -8488,11 +8499,15 @@ impl FolderView {
         match self.grid_style {
             GridStyle::Photos => px(photos::OTHER_PITCH),
             // (the size line under the name, when it is on, is one more line of the name's height: issue 841)
-            GridStyle::Tiles => px(tile_row_h(
-                GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. },
-                extra_name_lines() + usize::from(crate::settings::tile_size_line()),
-                self.name_line,
-            )),
+            GridStyle::Tiles => {
+                let base = GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. };
+                let extra = extra_name_lines();
+                let size = usize::from(crate::settings::tile_size_line());
+                let normal = tile_row_h(base, extra + size, self.name_line);
+                let has_rtl = self.has_rtl_visible || self.renamed.as_ref().is_some_and(|(_, n)| crate::rtl::has_rtl(n));
+                let rtl_extra = if has_rtl { rtl_extra_row_h(2 + extra, self.name_line, self.rtl_name_line) } else { 0. };
+                px(normal + rtl_extra)
+            }
             GridStyle::Cards => px(CARD_ROW_H),
             // (Settings › Compact spacing: lower lines, as Details' rows are; it did not touch the List, a Discord report)
             GridStyle::List => px(if crate::settings::compact_items() { LIST_ROW_COMPACT } else { LIST_ROW }),
@@ -9405,6 +9420,18 @@ impl FolderView {
         let name_color = crate::themes::name_colors(cx.global::<crate::settings::Settings>().file_type_colors, p.dark).and_then(|c| c.of(e));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
         let renaming_here = rename_input.is_some();
+        let row_label = self.row_label(e, ext_display, renamed.as_ref());
+        let rtl_label = crate::rtl::has_rtl(&row_label);
+        let (tile_text, tile_line) = if rtl_label {
+            let t = rtl_tile_text_px(f32::from(list_text));
+            (px(t), rtl_tile_line_h(t))
+        } else {
+            (list_text, self.name_line)
+        };
+        // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
+        // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
+        let mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        let beside_w = if mark.is_some() { 18. } else { 0. } + if sync_mark.is_some() { 18. } else { 0. };
         // how far the Grid's rename box reaches past the name: its own border and padding (issue 4741)
         let inset = if matches!(rename_input, Some(RenameInput::Multi(_))) { rf_ui::tokens::input::NAME_PAD_X + rf_ui::tokens::BORDER } else { px(0.) };
         let label: AnyElement = match rename_input {
@@ -9446,12 +9473,12 @@ impl FolderView {
                     }))
                     // a press anywhere else applies the new name, as in Explorer (issue 180)
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
-                    .child(rf_ui::input::Textarea::rename(&inp, crate::text_menu::show_at, RenameSize::label(list_text), Some(px(self.name_line)), px(0.)));
+                    .child(rf_ui::input::Textarea::rename(&inp, crate::text_menu::show_at, RenameSize::label(tile_text), Some(px(tile_line)), px(0.)));
                 // the box grows down to the bottom of the shown list and no further: below it the end of a long name was cut off
                 // where it could not be reached (issue 4857). The room is measured where the name line is drawn; a box whose rows
                 // change is drawn again.
                 let probe = {
-                    let (this, inp, line, extra) = (cx.entity(), inp.clone(), self.name_line, extra_name_lines());
+                    let (this, inp, line, extra) = (cx.entity(), inp.clone(), tile_line, extra_name_lines());
                     canvas(
                         move |b, window, cx| {
                             this.update(cx, |v, cx| {
@@ -9469,7 +9496,7 @@ impl FolderView {
                     .absolute()
                     .size_full()
                 };
-                div().w_full().min_h(px(self.name_line)).relative().child(probe).child(deferred(box_el).with_priority(1)).into_any_element()
+                div().w_full().min_h(px(tile_line)).relative().child(probe).child(deferred(box_el).with_priority(1)).into_any_element()
             }
             // the text stays where the label was: centered, the label's size
             Some(RenameInput::Single(inp)) => rename_frame(p.card_bg, p.accent)
@@ -9493,23 +9520,86 @@ impl FolderView {
                 }))
                 // a press anywhere else applies the new name, as in Explorer (issue 180)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
-                .child(RenameSize::label(list_text).single(crate::text_menu::input(&inp).appearance(false))
+                .child(RenameSize::label(tile_text).single(crate::text_menu::input(&inp).appearance(false))
                     .px(rf_ui::tokens::space::XS).text_center().mt(px(-GRID_RENAME_LIFT)))
                 .into_any_element(),
-            // a right-to-left name is split into its two lines here (issue 115: wrapped by GPUI, a long Persian name came out one
+            // a right-to-left name is split into its lines here (issue 115: wrapped by GPUI, a long Persian name came out one
             // letter per line)
-            None if crate::rtl::has_rtl(&e.name) => div()
-                .w_full()
-                .text_size(list_text)
-                .line_height(px(self.name_line))
-                .text_center()
-                .when_some(name_color, |d, c| d.text_color(c))
-                .when(dim, |d| d.opacity(0.6))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                .children(rtl_grid_lines(&self.row_label(e, ext_display, renamed.as_ref()), tile_w - px(12.), window).into_iter().map(|line| {
-                    div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(&line))
-                }))
-                .into_any_element(),
+            None if rtl_label => {
+                let compact = crate::settings::compact_items();
+                let has_size = style == GridStyle::Tiles && crate::settings::tile_size_line();
+                let base_lines = 2 + extra_name_lines();
+                let max_lines = if self.grid_style == GridStyle::Tiles { base_lines.max(4) } else { base_lines };
+                let avail = px(rtl_wrap_width(f32::from(tile_w), beside_w));
+                let lines = rtl_grid_lines(&row_label, avail, tile_text, max_lines, window, cx);
+                let render_lines = |shown: Vec<String>| shown.into_iter().map(|line| {
+                    // Each line is its own paragraph: wrapping it in display_text's U+2067 isolate makes
+                    // unicode_bidi::get_base_direction skip the contents and fall back to LTR in DirectWrite,
+                    // pushing trailing '_', leading '(' and mixed Latin runs to the wrong side.
+                    crate::rtl::cut_name(div().w_full().whitespace_nowrap().overflow_hidden(), line)
+                });
+                let expand = selected && self.selected.len() == 1 && style == GridStyle::Tiles && part.is_none() && !has_size;
+                let full = expand
+                    .then(|| rtl_grid_lines(&row_label, avail, tile_text, 8, window, cx))
+                    .filter(|f| f.len() > lines.len() || (lines.last().is_some_and(|l| l.contains('…')) && *f != lines));
+                if let Some(full) = full {
+                    // Expand a single selected tile downward over neighbouring rows so extra-long Arabic names
+                    // can be read in full on click, like Windows File Explorer.
+                    let lift = if compact { px(0.) } else { px(-2.) };
+                    let box_el = div()
+                        .absolute()
+                        .top_0()
+                        .left(px(-5.))
+                        .right(px(-5.))
+                        .occlude()
+                        .bg(Hsla { a: 1.0, ..p.window_bg })
+                        .rounded_b(theme::RADIUS)
+                        .border_1()
+                        .border_t_0()
+                        .border_color(p.selection_border)
+                        .child(
+                            div()
+                                .w_full()
+                                .bg(p.content_bg)
+                                .rounded_b(theme::RADIUS)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .bg(g.selected_fill)
+                                        .when(self.cursor == Some(vi) && self.focus_walk, |d| d.bg(focus_walk_fill(&p)))
+                                        .rounded_b(theme::RADIUS)
+                                        .px_1()
+                                        .pb(px(4.))
+                                        .text_size(tile_text)
+                                        .line_height(px(tile_line))
+                                        .text_center()
+                                        .when_some(name_color, |d, c| d.text_color(c))
+                                        .when(dim, |d| d.opacity(0.6))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
+                                        .children(render_lines(full)),
+                                ),
+                        );
+                    div()
+                        .w_full()
+                        .mt(lift)
+                        .min_h(px(lines.len() as f32 * tile_line))
+                        .relative()
+                        .child(deferred(box_el).with_priority(1))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .text_size(tile_text)
+                        .line_height(px(tile_line))
+                        .text_center()
+                        .when(!compact, |d| d.mt(px(-2.)))
+                        .when_some(name_color, |d, c| d.text_color(c))
+                        .when(dim, |d| d.opacity(0.6))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
+                        .children(render_lines(lines))
+                        .into_any_element()
+                }
+            }
             None => div()
                 .w_full()
                 .text_size(list_text)
@@ -9522,7 +9612,7 @@ impl FolderView {
                 .when_some(name_color, |d, c| d.text_color(c))
                 .when(dim, |d| d.opacity(0.6))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                .child(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())))
+                .child(crate::rtl::display_text(&row_label))
                 .into_any_element(),
         };
         let facts = (style == GridStyle::Cards).then(|| {
@@ -9541,10 +9631,7 @@ impl FolderView {
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
             .flatten()
             .map(|s| div().w_full().text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
-        let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
-        // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
-        // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
-        let mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        let name_text = crate::rtl::display_text(&row_label);
         // OneDrive & co.: the sync state beside the name, as File Explorer shows it in its icon views (issues 1745, 2198), with
         // the icons and tooltips of the Status column; never on the picture
         let beside_name = |label: AnyElement, mark: Option<Stateful<Div>>, sync: Option<Div>| -> AnyElement {
@@ -16760,6 +16847,28 @@ mod tile_tests {
         assert_eq!(tile_row_h(150., 1, 19.), 175., "and a third line of 19 px");
     }
 
+    #[test]
+    fn an_rtl_tile_name_uses_explorers_smaller_scale() {
+        use super::{rtl_extra_row_h, rtl_tile_line_h, rtl_tile_text_px, rtl_wrap_width, tile_name_line};
+        assert_eq!(rtl_tile_text_px(14.), 12.);
+        assert_eq!(rtl_tile_text_px(12.), 12.);
+        assert_eq!(rtl_tile_text_px(10.5), 10.5);
+        let large = rtl_tile_text_px(15.68);
+        assert!(large > 12. && large < 15.68, "got {large}");
+        assert_eq!(rtl_tile_text_px(17.5), 15.);
+        assert_eq!(rtl_tile_line_h(12.), 15.);
+        for t in [10.5, 12., 14., 15.68, 17.5] {
+            assert!(rtl_tile_line_h(rtl_tile_text_px(t)) <= tile_name_line(t), "t={t}");
+        }
+        assert_eq!(rtl_wrap_width(124., 0.), 94.);
+        assert_eq!(rtl_wrap_width(76., 0.), 62.);
+        assert_eq!(rtl_wrap_width(124., 36.), 76.);
+        assert_eq!(rtl_extra_row_h(2, 19., 15.), 22.);
+        assert_eq!(rtl_extra_row_h(3, 19., 15.), 3.);
+        assert_eq!(rtl_extra_row_h(4, 19., 15.), 0.);
+        assert_eq!(rtl_extra_row_h(2, 16., 15.), 28.);
+    }
+
     /// A notch over large tiles is one row of them, half of the view at most, and never less than the text's lines.
     #[test]
     fn a_notch_moves_large_tiles_by_a_row() {
@@ -18035,6 +18144,34 @@ fn tile_name_line(text: f32) -> f32 {
     (text * TILE_NAME_LINE / 12.).round().max(TILE_NAME_LINE)
 }
 
+const RTL_TILE_NAME_LINE: f32 = 15.;
+
+/// Text size for a right-to-left grid tile name: matches Windows File Explorer's 12 px (`9pt Segoe UI`) at the
+/// default 14 px list size, scaling proportionally above 14 px and leaving Explorer's 12 px or smaller text untouched.
+fn rtl_tile_text_px(list_text: f32) -> f32 {
+    (list_text * (12. / 14.)).max(list_text.min(12.))
+}
+
+/// Line height for an RTL grid tile name: Windows File Explorer's exact 15 px stride at 12 px text.
+fn rtl_tile_line_h(text: f32) -> f32 {
+    (text * RTL_TILE_NAME_LINE / 12.).round().max(RTL_TILE_NAME_LINE)
+}
+
+/// Wrap width for an RTL grid tile name: matches File Explorer's compact column beneath the icon (`~94 px` on the
+/// default `124 px` tile) so names stack cleanly in 3-4 lines with generous spacing between neighbouring tiles.
+fn rtl_wrap_width(tile_w: f32, beside_w: f32) -> f32 {
+    let inner = (tile_w - 12. - beside_w).max(24.);
+    (tile_w * 0.76).round().max(62.).min(inner)
+}
+
+/// Extra vertical room added to a Tiles grid row when the folder contains right-to-left names, so each RTL tile gets
+/// File Explorer's four lines at `rtl_line_h` (60 px at 12 px text) without clipping.
+fn rtl_extra_row_h(base_lines: usize, row_line_h: f32, rtl_line_h: f32) -> f32 {
+    let wanted = base_lines.max(4) as f32 * rtl_line_h;
+    let have = base_lines as f32 * row_line_h;
+    (wanted - have).max(0.)
+}
+
 /// A tile's row height: `base` was measured for names in lines of [`TILE_NAME_LINE`]; lines of `line` px make each of its two lines,
 /// and each of the `extra` ones Settings adds, that much higher.
 fn tile_row_h(base: f32, extra: usize, line: f32) -> f32 {
@@ -18417,7 +18554,9 @@ impl Render for FolderView {
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
         self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
         // (the tiles' height follows the names' lines, which follow the text size: issue 841)
-        self.name_line = tile_name_line(f32::from(crate::settings::list_text_px(window)));
+        let list_px = f32::from(crate::settings::list_text_px(window));
+        self.name_line = tile_name_line(list_px);
+        self.rtl_name_line = rtl_tile_line_h(rtl_tile_text_px(list_px));
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
         if self.parts_shown.replace(false) && !self.part_tick {
             self.part_tick = true;
@@ -19055,22 +19194,50 @@ pub(crate) fn scrollbar_mode() -> ScrollbarMode {
 }
 
 /// The grid's name of a right-to-left name in as many lines as the grid gives a name (issue 115): GPUI wraps such a run after every
-/// letter, so the name is split here, at its spaces, by measured width; each line is then drawn unwrapped (the last one ends in "…"
-/// when it is still too long). One line when it fits or has no space to split at. A last line that is still too long is cut here
-/// too, with the "…" at the END of its text: drawn right to left, that is its LEFT side, where a right-to-left reader expects it
-/// (issue 115: the text renderer's own cut put it on the right).
-fn rtl_grid_lines(name: &str, avail: Pixels, window: &Window) -> Vec<String> {
-    let style = window.text_style();
-    let size = crate::settings::list_text_px(window);
+/// letter, so the name is split here, at spaces and name separators (and inside a word wider than the tile), by measured width; each
+/// line is then drawn unwrapped (the last one ends in "…" when it is still too long). One line when it fits. A last line that is
+/// still too long is cut here too, with the "…" at the END of its text: drawn right to left, that is its LEFT side, where a
+/// right-to-left reader expects it (issue 115: the text renderer's own cut put it on the right).
+fn rtl_grid_lines(name: &str, avail: Pixels, size: Pixels, max_lines: usize, window: &Window, cx: &App) -> Vec<String> {
+    let style = list_text_style(window, cx);
     let width = |s: &str| {
-        let text: SharedString = s.to_string().into();
-        let run = style.to_run(text.len());
-        window.text_system().shape_line(text, size, &[run], None).width
+        let run = style.to_run(s.len());
+        window.text_system().layout_line(s, size, &[run], None).width
     };
-    rtl_lines(name, avail, 2 + extra_name_lines(), &width)
+    rtl_lines(name, avail, max_lines, &width)
 }
 
-/// [`rtl_grid_lines`] with the measuring handed in: at most `max` lines, each as many whole words as fit.
+fn rtl_break_after(c: char) -> bool {
+    matches!(c, '-' | '_' | '.' | ',' | '،' | '؛' | '+' | '&' | ')' | ']' | '}' | '»' | '/')
+}
+
+fn rtl_break_before(c: char) -> bool {
+    matches!(c, '(' | '[' | '{' | '«')
+}
+
+/// The byte end of the longest prefix of `text` that fits within `avail` (at least one character when `text` is non-empty).
+fn rtl_longest_prefix(text: &str, avail: Pixels, width: &dyn Fn(&str) -> Pixels) -> usize {
+    let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let (mut lo, mut hi) = (1usize, ends.len());
+    if hi == 0 {
+        return 0;
+    }
+    if width(&text[..ends[0]]) > avail {
+        return ends[0];
+    }
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&text[..ends[mid - 1]]) <= avail {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    ends[lo - 1]
+}
+
+/// [`rtl_grid_lines`] with the measuring handed in: at most `max` lines, each taking as much as fits and breaking at spaces,
+/// separators (`_`, `-`, `.`, …) or opening brackets, or inside a single word wider than `avail` so the later lines are not left empty.
 ///
 /// WHY `max` (issue 3315). The split was written for the two lines a tile had; with "Name lines in the grid" set to 3 or 4 an Arabic
 /// name still stopped after two, while a Latin one beside it used all four.
@@ -19078,25 +19245,38 @@ fn rtl_lines(name: &str, avail: Pixels, max: usize, width: &dyn Fn(&str) -> Pixe
     if width(name) <= avail {
         return vec![name.to_string()];
     }
-    let words: Vec<&str> = name.split(' ').collect();
-    let mut rest = &words[..];
+    let max = max.max(1);
+    let mut rest = name;
     let mut lines = Vec::new();
-    while lines.len() + 1 < max.max(1) && width(&rest.join(" ")) > avail {
-        let mut take = 0;
-        for i in 1..rest.len() {
-            if width(&rest[..i].join(" ")) > avail {
-                break;
-            }
-            take = i;
+    while lines.len() + 1 < max {
+        if !lines.is_empty() {
+            rest = rest.trim_start_matches(' ');
         }
-        // (a first word wider than the tile: it and what follows are the last line, cut)
-        if take == 0 {
+        if rest.is_empty() {
             break;
         }
-        lines.push(rest[..take].join(" "));
-        rest = &rest[take..];
+        if width(rest) <= avail {
+            lines.push(rest.to_string());
+            return lines;
+        }
+        let fit = rtl_longest_prefix(rest, avail, width);
+        let cut = rest[..fit]
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .rev()
+            .find(|&p| {
+                !rest[..p].trim_end_matches(' ').is_empty()
+                    && (rest[p..].starts_with(' ')
+                        || rest[p..].chars().next().is_some_and(rtl_break_before)
+                        || rest[..p].chars().next_back().is_some_and(rtl_break_after))
+            })
+            .unwrap_or(fit);
+        lines.push(rest[..cut].trim_end_matches(' ').to_string());
+        rest = rest[cut..].trim_start_matches(' ');
     }
-    lines.push(cut_to_width(&rest.join(" "), avail, width));
+    if !rest.is_empty() || lines.is_empty() {
+        lines.push(cut_to_width(rest, avail, width));
+    }
     lines
 }
 
@@ -19105,17 +19285,27 @@ fn cut_to_width(text: &str, avail: Pixels, width: &dyn Fn(&str) -> Pixels) -> St
     if width(text) <= avail {
         return text.to_string();
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        // (a right-to-left mark after the "…": the text renderer lays the line out left to right, and a "…" with nothing strong
-        // after it took that direction and stood on the right; between two right-to-left letters it goes with them, to the left)
-        let cut: String = chars.iter().collect::<String>().trim_end().to_string() + "…\u{200F}";
-        if width(&cut) <= avail {
-            return cut;
+    // (a right-to-left mark after the "…": the text renderer lays the line out left to right, and a "…" with nothing strong
+    // after it took that direction and stood on the right; between two right-to-left letters it goes with them, to the left)
+    let suffix = if crate::rtl::first_strong_is_rtl(text) { "…\u{200F}" } else { "…" };
+    let ends: Vec<usize> = text.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+    let candidate = |n: usize| {
+        let end = if n == 0 { 0 } else { ends[n - 1] };
+        format!("{}{suffix}", text[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '.'))
+    };
+    if width(&candidate(0)) > avail {
+        return "…".to_string();
+    }
+    let (mut lo, mut hi) = (0usize, ends.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&candidate(mid)) <= avail {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    "…".to_string()
+    candidate(lo)
 }
 
 /// The shared layout's (row, grid) sizes after the default sizes of Settings went from `before` to `now`: the one that changed is
@@ -22169,15 +22359,42 @@ mod rtl_lines_tests {
         let four = rtl_lines(name, px(100.), 4, &width);
         assert_eq!(four, ["اب جد هوز", "حطي كلمن", "سعفص قرشت", "ثخذ ضظغ"]);
         assert!(four.iter().all(|l| width(l) <= px(100.)));
-        // a name that fits is one line, and so is one with no space to split at (cut)
+        // a name that fits is one line
         assert_eq!(rtl_lines("اب جد", px(100.), 4, &width), ["اب جد"]);
+        // an unbroken word wider than the tile wraps onto the remaining lines instead of truncating on the first line
         let unbroken = rtl_lines("ابجدهوزحطيكلمنسعفص", px(100.), 4, &width);
-        assert_eq!(unbroken.len(), 1);
-        assert!(unbroken[0].contains('…'));
-        // a word wider than the tile in the middle ends the splitting there: it and the rest are the last line
+        assert_eq!(unbroken, ["ابجدهوزحطي", "كلمنسعفص"]);
+        // when still longer than all allowed lines, only the last line is truncated
+        let very_long = rtl_lines("ابجدهوزحطيكلمنسعفصقرشتثخذ", px(100.), 2, &width);
+        assert_eq!(very_long.len(), 2, "{very_long:?}");
+        assert_eq!(very_long[0], "ابجدهوزحطي");
+        assert!(very_long[1].ends_with("…\u{200F}"), "{very_long:?}");
+        // a word wider than the tile in the middle still uses the remaining lines
         let stuck = rtl_lines("اب ابجدهوزحطيكلمنسعفص جد", px(100.), 4, &width);
-        assert_eq!(stuck.len(), 2, "{stuck:?}");
-        assert_eq!(stuck[0], "اب");
+        assert_eq!(stuck, ["اب", "ابجدهوزحطي", "كلمنسعفص", "جد"]);
+    }
+
+    #[test]
+    fn rtl_names_break_at_separators_and_before_open_brackets() {
+        let width = |s: &str| px(10. * s.chars().count() as f32);
+        let under = rtl_lines("الاكتشاف_والتدخل_المبكر.pdf", px(100.), 3, &width);
+        assert_eq!(under, ["الاكتشاف_", "والتدخل_", "المبكر.pdf"]);
+        let hyphen = rtl_lines("تطور الفكر التربوي مقرر ثقافي-٧٣١.pdf", px(140.), 3, &width);
+        assert_eq!(hyphen, ["تطور الفكر", "التربوي مقرر", "ثقافي-٧٣١.pdf"]);
+        let paren = rtl_lines("تلخيص الفصل الاول (الاكتشاف والتدخل)", px(200.), 2, &width);
+        assert_eq!(paren[0], "تلخيص الفصل الاول");
+        assert!(paren[1].starts_with('('), "{paren:?}");
+        // a Latin-leading final line gets a plain ellipsis without a trailing RTL mark
+        let latin_tail = rtl_lines("أساليب Sp Henry Long Name", px(100.), 2, &width);
+        assert_eq!(latin_tail.len(), 2, "{latin_tail:?}");
+        assert!(latin_tail[1].ends_with('…') && !latin_tail[1].ends_with('\u{200F}'), "{latin_tail:?}");
+        // an Arabic-leading final line keeps the RTL mark after its ellipsis
+        let arabic_tail = rtl_lines("تطور الفكر التربوي مقرر طويل جدا", px(100.), 2, &width);
+        assert_eq!(arabic_tail.len(), 2, "{arabic_tail:?}");
+        assert!(arabic_tail[1].ends_with("…\u{200F}"), "{arabic_tail:?}");
+        // cutting right after a dot trims the dot so it never produces ".…"
+        let dot_cut = rtl_lines("الاكتشاف_والتدخل.pdf", px(190.), 1, &width);
+        assert_eq!(dot_cut, ["الاكتشاف_والتدخل…\u{200F}"]);
     }
 
     /// Issue 3462: the hover card gives a long right-to-left name three lines, in reading order, the
