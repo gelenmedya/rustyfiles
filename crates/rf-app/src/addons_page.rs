@@ -381,10 +381,11 @@ fn addon_words(info: &AddonInfo) -> String {
 
 fn addon_words_for(info: &AddonInfo, lang: &str) -> String {
     let mut text = format!("{} {} {}", info.name, info.id, info.author.as_deref().unwrap_or(""));
+    let texts = info.texts_for(lang);
     for part in [
-        Some(summary_for(info, lang)),
-        details_for(info, lang),
-        usage_for(info, lang),
+        Some(summary_with(info, texts)),
+        details_with(info, texts),
+        usage_with(info, texts),
         info.summary.clone(),
         info.description.clone(),
         info.usage.clone(),
@@ -634,11 +635,7 @@ fn description(id: &str) -> Option<&'static str> {
 }
 
 /// What the add-on does, at length: our own words for our own add-ons (in the user's language), else the list's.
-fn details(info: &AddonInfo) -> Option<String> {
-    details_for(info, crate::i18n::active().code())
-}
-
-fn details_for(info: &AddonInfo, lang: &str) -> Option<String> {
+fn details_with(info: &AddonInfo, texts: (Option<&str>, Option<&str>, Option<&str>)) -> Option<String> {
     let own = match info.id.as_str() {
         "hyperdrive" => Some(t!("hyperdrive, rclone kullanır. Bulut klasörlerini sekmelerde açabilir, aktarımları Durum Merkezi'nde izleyebilirsiniz. hyperdrive'ı kaldırsanız da hesaplarınız rclone yapılandırmasında kalır.")),
         "hyperdownload" => Some(t!("Tarayıcının indirmelerini devralan indirme yöneticisi. Bir dosyayı birçok bağlantıya bölerek indirir; duraklatılan ya da kesilen indirme kaldığı yerden sürer. Torrent dosyalarını ve magnet bağlantılarını da indirir. İndirilenler rustyfiles'ın içinde, kendi sayfasında listelenir.")),
@@ -647,17 +644,13 @@ fn details_for(info: &AddonInfo, lang: &str) -> Option<String> {
         _ => None,
     };
     own.map(str::to_string)
-        .or_else(|| info.description_for(lang).map(str::to_string))
-        .or_else(|| info.summary_for(lang).map(str::to_string))
+        .or_else(|| texts.1.map(str::to_string))
+        .or_else(|| texts.0.map(str::to_string))
         .filter(|t| !t.trim().is_empty())
 }
 
 /// How the add-on is used once it is installed: our own words for our own add-ons, else the list's.
-fn usage(info: &AddonInfo) -> Option<String> {
-    usage_for(info, crate::i18n::active().code())
-}
-
-fn usage_for(info: &AddonInfo, lang: &str) -> Option<String> {
+fn usage_with(info: &AddonInfo, texts: (Option<&str>, Option<&str>, Option<&str>)) -> Option<String> {
     let own = match info.id.as_str() {
         "hyperdrive" => Some(t!("Kurulumdan sonra aşağıdaki “hyperdrive hesaplarını göster” seçeneğini açın. Bir hesap ekleyip kenar çubuğundan seçin.")),
         "hyperdownload" => Some(t!("Kurulunca kenar çubuğuna hyperdownload satırı gelir; indirmeler orada görünür. Tarayıcıdan indirme alması için aşağıdaki tarayıcı uzantısını tarayıcınıza yükleyin. İndirme klasörünü ve sayfanın sekmede mi ayrı pencerede mi açılacağını aşağıdaki ayarlardan seçersiniz.")),
@@ -665,16 +658,12 @@ fn usage_for(info: &AddonInfo, lang: &str) -> Option<String> {
         "inalterm" => Some(t!("Aç düğmesiyle ya da Başlat menüsünden başlatılır. Kuruluyken rustyfiles'ın terminal seçiminde de yer alır: \"Terminalde aç\" komutu klasörü inalterm'de açabilir.")),
         _ => None,
     };
-    own.map(str::to_string).or_else(|| info.usage_for(lang).map(str::to_string)).filter(|t| !t.trim().is_empty())
+    own.map(str::to_string).or_else(|| texts.2.map(str::to_string)).filter(|t| !t.trim().is_empty())
 }
 
 /// The row's one line: our own words for our own add-ons, else the list's.
-fn summary(info: &AddonInfo) -> String {
-    summary_for(info, crate::i18n::active().code())
-}
-
-fn summary_for(info: &AddonInfo, lang: &str) -> String {
-    description(&info.id).map(str::to_string).or_else(|| info.summary_for(lang).map(str::to_string)).unwrap_or_default()
+fn summary_with(info: &AddonInfo, texts: (Option<&str>, Option<&str>, Option<&str>)) -> String {
+    description(&info.id).map(str::to_string).or_else(|| texts.0.map(str::to_string)).unwrap_or_default()
 }
 
 /// A screenshot of an add-on, read in the background the first time its row is opened: the web first, then the copy kept on disk.
@@ -1770,6 +1759,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     let available = info.file().is_some();
     let update = available && newer_than_installed(info, have.as_ref());
     let open = state(cx).open.as_deref() == Some(id.as_str());
+    let texts = info.texts_for(crate::i18n::active().code());
     let stats = state(cx).stats.get(&id).copied();
 
     let mut badges = h_flex().gap_1p5().flex_shrink_0().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
@@ -1837,7 +1827,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .child(badges.flex_wrap())
                 .child({
                     let line = div().text_xs().text_color(p.text_secondary);
-                    if open { line } else { line.line_clamp(2).text_ellipsis() }.child(summary(info))
+                    if open { line } else { line.line_clamp(2).text_ellipsis() }.child(summary_with(info, texts))
                 }),
         )
         .on_click(toggle);
@@ -2017,10 +2007,10 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
 
     let part = |title: &str| div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string());
     let mut body = v_flex().w_full().gap_2().px_4().pb_4().pt_3().border_t_1().border_color(p.border);
-    if let Some(text) = details(info) {
+    if let Some(text) = details_with(info, texts) {
         body = body.child(div().max_w(px(720.)).text_sm().text_color(p.text_secondary).child(text));
     }
-    if let Some(text) = usage(info) {
+    if let Some(text) = usage_with(info, texts) {
         body = body.child(part(t!("Nasıl kullanılır"))).child(div().max_w(px(720.)).text_sm().text_color(p.text_secondary).child(text));
     }
     // its pictures, in a strip that scrolls sideways; one that could not be read is left out, one still coming holds its place

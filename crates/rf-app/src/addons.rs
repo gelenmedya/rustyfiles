@@ -175,6 +175,16 @@ impl AddonInfo {
             .or_else(|| non_empty(self.usage.as_deref()))
     }
 
+    /// Summary, description and usage for `lang`, resolving the locale entry once for all three.
+    pub fn texts_for(&self, lang: &str) -> (Option<&str>, Option<&str>, Option<&str>) {
+        let entry = self.locale_entry(lang);
+        (
+            entry.and_then(|l| non_empty(l.summary.as_deref())).or_else(|| non_empty(self.summary.as_deref())),
+            entry.and_then(|l| non_empty(l.description.as_deref())).or_else(|| non_empty(self.description.as_deref())),
+            entry.and_then(|l| non_empty(l.usage.as_deref())).or_else(|| non_empty(self.usage.as_deref())),
+        )
+    }
+
     /// Best matching entry in `locales` for `lang`: exact tag (case-insensitive), then Chinese script (`zh-Hans`/`zh-Hant`),
     /// then primary language subtag (e.g. `fr-FR` -> `fr`, `tr` -> `tr-TR`).
     fn locale_entry(&self, lang: &str) -> Option<&AddonLocaleText> {
