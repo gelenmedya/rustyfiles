@@ -1533,6 +1533,7 @@ pub struct Settings {
     /// The preview pane lists what is in the selected folder (issue 4163). Off.
     pub preview_folder_contents: bool,
     pub preview_autoplay_video: bool,
+    pub preview_video_muted: bool,
     /// Audio files selected in the preview pane start playing automatically (issue 6383). Off.
     pub preview_autoplay_audio: bool,
     pub preview_narrow_mode: NarrowPreviewMode,
@@ -3566,6 +3567,7 @@ impl Default for Settings {
             preview_histogram: false,
             preview_folder_contents: false,
             preview_autoplay_video: false,
+            preview_video_muted: false,
             preview_autoplay_audio: false,
             preview_narrow_mode: NarrowPreviewMode::Hide,
             renderer: RendererPref::Auto,
@@ -5089,6 +5091,24 @@ mod recent_filter_tests {
             assert_eq!(loaded.recent_excluded_exts, ".lock;.bak");
             assert_eq!(loaded.recent_paused_exts, [".bak"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_video_tests {
+    use super::Settings;
+
+    #[test]
+    fn starting_videos_muted_is_opt_in_and_saved_separately_from_autoplay() {
+        assert!(!Settings::default().preview_video_muted);
+        let mut s: Settings = toml::from_str("preview_autoplay_video = true").unwrap();
+        assert!(!s.preview_video_muted);
+
+        s.preview_autoplay_video = false;
+        s.preview_video_muted = true;
+        let saved: Settings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert!(saved.preview_video_muted);
+        assert!(!saved.preview_autoplay_video);
     }
 }
 

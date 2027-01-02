@@ -297,6 +297,8 @@ struct PlayerUi {
     /// Play was pressed at least once: a video now shows in the host window.
     started: bool,
     video: Option<RdVideo>,
+    /// Keep the same sound if Windows takes over partway through a video.
+    muted: bool,
     /// The sound our own player plays now (see `own_sound`); let go while it is paused.
     sound: Option<crate::sound_helper::Playing>,
     /// rustdecoder cannot play this video (the graphics card does not decode it, say): Windows' own player does, as in DirectLook.
@@ -314,6 +316,35 @@ struct PlayerUi {
 }
 
 impl PlayerUi {
+    fn new(path: PathBuf, resume_at: Option<f64>, video: bool, settings: &crate::settings::Settings) -> Self {
+        Self {
+            path,
+            started: false,
+            video: None,
+            muted: video && settings.preview_video_muted,
+            sound: None,
+            mf: false,
+            failed: false,
+            rect: None,
+            state: None,
+            bar: Default::default(),
+            resume_at,
+            _poll: None,
+        }
+    }
+
+    fn play_in_host(&mut self, owner: isize, media: PathBuf) {
+        let rect = self.rect.map(host_rect);
+        let from = self.resume_at.take();
+        let muted = self.muted;
+        rf_win::preview_host::begin_show(owner);
+        rf_win::sta::run_preview(move |_| {
+            rf_win::preview_host::media_play_from(owner, &media, rect, from);
+            // MFPlay starts on a timer and remembers mute across files. Set it for the new file before that timer runs.
+            rf_win::preview_host::media_set_sound(1.0, muted);
+        });
+    }
+
     /// Whether this plays in the preview host (audio, and a video of Windows' player), not in a window of its own.
     fn in_host(&self) -> bool {
         self.started && (self.mf || (self.rect.is_none() && !own_sound(&self.path)))
@@ -1576,7 +1607,7 @@ impl Preview {
         let Some((path, _)) = self.target.clone() else { return };
         let Some(media) = self.real_of(&path) else { return };
         let resume_at = self.resume.as_ref().filter(|r| r.0 == path).map(|r| r.1);
-        let pl = self.player.get_or_insert_with(|| PlayerUi { path: path.clone(), started: false, video: None, sound: None, mf: false, failed: false, rect: None, state: None, bar: Default::default(), resume_at, _poll: None });
+        let pl = self.player.get_or_insert_with(|| PlayerUi::new(path.clone(), resume_at, video, cx.global()));
         if video && !pl.mf {
             if let Some(player) = &pl.video {
                 player.toggle();
@@ -1611,15 +1642,9 @@ impl Preview {
         }
         if pl.state.is_some_and(|s| s.playing) {
             rf_win::sta::run_preview(|_| rf_win::preview_host::media_pause());
-        } else if pl.mf {
-            let rect = pl.rect.map(host_rect);
-            rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play(owner, &media, rect));
         } else {
             pl.started = true;
-            let from = pl.resume_at.take();
-            rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play_from(owner, &media, None, from));
+            pl.play_in_host(owner, media);
         }
         self.poll_host(cx);
         cx.notify();
@@ -1682,9 +1707,7 @@ impl Preview {
         let Some(pl) = self.player.as_mut() else { return };
         log::info!("preview: our own player did not begin this sound; Windows' player is asked");
         pl.mf = true;
-        let from = pl.resume_at.take();
-        rf_win::preview_host::begin_show(owner);
-        rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play_from(owner, &media, None, from));
+        pl.play_in_host(owner, media);
         self.poll_host(cx);
         cx.notify();
     }
@@ -1744,14 +1767,12 @@ impl Preview {
             return;
         }
         if pl.mf {
-            let rect = host_rect(r);
             if before.is_some() {
+                let rect = host_rect(r);
                 rf_win::sta::run_preview(move |_| rf_win::preview_host::media_reposition(rect));
                 return;
             }
-            let from = pl.resume_at.take();
-            rf_win::preview_host::begin_show(owner);
-            rf_win::sta::run_preview(move |_| rf_win::preview_host::media_play_from(owner, &media, Some(rect), from));
+            pl.play_in_host(owner, media);
             self.poll_host(cx);
             return;
         }
@@ -1762,7 +1783,8 @@ impl Preview {
         if pl._poll.is_some() {
             return;
         }
-        let job = cx.background_spawn(async move { RdVideo::prepare_preview(&media, owner, r) });
+        let muted = pl.muted;
+        let job = cx.background_spawn(async move { RdVideo::prepare_preview(&media, owner, r, muted) });
         // Changing selection drops the task along with the old PlayerUi.
         pl._poll = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -4095,6 +4117,24 @@ mod tests {
         assert_eq!(super::read_text_head(&be).as_deref(), Some("Merhaba dünya\nikinci"));
         assert_eq!(super::read_text_head(&bin), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mute_follows_the_video_to_windows_but_leaves_audio_files_alone() {
+        let mut settings = crate::settings::Settings::default();
+        let video = |s: &crate::settings::Settings| super::PlayerUi::new("clip.mp4".into(), None, true, s);
+        assert!(!video(&settings).muted);
+        settings.preview_autoplay_video = true;
+        assert!(!video(&settings).muted);
+        settings.preview_video_muted = true;
+        let mut clip = video(&settings);
+        assert!(clip.muted);
+        clip.fall_back("unsupported video");
+        assert!(clip.muted);
+        assert!(!super::PlayerUi::new("song.mp3".into(), None, false, &settings).muted);
+        assert!(!super::PlayerUi::new("song.opus".into(), None, false, &settings).muted);
+        settings.preview_autoplay_video = false;
+        assert!(video(&settings).muted);
     }
 
     #[test]

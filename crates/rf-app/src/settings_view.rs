@@ -6073,6 +6073,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::VolumeX,
+        t!("Videoları sessiz başlat"),
+        Some(t!("Önizleme panelinde videoları sessiz başlatır. Ses dosyalarını etkilemez.")),
+        sw("preview-video-muted", p, s.preview_video_muted, |s, v| s.preview_video_muted = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::Volume2,
         t!("Ses dosyaları kendiliğinden oynasın"),
         Some(t!("Önizleme panelinde seçilen ses dosyaları kendiliğinden oynamaya başlar")),
@@ -9473,7 +9480,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )),
         dl(card(p, L::FileText, t!("PDF kenarlığını gizle"), None, lsw("look-pdf-borderless", p, l.look_pdf_borderless, |s, v| s.look_pdf_borderless = v))),
         dl(card(p, L::RotateCw, t!("Videoları döngüde oynat"), None, lsw("look-loop", p, l.look_loop, |s, v| s.look_loop = v))),
-        dl(card(p, L::VolumeX, t!("Videoları sessiz başlat"), Some(t!("Önizlemede video seçildiğinde ses kapalı başlar; oynatma denetiminden açabilirsiniz")), lsw("look-muted", p, l.look_muted, |s, v| s.look_muted = v))),
+        dl(card(p, L::VolumeX, t!("Videoları sessiz başlat"), Some(t!("DirectLook'ta videoları sessiz başlatır. Sesi oynatma denetimlerinden açabilirsiniz. Önizleme panelinin ayrı bir ayarı vardır.")), lsw("look-muted", p, l.look_muted, |s, v| s.look_muted = v))),
         dl(card(p, L::List, t!("Metinde satır numaraları"), Some(t!("Önizlemede Alt+L")), lsw("look-lines", p, l.look_text_line_numbers, |s, v| s.look_text_line_numbers = v))),
         dl(card(p, L::TextAlignJustify, t!("Metinde sözcük kaydırma"), Some(t!("Önizlemede Alt+Z")), lsw("look-wrap", p, l.look_text_wrap, |s, v| s.look_text_wrap = v))),
     ]);

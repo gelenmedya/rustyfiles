@@ -118,8 +118,8 @@ impl RdVideo {
 
     /// A pane can change selection while the decoder opens. Keep its window hidden
     /// and silent until the pane confirms this is still the selected file.
-    pub(crate) fn prepare_preview(path: &Path, owner: isize, rect: [i32; 4]) -> Result<RdVideo, String> {
-        Self::open_popup(path, owner, rect, &Settings { volume: 1.0, muted: false, looping: false }, false)
+    pub(crate) fn prepare_preview(path: &Path, owner: isize, rect: [i32; 4], muted: bool) -> Result<RdVideo, String> {
+        Self::open_popup(path, owner, rect, &Settings { volume: 1.0, muted, looping: false }, false)
     }
 
     pub(crate) fn show_preview(&self, rect: [i32; 4], from: Option<f64>) {
@@ -210,7 +210,7 @@ impl RdVideo {
     pub fn open(_path: &Path, _owner: isize, _rect: [i32; 4], _s: &Settings) -> Result<RdVideo, String> {
         Err("rustdecoder video popup is Windows-only".into())
     }
-    pub(crate) fn prepare_preview(_path: &Path, _owner: isize, _rect: [i32; 4]) -> Result<Self, String> {
+    pub(crate) fn prepare_preview(_path: &Path, _owner: isize, _rect: [i32; 4], _muted: bool) -> Result<Self, String> {
         Err("rustdecoder video popup is Windows-only".into())
     }
     pub(crate) fn show_preview(&self, _rect: [i32; 4], _resume_at: Option<f64>) {}
