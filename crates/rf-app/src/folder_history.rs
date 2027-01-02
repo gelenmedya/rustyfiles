@@ -149,7 +149,7 @@ fn touch(visits: &mut Vec<Visit>, p: &Path, now: i64) {
 }
 
 /// Whether `p` is one of the `excluded` folders or lies below one.
-fn is_excluded(p: &Path, excluded: &[String]) -> bool {
+pub(crate) fn is_excluded(p: &Path, excluded: &[String]) -> bool {
     let keys: Vec<String> = excluded.iter().filter(|e| !e.is_empty()).map(|e| key(Path::new(e))).collect();
     is_excluded_key(&key(p), &keys)
 }

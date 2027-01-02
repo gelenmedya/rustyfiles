@@ -116,7 +116,7 @@ pub fn open_location(parsing_name: Option<&str>, loc: Location, cx: &mut App) {
             |m| rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), m),
             || {
                 let exe = std::env::current_exe()?;
-                std::process::Command::new(exe).arg(&arg).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ())
+                std::process::Command::new(exe).arg(&arg).env(crate::left_to_explorer::OWN_LAUNCH_ENV, "1").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ())
             },
         );
         if tracing() {

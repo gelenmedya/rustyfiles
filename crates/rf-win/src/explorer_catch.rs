@@ -11,7 +11,7 @@
 //! is opening Explorer ([`quiet_for`]).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,6 +37,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// Until when (milliseconds since 1970) a new Explorer window is left alone: rustyfiles is opening one itself.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
 static HANDLER: Mutex<Option<Box<dyn Fn(Caught) + Send>>> = Mutex::new(None);
+/// Which folders stay in Explorer (issue 3972).
+static STAYS: Mutex<Option<Box<dyn Fn(&Path) -> bool + Send>>> = Mutex::new(None);
 
 /// How long after it appears a window is read (Explorer fills its view after showing the frame).
 const SETTLE: Duration = Duration::from_millis(600);
@@ -80,14 +82,17 @@ fn quiet_now() -> bool {
 }
 
 /// Switches the taking over on or off. The first switch on starts the watching thread; `found` is called (on that thread) for
-/// every window taken over, after it was closed.
-pub fn set(on: bool, found: impl Fn(Caught) + Send + 'static) {
+/// every window taken over, after it was closed. A window on a folder that `stays` names is left alone.
+pub fn set(on: bool, stays: impl Fn(&Path) -> bool + Send + 'static, found: impl Fn(Caught) + Send + 'static) {
     ON.store(on, Ordering::Relaxed);
     if !on {
         return;
     }
     if let Ok(mut h) = HANDLER.lock() {
         *h = Some(Box::new(found));
+    }
+    if let Ok(mut s) = STAYS.lock() {
+        *s = Some(Box::new(stays));
     }
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
@@ -211,6 +216,11 @@ fn look_at_waiting() {
         let hwnd = HWND(key as *mut _);
         use crate::look::target::ExplorerPlace;
         let done = match crate::look::target::explorer_place_now(key) {
+            // a folder the user left to File Explorer: shown again where it is
+            ExplorerPlace::Folder(c) if STAYS.lock().is_ok_and(|s| s.as_ref().is_some_and(|f| f(&c.folder))) => {
+                give_back(key);
+                true
+            }
             ExplorerPlace::Folder(c) => {
                 VEILED.with(|v| v.borrow_mut().retain(|(k, _)| *k != key));
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };

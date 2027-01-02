@@ -10037,7 +10037,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     } else {
         open_folders
     };
-    out.extend(vec![run_mode_card(p, s), open_folders, catch_explorer]);
+    out.extend(vec![run_mode_card(p, s), open_folders, catch_explorer, explorer_folders_list(p, s)]);
     // (Explorer's own icon on the taskbar starts Explorer itself, which the switches above may not catch: issue 4618)
     #[cfg(windows)]
     out.push(crate::taskbar_pin::row(p, cx));
@@ -11473,6 +11473,51 @@ fn index_names(p: &Palette, s: &Settings) -> Option<AnyElement> {
     Some(rows.into_any_element())
 }
 
+/// The folders that open in File Explorer although rustyfiles is the default (issue 3972). One can be typed too: the drive of a
+/// sandbox is not there for the folder dialog out here.
+fn explorer_folders_list(p: &Palette, s: &Settings) -> AnyElement {
+    let title = t!("Dosya Gezgini'ne bırakılan klasörler");
+    let desc = t!("Windows ya da başka bir program bu klasörleri veya içlerindeki bir klasörü açınca Dosya Gezgini açılır. rustyfiles'ın içinden açtıklarınız burada açılır.");
+    note_setting(title, Some(desc));
+    let typed = sub(
+        p,
+        t!("Yolu yazarak ekle"),
+        Some(t!("Burada görünmeyen bir sürücü için, örneğin yalnızca bir korumalı alanın gördüğü sürücü.")),
+        button("explorer-folders-type", p, t!("Yol yaz…"), type_explorer_folder),
+    );
+    folder_list(
+        p,
+        ("explorer-folders-rm", "explorer-folders-add"),
+        title,
+        desc.to_string(),
+        t!("Dosya Gezgini'ne bırakılacak klasör"),
+        &s.explorer_folders,
+        |s| &mut s.explorer_folders,
+        Some(typed),
+    )
+}
+
+fn type_explorer_folder(window: &mut Window, cx: &mut App) {
+    let ok = crate::prompt::Button::new(t!("Ekle"), crate::prompt::Kind::Primary, |text, _, cx| {
+        let Some(dir) = crate::left_to_explorer::typed(&text.unwrap_or_default()) else {
+            return Err(t!("Bir sürücü ya da tam bir klasör yolu yazın. Örnek: M:\\").to_string());
+        };
+        if cx.global::<Settings>().explorer_folders.iter().any(|e| e.eq_ignore_ascii_case(&dir)) {
+            return Err(t!("Bu klasör zaten listede.").to_string());
+        }
+        settings::update(cx, |s| s.explorer_folders.push(dir));
+        Ok(())
+    });
+    crate::prompt::show(
+        t!("Dosya Gezgini'ne bırakılacak klasör"),
+        Some(t!("Bir sürücü ya da tam bir klasör yolu yazın. Örnek: M:\\").to_string()),
+        Some((String::new(), r"M:\".to_string())),
+        vec![ok, crate::prompt::Button::cancel()],
+        window,
+        cx,
+    );
+}
+
 /// The folders left out of the search index: the user's (removable) and the built-in ones.
 fn index_exclusions(p: &Palette, s: &Settings) -> AnyElement {
     let defaults = rf_win::nameindex::default_excluded_names().join(", ");
@@ -11493,8 +11538,8 @@ fn index_exclusions(p: &Palette, s: &Settings) -> AnyElement {
     )
 }
 
-/// A list of folders, each removable, under a title with "Add folder…": the index's exclusions and the folder history's
-/// (issue 5722). `more` stands under the list.
+/// A list of folders, each removable, under a title with "Add folder…": the index's exclusions, the folder history's
+/// (issue 5722) and the folders left to File Explorer (issue 3972). `more` stands under the list.
 fn folder_list(
     p: &Palette,
     (rm_id, add_id): (&'static str, &'static str),

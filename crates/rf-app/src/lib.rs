@@ -114,6 +114,7 @@ mod last_window;
 mod launch_prefetch;
 mod logfile;
 mod layouts;
+mod left_to_explorer;
 pub mod look;
 mod image_cache;
 mod flip_tiles;
@@ -902,7 +903,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     }
     let s = cx.global::<settings::Settings>().clone();
     log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
-    background::sync_explorer_catch(s.catch_explorer_windows);
+    background::sync_explorer_catch(s.catch_explorer_windows, &s.explorer_folders);
     cursor_blur::take_over(&s);
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
@@ -1726,6 +1727,8 @@ pub fn main() {
     // (a Dock started in a process group of its own passed "Ctrl+C off" on to every cmd it opened, issue 3318)
     #[cfg(windows)]
     rf_win::shell_switch::allow_ctrl_c();
+    #[cfg(windows)]
+    let own_launch = left_to_explorer::take_own_launch();
     // Only the Dock's fixed switch takes this value. Remove it before starting any other process.
     #[cfg(windows)]
     let island_select = if args().nth(1).as_deref() == Some(dock::hyperisland::open::SELECT_ARG) {
@@ -1851,6 +1854,12 @@ pub fn main() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == dock::control::START_ARG)  {
         std::process::exit(if dock::control::hand_over_start() { 0 } else { 1 });
+    }
+    // A folder the user left to File Explorer: before the hand-over, because the running window may not see it at all (issue 3972:
+    // this process was started inside a sandbox, with the sandbox's drive, and the window outside has no such drive)
+    #[cfg(windows)]
+    if !own_launch && left_to_explorer::open_there(&args().skip(1).collect::<Vec<_>>()) {
+        return;
     }
     // A folder opened while rustyfiles already runs: handed over before anything else of the start is done (see `early_handover`)
     if early_handover() {
