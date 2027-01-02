@@ -161,8 +161,11 @@ fn fetch(rpc: &Option<Rpc>) -> (Option<Rpc>, Option<Vec<Live>>) {
     let Some(r) = rpc else { return (None, None) };
     let mut all: Vec<Value> = Vec::new();
     for (m, p) in [("aria2.tellActive", vec![]), ("aria2.tellWaiting", vec![json!(0), json!(1000)])] {
-        if let Ok(Value::Array(a)) = r.call(m, p) {
-            all.extend(a);
+        // either half failing is the whole look failing: half a list would make the other
+        // half's downloads vanish as if they had finished
+        match r.call(m, p) {
+            Ok(Value::Array(a)) => all.extend(a),
+            _ => return (Some(r), None),
         }
     }
     let list = all
@@ -233,6 +236,8 @@ impl DownloadsView {
                     while v.speeds.len() > HISTORY {
                         v.speeds.pop_front();
                     }
+                    // a failed look (the add-on is there, its list is not) keeps the list shown
+                    let live = if live.is_none() && v.rpc.is_some() { v.live.clone() } else { live };
                     if live != v.live || total > 0 || emptied {
                         v.live = live;
                         cx.notify();
