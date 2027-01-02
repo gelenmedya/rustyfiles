@@ -49,6 +49,7 @@ use super::icon_levels::{self, LevelStore};
 use super::icons::{self, IconCache};
 use super::look;
 use super::plan;
+use super::width_glide;
 use crate::settings::Settings;
 use crate::t;
 
@@ -314,6 +315,15 @@ pub struct MiddleIsland {
     drag: Option<reorder::Drag>,
     /// After a drop: the slides that carry the icons into their final slots (by the new item index), until when (ms), and over how long.
     settle: Option<(Vec<reorder::Slide>, u64, u32)>,
+    /// An app came or went: the island as it stood before, until the next frame knows where everything goes, and then the motion there
+    /// (`width_glide.rs`).
+    glide_from: Option<width_glide::Standing>,
+    glide: Option<width_glide::Glide>,
+    /// Every item as it was drawn last: x on the screen (dock units along the edge), width, and how much of it was seen; the glass's
+    /// two ends; the dock unit of that frame.
+    drawn_items: Vec<(f32, f32, f32)>,
+    drawn_glass: (f32, f32),
+    drawn_unit: f32,
     /// The mouse-up that ends a drag also ends a "click" on the icon it was let go over: that click is not one.
     swallow_click: bool,
     /// The button that just came up (right, middle) was an icon's: the row's handler, which comes next, leaves it alone. The icon is
@@ -444,6 +454,11 @@ impl MiddleIsland {
             press_at: None,
             drag: None,
             settle: None,
+            glide_from: None,
+            glide: None,
+            drawn_items: Vec::new(),
+            drawn_glass: (0.0, 0.0),
+            drawn_unit: 0.0,
             swallow_click: false,
             icon_took: false,
             right: reorder::RightGuard::default(),
@@ -674,6 +689,17 @@ impl MiddleIsland {
         // the same apps in the same places (another window came to the front, a pin was read again from its own copy): an icon in the hand,
         // the slides after a drop and a press stay as they are; apps that came or went change the indices they go by
         let same_shape = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| item_name(a) == item_name(b));
+        if !same_shape && self.glide_from.is_none() {
+            // (two changes before the next frame: the motion starts from what was drawn before the first)
+            self.glide_from = self.standing_before(&items, cx);
+        }
+        let glide = self.glide_from.is_some();
+        if !same_shape {
+            // (one that is cut short by another order of the items: the islands beside it are at their places at once too)
+            if self.glide.take().is_some() && !glide {
+                host::set_glide(self.mon, 0.0, cx);
+            }
+        }
         self.items = items;
         hover_preview::windows_changed(&self.glass, &self.items, cx);
         // (other windows, or the same ones under other icons)
@@ -715,9 +741,36 @@ impl MiddleIsland {
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
             let low = rf_win::dock::thin::Squeeze::at(0.0);
-            super::host::set_middle_width(self.mon, w, icon_count(&self.slots) as f32 * ICON_REST * (1.0 - low.icon), cx);
+            super::host::set_middle_width(self.mon, w, icon_count(&self.slots) as f32 * ICON_REST * (1.0 - low.icon), glide, cx);
         }
         cx.notify();
+    }
+
+    /// The island as it is drawn, when `items` brings an app or takes one away and that is to be seen as a motion. Not for the first
+    /// apps of a dock that has just started, and not for another order of the same items (a drop has slides of its own).
+    fn standing_before(&self, items: &[DockItem], cx: &App) -> Option<width_glide::Standing> {
+        let (before, now) = (glide_keys(&self.items), glide_keys(items));
+        if !self.items.iter().any(|i| matches!(i, DockItem::App(_))) || width_glide::same_items(before.iter().map(String::as_str), now.iter().map(String::as_str)) {
+            return None;
+        }
+        self.standing(cx)
+    }
+
+    /// The island as it is drawn, when a motion can start from there.
+    fn standing(&self, cx: &App) -> Option<width_glide::Standing> {
+        let unit = host::env_on(self.mon, cx).unit();
+        if !crate::settings::animations()
+            || self.drag.is_some()
+            || self.drawn_items.len() != self.items.len()
+            || (self.drawn_unit - unit).abs() > 0.001
+            || !host::can_glide(self.mon, cx)
+        {
+            return None;
+        }
+        let icon = |ix: usize| self.icon_srcs.get(ix).and_then(|k| k.as_ref()).map(|(key, _)| key.clone());
+        let seats = glide_keys(&self.items).into_iter().zip(&self.drawn_items).enumerate().map(|(ix, (key, &(x, w, seen)))| width_glide::Seat { key, icon: icon(ix), x, w, seen }).collect();
+        let going = self.glide.as_ref().map(|g| g.going(self.now_ms()).collect()).unwrap_or_default();
+        Some(width_glide::Standing { seats, going, glass: self.drawn_glass })
     }
 
     /// The dock unit (the display scale times the dock's size) is not the one the cached icons were asked for. Not while the Dock page's
@@ -2157,6 +2210,22 @@ fn feel_keys(items: &[DockItem]) -> Vec<String> {
     items.iter().map(|i| if let DockItem::App(a) = i { feedback::key_of(a) } else { String::new() }).collect()
 }
 
+/// What tells the items apart while the island goes to another width: the app's identity, the place, a separator by its number.
+fn glide_keys(items: &[DockItem]) -> Vec<String> {
+    let mut lines = 0;
+    items
+        .iter()
+        .map(|i| match i {
+            DockItem::App(a) => feedback::key_of(a),
+            DockItem::Place(p) => format!("place {p:?}"),
+            DockItem::Separator => {
+                lines += 1;
+                format!("line {lines}")
+            }
+        })
+        .collect()
+}
+
 /// Whether two items are the same app or the same place, whatever has changed about it since (its windows, their titles).
 fn same_item(a: &DockItem, b: &DockItem) -> bool {
     match (a, b) {
@@ -2249,6 +2318,8 @@ struct Draw {
     up: f32,
     grow: f32,
     opacity: f32,
+    /// How much of an app that has just come is there (1 at rest).
+    seen: f32,
     /// The starting mark's phase, if the app is being started; whether the red mark of a failed start is shown.
     mark: Option<f32>,
     failed: bool,
@@ -2430,6 +2501,49 @@ impl Render for MiddleIsland {
         };
         pic.glass[0] -= prefix_now;
         pic.glass[2] += prefix_now;
+        // An app came or went: everything goes to its new place from where it was drawn (in screen coordinates, `width_glide.rs`).
+        let start = host::middle_window_start(mon, cx).map_or(0.0, |x| x as f32 / env.unit());
+        // (the dock was laid out anew in the middle of it: the motion starts again from what is drawn)
+        let asked = host::take_glide_wanted(mon, cx);
+        if asked && self.glide_from.is_none() {
+            self.glide_from = self.standing(cx);
+        }
+        let was_gliding = asked || self.glide.is_some() || self.glide_from.is_some();
+        // (nothing goes on in the lengths of another display scale, or once the app's animations are off)
+        if !crate::settings::animations() || (self.drawn_unit - env.unit()).abs() > 0.001 {
+            self.glide = None;
+            self.glide_from = None;
+        }
+        if let Some(before) = self.glide_from.take().filter(|_| self.settle.is_none() && self.drag.is_none()) {
+            let speed = plan::animation_speed(cx.try_global::<Settings>());
+            let keys = glide_keys(&self.items);
+            let places: Vec<(&str, f32, f32)> = keys.iter().zip(&pic.items).map(|(k, &(x, w))| (k.as_str(), start + x, w)).collect();
+            let glass = (start + pic.glass[0], start + pic.glass[0] + pic.glass[2]);
+            let dur = plan::paced(width_glide::GLIDE_MS, speed);
+            self.glide = Some(width_glide::Glide::start(before, &places, glass, now, dur));
+            host::begin_glide(mon, dur, cx);
+        }
+        if self.glide.as_ref().is_some_and(|g| !g.running(now) || !g.is_for(self.items.len())) {
+            self.glide = None;
+        }
+        // (the window is cut to its new shape a moment after the picture is drawn, and that takes the system its time: the shape is the
+        // whole way's from the start to the end, or the glass's ends were cut off for a frame)
+        let mut cut_to = None;
+        if let Some(g) = &self.glide {
+            window.request_animation_frame();
+            let (a, b) = g.glass(now);
+            let (first, last) = (pic.glass[0], pic.glass[0] + pic.glass[2]);
+            let (begin, end) = ((first + a).max(0.0), (last + b).min(vw));
+            pic.glass[0] = begin;
+            pic.glass[2] = (end - begin).max(0.0);
+            let reach = g.reach();
+            cut_to = Some((first.min(first + reach.0).max(0.0), last.max(last + reach.1).min(vw)));
+        }
+        if was_gliding {
+            host::set_glide(mon, self.glide.as_ref().map_or(0.0, |g| g.left(now)), cx);
+        }
+        self.drawn_glass = (start + pic.glass[0], start + pic.glass[0] + pic.glass[2]);
+        self.drawn_unit = env.unit();
         if self.rest_items != rest || self.rest_prefix != prefix {
             self.rest_prefix = prefix;
             self.min_told = None;
@@ -2472,7 +2586,10 @@ impl Render for MiddleIsland {
                     (x, x + settle.map_or(0.0, |(s, _, dur)| s[ix].offset(now, *dur)), w)
                 }
             };
-            let mut draw = Draw { x, w, held, dx: 0.0, grow: 0.0, up: 0.0, opacity: 1.0, mark: None, failed: false };
+            // (an app that comes or goes: the others on their way, the new one growing in)
+            let (by, seen) = self.glide.as_ref().map_or((0.0, 1.0), |g| g.item(ix, now));
+            let x = x + by;
+            let mut draw = Draw { x, w, held, dx: 0.0, grow: 0.0, up: 0.0, opacity: seen, seen, mark: None, failed: false };
             if matches!(item, DockItem::App(_) | DockItem::Place(_)) {
                 // How the picture is drawn away from its place for a moment: the press (a little smaller and dimmer while the button is
                 // down), the answer to a click (a bounce up, a pulse, a dip, a shake: `feedback.rs`) and being in the hand (a little bigger).
@@ -2484,10 +2601,10 @@ impl Render for MiddleIsland {
                     (self.feedback.pose(key, now), self.feedback.mark(key, now, animate), self.feedback.failed_mark(key, now))
                 };
                 let pressed = self.pressed_ix == Some(ix);
-                draw.grow = pose.grow - if pressed { PRESS_DIP } else { 0.0 } + if held { reorder::LIFT_GROW } else { 0.0 };
+                draw.grow = pose.grow - if pressed { PRESS_DIP } else { 0.0 } + if held { reorder::LIFT_GROW } else { 0.0 } - (1.0 - seen) / 2.0;
                 draw.up = pose.up.min((top_room - w).max(0.0));
                 draw.dx = pose.dx;
-                draw.opacity = if pressed { PRESS_DIM } else if held { reorder::LIFT_OPACITY } else { 1.0 };
+                draw.opacity = seen * if pressed { PRESS_DIM } else if held { reorder::LIFT_OPACITY } else { 1.0 };
                 draw.mark = mark;
                 draw.failed = failed;
                 // (an icon that is away from its place or its size and stands out of the glass: its picture is part of the region)
@@ -2500,6 +2617,13 @@ impl Render for MiddleIsland {
             }
             draws.push(draw);
         }
+        // (one that has gone while it was grown stands out of the glass until it has shrunk)
+        if !titles {
+            let going = self.glide.iter().flat_map(|g| g.going(now)).map(|s| feedback::posed_box(s.x - start, s.w, top_room, 0.0, 0.0, (s.seen - 1.0) / 2.0));
+            posed.extend(going.filter(|b| b[1] < pic.glass[1]));
+        }
+        self.drawn_items.clear();
+        self.drawn_items.extend(draws.iter().map(|d| (start + d.x, d.w, d.seen)));
 
         // the glass and the part of the window that takes the pointer follow the frame (only what moved is sent on)
         let scale = env.unit();
@@ -2558,7 +2682,8 @@ impl Render for MiddleIsland {
         // the New Year's snow on the glass as it is drawn in this frame (seasonal.rs); none while the merged bar has taken the glass
         let snow = (!empty && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(mon, cx))
             .then(|| crate::seasonal::snow_cap(Some(physical_glass.map(|v| v / env.scale)), r_px / env.scale, pal.mix < 0.5));
-        let parts = hit::parts(physical_glass, r_px, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
+        let shape = cut_to.map_or(physical_glass, |(begin, end)| physical([begin * scale, glass_px[1], (end - begin) * scale, glass_px[3]]));
+        let parts = hit::parts(shape, r_px, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
         host::set_middle_frame(mon, &self.glass, physical_glass, parts, cx);
         // side islands that are as tall as the dock (a setting) are as low as it is while it is thin
         host::set_side_squeeze(mon, &sq, cx);
@@ -2569,7 +2694,7 @@ impl Render for MiddleIsland {
         let drop_fill = pal.hover_fill().hsla();
         let shadow_o = super::icon_shadow::opacity(pal, cx);
         for (ix, item) in self.items.iter().enumerate() {
-            let Draw { x, w, held, dx, grow, up, opacity, mark, failed } = draws[ix];
+            let Draw { x, w, held, dx, grow, up, opacity, seen, mark, failed } = draws[ix];
             // (an app's or a place's picture on whole device pixels: `plan::whole_pixels`)
             let (x, w) = if matches!(item, DockItem::Separator) { (x, w) } else { plan::whole_pixels(x, w, scale) };
             let task_foot = mb + (rf_win::dock::thin::THIN_HEIGHT - plan::TASK_BTN_H) / 2.0 + up;
@@ -2891,7 +3016,7 @@ impl Render for MiddleIsland {
                             } else {
                                 (look::failed_dot().hsla(), 1.0)
                             };
-                            let (dw, dh) = (dw * size, dh * size);
+                            let (dw, dh) = (dw * size * seen, dh * size * seen);
                             // the mark stays under its icon: it is the icon's child, and the icons stand on one baseline
                             d.child(stand(div().absolute(), edge, u((w - dw) / 2.0), u(-DOT_DROP - if labels { LABEL_H } else { 0.0 })).when(!vertical, |d| d.w(u(dw)).h(u(dh))).when(vertical, |d| d.w(u(dh)).h(u(dw))).rounded_full().bg(color))
                         })
@@ -2955,6 +3080,14 @@ impl Render for MiddleIsland {
                 cells.push(cell);
             }
         }
+        // the apps that have gone, shrinking away under the others (their pictures are let go of only when many are kept)
+        let going = self.glide.iter().filter(|_| !titles).flat_map(|g| g.going(now)).filter_map(|s| {
+            let picture = self.levels.get(s.icon.as_ref()?)?.pick(s.w * scale).clone();
+            let side = s.w * s.seen;
+            let inset = (s.w - side) / 2.0;
+            Some(stand(div().absolute(), edge, u(s.x - start + inset), u(mb + baseline + inset)).w(u(side)).h(u(side)).opacity(s.seen).child(gpui::img(picture).size_full()).into_any_element())
+        });
+        cells.splice(0..0, going);
         cells.extend(held_cell);
 
         // The glass paints its own fill only while the engine's glass is not running. The window is bigger than the glass, so the fill is

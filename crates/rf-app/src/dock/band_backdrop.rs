@@ -79,6 +79,10 @@ pub(super) struct MonInput {
     /// The bounding rectangle of the three islands' glasses (screen device px): where the unified Dock's glass ends up. `None`
     /// while the islands are not placed.
     pub pill: Option<Rect>,
+    /// Its window (`rf_win::dock::band_backdrop::pill_window`).
+    pub pill_window: Option<Rect>,
+    /// All of the way that glass goes to a new width, while it is on it.
+    pub pill_room: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -553,16 +557,19 @@ pub(super) fn refresh(cx: &mut App) {
                 Style::MergeBar => {
                     // "Tek ada": the same hand-off and wipe as the one bar, but the glass ends as one pill over the three islands
                     // instead of a bar across the whole edge. Its window is the pill itself, so no strip of the screen is taken.
-                    let win_rect = if inp.unified { inp.pill.unwrap_or(inp.band) } else { inp.band };
-                    let start_raw = inp.middle_glass.unwrap_or(win_rect);
+                    // (it is as long as the monitor and only the glass in it moves: a window that is given a new size with every frame
+                    // of a motion holds the app up. It takes the pointer where the glass is.)
+                    let pill = if inp.unified { inp.pill.unwrap_or(inp.band) } else { inp.band };
+                    let win_rect = if inp.unified { inp.pill_window.unwrap_or(pill) } else { inp.band };
+                    let start_raw = inp.middle_glass.unwrap_or(pill);
                     let start_rect = Rect::new(
-                        start_raw.left.clamp(win_rect.left, win_rect.right),
-                        start_raw.top.clamp(win_rect.top, win_rect.bottom),
-                        start_raw.right.clamp(win_rect.left, win_rect.right),
-                        start_raw.bottom.clamp(win_rect.top, win_rect.bottom),
+                        start_raw.left.clamp(pill.left, pill.right),
+                        start_raw.top.clamp(pill.top, pill.bottom),
+                        start_raw.right.clamp(pill.left, pill.right),
+                        start_raw.bottom.clamp(pill.top, pill.bottom),
                     );
                     let (bar_ltrb, radius_px, rim_edges) = if inp.unified {
-                        unified_frame(start_rect, win_rect, inp.radius_px, m.progress)
+                        unified_frame(start_rect, pill, inp.radius_px, m.progress)
                     } else {
                         merge_bar_frame(start_rect, win_rect, inp.radius_px, inp.edge, m.progress)
                     };
@@ -610,6 +617,7 @@ pub(super) fn refresh(cx: &mut App) {
                         alpha: if inp.unified { super::look::opacity().map_or(1.0, |v| f32::from(v.min(100)) / 100.0) } else { 1.0 },
                         solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
+                        takes: inp.unified.then(|| inp.pill_room.unwrap_or(pill)),
                     });
                 }
                 Style::Blur => {
@@ -653,6 +661,7 @@ pub(super) fn refresh(cx: &mut App) {
                         alpha,
                         solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
+                        takes: None,
                     });
                 }
                 Style::Solid => {
@@ -675,6 +684,7 @@ pub(super) fn refresh(cx: &mut App) {
                         alpha,
                         solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
+                        takes: None,
                     });
                 }
             }
@@ -901,6 +911,8 @@ mod tests {
             middle_hwnd: 200,
             unified: false,
             pill: None,
+            pill_window: None,
+            pill_room: None,
         }
     }
 

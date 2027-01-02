@@ -465,12 +465,13 @@ impl Insets {
 /// A side island's top margin is to its glass AS IT IS DRAWN NOW: a tall side island of a dock that is thin at the moment has its glass
 /// lower than at rest ([`set_side_squeeze`]), and its view is laid out in that glass.
 pub fn insets_on(mon: MonId, kind: Kind, cx: &App) -> Insets {
-    let Some((geo, drop)) = cx.try_global::<Host>().and_then(|h| h.dock(mon)).and_then(|d| d.geo.map(|g| (g, d.side_drop))) else {
+    let edge = dock_edge(cx);
+    let Some((geo, drop)) = cx.try_global::<Host>().and_then(|h| h.dock(mon)).and_then(|d| d.geo_now(edge).map(|g| (g, d.side_drop))) else {
         return Insets::assumed(kind, if kind == Kind::Middle { size_on(mon, cx) } else { side_size_on(mon, cx) });
     };
     let mut insets = Insets::of(&geo, kind);
     if kind != Kind::Middle {
-        insets.margins[dock_edge(cx).inward_margin()] += drop as f32 / geo.scale;
+        insets.margins[edge.inward_margin()] += drop as f32 / geo.scale;
     }
     insets
 }
@@ -541,6 +542,19 @@ struct Dock {
     live_middle_glass: Option<Rect>,
     /// Live `(dx, dy)` pixel shift applied to `RightIsland` in One island compact mini mode so the whole pill stays centred.
     right_shift: (i32, i32),
+    /// The middle island is on its way to a new width (`width_glide.rs`).
+    gliding: bool,
+    /// How far the two ends of the left and the right island's glass were from their new places when that began (device px, along the
+    /// edge), and how much of the way is left. Their windows stand still for it and only the drawing moves: Windows holds the app for
+    /// most of a frame each time a window is moved.
+    stretch: [(i32, i32); 2],
+    stretch_left: f32,
+    /// Where the middle island's glass was when that began.
+    glass_from: Option<Rect>,
+    /// The middle island is asked to start that motion with its next frame (all three go by its clock).
+    glide_wanted: bool,
+    /// When the motion under way began and how long it takes (ms).
+    glide_clock: Option<(Instant, u32)>,
     /// How far (device px, along the edge) the middle island's glass begins after the layout's: a low dock sets its icons close
     /// together. Kept over a new layout, until the next frame says it anew.
     lead_shift: i32,
@@ -551,6 +565,40 @@ struct Dock {
 impl Dock {
     fn placed_of(&self, kind: Kind) -> Option<&Placed> {
         self.placed.iter().find(|p| p.kind == kind)
+    }
+
+    /// How far an island's window stands from the layout's place for it now, device px.
+    fn shift_of(&self, kind: Kind) -> (i32, i32) {
+        match kind {
+            Kind::Left | Kind::Middle => (0, 0),
+            Kind::Right => self.right_shift,
+        }
+    }
+
+    /// The layout with a side island's glass as it is drawn now, on its way to another width.
+    fn geo_now(&self, edge: DockEdge) -> Option<Geo> {
+        self.stretch_geo(edge, |p, from| layout::stretched(p, from, self.stretch_left))
+    }
+
+    /// The layout with the windows the side islands have on that way ([`layout::stretch_room`]).
+    fn geo_room(&self, edge: DockEdge) -> Option<Geo> {
+        self.stretch_geo(edge, layout::stretch_room)
+    }
+
+    fn stretch_geo(&self, edge: DockEdge, to: impl Fn(Placement, (i32, i32)) -> Placement) -> Option<Geo> {
+        let mut geo = self.geo?;
+        let turned = |p: Placement, turn: fn(Rect, DockEdge) -> Rect| Placement { window: turn(p.window, edge), glass: turn(p.glass, edge) };
+        for (p, from) in [&mut geo.placements.left, &mut geo.placements.right].into_iter().zip(self.stretch) {
+            if from != (0, 0) {
+                *p = turned(to(turned(*p, layout::edge_axes), from), layout::edge_axes_back);
+            }
+        }
+        Some(geo)
+    }
+
+    /// The islands are up and at rest where the layout has them (not sliding, away or parked).
+    fn stands(&self) -> bool {
+        !self.tucked && !self.sliding && !self.fullscreen && self.parked.is_empty()
     }
 }
 
@@ -817,6 +865,11 @@ pub fn visible_glass_rect(kind: Kind, cx: &App) -> Option<Rect> {
     visible_glass_rect_on(h.active_dock().id, kind, cx)
 }
 
+/// `by` device px along the dock's edge, as an offset on the screen.
+fn along(by: i32, edge: DockEdge) -> (i32, i32) {
+    if edge.is_vertical() { (0, by) } else { (by, 0) }
+}
+
 fn shift_rect(r: Rect, d: (i32, i32)) -> Rect {
     Rect::new(r.left + d.0, r.top + d.1, r.right + d.0, r.bottom + d.1)
 }
@@ -845,14 +898,9 @@ pub(super) fn is_remote_plain(cx: &App) -> bool {
 /// [`visible_glass_rect`] for the dock on this monitor.
 pub fn visible_glass_rect_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
     let d = cx.try_global::<Host>()?.dock(mon)?;
-    let g = d.geo?;
+    let g = d.geo_now(dock_edge(cx))?;
     (kind != Kind::Left || !g.merged).then(|| {
-        let r = g.glass(kind);
-        if kind == Kind::Right && d.right_shift != (0, 0) {
-            shift_rect(r, d.right_shift)
-        } else {
-            r
-        }
+        shift_rect(g.glass(kind), d.shift_of(kind))
     })
 }
 
@@ -1257,9 +1305,19 @@ struct Frame<V: Render + 'static> {
 
 impl<V: Render + 'static> Render for Frame<V> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.inset {
+            follow_glide(self.mon, cx);
+        }
         let [l, t, r, b] = if self.inset { insets_on(self.mon, self.kind, cx).margins } else { [0.0; 4] };
         let font = dock_font(cx);
-        div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t)).pr(px(r)).pb(px(b)).child(self.inner.clone())
+        let root = div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t));
+        // (while the dock goes to another width the window may have just got another size, and the first frame may not know it yet:
+        // measured from the window's far end the island was drawn beside its place in that frame)
+        match gliding_length(self.mon, self.kind, cx).filter(|_| self.inset) {
+            Some(length) if dock_edge(cx).is_vertical() => root.pr(px(r)).child(div().w_full().h(px(length)).child(self.inner.clone())),
+            Some(length) => root.pb(px(b)).child(div().h_full().w(px(length)).child(self.inner.clone())),
+            None => root.pr(px(r)).pb(px(b)).child(self.inner.clone()),
+        }
     }
 }
 
@@ -1291,12 +1349,122 @@ pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
     true
 }
 
-/// [`set_width`] for the middle island, with how much narrower a low dock draws it.
-pub fn set_middle_width(mon: MonId, width: f32, low_saving: f32, cx: &mut App) -> bool {
+/// [`set_width`] for the middle island, with how much narrower a low dock draws it. `glide`: the island goes to the new width from what
+/// is on the screen (`width_glide.rs`), so the islands beside it are placed where they stand now and follow it ([`set_glide`]).
+pub fn set_middle_width(mon: MonId, width: f32, low_saving: f32, glide: bool, cx: &mut App) -> bool {
     if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
         dock.low_saving = low_saving;
+        dock.gliding |= glide;
     }
     set_width(mon, Kind::Middle, width, cx)
+}
+
+/// Whether the middle island is to start the motion with this frame (asked once).
+pub fn take_glide_wanted(mon: MonId, cx: &mut App) -> bool {
+    host_mut(cx).and_then(|h| h.dock_mut(mon)).is_some_and(|d| std::mem::take(&mut d.glide_wanted))
+}
+
+/// The middle island starts the motion with this frame. The side islands may be half way in an earlier one: they go on from there.
+pub fn begin_glide(mon: MonId, dur: u32, cx: &mut App) {
+    let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { return };
+    dock.glide_clock = Some((Instant::now(), dur));
+    if dock.stretch_left < 1.0 {
+        let by = |d: i32| (d as f32 * dock.stretch_left).round() as i32;
+        dock.stretch = dock.stretch.map(|(a, b)| (by(a), by(b)));
+        dock.stretch_left = 1.0;
+    }
+}
+
+/// A side island is about to be drawn: it takes the motion where it is at this moment. Its window is another one than the middle
+/// island's, and with what that one said last it was drawn a step behind it.
+fn follow_glide(mon: MonId, cx: &mut App) {
+    let Some(host) = host_mut(cx) else { return };
+    let edge = host.prefs.position;
+    let Some(dock) = host.dock_mut(mon).filter(|d| d.gliding && !d.glide_wanted) else { return };
+    let Some((began, dur)) = dock.glide_clock else { return };
+    dock.stretch_left = super::width_glide::left_after(began.elapsed().as_secs_f32() * 1000.0, dur);
+    shape_sides(dock, edge);
+}
+
+/// Tells the side islands' glass where it is in their windows now.
+fn shape_sides(dock: &Dock, edge: DockEdge) {
+    let Some(geo) = dock.geo_now(edge) else { return };
+    for p in dock.placed.iter().filter(|p| p.kind != Kind::Middle) {
+        p.glass.borrow_mut().set_shape(lowered_on_edge(geo.placement(p.kind).glass_in_window(), dock.side_drop, edge));
+    }
+}
+
+/// The length (logical px) of this side island's glass while it goes along with the middle one; `None` at rest.
+fn gliding_length(mon: MonId, kind: Kind, cx: &App) -> Option<f32> {
+    let host = cx.try_global::<Host>()?;
+    let (dock, edge) = (host.dock(mon)?, host.prefs.position);
+    let geo = dock.geo_now(edge).filter(|_| dock.stretch[usize::from(kind == Kind::Right)] != (0, 0))?;
+    Some(layout::edge_axes(geo.glass(kind), edge).width() as f32 / geo.scale)
+}
+
+/// Whether a change of the middle island's width can be shown as a motion: the dock is up and still, and no panel is open on it (a
+/// panel is placed by the island it belongs to, and a grown one is part of its glass).
+pub fn can_glide(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<Host>().and_then(|h| h.dock(mon)).is_some_and(|d| d.geo.is_some() && d.stands()) && super::panel::open_on(mon, cx).is_none()
+}
+
+/// Where the middle island's window begins along the edge, device px on the screen.
+pub fn middle_window_start(mon: MonId, cx: &App) -> Option<i32> {
+    let host = cx.try_global::<Host>()?;
+    Some(layout::edge_axes(host.dock(mon)?.geo?.placement(Kind::Middle).window, host.prefs.position).left)
+}
+
+/// The middle island's motion to a new width has `left` of its way to go (0: it is over): the side islands' glass goes along.
+pub fn set_glide(mon: MonId, left: f32, cx: &mut App) {
+    let square_right = unified_solid(cx);
+    let Some(host) = host_mut(cx) else { return };
+    let (edge, unified) = (host.prefs.position, host.prefs.unified);
+    let Some(dock) = host.dock_mut(mon) else { return };
+    dock.gliding = left != 0.0;
+    if !dock.gliding {
+        dock.glide_clock = None;
+        dock.glass_from = None;
+    }
+    if dock.stretch == [(0, 0); 2] {
+        return;
+    }
+    let moves = dock.stretch.map(|from| from != (0, 0));
+    dock.stretch_left = left;
+    if left == 0.0 {
+        dock.stretch = [(0, 0); 2];
+    }
+    let Some(geo) = dock.geo_now(edge) else { return };
+    shape_sides(dock, edge);
+    let mut jobs: Vec<(isize, Option<Rect>, Vec<hit::Part>)> = Vec::new();
+    for p in dock.placed.iter().filter(|p| p.kind != Kind::Middle) {
+        let pl = geo.placement(p.kind);
+        // (a dock that went away in the middle of it stays where it is, but takes the pointer only where its glass is when it is back)
+        if left == 0.0 {
+            jobs.push((p.hwnd, dock.stands().then(|| shift_rect(pl.window, dock.shift_of(p.kind))), side_parts_for(&pl, geo.side_unit, dock.side_drop, edge, square_right && p.kind == Kind::Right)));
+        }
+    }
+    let (left_view, right_view) = (dock.left.clone().filter(|_| moves[0]), dock.right.clone().filter(|_| moves[1]));
+    cx.spawn(async move |cx| {
+        for (hwnd, window, parts) in jobs {
+            if let Some(window) = window.filter(|w| island::remembered(hwnd) != Some(*w)) {
+                island::place(hwnd, window);
+            }
+            hit::set_region(hwnd, &parts);
+        }
+        cx.update(|cx| {
+            if let Some(v) = &left_view {
+                v.update(cx, |_, cx| cx.notify());
+            }
+            if let Some(v) = &right_view {
+                v.update(cx, |_, cx| cx.notify());
+            }
+            // (the one Dock's glass goes with the middle island's frame)
+            if !unified || left == 0.0 {
+                super::band_backdrop::refresh(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The left island of `mon`'s dock has `n` launchers at its right end now (issue 3072): the dock is placed again, because what the
@@ -1407,7 +1575,7 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     // the date needs it, see `size_pref::band_thickness_for`; as one island all of them follow the middle one)
     let tall = unified || (host.prefs.side_tall && !edge.is_vertical());
     let Some(dock) = host.dock_mut(mon) else { return };
-    let Some(geo) = dock.geo else { return };
+    let (Some(geo), Some(room)) = (dock.geo_now(edge), dock.geo_room(edge)) else { return };
     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Right), edge).height(), geo.unit, geo.side_unit, sq);
     if drop == dock.side_drop {
         return;
@@ -1419,7 +1587,7 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
         .filter(|p| p.kind != Kind::Middle)
         .map(|p| {
             let pl = geo.placement(p.kind);
-            (p.hwnd, p.glass.clone(), lowered_on_edge(pl.glass_in_window(), drop, edge), side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right))
+            (p.hwnd, p.glass.clone(), lowered_on_edge(pl.glass_in_window(), drop, edge), side_parts_for(&room.placement(p.kind), geo.side_unit, drop, edge, square_right && p.kind == Kind::Right))
         })
         .collect();
     let (left, right) = (dock.left.clone(), dock.right.clone());
@@ -1458,57 +1626,91 @@ pub fn request_layout(cx: &mut App) {
     // (how thin each dock is right now: a tall side island's glass is placed for it, see `side_drop`)
     let squeezes: Vec<(MonId, Squeeze)> = cx.try_global::<Host>().map(|h| h.docks.iter().map(|d| (d.id, super::thin::squeeze(d.id, cx))).collect()).unwrap_or_default();
     let square_right = unified_solid(cx);
+    let animations = crate::settings::animations();
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
     let unified = host.prefs.unified;
     // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
     let tall = unified || (host.prefs.side_tall && !edge.is_vertical());
-    let mut jobs: Vec<(Job, bool)> = Vec::new();
+    let mut jobs: Vec<(Job, bool, bool)> = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
         let content = host.dock(id).map(|d| host.content_of(d));
         let Some(dock) = host.dock(id) else { continue };
-        let Some(geo) = host.compute_geo(dock) else { continue };
+        let Some(mut geo) = host.compute_geo(dock) else { continue };
+        if animations && let Some((mon, _)) = host.area_of(dock) {
+            let axes = |r| layout::edge_axes(r, edge);
+            let whole = axes(mon.rect);
+            let still = |r: Rect, reach: Rect| layout::edge_axes_back(layout::still_window(axes(r), reach), edge);
+            geo.placements.middle.window = still(geo.placements.middle.window, whole);
+            // (the side islands stand anywhere beside the apps; apart, each has its own half)
+            let half = whole.left + whole.width() / 2;
+            geo.placements.left.window = if geo.merged { geo.placements.left.window } else { still(geo.placements.left.window, Rect { right: half, ..whole }) };
+            geo.placements.right.window = still(geo.placements.right.window, if unified { whole } else { Rect { left: half, ..whole } });
+        }
         if let Some(dock) = host.dock_mut(id) {
             if let Some(c) = content {
                 dock.content = c;
             }
+            dock.gliding = dock.gliding && animations && dock.stands();
+            // (on its way to a new width the dock is laid out for the end of it, and drawn from where it is)
+            let glides = dock.gliding;
+            let was = dock.geo_now(edge);
+            // (a side island whose own width changes at that moment has it at once, and goes along by its outer end)
+            let from = |kind: Kind| {
+                let end = |g: Geo| {
+                    let axes = layout::edge_axes(g.glass(kind), edge);
+                    if kind == Kind::Left { axes.left } else { axes.right }
+                };
+                let by = was.filter(|_| glides).map_or(0, |was| end(was) - end(geo));
+                (by, by)
+            };
+            // (a layout that moves nothing here, for another monitor's dock or a height, leaves a motion under way alone; one that does
+            // starts it again from what is drawn)
+            let same = |g: Geo| g.unit == geo.unit && [Kind::Left, Kind::Middle, Kind::Right].iter().all(|&k| g.glass(k) == geo.glass(k));
+            if !glides || !dock.geo.is_some_and(same) {
+                dock.stretch = [if geo.merged { (0, 0) } else { from(Kind::Left) }, from(Kind::Right)];
+                dock.stretch_left = 1.0;
+                dock.glass_from = dock.live_middle_glass.filter(|_| glides);
+                dock.glide_wanted = glides;
+            }
             dock.geo = Some(geo);
             let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Right), edge).height(), geo.unit, geo.side_unit, &sq);
             dock.side_drop = drop;
-            if !unified || sq.is_full() {
+            if !unified || (sq.is_full() && !glides) {
                 dock.right_shift = (0, 0);
             }
-            let rshift = dock.right_shift;
+            let (now, room) = (dock.geo_now(edge).unwrap_or(geo), dock.geo_room(edge).unwrap_or(geo));
             let place = !dock.sliding;
             // (a parked island stays parked: a new layout moves its home, not the island onto the display while a full-screen program
             // is in front, and the homes kept while parked follow the new layout so coming back puts each island where the layout says
             // then — after a resolution, scale or monitor change: issue 3200)
             let parked = place && !dock.parked.is_empty();
             for p in &dock.placed {
-                let pl = geo.placement(p.kind);
+                let pl = room.placement(p.kind);
                 let own = p.kind != Kind::Middle;
                 if own {
-                    p.glass.borrow_mut().set_shape(lowered_on_edge(pl.glass_in_window(), drop, edge));
+                    p.glass.borrow_mut().set_shape(lowered_on_edge(now.placement(p.kind).glass_in_window(), drop, edge));
                 }
-                let win = if p.kind == Kind::Right && rshift != (0, 0) { shift_rect(pl.window, rshift) } else { pl.window };
+                let win = shift_rect(pl.window, dock.shift_of(p.kind));
                 // (set down again past the whole virtual screen: a resolution or monitor change can move its edge)
                 let at = if parked { parked_rect(win, edge) } else { win };
-                jobs.push((Job { hwnd: p.hwnd, window: at, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place));
+                jobs.push((Job { hwnd: p.hwnd, window: at, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place, glides));
             }
             if parked {
-                let homes = island_windows(dock);
+                let homes = island_windows(dock, edge);
                 dock.parked = homes;
             }
             dock.region = None;
-            if place {
+            if place && !glides {
                 dock.live_middle_glass = None;
             }
         }
     }
     on_message_loop(cx, move || {
-        for (j, place) in jobs {
-            if place {
+        for (j, place, glides) in jobs {
+            // (a motion does not begin with a wait for windows that are where they belong)
+            if place && !(glides && island::remembered(j.hwnd) == Some(j.window)) {
                 island::place(j.hwnd, j.window);
             }
             if let Some(parts) = &j.parts {
@@ -1563,13 +1765,17 @@ pub fn set_middle_frame(mon: MonId, glass: &Rc<RefCell<IslandGlass>>, shape: [f3
             if let (Some(g), Some(live_r)) = (dock.geo, live) {
                 let rest_m = layout::edge_axes(g.glass(Kind::Middle), edge);
                 let live_m = layout::edge_axes(live_r, edge);
-                let delta = live_m.right - rest_m.right;
-                let next_shift = if edge.is_vertical() { (0, delta) } else { (delta, 0) };
-                if next_shift != dock.right_shift {
+                // (on the way to a new width the right island's glass goes along inside its window; a pixel is the two's rounding)
+                let glide = (dock.stretch[1].0 as f32 * dock.stretch_left).round() as i32;
+                let glide = if dock.gliding { glide } else { 0 };
+                let next_shift = along(live_m.right - rest_m.right - glide, edge);
+                let slack = if dock.gliding { 1 } else { 0 };
+                if (next_shift.0 - dock.right_shift.0).abs().max((next_shift.1 - dock.right_shift.1).abs()) > slack {
                     dock.right_shift = next_shift;
                     if !dock.sliding && !dock.tucked && !dock.fullscreen {
                         if let Some(rp) = dock.placed_of(Kind::Right) {
-                            move_right = Some((rp.hwnd, shift_rect(g.placement(Kind::Right).window, next_shift)));
+                            let window = dock.geo_room(edge).unwrap_or(g).placement(Kind::Right).window;
+                            move_right = Some((rp.hwnd, shift_rect(window, next_shift)));
                         }
                     }
                 }
@@ -1751,7 +1957,7 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     home_pending.set(next_home_pending(home_pending.get(), leaving, stopped == Some(true)));
     let already_parked = !dock.parked.is_empty();
     let islands: Vec<(isize, Rc<RefCell<IslandGlass>>)> = if leaving { Vec::new() } else { dock.placed.iter().map(|p| (p.hwnd, p.glass.clone())).collect() };
-    let home: Vec<(isize, Rect)> = if home_pending.get() && !already_parked && !leaving { island_windows(dock) } else { Vec::new() };
+    let home: Vec<(isize, Rect)> = if home_pending.get() && !already_parked && !leaving { island_windows(dock, host.prefs.position) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     // Full-screen parking (issue 3200, Windows 10): hiding an island with ShowWindow and showing it again after the full-screen
     // program leaves can leave its glass backdrop black (the reopened Desktop Duplication capture presents a broken picture, and
@@ -1765,7 +1971,7 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     let windows_10 = (1..rf_win::osver::WIN11_BUILD).contains(&rf_win::osver::build());
     let stay_parked = windows_10 && !visible && for_fullscreen && glass_drawn && !dock.tucked;
     let park = stay_parked && !leaving && !already_parked && dock.geo.is_some();
-    let parked_homes: Vec<(isize, Rect)> = if park || already_parked { island_windows(dock) } else { Vec::new() };
+    let parked_homes: Vec<(isize, Rect)> = if park || already_parked { island_windows(dock, edge) } else { Vec::new() };
     let (park_move, coming_back): (Vec<(isize, Rect)>, Vec<(isize, Rect)>) = if park {
         let moved: Vec<(isize, Rect)> = parked_homes.iter().map(|(h, r)| (*h, parked_rect(*r, edge))).collect();
         if let Some(d) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
@@ -1907,7 +2113,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 rf_win::dock::band_backdrop::wanted(host.prefs.reserve, d.fullscreen, tucked, stands, always, hide_maximized)
             };
             let rest_side = |kind: Kind| {
-                let g = d.geo?.glass(kind);
+                let g = d.geo_now(edge)?.glass(kind);
                 Some(lowered_on(g, d.side_drop, edge))
             };
             let left_glass = d.placed_of(Kind::Left).and_then(|_| rest_side(Kind::Left));
@@ -1932,9 +2138,15 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             } else {
                 None
             };
-            let left_win = d.placed_of(Kind::Left).and(d.geo).map(|g| g.placement(Kind::Left).window);
+            // (while it goes to a new width: all of the way, so that its window is cut twice and not with every frame)
+            let pill_room = pill.zip(d.geo_room(edge)).filter(|_| d.gliding).and_then(|(pill, room)| {
+                let right = shift_rect(room.glass(Kind::Right), d.right_shift);
+                let all: Vec<Rect> = [Some(pill), Some(room.glass(Kind::Middle)), d.glass_from, Some(right)].into_iter().flatten().collect();
+                rf_win::dock::band_backdrop::union_rects(&all)
+            });
+            let left_win = d.placed_of(Kind::Left).and(d.geo_room(edge)).map(|g| g.placement(Kind::Left).window);
             let middle_win = d.geo.map(|g| g.placement(Kind::Middle).window);
-            let right_win = d.geo.map(|g| g.placement(Kind::Right).window);
+            let right_win = d.geo_room(edge).map(|g| g.placement(Kind::Right).window);
             // A bar under way is where the slide has it, and so are the islands whose glass it takes over.
             let by = if bar_slides && d.sliding { bar_offset(edge, d.slide_offset) } else { (0, 0) };
             let moved = |r: Rect| shift_rect(r, by);
@@ -1971,6 +2183,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 middle_hwnd,
                 unified,
                 pill,
+                pill_window: pill.map(|r| rf_win::dock::band_backdrop::pill_window(r, mon.rect, edge)),
+                pill_room,
             })
         })
         .collect();
@@ -2603,6 +2817,12 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
+        gliding: false,
+        stretch: [(0, 0); 2],
+        stretch_left: 0.0,
+        glass_from: None,
+        glide_wanted: false,
+        glide_clock: None,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,
@@ -2984,16 +3204,9 @@ const SLIDE_FRAME: Duration = Duration::from_millis(15);
 const INSTANT_FLUSH: Duration = Duration::from_micros(500);
 
 /// Each island window of `dock` with the rectangle it stands at when it is up (device px, from the last layout).
-fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
-    let Some(geo) = dock.geo else { return Vec::new() };
-    dock.placed
-        .iter()
-        .map(|p| {
-            let r = geo.placement(p.kind).window;
-            let r = if p.kind == Kind::Right && dock.right_shift != (0, 0) { shift_rect(r, dock.right_shift) } else { r };
-            (p.hwnd, r)
-        })
-        .collect()
+fn island_windows(dock: &Dock, edge: DockEdge) -> Vec<(isize, Rect)> {
+    let Some(geo) = dock.geo_room(edge) else { return Vec::new() };
+    dock.placed.iter().map(|p| (p.hwnd, shift_rect(geo.placement(p.kind).window, dock.shift_of(p.kind)))).collect()
 }
 
 /// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along
@@ -3078,7 +3291,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     // (the islands on one bar go as one block too: they would slide out of the bar one after the other)
     let unified = host.prefs.unified || host.prefs.bar_slides();
     let screen = host.dock(mon).map(|d| host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect));
-    let wins = host.dock(mon).map(island_windows).unwrap_or_default();
+    let wins = host.dock(mon).map(|d| island_windows(d, host.prefs.position)).unwrap_or_default();
     // Past this monitor's edge may be another monitor's screen: there the islands would stand on the neighbour for the
     // slide's length, so the dock goes at once, as without the slide.
     let others: Vec<Rect> = if on { monitors::displays().iter().map(|d| d.info.rect).filter(|r| Some(*r) != screen).collect() } else { Vec::new() };
@@ -3170,7 +3383,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                     return false;
                 }
                 // (the places are read again each frame: a new layout during the slide is followed)
-                let wins = island_windows(dock);
+                let wins = island_windows(dock, edge);
                 let done = t >= (if down { HIDE_FOR } else { SHOW_FOR }) + if unified_now { 0.0 } else { STAGGER };
                 if done {
                     dock.sliding = false;
@@ -3201,6 +3414,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                     });
                     let mid_g = dock.live_middle_glass.or_else(|| dock.geo.map(|g| g.glass(Kind::Middle)));
                     rf_win::dock::band_backdrop::union_rects(&[mid_g, right_g].into_iter().flatten().collect::<Vec<_>>())
+                        .map(|r| rf_win::dock::band_backdrop::pill_window(r, screen, edge))
                         .map(|r| (r.left + dx, r.top + dy))
                 } else if bar_now && !done {
                     let p = each.first().map_or(0.0, |(_, p)| *p);
@@ -4297,6 +4511,12 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
+        gliding: false,
+        stretch: [(0, 0); 2],
+        stretch_left: 0.0,
+        glass_from: None,
+        glide_wanted: false,
+        glide_clock: None,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,

@@ -99,6 +99,22 @@ pub struct Spec {
     pub solid_theme: Option<(u32, u32)>,
     /// Lowest Dock island HWND on this monitor, so the backdrop sits strictly behind all islands while remaining above maximised windows.
     pub behind_hwnd: isize,
+    /// The part of the screen a glass that is smaller than its window takes the pointer in (`None`: all of the window).
+    pub takes: Option<Rect>,
+}
+
+/// The window of the one Dock's glass: as long as the monitor, so that a glass that widens is drawn and no window changes its size.
+pub fn pill_window(pill: Rect, monitor: Rect, edge: DockEdge) -> Rect {
+    let axes = |r| super::layout::edge_axes(r, edge);
+    super::layout::edge_axes_back(super::layout::still_window(axes(pill), axes(monitor)), edge)
+}
+
+/// Cuts a glass window to the part that takes the pointer.
+fn take_pointer(hwnd: isize, spec: Spec) {
+    if let Some(t) = spec.takes {
+        let glass = [(t.left - spec.rect.left) as f32, (t.top - spec.rect.top) as f32, t.width() as f32, t.height() as f32];
+        super::hit::set_region(hwnd, &super::hit::parts(glass, spec.radius_px, &[], spec.rect.width(), spec.rect.height()));
+    }
 }
 
 /// Pure decision: whether the backdrop should be active on a monitor right now. Auto hide alone does not stop it. The bar stands
@@ -800,6 +816,14 @@ fn update_existing(existing: Win, spec: Spec) {
 
     match existing.kind {
         SurfaceKind::Glass => {
+            if existing.spec.takes != spec.takes || rect_changed {
+                take_pointer(existing.hwnd, spec);
+            }
+            if existing.spec.takes.is_some() && spec.takes.is_none() {
+                unsafe {
+                    let _ = SetWindowRgn(h, None, false);
+                }
+            }
             if rect_changed || z_changed {
                 let after = z_changed.then(|| insert_after(spec.behind_hwnd));
                 let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
@@ -929,6 +953,7 @@ fn create_glass(spec: Spec) -> Option<Win> {
             return None;
         }
         crate::glass::set_effects(hwnd, glass_effects_for(spec));
+        take_pointer(hwnd, spec);
         Some(Win { mon: spec.mon, hwnd, kind: SurfaceKind::Glass, spec })
     }
 }
@@ -1145,6 +1170,7 @@ mod tests {
             alpha: 1.0,
             solid_theme: None,
             behind_hwnd: island.0 as isize,
+            takes: None,
         };
         let bar = create(spec).unwrap();
         let low = |after: HWND| unsafe { SetWindowPos(hwnd_of(bar.hwnd), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }.unwrap();
@@ -1179,6 +1205,7 @@ mod tests {
             alpha: 1.0,
             solid_theme: None,
             behind_hwnd: 0,
+            takes: None,
         };
         let bar = create(spec).unwrap();
         list().push(bar);
