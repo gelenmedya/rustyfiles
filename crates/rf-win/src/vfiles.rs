@@ -687,14 +687,9 @@ fn stream_item(
     free_rx: &std::sync::mpsc::Receiver<Vec<u8>>,
     stop: &AtomicBool,
 ) -> anyhow::Result<()> {
-    // SAFETY: COM calls on the clipboard's live data object
-    let later = data
-        .cast::<IDataObjectAsyncCapability>()
-        .ok()
-        .filter(|l| unsafe { l.GetAsyncMode().is_ok_and(|on| on.as_bool()) && l.StartOperation(None).is_ok() });
     let mut sent = false;
     let first = stream_once(data, contents, p, tx, free_rx, stop, true, &mut sent);
-    let done = match first {
+    match first {
         Ok(()) => Ok(()),
         Err(first) if sent || stop.load(Ordering::Acquire) => Err(first),
         Err(first) => {
@@ -703,16 +698,39 @@ fn stream_item(
                 Ok(()) => "read the second way".to_string(),
                 Err(e) => format!("and the second way: {e:#}"),
             };
-            log::warn!("paste from another program: {first:#}; {told} (asynchronous source: {})", later.is_some());
+            log::warn!("paste from another program: {first:#}; {told}");
             second.map_err(|_| first)
         }
-    };
-    if let Some(l) = &later {
-        let failed = done.is_err() || stop.load(Ordering::Acquire);
-        let result = HRESULT(if failed { E_FAIL.0 } else { 0 });
-        let _ = unsafe { l.EndOperation(result, None, DROPEFFECT_COPY.0) };
     }
-    done
+}
+
+/// The asynchronous operation of a paste (see [`stream_item`]): one for all its files, as File Explorer does. A source may let go of
+/// its files when it is told that the operation ended, so it must not end after the first of several.
+struct AsyncOperation<'a> {
+    source: Option<IDataObjectAsyncCapability>,
+    stop: &'a AtomicBool,
+    failed: bool,
+}
+
+impl<'a> AsyncOperation<'a> {
+    fn start(data: &IDataObject, stop: &'a AtomicBool) -> Self {
+        // SAFETY: COM calls on the clipboard's live data object
+        let source = data
+            .cast::<IDataObjectAsyncCapability>()
+            .ok()
+            .filter(|l| unsafe { l.GetAsyncMode().is_ok_and(|on| on.as_bool()) && l.StartOperation(None).is_ok() });
+        Self { source, stop, failed: false }
+    }
+}
+
+impl Drop for AsyncOperation<'_> {
+    fn drop(&mut self) {
+        if let Some(l) = &self.source {
+            let result = HRESULT(if self.failed || self.stop.load(Ordering::Acquire) { E_FAIL.0 } else { 0 });
+            // SAFETY: as in `start`; this runs on the thread that started it
+            let _ = unsafe { l.EndOperation(result, None, DROPEFFECT_COPY.0) };
+        }
+    }
 }
 
 /// One try of [`stream_item`]. `rewind`: the stream is put to its start first. `sent` is set at the first bytes handed on.
@@ -824,6 +842,7 @@ fn produce_data_object(
     if tx.send(StreamEvent::Plan { planned: planned.clone(), arrived }).is_err() {
         return;
     }
+    let mut operation = AsyncOperation::start(data, stop);
     for (idx, p) in planned.iter().enumerate() {
         if stop.load(Ordering::Acquire) {
             return;
@@ -844,12 +863,15 @@ fn produce_data_object(
                 }
             }
             Err(e) => {
+                operation.failed = true;
                 if stop.load(Ordering::Acquire) || tx.send(StreamEvent::FailFile(format!("{e:#}"))).is_err() {
                     return;
                 }
             }
         }
     }
+    // (ended before the paste is called done)
+    drop(operation);
     let _ = tx.send(StreamEvent::Done);
 }
 
@@ -2174,12 +2196,13 @@ mod tests {
         let doomed: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let (source_started, source_doomed) = (started.clone(), doomed.clone());
         let got = paste_from_sta_source(&dir, Clash::KeepBoth, &mut |_| {}, &AtomicBool::new(false), move || {
-            let told: [Told; 1] = [("remote.pdf", Some(5), false, None)];
+            // (the second file: the operation must not have ended after the first)
+            let told: [Told; 2] = [("first.pdf", Some(3), false, None), ("remote.pdf", Some(5), false, None)];
             let src: IDataObject = StallingSource {
                 formats: formats(),
                 group: group(&told),
-                ready_files: vec![None],
-                stall_index: 0,
+                ready_files: vec![Some(b"one".to_vec()), None],
+                stall_index: 1,
                 stall_chunk: b"hello".to_vec(),
                 stalled: Default::default(),
                 gate: std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new())),
