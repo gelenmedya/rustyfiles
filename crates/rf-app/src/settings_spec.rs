@@ -73,6 +73,7 @@ pub(crate) enum Page {
     AddonInalterm,
     AddonHypersnip,
     AddonHyperdrive,
+    AddonQuickShare,
     Ferry,
     Organizer,
     Language,
@@ -89,7 +90,7 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
         Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
@@ -103,7 +104,7 @@ impl Page {
         Page::HyperSearch, Page::SearchFiles,
         Page::Shortcuts, Page::ShortcutsGlobal, Page::Mouse, Page::HyperMouse,
         Page::AddonStore, Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip,
-        Page::AddonHyperdrive, Page::Ferry, Page::Organizer,
+        Page::AddonHyperdrive, Page::AddonQuickShare, Page::Ferry, Page::Organizer,
         Page::Language, Page::Updates, Page::Backup, Page::Performance, Page::Permissions, Page::Tools, Page::Diagnostics,
         Page::Privacy,
         Page::About, Page::Help,
@@ -161,6 +162,7 @@ impl Page {
             Page::AddonInalterm => "addons/inalterm",
             Page::AddonHypersnip => "addons/hypersnip",
             Page::AddonHyperdrive => "addons/hyperdrive",
+            Page::AddonQuickShare => "addons/rfquickshare",
             Page::Ferry => "addons/ferry",
             Page::Organizer => "addons/organizer",
             Page::Language => "system/language",
@@ -524,6 +526,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_show_desktop", Some(DockTray), Top),
     p("dock_own_control_centre", Some(DockTray), Top),
     p("dock_cc_hidden", Some(DockTray), Child),
+    p("dock_cc_addons", Some(DockTray), Child),
     p("dock_monitor_brightness", Some(DockTray), Child),
     p("dock_volume_preview_sound", Some(DockTray), Child),
     p("dock_volume_mixer", Some(DockTray), Child),
@@ -1741,6 +1744,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dock_status_order", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_status_hidden", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_cc_hidden", "Denetim merkezinde gösterilenler", Shown::Name),
+    ("dock_cc_addons", "Denetim merkezinde gösterilenler", Shown::Name),
     ("quick_search_typos", "Yanlış ya da eksik yazılan adları da bul", Shown::Switch),
     ("quick_search_stay_open", "Sonuç açılınca pencere açık kalsın", Shown::Switch),
 ];
@@ -2216,7 +2220,7 @@ pub(crate) mod tests {
             assert!(seen.insert(page.address()), "{page:?} shares its address");
         }
         let list = include_str!("../../../addons.json");
-        for page in [Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip, Page::AddonHyperdrive] {
+        for page in [Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip, Page::AddonHyperdrive, Page::AddonQuickShare] {
             let id = page.address().strip_prefix("addons/").unwrap();
             assert!(list.contains(&format!("\"id\": \"{id}\"")), "{id} is not an add-on of addons.json");
         }
@@ -2250,7 +2254,7 @@ pub(crate) mod tests {
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
-        "dock_cc_hidden", "dock_menu_hidden",
+        "dock_cc_hidden", "dock_cc_addons", "dock_menu_hidden",
     ];
 
     /// Issue 6082: a setting with a row on a page has a title, so the Changed list shows it as a row with a reset of its own and

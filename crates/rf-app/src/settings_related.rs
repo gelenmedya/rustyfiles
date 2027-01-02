@@ -121,6 +121,7 @@ mod tests {
             ("crate::ctx_menu::INALTERM =>", Sub::AddonInalterm),
             ("\"hypersnip\" =>", Sub::AddonHypersnip),
             ("crate::hyperdrive::ID =>", Sub::AddonHyperdrive),
+            ("crate::quick_share::ID =>", Sub::AddonQuickShare),
         ]
         .iter()
         .filter_map(|(arm, sub)| before.rfind(arm).map(|i| (i, *sub)))
@@ -184,6 +185,11 @@ mod tests {
         let names: Vec<(String, Sub)> = SUBS.iter().map(|i| (format!("{:?}", i.sub), i.sub)).collect();
         let by_name = |n: &str| names.iter().find(|(s, _)| s == n).map(|x| x.1);
         let mut out: Vec<Sub> = sub_in_addon_settings(title).into_iter().collect();
+        // Quick Share also links to the Control Centre card. The Dock draws it under its own switch (rfquickshare #1).
+        if include_str!("dock/cc_card.rs").contains(&key) {
+            let switch = crate::dock_page::entries().into_iter().find(|e| e.field == "dock_own_control_centre").expect("Control Centre switch");
+            out.push(switch.section.sub());
+        }
         let body = body_of("appearance");
         for (at, _) in body.match_indices(&key) {
             if let Some(sub) = group_before(&body[..at]) {

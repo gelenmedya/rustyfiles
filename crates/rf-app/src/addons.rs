@@ -576,6 +576,9 @@ fn program_file(dir: &Path, id: &str, exe: &str) -> bool {
     if id == "hyperdrive" {
         return exe.eq_ignore_ascii_case("rclone.exe") && path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
     }
+    if id == crate::quick_share::ID {
+        return crate::quick_share::complete(&path);
+    }
     path.is_file()
 }
 
@@ -1237,6 +1240,9 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     let (package, exe) = package_layout(&staging, &info.id, &info.version, arch());
     if !program_file(&package, &info.id, &exe) {
         let _ = std::fs::remove_dir_all(&staging);
+        if info.id == crate::quick_share::ID {
+            return Err(crate::t!("Quick Share paketi eksik veya boş.").into());
+        }
         if info.id == "hyperdrive" {
             return Err(crate::t!("hyperdrive paketinde rclone.exe eksik veya boş.").into());
         }

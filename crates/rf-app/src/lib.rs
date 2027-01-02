@@ -55,6 +55,7 @@ mod ferry;
 mod addon_look;
 mod addons;
 mod addons_page;
+mod quick_share;
 mod hyperdownload;
 #[cfg(windows)]
 mod hyperdrive;

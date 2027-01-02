@@ -1802,6 +1802,11 @@ mod tests {
         let (size, gap) = bottom_buttons(11, room);
         assert!(size < BOTTOM_H && size >= 24.0, "{size}");
         assert!(11.0 * size + 10.0 * gap <= room);
+        // Include the optional Windows button and one add-on, even on a narrow panel.
+        for width in [room, 176.0] {
+            let (size, gap) = bottom_buttons(13, width);
+            assert!(size > 0.0 && 13.0 * size + 12.0 * gap <= width);
+        }
         let (compact_size, compact_gap) = bottom_buttons(11, 176.0);
         assert_eq!((compact_size, compact_gap), (16.0, 0.0));
         assert!(11.0 * compact_size + 10.0 * compact_gap <= 176.0);

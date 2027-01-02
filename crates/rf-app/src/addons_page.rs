@@ -801,6 +801,15 @@ pub(crate) fn install_blocking(info: &AddonInfo, update_only: bool, progress: &d
             addons::install(info, progress, cancelled).map(|_| ())
         }, false);
     }
+    if info.id == crate::quick_share::ID {
+        return crate::quick_share::with_package(true, || {
+            // A queued update must not bring a removed add-on back.
+            if update_only && !newer_than_installed(info, addons::installed(&info.id).as_ref()) {
+                return Ok(());
+            }
+            addons::install(info, progress, cancelled).map(|_| ())
+        });
+    }
     let hd = info.id == crate::hyperdownload::ID;
     let was_running = hd
         && addons::installed(&info.id).is_some()
@@ -1019,6 +1028,9 @@ fn remove(id: String, cx: &mut App) {
             if id == crate::hyperdrive::ID {
                 return crate::hyperdrive::change_files(|| addons::remove(&id), true);
             }
+            if id == crate::quick_share::ID {
+                return crate::quick_share::with_package(true, || addons::remove(&id));
+            }
             // (it may end the running copy itself, and saves what it has. It is waited on for up to 2 minutes: undoing a change
             // under HKLM asks through the UAC prompt (HyperTask's Task Manager replacement), and the folder's programs are ended
             // right after this wait, which ended the prompt's helper before the person had answered it)
@@ -1059,13 +1071,20 @@ fn remove(id: String, cx: &mut App) {
             }
             let st = state(cx);
             let gone = got.is_ok() && id == crate::ctx_menu::INALTERM;
+            let share_gone = got.is_ok() && id == crate::quick_share::ID;
             match got {
                 Ok(()) => {
                     st.errors.remove(&id);
+                    if id == crate::quick_share::ID && let Ok(mut entries) = WAITING.lock() {
+                        entries.retain(|i| i.id != id);
+                    }
                 }
                 Err(e) => {
                     st.errors.insert(id, format!("{}: {e}", t!("Kaldırılamadı (program açık olabilir)")));
                 }
+            }
+            if share_gone {
+                crate::settings::update(cx, |s| s.set_cc_addon(crate::quick_share::ID, false));
             }
             // (a terminal that is gone is not left as the one chosen: back to the automatic choice)
             if gone && rf_win::shell::is_inalterm(&cx.global::<crate::settings::Settings>().terminal_path) {
@@ -1320,7 +1339,7 @@ fn decode_logo(bytes: &[u8], url: &str) -> Option<Arc<RenderImage>> {
 
 /// The add-ons with a page of their own in Settings (design 1.10, M23), in the order the left list shows them: the ones
 /// `has_settings` names.
-const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
+const PAGES: [(&str, crate::settings_nav::Sub); 6] = {
     use crate::settings_nav::Sub;
     [
         (crate::hyperdownload::ID, Sub::AddonHyperDownload),
@@ -1328,6 +1347,7 @@ const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
         (crate::ctx_menu::INALTERM, Sub::AddonInalterm),
         ("hypersnip", Sub::AddonHypersnip),
         ("hyperdrive", Sub::AddonHyperdrive),
+        (crate::quick_share::ID, Sub::AddonQuickShare),
     ]
 };
 
@@ -1381,7 +1401,10 @@ pub(crate) fn watch_pages(cx: &mut App) {
         // (the first read is drawn even when it found none: a page kept for it is left then, see `settings_view::render`)
         let first = !PAGES_KNOWN.swap(true, Ordering::Relaxed);
         if changed || first {
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(|cx| {
+                crate::settings_view::pages_changed(cx);
+                cx.refresh_windows();
+            });
         }
     })
     .detach();
@@ -1399,6 +1422,7 @@ fn open_addon_page(id: &str, cx: &mut App) {
 /// Whether an add-on has settings of its own in rustyfiles (its card gets a "Settings" button).
 fn has_settings(id: &str) -> bool {
     id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && id == "hyperdrive")
+        || (crate::quick_share::SUPPORTED && id == crate::quick_share::ID)
 }
 
 /// hypersnip's drawing tools as its card shows them: read from its file the first time (true, its default, until then).
@@ -1486,11 +1510,24 @@ fn check_one(id: String, cx: &mut App) {
     .detach();
 }
 
-/// The settings of an installed add-on, under the cards when its "Settings" button is on, and always while Settings' search reads
-/// the pages (so they are found by name: an add-on's settings belong to the search only while it is installed).
+/// The settings of an installed add-on, on its own page and in search.
 fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let mut out = Vec::new();
     match id {
+        crate::quick_share::ID => {
+            let on = cx.global::<crate::settings::Settings>().cc_addon(id);
+            let island = crate::settings_nav::Sub::DockRight;
+            let controls = h_flex().gap_2().items_center()
+                .child(action("share-island", p, crate::i18n::t(crate::settings_nav::info(island).shown_name()), false, move |w, cx| {
+                    crate::settings_view::open_place(crate::settings_nav::Place::sub(island), cx);
+                    crate::settings_view::mark_found(t!("Denetim merkezinde gösterilenler").to_string(), w, cx);
+                    w.refresh();
+                }))
+                .child(crate::settings_view::switch("addon-share-cc", p, on, move |_, cx| crate::settings::update(cx, |s| {
+                    s.set_cc_addon(crate::quick_share::ID, !on);
+                })));
+            out.push(card(p, L::SlidersHorizontal, t!("Hızlı düğmeler"), Some(t!("Denetim merkezinde gösterilenler")), controls.into_any_element()));
+        }
         #[cfg(windows)]
         crate::hyperdrive::ID => {
             let on = cx.global::<crate::settings::Settings>().hyperdrive_enabled;
@@ -1971,9 +2008,14 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 // (asked for on 2026-12-20: "the settings button did not come here")
                 let snip = id == "hypersnip";
                 let (label, extra) = if snip { (t!("Ekran alıntısı al"), Some("--snip")) } else { (t!("Aç"), None) };
+                let share = crate::quick_share::SUPPORTED && id == crate::quick_share::ID;
                 let open_exe = exe.clone();
                 row = row.child(action(SharedString::from(format!("addon-open-{id}")), p, label, !update, move |_, cx| {
-                    start_program(open_exe.clone(), extra, cx)
+                    if share {
+                        crate::quick_share::launch(None);
+                    } else {
+                        start_program(open_exe.clone(), extra, cx)
+                    }
                 }));
                 if snip {
                     row = row.child(action(SharedString::from(format!("addon-settings-{id}")), p, t!("Ayarlar"), false, move |_, cx| {
@@ -2675,6 +2717,7 @@ mod tests {
         }
         assert!(has_settings("hyperdownload") && has_settings("hypertask") && has_settings("inalterm") && !has_settings("battray"));
         assert_eq!(has_settings("hyperdrive"), cfg!(windows));
+        assert_eq!(has_settings("rfquickshare"), crate::quick_share::SUPPORTED);
         // inalterm becomes the terminal when it is installed, unless a terminal was chosen by hand; no other add-on touches it
         assert_eq!(super::terminal_after_install("inalterm", ""), Some("inalterm".to_string()));
         assert_eq!(super::terminal_after_install("inalterm", "  "), Some("inalterm".to_string()));

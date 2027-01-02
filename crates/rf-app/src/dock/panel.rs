@@ -366,6 +366,11 @@ fn create_control_centre(cx: &mut App) -> bool {
 
 // ---------------------------------------------------------------- opening, watching, closing
 
+pub(super) fn content_bounds(cx: &App) -> Option<[i32; 4]> {
+    let r = panel(cx)?.content;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
 fn panel(cx: &App) -> Option<&PanelHost> {
     cx.try_global::<PanelHost>()
 }

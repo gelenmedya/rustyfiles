@@ -238,6 +238,7 @@ pub struct CcView {
     closing: bool,
     /// Explorer is the shell, so Windows' own quick settings can be opened (asked once per opening).
     windows_shell: bool,
+    share_ready: bool,
     /// Started at the open or the close; `true` is opening.
     anim: Option<(Instant, bool)>,
     focus: FocusHandle,
@@ -380,6 +381,7 @@ impl CcView {
             shown: false,
             closing: false,
             windows_shell: false,
+            share_ready: false,
             anim: None,
             focus: cx.focus_handle(),
             stops: RefCell::new(HashMap::new()),
@@ -653,11 +655,30 @@ impl CcView {
 
     // ------------------------------------------------------------------ opening and closing (called by panel.rs)
 
+    fn share_enabled(cx: &App) -> bool {
+        !hidden("quick", cx) && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.cc_addon(crate::quick_share::ID))
+    }
+
+    fn check_share(&mut self, cx: &mut Context<Self>) {
+        self.share_ready = false;
+        if Self::share_enabled(cx) {
+            cx.spawn(async move |this, cx| {
+                let ready = cx.background_spawn(async { crate::quick_share::available() }).await;
+                let _ = this.update(cx, |cc, cx| {
+                    cc.share_ready = ready;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// The panel is about to be shown: start the sources that run while it is open and begin easing in.
     pub fn on_open(&mut self, _dark: bool, _window: &mut Window, cx: &mut Context<Self>) {
         self.shown = true;
         self.closing = false;
         self.windows_shell = rf_win::shell_switch::explorer_is_shell();
+        self.check_share(cx);
         self.anim = Some((Instant::now(), true));
         self.rest.clear();
         self.detail = None;
@@ -687,6 +708,7 @@ impl CcView {
     pub fn on_reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = true;
         self.closing = false;
+        self.check_share(cx);
         self.anim = None;
         if let Some(live) = &self.live {
             live.bluetooth.refresh();
@@ -1582,9 +1604,13 @@ impl CcView {
 
     /// A round button with a glyph; `lit` fills it with the accent (the thing is on). `focus` makes it a keyboard stop (it shows a ring
     /// while it has the focus by key), `tip` names it for the pointer.
-    fn round_button(&self, id: impl Into<ElementId>, icon: L, size: f32, lit: bool, look: &Look, (focus, tip): (Option<&FocusHandle>, Option<&'static str>)) -> Stateful<Div> {
-        let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
+    fn round_button(&self, id: impl Into<ElementId>, icon: L, size: f32, lit: bool, look: &Look, access: (Option<&FocusHandle>, Option<&'static str>)) -> Stateful<Div> {
         let glyph = if lit { look.on_accent } else { look.pal.text().hsla() };
+        self.round_button_frame(id, size, lit, look, access).child(Icon::new(icon).size(px(size * 0.45)).text_color(glyph))
+    }
+
+    fn round_button_frame(&self, id: impl Into<ElementId>, size: f32, lit: bool, look: &Look, (focus, tip): (Option<&FocusHandle>, Option<&'static str>)) -> Stateful<Div> {
+        let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let ring = if lit { look.on_accent } else { look.accent };
         let base = div().id(id);
         let base = match tip {
@@ -1605,7 +1631,6 @@ impl CcView {
             .when_some(tip, |d, tip| d.tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx)))
             .when(lit, |d| d.bg(look.accent))
             .when(!lit, |d| d.bg(look.pal.field_fill().hsla()).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-            .child(Icon::new(icon).size(px(size * 0.45)).text_color(glyph))
     }
 
     fn card(&self, look: &Look) -> Div {
@@ -2668,7 +2693,8 @@ impl CcView {
         let (state, quick) = (self.quick_state(), self.quick_now(cx));
         // (where rustyfiles is the shell there is no Explorer, and nothing that would answer Win+A)
         let windows = self.windows_shell && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_cc_windows_button);
-        let (size, gap) = cc_model::bottom_buttons(quick.len() + 3 + usize::from(windows), (panel_width - 2.0 * cc_model::PAD).max(0.0));
+        let share = self.share_ready && Self::share_enabled(cx);
+        let (size, gap) = cc_model::bottom_buttons(quick.len() + 3 + usize::from(windows) + usize::from(share), (panel_width - 2.0 * cc_model::PAD).max(0.0));
         let mut left = h_flex().gap(px(gap)).items_center();
         for q in quick {
             let stop = self.stop("cc-quick", q as usize, cx);
@@ -2676,6 +2702,27 @@ impl CcView {
             left = left.child(
                 rf_ui::a11y::toggle_button(self.round_button(("cc-quick", q as usize), q.icon(&state), size, q.lit(&state), look, (Some(&stop), Some(tip))), tip, q.lit(&state))
                     .on_click(cx.listener(move |this, _, _, cx| this.press_quick(q, cx))),
+            );
+        }
+        if share {
+            let stop = self.stop("cc-share", 0, cx);
+            // The island can have a different tone from the main window, even on adjacent monitors.
+            let (pal, accent, ink) = (look.pal, look.accent, look.on_accent);
+            left = left.child(
+                self.round_button_frame("cc-share", size, false, look, (Some(&stop), Some("Quick Share")))
+                    .child(svg().data(crate::quick_share::GLYPH).size(px(size * 0.45)).text_color(look.pal.text().hsla()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.shown || this.closing {
+                            return;
+                        }
+                        this.closing = true;
+                        let anchor = super::panel::content_bounds(cx)
+                            .map(|bounds| (bounds, crate::quick_share::panel_style(pal, accent, ink)));
+                        cx.defer(move |cx| {
+                            super::panel::close(CloseCause::Chosen, cx);
+                            crate::quick_share::launch(anchor);
+                        });
+                    })),
             );
         }
         let (focus, snip_focus, edit_focus) = (self.stop("cc-gear", 0, cx), self.stop("cc-snip", 0, cx), self.stop("cc-edit", 0, cx));
