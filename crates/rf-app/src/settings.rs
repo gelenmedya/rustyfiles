@@ -363,8 +363,70 @@ pub fn hide_names(s: &Settings) -> Vec<String> {
 }
 
 /// Mutates the global settings, applies side effects, saves in the background and refreshes windows.
+/// The old values [`update`] compares after a change, kept instead of cloning all the settings:
+/// the fields that decide its side effects, and no others.
+struct Watched {
+    theme: ThemePref,
+    theme_folder: String,
+    accent_color: String,
+    menu_material: MenuMaterial,
+    font: Option<String>,
+    text_percent: u16,
+    windows_file_explorer_theme: bool,
+    explorer_metrics: bool,
+    icon_theme: IconThemePref,
+    icon_theme_pack: String,
+    run_in_background: bool,
+    hide_tray_icon: bool,
+    middle_drag_scroll: bool,
+    preview_html_page: bool,
+    dialog_windows_apps: Vec<String>,
+    dialog_windows_off: Vec<String>,
+    state_api: bool,
+    hyperdrive_enabled: bool,
+    animations: AnimPref,
+    keybindings: rf_settings::keybindings::Keybindings,
+}
+
+impl Watched {
+    fn of(s: &Settings) -> Self {
+        Self {
+            theme: s.theme,
+            theme_folder: s.theme_folder.clone(),
+            accent_color: s.accent_color.clone(),
+            menu_material: s.menu_material,
+            font: s.font.clone(),
+            text_percent: s.text_percent,
+            windows_file_explorer_theme: s.windows_file_explorer_theme,
+            explorer_metrics: s.explorer_metrics,
+            icon_theme: s.icon_theme,
+            icon_theme_pack: s.icon_theme_pack.clone(),
+            run_in_background: s.run_in_background,
+            hide_tray_icon: s.hide_tray_icon,
+            middle_drag_scroll: s.middle_drag_scroll,
+            preview_html_page: s.preview_html_page,
+            dialog_windows_apps: s.dialog_windows_apps.clone(),
+            dialog_windows_off: s.dialog_windows_off.clone(),
+            state_api: s.state_api,
+            hyperdrive_enabled: s.hyperdrive_enabled,
+            animations: s.animations,
+            keybindings: s.keybindings.clone(),
+        }
+    }
+
+    fn window_theme_changed(&self, new: &Settings) -> bool {
+        self.theme != new.theme || self.theme_folder != new.theme_folder || self.accent_color != new.accent_color
+            || self.menu_material != new.menu_material || self.font != new.font || self.text_percent != new.text_percent
+            || self.windows_file_explorer_theme != new.windows_file_explorer_theme || self.explorer_metrics != new.explorer_metrics
+    }
+
+    fn icon_source_changed(&self, new: &Settings) -> bool {
+        new.icon_theme != self.icon_theme || new.icon_theme_pack != self.icon_theme_pack || new.theme_folder != self.theme_folder
+    }
+}
+
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
-    let old = cx.global::<Settings>().clone();
+    let old = Watched::of(cx.global::<Settings>());
     cx.update_global::<Settings, _>(|s, _| f(s));
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(windows)]
@@ -373,7 +435,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         cx.update_global::<Settings, _>(|s, _| s.hyperdrive_enabled = true);
     }
     let s = cx.global::<Settings>().clone();
-    let window_changed = window_theme_changed(&old, &s);
+    let window_changed = old.window_theme_changed(&s);
     let directlook_reload = window_changed
         || s.run_in_background != old.run_in_background
         || s.hide_tray_icon != old.hide_tray_icon
@@ -392,7 +454,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     s.apply_side_effects();
     // Rebuild active shortcuts whenever a reset, import or other settings update changes `[keybindings]`.
-    if keybindings_changed(&old, &s) && crate::actions::is_bound(cx) {
+    if old.keybindings != s.keybindings && crate::actions::is_bound(cx) {
         crate::actions::rebind(cx);
     }
     // GPUI's own animations (the message windows) ask GPUI, not `animations()`, and it was told only when a tab was opened: until then
@@ -403,7 +465,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if window_changed {
         apply_window_theme(cx);
     }
-    let icon_pack_changed = icon_source_changed(&old, &s);
+    let icon_pack_changed = old.icon_source_changed(&s);
     let theme_changed = s.theme != old.theme;
     s.save_in_background(move |s| {
         // after the save, or DirectLook reads the old value (two tray icons once background mode was turned on)
