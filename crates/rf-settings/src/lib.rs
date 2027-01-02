@@ -2185,6 +2185,9 @@ pub struct Settings {
     /// Explorer windows that other programs open are closed and their place opened here (issue 37). Off by default; a new install's
     /// first start turns it on with the default file manager (`installer::first_start_defaults`).
     pub catch_explorer_windows: bool,
+    /// File Explorer's preview pane shows KDL, SDL and CentrMark files. Off until the user turns it on: an install and the first
+    /// start register nothing in Explorer.
+    pub explorer_format_preview: bool,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
     /// "Colour file names by type": a file's name takes the colour its extension has in the theme folder's `[[file_colors]]`
@@ -3557,6 +3560,7 @@ impl Default for Settings {
             recent_paused_exts: Vec::new(),
             tab_shows_path: false,
             catch_explorer_windows: false,
+            explorer_format_preview: false,
             theme_folder: String::new(),
             file_type_colors: false,
             theme_empty_folder_icon: false,
@@ -5111,6 +5115,13 @@ mod preview_pdf_tests {
     fn an_html_file_is_shown_as_a_page_only_when_asked_for() {
         assert!(!toml::from_str::<Settings>("").unwrap().preview_html_page, "nor in a file written before the setting");
         assert!(toml::from_str::<Settings>("preview_html_page = true").unwrap().preview_html_page);
+    }
+
+    #[test]
+    fn explorer_shows_kdl_sdl_and_centrmark_only_when_asked_for() {
+        assert!(!Settings::default().explorer_format_preview);
+        assert!(!toml::from_str::<Settings>("").unwrap().explorer_format_preview, "nor in a file written before the setting");
+        assert!(toml::from_str::<Settings>("explorer_format_preview = true").unwrap().explorer_format_preview);
     }
 }
 

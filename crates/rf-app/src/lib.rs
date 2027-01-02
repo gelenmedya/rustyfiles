@@ -414,6 +414,42 @@ pub(crate) fn file_dialogs_turned_off_by_hand() -> bool {
     file_dialogs_off_mark().is_some_and(|mark| mark.exists())
 }
 
+/// Turns File Explorer's preview of KDL, SDL and CentrMark on or off. The DLL is copied to
+/// `%LocalAppData%\rustyfiles-preview` so an update of the install folder does not leave Explorer
+/// pointing at a file that is gone. Nothing is registered until this is called with `on`.
+pub(crate) fn set_explorer_format_preview(on: bool) -> anyhow::Result<()> {
+    use rf_win::preview_reg as reg;
+    if !on {
+        if reg::any_ours(reg::CLASSES) {
+            reg::disable(reg::CLASSES)?;
+        } else {
+            let _ = reg::drop_dangling(reg::CLASSES);
+        }
+        return Ok(());
+    }
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?);
+    let root = local.join("rustyfiles-preview");
+    std::fs::create_dir_all(&root)?;
+    let exe = std::env::current_exe()?;
+    let src = exe.with_file_name(reg::DLL_NAME);
+    anyhow::ensure!(src.is_file(), "{} not found", reg::DLL_NAME);
+    let dst = root.join(reg::DLL_NAME);
+    if std::fs::copy(&src, &dst).is_err() {
+        // prevhost may still have the previous copy loaded
+        let old = root.join(format!("rustyfiles_preview.old-{}.dll", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
+        let _ = std::fs::rename(&dst, &old);
+        std::fs::copy(&src, &dst)?;
+    }
+    let dll = dst.to_string_lossy().into_owned();
+    if reg::is_enabled(reg::CLASSES) {
+        let _ = reg::point_to(&dll, reg::CLASSES);
+    } else {
+        reg::enable(&dll, reg::CLASSES)?;
+    }
+    let _ = reg::drop_dangling(reg::CLASSES);
+    Ok(())
+}
+
 /// Brings the Open/Save dialog registration in line with this build. The registered DLL is a copy of the one next to this exe,
 /// kept at a stable path outside the install folder (`%LocalAppData%\rustyfiles-dialog\rustyfiles_dialog.dll`) so MSIX apps that
 /// cache COM registrations in private registry hives don't break when an update deletes the previous version's folder (issue 5600).
@@ -2118,6 +2154,12 @@ pub fn main() {
                 Ok(true) => log::warn!("file dialogs: registration updated"),
                 Ok(false) => {}
                 Err(e) => log::warn!("file dialogs: {e:#}"),
+            }
+            // Only while the setting is on. A settings file that cannot be read leaves Explorer as it is.
+            if let Some(s) = settings::Settings::load_readonly()
+                && let Err(e) = set_explorer_format_preview(s.explorer_format_preview)
+            {
+                log::warn!("explorer preview: {e:#}");
             }
         }
         FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES), std::sync::atomic::Ordering::Relaxed);

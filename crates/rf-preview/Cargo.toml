@@ -1,0 +1,21 @@
+[package]
+name = "rf-preview"
+description = "Windows Explorer preview of KDL, SDL and CentrMark files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustyfiles_preview"
+# The DLL Explorer's preview host loads, and a library the tests call.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rf-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core = "0.62"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

@@ -1930,6 +1930,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosya adı, tema klasörünün theme.toml dosyasında uzantısına verdiği rengi alır ([[file_colors]], GitHub'da docs/themes.md). Klasörler olağan renginde kalır.", "A file's name takes the colour the theme folder gives its extension in theme.toml ([[file_colors]], see docs/themes.md on GitHub). Folders keep the usual colour."),
     ("Dock cam yerine düz zeminle çizilir; simgeler büyümez ve üzerlerine gelindiğinde köşeli bir vurgu gösterilir. Animasyonlar ve ekran kartının yükü azalır.", "The Dock uses a solid fill instead of glass, does not magnify icons, and shows a plain, square-cornered hover highlight. It reduces animations and GPU work."),
     ("Explorer pencereleri rustyfiles'a taşınsın", "Move Explorer windows into rustyfiles"),
+    ("KDL, SDL ve CentrMark dosyaları Dosya Gezgini'nde önizlensin", "Show KDL, SDL and CentrMark files in File Explorer"),
+    ("Dosya Gezgini'nin önizleme bölmesinde bu dosyaları, Space ile açılan önizleme gibi gösterir. Kapalı gelir; kurulum bunu kendiliğinden açmaz.", "Shows these files in File Explorer's preview pane, the way Space does. It starts off, and installing does not turn it on."),
+    ("rustyfiles_preview.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.", "rustyfiles_preview.dll was not found: install rustyfiles with the setup script."),
     ("Bir program bir klasörü Explorer'da açınca pencere kapanır ve klasör burada açılır. Bu Bilgisayar ve Denetim Masası Explorer'da kalır.", "When any program opens a folder in Explorer, the window closes and the folder opens here. This PC and Control Panel stay in Explorer."),
     // rustyfiles pinned to the taskbar with Windows' own question (issue 184)
     ("Görev çubuğunda rustyfiles", "rustyfiles on the taskbar"),

@@ -59,6 +59,19 @@ if ($Uninstall) {
             Remove-Item "$classes\CLSID\$c" -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    # Explorer preview of KDL, SDL and CentrMark: only our registration goes
+    $previewClsid = '{A7C3E91B-4D52-4F08-9B6E-2C8F1D0A5E73}'
+    if ((Get-ItemProperty "$classes\CLSID\$previewClsid\InprocServer32" -ErrorAction SilentlyContinue).'(default)' -like "*rustyfiles_preview.dll") {
+        Remove-Item "$classes\CLSID\$previewClsid" -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item "$classes\AppID\$previewClsid" -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" -Name $previewClsid -ErrorAction SilentlyContinue
+        foreach ($e in '.kdl', '.sdl', '.sdlang', '.cmk', '.centrmark') {
+            $k = "$classes\$e\shellex\{8895b1c6-b41f-4c1c-a562-0d564250836f}"
+            if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).'(default)' -eq $previewClsid) {
+                Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
     Remove-Item $startMenu, $desktopLnk -ErrorAction SilentlyContinue
     Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "rustyfiles was removed. Settings stay in %APPDATA%\rustyfiles; delete that folder to remove them too."
@@ -71,24 +84,26 @@ if ($zip) {
     $exe = Join-Path $PSScriptRoot "rustyfiles.exe"
     $dlExe = Join-Path $PSScriptRoot "directlook.exe"
     $dll = Join-Path $PSScriptRoot "rustyfiles_dialog.dll"
+    $previewDll = Join-Path $PSScriptRoot "rustyfiles_preview.dll"
     $guard = Join-Path $PSScriptRoot "rustyfiles-shellguard.exe"
     $elevated = Join-Path $PSScriptRoot "rustyfiles-elevated.exe"
 } else {
     if (-not $NoBuild) {
         Push-Location $root
-        cargo build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate
+        cargo build --release -p rf-app -p rf-dialog -p rf-preview -p rf-shellguard -p rf-launcher -p rf-elevate
         if ($LASTEXITCODE -ne 0) { Pop-Location; throw "The build failed." }
         Pop-Location
     }
     $exe = Join-Path $root "target\release\rustyfiles.exe"
     $dlExe = Join-Path $root "target\release\directlook.exe"
     $dll = Join-Path $root "target\release\rustyfiles_dialog.dll"
+    $previewDll = Join-Path $root "target\release\rustyfiles_preview.dll"
     # (the Dock hides Windows' taskbar through it, and gives it back if the Dock stops: issue 445)
     $guard = Join-Path $root "target\release\rustyfiles-shellguard.exe"
     # (the switch "Features that need administrator rights" sets this helper up: without it beside the app the switch stays off)
     $elevated = Join-Path $root "target\release\rustyfiles-elevated.exe"
 }
-foreach ($e in @($exe, $dlExe, $dll)) { if (-not (Test-Path $e)) { throw "Not found: $e (build with: cargo build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate)" } }
+foreach ($e in @($exe, $dlExe, $dll, $previewDll)) { if (-not (Test-Path $e)) { throw "Not found: $e (build with: cargo build --release -p rf-app -p rf-dialog -p rf-preview -p rf-shellguard -p rf-launcher -p rf-elevate)" } }
 
 New-Item -ItemType Directory $dest -Force | Out-Null
 $running = @(Get-Process rustyfiles, directlook -ErrorAction SilentlyContinue)
@@ -120,6 +135,12 @@ try { Copy-Item $dll $dllDest -Force -ErrorAction Stop }
 catch {
     Rename-Item $dllDest ("rustyfiles_dialog.old-{0}.dll" -f [DateTime]::Now.Ticks) -ErrorAction Stop
     Copy-Item $dll $dllDest -Force -ErrorAction Stop
+}
+$previewDest = Join-Path $dest "rustyfiles_preview.dll"
+try { Copy-Item $previewDll $previewDest -Force -ErrorAction Stop }
+catch {
+    Rename-Item $previewDest ("rustyfiles_preview.old-{0}.dll" -f [DateTime]::Now.Ticks) -ErrorAction Stop
+    Copy-Item $previewDll $previewDest -Force -ErrorAction Stop
 }
 
 # Windows caches an exe's display name; drop ours so a new FileDescription shows up

@@ -10027,6 +10027,23 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         open_folders
     };
     out.extend(vec![run_mode_card(p, s), open_folders, catch_explorer]);
+    // File Explorer's preview pane: off until this switch is turned on. An install registers nothing.
+    #[cfg(windows)]
+    {
+        let has_preview = std::env::current_exe().ok().is_some_and(|e| e.with_file_name(rf_win::preview_reg::DLL_NAME).is_file());
+        let preview_desc = if has_preview {
+            t!("Dosya Gezgini'nin önizleme bölmesinde bu dosyaları, Space ile açılan önizleme gibi gösterir. Kapalı gelir; kurulum bunu kendiliğinden açmaz.")
+        } else {
+            t!("rustyfiles_preview.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
+        };
+        out.push(card(
+            p,
+            L::FileSearch,
+            t!("KDL, SDL ve CentrMark dosyaları Dosya Gezgini'nde önizlensin"),
+            Some(preview_desc),
+            sw("explorer-format-preview", p, s.explorer_format_preview, |s, v| s.explorer_format_preview = v),
+        ));
+    }
     // (Explorer's own icon on the taskbar starts Explorer itself, which the switches above may not catch: issue 4618)
     #[cfg(windows)]
     out.push(crate::taskbar_pin::row(p, cx));

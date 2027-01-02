@@ -8,6 +8,7 @@ pub mod trace;
 pub mod lyrics;
 pub mod stream;
 pub mod system;
+pub mod structured;
 pub mod viewer;
 pub mod viewers;
 pub mod window;

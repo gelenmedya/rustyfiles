@@ -224,6 +224,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     &[
     // 1.1 windows/explorer
     p("catch_explorer_windows", Some(WindowsExplorer), Child),
+    p("explorer_format_preview", Some(WindowsExplorer), Top),
     // 1.1 windows/startup
     p("run_in_background", Some(WindowsStartup), Top),
     p("hide_tray_icon", Some(WindowsStartup), Child),
@@ -1607,6 +1608,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("name_index", "rustyfiles'ın ad dizini (hızlı)", Shown::Switch),
     ("search_index", "Windows Arama dizini (dosya içerikleri, kind:, size:)", Shown::Switch),
     ("catch_explorer_windows", "Explorer pencereleri rustyfiles'a taşınsın", Shown::Switch),
+    ("explorer_format_preview", "KDL, SDL ve CentrMark dosyaları Dosya Gezgini'nde önizlensin", Shown::Switch),
     ("picker_see_through", "Aç / Kaydet penceresinde de HyperGlass", Shown::Switch),
     ("picker_sidebar_rail", "Aç / Kaydet penceresinde kenar çubuğu açık", Shown::Flipped),
     ("dialog_placement", "Aç / Kaydet penceresi nerede açılsın", Shown::Name),

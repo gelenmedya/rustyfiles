@@ -6813,6 +6813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-preview"
+version = "1.3.6-beta.3"
+dependencies = [
+ "embed-resource",
+ "rf-core",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "rf-settings"
 version = "1.3.6-beta.4"
 dependencies = [

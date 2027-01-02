@@ -40,6 +40,7 @@ mod dng_exif;
 pub mod embedded_thumb;
 pub mod dialog_jump;
 pub mod dialog_reg;
+pub mod preview_reg;
 pub mod dialogs;
 pub mod smart_app_control;
 pub mod diskusage;
