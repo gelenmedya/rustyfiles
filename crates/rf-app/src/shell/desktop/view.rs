@@ -428,6 +428,8 @@ pub struct DesktopView {
     pub(super) menu_at: super::menupoint::MenuPoint,
     /// What the menu of a right-button drop chose, as the keys that ask for it (Ctrl, Shift, Alt); only while that drop is carried out.
     pub(super) asked_keys: Option<(bool, bool, bool)>,
+    /// The menu of a right-button drop chose "Create symbolic links here" (issue 7722); only while that drop is carried out.
+    pub(super) asked_symlinks: bool,
     /// The last picture of each system icon, drawn while the one for its new state (the Recycle Bin filled or emptied) is on its way.
     last_virtual: HashMap<VirtualKind, Arc<RenderImage>>,
     pub(super) wheel: f32,
@@ -621,6 +623,7 @@ impl DesktopView {
             near: None,
             menu_at: super::menupoint::MenuPoint::default(),
             asked_keys: None,
+            asked_symlinks: false,
             last_virtual: HashMap::new(),
             wheel: 0.0,
             wheel_ms: 0,
