@@ -54,7 +54,9 @@ impl Workspace {
                 col = col.child(self.group_row(gi * 10_000 + j, j, &g.name, path, title, row, p, cx));
             }
         }
-        col = col.child(self.new_group_button(rail, rail_peek, p, cx));
+        if count == 0 {
+            col = col.child(self.new_group_button(rail, rail_peek, p, cx));
+        }
         (col, active_shown)
     }
 
@@ -255,6 +257,7 @@ impl Workspace {
                 let _ = me.update(cx, |ws, cx| ws.add_open_folder_to_group(&name, cx));
             }));
         }
+        items.push(Item::action(t!("Yeni grup…"), MenuIcon::Lucide(L::Plus), move |w, cx| groups::new_group_dialog(Vec::new(), w, cx)));
         let n = name.clone();
         items.push(Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), move |w, cx| groups::rename_dialog(n.clone(), w, cx)));
         if gi > 0 {
