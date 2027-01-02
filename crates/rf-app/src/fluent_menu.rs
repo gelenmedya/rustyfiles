@@ -375,10 +375,27 @@ struct LateRows {
     empty: BTreeMap<MenuKind, bool>,
 }
 
+/// How many file types' menu heights are remembered before the maps start over: distinct
+/// extensions over a long session otherwise grew them without bound. Starting over only
+/// means the next menu of a type is measured again, as the first one was.
+const LATE_ROWS_LIMIT: usize = 512;
+
 impl LateRows {
     fn remember(&mut self, kind: &MenuKind, h: f32) {
+        if self.of_type.len() >= LATE_ROWS_LIMIT && !self.of_type.contains_key(kind) {
+            self.of_type.clear();
+            self.empty.clear();
+        }
         self.of_type.insert(kind.clone(), h);
         self.last.insert(kind.0, h);
+    }
+
+    fn remember_empty(&mut self, kind: &MenuKind, empty: bool) {
+        if self.empty.len() >= LATE_ROWS_LIMIT && !self.empty.contains_key(kind) {
+            self.empty.clear();
+            self.of_type.clear();
+        }
+        self.empty.insert(kind.clone(), empty);
     }
 
     /// The last height for this type of file, else the last one of the same kind of menu, else nothing.
@@ -1688,7 +1705,7 @@ impl MenuView {
         }
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
         if key == "more" && matches!(p, Pending::Ready(_)) && let Some(kind) = &self.kind {
-            ROOM.lock().empty.insert(kind.clone(), empty);
+            ROOM.lock().remember_empty(kind, empty);
         }
         // a held-back row whose items came: it joins the menu at the end
         if !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
@@ -2842,6 +2859,13 @@ mod tests {
         assert_eq!(rows.expected(&of("jpg")), 320.);
         assert_eq!(rows.expected(&of("txt")), 320., "A type not seen yet: as the last menu of a file");
         assert_eq!(rows.expected(&("folders", String::new())), 0.);
+        // distinct types without bound start the maps over instead of growing for the session
+        for i in 0..super::LATE_ROWS_LIMIT {
+            rows.remember(&of(&format!("ext{i}")), 100.);
+        }
+        rows.remember(&of("one-more"), 100.);
+        assert_eq!(rows.of_type.len(), 1);
+        assert_eq!(rows.expected(&of("one-more")), 100.);
     }
 
     #[test]
