@@ -224,6 +224,14 @@ pub fn is_fullscreen(fg: Option<&Foreground>, monitor: Rect) -> bool {
     !fg.caption || (fg.uwp_frame && fg.rect == monitor) || fg.borderless_popup || (fg.frameless && fg.rect == monitor)
 }
 
+/// Whether the window in front is a shell window that reaches over more than `monitor`. Explorer's desktop is one window over every
+/// monitor: a click on the second monitor's desktop puts it in front, and it "covered" the first monitor too, where a full-screen video
+/// still played on top of it. The Dock came up over the video (Discord, 2027-01-01). Such a window says nothing about one monitor:
+/// what is on top there is looked up instead.
+fn spans_monitors(fg: &Foreground, monitor: Rect) -> bool {
+    fg.shell && fg.rect != monitor && fg.rect.covers(&monitor)
+}
+
 /// `WS_CAPTION` is `WS_BORDER | WS_DLGFRAME`: both bits make a title bar.
 pub const WS_CAPTION_BITS: u32 = 0x00C0_0000;
 
@@ -417,7 +425,7 @@ pub fn on_monitor(monitor: Rect) -> bool {
     let fg_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     let fg = window_info(fg_hwnd);
     if let Some(ref fg) = fg {
-        if fg.rect.covers(&monitor) {
+        if fg.rect.covers(&monitor) && !spans_monitors(fg, monitor) {
             return is_fullscreen(Some(fg), monitor);
         }
     }
@@ -996,6 +1004,16 @@ mod tests {
         assert!(is_fullscreen(Some(&fg(MON)), MON));
         // a borderless window a few px bigger than the monitor
         assert!(is_fullscreen(Some(&fg(Rect::new(-1, -1, 1921, 1081))), MON));
+    }
+
+    #[test]
+    fn a_desktop_over_every_monitor_does_not_answer_for_one() {
+        let shell = |rect| Foreground { shell: true, ..fg(rect) };
+        assert!(spans_monitors(&shell(Rect::new(0, 0, 3840, 1080)), MON));
+        assert!(spans_monitors(&shell(Rect::new(-1920, 0, 1920, 1080)), MON));
+        assert!(!spans_monitors(&shell(MON), MON), "the only monitor: the desktop in front is the answer");
+        assert!(!spans_monitors(&shell(Rect::new(1920, 0, 3840, 1080)), MON), "another monitor's own desktop window");
+        assert!(!spans_monitors(&fg(Rect::new(0, 0, 3840, 1080)), MON), "a game over two monitors");
     }
 
     #[test]

@@ -406,7 +406,7 @@ pub fn markdown(text: &str, base: Option<&Path>) -> Document {
     let text = text.replace("\r\n", "\n");
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
-    let tree = markdown::to_mdast(&text, &options).unwrap_or_else(|_| Node::Root(markdown::mdast::Root { children: Vec::new(), position: None }));
+    let tree = markdown::to_mdast(&crate::text::heading_signs(&text), &options).unwrap_or_else(|_| Node::Root(markdown::mdast::Root { children: Vec::new(), position: None }));
     let mut cx = MdCx { addresses: HashMap::new(), base, lost: Lost::default(), depth: 0 };
     md_addresses(&tree, &mut cx.addresses);
     let mut blocks = Vec::new();
@@ -1017,13 +1017,14 @@ fn flatten(blocks: Vec<Block>, pictures: &mut Vec<Block>) -> Vec<Span> {
             Block::Para(s) | Block::Heading(_, s) => s,
             Block::Code(c) => vec![Span { text: c, code: true, ..Span::default() }],
             Block::Quote(inner) => flatten(inner, pictures),
-            Block::List { items, .. } => {
+            Block::List { ordered, start, items } => {
                 let mut v = Vec::new();
-                for item in items {
+                for (n, item) in items.into_iter().enumerate() {
                     if !v.is_empty() {
                         v.push(Span::line_break());
                     }
-                    v.push(Span::plain("- "));
+                    // (steps in a table keep their numbers: issue #8737)
+                    v.push(Span::plain(if ordered { format!("{}. ", start as usize + n) } else { "- ".to_string() }));
                     v.extend(flatten(item, pictures));
                 }
                 v
@@ -1627,7 +1628,8 @@ fn docx_paragraph(p: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &mut 
     let goes_on = heading.is_none() && list_info.as_ref().is_some_and(|(fmt, ..)| fmt == NO_MARK);
     if let (Some((fmt, start, id, aid)), None, false) = (list_info, heading, goes_on) {
         let ordered = !matches!(fmt.as_str(), "bullet" | "none");
-        if spans_blank(&spans) && images.is_empty() {
+        // (a number stands on the page without words too: the "No." column of a table, issue #8737)
+        if spans_blank(&spans) && images.is_empty() && !ordered {
             return;
         }
         // the number Word shows: a list goes on counting after the paragraphs between its items, and a deeper level begins anew
@@ -2127,17 +2129,7 @@ pub fn odt(bytes: &[u8]) -> anyhow::Result<Document> {
             let bold = props.and_then(|p| attr(p, "font-weight")).map(|v| v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600));
             let italic = props.and_then(|p| attr(p, "font-style")).map(|v| v == "italic" || v == "oblique");
             let strike = props.and_then(|p| attr(p, "text-line-through-style")).map(|v| v != "none");
-            // (`super 58%`, `sub 58%`, or how far as a percentage: `33% 58%`, `-33% 58%`, and `0% 100%` for on the line)
-            let level = match props.and_then(|p| attr(p, "text-position")).and_then(|v| v.split_whitespace().next()) {
-                Some("super") => Level::Above,
-                Some("sub") => Level::Below,
-                Some(v) => match v.trim_end_matches('%').parse::<f32>() {
-                    Ok(p) if p > 0.0 => Level::Above,
-                    Ok(p) if p < 0.0 => Level::Below,
-                    _ => Level::Line,
-                },
-                None => Level::Line,
-            };
+            let level = props.and_then(|p| attr(p, "text-position")).map_or(Level::Line, Level::of_text_position);
             let font = props.and_then(|p| attr(p, "font-name")).unwrap_or("").to_ascii_lowercase();
             let code = font.contains("mono") || font.contains("courier") || font.contains("consolas");
             let lname = name.to_ascii_lowercase();
@@ -2429,6 +2421,37 @@ mod tests {
             assert!(matches!(&d.blocks[..], [Block::Para(s)] if spans_text(s) == "これは漢字(かんじ)です。"), "{:?}", d.blocks);
         }
         assert!(matches!(&page("漢<rt>かん<rt></rt>").blocks[..], [Block::Para(s)] if spans_text(s) == "これは漢(かん)です。"));
+    }
+
+    /// Issue #8737: every item had a dash.
+    #[test]
+    fn a_numbered_list_in_a_table_cell_keeps_its_numbers() {
+        let d = html("<table><tr><td><ol><li>Open<li>Wait<ul><li>a minute</ul><li>Close</ol><td><ol start=4><li>Four<li>Five</ol><td><ul><li>dot</ul></table>", None);
+        let Block::Table { rows, .. } = &d.blocks[0] else { panic!("{:?}", d.blocks) };
+        let text: Vec<String> = rows[0].iter().map(|c| spans_text(c)).collect();
+        assert_eq!(text, ["1. Open\n2. Wait\n- a minute\n3. Close", "4. Four\n5. Five", "- dot"]);
+    }
+
+    /// Issue #8737: Word counts the rows of a table in cells that hold a number and no words.
+    #[test]
+    fn the_number_column_of_a_word_table_is_kept() {
+        use std::io::Write as _;
+        let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("word/numbering.xml", o).unwrap();
+        let kind = |id: u8, fmt: &str| format!("<w:abstractNum w:abstractNumId=\"{id}\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"{fmt}\"/></w:lvl></w:abstractNum><w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/></w:num>");
+        write!(z, "<w:numbering {w}>{}{}</w:numbering>", kind(1, "decimal"), kind(2, "bullet")).unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        let p = |list: u8, t: &str| format!("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{list}\"/></w:numPr></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>");
+        let row = |t: &str| format!("<w:tr><w:tc>{}</w:tc><w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc></w:tr>", p(1, ""));
+        // (a dot without words says nothing)
+        write!(z, "<w:document {w}><w:body><w:tbl>{}{}</w:tbl>{}{}</w:body></w:document>", row("Tea"), row("Bread"), p(2, ""), p(2, "dot")).unwrap();
+        let d = docx(&z.finish().unwrap().into_inner()).unwrap();
+        let [Block::Table { rows, .. }, Block::List { items, .. }] = &d.blocks[..] else { panic!("{:?}", d.blocks) };
+        let text: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| spans_text(c)).collect()).collect();
+        assert_eq!(text, [["1.", "Tea"], ["2.", "Bread"]]);
+        assert_eq!(items.len(), 1);
     }
 
     #[test]
