@@ -657,9 +657,13 @@ impl RightIsland {
     /// The vertical clock block's length along the edge (dock units): its packed lines' height, never less than the horizontal
     /// block's (issue 1932 — the block used to be [`plan::CLOCK_H`] whatever the lines needed, so the wrapped extra lines spilled
     /// out of it).
-    /// Stable vertical clock wrapping width: pinned to `THIN_HEIGHT` in unified thin mode so thin/full transitions never reflow mid-slide.
+    /// Stable vertical clock wrapping width: pinned to `THIN_HEIGHT` while the thin dock is on for a unified dock or a side edge
+    /// dock so the side column can follow the middle island without the clock reflowing mid slide (issue 8177).
     fn clock_room(&self, cx: &App) -> f32 {
-        let h = if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_unified && s.dock_thin_when_maximized) {
+        let pinned = cx
+            .try_global::<crate::settings::Settings>()
+            .is_some_and(|s| s.dock_thin_when_maximized && (s.dock_unified || super::host::vertical(cx)));
+        let h = if pinned {
             rf_win::dock::thin::THIN_HEIGHT
         } else {
             super::host::side_height_on(self.mon, cx)

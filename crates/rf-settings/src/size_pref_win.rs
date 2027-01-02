@@ -81,12 +81,12 @@ pub fn monitor_size(dock_size: DockSizePref, other_same: bool, other_size: u8, h
 }
 
 /// Reserved screen band thickness (device px): at least tall enough for the middle island's band, and also tall enough for
-/// independently enlarged side islands so maximized windows never overlap them. On a vertical right-edge dock the side islands are
-/// columns `MIDDLE_HEIGHT` across, thin dock or not (the clock and the date need that width: with the thin dock they were squeezed to
-/// `SIDE_HEIGHT` and the date no longer fitted, cheyckit on Discord), so the band keeps their full scaled column width.
+/// independently enlarged side islands so maximized windows never overlap them. On a vertical dock the side islands are columns
+/// `MIDDLE_HEIGHT` across at rest and `SIDE_HEIGHT` across while the dock is thin because they follow the middle island (issue
+/// 8177). The clock wrapping width is pinned to the thin width while the thin dock is on so the date still fits there.
 pub fn band_thickness_for(unit: f32, side_unit: f32, vertical: bool, thin: bool) -> i32 {
     let middle = rf_win::dock::thin::reserved_thickness(unit, thin);
-    let side_h = if vertical { rf_win::dock::layout::MIDDLE_HEIGHT } else { rf_win::dock::layout::SIDE_HEIGHT };
+    let side_h = if vertical && !thin { rf_win::dock::layout::MIDDLE_HEIGHT } else { rf_win::dock::layout::SIDE_HEIGHT };
     let side = rf_win::dock::layout::px(side_h, side_unit) + 2 * rf_win::dock::layout::px(rf_win::dock::layout::margin_bottom(), unit);
     middle.max(side)
 }
