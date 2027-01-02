@@ -14,6 +14,10 @@ mod host;
 mod view;
 #[cfg(windows)]
 mod tabs;
+#[cfg(windows)]
+mod text_data;
+#[cfg(windows)]
+mod favorites;
 
 #[cfg(windows)]
 pub(crate) use host::{cancel, key, settings_changed, toggle};

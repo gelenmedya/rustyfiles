@@ -2555,6 +2555,8 @@ pub struct Settings {
     pub usb_stop_hotkey: bool,
     /// Its shortcut, in GPUI's syntax ("ctrl-alt-u"). Empty while the shortcut was never chosen.
     pub usb_stop_hotkey_keys: String,
+    /// A shortcut of one's own that opens the emoji panel, beside Win+. and Win+;.
+    pub emoji_hotkey_keys: String,
 
     // ---- Dock (dock/: `rustyfiles --dock`, a separate process; experimental)
     /// The dock runs: started with rustyfiles and when this is switched on, stopped when it is switched off.
@@ -3705,6 +3707,7 @@ impl Default for Settings {
             emoji_panel_stay_open: false,
             usb_stop_hotkey: false,
             usb_stop_hotkey_keys: String::new(),
+            emoji_hotkey_keys: String::new(),
             dock_enabled: false,
             dock_reserve: true,
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,

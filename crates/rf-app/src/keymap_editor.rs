@@ -145,6 +145,13 @@ pub fn init(cx: &mut App) {
             window.refresh();
             return;
         }
+        #[cfg(windows)]
+        if action == crate::emoji_hotkey::CAPTURE_ACTION {
+            crate::settings::update(cx, |s| s.emoji_hotkey_keys = keys.clone());
+            crate::emoji_hotkey::resync(cx);
+            window.refresh();
+            return;
+        }
         if usb_stop {
             // the USB stop global shortcut: a setting too, like the quick search's
             crate::settings::update(cx, |s| s.usb_stop_hotkey_keys = keys.clone());
@@ -205,6 +212,13 @@ pub fn start(action: String, cx: &mut App) {
     if !usb_stop && capturing(cx).as_deref() == Some(crate::usb_hotkey::CAPTURE_ACTION) {
         crate::usb_hotkey::resync(cx);
     }
+    // (the panel's shortcut is let go while it is recorded; cancel gives it back)
+    #[cfg(windows)]
+    if action == crate::emoji_hotkey::CAPTURE_ACTION {
+        crate::emoji_hotkey::release_for_capture();
+    } else if capturing(cx).as_deref() == Some(crate::emoji_hotkey::CAPTURE_ACTION) {
+        crate::emoji_hotkey::resync(cx);
+    }
     let started = std::time::Instant::now();
     if quick_search || usb_stop {
         // the current global shortcut would swallow the keys being recorded
@@ -240,6 +254,10 @@ pub fn start(action: String, cx: &mut App) {
 pub fn cancel(cx: &mut App) {
     let Some(action) = capturing(cx) else { return };
     cx.global_mut::<KeyCapture>().0 = None;
+    #[cfg(windows)]
+    if action == crate::emoji_hotkey::CAPTURE_ACTION {
+        crate::emoji_hotkey::resync(cx);
+    }
     if action == crate::quick_search::CAPTURE_ACTION {
         crate::quick_search::resync(cx);
     }

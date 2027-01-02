@@ -185,6 +185,8 @@ mod status_center;
 mod stopped_drives;
 mod usb_hotkey;
 #[cfg(windows)]
+mod emoji_hotkey;
+#[cfg(windows)]
 mod dialog_jump;
 mod transfer_view;
 mod tags;
@@ -2638,6 +2640,8 @@ pub fn main() {
         last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
+        #[cfg(windows)]
+        emoji_hotkey::init(cx);
         #[cfg(windows)]
         dialog_jump::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):

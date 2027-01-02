@@ -28,6 +28,7 @@ use field::{Drag, FieldState, SearchText};
 use crate::glass_watch::{self, PopupGlass};
 use crate::theme::Palette;
 use crate::t;
+use super::favorites;
 
 fn categories(grid: &Grid) -> Vec<(L, &'static str)> {
     let groups = [
@@ -132,6 +133,9 @@ struct Pages {
     symbols: TextGrid,
     clipboard: Clipboard,
     preview: Option<usize>,
+    favorites: TextGrid,
+    /// The item right-clicked, and where: the little "add to favourites" window.
+    menu: Option<(String, Point<Pixels>)>,
 }
 
 pub(super) struct Panel {
@@ -166,7 +170,7 @@ impl Panel {
         self.pages = Some(Pages {
             generation, layout, tab, tabs: false, loading: true, opening: true, since: Instant::now(),
             kaomoji: TextGrid::new(layout, true), symbols: TextGrid::new(layout, false),
-            clipboard: Clipboard::new(layout, cx), preview: None,
+            clipboard: Clipboard::new(layout, cx), preview: None, favorites: TextGrid::favorites(layout, favorites::list()), menu: None,
         });
         if ready.is_some() { self.loaded(ready, cx); }
         if tab == Tab::Clipboard { self.refresh_clipboard(cx); }
@@ -204,6 +208,8 @@ impl Panel {
         p.tab = tab;
         p.tabs = keyboard;
         p.preview = None;
+        p.menu = None;
+        p.favorites.grid.strip = false;
         p.kaomoji.grid.strip = false;
         p.symbols.grid.strip = false;
         if tab == Tab::Clipboard {
@@ -219,6 +225,7 @@ impl Panel {
             p.layout = layout;
             p.kaomoji.resize(layout);
             p.symbols.resize(layout);
+            p.favorites.resize(layout);
             p.clipboard.resize(layout);
             p.preview = None;
             cx.notify();
@@ -411,6 +418,7 @@ impl Panel {
             }
             if !matches!(key, ClipKey::Tab | ClipKey::Esc) { return; }
         }
+        p.menu = None;
         if p.tab != Tab::Emoji {
             if matches!(stroke, Stroke::Nav(ClipKey::Esc)) {
                 cx.defer(move |cx| host::dismiss(generation, cx));
@@ -607,7 +615,7 @@ impl Render for Panel {
         if !frame.done { window.request_animation_frame(); }
         let mut header = h_flex().w_full().h(px(HEAD)).flex_none().items_center().gap(space::XXS);
         let close_side = px(30.);
-        let available = pages.layout.width - 2. * PAD - f32::from(close_side + space::XXS.to_pixels(rem) * 4.);
+        let available = pages.layout.width - 2. * PAD - f32::from(close_side + space::XXS.to_pixels(rem) * 5.);
         let widths = Tab::ALL.map(|tab| measure(tab.label(), text, &font, window) + 14.);
         let total = widths.iter().sum::<f32>();
         let icons = total > available;
@@ -615,7 +623,7 @@ impl Render for Panel {
             let selected = pages.tab == tab;
             let enabled = tab != Tab::Emoji || self.content.is_some();
             let label = if enabled { tab.label() } else if pages.loading { t!("Emoji yükleniyor…") } else { t!("Emoji kullanılamıyor") };
-            let width = if icons { available / 4. } else { widths[i] + (available - total) / 4. };
+            let width = if icons { available / 5. } else { widths[i] + (available - total) / 5. };
             let button = rf_ui::a11y::tab(div().id(("panel-tab", i)), label, selected).relative().h(px(34.)).w(px(width)).flex_none()
                 .flex().items_center().justify_center().rounded(radius::MEDIUM)
                 .text_color(if selected { p.text } else { p.text_secondary })
@@ -630,8 +638,8 @@ impl Render for Panel {
                 .tooltip(move |_, cx| tooltip::label(label, cx));
             header = header.child(if !icons {
                 button.child(div().truncate().child(tab.label()))
-            } else if tab == Tab::Kaomoji || tab == Tab::Symbols {
-                button.child(if tab == Tab::Kaomoji { "ツ" } else { "Ω" })
+            } else if tab == Tab::Kaomoji || tab == Tab::Symbols || tab == Tab::Favorites {
+                button.child(match tab { Tab::Kaomoji => "ツ", Tab::Favorites => "★", _ => "Ω" })
             } else {
                 button.child(Icon::new(if tab == Tab::Emoji { L::FaceGrinning } else { L::ClipboardPaste })
                     .size(icon::LG).text_color(if selected { p.accent } else { p.text_secondary }))
@@ -645,10 +653,38 @@ impl Render for Panel {
         let body = v_flex().size_full().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px)).child(header.child(close));
         let page = match pages.tab {
             Tab::Emoji => self.emoji(p, cx),
-            Tab::Kaomoji | Tab::Symbols => self.text_page(pages, &p, window, cx),
+            Tab::Favorites | Tab::Kaomoji | Tab::Symbols => self.text_page(pages, &p, window, cx),
             Tab::Clipboard => self.clip_page(pages, &p, cx),
         };
-        root.children(rf_ui::wheel_pan::in_window(window, cx)).child(body.child(page)).into_any_element()
+        let menu = pages.menu.clone().map(|(item, at)| {
+            let label = if favorites::contains(&item) { t!("Sık kullanılanlardan kaldır") } else { t!("Sık kullanılanlara ekle") };
+            let width = 210.;
+            let left = f32::from(at.x).min(pages.layout.width - width - PAD).max(PAD);
+            let row = rf_ui::a11y::button(div().id("emoji-favorite"), label).w_full().h(px(32.)).px(space::MD).flex().items_center().gap(space::SM)
+                .rounded(radius::SMALL).cursor_pointer().hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.pressed))
+                .child(Icon::new(L::Heart).size(icon::MD).text_color(p.accent))
+                .child(div().truncate().child(label))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    favorites::toggle(&item);
+                    if let Some(pages) = &mut v.pages {
+                        pages.menu = None;
+                        pages.preview = None;
+                        pages.favorites = TextGrid::favorites(pages.layout, favorites::list());
+                    }
+                    cx.notify();
+                }));
+            // (the card keeps its own fill under the row's hover tint, and nothing below it hovers or clicks through)
+            div().absolute().left(px(left)).top(at.y).w(px(width)).p(px(4.)).occlude()
+                .rounded(radius::MEDIUM).border(BORDER).border_color(p.border).bg(p.card_bg).shadow_lg()
+                .child(row)
+        });
+        root.on_mouse_down(MouseButton::Left, cx.listener(|v, _: &MouseDownEvent, _, cx| {
+            if v.pages.as_mut().is_some_and(|p| p.menu.take().is_some()) {
+                cx.notify();
+            }
+        }))
+        .relative().children(rf_ui::wheel_pan::in_window(window, cx)).child(body.child(page)).children(menu).into_any_element()
     }
 }
 
@@ -824,6 +860,13 @@ impl Panel {
                         let name = index.words(id).map_or("", |(words, _)| words.name);
                         tooltip::text(name.to_owned(), cx)
                     })
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                        let item = v.content.as_ref().map(|c| c.index.entries()[id].sequence.to_string());
+                        if let (Some(item), Some(pages)) = (item, &mut v.pages) {
+                            pages.menu = Some((item, ev.position));
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if v.content.as_ref().is_some_and(|c| c.generation == generation && c.query.revision == revision
                             && pos < c.grid.ids.len() && c.choice(pos) == id) {

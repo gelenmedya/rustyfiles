@@ -60,6 +60,8 @@ impl SettingsExt for Settings {
         crate::quick_search::sync(self);
         crate::usb_hotkey::sync(self);
         #[cfg(windows)]
+        crate::emoji_hotkey::sync(self);
+        #[cfg(windows)]
         crate::dialog_jump::sync(self);
         // (the system's own short date and time for the "System" style and older dates, issue 59; set once)
         rf_core::format::set_system_format(rf_win::datefmt::short_date_time);

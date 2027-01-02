@@ -8323,6 +8323,39 @@ fn usb_hotkey_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
+/// The emoji panel's own shortcut, on the global shortcuts' page.
+fn emoji_hotkey_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    #[cfg(windows)]
+    let capture = crate::emoji_hotkey::CAPTURE_ACTION;
+    #[cfg(not(windows))]
+    let capture = "@emoji-panel";
+    let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(capture);
+    let shown: SharedString = if waiting {
+        t!("Tuşlara basın…").into()
+    } else if s.emoji_hotkey_keys.trim().is_empty() {
+        t!("Kısayol seçin").into()
+    } else {
+        crate::keymap_editor::pretty(&s.emoji_hotkey_keys).into()
+    };
+    let pill = rf_ui::a11y::button(div().id("emoji-keys"), shown.clone())
+        .px_3()
+        .py_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(p.border)
+        .text_sm()
+        .cursor_pointer()
+        .text_color(if waiting { p.accent } else { p.text })
+        .hover(|d| d.bg(p.pressed))
+        .child(shown)
+        .on_click(move |_, window, cx| {
+            crate::keymap_editor::start(capture.to_string(), cx);
+            window.refresh();
+        })
+        .into_any_element();
+    sub(p, t!("Emoji paneli kısayolu"), Some(t!("Win+. ve Win+; dışında kendi kısayolunuz; Dock açıkken çalışır")), pill).into_any_element()
+}
+
 /// A system-wide key that a rustyfiles process catches (design 1.0, "works only while rustyfiles runs"): beside Explorer with the
 /// Dock off, that is the window's own process, so with background mode off the row still works while a window is open. It stays
 /// live and says so, with a button that turns background mode on.
@@ -8470,6 +8503,7 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     );
     v.push(while_running(p, "emoji-panel-background", s, emoji));
     v.push(usb_hotkey_card(p, s, cx));
+    v.push(emoji_hotkey_card(p, s, cx));
     v.extend(crate::snip::settings_cards(p, s));
     v.extend(shell_keys_left(p, s));
     v

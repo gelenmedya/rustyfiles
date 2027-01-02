@@ -169,6 +169,11 @@ impl Store {
         Some(id)
     }
 
+    /// Deleting by hand: a pinned entry stays until it is unpinned, so that one slip cannot lose it.
+    pub fn remove_unpinned(&mut self, id: u64) -> bool {
+        !self.list.iter().any(|e| e.id == id && e.pinned) && self.remove(id)
+    }
+
     pub fn remove(&mut self, id: u64) -> bool {
         match self.list.iter().position(|e| e.id == id) {
             Some(i) => {

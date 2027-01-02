@@ -835,6 +835,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("emoji_panel_stay_open", Some(ShortcutsGlobal), Child),
     p("usb_stop_hotkey", Some(ShortcutsGlobal), Top),
     p("usb_stop_hotkey_keys", Some(ShortcutsGlobal), Child),
+    p("emoji_hotkey_keys", Some(ShortcutsGlobal), Top),
     p("snip_autosave", Some(ShortcutsGlobal), Top),
     p("snip_sound", Some(ShortcutsGlobal), Top),
     // 1.9 input/mouse
@@ -1713,6 +1714,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("index_excluded", "Dizine alınmayan klasörler", Shown::Name),
     ("index_let_in", "Dizine alınmayan klasörler", Shown::Name),
     ("usb_stop_hotkey_keys", "USB sürücüsünü durdurma kısayolu", Shown::Name),
+    ("emoji_hotkey_keys", "Emoji paneli kısayolu", Shown::Name),
     ("snip_autosave", "Her alıntıyı Resimler içindeki Ekran Görüntüleri klasörüne kaydet", Shown::Switch),
     ("snip_sound", "Alıntı alınınca ses çal", Shown::Switch),
     ("ferry_enabled", "Ferry'yi kullan", Shown::Switch),
@@ -1888,6 +1890,7 @@ fn said(field: &str, s: &Settings) -> Option<String> {
         "quick_search_keys" => crate::keymap_editor::pretty(&s.quick_search_keys),
         "quick_search_preview_keys" => or(&crate::keymap_editor::pretty(&s.quick_search_preview_keys), "—"),
         "usb_stop_hotkey_keys" => or(&crate::keymap_editor::pretty(&s.usb_stop_hotkey_keys), "—"),
+        "emoji_hotkey_keys" => or(&crate::keymap_editor::pretty(&s.emoji_hotkey_keys), "—"),
         "icon_theme" | "icon_theme_pack" => or(&s.icon_theme_pack, "Windows"),
         "theme_folder" => or(&s.theme_folder, t!("Yok")),
         "font" => or(s.font.as_deref().unwrap_or_default(), t!("Varsayılan")),
@@ -2245,7 +2248,7 @@ pub(crate) mod tests {
         "toolbar_look", "toolbar_commands", "history_excluded", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
         "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
-        "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
+        "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys", "emoji_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
         "dock_cc_hidden", "dock_menu_hidden",
     ];

@@ -69,6 +69,8 @@ pub const VK_S: u32 = 0x53;
 pub const VK_V: u32 = 0x56;
 pub const VK_H: u32 = 0x48;
 pub const VK_OEM_PERIOD: u32 = 0xBE;
+/// The `;` key of the US layouts: Windows opens its emoji panel with it too.
+pub const VK_OEM_1: u32 = 0xBA;
 pub const VK_SPACE: u32 = 0x20;
 pub const VK_Q: u32 = 0x51;
 pub const VK_A: u32 = 0x41;
@@ -92,7 +94,7 @@ const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
         VK_R => Some(Combo::Run),
         VK_I => Some(Combo::Settings),
         VK_X => Some(Combo::SystemMenu),
-        VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
+        VK_OEM_PERIOD | VK_OEM_1 if input_panels => Some(Combo::InputPanel(View::Emoji)),
         VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
         VK_H if input_panels => Some(Combo::InputPanel(View::Dictation)),
         VK_SPACE if input_panels => Some(Combo::NextLayout),

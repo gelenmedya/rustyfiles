@@ -52,7 +52,7 @@
 use std::sync::Arc;
 
 use super::keys::KeyBits;
-use super::machine::{VK_D, VK_E, VK_H, VK_I, VK_LWIN, VK_X, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome, is_shift, is_win};
+use super::machine::{VK_D, VK_E, VK_H, VK_I, VK_LWIN, VK_X, VK_OEM_1, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome, is_shift, is_win};
 use super::mask::MaskSender;
 use super::shared::PanelMode;
 use super::queue::{ClipKey, EmojiEdit, EmojiKey, Posted};
@@ -325,7 +325,7 @@ impl KeyLayer {
                 }
                 // Win+. and Win+V from a mouse's button, as its software sends them: Windows' own panel came up (issue 6166). Only while
                 // such a Windows key is down, or for the release of a press seen then: a period or V a program types goes its usual way.
-                VK_OEM_PERIOD | VK_V if self.remote_win.contains(&true) || self.remote_keys[3 + usize::from(k.vk == VK_V)].is_some() => {
+                VK_OEM_PERIOD | VK_OEM_1 | VK_V if self.remote_win.contains(&true) || self.remote_keys[3 + usize::from(k.vk == VK_V)].is_some() => {
                     use crate::shellhost::input_panel::View;
                     self.win.feed(k.vk, k.down, true, false);
                     let (slot, view, on) = match k.vk {
@@ -425,14 +425,14 @@ impl KeyLayer {
             // A permission for one key must never enable the other, Win+Tab or Win+Space.
             use crate::shellhost::input_panel::View;
             let own_panel = match k.vk {
-                VK_OEM_PERIOD => self.shared.emoji_on() && (shell_combos || self.shared.panel_available(View::Emoji)),
+                VK_OEM_PERIOD | VK_OEM_1 => self.shared.emoji_on() && (shell_combos || self.shared.panel_available(View::Emoji)),
                 VK_V => self.shared.history_on() && (shell_combos || self.shared.panel_available(View::Clipboard)),
                 _ => false,
             };
             let panel_key = if own_panel { !stand_down } else { shell_combos };
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
-            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (panel_key || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_H | VK_SPACE | super::machine::VK_TAB)) &&
+            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (panel_key || !matches!(k.vk, VK_OEM_PERIOD | VK_OEM_1 | VK_V | VK_H | VK_SPACE | super::machine::VK_TAB)) &&
                 self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
                 self.forget_win_held();
                 self.phys_down.set(k.vk, true);
@@ -531,7 +531,7 @@ impl KeyLayer {
         }
 
         // A shortcut left to Explorer must not leave our search field taking its typing.
-        if k.down && !k.late && !k.injected() && self.win.any_down() && matches!(k.vk, VK_OEM_PERIOD | VK_V) {
+        if k.down && !k.late && !k.injected() && self.win.any_down() && matches!(k.vk, VK_OEM_PERIOD | VK_OEM_1 | VK_V) {
             let session = self.shared.emoji_session();
             if session != 0 {
                 self.shared.revoke_emoji(session);
@@ -872,7 +872,7 @@ fn combo_slot(vk: u32) -> Option<usize> {
         0x31..=0x39 => Some(3 + (vk - 0x31) as usize),
         // (Win+0, issue 2701)
         0x30 => Some(19),
-        VK_OEM_PERIOD => Some(12),
+        VK_OEM_PERIOD | VK_OEM_1 => Some(12),
         VK_V => Some(13),
         // (Win+R, issue 1075)
         VK_R => Some(14),
