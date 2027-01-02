@@ -69,6 +69,10 @@ struct State {
     theme_shown: usize,
     /// Each theme's name and author, folded, in the list's order: what the search looks in (made once when the list arrives).
     theme_hay: Vec<String>,
+    /// Each theme's description as shown, in the list's order, and the language and template they were resolved for:
+    /// made once when the list arrives or the language changes, not per card per frame.
+    theme_desc: Arc<Vec<String>>,
+    theme_desc_for: (String, String),
     /// The store's themes that are in the themes folder, by id: read with the list (off the interface thread), then kept up to date
     /// by Install and Remove.
     theme_installed: std::collections::HashSet<String>,
@@ -2096,7 +2100,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
 // ---------------------------------------------------------------- themes
 
 /// One theme's card: its colours as a strip, its words, and the button for where it stands (Install, Apply, Remove).
-fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
+fn theme_card(info: &ThemeInfo, description: &str, p: &Palette, cx: &mut App) -> AnyElement {
     let key = theme_key(&info.id);
     let have = state(cx).theme_installed.contains(&info.id);
     let applied = have && cx.global::<crate::settings::Settings>().theme_folder == info.id;
@@ -2153,7 +2157,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(info.name.clone()))
                 .child(pills),
         )
-        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(info.description_for(crate::i18n::active().code(), t!("{author} tarafından yapılan Zed teması"))))
+        .child(div().flex_1().text_xs().text_color(p.text_secondary).child(description.to_string()))
         .child(div().text_xs().text_color(p.text_tertiary).child(format!("v{}", info.version)))
         .children(error.map(|e| div().text_xs().text_color(p.danger).child(e)))
         .child(footer)
@@ -2201,6 +2205,7 @@ fn load_themes(cx: &mut App) {
                 Err(_) => Vec::new(),
             };
             st.themes = Some(got);
+            st.theme_desc_for = Default::default();
             st.theme_installed = have;
             start_theme_order(cx);
             cx.refresh_windows();
@@ -2367,7 +2372,16 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
                 if hits.is_empty() {
                     out.push(notice(p, L::SearchX, t!("Eşleşen tema yok"), Some(t!("Başka bir ad ya da yapımcı yazın, ya da süzgeci Tümü yapın.")), None));
                 } else {
-                    let cards: Vec<AnyElement> = hits.iter().take(shown).map(|&i| theme_card(&list.themes[i], p, cx)).collect();
+                    let lang = crate::i18n::active().code().to_string();
+                    let template = t!("{author} tarafından yapılan Zed teması").to_string();
+                    if state(cx).theme_desc.len() != list.themes.len() || state(cx).theme_desc_for != (lang.clone(), template.clone()) {
+                        let desc: Vec<String> = list.themes.iter().map(|info| info.description_for(&lang, &template)).collect();
+                        let st = state(cx);
+                        st.theme_desc = Arc::new(desc);
+                        st.theme_desc_for = (lang, template);
+                    }
+                    let desc = state(cx).theme_desc.clone();
+                    let cards: Vec<AnyElement> = hits.iter().take(shown).map(|&i| theme_card(&list.themes[i], &desc[i], p, cx)).collect();
                     out.push(grid(cards, cols));
                     if hits.len() > shown {
                         let more = hits.len() - shown;
