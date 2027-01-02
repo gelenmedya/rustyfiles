@@ -15537,21 +15537,25 @@ fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(Vec<Path
     .detach();
 }
 
-/// TeraCopy's program, when it is installed and can be given this drop. Not for items under TEMP: those are another program's (an
-/// archiver's, a browser's) or were taken out of an archive for this drag, and may be gone before TeraCopy comes to them.
 #[cfg(windows)]
 fn teracopy_for(sources: &[PathBuf], dest: &Path) -> Option<PathBuf> {
+    can_hand_over(sources, dest).then(rf_win::teracopy::installed).flatten()
+}
+
+/// Both programs read their lists after the handoff. A browser or an archiver may already have removed its temporary files.
+#[cfg(windows)]
+pub(crate) fn can_hand_over(sources: &[PathBuf], dest: &Path) -> bool {
     // (TEMP can be written short or long, see `hold_archiver_drop`)
     let temp = std::env::temp_dir();
     let long = std::fs::canonicalize(&temp).map_or_else(|_| temp.clone(), |c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")));
     if !rf_win::teracopy::takes(sources, dest) || sources.iter().any(|s| s.starts_with(&temp) || s.starts_with(&long)) {
-        return None;
+        return false;
     }
     // (inside an archive; the disk is asked only when a name looks like one: a drive that sleeps would hold the menu up)
     if crate::archive_view::dropped_from_inside(sources) || crate::archive_view::is_browsable_path_by_name(dest) && !dest.is_dir() {
-        return None;
+        return false;
     }
-    rf_win::teracopy::installed()
+    true
 }
 
 /// Gives the drop to TeraCopy, which shows its progress and its questions itself. `after` hears of no items: what TeraCopy has done
@@ -15700,7 +15704,7 @@ pub(crate) fn transfer_dropped(
     let (sources, held) = hold_archiver_drop(sources, &std::env::temp_dir());
     let held = held.or(staged);
     let count = sources.len();
-    crate::status_center::transfer_then(cx, kind, sources, dest, move |arrived, cx| {
+    crate::status_center::transfer_user(cx, None, kind, sources, dest, move |arrived, cx| {
         // what was kept for the transfer goes once every item has arrived (a Discord report, 2026-12-01: 20.7 GB of a game's
         // extracted files stayed in TEMP after they had been copied to another drive). A transfer that did not finish leaves them
         // for a day (`sweep_old_drops`): the archiver's own copy is gone by then.
@@ -15775,7 +15779,7 @@ fn staged_drop_dir(sources: &[PathBuf], temp: &Path) -> Option<PathBuf> {
 }
 
 /// The folder under TEMP where drops from archivers are kept (see [`hold_archiver_drop`]).
-fn drops_dir(temp: &Path) -> PathBuf {
+pub(crate) fn drops_dir(temp: &Path) -> PathBuf {
     temp.join("rustyfiles-drops")
 }
 

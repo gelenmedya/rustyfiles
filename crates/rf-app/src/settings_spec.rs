@@ -662,6 +662,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("spring_folders", Some(FilesCopy), Top),
     p("paste_image_format", Some(FilesCopy), Top),
     p("short_shortcut_names", Some(FilesCopy), Top),
+    p("copy_program", Some(FilesCopy), Top),
     p("fast_file_ops", Some(FilesCopy), Top),
     p("copy_disk_kinds", Some(FilesCopy), Child),
     p("wsl_drop_zone", Some(FilesCopy), Child),
@@ -1540,6 +1541,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("teracopy_in_drop_menu", "Sağ tuşla sürükleme menüsünde TeraCopy", Shown::Switch),
     ("copy_speed_limit", "Kopyalama hız sınırı", Shown::Name),
     ("copy_verify", "Kopyaları doğrula", Shown::Name),
+    ("copy_program", "Yapıştırırken ve sürüklerken kullanılacak program", Shown::Name),
     ("fast_file_ops", "Hızlı dosya işlemleri", Shown::Switch),
     ("plain_drag", "Sürükleyip bırakınca", Shown::Name),
     ("short_shortcut_names", "Yeni kısayollara kısa ad", Shown::Switch),
@@ -2006,6 +2008,11 @@ fn said(field: &str, s: &Settings) -> Option<String> {
         "last_tab_close" => match s.last_tab_close {
             LastTabClose::Window => t!("Pencereyi kapat").to_string(),
             LastTabClose::Home => t!("Ana sayfaya dön").to_string(),
+        },
+        "copy_program" => match s.copy_program {
+            crate::settings::CopyProgram::Default => t!("Varsayılan ayarları kullan").to_string(),
+            crate::settings::CopyProgram::Fiu => "Fiu".to_string(),
+            crate::settings::CopyProgram::TeraCopy => "TeraCopy".to_string(),
         },
         "plain_drag" => match s.plain_drag {
             PlainDrag::Auto => t!("Windows gibi: aynı sürücüde taşı, başka sürücüye kopyala").to_string(),
