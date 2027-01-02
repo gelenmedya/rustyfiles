@@ -146,20 +146,29 @@ pub fn search(
     let (dirs, entries, skipped) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
     let (tx, rx) = channel::<Vec<SearchHit>>();
 
-    // as many threads as the Windows walk takes
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("rf-search-{i}"))
-        .start_handler(|_| {
-            // a little below the interface's priority, as on Windows (THREAD_PRIORITY_BELOW_NORMAL): on Linux the nice value
-            // is the calling thread's own
-            // SAFETY: plain system call on the current thread, no pointers
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
-            }
+    // as many threads as the Windows walk takes, built once and shared by every search:
+    // starting four to eight threads was fixed cost before the first result of each search.
+    // Two searches at once share the pool instead of each taking its own threads.
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL
+        .get_or_init(|| {
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("rf-search-{i}"))
+                .start_handler(|_| {
+                    // a little below the interface's priority, as on Windows (THREAD_PRIORITY_BELOW_NORMAL): on Linux the nice value
+                    // is the calling thread's own
+                    // SAFETY: plain system call on the current thread, no pointers
+                    unsafe {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+                    }
+                })
+                .build()
+                .ok()
         })
-        .build()?;
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("the search threads could not be started"))?;
 
     let shared = Shared {
         matcher: &matcher,
