@@ -102,6 +102,13 @@ impl Default for LookSettings {
 
 impl Global for LookSettings {}
 
+enum LoadOutcome {
+    Loaded(LookSettings),
+    Missing,
+    TransientIo(std::io::Error),
+    ParseError(toml::de::Error),
+}
+
 pub fn path() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("directlook.toml"))
 }
@@ -115,35 +122,46 @@ impl LookSettings {
     }
 
     pub fn load() -> LookSettings {
-        let Some(p) = path() else { return LookSettings::default() };
-        let mut s = LookSettings::load_from(&p);
+        path().as_deref().and_then(Self::read).unwrap_or_default()
+    }
+
+    // A preview can use defaults after a read failure. Saving them would lose the other settings.
+    fn read(p: &Path) -> Option<Self> {
+        let mut s = match Self::load_from(p) {
+            LoadOutcome::Loaded(s) => s,
+            LoadOutcome::Missing => return Some(Self::default()),
+            LoadOutcome::TransientIo(e) => {
+                log::warn!("DirectLook could not read {} and left it unchanged: {e}", p.display());
+                return None;
+            }
+            LoadOutcome::ParseError(e) => {
+                log::error!("DirectLook left {} unchanged. Correct the TOML before saving settings: {e}", p.display());
+                return None;
+            }
+        };
         // Keep on top is off by default now, as Quick Look on the Mac goes behind when another app comes forward. A file from before had it on by default for everyone: it is turned off once; turned on
         // again after that, it stays on.
         if !s.look_topmost_settled {
             s.look_topmost = false;
             s.look_topmost_settled = true;
-            if p.exists() {
-                // (a settings file that cannot be written is logged by `save_to`; the settings in memory are right either way)
-                let _ = s.save_to(&p);
-            }
+            let _ = s.save_to(p);
         }
-        s
+        Some(s)
     }
 
-    pub fn load_from(p: &Path) -> LookSettings {
+    fn load_from(p: &Path) -> LoadOutcome {
         match rf_core::read_config(p) {
-            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                log::warn!("directlook.toml: {e}");
-                LookSettings::default()
-            }),
-            Err(_) => LookSettings::default(),
+            Ok(text) => toml::from_str(&text).map_or_else(LoadOutcome::ParseError, LoadOutcome::Loaded),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => LoadOutcome::Missing,
+            Err(e) => LoadOutcome::TransientIo(e),
         }
     }
 
-    pub fn save(&self) {
-        if let Some(p) = path() {
-            let _ = self.save_to(&p);
-        }
+    fn update_file(p: &Path, f: impl FnOnce(&mut Self)) -> Option<(Self, std::io::Result<()>)> {
+        let mut s = Self::read(p)?;
+        f(&mut s);
+        let result = s.save_to(p);
+        Some((s, result))
     }
 
     /// Yaz-sonra-yeniden-adlandır (yarım dosya kalmaz). A failure is logged with the file and given back (issue 1857: a portable copy
@@ -173,12 +191,17 @@ impl LookSettings {
 /// Ayarı değiştirir: diskteki güncel hâli okunur (öteki süreç de yazmış olabilir), değişiklik
 /// uygulanır, kaydedilir; bu süreçteki kopya güncellenir.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut LookSettings)) {
-    let one = CHANGING.lock();
-    let mut s = LookSettings::load();
-    f(&mut s);
-    let failed = path().and_then(|p| s.save_to(&p).err().map(|e| (p, e)));
-    drop(one);
-    cx.set_global(s);
+    let failed = if let Some(p) = path() {
+        let one = CHANGING.lock();
+        let Some((s, saved)) = LookSettings::update_file(&p, f) else { return };
+        drop(one);
+        cx.set_global(s);
+        saved.err().map(|e| (p, e))
+    } else {
+        get(cx);
+        f(cx.global_mut::<LookSettings>());
+        None
+    };
     cx.refresh_windows();
     // (the page reads the file again, so a change that was not written seems to do nothing: say why)
     if let Some((p, e)) = failed {
@@ -215,10 +238,9 @@ static CHANGING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 pub fn save_volume_now() {
     let _one = CHANGING.lock();
     let Some(volume) = UNSAVED_VOLUME.lock().take() else { return };
-    let mut s = LookSettings::load();
-    s.look_volume = volume;
-    // (a failure is logged by `save_to`)
-    s.save();
+    if let Some(p) = path() {
+        let _ = LookSettings::update_file(&p, |s| s.look_volume = volume);
+    }
 }
 
 /// Bu süreçteki kopya (yoksa diskten okunur).
@@ -231,7 +253,7 @@ pub fn get(cx: &mut App) -> &LookSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::LookSettings;
+    use super::{LoadOutcome, LookSettings};
 
     #[test]
     fn defaults_follow_quicklook() {
@@ -251,13 +273,53 @@ mod tests {
         s.look_topmost = false;
         s.look_volume = 0.5;
         s.save_to(&p).unwrap();
-        assert_eq!(LookSettings::load_from(&p), s);
+        assert_eq!(LookSettings::read(&p), Some(s));
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
-        let l = LookSettings::load_from(&p);
+        let l = LookSettings::read(&p).unwrap();
         assert!(!l.look_topmost && l.look_transition);
         // dosya yok: varsayılan
-        assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
+        assert!(matches!(LookSettings::load_from(&dir.join("yok.toml")), LoadOutcome::Missing));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_volume_change_creates_the_file_with_the_other_defaults() {
+        let p = std::env::temp_dir().join(format!("rf-look-new-{}.toml", std::process::id()));
+        assert!(matches!(LookSettings::load_from(&p), LoadOutcome::Missing));
+        LookSettings::update_file(&p, |s| s.look_volume = 0.25).unwrap().1.unwrap();
+        assert_eq!(LookSettings::read(&p), Some(LookSettings { look_volume: 0.25, ..LookSettings::default() }));
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn a_volume_change_leaves_broken_toml_intact() {
+        let p = std::env::temp_dir().join(format!("rf-look-broken-{}.toml", std::process::id()));
+        let text = "look_loop = true\nlook_volume = [";
+        std::fs::write(&p, text).unwrap();
+        assert!(matches!(LookSettings::load_from(&p), LoadOutcome::ParseError(_)));
+        assert!(LookSettings::update_file(&p, |s| s.look_volume = 0.5).is_none());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_change_leaves_a_locked_file_intact_and_works_after_unlocking() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("rf-look-locked-{}.toml", std::process::id()));
+        let text = "look_loop = true\n";
+        std::fs::write(&p, text).unwrap();
+        // Allow replacement but deny reads, so a failed rename cannot hide a bad save.
+        let lock = std::fs::File::options().read(true).share_mode(4).open(&p).unwrap();
+        assert!(matches!(LookSettings::load_from(&p), LoadOutcome::TransientIo(_)));
+        assert!(LookSettings::update_file(&p, |s| s.look_volume = 0.5).is_none());
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        LookSettings::update_file(&p, |s| s.look_volume = 0.5).unwrap().1.unwrap();
+        let saved = LookSettings::read(&p).unwrap();
+        assert!(saved.look_loop);
+        assert_eq!(saved.look_volume, 0.5);
+        std::fs::remove_file(p).unwrap();
     }
 }
