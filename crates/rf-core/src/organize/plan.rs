@@ -352,7 +352,40 @@ pub fn plan(rules: &[Rule], facts: &[FileFact], ctx: &PlanContext) -> Plan {
             continue;
         }
         let parent = parent_slice(&src_norm);
-        let Some((ui, u)) = usable.iter().enumerate().find(|(_, u)| covers(u, &rules[u.idx], &parent) && rules[u.idx].matches(f, ctx.now_ms)) else { continue };
+        // only rules of this folder, or of a folder above it with subfolders on, can cover
+        // the file: with many rules those are looked up by root instead of scanning every
+        // rule. Rule order is the meaning, so candidates are tried in their original order.
+        let found = if usable.len() <= 16 {
+            usable.iter().enumerate().find(|(_, u)| covers(u, &rules[u.idx], &parent) && rules[u.idx].matches(f, ctx.now_ms))
+        } else {
+            let mut candidates: Vec<usize> = Vec::new();
+            if let Some(here) = by_root.get(parent) {
+                candidates.extend_from_slice(here);
+            }
+            for (at, _) in parent.match_indices(['\\', '/']) {
+                if at == 0 {
+                    continue;
+                }
+                if let Some(above) = by_root.get(&parent[..at]) {
+                    candidates.extend(above.iter().copied().filter(|&i| rules[usable[i].idx].subfolders));
+                }
+            }
+            if parent.starts_with('/') {
+                if let Some(above) = by_root.get("/") {
+                    candidates.extend(above.iter().copied().filter(|&i| rules[usable[i].idx].subfolders));
+                }
+            }
+            // a drive root keeps its separator in the root key
+            if parent.len() > 3 {
+                if let Some(above) = by_root.get(&parent[..3]) {
+                    candidates.extend(above.iter().copied().filter(|&i| rules[usable[i].idx].subfolders));
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            candidates.iter().map(|&i| (i, &usable[i])).find(|(_, u)| covers(u, &rules[u.idx], &parent) && rules[u.idx].matches(f, ctx.now_ms))
+        };
+        let Some((ui, u)) = found else { continue };
         let rule = &rules[u.idx];
         if let (Some(target), Some(root)) = (&f.link_target, &u.dest_root_norm)
             && is_inside(&norm(target), root)
