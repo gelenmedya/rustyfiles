@@ -755,6 +755,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Sekme sütununu aç", "Open the tabs column"),
     ("Sekmeler, tarayıcılardaki dikey sekmeler gibi pencerenin solunda bir sütunda durur; üstte bir şeritte değil.", "The tabs stand in a column down the left of the window instead of a strip across the top, as in browsers."),
     ("Önizlemede dosya bilgileri", "File details in the preview"),
+    ("Önizlemede hash düğmesi", "Hash button in the preview"),
+    ("Dosya bilgilerinin altında “Hash hesapla” düğmesini gösterir. Hash değerleri dosyanın Özellikler penceresinde her zaman bulunur", "Shows the “Calculate hash” button under the file's details. A file's hashes are always in its Properties window"),
     ("Önizleme histogramı", "Preview histogram"),
     ("RGB · Dosyadan önizleme", "RGB · File preview"),
     ("RGB · Gömülü önizleme", "RGB · Embedded preview"),

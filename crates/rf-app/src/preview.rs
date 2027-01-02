@@ -3329,8 +3329,9 @@ impl Preview {
                     .on_click(cx.listener(move |this, _, _, cx| this.start_folder_size(path2.clone(), cx)))
                     .into_any_element()
             })
-        } else if rf_win::sftp::is_sftp(&path) {
-            // (no hashes for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379)
+        } else if rf_win::sftp::is_sftp(&path) || !cx.global::<crate::settings::Settings>().preview_hash_button {
+            // (no hashes for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379; or the button is
+            // switched off in Settings, discussion 5115)
             None
         } else {
             let path2 = path.clone();

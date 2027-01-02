@@ -6052,6 +6052,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::Hash,
+        t!("Önizlemede hash düğmesi"),
+        Some(t!("Dosya bilgilerinin altında “Hash hesapla” düğmesini gösterir. Hash değerleri dosyanın Özellikler penceresinde her zaman bulunur")),
+        sw("preview-hash-button", p, s.preview_hash_button, |s, v| s.preview_hash_button = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::FileImage,
         t!("Önizleme histogramı"),
         Some(t!("Sağdaki bölmede önizleme piksellerinin RGB dağılımını gösterir")),
