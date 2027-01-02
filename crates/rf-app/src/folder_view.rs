@@ -3152,6 +3152,7 @@ pub struct FolderView {
     col_scroll: ScrollHandle,
     /// The columns strip is to show its last column at the next frame its width is known (see `render_columns`).
     col_reveal: bool,
+    col_max: u8,
     /// The list width the strip was last revealed for.
     col_view_w: Pixels,
     col_key: Option<(PathBuf, Option<PathBuf>)>,
@@ -3705,6 +3706,7 @@ impl FolderView {
             size_walk_only: Default::default(),
             col_scroll: ScrollHandle::new(),
             col_reveal: false,
+            col_max: 0,
             col_view_w: px(0.),
             col_key: None,
             col_start: ColumnsStart::default(),
@@ -4429,12 +4431,24 @@ impl FolderView {
         self.entries.iter().take(LIST_MEASURE_MOST).map(sync_width).find(|&w| w > 0.).unwrap_or(0.)
     }
 
-    fn active_column_width(&self) -> Pixels {
-        self.current_dir().as_deref().map_or(COL_W, |dir| self.side_width(dir))
+    /// Default width of a column in Column View. When `max_columns > 0` (issue 6518) and the viewport width is known,
+    /// divides the viewport evenly into `max_columns` full columns (at least 140 px each) so no partial column clips at the edge.
+    fn column_base_width(content_width: Pixels, max_columns: u8) -> Pixels {
+        if max_columns > 0 && content_width > px(0.) {
+            (content_width / f32::from(max_columns)).max(px(140.))
+        } else {
+            COL_W
+        }
     }
 
-    fn side_width(&self, dir: &Path) -> Pixels {
-        self.folder_widths.get(dir).copied().unwrap_or(COL_W)
+    fn active_column_width(&self, cx: &App) -> Pixels {
+        let base = Self::column_base_width(self.content_width, cx.global::<crate::settings::Settings>().column_view_max_columns);
+        self.current_dir().as_deref().map_or(base, |dir| self.side_width(dir, cx))
+    }
+
+    fn side_width(&self, dir: &Path, cx: &App) -> Pixels {
+        let base = Self::column_base_width(self.content_width, cx.global::<crate::settings::Settings>().column_view_max_columns);
+        self.folder_widths.get(dir).copied().unwrap_or(base)
     }
 
     fn fit_folder_column(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -4528,13 +4542,18 @@ impl FolderView {
         // and whenever the list's width changes (`content_width`, measured every frame; a change draws again). `scroll_to_item` was
         // used: it waited for a frame an idle window never drew, and nothing followed a resize, so a narrow window showed the current
         // column off to the right; the wheel hid that by scrolling the strip sideways until issue 560 stopped it.
+        let max_cols = cx.global::<crate::settings::Settings>().column_view_max_columns;
+        if self.col_max != max_cols {
+            self.col_max = max_cols;
+            self.col_reveal = true;
+        }
         if self.col_view_w != self.content_width {
             self.col_view_w = self.content_width;
             self.col_reveal = true;
         }
         if std::mem::take(&mut self.col_reveal) {
-            let total = ancestors.iter().fold(self.active_column_width(), |w, (d, _)| w + self.side_width(d))
-                + next_dir.as_deref().map_or(px(0.), |d| self.side_width(d));
+            let total = ancestors.iter().fold(self.active_column_width(cx), |w, (d, _)| w + self.side_width(d, cx))
+                + next_dir.as_deref().map_or(px(0.), |d| self.side_width(d, cx));
             let over = (total - self.content_width).max(px(0.));
             self.col_scroll.set_offset(point(-over, px(0.)));
         }
@@ -4547,7 +4566,7 @@ impl FolderView {
         strip.style().restrict_scroll_to_axis = Some(true);
         let current_index = ancestors.len();
         for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
-            let width = self.side_width(&dir);
+            let width = self.side_width(&dir, cx);
             let list = self.column_cache.get(&dir).cloned();
             let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             // Bring the highlighted child into view once its listing is loaded.
@@ -4564,13 +4583,13 @@ impl FolderView {
         let count = self.visible.len();
         // (the folder just opened was a side column: its rows stay until the list has its own, issue 6507)
         let until_read = self.rows_until_read().zip(cur.clone()).map(|(rows, dir)| {
-            let width = self.active_column_width();
+            let width = self.active_column_width(cx);
             let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             static_column("col-next".into(), dir, Some(rows), false, width, None, Some(handle), p, entity.clone()).into_any_element()
         });
         strip = strip.child(if let Some(column) = until_read { column } else {
             div()
-                .w(self.active_column_width() - if cur.is_some() { DIVIDER_W } else { px(0.) })
+                .w(self.active_column_width(cx) - if cur.is_some() { DIVIDER_W } else { px(0.) })
                 .flex_shrink_0()
                 .h_full()
                 .border_r_1()
@@ -4590,10 +4609,10 @@ impl FolderView {
                 .into_any_element()
         });
         if let Some(dir) = cur {
-            strip = strip.child(self.folder_divider(dir, self.active_column_width(), current_index, p, cx));
+            strip = strip.child(self.folder_divider(dir, self.active_column_width(cx), current_index, p, cx));
         }
         if let Some(nd) = next_dir {
-            let width = self.side_width(&nd);
+            let width = self.side_width(&nd, cx);
             let list = self.column_cache.get(&nd).cloned();
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
@@ -10695,7 +10714,7 @@ impl FolderView {
                 // the current column's rows (28 px under 4 px of padding), while the band touches that column (issue 263: it
                 // was drawn over the first column and selected nothing)
                 let (pad, h) = (4.0, 28.0);
-                if y1 < pad || x1 < 0.0 || x0 > f32::from(self.active_column_width()) {
+                if y1 < pad || x1 < 0.0 || x0 > f32::from(self.active_column_width(cx)) {
                     return BandKey::Empty;
                 }
                 let first = ((y0 - pad).max(0.0) / h) as usize;
@@ -22303,5 +22322,19 @@ mod adjacent_tests {
         assert!(!prefetchable_picture(&file("a.png", (64 << 20) + 1, 0)));
         assert!(!prefetchable_picture(&file("a.psd", 1, 0)));
         assert!(!prefetchable_picture(&file("a.jpg", 0, 0)));
+    }
+}
+
+#[cfg(test)]
+mod column_max_tests {
+    use super::{COL_W, FolderView, px};
+
+    #[test]
+    fn column_base_width_respects_max_columns_and_min_floor() {
+        assert_eq!(FolderView::column_base_width(px(900.), 0), COL_W);
+        assert_eq!(FolderView::column_base_width(px(0.), 3), COL_W);
+        assert_eq!(FolderView::column_base_width(px(900.), 3), px(300.));
+        assert_eq!(FolderView::column_base_width(px(900.), 4), px(225.));
+        assert_eq!(FolderView::column_base_width(px(300.), 4), px(140.));
     }
 }

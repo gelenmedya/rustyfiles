@@ -6981,6 +6981,25 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Sağda yeni bir sütun ancak bir klasörü seçince açılır. Kapalıyken ilk öğe seçili gelir, ok tuşları hemen oradan sürer.")),
             sw("columns-unselected", p, s.column_view_open_unselected, |s, v| s.column_view_open_unselected = v),
         ),
+        card(
+            p,
+            L::Columns3,
+            t!("Sütun görünümünde en çok görünür sütun"),
+            Some(t!("Seçilen sayı kadar tam sütun pencere genişliğine sığdırılır; önceki sütunlara yatay kaydırmayla ulaşılır.")),
+            dropdown(
+                "columns-max-visible",
+                p,
+                s.column_view_max_columns,
+                vec![
+                    (0u8, t!("Sınırsız").into()),
+                    (2u8, "2".into()),
+                    (3u8, "3".into()),
+                    (4u8, "4".into()),
+                    (5u8, "5".into()),
+                ],
+                |s, v| s.column_view_max_columns = v,
+            ),
+        ),
         // (Discussion 730: Downloads small in one pane, a new archive opened big in the other)
         card(
             p,
