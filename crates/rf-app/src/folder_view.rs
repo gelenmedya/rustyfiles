@@ -1390,10 +1390,24 @@ fn location_fit_width(widest: f32) -> u16 {
     (widest + 16. + 12.).round().clamp(70., 1000.) as u16
 }
 
+/// The age badge's height, text size and width for rows `row_h` high with text of `list_text`: a small box of one width for every age
+/// (as One Commander has it), a few pixels shorter than the row, wide enough for "10 min" with the edge it has on glass. Pure.
+fn age_badge_size(row_h: f32, list_text: f32) -> (f32, f32, f32) {
+    let h = (row_h - 4.).min(22.);
+    let text = list_text.min(h - 4.);
+    (h, text, (text * 4.2).max(56.))
+}
+
 /// The text style of the list's rows, for measuring a text in a mouse press or a command: `window.text_style()` is GPUI's default
 /// outside of a draw, not the font the window is drawn with.
 fn list_text_style(window: &Window, cx: &App) -> gpui::TextStyle {
     gpui::TextStyle { font_family: cx.global::<rf_ui::Theme>().font_family.clone(), ..window.text_style() }
+}
+
+/// The width of a column's heading, outside of a draw as well.
+fn heading_width(label: &str, window: &Window, cx: &App) -> f32 {
+    let run = list_text_style(window, cx).to_run(label.len());
+    f32::from(window.text_system().layout_line(label, px(f32::from(window.rem_size()) * 0.75), &[run], None).width)
 }
 
 /// The marks a Details row draws after the name, inside the Name column.
@@ -1421,6 +1435,16 @@ impl NameMarks {
         .flatten()
         .map(|w| w + gap)
         .sum()
+    }
+}
+
+/// What commit column `i` (message, author, date, hash) shows of a commit.
+fn commit_text(i: usize, c: &rf_win::git::Commit) -> String {
+    match i {
+        0 => c.message.clone(),
+        1 => c.author.clone(),
+        2 => format::datetime(c.time_ms),
+        _ => c.sha.clone(),
     }
 }
 
@@ -2798,6 +2822,8 @@ pub struct FolderView {
     /// What the automatic columns measure in this listing, and what that measurement was made for (`auto_cols.rs`).
     auto_cols: auto_cols::AutoCols,
     auto_cache: Option<auto_cols::Cache>,
+    /// The oldest and the newest modified and created time of this listing.
+    date_spans: auto_cols::DateSpans,
     pub(crate) grid_style: GridStyle,
     content_width: Pixels,
     /// What stood beside the list in the window (the sidebar, the preview pane, the other pane…) when it was drawn last, as the window
@@ -3504,6 +3530,7 @@ impl FolderView {
             col_save_gen: 0,
             auto_cols: Default::default(),
             auto_cache: None,
+            date_spans: Default::default(),
             grid_style: GridStyle::Tiles,
             // the width last measured: a new tab drawn first at a made-up width laid Home's tiles out in other columns for one frame,
             // and they jumped to their size on the next (issue 607)
@@ -12838,7 +12865,7 @@ impl FolderView {
             let c = self.col_prefs(cx);
             let (a, b, g) = (c.widths, c.extra_widths, c.git_widths);
             self.auto_cols
-                .apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width, c.duration_width].map(f32::from))
+                .apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width, c.duration_width].map(f32::from), c.fitted)
         })
     }
 
@@ -13526,33 +13553,79 @@ impl FolderView {
     }
 
     /// Every column fitted at once (discussion 906, "Size all columns to fit", as Explorer's header menu has it): the Name column to
-    /// the longest name, the Location column to the longest folder path, the others to their stock width, which for most of them is
-    /// "as wide as the content" (`auto_cols.rs`).
+    /// the longest name, the Location column to the longest folder path, the others as a double click on their edge does.
     fn fit_all_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.col_live = None;
         self.location_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
         let search = self.is_search();
-        let d = crate::settings::ColumnPrefs::default();
+        let widths: Vec<u16> = (0..=DURATION_COL).map(|ix| self.fitted_width(ix, window, cx)).collect();
         self.update_cols(cx, |c| {
-            c.widths = d.widths;
-            c.extra_widths = d.extra_widths;
-            c.git_widths = d.git_widths;
-            if !search {
-                c.location_width = d.location_width;
+            for (ix, w) in widths.into_iter().enumerate() {
+                Self::store_col_width(c, ix, w);
             }
-            c.modified_age_width = d.modified_age_width;
-            c.duration_width = d.duration_width;
+            c.fitted = 0b1111;
+            if !search {
+                c.location_width = 0;
+            }
         });
+        self.fit_prop_cols(None, window, cx);
         self.fit_name_col(window, cx);
         if search {
             self.fit_location_col(window, cx);
         }
     }
 
-    /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`). The
-    /// Location column is measured from the folder paths shown instead (issue 3738).
+    /// The width to store for the column at `ix` when it is fitted to its content. For the automatic ones it is their stock width, which
+    /// means just that and goes on following the content (`auto_cols.rs`). The age, the duration and the commit columns are not
+    /// automatic: they are measured here, or get their stock width while there is nothing to measure.
+    fn fitted_width(&self, ix: usize, window: &Window, cx: &App) -> u16 {
+        let d = crate::settings::ColumnPrefs::default();
+        match ix {
+            0..=3 => d.widths[ix],
+            4..=6 => d.extra_widths[ix - 4],
+            AGE_COL => {
+                let rem = f32::from(window.rem_size());
+                let (_, _, badge) = age_badge_size(f32::from(self.row_h()), f32::from(crate::settings::list_text_px(window)));
+                let heading = heading_width(t!("Dosya yaşı"), window, cx);
+                // (its heading is the modified date's twin and has the same arrow)
+                auto_cols::room(badge, heading, auto_cols::arrow_room(rem, 0.), 0., rem).clamp(70., 1000.) as u16
+            }
+            DURATION_COL => self.fitted_to(self.known_durations(), t!("Süre"), 0., auto_cols::AIR, window, cx).unwrap_or(d.duration_width),
+            _ => {
+                let i = (ix - 7).min(3);
+                let label = [t!("Son commit mesajı"), t!("Commit yazarı"), t!("Commit tarihi"), t!("Commit kimliği")][i];
+                let mut texts: Vec<Arc<str>> = match &self.git_commits {
+                    Some(m) => self.rows_to_fit().filter_map(|ei| m.get(&*self.entries[ei as usize].name)).map(|c| Arc::from(commit_text(i, c))).collect(),
+                    None => Vec::new(),
+                };
+                // (this width is kept, and what reads "3 h ago" now is a full date in a week)
+                if i == 2 && !texts.is_empty() {
+                    texts.push(Arc::from(format::datetime(auto_cols::PROBE_TIME_MS)));
+                }
+                self.fitted_to(texts, label, 0., auto_cols::AIR, window, cx).unwrap_or(d.git_widths[i])
+            }
+        }
+    }
+
+    /// The width for a column that shows `texts` under the heading `label`, or None without any text. Only the longest are measured,
+    /// as in `fit_name_col`.
+    fn fitted_to(&self, mut texts: Vec<Arc<str>>, label: &str, arrow: f32, air: f32, window: &Window, cx: &App) -> Option<u16> {
+        texts.sort_unstable();
+        texts.dedup();
+        texts.sort_by_cached_key(|t| std::cmp::Reverse(t.chars().count()));
+        let (style, size) = (list_text_style(window, cx), crate::settings::list_text_px(window));
+        let widest = texts
+            .iter()
+            .take(400)
+            .map(|t| f32::from(window.text_system().layout_line(&**t, size, &[style.to_run(t.len())], None).width))
+            .reduce(f32::max)?;
+        Some(auto_cols::room(widest, heading_width(label, window, cx), arrow, air, f32::from(window.rem_size())).clamp(70., 1000.) as u16)
+    }
+
+    /// The column at `ix` is fitted to its content (`fitted_width`). The Location column is measured from the
+    /// folder paths shown instead (issue 3738).
     fn reset_col_width(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.col_drag = None;
         self.col_live = None;
@@ -13569,15 +13642,13 @@ impl FolderView {
             }
             return;
         }
-        let d = crate::settings::ColumnPrefs::default();
-        let stock = match ix {
-            0..=3 => d.widths[ix],
-            4..=6 => d.extra_widths[ix - 4],
-            AGE_COL => d.modified_age_width,
-            DURATION_COL => d.duration_width,
-            _ => d.git_widths[(ix - 7).min(3)],
-        };
-        self.update_cols(cx, |c| Self::store_col_width(c, ix, stock));
+        let width = self.fitted_width(ix, window, cx);
+        self.update_cols(cx, |c| {
+            Self::store_col_width(c, ix, width);
+            if ix < 4 {
+                c.fitted |= 1 << ix;
+            }
+        });
         cx.notify();
     }
 
@@ -13707,11 +13778,8 @@ impl FolderView {
         let h_off = self.h_off;
         let grouped = self.grouped();
         let row_h = self.row_h();
-        // The age badge is a small box of one width for every age (as One Commander has it), a few pixels shorter than the row,
-        // wide enough for "10 min" with the edge it has on glass.
-        let age_badge_h = (f32::from(row_h) - 4.).min(22.);
-        let age_badge_text = px(f32::from(list_text).min(age_badge_h - 4.));
-        let age_badge_w = px((f32::from(age_badge_text) * 4.2).max(56.));
+        let (age_badge_h, age_badge_text, age_badge_w) = age_badge_size(f32::from(row_h), f32::from(list_text));
+        let (age_badge_text, age_badge_w) = (px(age_badge_text), px(age_badge_w));
         let (col_tags, col_git, col_sync) = (vis.tags, vis.git, vis.sync);
         // columns for Windows properties: None (and nothing else below runs) when the user has added none
         let prop_ctx = self.props_row_ctx(cx);
@@ -13835,13 +13903,7 @@ impl FolderView {
             let commit_cells: Vec<(ColKey, AnyElement)> = (0..4)
                 .filter(|&i| vis.commit[i])
                 .map(|i| {
-                    let text: String = match (i, commit) {
-                        (_, None) => String::new(),
-                        (0, Some(c)) => c.message.clone(),
-                        (1, Some(c)) => c.author.clone(),
-                        (2, Some(c)) => format::datetime(c.time_ms),
-                        (_, Some(c)) => c.sha.clone(),
-                    };
+                    let text = commit.map(|c| commit_text(i, c)).unwrap_or_default();
                     let cell = div()
                         .w(px(cw[7 + i]))
                         .flex_shrink_0()

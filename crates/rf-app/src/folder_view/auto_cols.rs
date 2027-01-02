@@ -17,7 +17,9 @@
 //!
 //! WHAT IT COSTS: nothing per frame beyond comparing a key. The widths are measured again when the listing, the language, the date
 //! or size style, the font or the repository's status changes. Dates and sizes are measured from the widest forms their formatters
-//! can give, not from the entries; the type column looks at the extensions of at most [`SCAN`] entries; the tag column asks the tag
+//! can give, not from the entries, so that a date column has one width in every folder; only one fitted by a double click on its edge
+//! ([`AutoCols::tight`]) leaves out the full date where no item shows one. The type column looks at the extensions of at most [`SCAN`]
+//! entries; the tag column asks the tag
 //! store for this folder's own items, and the Git column asks the status which states this folder's items have. A listing arrives in
 //! batches, and each batch used to pay for all of that again: the scan now only looks at the entries that arrived since the last
 //! frame, and a text whose width cannot have changed (a date form, a size form, a heading, a type label, a Git state) is measured
@@ -43,12 +45,8 @@ const EXPLORER_MIN: [f32; 4] = [168., 168., 132., 90.];
 /// because the marks come in after the rows are drawn and the column would grow under the pointer (issue 2198).
 const SYNC_ICONS: f32 = 3.;
 
-/// A cell's and a heading's own padding (`px_2` on both sides).
-const PAD: f32 = 16.;
 /// The air between a column's widest text and the next column. With the two paddings that meet there, 30 px from text to text.
-const AIR: f32 = 14.;
-/// A heading's sort arrow with its gap.
-const ARROW: f32 = 16.;
+pub(super) const AIR: f32 = 14.;
 const NARROWEST: f32 = 56.;
 const WIDEST: f32 = 300.;
 /// How many entries the type column looks at. Past that a rarer, longer type may be cut with an ellipsis; a folder that large is
@@ -57,10 +55,33 @@ const SCAN: usize = 20_000;
 /// How many different extensions are measured one by one.
 const KINDS: usize = 48;
 
-/// The width of an automatic column: for its widest text and for its heading, whichever needs more. `air`: the room towards the
-/// next column (none for a right-aligned column, whose text ends at the column's end). Pure.
-pub(super) fn fit(content: f32, heading: f32, air: f32) -> f32 {
-    ((content + air).max(heading + ARROW) + PAD).ceil().clamp(NARROWEST, WIDEST)
+/// What a heading's sort arrow takes with the gap before it (`gap_2`, which grows with the text size) and, once more than one column
+/// sorts, the `number` beside it. Pure.
+pub(super) fn arrow_room(rem: f32, number: f32) -> f32 {
+    rem * 0.5 + f32::from(icon::XS) + number
+}
+
+/// The room a column needs: for its widest text and for its heading with the `arrow` it can have, whichever is more, and the padding
+/// around them (`px_2` on both sides, one `rem`). `air`: the room towards the next column (none for a right-aligned column, whose
+/// text ends at the column's end). Pure.
+pub(super) fn room(content: f32, heading: f32, arrow: f32, air: f32, rem: f32) -> f32 {
+    ((content + air).max(heading + arrow) + rem).ceil()
+}
+
+/// The width of an automatic column. Pure.
+fn fit(content: f32, heading: f32, arrow: f32, air: f32, rem: f32) -> f32 {
+    room(content, heading, arrow, air, rem).clamp(NARROWEST, WIDEST)
+}
+
+/// `known`, the oldest and the newest of the file times so far, with `times` added (0: a file without one, which shows nothing). Pure.
+fn span(known: Option<(i64, i64)>, times: impl Iterator<Item = i64>) -> Option<(i64, i64)> {
+    times.filter(|&t| t != 0).fold(known, |s, t| Some(s.map_or((t, t), |(a, b): (i64, i64)| (a.min(t), b.max(t)))))
+}
+
+/// Whether a list with these dates shows one in full in the "5 min ago" style: one a week old or in the future
+/// (`format::datetime`). A list without any is as wide as for a full date. Pure.
+fn full_dates(span: Option<(i64, i64)>, now: i64) -> bool {
+    span.is_none_or(|(oldest, newest)| now - oldest >= 7 * DAY || newest > now)
 }
 
 /// The width of the sync column: for its icons or for its heading, whichever needs more. The heading decides in most languages, so
@@ -88,15 +109,19 @@ pub(super) fn kept(ix: usize, width: f32) -> u16 {
 pub(super) struct AutoCols {
     /// The measured width per column (`None`: not measured, the stored width holds).
     pub w: [Option<f32>; 7],
+    /// The first four for a column fitted by a double click on its edge: without the Explorer look's minimum, and a date column without
+    /// the room for a full date where the listing shows none.
+    pub tight: [Option<f32>; 4],
     /// Some item of this folder has a tag: the tag column has something to show.
     pub tags_any: bool,
 }
 
 impl AutoCols {
-    /// The stored widths with every automatic column at its measured width. Pure.
-    pub(super) fn apply(&self, mut stored: [f32; 13]) -> [f32; 13] {
+    /// The stored widths with every automatic column at its measured width. `fitted`: `ColumnPrefs::fitted`. Pure.
+    pub(super) fn apply(&self, mut stored: [f32; 13], fitted: u8) -> [f32; 13] {
         for ix in 0..STOCK_W.len() {
-            if let (true, Some(w)) = (automatic(ix, stored[ix]), self.w[ix]) {
+            let measured = if ix < self.tight.len() && fitted & (1 << ix) != 0 { self.tight[ix] } else { self.w[ix] };
+            if let (true, Some(w)) = (automatic(ix, stored[ix]), measured) {
                 stored[ix] = w;
             }
         }
@@ -180,7 +205,7 @@ impl Scan {
 /// Fixed timestamp well in the past (2024-12-28 22:58:00 UTC) for the date probe in [`Key`] and the full-date sample.
 /// Keeping it constant lets [`format::datetime`] hit its per-second cache on every frame instead of formatting a fresh
 /// timestamp and evicting cached row dates, and stops [`Key`] from invalidating every minute when the clock ticks.
-const PROBE_TIME_MS: i64 = 1_735_426_680_000;
+pub(super) const PROBE_TIME_MS: i64 = 1_735_426_680_000;
 const DAY: i64 = 86_400_000;
 
 /// What the measurement depends on: it is done again when this changes.
@@ -192,6 +217,10 @@ pub(super) struct Key {
     /// The chosen date style: a past date reads the same in `Application` (relative) and `System` (local), so the style
     /// itself sits in the key for switching between them to measure again.
     date_format: crate::settings::DatePref,
+    /// Whether the modified and the created column show a full date: "5 min ago" needs less room, until a week has passed.
+    full_dates: [bool; 2],
+    /// More than one column sorts: a number stands beside the arrows.
+    many_sorts: bool,
     /// The interface language (a translated text's address: another language is another table).
     language: usize,
     explorer_look: bool,
@@ -203,6 +232,8 @@ pub(super) struct Key {
     git: usize,
     font: SharedString,
     rem: u32,
+    /// The size of the rows' text: with Explorer's measures it does not follow `rem`.
+    text: u32,
     /// This folder's tagged items: how many and which tags (the tag store has no change counter).
     tags: (usize, u64),
 }
@@ -235,14 +266,16 @@ struct StaticKey {
     calc_link: bool,
     font: SharedString,
     rem: u32,
+    text: u32,
     hour: i64,
 }
 
-/// The measured widths of those texts: the widest date form, the widest size form (in no one unit), the seven headings in
+/// The measured widths of those texts: the widest date form, the widest without a full date, the widest size form (in no one unit), the seven headings in
 /// `col_widths` order, and the sort number beside a heading's arrow.
 #[derive(Clone, Copy, Debug)]
 struct Statics {
     date_w: f32,
+    ago_w: f32,
     size_w: f32,
     headings: [f32; 7],
     sort_number: f32,
@@ -277,6 +310,31 @@ fn scan_of<'a>(state: &'a mut Option<ScanState>, entries: &[rf_core::Entry], lis
     let state = state.as_mut().expect("just set");
     let looked = state.scan.extend(entries);
     (&state.scan, looked)
+}
+
+/// The oldest and the newest modified and created time of a listing. Like [`ScanState`], a batch only pays for its own entries.
+#[derive(Debug, Default)]
+pub(super) struct DateSpans {
+    /// The entries generation they were looked up in.
+    generation: Option<u64>,
+    listing: u64,
+    seen: usize,
+    spans: [Option<(i64, i64)>; 2],
+}
+
+impl DateSpans {
+    /// Looks at what came since the last time, or at all of it in another listing. `shell`: as in [`scan_of`].
+    fn look(&mut self, entries: &[rf_core::Entry], generation: u64, listing: u64, shell: bool) {
+        if self.generation == Some(generation) {
+            return;
+        }
+        if shell || self.listing != listing || entries.len() < self.seen {
+            *self = Self { listing, ..Self::default() };
+        }
+        let new = &entries[self.seen..];
+        self.spans = [span(self.spans[0], new.iter().map(|e| e.modified_ms)), span(self.spans[1], new.iter().map(|e| e.created_ms))];
+        (self.generation, self.seen) = (Some(generation), entries.len());
+    }
 }
 
 /// The width of a type label, measured once while the font, size and language stand (the cache is emptied when they change).
@@ -314,6 +372,8 @@ impl FolderView {
     /// Measures the automatic columns when something they depend on changed (see the module's text). Called at the start of a frame
     /// that draws the details list.
     pub(super) fn refresh_auto_cols(&mut self, window: &Window, cx: &App) {
+        let shell = matches!(self.location(), rf_core::Location::Shell { .. });
+        self.date_spans.look(&self.entries, self.entries_gen, self.entries_listing, shell);
         let prefs = cx.global::<crate::settings::Settings>();
         let explorer_look = prefs.windows_file_explorer_theme;
         let date_format = prefs.date_format;
@@ -323,10 +383,15 @@ impl FolderView {
         let store = &cx.global::<crate::tags::Tags>().0;
         let tagged = folder_tagged(store, dir.as_deref(), self.col_prefs(cx).tags);
         let tags_sig = tagged.iter().fold(0u64, |h, t| t.tags.iter().fold(h.rotate_left(7) ^ 0x9E37, |h, id| h.wrapping_mul(31).wrapping_add(u64::from(*id))));
+        let now = chrono::Utc::now().timestamp_millis();
+        let relative = date_format == crate::settings::DatePref::Application;
+        let sm = crate::settings::list_text_px(window);
         let key = Key {
             listing: self.entries_gen,
             probes: probes(),
             date_format,
+            full_dates: self.date_spans.spans.map(|s| !relative || full_dates(s, now)),
+            many_sorts: !self.sort_then.is_empty(),
             language: t!("Boyut").as_ptr() as usize,
             explorer_look,
             size_step: prefs.size_column_unit.step(),
@@ -334,13 +399,14 @@ impl FolderView {
             git: self.git.as_ref().map_or(0, |g| Arc::as_ptr(g) as usize),
             font: style.font_family.clone(),
             rem: rem.to_bits(),
+            text: f32::from(sm).to_bits(),
             tags: (tagged.len(), tags_sig),
         };
         if self.auto_cache.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
         let mut cache = self.auto_cache.take().unwrap_or_else(|| Cache::new(key.clone()));
-        let (sm, xs) = (px(rem * 0.875), px(rem * 0.75));
+        let xs = px(rem * 0.75);
         let font = style.font();
         let ts = window.text_system();
         let width = |s: &str, size: Pixels| -> f32 {
@@ -352,7 +418,6 @@ impl FolderView {
         };
         let widest = |texts: &[String], size: Pixels| texts.iter().map(|s| width(s, size)).fold(0., f32::max);
         let heading = |label: &str| width(label, xs);
-        let now = chrono::Utc::now().timestamp_millis();
 
         // the texts that do not come from the listing, measured once while what they depend on stands
         let static_key = StaticKey {
@@ -363,18 +428,21 @@ impl FolderView {
             calc_link: key.calc_link,
             font: key.font.clone(),
             rem: key.rem,
+            text: key.text,
             hour: now.div_euclid(3_600_000),
         };
         if cache.statics.as_ref().map(|(k, _)| k) != Some(&static_key) {
             // dates: the widest forms the formatter gives in the style that is set (a full date; the longest "… ago" forms)
-            let dates: Vec<String> = [PROBE_TIME_MS, now - 59 * 60_000, now - 23 * 3_600_000, now - 6 * DAY].into_iter().map(format::datetime).collect();
+            let ago: Vec<String> = [now, now - 59 * 60_000, now - 23 * 3_600_000, now - 6 * DAY].into_iter().map(format::datetime).collect();
+            let ago_w = widest(&ago, sm);
             // sizes: four digits, three with a unit, a decimal point; and the "calculate" link of a folder, which is drawn smaller
             let sizes: Vec<String> = match key.size_step {
                 None => [1023, 1023 << 10, 104_752_742, 10_726_932_152, 1023 << 30].iter().map(|b| format::size(*b)).collect(),
                 Some(_) => Vec::new(),
             };
             let statics = Statics {
-                date_w: widest(&dates, sm),
+                date_w: ago_w.max(width(&format::datetime(PROBE_TIME_MS), sm)),
+                ago_w,
                 size_w: widest(&sizes, sm).max(if key.calc_link { width(t!("Boyutu hesapla"), xs) } else { 0. }),
                 headings: [
                     heading(t!("Değiştirme tarihi")),
@@ -395,10 +463,11 @@ impl FolderView {
         }
         let statics = cache.statics.as_ref().expect("just measured").1;
         let (date_w, headings, sort_number) = (statics.date_w, statics.headings, statics.sort_number);
+        // a fitted column has room for a full date only where the listing has one to show: in a folder of this week's files it stood empty
+        let tight_date_w = key.full_dates.map(|full| if full { date_w } else { statics.ago_w });
 
         let Cache { scan: scan_state, labels, step_w, tag_w: tag_cache, git_w: git_cache, .. } = &mut cache;
         // types and the biggest size: what this listing has, looking only at what arrived since the last frame
-        let shell = matches!(self.location(), rf_core::Location::Shell { .. });
         let (scan, _) = scan_of(scan_state, &self.entries, self.entries_listing, shell);
         let mut type_w = 0.;
         for ext in scan.kinds.exts.iter().chain(scan.kinds.longest_more.iter()) {
@@ -424,18 +493,19 @@ impl FolderView {
                 }
             },
         };
-        // tags: the dots (8 px and a gap each) and the first tag's name, while the folder's tags and their names stand
+        // tags: a dot of 8 px and the name of each, with a gap between them all, while the folder's tags and their names stand
         let defs_sig = store.defs.iter().fold(0u64, |h, d| {
             d.name.bytes().fold(h.rotate_left(7) ^ u64::from(d.id), |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)))
         });
         let tag_w = match tag_cache {
             Some((d, n, sig, defs, w)) if d.as_deref() == dir.as_deref() && *n == tagged.len() && *sig == tags_sig && *defs == defs_sig => *w,
             _ => {
+                let gap = rem * 0.25;
                 let w = tagged
                     .iter()
                     .map(|t| {
-                        let name = t.tags.first().and_then(|id| store.def(*id)).map(|d| width(&crate::i18n::td(&d.name), sm)).unwrap_or(0.);
-                        t.tags.len() as f32 * 12. + name
+                        let each: f32 = t.tags.iter().filter_map(|id| store.def(*id)).map(|d| 8. + gap + width(&crate::i18n::td(&d.name), sm) + gap).sum();
+                        (each - gap).max(0.)
                     })
                     .fold(0., f32::max);
                 *tag_cache = Some((dir.clone(), tagged.len(), tags_sig, defs_sig, w));
@@ -456,17 +526,26 @@ impl FolderView {
         };
         let tags_any = dir.is_none() || !tagged.is_empty();
 
-        let fit_explorer = |width: f32, minimum: f32| if explorer_look { width.max(minimum) } else { width };
+        let arrow = arrow_room(rem, if key.many_sorts { sort_number } else { 0. });
+        let fit = |content: f32, heading: f32, air: f32| fit(content, heading, arrow, air, rem);
+        let tight = [
+            Some(fit(tight_date_w[0], headings[0], AIR)),
+            Some(fit(tight_date_w[1], headings[1], AIR)),
+            (!types_empty).then(|| fit(type_w, headings[2], AIR)),
+            Some(fit(size_w, headings[3], 0.)),
+        ];
+        let at_least = |ix: usize, w: f32| if explorer_look { w.max(EXPLORER_MIN[ix]) } else { w };
         self.auto_cols = AutoCols {
             w: [
-                Some(fit_explorer(fit(date_w, headings[0], AIR), EXPLORER_MIN[0])),
-                Some(fit_explorer(fit(date_w, headings[1], AIR), EXPLORER_MIN[1])),
-                (!types_empty).then(|| fit_explorer(fit(type_w, headings[2], AIR), EXPLORER_MIN[2])),
-                Some(fit_explorer(fit(size_w, headings[3], 0.), EXPLORER_MIN[3])),
+                Some(at_least(0, fit(date_w, headings[0], AIR))),
+                Some(at_least(1, fit(date_w, headings[1], AIR))),
+                tight[2].map(|w| at_least(2, w)),
+                tight[3].map(|w| at_least(3, w)),
                 (!tagged.is_empty()).then(|| fit(tag_w, headings[4], AIR)),
                 (key.git != 0).then(|| fit(git_w, headings[5], AIR)),
                 Some(fit_sync(headings[6], sort_number, rem)),
             ],
+            tight,
             // (a place that is not a folder, and a search, keep the column as it was: its items are not "this folder's")
             tags_any,
         };
@@ -479,13 +558,15 @@ impl FolderView {
 mod tests {
     use std::sync::Arc;
 
-    use super::{AIR, ARROW, AutoCols, KINDS, Key, Kinds, NARROWEST, PAD, PROBE_TIME_MS, STOCK_W, Scan, WIDEST, automatic, fit, fit_sync, folder_tagged, kept, kinds, probes, scan_of};
+    use super::{AIR, AutoCols, DAY, DateSpans, KINDS, Key, Kinds, NARROWEST, PROBE_TIME_MS, STOCK_W, Scan, WIDEST, arrow_room, automatic, fit, fit_sync, folder_tagged, full_dates, kept, kinds, probes, scan_of, span};
 
     fn sample_key(date_format: crate::settings::DatePref) -> Key {
         Key {
             listing: 1,
             probes: probes(),
             date_format,
+            full_dates: [true; 2],
+            many_sorts: false,
             language: 0,
             explorer_look: false,
             size_step: None,
@@ -493,6 +574,7 @@ mod tests {
             git: 0,
             font: gpui::SharedString::from("Segoe UI"),
             rem: 16.0f32.to_bits(),
+            text: 14.0f32.to_bits(),
             tags: (0, 0),
         }
     }
@@ -507,15 +589,30 @@ mod tests {
     #[test]
     fn a_column_is_as_wide_as_its_text_or_its_heading() {
         // a date of 105 px under a heading of 96: the text decides, with the air and the padding
-        assert_eq!(fit(105., 96., AIR), 105. + AIR + PAD);
+        let arrow = arrow_room(16., 0.);
+        assert_eq!(arrow, 8. + 12.);
+        assert_eq!(fit(105., 80., arrow, AIR, 16.), 105. + AIR + 16.);
         // a type of 40 px ("Dosya") under a wide heading: the heading and its arrow decide
-        assert_eq!(fit(40., 90., AIR), 90. + ARROW + PAD);
+        assert_eq!(fit(40., 90., arrow, AIR, 16.), 90. + arrow + 16.);
         // the right-aligned size has no air of its own
-        assert_eq!(fit(62., 34., 0.), 62. + PAD);
+        assert_eq!(fit(62., 34., arrow, 0., 16.), 62. + 16.);
         // nothing to show: the narrowest; a text beyond all reason: the widest
-        assert_eq!(fit(0., 0., AIR), NARROWEST);
-        assert_eq!(fit(900., 40., AIR), WIDEST);
-        assert_eq!(fit(100.2, 0., AIR), (100.2f32 + AIR + PAD).ceil(), "whole pixels");
+        assert_eq!(fit(0., 0., arrow, AIR, 16.), NARROWEST);
+        assert_eq!(fit(900., 40., arrow, AIR, 16.), WIDEST);
+        assert_eq!(fit(100.2, 0., arrow, AIR, 16.), (100.2f32 + AIR + 16.).ceil(), "whole pixels");
+        // the largest text size: the padding is 20 and the gap before the arrow 10
+        assert_eq!(fit(40., 90., arrow_room(20., 0.), AIR, 20.), 90. + 10. + 12. + 20.);
+    }
+
+    #[test]
+    fn a_folder_of_this_weeks_files_needs_no_room_for_a_full_date() {
+        let now = 1_790_000_000_000;
+        let full = |times: &[i64]| full_dates(span(None, times.iter().copied()), now);
+        assert!(!full(&[now - 5 * 60_000, now - 6 * DAY]), "all of them read \"… ago\"");
+        assert!(full(&[now - 5 * 60_000, now - 7 * DAY]), "a week old: written in full");
+        assert!(full(&[now - 5 * 60_000, now + DAY]), "so is a date in the future");
+        assert!(!full(&[0, now - DAY]), "a file without a date shows none");
+        assert!(full(&[]) && full(&[0]), "nothing to go by");
     }
 
     /// Issue 2198: at a larger text size, or with a second sort column, the heading was cut ("Sync sta…").
@@ -532,14 +629,16 @@ mod tests {
 
     #[test]
     fn a_dragged_column_keeps_its_width_and_only_the_stock_width_is_automatic() {
-        let auto = AutoCols { w: [Some(135.), Some(135.), Some(112.), Some(98.), Some(90.), Some(110.), Some(77.)], tags_any: true };
+        let auto = AutoCols { w: [Some(135.), Some(135.), Some(112.), Some(98.), Some(90.), Some(110.), Some(77.)], tight: [Some(100.), Some(101.), None, Some(80.)], tags_any: true };
         let mut stored = [150., 150., 150., 100., 130., 120., 150., 240., 130., 140., 90., 106., 90.];
-        assert_eq!(auto.apply(stored), [135., 135., 112., 98., 90., 110., 77., 240., 130., 140., 90., 106., 90.], "commit, file age and duration columns keep their stored widths");
+        assert_eq!(auto.apply(stored, 0), [135., 135., 112., 98., 90., 110., 77., 240., 130., 140., 90., 106., 90.], "commit, file age and duration columns keep their stored widths");
+        assert_eq!(auto.apply(stored, 0b1001)[..4], [100., 135., 112., 80.], "a fitted one has no minimum");
+        assert_eq!(auto.apply(stored, 0b10)[..2], [135., 101.], "a date column nobody fitted keeps the room for a full date");
         stored[2] = 220.; // the user widened the type column
-        assert_eq!(auto.apply(stored)[2], 220.);
-        assert_eq!(auto.apply(stored)[0], 135., "the others stay automatic");
+        assert_eq!(auto.apply(stored, 0b100)[2], 220.);
+        assert_eq!(auto.apply(stored, 0)[0], 135., "the others stay automatic");
         // nothing measured (no listing yet): the stored widths
-        assert_eq!(AutoCols::default().apply(stored), stored);
+        assert_eq!(AutoCols::default().apply(stored, 0), stored);
     }
 
     #[test]
@@ -698,5 +797,27 @@ mod tests {
         assert_eq!(looked, entries.len());
         let (_, looked) = scan_of(&mut state, &entries, 2, true);
         assert_eq!(looked, entries.len(), "and again on the next frame");
+    }
+
+    #[test]
+    fn the_oldest_and_newest_date_grow_with_the_listing() {
+        use rf_core::{Entry, EntryKind};
+        let file = |modified: i64, created: i64| Entry { modified_ms: modified, created_ms: created, ..Entry::new("a.txt", EntryKind::File, 1, 0, 0, 0) };
+        let mut entries = vec![file(50, 5), file(40, 0)];
+        let mut d = DateSpans::default();
+        d.look(&entries, 1, 1, false);
+        assert_eq!(d.spans, [Some((40, 50)), Some((5, 5))]);
+        // a batch of the same listing widens them
+        entries.extend([file(70, 3), file(0, 9)]);
+        d.look(&entries, 2, 1, false);
+        assert_eq!((d.spans, d.seen), ([Some((40, 70)), Some((3, 9))], 4));
+        // another listing, or a shell folder's items read again, starts from nothing
+        d.look(&entries[..1], 3, 2, false);
+        assert_eq!(d.spans, [Some((50, 50)), Some((5, 5))]);
+        entries[0] = file(60, 6);
+        d.look(&entries[..1], 4, 2, true);
+        assert_eq!(d.spans, [Some((60, 60)), Some((6, 6))]);
+        d.look(&[], 5, 3, false);
+        assert_eq!(d.spans, [None, None]);
     }
 }

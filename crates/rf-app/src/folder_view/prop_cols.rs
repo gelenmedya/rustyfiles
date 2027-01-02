@@ -375,7 +375,7 @@ impl FolderView {
                             .justify_end()
                             .cursor_col_resize()
                             .child(div().w(px(1.)).h_full().bg(p.divider))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.prop_edge_pressed(ix, ev, cx)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.prop_edge_pressed(ix, ev, window, cx)))
                             .on_drag(PropResize(cx.entity_id()), |_, _, _, cx| cx.new(|_| ColumnGhost)),
                     )
                     .into_any_element(),
@@ -397,7 +397,7 @@ impl FolderView {
                 .h_full()
                 .w(px(super::GRIP_W))
                 .cursor_col_resize()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.prop_edge_pressed(ix, ev, cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.prop_edge_pressed(ix, ev, window, cx)))
                 .on_drag(PropResize(cx.entity_id()), |_, _, _, cx| cx.new(|_| ColumnGhost));
             let place = div().h_full().w(px(width)).flex_shrink_0().relative();
             out.push(
@@ -409,17 +409,68 @@ impl FolderView {
         out
     }
 
-    /// A press on the edge of a property column: a drag from here sizes it, a double click gives it its usual width back.
-    fn prop_edge_pressed(&mut self, ix: usize, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+    /// Property columns fitted to the values that have been read and their headings: the one at `only`, or all of them. A column
+    /// without a value yet gets its usual width.
+    pub(super) fn fit_prop_cols(&mut self, only: Option<usize>, window: &Window, cx: &mut Context<Self>) {
+        self.props.drag = None;
+        self.props.live = None;
+        self.props.save_gen += 1;
+        let widths: Vec<(usize, u16)> = self
+            .props_chosen(cx)
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| only.is_none_or(|o| o == *ix))
+            .map(|(ix, col)| {
+                let right = kind_of(&col.name) == PropKind::Number;
+                let texts = self.known_values(&col.name, |c| prop_text(&col.name, c));
+                let arrow = auto_cols::arrow_room(f32::from(window.rem_size()), 0.);
+                let air = if right { 0. } else { auto_cols::AIR };
+                (ix, self.fitted_to(texts, &label_of(&col.name), arrow, air, window, cx).unwrap_or(pc::DEFAULT_WIDTH))
+            })
+            .collect();
+        if widths.is_empty() {
+            return;
+        }
+        self.update_cols(cx, move |cols| {
+            let mut c = ChosenColumns::from_setting(&cols.properties);
+            for (ix, w) in widths {
+                c.set_width(ix, w);
+            }
+            cols.properties = c.to_setting();
+        });
+    }
+
+    /// The texts the Duration column has to show, as far as they have been read.
+    pub(super) fn known_durations(&self) -> Vec<Arc<str>> {
+        self.known_values(DURATION_PROP, |c| duration_clock(c).map(Arc::from))
+    }
+
+    /// The texts of property `name` that have been read for the rows on screen and those around them.
+    fn known_values(&self, name: &str, text: impl Fn(&PropCell) -> Option<Arc<str>>) -> Vec<Arc<str>> {
+        let guard = cache().lock();
+        self.rows_to_fit()
+            .filter_map(|ei| {
+                let e = &self.entries[ei as usize];
+                text(guard.get(&self.path_of(ei)?, e.size, e.modified_ms, name)?)
+            })
+            .collect()
+    }
+
+    /// The entries a column is fitted to: those on screen and some thousands around them, so that a folder of 100 000 does not hold
+    /// the frame (the values of rows far away have not been read anyway).
+    pub(super) fn rows_to_fit(&self) -> impl Iterator<Item = u32> + '_ {
+        const AROUND: usize = 5_000;
+        let (first, last) = self.props.plan_key.map_or((0, 0), |k| (k.0, k.1));
+        let from = first.saturating_sub(AROUND).min(self.visible.len());
+        let to = (last + AROUND).min(self.visible.len()).max(from);
+        self.visible[from..to].iter().copied().filter(|&ei| (ei as usize) < self.entries.len())
+    }
+
+    /// A press on the edge of a property column: a drag from here sizes it, a double click fits it to its values.
+    fn prop_edge_pressed(&mut self, ix: usize, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if ev.click_count >= 2 {
-            // a double click gives the column its usual width back
-            self.props.drag = None;
-            self.update_cols(cx, move |cols| {
-                let mut c = ChosenColumns::from_setting(&cols.properties);
-                c.set_width(ix, pc::DEFAULT_WIDTH);
-                cols.properties = c.to_setting();
-            });
+            self.fit_prop_cols(Some(ix), window, cx);
             return;
         }
         // as the other columns: from the first move the Name column keeps its width (see `render_header`), and then no room is left at
@@ -533,14 +584,7 @@ impl FolderView {
             .iter()
             .map(|(name, width)| {
                 let text: Option<Arc<str>> = match (&path, &guard) {
-                    (Some(path), Some(g)) => g.get(path, e.size, e.modified_ms, name).and_then(|c| {
-                        if &**name == wp::RATING {
-                            // Show Windows' 0-99 rating tiers as five star glyphs instead of a raw number (issue 6058).
-                            pc::rating_cell_stars(c).map(|s| Arc::from(pc::rating_stars_text(s)))
-                        } else {
-                            (!c.text.is_empty()).then(|| c.text.clone())
-                        }
-                    }),
+                    (Some(path), Some(g)) => g.get(path, e.size, e.modified_ms, name).and_then(|c| prop_text(name, c)),
                     _ => None,
                 };
                 let right = &**name != wp::RATING && kind_of(name) == PropKind::Number;
@@ -1303,6 +1347,16 @@ fn visible_hash(visible: &[u32], first: usize, last: usize) -> u64 {
     let end = last.saturating_add(1).min(visible.len());
     visible.get(first.min(end)..end).unwrap_or(&[]).hash(&mut h);
     h.finish()
+}
+
+/// What a cell of property `name` shows; None for nothing.
+fn prop_text(name: &str, cell: &PropCell) -> Option<Arc<str>> {
+    if name == wp::RATING {
+        // Show Windows' 0-99 rating tiers as five star glyphs instead of a raw number (issue 6058).
+        pc::rating_cell_stars(cell).map(|s| Arc::from(pc::rating_stars_text(s)))
+    } else {
+        (!cell.text.is_empty()).then(|| cell.text.clone())
+    }
 }
 
 /// Clock text for the built-in Duration column from a cached `System.Media.Duration` cell:

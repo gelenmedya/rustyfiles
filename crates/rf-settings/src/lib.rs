@@ -1159,6 +1159,10 @@ pub struct ColumnPrefs {
     /// the Type column's width because the two columns stand in the same place in different listings.
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub location_width: u16,
+    /// The columns of `widths` fitted by a double click on their edge, a bit each: in the Explorer look such a column is as wide as
+    /// its content, without the width it has at least there.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub fitted: u8,
     /// This folder chose which columns are on in it from the header menu or the property chooser. It stays false in Settings
     /// and in a folder entry a resize made. The widths and the order stay with the folder and which columns are on follows
     /// Settings until the folder makes that choice itself (issue 4053).
@@ -1176,6 +1180,10 @@ pub fn rem_for(percent: u16) -> f32 {
 }
 
 pub fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+pub fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
@@ -1217,6 +1225,7 @@ impl Default for ColumnPrefs {
             properties: Vec::new(),
             name_width: 0,
             location_width: 0,
+            fitted: 0,
             chosen_in_folder: false,
         }
     }
