@@ -79,6 +79,8 @@ pub(super) struct MonInput {
     /// The bounding rectangle of the three islands' glasses (screen device px): where the unified Dock's glass ends up. `None`
     /// while the islands are not placed.
     pub pill: Option<Rect>,
+    /// "No islands on the one bar": the blurred and the solid bar take the islands' ground over, as merged glass does.
+    pub no_islands: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +167,24 @@ fn backdrop_duration(_style: Style, animations_on: bool) -> u64 {
 fn smooth_alpha(progress: f32, fade_end: f32) -> f32 {
     let t = (progress / fade_end.max(0.001)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The islands' glass under a blurred or a solid bar that takes their ground over ("No islands on the one bar"): the side islands are
+/// wiped away by the bar's edge as it passes, as under merged glass. The middle one, which the bar starts from while it still fades
+/// in, fades out by as much, so its icons never stand on nothing.
+fn islands_give_way(bar_ltrb: [f32; 4], alpha: f32, inp: &MonInput) -> (GlassEffects, GlassEffects, GlassEffects) {
+    let (l, _, r) = pill_wipe_effects(alpha > 0.0, bar_ltrb, inp.radius_px, inp.left_glass.zip(inp.left_win), inp.middle_win, inp.right_glass.zip(inp.right_win), inp.edge);
+    let m = if alpha >= 0.999 {
+        GlassEffects { clip_rect: Some([0.0; 4]), ..Default::default() }
+    } else {
+        GlassEffects { opacity: 1.0 - alpha.clamp(0.0, 1.0), ..Default::default() }
+    };
+    (l, m, r)
+}
+
+/// Nothing of this island's glass is left: an island that paints its own fill (no glass) leaves that out too.
+fn is_away(fx: &GlassEffects) -> bool {
+    fx.clip_rect == Some([0.0; 4])
 }
 
 /// Per-island adaptive tone lock while GPU `Style::Blur` covers that island (issue 1065).
@@ -548,6 +568,8 @@ pub(super) fn refresh(cx: &mut App) {
             let mut r_fx = GlassEffects::default();
             let mut handover = (false, false, false);
             let mut tone_locks = [None; 3];
+            // (the bar as it is drawn now and how opaque it is, where the islands give it their ground)
+            let mut ground: Option<([f32; 4], f32)> = None;
 
             match m.style {
                 Style::MergeBar => {
@@ -619,6 +641,7 @@ pub(super) fn refresh(cx: &mut App) {
                     let (bar_ltrb, radius_px) = morph_rect(start_rect, win_rect, inp.radius_px, 0.0, m.progress);
                     let shape = to_local_shape(bar_ltrb, win_rect);
                     let alpha = smooth_alpha(m.progress, 0.28);
+                    ground = Some((bar_ltrb, alpha));
                     if inp.use_glass {
                         let (lw, mw, rw) = blur_under_weights(bar_ltrb, alpha, inp.left_glass, inp.right_glass, inp.edge);
                         let dark_f = if inp.dark { 1.0 } else { 0.0 };
@@ -662,6 +685,7 @@ pub(super) fn refresh(cx: &mut App) {
                     let (bar_ltrb, radius_px) = morph_rect(start_rect, win_rect, inp.radius_px, 0.0, m.progress);
                     let shape = to_local_shape(bar_ltrb, win_rect);
                     let alpha = smooth_alpha(m.progress, 0.35);
+                    ground = Some((bar_ltrb, alpha));
                     specs.push(Spec {
                         mon: m.mon.0,
                         rect: win_rect,
@@ -677,6 +701,14 @@ pub(super) fn refresh(cx: &mut App) {
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
+            }
+
+            if let Some((bar, alpha)) = ground.filter(|_| inp.no_islands && m.arming_since.is_none()) {
+                let fx = islands_give_way(bar, alpha, &inp);
+                handover = (is_away(&fx.0), is_away(&fx.1), is_away(&fx.2));
+                (l_fx, m_fx, r_fx) = fx;
+                // (what stood on the islands' glass stands on the bar now, and reads against its tone)
+                tone_locks = [Some(inp.dark); 3];
             }
 
             effects.push((m.mon, l_fx, m_fx, r_fx, tone_locks));
@@ -869,7 +901,7 @@ mod tests {
 
     use super::{
         DisarmState, LifecycleAction, MonAnim, MonInput, StopAction, Style, blur_island_tone_lock, hide_immediately,
-        lifecycle_action, reconcile_stop_state, resolve_style_change, should_hide_immediately, smooth_alpha,
+        is_away, islands_give_way, lifecycle_action, reconcile_stop_state, resolve_style_change, should_hide_immediately, smooth_alpha,
         stand_whole_after_fullscreen,
     };
     use crate::dock::host::MonId;
@@ -901,7 +933,31 @@ mod tests {
             middle_hwnd: 200,
             unified: false,
             pill: None,
+            no_islands: false,
         }
+    }
+
+    /// "No islands on the one bar": the middle island fades out exactly as the bar fades in, a side island goes as the bar's edge passes
+    /// it, and under the whole bar none is left.
+    #[test]
+    fn the_islands_give_their_ground_to_the_bar() {
+        let mut inp = sample_input(Style::Blur, true, false);
+        inp.left_glass = Some(Rect::new(13, 1388, 340, 1436));
+        inp.left_win = inp.left_glass;
+        inp.right_glass = Some(Rect::new(2200, 1388, 2547, 1436));
+        inp.right_win = inp.right_glass;
+        // the bar has only begun: the side islands are whole, the middle one is as faint as the bar is solid
+        let (l, m, r) = islands_give_way([880.0, 1380.0, 1680.0, 1440.0], 0.25, &inp);
+        assert!(l.clip_rect.is_none() && r.clip_rect.is_none() && m.clip_rect.is_none());
+        assert!((m.opacity - 0.75).abs() < 1e-6);
+        assert!(!is_away(&l) && !is_away(&m) && !is_away(&r));
+        // half way over the side islands
+        let (l, m, r) = islands_give_way([176.0, 1380.0, 2374.0, 1440.0], 1.0, &inp);
+        assert!(is_away(&m) && !is_away(&l) && !is_away(&r));
+        assert!(l.clip_rect.is_some() && r.clip_rect.is_some(), "cut at the bar's edge");
+        // the whole bar
+        let (l, m, r) = islands_give_way([0.0, 1380.0, 2560.0, 1440.0], 1.0, &inp);
+        assert!(is_away(&l) && is_away(&m) && is_away(&r));
     }
 
     #[test]
