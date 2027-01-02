@@ -11,6 +11,8 @@
 
 pub mod proto;
 #[cfg(windows)]
+mod selection;
+#[cfg(windows)]
 // (in tests the picker is answered in place, see `com::tests`)
 #[cfg_attr(test, allow(dead_code))]
 mod ipc;

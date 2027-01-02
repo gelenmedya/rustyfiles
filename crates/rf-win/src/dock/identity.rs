@@ -311,7 +311,7 @@ fn explicit_aumid_from_info(buf: &[u8], written: u32) -> Option<String> {
 /// The command line a process was started with (ntdll's ProcessCommandLineInformation, 60, there since Windows 8.1). `None` for a
 /// process that cannot be opened, or a Windows that does not know the class. Read for pins that start the same program with other
 /// arguments (`pinargs.rs`, issue 7732); it can hold private things, so it is never kept or logged.
-pub(super) fn command_line_of(pid: u32) -> Option<String> {
+pub(crate) fn command_line_of(pid: u32) -> Option<String> {
     const COMMAND_LINE: u32 = 60;
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

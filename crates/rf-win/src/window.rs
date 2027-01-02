@@ -107,6 +107,8 @@ pub fn mark_file_manager(hwnd: isize) {
     use windows::Win32::UI::WindowsAndMessaging::SetPropW;
     if let Err(e) = unsafe { SetPropW(HWND(hwnd as *mut _), FILE_MANAGER, Some(HANDLE(std::ptr::dangling_mut()))) } {
         log::warn!("could not mark the file manager window for the Dock: {e}");
+    } else {
+        crate::explorer_catch::watch_folder(hwnd);
     }
 }
 
