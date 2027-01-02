@@ -607,7 +607,6 @@ pub(crate) fn veil(popup: AnyWindowHandle) -> AnyElement {
 }
 
 /// A provider can ask its next question after another window has opened a dialog.
-#[cfg(windows)]
 pub(crate) fn active_id(cx: &App) -> Option<EntityId> {
     Some(cx.try_global::<Host>()?.0.as_ref()?.1.entity_id())
 }

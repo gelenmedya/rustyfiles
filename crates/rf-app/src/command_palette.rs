@@ -93,6 +93,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Geri dönüşüm kutusu", "", L::Trash, GoRecycleBin),
         cmd!("Adres çubuğuna git", "Ctrl+L", L::TextCursorInput, FocusAddress),
         cmd!("Ara", "Ctrl+F", L::Search, FocusSearch),
+        cmd!("Ollama ile yapay zekâ destekli arama", "", L::Sparkles, SearchWithOllama),
+        #[cfg(windows)]
+        cmd!("Belgelerde yapay zekâ ile ara", "", L::FileSearch, SearchDocuments),
         cmd!("Bu klasörü filtrele", "Ctrl+Shift+F", L::ListFilter, ToggleFilter),
         cmd!("Gizli öğeleri göster/gizle", "Ctrl+H", L::Eye, ToggleHidden),
         // The View menu's switches can be given keys in Settings (issue 8033).
