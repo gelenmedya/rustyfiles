@@ -24,6 +24,9 @@ use crate::theme::{self, Palette};
 // the sidebar's folder tree (setting `sidebar_tree`): the view and the window's hooks for it
 #[path = "sidebar_tree.rs"]
 pub(crate) mod sidebar_tree;
+// a folder of the sidebar or its tree renamed in its own row
+#[path = "sidebar_rename.rs"]
+mod sidebar_rename;
 // the preview pane under the file list (setting `preview_position` = bottom)
 #[path = "preview_dock.rs"]
 mod preview_dock;
@@ -1111,6 +1114,8 @@ pub struct Workspace {
     bars_in_panes: bool,
     /// The open project's name being typed in the sidebar.
     project_naming: Option<projects_view::ProjectNaming>,
+    /// The folder whose name is being typed in its row of the sidebar.
+    place_rename: Option<sidebar_rename::PlaceRename>,
     parent_backspace: ParentBackspace,
     sidebar_open: bool,
     sidebar_w: f32,
@@ -3996,6 +4001,7 @@ impl Workspace {
             second_filter_input,
             bars_in_panes: false,
             project_naming: None,
+            place_rename: None,
             parent_backspace: ParentBackspace::default(),
             sidebar_open: prefs.sidebar_open,
             compact: None,
@@ -4810,7 +4816,7 @@ impl Workspace {
             FolderEvent::NetworkSharePassword(root, refused) => this.ask_share_password(root.clone(), *refused, emitter.clone(), window, cx),
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
             FolderEvent::PickerText(text) => crate::picker::pasted_text(this, text, window, cx),
-            FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), None, window, cx),
+            FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), None, None, window, cx),
             FolderEvent::NetworkMenu => this.network_menu(window, cx),
             #[cfg(target_os = "linux")]
             FolderEvent::ConnectNetwork(uri, open) => {
@@ -9278,8 +9284,9 @@ impl Workspace {
     }
 
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
-    /// plus open in new tab/window and pin/unpin.
-    fn sidebar_menu(&mut self, path: PathBuf, network_row: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    /// plus open in new tab/window and pin/unpin. `row`: the sidebar's row it was asked for on, which its Rename turns into a box. `network_row`:
+    /// the name of the network location whose row it was.
+    fn sidebar_menu(&mut self, path: PathBuf, row: Option<sidebar_rename::RenameRow>, network_row: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         let shift = unsafe {
             windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
@@ -9291,7 +9298,7 @@ impl Workspace {
             self.address_menu(path, address, window, cx);
             return;
         }
-        self.sidebar_menu_at(path, network_row, shift, window.mouse_position(), window, cx);
+        self.sidebar_menu_at(path, row, network_row, shift, window.mouse_position(), window, cx);
     }
 
     /// The menu of a right click on Network (the sidebar's entry and heading, Home's network heading, the crumb): Open, the Windows
@@ -9383,7 +9390,7 @@ impl Workspace {
     }
 
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
-    fn sidebar_menu_at(&mut self, path: PathBuf, network_row: Option<&str>, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn sidebar_menu_at(&mut self, path: PathBuf, row: Option<sidebar_rename::RenameRow>, network_row: Option<&str>, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon, Sub};
         // Settings › Context menu › "Always the classic Windows menu" holds here as in the file list: the sidebar's items and Home's
         // cards (Quick access, drives) come through this menu and kept opening ours (Discord report, Windows 10 LTSC, 1.3.1). Every
@@ -9682,6 +9689,12 @@ impl Workspace {
                     });
                 }
             };
+            let rename = {
+                let (me, path, from_network) = (me.clone(), path.clone(), network_row.is_some());
+                move |w: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |ws, cx| ws.rename_in_row(path.clone(), row.clone(), from_network, w, cx));
+                }
+            };
             // A network location is a shortcut: Delete takes the shortcut away, as Explorer's does. It was handed on as the address the
             // shortcut points at, and the server was told to delete what it holds (issue 8853). A pinned one keeps the pin's menu.
             #[cfg(windows)]
@@ -9706,7 +9719,7 @@ impl Workspace {
                 Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), crate::archive_view::can_paste(), with(|ws, p, w, cx| {
                     ws.active_tab().clone().update(cx, |v, cx| v.paste_to(p, w, cx))
                 })).keys("Ctrl+V"),
-                Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, with(|ws, p, w, cx| ws.rename_place(p, w, cx))).keys("F2"),
+                Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, rename).keys("F2"),
                 // (not a drive's root: Windows' share sheet takes files and folders, and a drive failed with an error, issue 4320)
                 Quick::new(
                     L::Share2,
@@ -9743,8 +9756,6 @@ impl Workspace {
         crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), own_scan, view, cx);
     }
 
-    /// Renames a folder of the sidebar or the folder tree (its menu's Rename, issue 53): asks the new name, renames it off the
-    /// interface's thread, and keeps what pointed at it (a pin, its tags, a tab inside it) pointing at it.
     /// Delete on a row of the sidebar's Network section: the shortcut goes after a question, the server keeps everything (issue 8853).
     fn remove_network_location(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let places = self.places.downgrade();
@@ -9777,10 +9788,9 @@ impl Workspace {
         );
     }
 
+    /// Renames a folder of the sidebar or the folder tree (its menu's Rename, issue 53) in a dialog that asks the new name: where there
+    /// is no row to type it in (see `sidebar_rename`).
     fn rename_place(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // (a pin on a server is renamed by the server, as F2 in its list does: handed to Windows' rename, an SFTP address was taken
-        // for a web page and Windows answered with its own "a file with the same name" dialog, Discord 2026-12-13)
-        let remote = rf_win::ftp::is_remote(&path);
         let Some(old) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
         let me = cx.entity().downgrade();
         crate::prompt::show(
@@ -9789,74 +9799,17 @@ impl Workspace {
             Some((old.clone(), String::new())),
             vec![
                 crate::prompt::Button::new(t!("Yeniden adlandır"), crate::prompt::Kind::Primary, move |text, window, cx| {
-                    let name = text.unwrap_or_default().trim().to_string();
                     // (as in the list's own rename: tidied when the setting is on, issue 370)
-                    let name = if cx.global::<crate::settings::Settings>().fix_name_characters { rf_core::rename::tidy_name(&name) } else { name };
-                    const INVALID: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
-                    if name.is_empty() || name.contains(INVALID) || name.ends_with('.') {
-                        return Err(t!("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez.").to_string());
+                    let tidy = cx.global::<crate::settings::Settings>().fix_name_characters;
+                    let name = match sidebar_rename::typed_name(&text.unwrap_or_default(), &old, tidy) {
+                        sidebar_rename::Typed::Same => return Ok(()),
+                        sidebar_rename::Typed::Empty | sidebar_rename::Typed::Bad(_) => return Err(sidebar_rename::bad_name().to_string()),
+                        sidebar_rename::Typed::New(name) => name,
+                    };
+                    if sidebar_rename::name_taken(&path, &name) {
+                        return Err(sidebar_rename::taken_name().to_string());
                     }
-                    if name == old {
-                        return Ok(());
-                    }
-                    let to = path.with_file_name(&name);
-                    let case_only = name.to_lowercase() == old.to_lowercase();
-                    if !case_only && std::fs::symlink_metadata(rf_win::wide::exact(&to)).is_ok() {
-                        return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
-                    }
-                    let (from, me) = (path.clone(), me.clone());
-                    let handle = window.window_handle();
-                    cx.spawn(async move |cx| {
-                        // the tabs that let go of the folder below, with where they were
-                        let mut away: Option<Vec<(Entity<FolderView>, PathBuf)>> = None;
-                        let done = loop {
-                            let (item, name) = (from.clone(), name.clone());
-                            let done = cx
-                                .background_spawn(async move {
-                                    if remote {
-                                        rf_win::remote::rename(&item.to_string_lossy(), &name).map(|()| true).map_err(Into::into)
-                                    } else {
-                                        rf_win::fileops::rename(&item, &name)
-                                    }
-                                })
-                                .await;
-                            if !matches!(&done, Err(e) if e.is::<rf_win::fileops::InUse>()) {
-                                break done;
-                            }
-                            // held: by us perhaps (a tab or the tree open in a folder inside it, issue 1236), so ours let go first; then
-                            // it is another program, and the window that names it asks, as for F2 in the list
-                            if away.is_none() {
-                                away = Some(me.update(cx, |ws, cx| ws.tabs_in(&from, cx)).unwrap_or_default());
-                                let _ = cx.update(|cx| release_paths(std::slice::from_ref(&from), cx));
-                            } else if !crate::ops::settle_in_use(vec![from.clone()], t!("Başka bir programda açık olduğu için yeniden adlandırılamıyor."), false, handle, cx).await {
-                                break done;
-                            }
-                        };
-                        let renamed = matches!(done, Ok(true));
-                        if let Err(e) = done {
-                            log::warn!("rename: {e:#}");
-                        }
-                        let _ = cx.update(|cx| {
-                            if renamed {
-                                // (Ctrl+Z renames on this PC: a server's rename is not undone, as F2 in its list)
-                                if !remote {
-                                    crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
-                                }
-                                crate::tags::update(cx, |t| t.moved(&from, &to));
-                                let _ = me.update(cx, |ws, cx| ws.place_renamed(&from, &to, cx));
-                            }
-                            for (tab, was) in away.into_iter().flatten() {
-                                // (only from where `release_paths` sent it: the window that asks can stand for long, and a tab taken
-                                // elsewhere meanwhile stays there)
-                                if tab.read(cx).location().path() != from.parent() {
-                                    continue;
-                                }
-                                let now = if renamed { moved_along(&was, &from, &to) } else { was };
-                                tab.update(cx, |v, cx| v.navigate(Location::Path(now), cx));
-                            }
-                        });
-                    })
-                    .detach();
+                    Self::rename_folder(me.clone(), path.clone(), name, window.window_handle(), cx);
                     Ok(())
                 }),
                 crate::prompt::Button::cancel(),
@@ -9870,6 +9823,71 @@ impl Workspace {
     fn tabs_in(&self, dir: &Path, cx: &App) -> Vec<(Entity<FolderView>, PathBuf)> {
         let views = self.tabs.iter().flat_map(|t| std::iter::once(&t.left).chain(t.right.as_ref()));
         views.filter_map(|v| v.read(cx).location().path().filter(|p| goes_with(p, dir)).map(|p| (v.clone(), p.to_path_buf()))).collect()
+    }
+
+    /// Renames the folder `from` off the interface's thread, and keeps what pointed at it (a pin, its tags, a tab inside it) pointing
+    /// at it. `handle`: the window that asks when another program holds the folder.
+    fn rename_folder(me: WeakEntity<Self>, from: PathBuf, name: String, handle: AnyWindowHandle, cx: &mut App) {
+        // (a pin on a server is renamed by the server, as F2 in its list does: handed to Windows' rename, an SFTP address was taken
+        // for a web page and Windows answered with its own "a file with the same name" dialog, Discord 2026-12-13)
+        let remote = rf_win::ftp::is_remote(&from);
+        let to = from.with_file_name(&name);
+        cx.spawn(async move |cx| {
+            // the tabs that let go of the folder below, with where they were
+            let mut away: Option<Vec<(Entity<FolderView>, PathBuf)>> = None;
+            let done = loop {
+                let (item, name) = (from.clone(), name.clone());
+                let done = cx
+                    .background_spawn(async move {
+                        if remote {
+                            rf_win::remote::rename(&item.to_string_lossy(), &name).map(|()| true).map_err(Into::into)
+                        } else {
+                            rf_win::fileops::rename(&item, &name)
+                        }
+                    })
+                    .await;
+                if !matches!(&done, Err(e) if e.is::<rf_win::fileops::InUse>()) {
+                    break done;
+                }
+                // held: by us perhaps (a tab or the tree open in a folder inside it, issue 1236), so ours let go first; then it is
+                // another program, and the window that names it asks, as for F2 in the list
+                if away.is_none() {
+                    away = Some(me.update(cx, |ws, cx| ws.tabs_in(&from, cx)).unwrap_or_default());
+                    let _ = cx.update(|cx| release_paths(std::slice::from_ref(&from), cx));
+                } else if !crate::ops::settle_in_use(vec![from.clone()], t!("Başka bir programda açık olduğu için yeniden adlandırılamıyor."), false, handle, cx).await {
+                    break done;
+                }
+            };
+            let renamed = matches!(done, Ok(true));
+            if let Err(e) = done {
+                log::warn!("rename: {e:#}");
+            }
+            cx.update(|cx| {
+                if renamed {
+                    // (Ctrl+Z renames on this PC: a server's rename is not undone, as F2 in its list)
+                    if !remote {
+                        crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
+                    }
+                    crate::tags::update(cx, |t| t.moved(&from, &to));
+                }
+                let _ = me.update(cx, |ws, cx| {
+                    if renamed {
+                        ws.place_renamed(&from, &to, cx);
+                    }
+                    ws.row_renamed(&from, renamed, cx);
+                });
+                for (tab, was) in away.into_iter().flatten() {
+                    // (only from where `release_paths` sent it: the window that asks can stand for long, and a tab taken elsewhere
+                    // meanwhile stays there)
+                    if tab.read(cx).location().path() != from.parent() {
+                        continue;
+                    }
+                    let now = if renamed { moved_along(&was, &from, &to) } else { was };
+                    tab.update(cx, |v, cx| v.navigate(Location::Path(now), cx));
+                }
+            })
+        })
+        .detach();
     }
 
     /// After a sidebar folder was renamed: its pin and what is remembered of it follow it, and so does every tab that showed it or a
@@ -11610,7 +11628,7 @@ impl Workspace {
                             MouseButton::Right,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.sidebar_menu(dir.clone(), None, window, cx);
+                                this.sidebar_menu(dir.clone(), None, None, window, cx);
                             }),
                         )
                     })
@@ -11964,6 +11982,9 @@ impl Workspace {
         let pin_label = label.clone();
         let rail_name = self.rail_stays(cx).then(|| SharedString::from(label.clone()));
         let pin_id = id.clone();
+        let menu_row = sidebar_rename::RenameRow::Place(id.clone());
+        let renamed = if rail { None } else { self.place_row_name(&id, target.path(), cx) };
+        let label = sidebar_rename::RowName::label(renamed.as_ref(), label);
         // a USB stick's or a disc's row: "Güvenle çıkar" at its end, as in Explorer's navigation pane
         let eject_letter = if rail || !cx.global::<crate::settings::Settings>().sidebar_eject_button {
             None
@@ -12097,11 +12118,17 @@ impl Workspace {
                     }),
             )
             .child({
-                let text = v_flex()
-                    .overflow_hidden()
-                    // (room for the eject button, which stands over the name's line so the drive's bar keeps its full width)
-                    .child(crate::rtl::at_start(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(eject_letter.is_some(), |d| d.pr(px(22.))), shown))
-                    .children(extra);
+                // (room for the eject button, which stands over the name's line so the drive's bar keeps its full width)
+                let name = crate::rtl::at_start(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(eject_letter.is_some(), |d| d.pr(px(22.))), shown);
+                let text = match renamed {
+                    Some(sidebar_rename::RowName::Box(name_box)) => {
+                        // (the row's own text size and line, as set on the row above)
+                        let font = if metrics { 12. * text_scale } else if text_percent != 0 { 14. * text_scale } else { crate::settings::text_rem() * 0.875 };
+                        let line = if metrics || text_percent == 0 { phi() } else { px((20. * text_scale).round()).into() };
+                        name_box.over(name, px(font), line, row_h, gap, p)
+                    }
+                    _ => v_flex().overflow_hidden().child(name).children(extra),
+                };
                 // On the rail the text is laid out all the same, unseen and taking no width: a row is then as high there as in the
                 // sidebar that comes out of it, whatever the text size and a drive's lines, and nothing under it moves (issue 5330).
                 if rail { div().w(px(0.)).overflow_hidden().invisible().child(text.w(px(peek_text_w))) } else { text.flex_1() }
@@ -12175,7 +12202,7 @@ impl Workspace {
                     MouseButton::Right,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.sidebar_menu(path.clone(), network_row.as_deref(), window, cx);
+                        this.sidebar_menu(path.clone(), Some(menu_row.clone()), network_row.as_deref(), window, cx);
                     }),
                 )
             })
@@ -16594,6 +16621,7 @@ impl Render for Workspace {
         self.sidebar_lens = glass_on && !self.sidebar_rail;
         self.sidebar_lens_claimed.set(false);
         self.ensure_side_tree(window, cx);
+        self.look_for_renamed_row();
         // (Settings → "tab_focus_cycle": the sidebar's places have the keyboard, and their row Up and Down came to wears a ring)
         self.sidebar_kb_ring = (cx.global::<crate::settings::Settings>().tab_focus_cycle && self.sidebar_focus.is_focused(window)).then_some(self.sidebar_kb);
         let sidebar = show_sidebar.then(|| self.render_sidebar(&p, cx));
@@ -16748,6 +16776,7 @@ impl Render for Workspace {
                 .child(panel)
                 .into_any_element()
         });
+        self.end_lost_row_name(window, cx);
         // (the status bar is the content panel's: the window less the sidebar when it is shown, and the panel's margin)
         let strip_bar_w = (surface == crate::transfer_view::Surface::Strip).then(|| (f32::from(window.viewport_size().width) - content_side_used - 10.0).max(0.0));
         let cards = (surface == crate::transfer_view::Surface::Card)
