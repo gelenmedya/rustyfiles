@@ -33,26 +33,49 @@ struct Pane {
     inward: Vec<(f32, f32)>,
 }
 
-/// The folder's two panes for one icon size. The same for every folder of that size.
+/// Something that lies in the folder and looks out of it.
+pub struct Paper {
+    pub picture: Bgra,
+    /// The file's own picture, which fills the sheet. Else its type's icon, on a white page.
+    pub photo: bool,
+}
+
+/// The folder's panes for one icon size. The same for every folder of that size.
 pub struct Shape {
     side: usize,
     pad: usize,
     /// Physical pixels per logical one.
     scale: f32,
     back: Pane,
-    front: Pane,
+    /// The front of an empty folder, which is shut, and of one with papers in it.
+    shut: Pane,
+    open: Pane,
 }
 
 /// The corners of the back (with its tab on the left) and of the front (its lip rising to the right), in hundredths of the box:
 /// x, y and how far the rounding reaches.
 const BACK: [(f32, f32, f32); 6] = [(5., 9., 9.), (35., 9., 6.), (47., 19., 6.), (95., 20., 11.), (95., 87., 11.), (5., 87., 11.)];
-const FRONT: [(f32, f32, f32); 6] = [(3., 45., 11.), (44., 45., 10.), (63., 39., 11.), (97., 39., 11.), (94., 88., 12.), (6., 88., 12.)];
+const SHUT: [(f32, f32, f32); 6] = [(3., 31., 11.), (44., 31., 10.), (63., 25., 11.), (97., 25., 11.), (94., 88., 12.), (6., 88., 12.)];
+const OPEN: [(f32, f32, f32); 6] = [(3., 44., 11.), (44., 44., 10.), (63., 38., 11.), (97., 38., 11.), (94., 88., 12.), (6., 88., 12.)];
+/// The sheets from the front one to the last: how far up and to the side, and how much they lean (degrees).
+const SHEETS: [(f32, f32, f32); 3] = [(0., 0., 2.5), (-1.5, -3.5, -0.5), (-3., -7., -3.5)];
+/// Half the width and the height of a sheet, and where its middle is.
+const SHEET: (f32, f32, f32, f32) = (40., 34., 50., 50.);
 
 impl Shape {
     pub fn new(side: u32, scale: f32) -> Shape {
         let side = side.max(1) as usize;
         let pad = side / 4 + 1;
-        Shape { side, pad, scale: scale.max(0.5), back: Pane::new(&BACK, side, pad), front: Pane::new(&FRONT, side, pad) }
+        Shape { side, pad, scale: scale.max(0.5), back: Pane::new(&BACK, side, pad), shut: Pane::new(&SHUT, side, pad), open: Pane::new(&OPEN, side, pad) }
+    }
+
+    /// How many papers a folder of this size shows: on a small one they would be no more than coloured lines.
+    pub fn papers(side: u32, scale: f32) -> usize {
+        match side as f32 / scale.max(0.5) {
+            s if s < 40.0 => 0,
+            s if s < 64.0 => 2,
+            _ => 3,
+        }
     }
 
     fn width(&self) -> usize {
@@ -162,6 +185,8 @@ fn blurred(src: &[Px], w: usize, sigma: f32) -> Vec<Px> {
 struct Canvas {
     scene: Vec<Px>,
     out: Vec<([f32; 3], f32)>,
+    /// How much of a paper is there.
+    paper: Vec<f32>,
 }
 
 impl Canvas {
@@ -184,8 +209,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> Px {
     [b as f32, g as f32, r as f32]
 }
 
-/// The folder over `behind`: the icon's box alone, transparent around the folder.
-pub fn draw(shape: &Shape, behind: Behind) -> Bgra {
+/// The folder over `behind`, with `papers` in it: the icon's box alone, transparent around the folder.
+pub fn draw(shape: &Shape, behind: Behind, papers: &[Paper]) -> Bgra {
     let (w, pad) = (shape.width(), shape.pad);
     let scene: Vec<Px> = match behind {
         Behind::Picture { data, width, height, at } if width > 0 && height > 0 && data.len() >= (width * height * 4) as usize => (0..w * w)
@@ -202,12 +227,17 @@ pub fn draw(shape: &Shape, behind: Behind) -> Bgra {
     let seen = !matches!(behind, Behind::Unseen);
     // (on a light wallpaper the glass takes a deeper tint and a darker outline, or the folder was hard to tell from it)
     let light = scene.iter().map(|p| luma(*p)).sum::<f32>() / scene.len() as f32 > 165.0;
-    let mut c = Canvas { scene, out: vec![([0.0; 3], 0.0); w * w] };
+    let mut c = Canvas { scene, out: vec![([0.0; 3], 0.0); w * w], paper: vec![0.0; w * w] };
     let plain = (shape.side as f32 / shape.scale) < PLAIN_BELOW;
     shadow(&mut c, shape, &shape.back, 0.026, 0.038);
     if plain { flat(&mut c, shape, &shape.back, false, light) } else { glass(&mut c, shape, &shape.back, false, light, seen) }
-    shadow(&mut c, shape, &shape.front, 0.0215, 0.026);
-    if plain { flat(&mut c, shape, &shape.front, true, light) } else { glass(&mut c, shape, &shape.front, true, light, seen) }
+    let papers = &papers[..papers.len().min(Shape::papers(shape.side as u32, shape.scale))];
+    for (paper, place) in papers.iter().zip(SHEETS).rev() {
+        sheet(&mut c, shape, paper, place);
+    }
+    let front = if papers.is_empty() { &shape.shut } else { &shape.open };
+    shadow(&mut c, shape, front, 0.0215, 0.026);
+    if plain { flat(&mut c, shape, front, true, light) } else { glass(&mut c, shape, front, true, light, seen) }
 
     let mut data = Vec::with_capacity(shape.side * shape.side * 4);
     for y in pad..pad + shape.side {
@@ -218,6 +248,68 @@ pub fn draw(shape: &Shape, behind: Behind) -> Bgra {
         }
     }
     Bgra { width: shape.side as u32, height: shape.side as u32, data }
+}
+
+/// One paper, with a white edge and a soft shadow.
+fn sheet(c: &mut Canvas, shape: &Shape, paper: &Paper, (aside, up, lean): (f32, f32, f32)) {
+    let b = &paper.picture;
+    if b.width == 0 || b.height == 0 || b.data.len() < (b.width * b.height * 4) as usize {
+        return;
+    }
+    let (w, unit) = (shape.width(), shape.side as f32 / 100.0);
+    let (half_w, half_h, mid_x, mid_y) = SHEET;
+    let (sin, cos) = lean.to_radians().sin_cos();
+    let (bw, bh) = (b.width as f32, b.height as f32);
+    // a photo covers the sheet; an icon keeps its size in the part of the page that looks out of the folder
+    let (zoom, look_x, look_y) = if paper.photo { ((bw / (2.0 * half_w)).min(bh / (2.0 * half_h)), 0.0, 0.0) } else { (bw.max(bh) / 21.0, 0.0, -half_h + 14.0) };
+    let round = 5.0;
+    let edge = (1.5f32).max(1.0 / unit);
+    for i in 0..w * w {
+        let (x, y) = (((i % w) as f32 + 0.5 - shape.pad as f32) / unit - mid_x - aside, ((i / w) as f32 + 0.5 - shape.pad as f32) / unit - mid_y - up);
+        let (x, y) = (x * cos + y * sin, y * cos - x * sin);
+        // the distance to the sheet's outline, positive inside
+        let depth = |x: f32, y: f32| {
+            let (dx, dy) = (x.abs() - half_w + round, y.abs() - half_h + round);
+            round - dx.max(0.0).hypot(dy.max(0.0)) - dx.max(dy).min(0.0)
+        };
+        let dark = 0.2 / (1.0 + (-1.1 * depth(x, y - 1.2)).exp());
+        if dark > 0.004 {
+            c.over(i, rgb(5, 14, 49), dark);
+        }
+        let d = depth(x, y);
+        let cover = (d * unit + 0.5).clamp(0.0, 1.0);
+        if cover == 0.0 {
+            continue;
+        }
+        // (a white page is thin where the front covers it: a folder of documents would look like white card, not like glass)
+        let cover = if paper.photo { cover } else { cover * (1.0 - 0.72 * ((y + 9.0) / 9.0).clamp(0.0, 1.0)) };
+        c.over(i, rgb(252, 253, 255), cover);
+        c.paper[i] = c.paper[i].max(cover);
+        let within = if paper.photo { ((d - edge) * unit + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+        let (px, py) = ((x - look_x) * zoom + bw / 2.0, (y - look_y) * zoom + bh / 2.0);
+        if within > 0.0 && (paper.photo || (px >= 0.0 && py >= 0.0 && px < bw && py < bh)) {
+            let (colour, alpha) = picture_at(b, px, py, zoom / unit);
+            c.over(i, colour, alpha * within);
+        }
+    }
+}
+
+/// The colour and the opacity of a picture around a point: the mean of a square of `span` pixels (at least the four nearest).
+fn picture_at(b: &Bgra, x: f32, y: f32, span: f32) -> (Px, f32) {
+    let steps = (span.ceil() as i32).clamp(2, 6);
+    let (mut sum, mut all) = ([0.0f32; 3], 0.0f32);
+    for sy in 0..steps {
+        for sx in 0..steps {
+            let off = |s: i32| ((s as f32 + 0.5) / steps as f32 - 0.5) * span.max(1.0);
+            let px = ((x + off(sx)) as i32).clamp(0, b.width as i32 - 1) as usize;
+            let py = ((y + off(sy)) as i32).clamp(0, b.height as i32 - 1) as usize;
+            let o = (py * b.width as usize + px) * 4;
+            let a = b.data[o + 3] as f32 / 255.0;
+            (0..3).for_each(|c| sum[c] += b.data[o + c] as f32 * a);
+            all += a;
+        }
+    }
+    (if all > 0.0 { sum.map(|v| v / all) } else { [0.0; 3] }, all / (steps * steps) as f32)
 }
 
 /// A soft shadow under a pane: `soft` and `down` in parts of the icon's side.
@@ -316,8 +408,9 @@ fn glass(c: &mut Canvas, shape: &Shape, pane: &Pane, front: bool, light: bool, s
                 let tinted = through * (1.0 - veil) + tint[j] * veil;
                 ((tinted + (255.0 - tinted) * white) * (1.0 - 0.09 * near) * (1.0 - shade)).clamp(0.0, 255.0)
             });
-            // (a live wallpaper shows through the pane itself)
-            c.over(i, colour, if seen { cover } else { cover * (0.34 + 0.6 * white) });
+            // (a live wallpaper shows through the pane itself, and the papers behind it are frosted)
+            let through = 0.34 + 0.6 * white;
+            c.over(i, colour, if seen { cover } else { cover * (through + (1.0 - through) * c.paper[i]) });
             let line = (bright - d + 0.5).clamp(0.0, 1.0) * cover;
             let along = ((u - 0.04) * 0.92 + (v - 0.30) * 0.51) / (0.92 * 0.92 + 0.51 * 0.51);
             c.over(i, [255.0; 3], line * rim_light(along));
@@ -328,7 +421,7 @@ fn glass(c: &mut Canvas, shape: &Shape, pane: &Pane, front: bool, light: bool, s
 
 #[cfg(test)]
 mod tests {
-    use super::{Behind, Shape, draw};
+    use super::{Behind, Paper, Shape, draw};
     use rf_core::desktop::geom::Rgb;
 
     fn at(b: &rf_win::thumbs::Bgra, x: u32, y: u32) -> [u8; 4] {
@@ -339,7 +432,7 @@ mod tests {
     #[test]
     fn the_folder_is_whole_inside_and_gone_in_the_corners_at_every_size() {
         for (side, scale) in [(16, 1.0), (32, 1.0), (48, 1.0), (72, 1.5), (96, 1.0), (256, 2.0)] {
-            let b = draw(&Shape::new(side, scale), Behind::Colour(Rgb(40, 90, 180)));
+            let b = draw(&Shape::new(side, scale), Behind::Colour(Rgb(40, 90, 180)), &[]);
             assert_eq!((b.width, b.height, b.data.len()), (side, side, (side * side * 4) as usize));
             assert_eq!(at(&b, side / 2, side * 2 / 3)[3], 255, "{side}: glass over a known wallpaper hides it, it shows it bent");
             assert!(at(&b, side - 1, 0)[3] < 12, "{side}: nothing at the corner beside the tab");
@@ -349,8 +442,8 @@ mod tests {
     #[test]
     fn the_glass_takes_the_colour_behind_it() {
         let shape = Shape::new(96, 1.0);
-        let red = at(&draw(&shape, Behind::Colour(Rgb(200, 30, 30))), 60, 70);
-        let blue = at(&draw(&shape, Behind::Colour(Rgb(30, 30, 200))), 60, 70);
+        let red = at(&draw(&shape, Behind::Colour(Rgb(200, 30, 30)), &[]), 60, 70);
+        let blue = at(&draw(&shape, Behind::Colour(Rgb(30, 30, 200)), &[]), 60, 70);
         assert!(red[2] > red[0] + 60, "{red:?}");
         assert!(blue[0] > blue[2] + 60, "{blue:?}");
     }
@@ -365,12 +458,29 @@ mod tests {
     fn an_icon_at_the_edge_of_the_wallpaper_or_on_a_live_one_is_drawn_too() {
         let wall = vec![120u8; 20 * 10 * 4];
         for at in [(-30, -30), (15, 8), (500, 500)] {
-            draw(&Shape::new(48, 1.0), Behind::Picture { data: &wall, width: 20, height: 10, at });
+            draw(&Shape::new(48, 1.0), Behind::Picture { data: &wall, width: 20, height: 10, at }, &[]);
         }
         // a picture whose bytes are missing is no reason to end the program
-        draw(&Shape::new(48, 1.0), Behind::Picture { data: &wall[..8], width: 20, height: 10, at: (0, 0) });
-        let live = draw(&Shape::new(96, 1.0), Behind::Unseen);
+        draw(&Shape::new(48, 1.0), Behind::Picture { data: &wall[..8], width: 20, height: 10, at: (0, 0) }, &[]);
+        let live = draw(&Shape::new(96, 1.0), Behind::Unseen, &[]);
         assert!((60..220).contains(&at(&live, 60, 70)[3]), "the live wallpaper shows through");
+    }
+
+    #[test]
+    fn what_is_in_the_folder_looks_out_of_it() {
+        let red = || Paper { picture: rf_win::thumbs::Bgra { width: 2, height: 2, data: [0, 0, 255, 255].repeat(4) }, photo: true };
+        let shape = Shape::new(96, 1.0);
+        let wall = || Behind::Colour(Rgb(30, 30, 200));
+        let (empty, full) = (draw(&shape, wall(), &[]), draw(&shape, wall(), &[red()]));
+        let (e, f) = (at(&empty, 48, 30), at(&full, 48, 30));
+        assert!(f[2] > 200 && f[0] < 60, "the photo is above the front: {f:?}");
+        assert!(e[0] > e[2], "an empty folder shows the wallpaper: {e:?}");
+        assert!(at(&full, 48, 66)[2] > at(&empty, 48, 66)[2] + 40, "and shows through the front");
+        // a picture without its bytes, and a folder too small for papers
+        let broken = Paper { picture: rf_win::thumbs::Bgra { width: 9, height: 9, data: vec![] }, photo: true };
+        draw(&shape, wall(), &[broken]);
+        let small = Shape::new(32, 1.0);
+        assert_eq!(draw(&small, wall(), &[red()]).data, draw(&small, wall(), &[]).data);
     }
 
     /// Writes the icons over a picture, to look at them: `RF_GLASS_ICON_WALL=<picture> RF_GLASS_ICON_OUT=<png>`.
@@ -382,13 +492,16 @@ mod tests {
         let mut bgra = wall.clone().into_raw();
         bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let mut out = wall;
+        // (`RF_GLASS_ICON_IN`: files that lie in the folders of the second and third row)
+        let inside: Vec<Paper> = std::env::var("RF_GLASS_ICON_IN").unwrap_or_default().split('|').filter(|p| !p.is_empty())
+            .filter_map(|p| super::super::glass_inside::paper_of(std::path::Path::new(p), 192)).collect();
         let (mut x, mut took) = (40, Vec::new());
         for (side, scale) in [(16, 1.0), (24, 1.0), (32, 1.0), (48, 1.0), (72, 1.5), (96, 1.0), (144, 1.5), (256, 2.0)] {
             let shape = Shape::new(side, scale);
             for row in 0..3u32 {
                 let y = 30 + row * (h - 60) / 3;
                 let t = std::time::Instant::now();
-                let b = draw(&shape, Behind::Picture { data: &bgra, width: w, height: h, at: (x as i32, y as i32) });
+                let b = draw(&shape, Behind::Picture { data: &bgra, width: w, height: h, at: (x as i32, y as i32) }, if row == 0 { &[] } else { &inside[(row as usize - 1) * inside.len() / 2..row as usize * inside.len() / 2] });
                 took.push((side, t.elapsed()));
                 for (i, p) in b.data.chunks_exact(4).enumerate() {
                     let (px, py) = (x + i as u32 % side, y + i as u32 / side);

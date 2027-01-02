@@ -42,8 +42,12 @@ fn detect_with_hint(head: &[u8], hint: Option<&[u8]>) -> (&'static Encoding, usi
     // BOM'suz UTF-16: ASCII ağırlıklı metinde her iki bayttan biri 0
     if head.len() >= 4 {
         let pairs = head.len() / 2;
-        let odd0 = head.chunks_exact(2).filter(|p| p[1] == 0 && p[0] != 0).count();
-        let even0 = head.chunks_exact(2).filter(|p| p[0] == 0 && p[1] != 0).count();
+        // both zero columns counted in the one pass over the head
+        let (mut odd0, mut even0) = (0usize, 0usize);
+        for p in head.chunks_exact(2) {
+            odd0 += usize::from(p[1] == 0 && p[0] != 0);
+            even0 += usize::from(p[0] == 0 && p[1] != 0);
+        }
         if odd0 * 10 > pairs * 4 && even0 * 10 < pairs {
             return (UTF_16LE, 0);
         }
@@ -215,7 +219,13 @@ impl TextFile {
             Some(le) => {
                 for i in memchr::memchr_iter(b'\n', &buf) {
                     let pos = from + i as u64;
-                    let (lo, other) = if le { (pos, i + 1) } else { (pos - 1, i.wrapping_sub(1)) };
+                    let (lo, other) = if le {
+                        (pos, i + 1)
+                    } else if let Some(prev) = i.checked_sub(1) {
+                        (pos - 1, prev)
+                    } else {
+                        continue;
+                    };
                     if (lo - self.start) % 2 == 0 && buf.get(other) == Some(&0) {
                         found.push(lo + 2);
                     }
@@ -327,11 +337,24 @@ pub fn break_long_lines(text: String, max: usize) -> String {
         if i > 0 {
             out.push('\n');
         }
-        for (n, c) in line.chars().enumerate() {
-            if n > 0 && n % max == 0 {
-                out.push('\n');
+        // Most lines need no wrapping even when another line in the text does. ASCII
+        // lines can also be split by byte offsets without decoding each character.
+        if line.len() <= max {
+            out.push_str(line);
+        } else if line.is_ascii() {
+            for start in (0..line.len()).step_by(max) {
+                if start > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&line[start..start.saturating_add(max).min(line.len())]);
             }
-            out.push(c);
+        } else {
+            for (n, c) in line.chars().enumerate() {
+                if n > 0 && n % max == 0 {
+                    out.push('\n');
+                }
+                out.push(c);
+            }
         }
     }
     out
@@ -536,6 +559,44 @@ mod tests {
         assert_eq!(f.line_count(), 3);
         assert_eq!(f.line(2).unwrap(), "üç");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn line_index_utf16be_starting_with_lf_byte_does_not_panic() {
+        let path = std::env::temp_dir().join(format!("rf-textload16be-{}.txt", std::process::id()));
+        let mut bytes = vec![b'\n', 0x00];
+        for b in b"abcdefghijkl" {
+            bytes.extend_from_slice(&[0x00, *b]);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let f = TextFile::open(&path).unwrap();
+        assert_eq!(f.encoding_name(), "UTF-16BE");
+        f.index_all();
+        assert_eq!(f.line_count(), 1);
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wrapping_ascii_and_short_lines_preserves_the_character_reference() {
+        for text in ["short\n0123456789\r\n終わり\n", "\nabcdef\n\n", "a\r\nbbbbbbbbbbb\r\n", "é🙂é🙂\nshort\nabcdefghijklmnop", ""] {
+            for max in 1..=12 {
+                let expected = if text.lines().all(|line| line.len() <= max) {
+                    text.to_string()
+                } else {
+                    let mut out = String::new();
+                    for (i, line) in text.lines().enumerate() {
+                        if i > 0 { out.push('\n'); }
+                        for (n, c) in line.chars().enumerate() {
+                            if n > 0 && n % max == 0 { out.push('\n'); }
+                            out.push(c);
+                        }
+                    }
+                    out
+                };
+                assert_eq!(break_long_lines(text.to_string(), max), expected, "{text:?} max {max}");
+            }
+        }
     }
 
     #[test]
