@@ -16,8 +16,9 @@ pub trait WindowOps {
     fn now(&self, windows: &[Hwnd]) -> Vec<Now>;
     /// Waits for the asynchronous window requests to settle before the next desktop toggle.
     fn wait_for(&self, windows: &[Hwnd], minimized: bool);
-    /// Minimizes without activating anything.
-    fn minimize(&self, hwnd: Hwnd);
+    /// Minimizes without activating anything. Returns `false` when the OS immediately refuses the request
+    /// (for example UIPI rejecting an elevated window), so the driver does not wait for it to settle.
+    fn minimize(&self, hwnd: Hwnd) -> bool;
     /// Brings a minimized window back, without activating it.
     fn restore(&self, hwnd: Hwnd);
     /// Puts windows that were brought back in this order, the first on top and active (issue 461: restored one by one and each
@@ -49,10 +50,15 @@ impl<O: WindowOps> Driver<O> {
     fn run(&self, action: Action) {
         match action {
             Action::Minimize { windows, raise_desktop } => {
+                let mut accepted = Vec::with_capacity(windows.len());
                 for &h in &windows {
-                    self.ops.minimize(h);
+                    if self.ops.minimize(h) {
+                        accepted.push(h);
+                    }
                 }
-                self.ops.wait_for(&windows, true);
+                if !accepted.is_empty() {
+                    self.ops.wait_for(&accepted, true);
+                }
                 if raise_desktop {
                     self.ops.raise_desktop(true);
                 }
@@ -240,7 +246,8 @@ impl WindowOps for SystemOps {
                     // Main file manager windows can share the Show Desktop worker's process (Role::Main),
                     // so only desktop covers and other windows of this process stay excluded (#7753).
                     ours: is_own_non_file_manager(pid == own_pid, super::cover::is_cover(h), crate::window::is_file_manager(h)),
-                    shell: crate::dock::fullscreen::is_shell_class(&class),
+                    shell: crate::dock::fullscreen::is_shell_class(&class)
+                        || super::cover::is_desktop_widget_window(&class, style, ex, owned),
                     // (the same measure as the Dock's running apps and Alt+Tab use, see `switcher::rules::is_speck`)
                     speck: crate::window::rect(h).is_some_and(|(r, _)| crate::switcher::rules::is_speck(r[2] - r[0], r[3] - r[1])),
                 }
@@ -283,11 +290,11 @@ impl WindowOps for SystemOps {
         }
     }
 
-    fn minimize(&self, hwnd: Hwnd) {
+    fn minimize(&self, hwnd: Hwnd) -> bool {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindowAsync};
-        // (asynchronous: a window that does not answer must not hold the others up)
-        let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_SHOWMINNOACTIVE) };
+        // (asynchronous: a window that does not answer must not hold the others up; false when UIPI refuses an elevated window)
+        unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_SHOWMINNOACTIVE) }.as_bool()
     }
 
     fn restore(&self, hwnd: Hwnd) {
@@ -305,6 +312,11 @@ impl WindowOps for SystemOps {
     fn raise_desktop(&self, raised: bool) {
         super::cover::set_raised(raised);
         super::cover::reinsert_all();
+        if raised {
+            // Focus the desktop cover (as Explorer focuses Progman on Win+D) so focus cannot fall through to
+            // an elevated window behind the cover and block the Windows-key Start override under UIPI.
+            super::cover::activate_any();
+        }
     }
 }
 
@@ -398,12 +410,14 @@ mod tests {
         settles: RefCell<Vec<(Vec<Hwnd>, bool)>>,
         /// Does not let itself be minimized.
         stubborn: Option<Hwnd>,
+        /// Windows for which `minimize` immediately returns `false` (simulating UIPI / elevated windows).
+        refuse_min: RefCell<Vec<Hwnd>>,
     }
 
     impl Fake {
         fn new(handles: &[Hwnd]) -> Fake {
             let z = handles.iter().map(|&h| Win { hwnd: h, visible: true, cloaked: false, tool_window: false, minimizable: true, minimized: false, ours: false, shell: false, speck: false }).collect();
-            Fake { z: RefCell::new(z), log: RefCell::new(Vec::new()), settles: RefCell::new(Vec::new()), stubborn: None }
+            Fake { z: RefCell::new(z), log: RefCell::new(Vec::new()), settles: RefCell::new(Vec::new()), stubborn: None, refuse_min: RefCell::new(Vec::new()) }
         }
         fn set(&self, h: Hwnd, f: impl FnOnce(&mut Win)) {
             if let Some(w) = self.z.borrow_mut().iter_mut().find(|w| w.hwnd == h) {
@@ -426,9 +440,13 @@ mod tests {
         fn wait_for(&self, windows: &[Hwnd], minimized: bool) {
             self.settles.borrow_mut().push((windows.to_vec(), minimized));
         }
-        fn minimize(&self, hwnd: Hwnd) {
+        fn minimize(&self, hwnd: Hwnd) -> bool {
             self.log.borrow_mut().push(format!("min {hwnd}"));
+            if self.refuse_min.borrow().contains(&hwnd) {
+                return false;
+            }
             self.set(hwnd, |w| w.minimized = Some(hwnd) != self.stubborn);
+            true
         }
         fn restore(&self, hwnd: Hwnd) {
             self.log.borrow_mut().push(format!("restore {hwnd}"));
@@ -620,5 +638,35 @@ mod tests {
         let z = SystemOps.z_order();
         assert!(!z.is_empty());
         let _ = SystemOps.now(&z.iter().map(|w| w.hwnd).take(3).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_elevated_window_refused_by_minimize_is_not_waited_on_and_second_win_d_still_restores() {
+        let f = Fake::new(&[10, 20, 30]);
+        f.refuse_min.borrow_mut().push(30);
+        let mut d = Driver::new(f);
+        d.toggle_show_desktop();
+        // wait_for was called only for [10, 20], not for the UIPI-refused 30.
+        assert_eq!(*d.ops.settles.borrow(), [(vec![10, 20], true)]);
+        assert_eq!(d.ops.log(), ["min 10", "min 20", "min 30", "desktop up"]);
+        assert!(d.showing());
+        // Second Win+D cleanly lowers desktop and restores [20, 10] instead of looping on 30.
+        d.toggle_show_desktop();
+        assert_eq!(d.ops.log()[4..], ["desktop down", "restore 20", "restore 10", "order [10, 20]"]);
+        assert!(!d.showing());
+    }
+
+    #[test]
+    fn only_an_unminimizable_window_still_toggles_desktop_up_and_down() {
+        let f = Fake::new(&[30]);
+        f.refuse_min.borrow_mut().push(30);
+        let mut d = Driver::new(f);
+        d.toggle_show_desktop();
+        assert!(d.ops.settles.borrow().is_empty(), "refused window does not trigger wait_for");
+        assert_eq!(d.ops.log(), ["min 30", "desktop up"]);
+        assert!(d.showing());
+        d.toggle_show_desktop();
+        assert_eq!(d.ops.log()[2..], ["desktop down"]);
+        assert!(!d.showing());
     }
 }

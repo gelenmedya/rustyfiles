@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use rf_core::desktop::cover::activation;
 use rf_core::desktop::cover::geometry::{Pos, client_is_whole, cover_rect, min_max, outer_correction, pinned, refused_command, was_overruled};
-use rf_core::desktop::cover::zorder::{self, Desktop, Foreground, Neighbour, PosChange, Verdict};
+use rf_core::desktop::cover::zorder::{self, Desktop, Foreground, Neighbour, PosChange, Verdict, ZWindow};
 use rf_core::desktop::geom::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumWindows, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, GetClassLongPtrW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPropW, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    CallWindowProcW, DefWindowProcW, EnumWindows, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GW_HWNDPREV, GW_OWNER, GetClassLongPtrW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPropW, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     MINMAXINFO, SetPropW, WM_GETMINMAXINFO, WM_NCCALCSIZE,
     HWND_TOP, IsIconic, IsWindowVisible, SC_CLOSE, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
     WINDOWPOS, WM_CLOSE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_MOVE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -127,6 +127,23 @@ pub fn set_raised(on: bool) {
     *RAISED_AT.lock().unwrap_or_else(|p| p.into_inner()) = on.then(std::time::Instant::now);
 }
 
+/// While Show Desktop is raised and still within `RAISE_GRACE_MS`, returns how many milliseconds remain before a
+/// foreground change can end Show Desktop. Callers schedule a single recheck after this delay so switching back to an
+/// app within the first second does not leave the desktop covers stuck raised above desktop widgets.
+pub fn raise_grace_remaining_ms() -> Option<u64> {
+    if !RAISED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let since = RAISED_AT.lock().unwrap_or_else(|p| p.into_inner()).map_or(u64::MAX, |t| t.elapsed().as_millis() as u64);
+    (since < zorder::RAISE_GRACE_MS).then(|| zorder::RAISE_GRACE_MS.saturating_sub(since))
+}
+
+/// Whether a non-topmost top-level window is a desktop widget (such as a Rainmeter skin) that should stay
+/// visible above the desktop cover during Show Desktop rather than being buried behind it.
+pub fn is_desktop_widget_window(class: &str, _style: u32, ex_style: u32, _has_owner: bool) -> bool {
+    (ex_style & WS_EX_TOPMOST.0 == 0) && class.eq_ignore_ascii_case("RainmeterMeterWindow")
+}
+
 /// The window in front, read-only.
 fn foreground() -> Option<Foreground> {
     let h = unsafe { GetForegroundWindow() };
@@ -137,7 +154,88 @@ fn foreground() -> Option<Foreground> {
     let mut class = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut class) };
     let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
-    Some(Foreground { ours: is_ours(key) || is_cover(key), shell: crate::dock::fullscreen::is_shell_class(&class), minimized: unsafe { IsIconic(h) }.as_bool() })
+    let (style, ex) = unsafe { (GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32) };
+    let owned = unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| !o.0.is_null());
+    let widget = is_desktop_widget_window(&class, style, ex, owned);
+    Some(Foreground {
+        ours: is_ours(key) || is_cover(key),
+        shell: crate::dock::fullscreen::is_shell_class(&class) || widget,
+        minimized: unsafe { IsIconic(h) }.as_bool(),
+    })
+}
+
+/// Whether a window's outer rectangle materially overlaps `cover` (more than 16 px in both axes, so a
+/// maximized window's ~8-9 px invisible border on an adjacent monitor does not count as covering this monitor).
+pub(crate) fn overlaps_cover(cover: Rect, win: [i32; 4]) -> bool {
+    let left = cover.left.max(win[0]);
+    let top = cover.top.max(win[1]);
+    let right = cover.right.min(win[2]);
+    let bottom = cover.bottom.min(win[3]);
+    right - left > 16 && bottom - top > 16
+}
+
+/// Read-only snapshot of visible, uncloaked, non-minimized top-level windows in z-order (top to bottom),
+/// optionally filtered to `cover_rect` (`Some(rect)` for a single cover's monitor, `None` across all monitors),
+/// classified for Show Desktop cover placement.
+fn raised_zwindows_for(cover_rect: Option<Rect>) -> Vec<ZWindow> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    struct Ctx {
+        own_pid: u32,
+        cover_rect: Option<Rect>,
+        out: Vec<ZWindow>,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lp` is the address of `Ctx` owned by `raised_zwindows_for` for the duration of `EnumWindows`.
+        let ctx = unsafe { &mut *(lp.0 as *mut Ctx) };
+        if !unsafe { IsWindowVisible(h) }.as_bool() || unsafe { IsIconic(h) }.as_bool() {
+            return windows::core::BOOL(1);
+        }
+        let mut cloaked = 0u32;
+        let hr = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32) };
+        if hr.is_ok() && cloaked != 0 {
+            return windows::core::BOOL(1);
+        }
+        let key = h.0 as isize;
+        let (style, ex) = unsafe { (GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        let mut class = [0u16; 128];
+        let n = unsafe { GetClassNameW(h, &mut class) };
+        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+        let owned = unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| !o.0.is_null());
+        let topmost = ex & WS_EX_TOPMOST.0 != 0;
+        let ours = (pid != 0 && pid == ctx.own_pid) || is_marked_cover(key);
+        let shell = crate::dock::fullscreen::is_shell_class(&class);
+        let desktop_widget = !topmost && !ours && !shell && is_desktop_widget_window(&class, style, ex, owned);
+        let app = ex & WS_EX_APPWINDOW.0 != 0;
+        let tool_window = !app && (ex & WS_EX_TOOLWINDOW.0 != 0 || owned);
+        let win_rect = crate::window::rect(key).map(|(r, _)| r);
+        let speck = win_rect.is_some_and(|r| crate::switcher::rules::is_speck(r[2] - r[0], r[3] - r[1]));
+        let other_monitor = ctx.cover_rect.is_some_and(|cr| win_rect.is_some_and(|r| !overlaps_cover(cr, r)));
+        let ignored = (!desktop_widget && (tool_window || speck)) || other_monitor;
+        ctx.out.push(ZWindow { hwnd: key, topmost, ours, shell, desktop_widget, ignored });
+        windows::core::BOOL(1)
+    }
+    let mut ctx = Ctx { own_pid: unsafe { GetCurrentProcessId() }, cover_rect, out: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.out
+}
+
+/// Read-only snapshot of visible, uncloaked, non-minimized top-level windows in z-order (top to bottom)
+/// for `cover_hwnd`, classified for Show Desktop cover placement.
+fn raised_zwindows(cover_hwnd: isize) -> Vec<ZWindow> {
+    let cover_rect = covers().iter().find(|c| c.hwnd == cover_hwnd).and_then(|c| c.want);
+    raised_zwindows_for(cover_rect)
+}
+
+/// Computes the raised z-order anchor (read-only) for `cover_hwnd` so that during Show Desktop our cover window
+/// stays behind desktop widgets (like Rainmeter skins) on its monitor while still rising above any remaining visible
+/// application window on that monitor.
+fn raised_anchor(cover_hwnd: isize) -> Option<isize> {
+    zorder::raised_insert_after(&raised_zwindows(cover_hwnd))
 }
 
 /// Tells the window where its icons are (client pixels), so that a press on one activates the window and a press on empty space does
@@ -181,14 +279,33 @@ fn desktop_anchor() -> Option<isize> {
     None
 }
 
-/// The shell's desktop window and the window directly above it. Read-only.
-pub fn desktop_view() -> Desktop {
+/// The shell's desktop window and the window directly above it (skipping our own corner patches and any window
+/// owned by `me`, because Win32 refuses inserting an owner window behind its own owned window). Read-only.
+fn desktop_view_for(me: Option<isize>) -> Desktop {
     let Some(shell) = desktop_anchor() else {
         return Desktop { window: None, above: None };
     };
-    let h = hwnd_of(shell);
-    let above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok().filter(|h| !h.0.is_null()).map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
+    let mut cur = unsafe { GetWindow(hwnd_of(shell), GW_HWNDPREV) }.ok();
+    while let Some(h) = cur {
+        if h.0.is_null() {
+            cur = None;
+            break;
+        }
+        let key = h.0 as isize;
+        let owned_by_me = me.is_some_and(|m| unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| o.0 as isize == m));
+        if super::cornerpatch::is_patch(key) || owned_by_me {
+            cur = unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
+            continue;
+        }
+        break;
+    }
+    let above = cur.map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
     Desktop { window: Some(shell), above }
+}
+
+/// The shell's desktop window and the window directly above it. Read-only.
+pub fn desktop_view() -> Desktop {
+    desktop_view_for(None)
 }
 
 unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -220,8 +337,14 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     (pos.x, pos.y, pos.cx, pos.cy) = (kept.x, kept.y, kept.cx, kept.cy);
                     pos.flags = windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(kept.flags);
                 }
-                let c = PosChange { me: key, me_topmost: is_topmost(hwnd), flags: pos.flags.0, raised: RAISED.load(Ordering::Relaxed) };
-                match zorder::on_pos_changing(&c, &desktop_view()) {
+                let raised = RAISED.load(Ordering::Relaxed);
+                let c = PosChange { me: key, me_topmost: is_topmost(hwnd), flags: pos.flags.0, raised };
+                let raised_after = if raised && c.flags & (SWP_NOZORDER.0 | zorder::SWP_HIDEWINDOW) == 0 {
+                    raised_anchor(key)
+                } else {
+                    None
+                };
+                match zorder::on_pos_changing_with(&c, &desktop_view_for(Some(key)), raised_after) {
                     Verdict::Keep => {}
                     Verdict::KeepOrder => pos.flags = windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(pos.flags.0 | SWP_NOZORDER.0),
                     Verdict::InsertAfter(after) => pos.hwndInsertAfter = HWND(after as *mut _),
@@ -408,23 +531,38 @@ pub fn outer_for_client(client: Rect, insets: [i32; 4]) -> Rect {
 /// The visible top-level windows from the top of the z-order to the bottom (cloaked ones, which are on another virtual desktop, left
 /// out: where they stand in the order is nothing anyone sees).
 pub fn visible_order() -> Vec<isize> {
+    visible_order_including(None)
+}
+
+/// [`visible_order`] that also keeps `anchor` even when it is hidden (in Shell mode `ShellAppRuntime`'s `Progman` is
+/// hidden so `IsWindowVisible` is false, yet its position in z-order still marks the bottom band for our covers).
+fn visible_order_including(anchor: Option<isize>) -> Vec<isize> {
+    struct Ctx {
+        anchor: Option<isize>,
+        out: Vec<isize>,
+    }
     unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::core::BOOL {
-        // SAFETY: `lp` is the address of the Vec the caller passed
-        let out = unsafe { &mut *(lp.0 as *mut Vec<isize>) };
+        // SAFETY: `lp` is the address of `Ctx` owned by `visible_order_including` for the duration of `EnumWindows`.
+        let ctx = unsafe { &mut *(lp.0 as *mut Ctx) };
+        let key = h.0 as isize;
+        if ctx.anchor == Some(key) {
+            ctx.out.push(key);
+            return windows::core::BOOL(1);
+        }
         if unsafe { IsWindowVisible(h) }.as_bool() {
             let mut cloaked = 0u32;
             let hr = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32) };
             if hr.is_err() || cloaked == 0 {
-                out.push(h.0 as isize);
+                ctx.out.push(key);
             }
         }
         windows::core::BOOL(1)
     }
-    let mut v: Vec<isize> = Vec::new();
+    let mut ctx = Ctx { anchor, out: Vec::new() };
     unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut Vec<isize> as isize));
+        let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    v
+    ctx.out
 }
 
 /// Puts every cover window back directly above the desktop if any is not. True when it had to. The cost when nothing is wrong is one
@@ -442,7 +580,12 @@ pub fn reinsert_if_needed() -> bool {
             reinsert_all();
             return true;
         }
-        if zorder::is_under_desktop(&visible_order(), &mine, desktop_anchor()) {
+        if zorder::is_under_desktop(&visible_order(), &mine, desktop_anchor())
+            || !mine.iter().all(|&c| {
+                let zw = raised_zwindows(c);
+                zorder::is_raised_in_place(&zw, c, zorder::raised_insert_after(&zw))
+            })
+        {
             reinsert_all();
             return true;
         }
@@ -450,7 +593,7 @@ pub fn reinsert_if_needed() -> bool {
     }
     let d = desktop_anchor();
     // (a corner patch stands directly above its own cover window, so between two covers: it is not "something that came between")
-    let order: Vec<isize> = visible_order().into_iter().filter(|h| !super::cornerpatch::is_patch(*h)).collect();
+    let order: Vec<isize> = visible_order_including(d).into_iter().filter(|h| !super::cornerpatch::is_patch(*h)).collect();
     if zorder::is_in_place(&order, &mine, d) {
         return false;
     }
@@ -458,7 +601,53 @@ pub fn reinsert_if_needed() -> bool {
     true
 }
 
+/// Non-topmost desktop widgets (e.g. Rainmeter skins) temporarily lifted above our raised desktop covers during
+/// Show Desktop when an unminimizable/elevated window sat above them. Restored below normal app windows when Show Desktop ends.
+fn raised_widgets() -> std::sync::MutexGuard<'static, Vec<isize>> {
+    static WIDGETS: std::sync::OnceLock<Mutex<Vec<isize>>> = std::sync::OnceLock::new();
+    WIDGETS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Finds the non-topmost window directly above the lowest raised/lowered cover window (skipping covers, corner patches,
+/// and `skip` widgets) so lowered widgets can be re-seated strictly below every app window and directly above the cover.
+fn anchor_above_cover(covers: &[isize], skip: &[isize]) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::GW_HWNDPREV;
+    let d = desktop_anchor();
+    let order = visible_order_including(d);
+    let lowest = order.iter().rev().copied().find(|h| covers.contains(h)).or_else(|| covers.first().copied())?;
+    let mut cur = unsafe { GetWindow(hwnd_of(lowest), GW_HWNDPREV) }.ok();
+    while let Some(h) = cur {
+        if h.0.is_null() {
+            return None;
+        }
+        let key = h.0 as isize;
+        if is_topmost(h) {
+            // Reached the topmost band without finding a non-topmost anchor; leave widgets where they are.
+            return None;
+        }
+        if !covers.contains(&key) && !skip.contains(&key) && !super::cornerpatch::is_patch(key) {
+            return Some(h);
+        }
+        cur = unsafe { GetWindow(h, GW_HWNDPREV) }.ok();
+    }
+    None
+}
+
+/// Desktop widgets (such as Rainmeter skins) that sit below the topmost raised cover in `zw` and must be lifted
+/// to `HWND_TOP`, returned in bottom-to-top order so their relative z-order across monitors is preserved.
+fn buried_desktop_widgets(zw: &[ZWindow], covers: &[isize]) -> Vec<isize> {
+    let cover_pos = zw.iter().position(|w| covers.contains(&w.hwnd)).unwrap_or(usize::MAX);
+    zw.iter()
+        .enumerate()
+        .filter(|&(i, w)| w.desktop_widget && !w.ignored && i > cover_pos)
+        .rev()
+        .map(|(_, w)| w.hwnd)
+        .collect()
+}
+
 /// Asks every cover window to go to the top; the procedure puts it where it belongs (or, while Show Desktop is on, at the top).
+/// Also keeps visible non-topmost Rainmeter skins above raised covers even when an unminimizable/elevated window sits above them,
+/// and re-seats those skins directly above the lowered cover (strictly below every app window) once Show Desktop ends.
 pub fn reinsert_all() {
     let raised = RAISED.load(Ordering::Relaxed);
     if !raised {
@@ -471,12 +660,41 @@ pub fn reinsert_all() {
             let _ = SetWindowPos(hwnd_of(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
     }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     if raised && !mine.is_empty() {
+        // Keep visible non-topmost desktop widgets across all monitors above raised covers even if an unminimizable
+        // window (such as an elevated app) prevented `raised_insert_after` from placing the cover behind them directly.
+        let zw = raised_zwindows_for(None);
+        let buried = buried_desktop_widgets(&zw, &mine);
+        if !buried.is_empty() {
+            let mut saved = raised_widgets();
+            for w in buried {
+                unsafe {
+                    let _ = SetWindowPos(hwnd_of(w), Some(HWND_TOP), 0, 0, 0, 0, flags);
+                }
+                if !saved.contains(&w) {
+                    saved.push(w);
+                }
+            }
+        }
         // During Show Desktop keep the shell-mode wallpaper host directly behind the lowest cover window
         // so live wallpapers stay visible under the icons above any non-minimizable app window.
         let order = visible_order();
         let lowest = order.iter().rev().copied().find(|h| mine.contains(h)).or_else(|| mine.first().copied());
         super::wallhost::sync_zorder(true, lowest);
+    } else if !raised {
+        let saved: Vec<isize> = std::mem::take(&mut *raised_widgets());
+        if !saved.is_empty() && let Some(anchor) = anchor_above_cover(&mine, &saved) {
+            // Insert directly behind the non-topmost window right above the cover (no `SWP_ASYNCWINDOWPOS` so rapid
+            // Show Desktop toggles never reorder raise/lower calls out of sequence, and never pass a High-IL app as anchor).
+            for w in saved.into_iter().rev() {
+                if unsafe { IsWindowVisible(hwnd_of(w)) }.as_bool() && !is_topmost(hwnd_of(w)) {
+                    unsafe {
+                        let _ = SetWindowPos(hwnd_of(w), Some(anchor), 0, 0, 0, 0, flags);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -489,6 +707,14 @@ pub fn activate(hwnd: isize) {
         return;
     }
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd_of(hwnd)) };
+}
+
+/// Gives the foreground to a cover window when one is up (for Show Desktop, so focus lands on our desktop
+/// instead of falling through to an elevated or hidden window behind it).
+pub fn activate_any() {
+    if let Some(hwnd) = all().into_iter().next() {
+        activate(hwnd);
+    }
 }
 
 /// Listens for what moves the shell's desktop above our windows (the foreground changes, windows are minimized and restored), and for
@@ -698,5 +924,63 @@ mod tests {
             let got_h = ((lp.0 >> 16) & 0xFFFF) as u16 as i32;
             assert_eq!((got_w, got_h), (w.max(1), h.max(1)));
         }
+    }
+
+    #[test]
+    fn desktop_widget_classification_matches_rainmeter_and_excludes_ordinary_apps() {
+        use windows::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX;
+        const WS_EX_LAYERED: u32 = 0x0008_0000;
+        const WS_CAPTION: u32 = 0x00C0_0000;
+        // Real Rainmeter skin (QuotaHUD.ini, AlwaysOnTop=0): WS_POPUP|WS_VISIBLE|WS_CLIPSIBLINGS, WS_EX_LAYERED|WS_EX_TOOLWINDOW
+        assert!(is_desktop_widget_window("RainmeterMeterWindow", 0x9400_0000, WS_EX_LAYERED | WS_EX_TOOLWINDOW.0, false));
+        // Rainmeter skin stays recognised even if styled unusually, unless topmost (already above non-topmost covers)
+        assert!(is_desktop_widget_window("rainmetermeterwindow", WS_CAPTION, 0, false));
+        assert!(!is_desktop_widget_window("RainmeterMeterWindow", 0x9400_0000, WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0, false));
+        // DashBeam and other unowned captionless WS_EX_TOOLWINDOW helper windows must NOT be misclassified as desktop widgets
+        assert!(!is_desktop_widget_window("com.dashbeam.desktop-sic", 0x9400_0000, 0x0808_00A0, false));
+        assert!(!is_desktop_widget_window("Tao Thread Event Target", 0x9400_0000, 0x0808_00A0, false));
+        assert!(!is_desktop_widget_window("CustomWidget", WS_POPUP.0, WS_EX_TOOLWINDOW.0, false));
+        // Ordinary apps, borderless games, owned tool palettes, and taskbar-listed tool windows are NOT desktop widgets
+        assert!(!is_desktop_widget_window("Chrome_WidgetWin_1", WS_CAPTION | WS_MINIMIZEBOX.0, 0, false));
+        assert!(!is_desktop_widget_window("BorderlessGame", WS_POPUP.0, 0, false));
+        assert!(!is_desktop_widget_window("FloatingPalette", WS_POPUP.0, WS_EX_TOOLWINDOW.0, true));
+        assert!(!is_desktop_widget_window("AppToolWin", WS_POPUP.0, WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0, false));
+        assert!(!is_desktop_widget_window("CaptionedTool", WS_CAPTION, WS_EX_TOOLWINDOW.0, false));
+    }
+
+    #[test]
+    fn overlaps_cover_ignores_adjacent_monitor_maximized_border_bleed() {
+        let mon1 = Rect::new(0, 0, 2560, 1439);
+        let mon2 = Rect::new(2560, 0, 4480, 1199);
+        // Rainmeter widget on Monitor 1
+        assert!(overlaps_cover(mon1, [2195, 60, 2516, 395]));
+        assert!(!overlaps_cover(mon2, [2195, 60, 2516, 395]));
+        // Maximized elevated window on Monitor 2 bleeding 9 px of invisible frame onto Monitor 1
+        assert!(!overlaps_cover(mon1, [2551, -9, 4489, 1149]));
+        assert!(overlaps_cover(mon2, [2551, -9, 4489, 1149]));
+    }
+
+    #[test]
+    fn buried_desktop_widgets_lifts_multi_monitor_skins_bottom_to_top_and_skips_above_or_ignored() {
+        let zw = |hwnd, ours, desktop_widget, ignored| ZWindow { hwnd, topmost: false, ours, shell: false, desktop_widget, ignored };
+        let covers = [11, 12];
+        // Unfiltered snapshot (`raised_zwindows_for(None)`):
+        // - Skin 70 is already above the topmost cover (11).
+        // - Cover 11 (Monitor 1) is at index 1.
+        // - App 50, Skin 71 (Monitor 2), Ignored 99, Cover 12 (Monitor 2), Skin 72 (Monitor 1), Skin 73 (Monitor 3) sit below 11.
+        let snapshot = [
+            zw(70, false, true, false),
+            zw(11, true, false, false),
+            zw(50, false, false, false),
+            zw(71, false, true, false),
+            zw(99, false, true, true),
+            zw(12, true, false, false),
+            zw(72, false, true, false),
+            zw(73, false, true, false),
+        ];
+        // Returned bottom-to-top so lifting each to HWND_TOP preserves 71 above 72 above 73, while 70 and ignored 99 are omitted.
+        assert_eq!(buried_desktop_widgets(&snapshot, &covers), vec![73, 72, 71]);
+        // When no cover is present in the snapshot, nothing is considered buried.
+        assert!(buried_desktop_widgets(&[zw(71, false, true, false)], &covers).is_empty());
     }
 }

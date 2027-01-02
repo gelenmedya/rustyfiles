@@ -63,10 +63,80 @@ pub enum Verdict {
     InsertAfter(Hwnd),
 }
 
+/// One visible, non-minimized top-level window in z-order (top to bottom), used to keep
+/// desktop widgets (such as Rainmeter skins) visible above the desktop cover during Show Desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZWindow {
+    pub hwnd: Hwnd,
+    pub topmost: bool,
+    pub ours: bool,
+    pub shell: bool,
+    /// A non-topmost desktop widget (for example a Rainmeter skin) that sits on the desktop
+    /// and should remain visible above the desktop cover during Show Desktop.
+    pub desktop_widget: bool,
+    /// A non-app helper window (for example a tiny speck or owned tool popup) that should neither
+    /// act as a widget anchor nor block desktop widgets behind it.
+    pub ignored: bool,
+}
+
+/// Where a raised desktop cover belongs during Show Desktop: directly behind the lowest
+/// non-topmost desktop widget that sits above any remaining visible application window (`Some(hwnd)`),
+/// or `None` for the top of the non-topmost band (`HWND_TOP`) when no widget sits above the apps.
+pub fn raised_insert_after(order: &[ZWindow]) -> Option<Hwnd> {
+    let mut last_widget = None;
+    for w in order {
+        if w.topmost || w.ours || w.shell || w.ignored {
+            continue;
+        }
+        if w.desktop_widget {
+            last_widget = Some(w.hwnd);
+        } else {
+            break;
+        }
+    }
+    last_widget
+}
+
+/// Whether `cover` is currently positioned properly during Show Desktop (`RAISED == true`):
+/// - no unminimized non-widget, non-ignored application window sits above `cover` in `order[..cover_pos]`, and
+/// - if `raised_after == Some(anchor)` and `anchor` is present in `order`, `cover` sits below `anchor` (`cover_pos > anchor_pos`).
+///
+/// If `cover` is not in `order` (hidden or closing), returns `true`.
+pub fn is_raised_in_place(order: &[ZWindow], cover: Hwnd, raised_after: Option<Hwnd>) -> bool {
+    let Some(cover_pos) = order.iter().position(|w| w.hwnd == cover) else {
+        return true;
+    };
+    if order[..cover_pos]
+        .iter()
+        .any(|w| !w.topmost && !w.ours && !w.shell && !w.ignored && !w.desktop_widget)
+    {
+        return false;
+    }
+    if let Some(anchor) = raised_after
+        && let Some(anchor_pos) = order.iter().position(|w| w.hwnd == anchor)
+        && cover_pos < anchor_pos
+    {
+        return false;
+    }
+    true
+}
+
 /// Where the window belongs: the `hwndInsertAfter` that puts it there, or `None` when it is already there.
 pub fn target(me: Hwnd, me_topmost: bool, desktop: &Desktop, raised: bool) -> Option<Hwnd> {
+    target_raised(me, me_topmost, desktop, raised, None)
+}
+
+/// [`target`] with an optional raised anchor (`raised_after`, from [`raised_insert_after`]) so that
+/// during Show Desktop the cover stays directly below desktop widgets (such as Rainmeter) while still
+/// rising above any application window that could not be minimized.
+pub fn target_raised(me: Hwnd, me_topmost: bool, desktop: &Desktop, raised: bool, raised_after: Option<Hwnd>) -> Option<Hwnd> {
     if raised {
-        return Some(HWND_TOP);
+        return match raised_after {
+            Some(after) if after == me && !me_topmost => None,
+            Some(after) if after == me => Some(HWND_NOTOPMOST),
+            Some(after) => Some(after),
+            None => Some(if me_topmost { HWND_NOTOPMOST } else { HWND_TOP }),
+        };
     }
     if desktop.window.is_none() {
         // no shell window to stay above: the bottom of everything
@@ -109,11 +179,16 @@ pub fn raise_ends(fg: Option<Foreground>, ms_since_raise: u64) -> bool {
 
 /// The verdict for one `WM_WINDOWPOSCHANGING`.
 pub fn on_pos_changing(c: &PosChange, desktop: &Desktop) -> Verdict {
+    on_pos_changing_with(c, desktop, None)
+}
+
+/// [`on_pos_changing`] with an optional raised anchor (`raised_after`, from [`raised_insert_after`]).
+pub fn on_pos_changing_with(c: &PosChange, desktop: &Desktop, raised_after: Option<Hwnd>) -> Verdict {
     // a move or resize that asks nothing of the order, and a window being hidden, are none of our business
     if c.flags & (SWP_NOZORDER | SWP_HIDEWINDOW) != 0 {
         return Verdict::Keep;
     }
-    match target(c.me, c.me_topmost, desktop, c.raised) {
+    match target_raised(c.me, c.me_topmost, desktop, c.raised, raised_after) {
         None => Verdict::KeepOrder,
         Some(after) => Verdict::InsertAfter(after),
     }
@@ -414,5 +489,125 @@ mod tests {
         s.ask(11, HWND_TOP, false);
         s.ask(12, HWND_TOP, false);
         assert!(is_in_place(&s.order(), &[11, 12], Some(DESKTOP)), "{:?}", s.order());
+    }
+
+    #[test]
+    fn raised_insert_after_keeps_desktop_widgets_above_the_cover_and_apps_below_it() {
+        let zw = |hwnd, topmost, ours, shell, desktop_widget, ignored| ZWindow { hwnd, topmost, ours, shell, desktop_widget, ignored };
+        // All app windows minimized; only the topmost dock, a Rainmeter widget, our covers and the shell remain.
+        let order = [
+            zw(1, true, false, false, false, false),
+            zw(70, false, false, false, true, false),
+            zw(11, false, true, false, false, false),
+            zw(DESKTOP, false, false, true, false, false),
+        ];
+        assert_eq!(raised_insert_after(&order), Some(70));
+
+        // Multiple Rainmeter widgets above an unminimizable app (50): cover inserts behind the lowest widget (71),
+        // keeping both widgets visible while still covering 50.
+        let order = [
+            zw(1, true, false, false, false, false),
+            zw(70, false, false, false, true, false),
+            zw(71, false, false, false, true, false),
+            zw(99, false, false, false, false, true), // tiny helper / speck window is ignored
+            zw(50, false, false, false, false, false),
+            zw(11, false, true, false, false, false),
+        ];
+        assert_eq!(raised_insert_after(&order), Some(71));
+
+        // An unminimizable app (50) with no desktop widgets above it -> HWND_TOP (None).
+        let order = [
+            zw(1, true, false, false, false, false),
+            zw(50, false, false, false, false, false),
+            zw(70, false, false, false, true, false),
+        ];
+        assert_eq!(raised_insert_after(&order), None);
+
+        // Ignored helper window above a widget does not stop the search.
+        let order = [
+            zw(1, true, false, false, false, false),
+            zw(99, false, false, false, false, true),
+            zw(70, false, false, false, true, false),
+            zw(11, false, true, false, false, false),
+        ];
+        assert_eq!(raised_insert_after(&order), Some(70));
+    }
+
+    #[test]
+    fn show_desktop_with_rainmeter_keeps_the_widget_above_both_cover_windows() {
+        // Stack: dock (topmost 1), unminimizable app (50), Rainmeter (70), covers (11, 12), desktop (7).
+        // After normal apps minimize, Rainmeter (70) sits above unminimizable app (50):
+        let mut s = Stack { w: vec![(1, true), (70, false), (50, false), (11, false), (12, false), (DESKTOP, false)] };
+        let anchor = Some(70);
+        for cover in [11, 12] {
+            let me_topmost = s.w.iter().find(|(h, _)| *h == cover).unwrap().1;
+            let c = PosChange { me: cover, me_topmost, flags: 0, raised: true };
+            match on_pos_changing_with(&c, &s.desktop_view(), anchor) {
+                Verdict::InsertAfter(a) => s.set_pos(cover, a),
+                Verdict::Keep => s.set_pos(cover, HWND_TOP),
+                Verdict::KeepOrder => {}
+            }
+        }
+        let ord = s.order();
+        let pos = |h| ord.iter().position(|&x| x == h).unwrap();
+        assert!(pos(70) < pos(11) && pos(70) < pos(12), "Rainmeter stays above both covers: {ord:?}");
+        assert!(pos(11) < pos(50) && pos(12) < pos(50), "both covers rise above the unminimizable app: {ord:?}");
+    }
+
+    #[test]
+    fn is_raised_in_place_detects_out_of_order_covers_and_interleaved_apps() {
+        let zw = |hwnd, topmost, ours, shell, desktop_widget, ignored| ZWindow { hwnd, topmost, ours, shell, desktop_widget, ignored };
+
+        // Cover (11) sits directly behind Rainmeter (70) and above app (50), with topmost dock (1),
+        // another cover (12), and ignored helper (99) allowed ahead of it.
+        let in_place = [
+            zw(1, true, false, false, false, false),
+            zw(70, false, false, false, true, false),
+            zw(12, false, true, false, false, false),
+            zw(99, false, false, false, false, true),
+            zw(11, false, true, false, false, false),
+            zw(50, false, false, false, false, false),
+            zw(DESKTOP, false, false, true, false, false),
+        ];
+        assert!(is_raised_in_place(&in_place, 11, raised_insert_after(&in_place)));
+        assert!(is_raised_in_place(&in_place, 12, raised_insert_after(&in_place)));
+        // Missing cover is not judged out of place.
+        assert!(is_raised_in_place(&in_place, 999, raised_insert_after(&in_place)));
+
+        // (a) Cover (11) sitting above Some(anchor) (70), burying Rainmeter.
+        let cover_above_anchor = [
+            zw(1, true, false, false, false, false),
+            zw(11, false, true, false, false, false),
+            zw(70, false, false, false, true, false),
+            zw(50, false, false, false, false, false),
+        ];
+        assert!(!is_raised_in_place(&cover_above_anchor, 11, Some(70)));
+
+        // (b) An unminimized app (50) slipped between Some(anchor) (70) and cover (11).
+        let app_between_anchor_and_cover = [
+            zw(1, true, false, false, false, false),
+            zw(70, false, false, false, true, false),
+            zw(50, false, false, false, false, false),
+            zw(11, false, true, false, false, false),
+        ];
+        assert!(!is_raised_in_place(&app_between_anchor_and_cover, 11, raised_insert_after(&app_between_anchor_and_cover)));
+
+        // (c) An unminimized app (50) sitting above cover (11) when raised_after == None.
+        let app_above_cover_no_anchor = [
+            zw(1, true, false, false, false, false),
+            zw(50, false, false, false, false, false),
+            zw(11, false, true, false, false, false),
+            zw(70, false, false, false, true, false),
+        ];
+        assert_eq!(raised_insert_after(&app_above_cover_no_anchor), None);
+        assert!(!is_raised_in_place(&app_above_cover_no_anchor, 11, None));
+
+        // When no widget is above and cover (11) is at the top of the non-topmost band above app (50), it is in place.
+        let cover_top_no_anchor = [
+            zw(1, true, false, false, false, false),
+            zw(11, false, true, false, false, false),
+            zw(50, false, false, false, false, false),
+        ];
+        assert!(is_raised_in_place(&cover_top_no_anchor, 11, None));
     }
 }

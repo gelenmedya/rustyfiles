@@ -684,29 +684,104 @@ impl Actions for GpuiActions<'_> {
 
 // ---------------------------------------------------------------- the host
 
+struct ShowDesktopState {
+    busy: bool,
+    pending_parity: bool,
+    stop: bool,
+}
+
+/// Coalesces rapid Show Desktop triggers by toggle parity on a single background worker so spamming `Win+D`
+/// never builds a multi-second flashing backlog.
+struct ShowDesktopQueue {
+    shared: Arc<(std::sync::Mutex<ShowDesktopState>, std::sync::Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ShowDesktopQueue {
+    fn spawn(mut run_once: impl FnMut() + Send + 'static) -> std::io::Result<Self> {
+        use std::sync::{Condvar, Mutex};
+        let shared = Arc::new((Mutex::new(ShowDesktopState { busy: false, pending_parity: false, stop: false }), Condvar::new()));
+        let worker = Arc::clone(&shared);
+        let thread = std::thread::Builder::new().name("rf-show-desktop".into()).spawn(move || {
+            loop {
+                {
+                    let (lock, cv) = &*worker;
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !st.pending_parity && !st.stop {
+                        st.busy = false;
+                        cv.notify_all();
+                        st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if st.stop && !st.pending_parity {
+                        st.busy = false;
+                        cv.notify_all();
+                        return;
+                    }
+                    st.pending_parity = false;
+                    st.busy = true;
+                }
+                run_once();
+            }
+        })?;
+        Ok(Self { shared, thread: Some(thread) })
+    }
+
+    fn trigger(&self) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if st.busy {
+            // Preserve odd/even toggle parity while collapsing a burst of queued presses into at most one follow-up toggle.
+            st.pending_parity = !st.pending_parity;
+        } else {
+            st.pending_parity = true;
+            st.busy = true;
+            cv.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    fn wait_idle(&self) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while st.busy || st.pending_parity {
+            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for ShowDesktopQueue {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.stop = true;
+            st.pending_parity = false;
+            cv.notify_all();
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// Our Show Desktop. The driver remembers which windows it minimized, so it lives as long as the process; the work is done on a thread
-/// of its own (it enumerates every window and asks each to minimize or restore, without waiting).
+/// of its own (it enumerates every window and asks each to minimize or restore, without waiting). Rapid queued presses are coalesced
+/// by parity so spamming `Win+D` never builds a multi-second flashing backlog.
 pub(crate) fn toggle_show_desktop() {
     use rf_win::desktop::showdesktop::{Driver, SystemOps};
-    static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<()>>> = OnceLock::new();
+    static QUEUE: OnceLock<Option<ShowDesktopQueue>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new().name("rf-show-desktop".into()).spawn(move || {
-            let mut driver = Driver::new(SystemOps);
-            while rx.recv().is_ok() {
-                toggle_show_desktop_once(&mut driver);
-            }
-        });
-        match spawned {
-            Ok(_) => Some(tx),
+        let mut driver = Driver::new(SystemOps);
+        match ShowDesktopQueue::spawn(move || toggle_show_desktop_once(&mut driver)) {
+            Ok(q) => Some(q),
             Err(e) => {
                 log::warn!("win+d: the worker did not start: {e}");
                 None
             }
         }
     });
-    if queue.as_ref().is_some_and(|tx| tx.send(()).is_err()) {
-        log::warn!("win+d: the worker stopped before handling the request");
+    if let Some(q) = queue {
+        q.trigger();
     }
 }
 
@@ -1969,5 +2044,104 @@ mod tests {
         assert_eq!(ready_line(true, false, true, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E opens a file window, Win+D shows the desktop, Win+R opens Run, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel");
         assert_eq!(ready_line(true, true, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher");
         assert_eq!(ready_line(false, true, false, true), "keys: ready - Alt+Tab opens our switcher (log only: nothing is swallowed, sent or opened)");
+    }
+}
+
+#[cfg(test)]
+mod win_d_tests {
+    use super::ShowDesktopQueue;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    #[test]
+    fn single_press_runs_once() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&runs);
+        let (done_tx, done_rx) = mpsc::channel();
+        let q = ShowDesktopQueue::spawn(move || {
+            let n = r.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = done_tx.send(n);
+        })
+        .unwrap();
+        q.trigger();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        q.wait_idle();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn even_burst_while_busy_collapses_to_zero_followup_toggles() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&runs);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Arc::new(std::sync::Mutex::new(gate_rx));
+        let q = ShowDesktopQueue::spawn(move || {
+            let n = r.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = entered_tx.send(n);
+            if n == 1 {
+                let _ = gate_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        })
+        .unwrap();
+
+        q.trigger();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        // Two queued presses while active toggle is blocked (even parity -> cancel out to 0 follow-up runs).
+        q.trigger();
+        q.trigger();
+        gate_tx.send(()).unwrap();
+        q.wait_idle();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn odd_burst_while_busy_collapses_to_one_followup_toggle() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&runs);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Arc::new(std::sync::Mutex::new(gate_rx));
+        let q = ShowDesktopQueue::spawn(move || {
+            let n = r.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = entered_tx.send(n);
+            if n == 1 {
+                let _ = gate_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        })
+        .unwrap();
+
+        q.trigger();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        // Three queued presses while active toggle is blocked (odd parity -> 1 follow-up run, total 2).
+        q.trigger();
+        q.trigger();
+        q.trigger();
+        gate_tx.send(()).unwrap();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        q.wait_idle();
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn subsequent_press_after_idle_triggers_new_toggle() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&runs);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let q = ShowDesktopQueue::spawn(move || {
+            let n = r.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = entered_tx.send(n);
+        })
+        .unwrap();
+
+        q.trigger();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        q.wait_idle();
+
+        q.trigger();
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        q.wait_idle();
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 }

@@ -858,11 +858,21 @@ fn on_event(ev: Event, cx: &mut App) {
         }
         // (from the message loop, with the app not borrowed: moving a window answers messages the toolkit must be able to take)
         Event::ZMoved => {
-            cx.foreground_executor()
-                .spawn(async {
-                    rf_win::desktop::cover::reinsert_if_needed();
-                })
-                .detach();
+            cx.spawn(async move |cx| {
+                let _moved = rf_win::desktop::cover::reinsert_if_needed();
+                if let Some(wait_ms) = rf_win::desktop::cover::raise_grace_remaining_ms() {
+                    // A foreground change within RAISE_GRACE_MS (1 s) of Win+D does not lower the covers right
+                    // away, and no further foreground event fires while the user stays in that app: recheck once
+                    // the grace window expires so covers never stay stuck raised above Rainmeter or other monitors.
+                    static RECHECK_SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !RECHECK_SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        cx.background_executor().timer(Duration::from_millis(wait_ms.saturating_add(25))).await;
+                        RECHECK_SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
+                        rf_win::desktop::cover::reinsert_if_needed();
+                    }
+                }
+            })
+            .detach();
         }
     }
 }

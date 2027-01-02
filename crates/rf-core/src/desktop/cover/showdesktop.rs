@@ -88,6 +88,11 @@ impl State {
         self.current.as_ref().map_or(&[], |r| &r.windows)
     }
 
+    /// The windows that did not minimize and stayed behind the raised desktop (for tests).
+    pub fn stayed(&self) -> &[Hwnd] {
+        self.current.as_ref().map_or(&[], |r| &r.stayed)
+    }
+
     /// Minimizes. `z`: the top-level windows from the top of the z-order to the bottom. Called again while windows are remembered,
     /// the new ones are added (a window that was brought back and is in the way again, or one that appeared).
     pub fn minimize(&mut self, kind: Kind, z: &[Win]) -> Action {
@@ -95,9 +100,20 @@ impl State {
     }
 
     fn minimize_inner(&mut self, kind: Kind, z: &[Win], take_without_minimize_box: bool) -> Action {
+        let stayed = self.current.as_ref().map_or(&[][..], |r| &r.stayed);
         let fresh: Vec<Hwnd> = z
             .iter()
-            .filter(|w| w.visible && !w.cloaked && !w.tool_window && (w.minimizable || take_without_minimize_box) && !w.minimized && !w.ours && !w.shell && !w.speck)
+            .filter(|w| {
+                w.visible
+                    && !w.cloaked
+                    && !w.tool_window
+                    && (w.minimizable || take_without_minimize_box)
+                    && !w.minimized
+                    && !w.ours
+                    && !w.shell
+                    && !w.speck
+                    && !stayed.contains(&w.hwnd)
+            })
             .map(|w| w.hwnd)
             .collect();
         let raise_desktop = kind == Kind::ShowDesktop;
@@ -129,8 +145,14 @@ impl State {
     /// back). Such a window was then taken for one the user had brought back by hand, and the next press began anew instead of
     /// bringing the other windows back: they were forgotten.
     pub fn settled(&mut self, now: &[Now]) {
-        if let Some(r) = &mut self.current {
-            r.stayed = r.windows.iter().copied().filter(|h| now.iter().any(|n| n.hwnd == *h && n.exists && !n.minimized)).collect();
+        let Some(r) = &mut self.current else { return };
+        for &h in &r.windows {
+            if now.iter().any(|n| n.hwnd == h && n.exists && !n.minimized) && !r.stayed.contains(&h) {
+                r.stayed.push(h);
+            }
+        }
+        if r.kind == Kind::MinimizeAll && r.windows.iter().all(|h| r.stayed.contains(h) || !now.iter().any(|n| n.hwnd == *h && n.exists && n.minimized)) {
+            self.current = None;
         }
     }
 
@@ -184,15 +206,9 @@ impl State {
         }
         match &self.current {
             Some(r) if r.kind == Kind::ShowDesktop => {
-                let restored = r.windows.iter().any(|h| !r.stayed.contains(h) && now.iter().any(|n| n.hwnd == *h && n.exists && !n.minimized));
-                if restored {
-                    // A taskbar click ends the old Show Desktop cycle; the next Win+D starts a fresh one like Explorer.
-                    self.current = None;
-                    return self.minimize(Kind::ShowDesktop, z);
-                }
                 let any_minimized = r.windows.iter().any(|h| now.iter().any(|n| n.hwnd == *h && n.exists && n.minimized));
                 // (with nothing but windows that stayed there is still the desktop to lower)
-                if any_minimized || r.windows.iter().all(|h| r.stayed.contains(h)) {
+                if any_minimized || r.windows.is_empty() || !r.stayed.is_empty() {
                     return self.undo(now);
                 }
                 self.current = None;
@@ -393,5 +409,45 @@ mod tests {
         assert_eq!(s.remembered(), [30, 10, 20]);
         let n = now(&[(10, true, true), (20, true, true), (30, true, true)]);
         assert_eq!(s.undo(&n), Action::Restore { windows: vec![20, 10, 30], lower_desktop: true });
+    }
+
+    #[test]
+    fn a_new_window_opened_over_the_shown_desktop_is_minimized_without_retrying_stayed_windows() {
+        let mut s = State::default();
+        s.toggle_show_desktop(&[win(10), win(30)], &[]);
+        s.settled(&now(&[(10, true, true), (30, true, false)]));
+        assert_eq!(s.stayed(), [30]);
+        // User opens 99 while desktop is shown, then presses Win+D.
+        assert_eq!(
+            s.toggle_show_desktop(&[win(99), win(30)], &now(&[(10, true, true), (30, true, false)])),
+            Action::Minimize { windows: vec![99], raise_desktop: true }
+        );
+        s.settled(&now(&[(99, true, true), (10, true, true), (30, true, false)]));
+        // Next Win+D restores both 10 and 99 (bottom first) and lowers the desktop.
+        assert_eq!(
+            s.toggle_show_desktop(&[win(30)], &now(&[(99, true, true), (10, true, true), (30, true, false)])),
+            Action::Restore { windows: vec![10, 99], lower_desktop: true }
+        );
+    }
+
+    #[test]
+    fn closing_minimized_windows_while_a_stayed_window_is_covered_still_lowers_the_desktop() {
+        let mut s = State::default();
+        s.toggle_show_desktop(&[win(10), win(30)], &[]);
+        s.settled(&now(&[(10, true, true), (30, true, false)]));
+        // 10 closed while minimized; 30 is still covered by the raised desktop.
+        assert_eq!(
+            s.toggle_show_desktop(&[win(30)], &now(&[(10, false, false), (30, true, false)])),
+            Action::Restore { windows: vec![], lower_desktop: true }
+        );
+        assert!(!s.showing());
+    }
+
+    #[test]
+    fn minimize_all_clears_state_if_no_window_actually_minimized() {
+        let mut s = State::default();
+        assert_eq!(s.minimize_all(&[win(30)]), Action::Minimize { windows: vec![30], raise_desktop: false });
+        s.settled(&now(&[(30, true, false)]));
+        assert!(!s.showing());
     }
 }
