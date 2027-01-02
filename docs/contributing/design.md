@@ -61,7 +61,7 @@ Build menus with rustyfiles' own `fluent_menu`. Use `Item::action` for a command
 
 Use `menu_hover_fill()` and `menu_hover_ink()` for both mouse and keyboard highlight. Leave disabled text dim. Let the menu handle movement between panels. Its submenu delay is 220 ms and its leave delay is 300 ms. A Dock preview has separate [open, switch and close delays](../../crates/rf-app/src/dock/hover_preview.rs) with defaults of 80, 200 and 300 ms. Cancel a pending hover when its target changes. A click should work immediately.
 
-Use [`prompt`](../../crates/rf-app/src/prompt.rs) in the owning window. A shell-thread message box can open behind it. `notice` gives information, `ask` asks yes or no and `show` can take input. For a destructive choice use `pick_rich_with_default` to put the default on Cancel explicitly. `Kind::Danger` styles a button and does not make it a safe default.
+Use [`prompt`](../../crates/rf-app/src/prompt.rs) in the owning window. A shell-thread message box can open behind it. `notice` has one OK button and shows its `Tone` beside the title: `Info` when nothing is wrong, `Warning` when it cannot be done now or a part was left out, `Error` when it was tried and failed. `notice_list` is the same about several files: pass each with its reason, it scrolls a long list and says a common reason once. `ask` asks yes or no and `show` can take input. `show_with_symbol` puts a small symbol beside the title, as the questions about deleting have it. For a destructive choice use `pick_with_default`, which has the symbol too, to put the default on Cancel explicitly. `Kind::Danger` styles a button and does not make it a safe default.
 
 ```rust
 let answer = crate::prompt::ask(title, message, window, cx);

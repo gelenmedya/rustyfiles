@@ -79,7 +79,7 @@ fn ask(window: &mut Window, cx: &mut App) {
                 Ok(Some(false)) => {}
                 Ok(None) | Err(_) => {
                     let text = t!("Windows şu anda buna izin vermiyor. Görev çubuğunda açık rustyfiles penceresinin simgesine sağ tıklayıp “Görev çubuğuna sabitle”yi seçin.");
-                    let _ = origin.update(cx, |_, window, cx| crate::prompt::notice(t!("Görev çubuğunda rustyfiles"), text.to_string(), window, cx));
+                    let _ = origin.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Warning, t!("Görev çubuğunda rustyfiles"), text.to_string(), window, cx));
                 }
             }
             cx.refresh_windows();

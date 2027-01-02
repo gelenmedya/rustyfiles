@@ -490,11 +490,10 @@ fn open_preview(title: String, rules: Vec<Rule>, source: Source, window: &mut Wi
 
 /// "Klasörü düzenle" where there is no folder (This PC, the Recycle Bin, a search, a settings tab).
 pub fn not_a_folder(window: &mut Window, cx: &mut App) {
-    crate::prompt::show(
+    crate::prompt::notice(
+        crate::prompt::Tone::Warning,
         t!("Bu konum bir klasör değil"),
-        Some(t!("Dosyalarını kurallara göre düzenlemek için bir klasör açın.").to_string()),
-        None,
-        vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))],
+        t!("Dosyalarını kurallara göre düzenlemek için bir klasör açın.").to_string(),
         window,
         cx,
     );
@@ -606,47 +605,26 @@ fn finish(id: u64, rep: &rf_win::organize::Report, automatic: bool, cx: &mut App
     // Failures and skipped files of a run the user started are listed (a run by itself leaves them in
     // the row and the log: nobody is looking).
     if !automatic && (!rep.failed.is_empty() || !rep.skipped.is_empty()) {
-        let list: Vec<String> = rep.failed.iter().take(12).map(|f| format!("{}: {}", f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::i18n::td(&f.message))).collect();
-        let more = rep.failed.len().saturating_sub(12);
-        let mut text = list.join("\n");
-        if more > 0 {
-            text.push_str(&format!("\n+{more}"));
-        }
-        for line in skipped_lines(&rep.skipped) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&line);
-        }
-        let title = if rep.failed.is_empty() { t!("Bazı dosyalar atlandı") } else { t!("Bazı dosyalar düzenlenemedi") };
+        let rows = left_out(&rep.failed, &rep.skipped);
+        let (tone, title) = if rep.failed.is_empty() {
+            (crate::prompt::Tone::Warning, t!("Bazı dosyalar atlandı"))
+        } else {
+            (crate::prompt::Tone::Error, t!("Bazı dosyalar düzenlenemedi"))
+        };
         if let Some(w) = cx.active_window() {
             let _ = w.update(cx, |_, window, cx| {
-                crate::prompt::show(title, Some(text), None, vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))], window, cx);
+                crate::prompt::notice_list(tone, title, String::new(), rows, window, cx);
             });
         }
     }
 }
 
-/// The skipped files of a run, one line per reason with the first names: "Başka bir uygulama kullanıyor: a.zip, b.zip +3".
-pub fn skipped_lines(skipped: &[rf_win::organize::Skip]) -> Vec<String> {
-    let mut groups: Vec<(rf_win::organize::Why, Vec<String>)> = Vec::new();
-    for s in skipped {
-        let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match groups.iter_mut().find(|(w, _)| *w == s.why) {
-            Some((_, names)) => names.push(name),
-            None => groups.push((s.why, vec![name])),
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(why, names)| {
-            let mut shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-            if names.len() > 3 {
-                shown.push_str(&format!(" +{}", names.len() - 3));
-            }
-            format!("{}: {shown}", crate::i18n::td(why.text()))
-        })
-        .collect()
+/// The files a run left where they were, each with the reason: what failed first, then what was skipped, the same reasons together.
+pub fn left_out(failed: &[rf_win::organize::Failure], skipped: &[rf_win::organize::Skip]) -> Vec<(String, String)> {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut rest: Vec<(String, String)> = skipped.iter().map(|s| (name(&s.path), crate::i18n::td(s.why.text()))).collect();
+    rest.sort_by(|a, b| a.1.cmp(&b.1));
+    failed.iter().map(|f| (name(&f.path), crate::i18n::td(&f.message))).chain(rest).collect()
 }
 
 // ---------------------------------------------------------------- undo and redo of a run

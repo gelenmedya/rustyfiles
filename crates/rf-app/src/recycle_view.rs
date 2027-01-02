@@ -958,10 +958,10 @@ impl RecycleView {
         let reading = self.load_gen;
         let query = self.query(cx);
         let me = cx.entity().downgrade();
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            L::Trash,
             recycle_text::delete_title(),
             Some(recycle_text::delete_message(facts, name.as_deref())),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     // Sorting the last batch may have completed while the prompt was open. The same
@@ -1948,10 +1948,10 @@ mod tests {
 /// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
 pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
     let on_yes = std::rc::Rc::new(on_yes);
-    crate::prompt::show(
+    crate::prompt::show_with_symbol(
+        L::Trash,
         t!("Geri Dönüşüm Kutusu boşaltılsın mı?"),
         Some(t!("Kutudaki tüm öğeler kalıcı olarak silinecek. Bu geri alınamaz.").to_string()),
-        None,
         vec![
             crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
                 on_yes(cx);

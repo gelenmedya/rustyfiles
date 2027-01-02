@@ -3273,6 +3273,7 @@ fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard
     }
     if plan.dock_kept_for_now {
         crate::prompt::notice(
+            crate::prompt::Tone::Info,
             t!("rustyfiles nasıl çalışsın"),
             t!("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.").to_string(),
             window,
@@ -6795,7 +6796,7 @@ fn confirm_apply_layout(window: &mut Window, cx: &mut App) {
     let n = crate::layouts::folder_layout_count(cx);
     if n == 0 {
         // nothing to forget: an "Apply" beside Cancel would only promise a change that does not come, so the message gets one button
-        crate::prompt::notice(t!("Her klasöre uygula"), t!("Kendi düzenini hatırlayan bir klasör yok: her klasör buradaki varsayılanlarla açılıyor.").to_string(), window, cx);
+        crate::prompt::notice(crate::prompt::Tone::Info, t!("Her klasöre uygula"), t!("Kendi düzenini hatırlayan bir klasör yok: her klasör buradaki varsayılanlarla açılıyor.").to_string(), window, cx);
         return;
     }
     let message = crate::organizer::plural(
@@ -10978,15 +10979,21 @@ enum PickTarget {
 pub(crate) fn tell_no_card(cx: &mut App) {
     let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
     let message = t!("HyperGlass, DirectX 11 destekleyen bir ekran kartı ister; bu bilgisayarda öyle bir kart bulunamadı. Yerine düz bir görünüm ya da Akrilik kullanılır. Kartınız DirectX 11 destekliyorsa sürücüsünü güncelleyip HyperGlass'ı yeniden seçin.");
-    notice_on(w, t!("HyperGlass bu bilgisayarda çizilemiyor"), message.to_string(), cx);
+    notice_on(w, crate::prompt::Tone::Warning, t!("HyperGlass bu bilgisayarda çizilemiyor"), message.to_string(), cx);
 }
 
 /// Shows a notice on the window the user clicked in. The file dialog belongs to the shell thread and its hidden owner so by the
 /// time it closes no window of ours may count as active: asking only the active window lost the import question without a word
 /// (issue 2635). The clicked window is tried first and the others after it.
-fn notice_on(origin: AnyWindowHandle, title: &str, message: String, cx: &mut App) {
+fn notice_on(origin: AnyWindowHandle, tone: crate::prompt::Tone, title: &str, message: String, cx: &mut App) {
+    names_on(origin, tone, title, message, Vec::new(), cx);
+}
+
+/// [`notice_on`] with the files or themes it is about in a list.
+fn names_on(origin: AnyWindowHandle, tone: crate::prompt::Tone, title: &str, message: String, names: Vec<String>, cx: &mut App) {
+    let rows: Vec<(String, String)> = names.into_iter().map(|name| (name, String::new())).collect();
     for w in [Some(origin), cx.active_window(), cx.windows().first().copied()].into_iter().flatten() {
-        if w.update(cx, |_, window, cx| crate::prompt::notice(title.to_string(), message.clone(), window, cx)).is_ok() {
+        if w.update(cx, |_, window, cx| crate::prompt::notice_list(tone, title.to_string(), message.clone(), rows.clone(), window, cx)).is_ok() {
             return;
         }
     }
@@ -11056,7 +11063,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
         if kind == 0 {
             let chosen = path.clone();
             if let Err(e) = cx.background_spawn(async move { crate::background_picture::check(&chosen) }).await {
-                let _ = cx.update(|cx| notice_on(origin, t!("Arka plan resmi"), crate::background_picture::why(e).into(), cx));
+                let _ = cx.update(|cx| notice_on(origin, crate::prompt::Tone::Error, t!("Arka plan resmi"), crate::background_picture::why(e).into(), cx));
                 return;
             }
         }
@@ -11073,7 +11080,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                 if crate::quicklook::valid_override(&path) {
                     settings::update(cx, |s| s.quicklook_path = path.display().to_string());
                 } else {
-                    notice_on(origin, t!("QuickLook program yolu"), t!("QuickLook.exe dosyasını seçin.").into(), cx);
+                    notice_on(origin, crate::prompt::Tone::Warning, t!("QuickLook program yolu"), t!("QuickLook.exe dosyasını seçin.").into(), cx);
                 }
             }
             6 => {
@@ -11098,10 +11105,10 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                     let done = done.await;
                     cx.update(|cx| match done {
                         Ok(left) if left.is_empty() => {}
-                        Ok(left) => notice_on(origin, t!("Ayarları dışa aktar"), format!("{}\n\n• {}", t!("Ayarlar dışa aktarıldı. Bir temanın kullanamadığı şu dosyalar dışarıda kaldı:"), short_list(&left)), cx),
+                        Ok(left) => names_on(origin, crate::prompt::Tone::Warning, t!("Ayarları dışa aktar"), t!("Ayarlar dışa aktarıldı. Bir temanın kullanamadığı şu dosyalar dışarıda kaldı:").into(), left, cx),
                         Err(e) => {
                             log::warn!("export settings: {e:#}");
-                            notice_on(origin, t!("Ayarları dışa aktar"), format!("{}: {e}", t!("Ayarlar dışa aktarılamadı")), cx);
+                            notice_on(origin, crate::prompt::Tone::Error, t!("Ayarları dışa aktar"), format!("{}: {e}", t!("Ayarlar dışa aktarılamadı")), cx);
                         }
                     });
                 })
@@ -11115,7 +11122,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                     Ok(file) => (file.settings, file.new_themes),
                     Err(e) => {
                         log::warn!("import settings: {} could not be read: {e:#}", path.display());
-                        notice_on(origin, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası okunamadı")), cx);
+                        notice_on(origin, crate::prompt::Tone::Error, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası okunamadı")), cx);
                         return;
                     }
                 };
@@ -11123,7 +11130,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                     Ok(v) => v,
                     Err(e) => {
                         log::warn!("import settings: {} is not a settings file: {e}", path.display());
-                        notice_on(origin, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası geçerli bir ayar dosyası değil")), cx);
+                        notice_on(origin, crate::prompt::Tone::Error, t!("Ayarları içe aktar"), format!("{}: {e}", t!("Ayar dosyası geçerli bir ayar dosyası değil")), cx);
                         return;
                     }
                 };
@@ -11136,7 +11143,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                 let dialogs_on = dialogs == Some(true) && !rf_win::dialog_reg::is_enabled(classes);
                 if programs.is_empty() && !dialogs_on && themes.is_empty() {
                     if !crate::settings_transfer::apply_import(text, dialogs, true, cx) {
-                        notice_on(origin, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
+                        notice_on(origin, crate::prompt::Tone::Error, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
                     }
                     return;
                 }
@@ -11203,7 +11210,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                     };
                     cx.update(|cx| {
                         if !crate::settings_transfer::apply_import(text, dialogs, take, cx) {
-                            notice_on(origin, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
+                            notice_on(origin, crate::prompt::Tone::Error, t!("Ayarları içe aktar"), t!("Ayarlar alınamadı. Ayrıntı günlükte.").into(), cx);
                             return;
                         }
                         // the settings may have named this theme before its folder was here: it is read again
@@ -11215,7 +11222,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                             settings::apply_window_theme(cx);
                         }
                         if !failed.is_empty() {
-                            notice_on(origin, t!("Ayarları içe aktar"), format!("{}\n\n• {}", t!("Ayarlar alındı. Şu temalar alınamadı, ayrıntı günlükte:"), short_list(&failed)), cx);
+                            names_on(origin, crate::prompt::Tone::Warning, t!("Ayarları içe aktar"), t!("Ayarlar alındı. Şu temalar alınamadı, ayrıntı günlükte:").into(), failed, cx);
                         }
                     });
                 })
