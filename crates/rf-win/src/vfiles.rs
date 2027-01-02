@@ -591,8 +591,7 @@ pub fn write_all_with(data: &IDataObject, dest: &Path, clash: Clash, progress: &
 
 /// The file a replacing write goes to first: beside the one it replaces, a name no one else uses.
 fn part_path(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!("{name}.{}.rfpart", std::process::id()))
+    crate::wide::replacement_part(path, "", &std::process::id().to_string())
 }
 
 /// The top-level names of the clipboard's virtual files that are already in `dest` (what to ask about before a paste). Same thread
@@ -1818,6 +1817,28 @@ mod tests {
         assert!(got.arrived.is_empty());
         assert_eq!(std::fs::read(dir.join("test.txt")).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replacing_a_long_attachment_keeps_its_full_name() {
+        let dir = scratch("long-attachment");
+        let name = format!("{}x.txt", "😀".repeat(125));
+        let target = dir.join(&name);
+        std::fs::write(&target, b"old").unwrap();
+        let told: [Told; 1] = [(&name, Some(3), false, None)];
+        let empty = source(&told, vec![Some(Vec::new())], true);
+        let failed = write_all_with(&empty, &dir, Clash::Replace, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(failed.failed, 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let data = source(&told, vec![Some(b"new".to_vec())], true);
+        let got = write_all_with(&data, &dir, Clash::Replace, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let contents = std::fs::read(&target).unwrap();
+        let count = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(got.failed, 0, "{:?}", got.first_error);
+        assert_eq!(contents, b"new");
+        assert_eq!(count, 1, "no temporary file left");
     }
 
     #[test]
