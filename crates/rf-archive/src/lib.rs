@@ -1370,6 +1370,11 @@ struct Extractor<'a> {
     collision: collision::CollisionFilter,
     /// Big files go past the file cache (see `direct`).
     direct: bool,
+    /// Folders this extraction already made: the next file in one does not ask the system to make it again
+    /// (the parallel writer remembers them the same way, see `parwrite`).
+    made: HashSet<PathBuf>,
+    /// The folder made last. Files usually come folder by folder, so this answers without hashing the path.
+    made_last: Option<PathBuf>,
 }
 
 impl<'a> Extractor<'a> {
@@ -1399,7 +1404,37 @@ impl<'a> Extractor<'a> {
             links: links::Links::default(),
             collision: collision::CollisionFilter::default(),
             direct: direct::wanted(dest),
+            made: HashSet::new(),
+            made_last: None,
         }
+    }
+
+    /// Makes `dir` and the folders above it, with the quarantine mark on the new ones, unless this
+    /// extraction already made it (`force` makes it anyway). Answers whether the call was skipped, so a
+    /// file that then cannot be made (its folder was deleted under it) can ask again for real.
+    fn make_dir(&mut self, dir: &Path, force: bool) -> Result<bool> {
+        if !force && (self.made_last.as_deref() == Some(dir) || self.made.contains(dir)) {
+            if self.made_last.as_deref() != Some(dir) {
+                self.made_last = Some(dir.to_path_buf());
+            }
+            return Ok(true);
+        }
+        quarantine::create_dir_all(&self.mark, dir).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &dir.display().to_string()))?;
+        // the folders above it were made or found by that call too, down to the destination
+        self.made.insert(dir.to_path_buf());
+        let mut up = dir.parent();
+        while let Some(p) = up {
+            if !p.starts_with(self.dest) {
+                break;
+            }
+            self.made.insert(p.to_path_buf());
+            if p == self.dest {
+                break;
+            }
+            up = p.parent();
+        }
+        self.made_last = Some(dir.to_path_buf());
+        Ok(false)
     }
 
     /// `rel` with every folder that a link already holds in the destination made under a free name instead: see [`unlinked`].
@@ -1437,7 +1472,8 @@ impl<'a> Extractor<'a> {
         let target = self.dest.join(self.unlinked(rel, true)?);
         // (a folder that is there already keeps its permissions and its date; Windows sets neither, so it does not look at every folder)
         let new = cfg!(not(windows)) && (mode.is_some() || mtime.is_some()) && fs::symlink_metadata(&target).is_err();
-        quarantine::create_dir_all(&self.mark, &target).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &target.display().to_string()))?;
+        // (a folder found missing above is made even if this extraction made it before: it was deleted since)
+        self.make_dir(&target, new)?;
         if new && let Ok(made) = File::open(&target) {
             links::set_mode(&made, mode);
             self.links.folder(target, mtime);
@@ -1513,9 +1549,10 @@ impl<'a> Extractor<'a> {
         }
         let at = self.dest.join(self.unlinked(rel, false)?);
         let (wanted, over) = self.only.settle(rel, at);
-        if let Some(parent) = wanted.parent() {
-            quarantine::create_dir_all(&self.mark, parent).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &parent.display().to_string()))?;
-        }
+        let mut folder_skipped = match wanted.parent() {
+            Some(parent) => self.make_dir(parent, false)?,
+            None => false,
+        };
         // Never overwrite: pick a free name; create_new closes the race window.
         let yields_name = self.collision.file_yields_name(rel);
         let next_free = |p: &Path| if yields_name { numbered_path(p, true) } else { unique_path(p, true) };
@@ -1530,6 +1567,15 @@ impl<'a> Extractor<'a> {
                         return Err(e).with_context(|| crate::tr::tr("Dosya oluşturulamadı: {path}").replace("{path}", &target.display().to_string()));
                     }
                     target = next;
+                }
+                // The folder was not asked about above, because this extraction made it before. If it is
+                // gone now (deleted, or a file put in its place), make it for real once and try again:
+                // that is what asking before every file did, and its error is the one reported.
+                Err(_) if folder_skipped => {
+                    folder_skipped = false;
+                    if let Some(parent) = wanted.parent() {
+                        self.make_dir(parent, true)?;
+                    }
                 }
                 Err(e) => return Err(e).with_context(|| crate::tr::tr("Dosya oluşturulamadı: {path}").replace("{path}", &target.display().to_string())),
             }
@@ -2337,9 +2383,14 @@ fn extract_7z(
     ex.finish()
 }
 
-/// A name of a tar as its hard links are matched to it: `./a` is `a`.
-fn tar_name(name: &str) -> String {
-    name.split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/")
+/// A name of a tar as its hard links are matched to it: `./a` is `a`. A name with no empty or dot
+/// part is already that, so it is borrowed instead of made again for every file of a big tar.
+fn tar_name(name: &str) -> Cow<'_, str> {
+    if name.split('/').all(|c| !c.is_empty() && c != ".") {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/"))
+    }
 }
 
 /// Gives the second names of files (`same`, in the order of the list) the size of their file: the tar has it only there. One that
@@ -2348,30 +2399,41 @@ fn size_second_names(out: &mut [(usize, ArchiveEntry)], same: Vec<(usize, Vec<u8
     if same.is_empty() {
         return;
     }
+    // Only a file a second name leads to needs its size kept: one hard link in a big tar used
+    // to keep a size, under a fresh copy of the name, for every file in it.
+    let same: Vec<(usize, String)> = same.into_iter().map(|(i, to)| (i, tar_name(&names.known(&to)).into_owned())).collect();
+    let wanted: HashSet<&str> = same.iter().map(|(_, to)| to.as_str()).collect();
     let mut sizes: HashMap<String, u64> = HashMap::new();
-    let mut same = same.into_iter().peekable();
+    let mut at = 0;
     let mut early = Vec::new();
     for (i, e) in out.iter_mut() {
-        if let Some((_, to)) = same.next_if(|s| s.0 == *i) {
-            let to = tar_name(&names.known(&to));
-            match sizes.get(&to) {
+        if same.get(at).is_some_and(|s| s.0 == *i) {
+            let to = &same[at].1;
+            at += 1;
+            match sizes.get(to.as_str()) {
                 Some(&size) => e.size = size,
                 None => {
-                    early.push((*i, to));
+                    early.push((*i, to.clone()));
                     continue;
                 }
             }
         } else if e.is_dir || e.is_link {
             continue;
         }
-        sizes.insert(tar_name(&e.path), e.size);
+        let name = tar_name(&e.path);
+        if wanted.contains(name.as_ref()) {
+            sizes.insert(name.into_owned(), e.size);
+        }
     }
     for (i, to) in early {
         let e = &mut out[i].1;
         match sizes.get(&to) {
             Some(&size) => {
                 e.size = size;
-                sizes.insert(tar_name(&e.path), size);
+                let name = tar_name(&e.path);
+                if wanted.contains(name.as_ref()) {
+                    sizes.insert(name.into_owned(), size);
+                }
             }
             None => e.is_link = true,
         }
@@ -2801,7 +2863,13 @@ pub fn compress_with(
         Ok(()) => {
             let (path, archive_bytes) = match part {
                 Part::One(file, _) => {
+                    let id = volume::file_id(&file);
                     drop(file);
+                    // (another copy of the program packing the same archive took our file for a leftover and has its own there,
+                    // perhaps half written: that one is not given the name)
+                    if !id.is_ok_and(|id| volume::is_file(&part_path, id)) {
+                        bail!(crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()));
+                    }
                     let archive_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
                     // The name chosen before packing may have been taken while the archive was being written.
                     let path = rename_free(&part_path, dest_archive, true)
@@ -2825,8 +2893,11 @@ pub fn compress_with(
         Err(e) => {
             match part {
                 Part::One(file, _) => {
+                    let id = volume::file_id(&file);
                     drop(file);
-                    let _ = fs::remove_file(&part_path);
+                    if id.is_ok_and(|id| volume::is_file(&part_path, id)) {
+                        let _ = fs::remove_file(&part_path);
+                    }
                 }
                 Part::Split(parts) => parts.discard(),
             }
@@ -3385,6 +3456,59 @@ mod tests {
         walk(d, d, &mut out);
         out.sort();
         out
+    }
+
+    #[test]
+    fn extracting_makes_each_folder_once_however_many_files_it_holds() {
+        fn put(ex: &mut Extractor, rel: &str, data: &[u8]) {
+            let (mut data, len) = (data, data.len() as u64);
+            ex.file(Path::new(rel), rel, &mut data, len, None, None, None).unwrap();
+        }
+        let dest = tmp("made-folders");
+        fs::create_dir_all(&dest).unwrap();
+        let (mut progress, cancelled) = (|_| {}, || false);
+        let mut ex = Extractor::new(&dest, 0, None, &mut progress, &cancelled);
+        // a folder is asked about once; the folders above it are remembered with it
+        assert!(!ex.make_dir(&dest.join("a/b"), false).unwrap(), "the first ask makes the folder");
+        assert!(ex.make_dir(&dest.join("a/b"), false).unwrap(), "the second ask is answered from memory");
+        assert!(ex.make_dir(&dest.join("a"), false).unwrap(), "a folder above a made one is remembered too");
+        assert!(ex.make_dir(&dest, false).unwrap(), "the destination is remembered too");
+        for i in 0..50 {
+            put(&mut ex, &format!("a/f{i}.txt"), format!("file {i}").as_bytes());
+        }
+        ex.dir(Path::new("a/b/c"), "a/b/c", None, None, None).unwrap();
+        put(&mut ex, "a/b/c/deep.txt", b"deep");
+        put(&mut ex, "top.txt", b"top");
+        assert_eq!(ex.made.len(), 4, "the destination, a, a/b and a/b/c, and nothing else: {:?}", ex.made);
+        assert_eq!(fs::read(dest.join("a/f49.txt")).unwrap(), b"file 49");
+        assert_eq!(fs::read(dest.join("a/b/c/deep.txt")).unwrap(), b"deep");
+        assert_eq!(fs::read(dest.join("top.txt")).unwrap(), b"top");
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn a_folder_deleted_mid_extract_is_made_again_for_the_next_file() {
+        fn put(ex: &mut Extractor, rel: &str, data: &[u8]) -> Result<()> {
+            let (mut data, len) = (data, data.len() as u64);
+            ex.file(Path::new(rel), rel, &mut data, len, None, None, None)
+        }
+        let dest = tmp("folder-deleted");
+        fs::create_dir_all(&dest).unwrap();
+        let (mut progress, cancelled) = (|_| {}, || false);
+        let mut ex = Extractor::new(&dest, 0, None, &mut progress, &cancelled);
+        put(&mut ex, "a/one.txt", b"one").unwrap();
+        // another program deletes the folder the extraction already made: the next file makes it again,
+        // the way asking before every file did
+        fs::remove_dir_all(dest.join("a")).unwrap();
+        put(&mut ex, "a/two.txt", b"two").unwrap();
+        assert_eq!(fs::read(dest.join("a/two.txt")).unwrap(), b"two");
+        assert!(!dest.join("a/one.txt").exists(), "the deleted file stays deleted");
+        // a file put where the folder was: the folder error, not the file error
+        fs::remove_dir_all(dest.join("a")).unwrap();
+        fs::write(dest.join("a"), b"x").unwrap();
+        let err = put(&mut ex, "a/three.txt", b"three").unwrap_err();
+        assert!(format!("{err:#}").contains("Klasör oluşturulamadı"), "{err:#}");
+        let _ = fs::remove_dir_all(&dest);
     }
 
     fn junction(link: &Path, target: &Path) -> bool {
@@ -6130,6 +6254,11 @@ mod tests {
         raw[at + 148..at + 156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
         fs::write(&old, raw).unwrap();
         assert_eq!(of(&old)[2], ("second".into(), 2, false));
+
+        // no second names: the sizes are the ones in the tar, as they were
+        let plain = tar("plain.tar", &[(b"./p/one", "=content"), (b"p/two", "=zz")]);
+        assert_eq!(of(&plain), [("p/one".into(), 7, false), ("p/two".into(), 2, false)]);
+        let _ = fs::remove_dir_all(plain.parent().unwrap());
         let _ = fs::remove_dir_all(d);
         let _ = fs::remove_dir_all(old.parent().unwrap());
     }
