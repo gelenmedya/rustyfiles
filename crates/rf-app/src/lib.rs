@@ -112,6 +112,7 @@ mod last_window;
 mod launch_prefetch;
 mod logfile;
 mod layouts;
+mod leaving;
 pub mod look;
 mod image_cache;
 mod flip_tiles;

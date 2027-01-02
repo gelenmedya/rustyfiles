@@ -1195,6 +1195,9 @@ pub struct Workspace {
     /// Where the folder was last drawn in the window, for a tab dragged from another window: its moves do not reach this one.
     list_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     tab_strip_w: f32,
+    /// The last look at a copy's card and at the "update ready" card, while they go.
+    leaving_cards: crate::leaving::Leaving<(crate::status_center::OpView, bool)>,
+    leaving_toast: crate::leaving::Leaving<String>,
     /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
     tab_anim: Option<(Entity<FolderView>, u64)>,
     tab_anim_serial: u64,
@@ -4115,6 +4118,8 @@ impl Workspace {
             landing_shown: Default::default(),
             list_area: Default::default(),
             tab_strip_w: 0.,
+            leaving_cards: Default::default(),
+            leaving_toast: Default::default(),
             tab_anim: None,
             tab_anim_serial: 0,
             asked_new_tab: false,
@@ -16888,9 +16893,16 @@ impl Render for Workspace {
         });
         // (the status bar is the content panel's: the window less the sidebar when it is shown, and the panel's margin)
         let strip_bar_w = (surface == crate::transfer_view::Surface::Strip).then(|| (f32::from(window.viewport_size().width) - content_side_used - 10.0).max(0.0));
-        let cards = (surface == crate::transfer_view::Surface::Card)
-            .then(|| crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, handle, cx))
-            .flatten();
+        let cards = if surface == crate::transfer_view::Surface::Card {
+            crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, handle, &mut self.leaving_cards, cx)
+        } else {
+            self.leaving_cards = Default::default();
+            None
+        };
+        let update_toast = crate::status_center::update_toast(&p, self.picker.is_some(), cx.global::<crate::settings::Settings>().dismissed_update.as_deref(), &mut self.leaving_toast);
+        if self.leaving_cards.moves() || self.leaving_toast.moves() {
+            window.request_animation_frame();
+        }
         let footer_w = f32::from(window.viewport_size().width) - content_side_used - 10.0;
         let picker_footer = self.picker.clone().map(|pk| crate::picker::footer(self, &pk, &p, footer_w, window, cx));
         let star_strip = (self.picker.is_none() && crate::installer::star_due(cx.global::<crate::settings::Settings>())).then(|| {
@@ -18015,7 +18027,7 @@ impl Render for Workspace {
                 theme::titlebar_h() + px(if windows_theme { 60. } else { theme::address_row_h(false) - 4. }),
                 cx,
             ))
-            .children(crate::status_center::update_toast(&p, self.picker.is_some(), cx.global::<crate::settings::Settings>().dismissed_update.as_deref()))
+            .children(update_toast)
             .children(quick_look_layer)
             .children(recent_list)
             .children(self.render_tab_dropdown(&p, cx))

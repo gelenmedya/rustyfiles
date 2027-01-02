@@ -4523,13 +4523,21 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
 static TOAST_CLOSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// A small card at the bottom of the window once an update is downloaded: the version, Restart
-/// and Later. Slides in once; "Later" (or restarting) hides it for that version.
-pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Option<AnyElement> {
-    let crate::installer::State::Ready(v) = crate::installer::state() else { return None };
-    // file dialogs of other apps don't get it; a version put off with Later stays put off across starts (issue 2076)
-    if picker || dismissed == Some(v.as_str()) || TOAST_CLOSED.lock().unwrap().as_deref() == Some(v.as_str()) {
-        return None;
-    }
+/// and Later. Slides in once; "Later" (or restarting) hides it for that version. `leaving` holds the last look at it.
+pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>, leaving: &mut crate::leaving::Leaving<String>) -> Option<AnyElement> {
+    let due = match crate::installer::state() {
+        // file dialogs of other apps don't get it; a version put off with Later stays put off across starts (issue 2076)
+        crate::installer::State::Ready(v) if !picker && dismissed != Some(v.as_str()) && TOAST_CLOSED.lock().unwrap().as_deref() != Some(v.as_str()) => Some(v),
+        _ => None,
+    };
+    let now = Instant::now();
+    leaving.step(due.into_iter().map(|v| (0, v)).collect(), now, crate::settings::animations());
+    let here = leaving.here().map(|(_, v)| toast_card(p, v.clone()).with_animation(("update-toast-in", v.len()), crate::leaving::enter(), |el, t| el.opacity(t).mb(px(-12. * (1. - t)))).into_any_element()).next();
+    let card = here.or_else(|| leaving.going(now).map(|(_, v, seen)| crate::leaving::last_look(toast_card(p, v.clone()), seen).into_any_element()).next())?;
+    Some(div().absolute().bottom(px(44.)).left_0().right_0().flex().justify_center().child(card).into_any_element())
+}
+
+fn toast_card(p: &Palette, v: String) -> Stateful<Div> {
     let ver = v.clone();
     // an important fix (see `installer::IMPORTANT_MARK`): said so, in the danger colour, with a warning sign
     let important = crate::installer::is_important(&v);
@@ -4539,77 +4547,62 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
     } else {
         (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string())
     };
-    Some(
-        div()
-            .absolute()
-            .bottom(px(44.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                h_flex()
-                    .id("update-toast")
-                    .gap_3()
-                    .pl_4()
-                    .pr_2()
-                    .py_2()
-                    .items_center()
-                    .rounded(theme::RADIUS)
-                    .bg(p.card_bg)
-                    .border_1()
-                    .border_color(edge)
-                    .when(important, |d| d.border_2())
-                    .shadow_lg()
-                    // the pointer on the card is not on the row under it: no hover, no hover details from the list behind (user, 2026-12-04)
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Icon::new(sign).size(icon::MD).text_color(edge))
-                    .child(
-                        v_flex()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(line)),
-                    )
-                    .child(
-                        rf_ui::a11y::button(div().id("update-toast-restart"), t!("Yeniden başlat"))
-                            .ml_2()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(theme::RADIUS_SM)
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .child(t!("Yeniden başlat"))
-                            .on_click(|_, _, cx| {
-                                crate::installer::restart_to_update_saving(cx);
-                            }),
-                    )
-                    .child(
-                        rf_ui::a11y::button(div().id("update-toast-later"), t!("Sonra"))
-                            .px_3()
-                            .py_1p5()
-                            .rounded(theme::RADIUS_SM)
-                            .text_sm()
-                            .text_color(p.text_secondary)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(p.hover))
-                            .child(t!("Sonra"))
-                            .on_click(move |_, window, cx| {
-                                *TOAST_CLOSED.lock().unwrap() = Some(ver.clone());
-                                // remembered, so the next start does not apply this version by itself (issue 2076)
-                                crate::settings::update(cx, |s| s.dismissed_update = Some(ver.clone()));
-                                window.refresh();
-                            }),
-                    )
-                    .with_animation(("update-toast-in", v.len()), Animation::new(std::time::Duration::from_millis(260)).with_easing(ease_out_quint()), |el, t| {
-                        el.opacity(t).mb(px(-12. * (1. - t)))
-                    }),
-            )
-            .into_any_element(),
-    )
+    h_flex()
+        .id("update-toast")
+        .gap_3()
+        .pl_4()
+        .pr_2()
+        .py_2()
+        .items_center()
+        .rounded(theme::RADIUS)
+        .bg(p.card_bg)
+        .border_1()
+        .border_color(edge)
+        .when(important, |d| d.border_2())
+        .shadow_lg()
+        // the pointer on the card is not on the row under it: no hover, no hover details from the list behind (user, 2026-12-04)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(Icon::new(sign).size(icon::MD).text_color(edge))
+        .child(
+            v_flex()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_xs().text_color(p.text_secondary).child(line)),
+        )
+        .child(
+            rf_ui::a11y::button(div().id("update-toast-restart"), t!("Yeniden başlat"))
+                .ml_2()
+                .px_3()
+                .py_1p5()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.accent)
+                .text_color(p.accent_text)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .child(t!("Yeniden başlat"))
+                .on_click(|_, _, cx| {
+                    crate::installer::restart_to_update_saving(cx);
+                }),
+        )
+        .child(
+            rf_ui::a11y::button(div().id("update-toast-later"), t!("Sonra"))
+                .px_3()
+                .py_1p5()
+                .rounded(theme::RADIUS_SM)
+                .text_sm()
+                .text_color(p.text_secondary)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(t!("Sonra"))
+                .on_click(move |_, window, cx| {
+                    *TOAST_CLOSED.lock().unwrap() = Some(ver.clone());
+                    // remembered, so the next start does not apply this version by itself (issue 2076)
+                    crate::settings::update(cx, |s| s.dismissed_update = Some(ver.clone()));
+                    window.refresh();
+                }),
+        )
 }
 
 /// FIFO gate used when Settings › Copy › "Queue copy and move jobs one at a time" is enabled (issue 4717).

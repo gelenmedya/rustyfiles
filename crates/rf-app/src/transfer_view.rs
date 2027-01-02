@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
@@ -18,6 +18,7 @@ use rf_core::transfer::{self as xfer, Outcome, Ring, Stage, Strip};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::fastcopy::Resolve;
 
+use crate::leaving::Leaving;
 use crate::settings::TransferProgress;
 use crate::status_center::{OpPhase, OpView, Ops, RingState};
 use crate::t;
@@ -554,15 +555,20 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
 const CARD_W: f32 = 340.0;
 
 /// The cards at the bottom right corner of the content, `bottom` pixels above its lower edge
-/// (above the status bar). `None` when no card is due.
-pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
+/// (above the status bar). `None` when no card is due. `leaving` holds the last look at one that was closed,
+/// and whether its question was the dialog's: it does not bring the buttons back on its way out.
+pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWindowHandle, leaving: &mut Leaving<(OpView, bool)>, cx: &App) -> Option<AnyElement> {
     let views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
     let stages: Vec<(u64, Stage)> = views.iter().map(|v| (v.id, v.stage)).collect();
     let stack = xfer::stack(&stages);
-    if stack.shown.is_empty() {
+    let animate = crate::settings::animations();
+    let now = Instant::now();
+    let mut views: Vec<_> = views.into_iter().map(Some).collect();
+    let shown = stack.shown.iter().filter_map(|id| views.iter_mut().find(|v| v.as_ref().is_some_and(|v| v.id == *id))?.take().map(|v| (*id, (v, ops.read(cx).asked_in_dialog(*id, cx))))).collect();
+    leaving.step(shown, now, animate);
+    if stack.shown.is_empty() && !leaving.moves() {
         return None;
     }
-    let animate = crate::settings::animations();
     let mut col = v_flex().id("transfer-cards").absolute().right(px(16.)).bottom(px(bottom)).w(px(CARD_W)).gap_2().items_end();
     if stack.more > 0 {
         let ops = ops.clone();
@@ -583,16 +589,22 @@ pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWind
                 .on_click(move |_, window, cx| open_center(&ops, window, cx)),
         );
     }
-    for id in &stack.shown {
-        let Some(v) = views.iter().find(|v| v.id == *id) else { continue };
-        let card = card(ops, p, v, primary_answer(cx), ops.read(cx).asked_in_dialog(v.id, cx));
-        col = col.child(if animate {
-            // slides up and fades in once (the id is the operation's, so a redraw does not restart it)
-            card.with_animation(("card-in", v.id as usize), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |el, t| el.opacity(t).mb(px(-10. * (1. - t)))).into_any_element()
-        } else {
-            card.into_any_element()
-        });
+    let mut cards: Vec<AnyElement> = leaving
+        .here()
+        .map(|(id, (v, in_dialog))| {
+            let card = card(ops, p, v, primary_answer(cx), *in_dialog);
+            if animate {
+                // slides up and fades in once (the id is the operation's, so a redraw does not restart it)
+                card.with_animation(("card-in", id as usize), crate::leaving::enter(), |el, t| el.opacity(t).mb(px(-10. * (1. - t)))).into_any_element()
+            } else {
+                card.into_any_element()
+            }
+        })
+        .collect();
+    for (at, (v, in_dialog), seen) in leaving.going(now) {
+        cards.insert(at.min(cards.len()), crate::leaving::last_look(card(ops, p, v, primary_answer(cx), *in_dialog), seen).into_any_element());
     }
+    col = col.children(cards);
     Some(col.into_any_element())
 }
 
