@@ -44,6 +44,59 @@ fn bit(c: char) -> u64 {
 /// [`bit`] for the bytes of a plain ASCII name, either case.
 static ASCII: std::sync::LazyLock<[u64; 128]> = std::sync::LazyLock::new(|| std::array::from_fn(|b| bit((b as u8).to_ascii_lowercase() as char)));
 
+/// The letter set of a name as `fold_search` would spell it, when every letter's
+/// folded form is known here. `None`: a letter this does not know, so the caller folds as before
+/// rather than risk rejecting a name that is near.
+fn raw_set(name: &str) -> Option<u64> {
+    // Folding first puts a name in NFC form. Letters with marks can join into another
+    // letter there. A name that is not already in that form is left to folding.
+    use unicode_normalization::{IsNormalized, is_nfc_quick};
+    if is_nfc_quick(name.chars()) != IsNormalized::Yes {
+        return None;
+    }
+    let mut set = 0u64;
+    for c in name.chars() {
+        if c.is_ascii() {
+            set |= bit(c.to_ascii_lowercase());
+            continue;
+        }
+        if matches!(c, '\u{0307}' | '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}') {
+            continue;
+        }
+        let mapped = match c {
+            'ş' | 'Ş' => 's',
+            'ğ' | 'Ğ' => 'g',
+            'ü' | 'Ü' | 'û' | 'Û' | 'ú' | 'ù' | 'Ú' | 'Ù' => 'u',
+            'ö' | 'Ö' | 'ó' | 'ò' | 'Ó' | 'Ò' => 'o',
+            'ç' | 'Ç' => 'c',
+            'î' | 'Î' | 'ı' | 'İ' | 'í' | 'ì' | 'ï' | 'Í' | 'Ì' | 'Ï' => 'i',
+            'â' | 'Â' | 'á' | 'à' | 'ä' | 'Á' | 'À' | 'Ä' => 'a',
+            'ê' | 'Ê' | 'é' | 'è' | 'ë' | 'É' | 'È' | 'Ë' => 'e',
+            'ñ' | 'Ñ' => 'n',
+            'ς' => 'σ',
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ؤ' => 'و',
+            'ة' => 'ه',
+            'ى' | 'ئ' | '\u{06CC}' => 'ي',
+            '\u{06A9}' => 'ك',
+            c @ '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+            c @ '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+            c @ '\u{FF10}'..='\u{FF19}' => char::from(b'0' + (c as u32 - 0xFF10) as u8),
+            c @ '\u{FF21}'..='\u{FF3A}' => char::from(b'a' + (c as u32 - 0xFF21) as u8),
+            c @ '\u{FF41}'..='\u{FF5A}' => char::from(b'a' + (c as u32 - 0xFF41) as u8),
+            // scripts folding leaves as they are, lower case aside
+            c if dense(c) || ('\u{0370}'..='\u{06FF}').contains(&c) || ('\u{0400}'..='\u{04FF}').contains(&c) => {
+                set |= c.to_lowercase().fold(0, |s, l| s | bit(l));
+                continue;
+            }
+            c if !c.is_alphanumeric() => continue,
+            _ => return None,
+        };
+        set |= bit(mapped);
+    }
+    Some(set)
+}
+
 /// A typed text, ready to be compared with many names.
 pub struct Loose {
     letters: Vec<char>,
@@ -89,6 +142,12 @@ impl Loose {
             }
             Text::ascii(name)
         } else {
+            // reject from the raw letters where their folded form is known, without folding the name first
+            if let Some(set) = raw_set(name) {
+                if missing(set) > self.typos {
+                    return None;
+                }
+            }
             let folded = fold_search(name);
             if missing(folded.chars().fold(0, |s, c| s | bit(c))) > self.typos {
                 return None;
@@ -276,6 +335,31 @@ mod tests {
 
     fn rank(q: &str, name: &str) -> Option<i32> {
         Loose::new(q)?.rank(name)
+    }
+
+    /// Every letter `raw_set` claims to know must give the same set as folding it: one that
+    /// disagrees can reject a name that should be found. Letters it does not know are left
+    /// to folding, so they are not held to anything here.
+    #[test]
+    fn the_raw_letter_set_agrees_with_folding_for_every_letter_it_knows() {
+        let mut wrong = Vec::new();
+        let mut folded = Vec::new();
+        for c in '\0'..='\u{10FFFF}' {
+            let name = c.to_string();
+            let Some(set) = raw_set(&name) else { continue };
+            crate::entry::fold_search_chars_into(&name, &mut folded);
+            let folded_set = folded.iter().fold(0, |s, c| s | bit(*c));
+            if set != folded_set {
+                wrong.push(c);
+                if wrong.len() >= 20 {
+                    break;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "raw_set disagrees with fold_search for {wrong:?}");
+        assert_eq!(raw_set("ＡＢＣ１２３"), raw_set("abc123"), "fullwidth letters and digits");
+        assert_eq!(raw_set("مشروعـنا"), raw_set("مشروعنا"), "the tatweel is dropped");
+        assert!(raw_set("α\u{0301}λφα").is_none(), "a name folding would join is left to folding");
     }
 
     #[test]
