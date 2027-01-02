@@ -15,7 +15,7 @@ pub(super) fn plain(text: &str, rows: Option<Rows>, paste: bool) -> Cow<'_, str>
     } else if text.contains(['\n', '\r', '\t']) {
         // A pasted line break separates words, including a Windows CRLF (issue 4718).
         if paste {
-            return text.replace("\r\n", " ").replace(['\r', '\n'], " ").replace('\t', "").into();
+            return paste_text(text).into();
         }
         return text.replace(['\r', '\n', '\t'], "").into();
     }
@@ -24,10 +24,50 @@ pub(super) fn plain(text: &str, rows: Option<Rows>, paste: bool) -> Cow<'_, str>
 
 fn list_text(text: &str) -> Cow<'_, str> {
     if text.contains('\r') {
-        text.replace("\r\n", "\n").replace('\r', "\n").into()
+        // One pass over the bytes: CR and CRLF both become LF. The other bytes are
+        // the text's own UTF-8, untouched, so the result is still valid UTF-8.
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' {
+                out.push(b'\n');
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap_or_default().into()
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// Pasted text in one pass: a line break (CRLF counts as one) separates words,
+/// tabs are dropped. Byte-wise like `list_text`, so other UTF-8 is untouched.
+fn paste_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                out.push(b' ');
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            }
+            b'\n' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'\t' => i += 1,
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 fn clip(text: &str, r: Range<usize>) -> Range<usize> {
