@@ -34,7 +34,27 @@ enum Addons {
         let license: String
         let source: String
         let files: [String: FileRef]?
+        /// Who makes it (rf-app addons.rs): "community" in any case is someone else's; anything else, or no field, is ours.
+        let by: String?
+        let author: String?
+        let experimental: Bool?
+        /// The argument its program is started with just before Remove ("--uninstall"), so it can undo what it put outside its
+        /// folder, as on Windows. Without it nothing is started: an add-on that does not know the argument would only open.
+        let uninstall: String?
         var file: FileRef? { files?[Addons.platform] }
+        var isCommunity: Bool { by?.trimmingCharacters(in: .whitespaces).lowercased() == "community" }
+        var isExperimental: Bool { experimental ?? false }
+        /// The listed undo argument when it is one argument ("--uninstall"), never a command line.
+        var undoArgument: String? {
+            guard let u = uninstall, u.hasPrefix("--"), !u.contains(where: \.isWhitespace) else { return nil }
+            return u
+        }
+    }
+
+    /// An id that names one folder of ours under `root`: a list entry "..", "a/b" or "" would point the install or the
+    /// Remove at another folder.
+    static func isOwnID(_ id: String) -> Bool {
+        !id.isEmpty && id != "." && id != ".." && !id.contains("/") && !id.contains("\0") && !id.hasPrefix(".")
     }
 
     private struct Manifest: Decodable { let addons: [Info] }
@@ -100,7 +120,7 @@ enum Addons {
 
     /// Downloads, checks and unpacks `info`, then makes it the version in use. Blocks.
     static func install(_ info: Info, progress: @escaping @Sendable (UInt64, UInt64) -> Void) throws {
-        guard let file = info.file, let url = URL(string: file.url) else {
+        guard isOwnID(info.id), let file = info.file, let url = URL(string: file.url) else {
             throw FileOps.Failure(message: String(localized: "\(info.name) is not available for this Mac yet."))
         }
         let data = try fetch(url, progress: progress, expected: file.size ?? 0)
@@ -144,9 +164,32 @@ enum Addons {
         }
     }
 
-    static func remove(_ id: String) {
+    /// Removes `id`'s folder. With `undo` (its list entry's argument) its own program is started with it first and waited on
+    /// for up to `wait` seconds, so it can take away what it put elsewhere (its settings in Application Support, a login item);
+    /// a copy still running from the folder is then asked to quit. Only a program inside our own add-on folder is started.
+    /// Blocks: off the main thread.
+    nonisolated static func remove(_ id: String, undo: String? = nil, wait: TimeInterval = 30) {
+        guard isOwnID(id) else { return }
+        let dir = root.appendingPathComponent(id, isDirectory: true)
+        if let undo, let exe = program(id),
+           exe.resolvingSymlinksInPath().path.hasPrefix(dir.resolvingSymlinksInPath().path + "/") {
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = [undo]
+            p.currentDirectoryURL = exe.deletingLastPathComponent()
+            if (try? p.run()) != nil {
+                let until = Date().addingTimeInterval(wait)
+                while p.isRunning && Date() < until { Thread.sleep(forTimeInterval: 0.1) }
+                if p.isRunning { p.terminate() }
+            }
+        }
         if id == HyperDownload.id { HyperDownload.unregisterBrowserHost() }
-        try? FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
+        let inside = dir.resolvingSymlinksInPath().path + "/"
+        for app in NSWorkspace.shared.runningApplications
+        where app.bundleURL?.resolvingSymlinksInPath().path.hasPrefix(inside) == true || app.executableURL?.resolvingSymlinksInPath().path.hasPrefix(inside) == true {
+            app.terminate()
+        }
+        try? FileManager.default.removeItem(at: dir)
     }
 
     /// A URL's body, with progress for a big one. Blocks.

@@ -47,6 +47,34 @@ enum AddonsPage {
         }
     }
 
+    /// Remove, off the main thread: the add-on's own undoing may take a moment (#7316).
+    private static func remove(_ info: Addons.Info) {
+        busy = String(localized: "Removing \(info.name)…")
+        changed()
+        let (id, undo) = (info.id, info.undoArgument)
+        Task.detached(priority: .userInitiated) {
+            Addons.remove(id, undo: undo)
+            await MainActor.run {
+                busy = nil
+                changed()
+            }
+        }
+    }
+
+    /// The card's second line: installed or not, the licence, who makes it; for someone else's add-on, said plainly what that
+    /// means, as on Windows (rf-app addons_page.rs).
+    static func detail(_ info: Addons.Info, installed: String?) -> String {
+        var parts = [installed.map { String(localized: "Version \($0) installed") } ?? String(localized: "Not installed"), info.license]
+        if info.isCommunity {
+            parts.append(info.author.map { String(localized: "Community · \($0)") } ?? String(localized: "Community"))
+        }
+        var text = parts.joined(separator: " · ")
+        if info.isCommunity {
+            text += "\n" + String(localized: "This add-on is made by its author, not by rustyfiles. The downloaded file is checked against the version in the list, but the add-on runs with your rights like any program. Install it only if you trust its author.")
+        }
+        return text
+    }
+
     static func rows() -> [SettingsRow] {
         if listed == nil && problem == nil { read() }
         var rows: [SettingsRow] = [.section(String(localized: "Add-ons"))]
@@ -71,18 +99,14 @@ enum AddonsPage {
                 if Addons.newer(info.version, than: have.version) {
                     buttons.append((String(localized: "Update to \(info.version)"), { install(info) }))
                 }
-                buttons.append((String(localized: "Remove"), {
-                    Addons.remove(info.id)
-                    changed()
-                }))
+                buttons.append((String(localized: "Remove"), { remove(info) }))
             } else {
                 buttons.append((String(localized: "Install"), { install(info) }))
             }
             buttons.append((String(localized: "Source"), { if let u = URL(string: info.source) { NSWorkspace.shared.open(u) } }))
-            let state = have.map { String(localized: "Version \($0.version) installed") } ?? String(localized: "Not installed")
             rows.append(.card(
-                title: info.name,
-                detail: "\(state) · \(info.license)" + (info.id == HyperDownload.id
+                title: info.isExperimental ? "\(info.name) (\(String(localized: "Experimental").lowercased()))" : info.name,
+                detail: detail(info, installed: have?.version) + (info.id == HyperDownload.id
                     ? " · " + String(localized: "Downloads with many connections, resumes where it stopped, torrents and magnet links. \"Download from a link…\" in a folder's menu.") : ""),
                 icon: "download", control: .buttons(buttons)))
         }

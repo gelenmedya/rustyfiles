@@ -55,6 +55,23 @@ enum SelfTest {
         check(!PreviewPane.hoverDetails(a.appendingPathComponent("big.bin"), folder: false).isEmpty,
               "hover details still read metadata for local files")
         do {
+            // a community add-on (#7316): who makes it, experimental, and its undo argument are read; ours stay unmarked
+            let json = #"{"addons":[{"id":"ours","name":"Ours","version":"1","license":"MIT","source":"s"},"# +
+                #"{"id":"droid","name":"Droid","version":"0.1.1","license":"MIT","source":"s","by":"Community","author":"chip","experimental":true,"uninstall":"--uninstall"},"# +
+                #"{"id":"bad","name":"Bad","version":"1","license":"MIT","source":"s","by":"community","uninstall":"rm -rf ~"}]}"#
+            struct M: Decodable { let addons: [Addons.Info] }
+            let l = (try? JSONDecoder().decode(M.self, from: Data(json.utf8)))?.addons ?? []
+            check(l.count == 3 && !l[0].isCommunity && !l[0].isExperimental && l[0].undoArgument == nil
+                    && l[1].isCommunity && l[1].isExperimental && l[1].author == "chip" && l[1].undoArgument == "--uninstall"
+                    && l[2].isCommunity && l[2].undoArgument == nil,
+                  "an add-on list says who makes each add-on and an undo argument is one argument only (#7316)")
+            check(l.count == 3 && AddonsPage.detail(l[1], installed: nil).contains("chip") && AddonsPage.detail(l[1], installed: nil).contains("\n")
+                    && !AddonsPage.detail(l[0], installed: "1").contains("\n"),
+                  "a community add-on's card names its author and says it is not ours (#7316)")
+            check(Addons.isOwnID("droidbridge") && !Addons.isOwnID("..") && !Addons.isOwnID("a/b") && !Addons.isOwnID("") && !Addons.isOwnID(".hidden"),
+                  "an add-on id that is not one folder of ours is neither installed nor removed")
+        }
+        do {
             // a user's own tag list without Finder's red: a file tagged red still gets a red dot (issue 7148)
             let finderRed = NSWorkspace.shared.fileLabels.count > 6 ? NSWorkspace.shared.fileLabels[6] : ""
             let savedTags = UserDefaults.standard.object(forKey: "tagList")
