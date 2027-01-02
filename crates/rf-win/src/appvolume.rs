@@ -11,7 +11,7 @@
 //! created AFTER its child: process numbers are reused, and such a parent is a newer program that only has the dead parent's number.
 //!
 //! WHAT IS CHANGED: the session's own level (`ISimpleAudioVolume`), the very value the volume mixer shows; the system's master level
-//! is not touched. Every session of the app gets the same new level. Turning up takes the mute off, as the volume keys do.
+//! is not touched. The wheel changes the app's sessions on one output together, as the mixer does. Turning up takes the mute off.
 //!
 //! Everything here blocks for a few milliseconds (the audio service is asked across processes): call it off the UI thread. Two calls at
 //! once would each read the old level and write the same new one; a lock makes each notch count.
@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
@@ -185,6 +185,7 @@ fn pids_of(windows: &[isize]) -> Vec<u32> {
 struct Session {
     pid: u32,
     system: bool,
+    active: bool,
     volume: ISimpleAudioVolume,
 }
 
@@ -221,7 +222,8 @@ fn device_sessions(dev: &IMMDevice, system: bool) -> Vec<Session> {
         let Ok(list) = manager.GetSessionEnumerator() else { return out };
         for i in 0..list.GetCount().unwrap_or(0) {
             let Ok(control) = list.GetSession(i) else { continue };
-            if control.GetState().is_ok_and(|s| s == AudioSessionStateExpired) {
+            let state = control.GetState().ok();
+            if state == Some(AudioSessionStateExpired) {
                 continue;
             }
             let Ok(two) = control.cast::<IAudioSessionControl2>() else { continue };
@@ -231,17 +233,25 @@ fn device_sessions(dev: &IMMDevice, system: bool) -> Vec<Session> {
             }
             let Ok(pid) = two.GetProcessId() else { continue };
             let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { continue };
-            out.push(Session { pid, system: is_system, volume });
+            out.push(Session { pid, system: is_system, active: state == Some(AudioSessionStateActive), volume });
         }
     }
     out
 }
 
-/// Every program's session on every output device that is in use (an app can be sent to a device that is not the default one). The
-/// system's own sounds are not a program's.
-fn sessions() -> Vec<Session> {
-    let Some(en) = enumerator() else { return Vec::new() };
-    endpoints(&en).iter().flat_map(|(_, dev)| device_sessions(dev, false)).collect()
+fn default_output(en: &IMMDeviceEnumerator) -> Option<String> {
+    // SAFETY: a plain getter; a PC with no output has no default one.
+    unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| audio::device_id(&d)) }
+}
+
+/// Windows can keep a second session at full volume on an idle output. Use the output the app is playing on,
+/// preferring the default when several are playing or all are idle. Keep all the app's sessions on that output together.
+fn wheel_sessions<T>(outputs: impl Iterator<Item = (bool, Vec<T>)>, active: impl Fn(&T) -> bool) -> Vec<T> {
+    outputs
+        .filter(|(_, sessions)| !sessions.is_empty())
+        .min_by_key(|(default, sessions)| (!sessions.iter().any(&active), !default))
+        .map(|(_, sessions)| sessions)
+        .unwrap_or_default()
 }
 
 /// The sessions that are the app's, when its windows are `app_windows` and the windows of everything on the dock are `all_windows`.
@@ -256,16 +266,19 @@ fn sessions_of(app_windows: &[isize], all_windows: &[isize]) -> Vec<Session> {
             windowed.push(*p);
         }
     }
-    let all = sessions();
-    if all.is_empty() {
-        return all;
-    }
+    let Some(en) = enumerator() else { return Vec::new() };
+    let default = default_output(&en);
     let tree = parents();
     let mut stop = vec![unsafe { GetCurrentProcessId() }];
     stop.extend(winops::shell_pid());
     // (an app whose window IS this process's or the shell's has no sessions by this rule: the walk ends at once)
     let owner = |pid: u32| owner_of(pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop);
-    all.into_iter().filter(|s| owner(s.pid).is_some_and(|o| app.contains(&o))).collect()
+    let outputs = endpoints(&en).into_iter().map(|(id, dev)| {
+        let mut mine = device_sessions(&dev, false);
+        mine.retain(|s| owner(s.pid).is_some_and(|o| app.contains(&o)));
+        (default.as_ref() == Some(&id), mine)
+    });
+    wheel_sessions(outputs, |s| s.active)
 }
 
 /// Every program's sound session as the system lists it now, for a probe: the process that plays, the process the dock would give
@@ -275,7 +288,9 @@ pub fn probe(all_windows: &[isize]) -> Vec<(u32, Option<u32>, Option<Level>)> {
     let tree = parents();
     let mut stop = vec![unsafe { GetCurrentProcessId() }];
     stop.extend(winops::shell_pid());
-    sessions().iter().map(|s| (s.pid, owner_of(s.pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop), level_of(s))).collect()
+    let Some(en) = enumerator() else { return Vec::new() };
+    let all = endpoints(&en).into_iter().flat_map(|(_, dev)| device_sessions(&dev, false));
+    all.map(|s| (s.pid, owner_of(s.pid, &|p| tree.get(&p).copied(), &created_at, &|p| windowed.contains(&p), &stop), level_of(&s))).collect()
 }
 
 fn level_of(s: &Session) -> Option<Level> {
@@ -286,7 +301,7 @@ fn level_of(s: &Session) -> Option<Level> {
 /// One change at a time (see the module's note).
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// How many sessions the app has now and their level; `(0, None)` when it plays through none. Reads only.
+/// How many sessions the wheel would change and their level; `(0, None)` when the app has none. Reads only.
 pub fn read(app_windows: &[isize], all_windows: &[isize]) -> (usize, Option<Level>) {
     let mine = sessions_of(app_windows, all_windows);
     let levels: Vec<Level> = mine.iter().filter_map(level_of).collect();
@@ -420,8 +435,7 @@ fn device_level(dev: &IMMDevice) -> Option<Level> {
 /// few ms per device.
 pub fn mixer() -> Vec<MixerDevice> {
     let Some(en) = enumerator() else { return Vec::new() };
-    // SAFETY: a plain getter; a PC with no output has no default one.
-    let default = unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| audio::device_id(&d)) };
+    let default = default_output(&en);
     let mut devices = Vec::new();
     let mut sessions = Vec::new();
     for (id, dev) in endpoints(&en) {
@@ -656,6 +670,33 @@ mod tests {
 
     fn at(percent: i32) -> Level {
         Level { volume: percent as f32 / 100.0, muted: false }
+    }
+
+    #[test]
+    fn the_wheel_starts_at_the_mixer_level_even_with_another_output_at_full_volume() {
+        let outputs = [(false, vec![at(100)]), (true, vec![at(0), at(0)])];
+        let mine = wheel_sessions(outputs.into_iter(), |_| false);
+        assert_eq!(mine, [at(0), at(0)]);
+        let now = combined(&mine).unwrap();
+        assert_eq!(stepped(now, 1, STEP), at(5));
+        assert_eq!(stepped(now, -1, STEP), at(0));
+    }
+
+    #[test]
+    fn the_wheel_follows_a_program_playing_on_another_output() {
+        let playing = vec![(true, at(20)), (false, at(20))];
+        let idle = vec![(false, at(100))];
+        let outputs = [(true, idle), (false, playing.clone())];
+        assert_eq!(wheel_sessions(outputs.into_iter(), |s| s.0), playing);
+        let both = [(false, playing), (true, vec![(true, at(40))])];
+        assert_eq!(wheel_sessions(both.into_iter(), |s| s.0), [(true, at(40))]);
+    }
+
+    #[test]
+    fn the_wheel_skips_outputs_without_a_session_of_the_program() {
+        let outputs = [(true, vec![]), (false, vec![at(35)])];
+        assert_eq!(wheel_sessions(outputs.into_iter(), |_| false), [at(35)]);
+        assert!(wheel_sessions([(true, Vec::<Level>::new())].into_iter(), |_| false).is_empty());
     }
 
     #[test]
