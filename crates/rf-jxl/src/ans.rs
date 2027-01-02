@@ -496,8 +496,20 @@ impl Codes {
     /// The tokens as a stream: the ANS state the decoder starts from, then for each token the 16 bits its state
     /// takes in (when it does) and the raw bits.
     pub fn write_stream(&self, bw: &mut BitWriter, tokens: &[Token]) {
+        // A word per token is cheap while it fits in cache; past a million tokens the sparse array
+        // costs more than listing only the tokens whose state takes in 16 bits (measured both ways).
+        if tokens.len() > 1 << 20 {
+            self.write_stream_words::<false>(bw, tokens);
+        } else {
+            self.write_stream_words::<true>(bw, tokens);
+        }
+    }
+
+    fn write_stream_words<const SPARSE: bool>(&self, bw: &mut BitWriter, tokens: &[Token]) {
         const NONE: u32 = 1 << 16;
-        let mut words = vec![NONE; tokens.len()];
+        let mut words = if SPARSE { vec![NONE; tokens.len()] } else { Vec::new() };
+        // packed as (index, word), in reverse token order
+        let mut filled: Vec<u64> = if SPARSE { Vec::new() } else { Vec::with_capacity(tokens.len() / 4) };
         let mut state: u32 = ANS_SIGNATURE;
         for (i, tok) in tokens.iter().enumerate().rev() {
             let (sym, _, _) = split_value(tok.val);
@@ -508,7 +520,11 @@ impl Codes {
             let f = c.dist[sym as usize] as u32;
             debug_assert!(f > 0, "symbol {sym} has no probability");
             if (state as u64) >= ((f as u64) << 20) {
-                words[i] = state & 0xffff;
+                if SPARSE {
+                    words[i] = state & 0xffff;
+                } else {
+                    filled.push(((i as u64) << 16) | (state & 0xffff) as u64);
+                }
                 state >>= 16;
             }
             let l = 32 - (f - 1).leading_zeros();
@@ -517,10 +533,17 @@ impl Codes {
             debug_assert_eq!(q, state / f);
             state = (q << 12) + c.inv[(c.inv_start[sym as usize] as u32 + r) as usize] as u32;
         }
+        bw.reserve_bits(32 + if SPARSE { 0 } else { filled.len() * 16 });
         bw.put(state as u64, 32);
+        let mut next = filled.len();
         for (i, tok) in tokens.iter().enumerate() {
-            if words[i] != NONE {
-                bw.put(words[i] as u64, 16);
+            if SPARSE {
+                if words[i] != NONE {
+                    bw.put(words[i] as u64, 16);
+                }
+            } else if next > 0 && (filled[next - 1] >> 16) as usize == i {
+                bw.put(filled[next - 1] & 0xffff, 16);
+                next -= 1;
             }
             let (_, n, bits) = split_value(tok.val);
             if n > 0 {

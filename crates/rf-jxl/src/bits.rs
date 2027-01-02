@@ -25,6 +25,11 @@ impl BitWriter {
         }
     }
 
+    /// Room for at least `bits` more bits, so a long stream does not grow by doubling.
+    pub fn reserve_bits(&mut self, bits: usize) {
+        self.buf.reserve(bits / 8);
+    }
+
     /// Number of bits written so far.
     pub fn bit_len(&self) -> usize {
         self.buf.len() * 8 + self.nbits as usize
