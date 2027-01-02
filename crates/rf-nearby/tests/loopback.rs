@@ -74,6 +74,12 @@ fn device(name: &str, auto_accept_trusted: bool) -> Device {
     Device { nearby, events: rx, inbox, _state: state }
 }
 
+/// The staging name of a top-level item that `from` sends.
+fn unfinished(name: &str, from: &Device) -> String {
+    let mark = &blake3::hash(from.nearby.fingerprint().as_bytes()).to_hex()[..8];
+    format!("{name}.{mark}{}", rf_nearby::PART)
+}
+
 fn addr(d: &Device) -> String {
     format!("127.0.0.1:{}", d.nearby.port())
 }
@@ -289,7 +295,7 @@ fn a_broken_transfer_goes_on_and_a_damaged_part_is_sent_again() {
     let top = sample(src.path());
     let dest = tempfile::tempdir().unwrap();
     // an earlier transfer broke off: it left the first 5 MB of big.bin, and a wrong beginning of readme.txt
-    let stage = dest.path().join(format!("project{}", rf_nearby::PART));
+    let stage = dest.path().join(unfinished("project", &a));
     std::fs::create_dir_all(stage.join("sub")).unwrap();
     let big = std::fs::read(top.join("sub").join("big.bin")).unwrap();
     std::fs::write(stage.join("sub").join("big.bin"), &big[..5 << 20]).unwrap();
@@ -329,7 +335,7 @@ fn a_folder_arrives_without_what_a_broken_transfer_left_under_other_names() {
     let top = sample(src.path());
     let dest = tempfile::tempdir().unwrap();
     // an earlier transfer of a folder of this name broke off; the files it was at are not in the folder any more
-    let stage = dest.path().join(format!("project{}", rf_nearby::PART));
+    let stage = dest.path().join(unfinished("project", &a));
     std::fs::create_dir_all(stage.join("sub")).unwrap();
     std::fs::create_dir_all(stage.join("empty")).unwrap();
     std::fs::create_dir_all(stage.join("old").join("deep")).unwrap();
