@@ -1,11 +1,11 @@
-//! The network: Ethernet, Wi-Fi (its name and bars) or not connected. WinRT `NetworkInformation`, which works for a program with no
+//! The network: Ethernet, Wi-Fi, mobile broadband or not connected. WinRT `NetworkInformation`, which works for a program with no
 //! package identity (checked on this build) and needs no location consent for what is read here: the connection profile, its
 //! connectivity level, its adapter type and, for Wi-Fi, `GetConnectedSsid` and the adapter's link quality (Native Wifi, no scan),
 //! falling back to `GetSignalBars`.
 //!
 //! EVENTS. `NetworkStatusChanged` says a connection came, went or changed its level. It does NOT say that a Wi-Fi signal got stronger
 //! or weaker, so the bars on screen can lag behind the air: [`refresh`] reads again, and the panel calls it when it opens and every
-//! 5 s while it is open (never from a timer while it is closed).
+//! 5 s while it is open. On mobile data the worker also checks the signal and radio type while the panel is closed.
 //!
 //! ONE THREAD (MTA), started by the first [`subscribe`] and kept for the life of the process: the right island shows the network
 //! symbol all the time. The WinRT handler only posts a message; the thread reads and publishes.
@@ -23,7 +23,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use windows::Networking::Connectivity::{ConnectionProfile, NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler};
+use windows::Networking::Connectivity::{ConnectionProfile, NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler, WwanDataClass};
 use windows::Networking::HostNameType;
 use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS};
@@ -40,9 +40,25 @@ pub enum Link {
     /// `bars` is 0 to 5 (what Windows' own symbol uses).
     WiFi { name: String, bars: u8 },
     /// A mobile broadband connection.
-    Cellular,
+    Cellular(CellularSignal),
     /// Something else that is connected (a VPN adapter, a tunnel).
     Other,
+}
+
+/// A modem can report either reading without the other. Zero bars is a reading too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellularSignal {
+    pub bars: Option<u8>,
+    pub technology: Option<&'static str>,
+}
+
+fn cellular_signal(bars: Option<u8>, class: Option<WwanDataClass>) -> CellularSignal {
+    let technology = match class {
+        Some(WwanDataClass::NewRadioStandalone | WwanDataClass::NewRadioNonStandalone) => Some("5G"),
+        Some(WwanDataClass::LteAdvanced) => Some("LTE"),
+        _ => None,
+    };
+    CellularSignal { bars: bars.filter(|&b| b <= 5), technology }
 }
 
 /// How far the connection reaches.
@@ -204,7 +220,7 @@ pub fn glyph(s: &NetworkSnapshot) -> NetworkGlyph {
         _ if matches!(s.reach, Reach::Local | Reach::SignIn) => NetworkGlyph::NoInternet,
         Link::Ethernet => NetworkGlyph::Ethernet,
         Link::WiFi { bars, .. } => NetworkGlyph::WiFi(wifi_steps(*bars)),
-        Link::Cellular | Link::Other => NetworkGlyph::Other,
+        Link::Cellular(_) | Link::Other => NetworkGlyph::Other,
     }
 }
 
@@ -229,11 +245,11 @@ pub fn link_of_iana(iana: u32) -> &'static str {
     }
 }
 
-/// The real link in a list of connection profiles (each with whether it reaches the internet): Ethernet or Wi-Fi,
+/// The real link in a list of connection profiles (each with whether it reaches the internet): Ethernet, Wi-Fi or mobile data,
 /// never a tunnel and never one that reaches nothing. A link that reaches the internet stands first, so a tunnel on
 /// Wi-Fi is not read as the idle cable beside it. It is the link a tunnel profile stands on (issue 3891).
 pub fn physical_at(links: &[(Link, bool)]) -> Option<usize> {
-    let real = |l: &Link| matches!(l, Link::Ethernet | Link::WiFi { .. });
+    let real = |l: &Link| matches!(l, Link::Ethernet | Link::WiFi { .. } | Link::Cellular(_));
     links.iter().position(|(l, internet)| *internet && real(l)).or_else(|| links.iter().position(|(l, _)| real(l)))
 }
 
@@ -302,11 +318,22 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, hub: Hub<NetworkSnapshot>) {
     if token.is_none() {
         log::debug!("network: no change events; the state is read when the panel asks");
     }
-    hub.publish(read());
-    while rx.recv().is_ok() {
+    loop {
+        let state = read();
+        let mobile = matches!(state.link, Link::Cellular(_));
+        hub.publish(state);
+        // Windows need not send an event when reception changes. Only wake on a timer while using mobile data.
+        if mobile {
+            match rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else if rx.recv().is_err() {
+            break;
+        }
         // a connection coming up is several events in a row
         while rx.recv_timeout(BURST).is_ok() {}
-        hub.publish(read());
     }
     if let Some(t) = token {
         let _ = NetworkInformation::RemoveNetworkStatusChanged(t);
@@ -469,14 +496,19 @@ fn link_of(p: &ConnectionProfile) -> Link {
             .unwrap_or_default();
         return wifi(name);
     }
+    let cellular = || {
+        let bars = p.GetSignalBars().ok().and_then(|b| b.Value().ok());
+        let class = p.WwanConnectionProfileDetails().and_then(|d| d.GetCurrentDataClass()).ok();
+        Link::Cellular(cellular_signal(bars, class))
+    };
     if p.IsWwanConnectionProfile().unwrap_or(false) {
-        return Link::Cellular;
+        return cellular();
     }
     let iana = p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()).unwrap_or(0);
     match link_of_iana(iana) {
         "ethernet" => Link::Ethernet,
         "wifi" => wifi(p.ProfileName().map(|s| s.to_string()).unwrap_or_default()),
-        "cellular" => Link::Cellular,
+        "cellular" => cellular(),
         _ => Link::Other,
     }
 }
@@ -569,13 +601,23 @@ mod tests {
     }
 
     #[test]
+    fn mobile_data_shows_only_the_readings_the_modem_supplies() {
+        assert_eq!(cellular_signal(None, None), CellularSignal::default());
+        assert_eq!(cellular_signal(Some(0), Some(WwanDataClass::Edge)), CellularSignal { bars: Some(0), technology: None });
+        assert_eq!(cellular_signal(Some(6), Some(WwanDataClass::LteAdvanced)), CellularSignal { bars: None, technology: Some("LTE") });
+        for class in [WwanDataClass::NewRadioStandalone, WwanDataClass::NewRadioNonStandalone] {
+            assert_eq!(cellular_signal(Some(5), Some(class)), CellularSignal { bars: Some(5), technology: Some("5G") });
+        }
+    }
+
+    #[test]
     fn the_symbol_follows_the_link() {
         assert_eq!(glyph(&NetworkSnapshot::default()), NetworkGlyph::Off, "no source");
         assert_eq!(glyph(&snap(Link::Disconnected)), NetworkGlyph::Off);
         assert_eq!(glyph(&snap(Link::Ethernet)), NetworkGlyph::Ethernet);
         assert_eq!(glyph(&snap(Link::WiFi { name: "x".into(), bars: 5 })), NetworkGlyph::WiFi(3));
         assert_eq!(glyph(&snap(Link::WiFi { name: "x".into(), bars: 0 })), NetworkGlyph::WiFi(0));
-        assert_eq!(glyph(&snap(Link::Cellular)), NetworkGlyph::Other);
+        assert_eq!(glyph(&snap(Link::Cellular(CellularSignal::default()))), NetworkGlyph::Other);
         assert_eq!(glyph(&snap(Link::Other)), NetworkGlyph::Other);
         // issue 1325: connected, but Windows says the connection reaches the local network only: the symbol says so, as Windows'
         // own does (the network panel already wrote "No internet", the island's symbol did not change)
@@ -635,7 +677,8 @@ mod tests {
         // a cable that only reaches the local network does not stand in for the Wi-Fi the tunnel rides on
         assert_eq!(physical_at(&[(Link::Ethernet, false), (Link::WiFi { name: "x".into(), bars: 4 }, true)]), Some(1));
         assert_eq!(physical_at(&[(Link::Other, true)]), None);
-        assert_eq!(physical_at(&[(Link::Other, true), (Link::Cellular, true)]), None);
+        let mobile = Link::Cellular(CellularSignal::default());
+        assert_eq!(physical_at(&[(Link::Other, true), (Link::Ethernet, false), (mobile, true)]), Some(2));
         assert_eq!(physical_at(&[]), None);
     }
 }

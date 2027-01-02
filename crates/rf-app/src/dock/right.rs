@@ -33,7 +33,7 @@ use rf_win::dock::status_order::{self, Status};
 use rf_win::dock::tray_strip::{self as ts, PointerButton, Press, Step};
 use rf_win::sysstatus::brightness::BrightnessSnapshot;
 use rf_win::sysstatus::netspeed;
-use rf_win::sysstatus::network::NetworkSnapshot;
+use rf_win::sysstatus::network::{CellularSignal, NetworkSnapshot};
 
 use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
@@ -981,10 +981,30 @@ fn icon_button(id: &'static str, icon: L, pal: Palette, k: f32) -> impl IntoElem
         .child(Icon::new(icon).size(px(STATUS_GLYPH * k)).text_color(pal.text().hsla()))
 }
 
+/// Stack the radio type and five bars in the usual icon width, including on a vertical Dock.
+fn mobile_signal(signal: CellularSignal, ink: Hsla, k: f32) -> AnyElement {
+    let mut symbol = div().flex().flex_col().flex_shrink_0().items_center().w(px(STATUS_GLYPH * k)).text_color(ink);
+    if let Some(kind) = signal.technology {
+        symbol = symbol.child(div().text_size(px(9. * k)).line_height(px(11. * k)).font_weight(FontWeight::SEMIBOLD).child(kind));
+    }
+    if let Some(bars) = signal.bars {
+        let height = if signal.technology.is_some() { 12. } else { 16. };
+        let mut row = div().flex().items_end().gap(px(1.5 * k));
+        for step in 1..=5u8 {
+            let color = if step <= bars { ink } else { ink.opacity(0.3) };
+            let h = 3. + (height - 3.) * f32::from(step - 1) / 4.;
+            row = row.child(div().w(px(2.4 * k)).h(px(h * k)).rounded(px(0.6 * k)).bg(color));
+        }
+        symbol = symbol.child(row);
+    }
+    symbol.into_any_element()
+}
+
 /// The network button, with the speed beside its symbol when there is one to show (`dock_network_speed`). A Wi-Fi signal of fewer than
 /// full bars is drawn over the whole symbol in a faint tone, as Windows' taskbar does: the symbols of fewer bars have no top arcs, so
 /// alone they sat low in the button beside the others, and read as a weak signal even at two bars of three (#2376).
-fn network_button(icon: L, speed: Option<&net_speed::Texts>, pal: Palette, k: f32) -> gpui::AnyElement {
+fn network_button(icon: L, speed: Option<&net_speed::Texts>, pal: Palette, k: f32, cx: &App) -> gpui::AnyElement {
+    let signal = cx.try_global::<super::sysstate::SysState>().and_then(|s| s.network.as_ref()).and_then(super::cc_model::dock_signal);
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
     let glyph = px(STATUS_GLYPH * k);
     let weak = matches!(icon, L::WifiZero | L::WifiLow | L::WifiHigh);
@@ -1001,14 +1021,17 @@ fn network_button(icon: L, speed: Option<&net_speed::Texts>, pal: Palette, k: f3
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
-        .child(
+        .child(if let Some(signal) = signal {
+            mobile_signal(signal, pal.text().hsla(), k)
+        } else {
             div()
                 .relative()
                 .flex_shrink_0()
                 .size(glyph)
                 .when(weak, |d| d.child(Icon::new(L::Wifi).size(glyph).text_color(pal.text().hsla().opacity(0.3))))
-                .child(div().absolute().top_0().left_0().child(Icon::new(icon).size(glyph).text_color(pal.text().hsla()))),
-        )
+                .child(div().absolute().top_0().left_0().child(Icon::new(icon).size(glyph).text_color(pal.text().hsla())))
+                .into_any_element()
+        })
         .children(speed.map(|s| net_speed::lines(s, pal, k)))
         .into_any_element()
 }
@@ -2224,7 +2247,7 @@ impl Render for RightIsland {
                     // (nothing to type in: a cross drawn as the other symbols are, as Windows' taskbar draws its own, not the letter)
                     Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
                     Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
-                    Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), pal, k),
+                    Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), pal, k, cx),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),
                 };

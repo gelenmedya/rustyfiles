@@ -11,7 +11,7 @@ use rf_win::sysstatus::bluetooth::{BluetoothSnapshot, Power};
 use rf_win::sysstatus::inuse::InUse;
 use rf_win::sysstatus::toggles::PowerMode;
 use rf_win::sysstatus::media::{MediaSession, Timeline};
-use rf_win::sysstatus::network::{DnsOwner, Link, NetworkGlyph, NetworkSnapshot, Reach, SIGN_IN_PAGE, dns_owner, router_page, wifi_steps};
+use rf_win::sysstatus::network::{CellularSignal, DnsOwner, Link, NetworkGlyph, NetworkSnapshot, Reach, SIGN_IN_PAGE, dns_owner, router_page, wifi_steps};
 use rf_win::sysstatus::power::BatterySnapshot;
 use rf_win::sysstatus::wifi::{Listing, WifiSnapshot};
 
@@ -63,6 +63,7 @@ pub const SLIDER_W: f32 = 240.0;
 pub enum Tile {
     Wifi,
     Network,
+    Wired,
     Bluetooth,
     Battery,
 }
@@ -100,6 +101,19 @@ pub fn tiles(net: Option<&NetworkSnapshot>, wifi: Option<&WifiSnapshot>, bt: Opt
     v
 }
 
+/// Keep the Ethernet switch available without replacing the active mobile connection.
+pub fn add_wired_tile(tiles: &mut Vec<Tile>, net: Option<&NetworkSnapshot>) {
+    let tile = if net.is_some_and(|s| s.available && matches!(s.link, Link::Cellular(_))) {
+        Tile::Wired
+    } else if tiles.contains(&Tile::Network) {
+        return;
+    } else {
+        Tile::Network
+    };
+    let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
+    tiles.insert(at, tile);
+}
+
 /// A part of the panel that opens out, one at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detail {
@@ -124,13 +138,13 @@ impl Detail {
     }
 }
 
-/// The detail a tile opens (the battery's has none: it opens Windows' page).
+/// The detail a tile opens. The battery and the separate Ethernet switch open Windows settings.
 pub fn detail_of(tile: Tile) -> Option<Detail> {
     match tile {
         Tile::Wifi => Some(Detail::Wifi),
         Tile::Bluetooth => Some(Detail::Bluetooth),
         Tile::Network => Some(Detail::Network),
-        Tile::Battery => None,
+        Tile::Battery | Tile::Wired => None,
     }
 }
 
@@ -816,6 +830,14 @@ pub fn reach_word(reach: Reach, w: Words) -> &'static str {
     }
 }
 
+/// Keep the offline or sign-in symbol when Windows reports a connection without internet.
+pub fn dock_signal(s: &NetworkSnapshot) -> Option<CellularSignal> {
+    match &s.link {
+        Link::Cellular(signal) if s.available && s.reach == Reach::Internet && (signal.bars.is_some() || signal.technology.is_some()) => Some(*signal),
+        _ => None,
+    }
+}
+
 pub fn network_text(s: &NetworkSnapshot, w: Words) -> TileText {
     let tr = w.tr;
     let t = |title: String, subtitle: String, active: bool| TileText { title, subtitle, active };
@@ -827,7 +849,16 @@ pub fn network_text(s: &NetworkSnapshot, w: Words) -> TileText {
             let state = if s.reach == Reach::Internet { signal_word(*bars, w) } else { reach_word(s.reach, w) };
             t(title, format!("Wi-Fi · {state}"), true)
         }
-        Link::Cellular => t(tr("Hücresel").into(), reach_word(s.reach, w).into(), true),
+        Link::Cellular(signal) => {
+            let state = reach_word(s.reach, w);
+            let detail = match (signal.technology, signal.bars, s.reach) {
+                (Some(kind), Some(bars), Reach::Internet) => format!("{kind} · {bars}/5"),
+                (None, Some(bars), Reach::Internet) => format!("{state} · {bars}/5"),
+                (Some(kind), _, _) => format!("{kind} · {state}"),
+                _ => state.into(),
+            };
+            t(tr("Hücresel").into(), detail, true)
+        }
         Link::Other => t(tr("Ağ").into(), tr("Bağlı").into(), true),
     }
 }
@@ -1943,6 +1974,27 @@ mod tests {
     }
 
     #[test]
+    fn mobile_data_keeps_its_own_tile_beside_an_idle_ethernet_card() {
+        let signal = CellularSignal { technology: Some("5G"), bars: Some(3) };
+        let mut mobile = net(Link::Cellular(signal), Reach::Internet);
+        let mut list = tiles(Some(&mobile), None, None, None);
+        add_wired_tile(&mut list, Some(&mobile));
+        assert_eq!(list, [Tile::Network, Tile::Wired]);
+        assert_eq!(dock_signal(&mobile), Some(signal));
+        assert_eq!(network_text(&mobile, EN).subtitle, "5G · 3/5");
+        mobile.reach = Reach::Local;
+        assert_eq!(dock_signal(&mobile), None);
+        assert_eq!(network_text(&mobile, EN).subtitle, "5G · No internet");
+        let unknown = net(Link::Cellular(CellularSignal::default()), Reach::Internet);
+        assert_eq!(dock_signal(&unknown), None);
+        assert_eq!(network_text(&unknown, EN).subtitle, "Connected");
+        let cable = net(Link::Ethernet, Reach::Internet);
+        let mut list = tiles(Some(&cable), None, None, None);
+        add_wired_tile(&mut list, Some(&cable));
+        assert_eq!(list, [Tile::Network]);
+    }
+
+    #[test]
     fn the_network_tile_says_what_the_machine_is_connected_through_in_both_languages() {
         let eth = net(Link::Ethernet, Reach::Internet);
         assert_eq!(network_text(&eth, TR), TileText { title: "Ethernet".into(), subtitle: "Bağlı".into(), active: true });
@@ -1968,7 +2020,7 @@ mod tests {
         assert_eq!(network_text(&local, EN).subtitle, "Wi-Fi · No internet");
         assert_eq!(network_text(&net(Link::WiFi { name: "  ".into(), bars: 2 }, Reach::Internet), TR).title, "Wi-Fi");
         assert_eq!(network_text(&net(Link::Ethernet, Reach::Local), EN).subtitle, "No internet");
-        assert_eq!(network_text(&net(Link::Cellular, Reach::Internet), EN).title, "Mobile data");
+        assert_eq!(network_text(&net(Link::Cellular(CellularSignal::default()), Reach::Internet), EN).title, "Mobile data");
         assert_eq!(network_text(&net(Link::Other, Reach::Internet), TR).subtitle, "Bağlı");
         // a train's Wi-Fi before its sign-in page: Windows' "Action needed", not a strength that reads as connected
         let train = net(Link::WiFi { name: "Train".into(), bars: 4 }, Reach::SignIn);
@@ -2207,7 +2259,7 @@ mod tests {
     #[test]
     fn every_turkish_text_the_model_uses_has_an_english_pair() {
         // (tr_en panics on a missing pair; this walks every state)
-        for link in [Link::Disconnected, Link::Ethernet, Link::WiFi { name: "a".into(), bars: 4 }, Link::Cellular, Link::Other] {
+        for link in [Link::Disconnected, Link::Ethernet, Link::WiFi { name: "a".into(), bars: 4 }, Link::Cellular(CellularSignal::default()), Link::Other] {
             for reach in [Reach::None, Reach::Local, Reach::SignIn, Reach::Internet] {
                 let _ = network_text(&net(link.clone(), reach), EN);
                 let _ = network_rows(&net(link.clone(), reach), EN);

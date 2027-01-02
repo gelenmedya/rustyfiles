@@ -465,9 +465,8 @@ impl CcView {
         let mut tiles = cc_model::tiles(net.as_ref(), wifi, bt, self.battery.as_ref().filter(|_| !hidden("battery", cx)));
         // a PC with a wired card always has the network tile: its button turns the card on and off, also while the PC is on Wi-Fi or
         // the card is off (when it would have no tile of its own)
-        if !self.wired.is_empty() && !hidden("network", cx) && !tiles.contains(&Tile::Network) {
-            let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
-            tiles.insert(at, Tile::Network);
+        if !self.wired.is_empty() && !hidden("network", cx) {
+            cc_model::add_wired_tile(&mut tiles, net.as_ref());
         }
         tiles
     }
@@ -1686,19 +1685,22 @@ impl CcView {
         let net = sysstate::network(cx);
         let tiles = self.tiles_now(cx);
         let mut items: Vec<AnyElement> = Vec::new();
+        let separate_wired = tiles.contains(&Tile::Wired);
         for t in tiles {
-            let act = cc_model::detail_of(t).map_or(TileAct::Page("ms-settings:powersleep"), TileAct::Detail);
+            let page = if t == Tile::Wired { "ms-settings:network-ethernet" } else { "ms-settings:powersleep" };
+            let act = cc_model::detail_of(t).map_or(TileAct::Page(page), TileAct::Detail);
             items.push(match t {
                 Tile::Wifi => {
                     let w = self.wifi_now().unwrap_or_default();
                     self.tile("cc-wifi", cc_model::wifi_icon(&w, net.as_ref()), cc_model::wifi_text(&w, net.as_ref(), words), None, look, act, Some(Switch::Radio(RadioKind::WiFi)), cx)
                 }
-                Tile::Network => match self.wired_card() {
+                Tile::Network | Tile::Wired => match self.wired_card().filter(|_| !separate_wired || t == Tile::Wired) {
                     // a wired card: the Ethernet tile, whose button turns it on and off
                     Some(card) => {
                         let on = self.wired_ask.unwrap_or(card.enabled);
                         let text = cc_model::wired_text(on, net.as_ref(), words);
-                        self.tile("cc-network", L::EthernetPort, text, None, look, act, Some(Switch::Wired), cx)
+                        let id = if t == Tile::Wired { "cc-wired" } else { "cc-network" };
+                        self.tile(id, L::EthernetPort, text, None, look, act, Some(Switch::Wired), cx)
                     }
                     None => {
                         let n = net.clone().unwrap_or_default();
