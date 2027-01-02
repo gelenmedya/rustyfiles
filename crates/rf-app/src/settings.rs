@@ -2002,6 +2002,14 @@ dock_own_notifications = 3
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_own_toolbar);
     }
 
+    /// The two panes share the window's tabs until the user gives each its own.
+    #[test]
+    fn dual_pane_own_tabs_defaults_off_and_round_trips() {
+        assert!(!Settings::default().dual_pane_own_tabs);
+        let custom = Settings { dual_pane_own_tabs: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_own_tabs);
+    }
+
     /// The panes' own Back and Up buttons are a new way of the strip: off until the user turns them on, and kept once on.
     #[test]
     fn pane_nav_buttons_default_off_and_round_trip() {

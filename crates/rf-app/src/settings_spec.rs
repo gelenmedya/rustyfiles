@@ -722,6 +722,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("session_panes", Some(TabsOpening), State),
     p("session_tab_marks", Some(TabsOpening), State),
     p("session_tab_used", Some(TabsOpening), State),
+    p("session_pane_tabs", Some(TabsOpening), State),
     p("saved_sessions", Some(TabsOpening), State),
     // 1.5 tabs/tabs
     p("new_tab_opens", Some(Tabs), Top),
@@ -759,6 +760,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dual_pane_status", Some(DualPane), Top),
     p("dual_pane_own_address", Some(DualPane), Top),
     p("dual_pane_own_toolbar", Some(DualPane), Top),
+    p("dual_pane_own_tabs", Some(DualPane), Top),
     p("dual_pane_split", Some(DualPane), State),
     // 1.6 contextmenu
     p("menu", Some(ContextMenu), Top),
@@ -1450,6 +1452,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dual_pane_status", "Çift bölmede her bölmenin durum bilgisi", Shown::Switch),
     ("dual_pane_own_address", "Çift bölmede adres çubuğu", Shown::Name),
     ("dual_pane_own_toolbar", "Çift bölmede araç çubuğu", Shown::Name),
+    ("dual_pane_own_tabs", "Çift bölmede sekmeler", Shown::Name),
     ("dual_pane_tab_titles", "Sekme başlığında iki klasör", Shown::Switch),
     ("dual_pane_vertical", "Bölmeler", Shown::Name),
     ("reveal_single_pane", "\"Klasörde göster\" istekleri tek bölmede açılsın", Shown::Switch),
