@@ -4,7 +4,7 @@
 //! in the name; `ext:pdf,docx` asks for extensions; `kind:video` (also `type:`, `tür:`, `art:`…,
 //! with or without "=") stands for the extensions of that kind, so it works in every folder.
 
-use rf_core::entry::{contains_ignore_case, matches_patterns};
+use rf_core::entry::{contains_folded, fold_case, matches_patterns};
 
 /// The words for "kind" (as Windows' search spells it in a few languages).
 const KEYS: [&str; 14] = ["kind", "type", "tür", "tur", "art", "typ", "tipo", "clase", "genre", "soort", "rodzaj", "вид", "тип", "نوع"];
@@ -75,7 +75,8 @@ impl NameQuery {
         let f = rf_core::namefilter::parse(&expand(text.trim()));
         let name = f.name.trim().to_string();
         let pattern = name.contains(['*', '?']).then(|| name.clone());
-        let words = if pattern.is_some() { Vec::new() } else { name.split_whitespace().map(str::to_string).collect() };
+        // folded once here, not again for every name the query is tested against
+        let words = if pattern.is_some() { Vec::new() } else { name.split_whitespace().map(fold_case).collect() };
         NameQuery { pattern, words, exts: f }
     }
 
@@ -90,7 +91,7 @@ impl NameQuery {
         }
         match &self.pattern {
             Some(p) => matches_patterns(p, name),
-            None => self.words.iter().all(|w| contains_ignore_case(name, w)),
+            None => self.words.iter().all(|w| contains_folded(name, w)),
         }
     }
 }
