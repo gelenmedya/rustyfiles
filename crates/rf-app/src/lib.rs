@@ -2698,6 +2698,15 @@ pub fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         #[cfg(windows)]
         cx.on_app_quit(|cx| cx.background_spawn(async { hyperdrive::shutdown() })).detach();
+        // Windows shutting down or signing out ends the program here, without `background::quit_all`: only the tabs saved while running
+        // were left, one window's (issue 8382). After a quit of ours the windows are gone and what it wrote down stays.
+        cx.on_app_quit(|cx| {
+            if workspace::has_browser_window(cx) {
+                workspace::save_all_sessions(cx);
+            }
+            async {}
+        })
+        .detach();
         cx.on_window_closed(move |cx, id| {
             workspace::save_closed_placement(id, cx);
             last_window::settle(cx, switcher_preview);

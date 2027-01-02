@@ -1054,6 +1054,18 @@ impl PropsView {
         }
     }
 
+    /// Characters Windows does not allow are tidied in the box when the setting is on, as in the file list's rename (issue 370).
+    fn tidy_name_box(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<crate::settings::Settings>().fix_name_characters {
+            return;
+        }
+        if let (Some(name), Some(path)) = (&self.name, self.single())
+            && let Some(tidied) = tidied_name(&file_name(path), &name.read(cx).value())
+        {
+            name.update(cx, |name, cx| name.set_value(tidied, window, cx));
+        }
+    }
+
     /// The dates typed, when different from the ones there were. An error: one of them is no date.
     fn dates_now(&self, cx: &App) -> Result<Dates, ()> {
         let typed = |ix: usize| -> Result<Option<std::time::SystemTime>, ()> {
@@ -1140,6 +1152,7 @@ impl PropsView {
         if self.busy {
             return;
         }
+        self.tidy_name_box(window, cx);
         if !self.dirty(cx) {
             if close {
                 window.remove_window();
@@ -3017,6 +3030,17 @@ impl Render for PropsView {
     }
 }
 
+/// What the name box should say instead of `typed`, if anything. A name that was not changed stays, also one `tidy_name` would write
+/// otherwise: OK must not rename the item. With nothing left of it ("???") it stays too, and the message says what is wrong.
+fn tidied_name(old: &str, typed: &str) -> Option<String> {
+    let trimmed = typed.trim();
+    if typed == old || trimmed == old {
+        return None;
+    }
+    let name = rf_core::rename::tidy_name(trimmed);
+    (!name.is_empty() && name != trimmed).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3047,6 +3071,18 @@ mod tests {
         assert_eq!(unbreakable("3,53 MB (3.699.550 bayt)"), "3,53 MB (3.699.550 bayt)");
         assert_eq!(unbreakable(&breakable("a\u{200B}b.txt")), "a\u{200B}b.txt");
         assert_eq!(unbreakable(r"C:\a\ b"), r"C:\a\ b");
+    }
+
+    #[test]
+    fn a_name_with_characters_windows_does_not_allow_is_tidied_in_the_box() {
+        let tidied = |typed: &str| super::tidied_name("a.txt", typed);
+        assert_eq!(tidied("Notes: Q4?.txt").as_deref(), Some("Notes - Q4.txt"));
+        assert_eq!(tidied("a?.txt").as_deref(), Some("a.txt"), "the old name again: nothing is renamed");
+        assert_eq!(tidied("b.txt"), None, "a good name stays as it is");
+        assert_eq!(tidied("???"), None, "nothing would be left: the box keeps it and the message says why");
+        for old in ["doc2   .docx", " doc2   .docx"] {
+            assert_eq!(super::tidied_name(old, old), None, "a name that was not changed is not tidied");
+        }
     }
 
     #[test]

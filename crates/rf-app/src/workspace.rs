@@ -3218,8 +3218,17 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
             return true;
         }
     }
-    *START_SELECT.lock().unwrap() = select;
     let start = launch_window_start_with(&msg, has_browser_window(cx), loc, cx.global::<crate::settings::Settings>(), startup_dir.is_some());
+    // rustyfiles started with Windows and has shown no window yet: the windows of the last quit come back now, as they do when the
+    // program itself is started (issue 8382)
+    if select.is_none() && !has_browser_window(cx) && matches!(start, WindowStart::Default | WindowStart::RestoreAndAdd(_)) && crate::restart_windows::reopen_session(cx) > 0 {
+        return match start {
+            // (the place goes into them as it goes into windows that were open already; the saved ones are used up, so this ends)
+            WindowStart::RestoreAndAdd(_) => route_ipc_with_startup_folder(msg, ours, startup_dir, cx),
+            _ => bring_forward_open_window(cx),
+        };
+    }
+    *START_SELECT.lock().unwrap() = select;
     // (a new window comes to the front the same way: issue 379)
     let made = crate::open_main_window_in_front_with_start(start, None, cx).is_some();
     crate::shell::desktop::open::mark("main: a new window was made for the place");

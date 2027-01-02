@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::fastcopy::{Conflict, Resolve, Verify};
@@ -25,11 +25,12 @@ struct Totals {
     bytes: u64,
 }
 
-fn measure(p: &Path, t: &mut Totals) {
+/// (a cancelled operation does not count a big tree to its end first: issue 9435)
+fn measure(p: &Path, t: &mut Totals, cancel: &AtomicBool) {
     let Ok(md) = std::fs::symlink_metadata(p) else { return };
     if md.is_dir() {
         t.items += 1;
-        measure_dir(p, t);
+        measure_dir(p, t, cancel);
     } else {
         t.items += 1;
         t.bytes += md.len();
@@ -39,13 +40,16 @@ fn measure(p: &Path, t: &mut Totals) {
 /// The entries of one folder, counted from the directory entries themselves: only a
 /// subfolder needs its path built, to read it in turn. A link counts as a file with
 /// the link's own size, as before.
-fn measure_dir(p: &Path, t: &mut Totals) {
+fn measure_dir(p: &Path, t: &mut Totals, cancel: &AtomicBool) {
     if let Ok(rd) = std::fs::read_dir(p) {
         for e in rd.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_dir() {
                 t.items += 1;
-                measure_dir(&e.path(), t);
+                measure_dir(&e.path(), t, cancel);
             } else {
                 t.items += 1;
                 if let Ok(md) = e.metadata() {
@@ -604,7 +608,7 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<
             // (by each file's own date, not by the folders': issue 8997)
             if run.newer_only && old.is_some() && !merges && !is_newer(&child, &target) {
                 let mut left = Totals::default();
-                measure(&child, &mut left);
+                measure(&child, &mut left, &run.tracker.cancel);
                 run.drop_bytes(left.bytes);
                 run.step(&child);
                 run.stayed += 1;
@@ -832,7 +836,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         .iter()
         .map(|(src, _)| {
             let mut one = Totals::default();
-            measure(src, &mut one);
+            measure(src, &mut one, &tracker.cancel);
             totals.items += one.items;
             totals.bytes += one.bytes;
             one
@@ -983,11 +987,14 @@ fn delete_all(paths: &[PathBuf], mounts: &[crate::devices::Mount], tracker: &Tra
     let mut totals = Totals::default();
     for p in paths {
         if mounted_in(p, mounts).is_none() {
-            measure(p, &mut totals);
+            measure(p, &mut totals, &tracker.cancel);
         }
     }
     let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0 };
     for p in paths {
+        if run.cancelled() {
+            return Ok(false);
+        }
         // Nothing of such a folder is deleted: the walk went on into the other drive and emptied that too (issue 9017).
         if let Some(place) = mounted_in(p, mounts) {
             run.fail(p, &std::io::Error::other(format!("another drive is mounted at {}; eject it first", place.display())));
@@ -1012,7 +1019,7 @@ fn trash_into(trash: &rf_core::freedesktop_trash::Trash, paths: &[PathBuf], trac
         .iter()
         .map(|p| {
             let mut one = Totals::default();
-            measure(p, &mut one);
+            measure(p, &mut one, &tracker.cancel);
             totals.items += one.items;
             totals.bytes += one.bytes;
             one

@@ -42,9 +42,17 @@ pub use history::{History, Location};
 pub use sort::{SortDir, SortKey, SortSpec, SortThen};
 
 /// Renames an unreadable settings/data file to `<name>.bozuk-<unix ms>` so a later save
-/// cannot silently destroy what the user had (they can fix and restore it). Best effort.
-pub fn backup_corrupt(path: &std::path::Path) {
-    let _ = std::fs::rename(path, corrupt_backup_path(path));
+/// cannot silently destroy what the user had (they can fix and restore it). A file that cannot be renamed (held open without the
+/// right to delete it) is copied. `false` when neither worked: what the user had is then only in `path`, which must not be written.
+pub fn backup_corrupt(path: &std::path::Path) -> bool {
+    let aside = corrupt_backup_path(path);
+    if std::fs::rename(path, &aside).is_ok() || std::fs::copy(path, &aside).is_ok() {
+        return true;
+    }
+    // (a copy that broke off is no backup)
+    let _ = std::fs::remove_file(&aside);
+    log::warn!("{}: broken, and no copy of it could be made; it is not written over", path.display());
+    false
 }
 
 /// A settings save keeps the same name for the backup when it copies the file before replacing it.

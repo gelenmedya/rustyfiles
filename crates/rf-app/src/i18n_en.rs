@@ -1328,6 +1328,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasörü seç", "Select folder"),
     ("Bir klasöre girin ya da bir klasör seçin.", "Open a folder or select one."),
     ("Dosya bulunamadı. Adı ve klasörü denetleyin.", "File not found. Check the name and the folder."),
+    ("Klasör bulunamadı. Yolu denetleyin.", "Folder not found. Check the path."),
     ("Önce kaydedilecek klasörü açın.", "Open the folder to save in first."),
     ("zaten var.", "already exists."),
     ("Değiştirmek istiyor musunuz?", "Do you want to replace it?"),

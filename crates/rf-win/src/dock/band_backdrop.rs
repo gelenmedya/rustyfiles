@@ -1177,7 +1177,8 @@ mod tests {
     /// A window over the whole bar, between it and the islands, is seen; a small one and our own are not. Real windows, far off the screen.
     #[test]
     fn a_bar_under_a_window_that_covers_it_is_found() {
-        let rect = Rect::new(-30000, -30000, -29900, -29960);
+        // (a place of its own: the tests run side by side, and another test's bar at the same place came between these windows)
+        let rect = Rect::new(-28000, -28000, -27900, -27960);
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let window = |w: i32, h: i32| {
             let made = unsafe { CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP, rect.left, rect.top, w, h, None, None, None, None) }.unwrap();

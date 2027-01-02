@@ -440,15 +440,19 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
     let roots = protected_roots();
     let all: Vec<Candidate> = groups.into_iter().flatten().collect();
     progress.start(Phase::Starts, all.len() as u64, all.iter().map(|c| c.size.min(HEAD)).sum());
-    // step 2: the starts, every file once
+    // In both passes, check before opening the next file. Checking only during a read still opens every remaining file after Cancel.
     let read: Vec<Read1> = all
         .par_iter()
+        .take_any_while(|_| !cancel.load(Ordering::Relaxed))
         .filter_map(|c| {
             let r = read_start(c, &roots, cancel, progress);
-            progress.files_done.fetch_add(1, Ordering::Relaxed);
-            if r.is_none() && !cancel.load(Ordering::Relaxed) {
+            if r.is_none() {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
                 skipped.fetch_add(1, Ordering::Relaxed);
             }
+            progress.files_done.fetch_add(1, Ordering::Relaxed);
             r
         })
         .collect();
@@ -469,9 +473,8 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
     let todo: Vec<&(Read1, Vec<PathBuf>)> = whole.iter().flatten().collect();
     progress.start(Phase::Whole, todo.len() as u64, todo.iter().map(|(r, _)| r.size).sum());
     let hashed: Mutex<HashMap<PathBuf, [u8; 32]>> = Mutex::default();
-    todo.par_iter().for_each(|(r, _)| {
+    todo.par_iter().take_any_while(|_| !cancel.load(Ordering::Relaxed)).for_each(|(r, _)| {
         let h = read_whole(r, cancel, progress);
-        progress.files_done.fetch_add(1, Ordering::Relaxed);
         match h {
             Some(h) => {
                 hashed.lock().insert(r.path.clone(), h);
@@ -479,8 +482,9 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
             None if !cancel.load(Ordering::Relaxed) => {
                 skipped.fetch_add(1, Ordering::Relaxed);
             }
-            None => {}
+            None => return,
         }
+        progress.files_done.fetch_add(1, Ordering::Relaxed);
     });
     if cancel.load(Ordering::Relaxed) {
         return Outcome { cancelled: true, ..Outcome::default() };
@@ -741,9 +745,35 @@ mod tests {
         fs::write(dir.join("b"), b"0123456789").unwrap();
         let tree = DiskTree::build(&dir, &AtomicBool::new(false), &crate::diskusage::Progress::default());
         let groups = size_groups(&tree, 0, 1, &AtomicBool::new(false));
-        let out = find(groups, 1, &AtomicBool::new(true), &Progress::default());
+        let progress = Progress::default();
+        let out = find(groups, 1, &AtomicBool::new(true), &progress);
         assert!(out.cancelled);
         assert!(out.groups.is_empty());
+        assert_eq!(out.skipped, 0);
+        assert_eq!(progress.files_total.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files_done.load(Ordering::Relaxed), 0, "a cancelled search must leave queued files alone");
+        assert_eq!(progress.bytes_done.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_finished_search_counts_whole_files_and_skips_missing_files() {
+        let dir = temp("progress");
+        let size = HEAD + 1;
+        let data = vec![42; size as usize];
+        for name in ["one", "two"] {
+            fs::write(dir.join(name), &data).unwrap();
+        }
+        let group = ["one", "missing", "two"].map(|name| Candidate { path: dir.join(name), size });
+        let progress = Progress::default();
+        let out = find(vec![group.into()], 2, &AtomicBool::new(false), &progress);
+        assert!(!out.cancelled);
+        assert_eq!(out.skipped, 1);
+        assert_eq!(out.groups.len(), 1);
+        assert_eq!(progress.phase(), Phase::Done);
+        assert_eq!(progress.files_total.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files_done.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.bytes_done.load(Ordering::Relaxed), 2 * size);
         fs::remove_dir_all(&dir).unwrap();
     }
 

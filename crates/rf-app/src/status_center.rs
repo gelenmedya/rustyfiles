@@ -1338,11 +1338,15 @@ fn transfer_inner(
 /// Entries of an archive into the folder `dest`: extracted (only those entries) with progress, then copied into place. WHY
 /// (issue 3235): Shift+F5 in the twin pane returned at once when the active pane was inside an archive, though dragging the same
 /// entries or Ctrl+C / Ctrl+V already extracted them.
+///
+/// The copy into place is the one every other copy gets: it always went to Windows' engine, which asked about names already in the
+/// folder in its own dialog, one file after the other, while a copy from a folder asks in ours (issue 8088).
 fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf) {
     let title = format!("{} {} → {}", t!("Arşivden kopyalanıyor:"), named(&sources), short(&dest));
     let route = route_of(&sources, &dest);
     let ask = crate::archive_view::password_asker(cx);
     let open = crate::archive_view::OpenPlace::of_items(&sources);
+    let (fast, verify, limit) = copy_settings(cx);
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
@@ -1364,7 +1368,14 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
                     Err(e) => return Err(e),
                 };
                 noted.note(Transfer::Copy, &real, &dest);
-                fileops::transfer_tracked(Transfer::Copy, &real, &dest, t.clone())
+                t.set_verify(verify);
+                t.limit.store(limit, Ordering::Relaxed);
+                // (no `copy_hook_stand_ins` here: an empty folder in the temp folder is one of the archive's)
+                if fast && !is_shell_name(&dest) {
+                    rf_win::fastcopy::transfer(Transfer::Copy, &real, &dest, t.clone()).map_err(|e| not_kept(e, &dest))
+                } else {
+                    fileops::transfer_tracked(Transfer::Copy, &real, &dest, t.clone())
+                }
             })();
             if let Some(dir) = staging {
                 let _ = std::fs::remove_dir_all(dir);
@@ -1374,6 +1385,33 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
         Some(on_done),
     );
     set_route(cx, id, route);
+}
+
+/// The error of a copy whose sources do not last (what was unpacked for it is removed when it ends): a job kept because a drive was
+/// pulled out could never be carried on, so it is dropped and "Try again" is not promised. The files may have been unpacked on the
+/// drive of `dest`: that is the drive the copy goes to, whichever end was missed first.
+fn not_kept(e: anyhow::Error, dest: &Path) -> anyhow::Error {
+    match e.downcast::<rf_win::fastcopy::Disconnected>() {
+        Ok(mut gone) => {
+            if let Some(job) = gone.job.take() {
+                rf_win::fastcopy::discard(&job.journal);
+            }
+            if dest.starts_with(&gone.at) {
+                gone.side = rf_win::fastcopy::Side::Destination;
+            }
+            gone.into()
+        }
+        Err(e) => e,
+    }
+}
+
+/// What Settings say about a copy: whether our engine makes it, the check afterwards and the speed limit in bytes. The engine is
+/// told about the drop zone of WSL and the kinds of the disks on the way.
+fn copy_settings(cx: &App) -> (bool, rf_win::fastcopy::Verify, u64) {
+    let s = cx.global::<crate::settings::Settings>();
+    rf_win::fastcopy::DROP_WSL_ZONE.store(s.wsl_drop_zone, std::sync::atomic::Ordering::Relaxed);
+    rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
+    (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20)
 }
 
 /// A moved child can suggest a new place for its folder even when a skipped file kept the
@@ -1454,10 +1492,8 @@ fn transfer_now(
         Transfer::Move => t!("Taşınıyor"),
     };
     let title = format!("{verb}: {} → {}", named(&sources), short(&dest));
-    let s = cx.global::<crate::settings::Settings>();
-    let (fast, verify, limit, queue_one) = (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20, s.copy_queue_one);
-    rf_win::fastcopy::DROP_WSL_ZONE.store(s.wsl_drop_zone, std::sync::atomic::Ordering::Relaxed);
-    rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
+    let (fast, verify, limit) = copy_settings(cx);
+    let queue_one = cx.global::<crate::settings::Settings>().copy_queue_one;
     let arrived = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
     let landed = arrived.clone();
     let top = dest.clone();
@@ -3477,6 +3513,22 @@ fn fmt_duration_with(secs: f32, (sec, min, hour): (&str, &str, &str)) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_copy_out_of_an_archive_keeps_no_job_for_a_pulled_out_drive() {
+        use super::{Path, Transfer, not_kept};
+        use rf_win::fastcopy::{Disconnected, Interrupted, Side, Verify};
+        let journal = std::env::temp_dir().join(format!("rf-not-kept-{}.jrn", std::process::id()));
+        std::fs::write(&journal, "x").unwrap();
+        let job = Interrupted { journal: journal.clone(), kind: Transfer::Copy, verify: Verify::Off, sources: Vec::new(), dest: "E:\\".into(), files: 3, done: 1 };
+        let gone = Disconnected { side: Side::Source, at: "E:\\".into(), done: 1, left: 2, job: Some(job) };
+        let e = not_kept(gone.into(), Path::new("E:\\Backup"));
+        let gone = e.downcast_ref::<Disconnected>().expect("still says which drive went away");
+        assert!(gone.job.is_none() && gone.left == 2);
+        assert_eq!(gone.side, Side::Destination, "what was unpacked on the drive it goes to");
+        assert!(!journal.exists(), "the next start must not offer to carry it on");
+        assert_eq!(not_kept(anyhow::anyhow!("full"), Path::new("E:\\")).to_string(), "full");
+    }
+
     /// Issue 7499: in Arabic the button is at the left end of the bar.
     #[test]
     fn the_popup_opens_on_the_side_of_its_button() {

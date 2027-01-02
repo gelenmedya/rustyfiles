@@ -152,8 +152,7 @@ fn load(path: &Path) -> Bookmarks {
         // Not valid text (a damaged file, not a passing lock): keep it aside like a bad JSON.
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             log::warn!("bookmarks: {e}");
-            rf_core::backup_corrupt(path);
-            return Bookmarks::default();
+            return Bookmarks { unreadable: !rf_core::backup_corrupt(path), ..Bookmarks::default() };
         }
         Err(e) => {
             log::warn!("bookmarks: {e}");
@@ -167,8 +166,7 @@ fn load(path: &Path) -> Bookmarks {
         Ok(items) => Bookmarks { items: Arc::new(items), unreadable: false },
         Err(e) => {
             log::warn!("bookmarks: {e}");
-            rf_core::backup_corrupt(path);
-            Bookmarks::default()
+            Bookmarks { unreadable: !rf_core::backup_corrupt(path), ..Bookmarks::default() }
         }
     }
 }

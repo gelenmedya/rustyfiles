@@ -327,8 +327,7 @@ impl TagStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
             // Not valid text (a damaged file, not a passing lock): keep it aside like a bad JSON.
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                crate::backup_corrupt(path);
-                return Self::default();
+                return Self { unreadable: !crate::backup_corrupt(path), ..Self::default() };
             }
             Err(e) => {
                 log::warn!("tags load {}: {e}", path.display());
@@ -346,8 +345,7 @@ impl TagStore {
             Err(_) => {
                 // Unreadable: keep it aside instead of letting the next save overwrite the
                 // user's tags with an empty store.
-                crate::backup_corrupt(path);
-                Self::default()
+                Self { unreadable: !crate::backup_corrupt(path), ..Self::default() }
             }
         }
     }
@@ -522,6 +520,26 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broken file of which no copy could be made is the only place the user's tags are in: no save may write over it. The
+    /// name is so long that the copy's longer name is not allowed.
+    #[test]
+    fn a_broken_file_without_a_backup_is_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("rf-tags-nobackup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}.json", "t".repeat(245)));
+        std::fs::write(&path, "{ broken").unwrap();
+        let store = TagStore::load(&path);
+        assert!(store.save(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        // with a backup the next save goes on as before
+        let path = dir.join("tags.json");
+        std::fs::write(&path, "{ broken").unwrap();
+        TagStore::load(&path).save(&path).unwrap();
+        let aside = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("tags.json.bozuk-")).unwrap();
+        assert_eq!(std::fs::read_to_string(aside.path()).unwrap(), "{ broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Tagging "Notes.txt" tagged "notes.txt" beside it too, which is another file on Linux.
     #[cfg(unix)]
