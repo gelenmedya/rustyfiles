@@ -10,10 +10,25 @@ enum TrashBin {
     static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
     private static let key = "trashOrigins"
 
-    static func contains(_ u: URL?) -> Bool {
+    /// Paths with no ".", ".." or empty ("//") part are compared as text. This is asked at every selection change, and
+    /// standardizedFileURL can ask the disk (for a folder opened from the sidebar's drives it does), which on a slow network
+    /// share holds up the arrow keys. A path with such a part is compared with standardizedFileURL, as before: only the disk
+    /// knows where ".." after a link leads. The one difference left: a /private/tmp, /private/var or /private/etc path that
+    /// does not exist is now recognized.
+    static func contains(_ u: URL?, in trash: URL? = nil) -> Bool {
         guard let u else { return false }
-        let p = u.standardizedFileURL.path, t = url.standardizedFileURL.path
+        let trash = trash ?? url
+        if let p = cleanParts(u.path), let t = cleanParts(trash.path) { return p.starts(with: t) }
+        let p = u.standardizedFileURL.path, t = trash.standardizedFileURL.path
         return p == t || p.hasPrefix(t + "/")
+    }
+
+    /// The parts of a path that needs no tidying up, with /private/tmp read as /tmp; nil for any other path.
+    private static func cleanParts(_ path: String) -> [Substring]? {
+        var parts = path.split(separator: "/")
+        if path.contains("//") || parts.contains(".") || parts.contains("..") { return nil }
+        if parts.count > 1, parts[0] == "private", ["tmp", "var", "etc"].contains(parts[1]) { parts.removeFirst() }
+        return parts
     }
 
     /// Remembers that `trashed` (in the Trash) came from `origin`.

@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.pwr_mgt
+import Quartz
 import os
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
@@ -1888,12 +1889,129 @@ enum SelfTest {
                             check(rows && wc.list.viewMode == .tiles && wc.window?.firstResponder === wc.list.tiles, "the list keeps the keyboard when a change on disk turns its rows into tiles")
                             for (key, value) in zip(keys, was) { if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) } }
                             wc.close()
-                            done()
+                            selectionLeavesDisk(root, then: done)
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Moving the selection doesn't wait for the disk (a network share can answer late). After the folder is listed, the file and the
+    /// folder in it swap names on the disk: the selection still says what the listing said.
+    private static func selectionLeavesDisk(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default, dir = root.appendingPathComponent("selection-disk")
+        let sub = dir.appendingPathComponent("folder"), file = dir.appendingPathComponent("file")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        fm.createFile(atPath: file.path, contents: Data())
+        try? fm.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: sub)
+        guard let folder = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false) else {
+            check(false, "the folder for the selection test is listed")
+            return done()
+        }
+        for u in [sub, file] { try? fm.removeItem(at: u) }
+        try? fm.createDirectory(at: file, withIntermediateDirectories: false)
+        fm.createFile(atPath: sub.path, contents: Data())
+        let list = FileListController() // without a window, so nothing else moves its selection
+        var said: [String: Bool] = [:]
+        for name in ["folder", "file", "link"] {
+            list.show(folder, at: dir, selecting: [name])
+            if let u = list.selectedURLs.first { said[u.lastPathComponent] = u.hasDirectoryPath }
+        }
+        check(said == ["folder": true, "file": false, "link": false], "the selection knows folders from files without asking the disk (got \(said))")
+        // the Trash answers are the same as before, for /private and ".." too
+        let trash = dir.appendingPathComponent("home/.Trash"), bin = trash.path
+        try? fm.createDirectory(at: trash.appendingPathComponent("in"), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dir.appendingPathComponent("home/.Trash2"), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: dir.appendingPathComponent("to-trash"), withDestinationURL: trash)
+        let other = bin.hasPrefix("/private/") ? String(bin.dropFirst(8)) : fm.fileExists(atPath: "/private" + bin) ? "/private" + bin : bin
+        let inside = [bin, bin + "/", bin + "/in", bin + "/./in", bin + "/../.Trash/in", other, other + "/in"]
+        let outside = [bin + "2", bin + "/..", bin + "/../.Trash2", dir.path, dir.path + "/to-trash", "/"]
+        let wrong = (inside + outside).filter { path in
+            let u = NSURL(fileURLWithPath: path, isDirectory: true) as URL
+            let p = u.standardizedFileURL.path, t = trash.standardizedFileURL.path
+            return TrashBin.contains(u, in: trash) != inside.contains(path) || (p == t || p.hasPrefix(t + "/")) != inside.contains(path)
+        }
+        check(wrong.isEmpty, "a folder in the Trash is told from its path, with /private and .. in it too (wrong for \(wrong))")
+        // standardizedFileURL asks the disk and keeps the /private of a folder that isn't there
+        check(TrashBin.contains(URL(fileURLWithPath: "/private/tmp/rf-not-there/.Trash/in", isDirectory: true), in: URL(fileURLWithPath: "/tmp/rf-not-there/.Trash", isDirectory: true)),
+              "telling the Trash doesn't ask the disk")
+        // ".." after a link in the Trash leads to where the link points, not back into the Trash
+        try? fm.createDirectory(at: dir.appendingPathComponent("away/in"), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: trash.appendingPathComponent("out"), withDestinationURL: dir.appendingPathComponent("away/in"))
+        let back = NSURL(fileURLWithPath: bin + "/out/..", isDirectory: true) as URL
+        check(!back.standardizedFileURL.path.hasPrefix(trash.standardizedFileURL.path) && !TrashBin.contains(back, in: trash),
+              "a path that goes up from a link in the Trash is followed to where the link leads")
+        // the check for files still in the cloud asks the disk, but not on the main thread
+        let urls = ["here", "cloud", "too"].map { dir.appendingPathComponent($0) }
+        let returned = OSAllocatedUnfairLock(initialState: false), over = OSAllocatedUnfairLock(initialState: false)
+        /// True the first time only: the answer and the time limit below both ask.
+        @Sendable func first() -> Bool { over.withLock { was in defer { was = true }; return !was } }
+        list.withoutOnlineOnly(urls, onlineOnly: { Thread.isMainThread || $0.hasSuffix("/cloud") }) { left in
+            guard first() else { return }
+            check(returned.withLock { $0 } && left == [urls[0], urls[2]],
+                  "Quick Look leaves out a file still in the cloud, without holding up the selection (got \(left.map(\.lastPathComponent)))")
+            Task {
+                await slowOnlineOnly(list, urls)
+                done()
+            }
+        }
+        returned.withLock { $0 = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard first() else { return }
+            check(false, "the check for files still in the cloud gave no answer within 5 seconds")
+            done()
+        }
+    }
+
+    /// A share that answers late, made up here: the check for files still in the cloud waits at its first file until it is let go.
+    private static func slowOnlineOnly(_ list: FileListController, _ urls: [URL]) async {
+        func until(_ ready: () -> Bool) async {
+            let deadline = Date().addingTimeInterval(5)
+            while !ready(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let asked = OSAllocatedUnfairLock(initialState: 0), stuck = OSAllocatedUnfairLock(initialState: false)
+        var late: [String] = []
+        /// Starts a check, waits until it is at its first file, does `then`, lets the check go on and waits until it is over.
+        func during(_ what: String, _ then: () async -> Void) async -> Int {
+            let letGo = DispatchSemaphore(value: 0)
+            asked.withLock { $0 = 0 }
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in
+                asked.withLock { $0 += 1 }
+                if letGo.wait(timeout: .now() + 5) == .timedOut { stuck.withLock { $0 = true } }
+                letGo.signal()
+                return true
+            }) { _ in late.append(what) }
+            await until { asked.withLock { $0 } == 1 }
+            await then()
+            letGo.signal()
+            await until { !list.onlineOnlyRunning }
+            return asked.withLock { $0 }
+        }
+        let second = FileListController()
+        var other = false, inTime = false, newest = false
+        let n = await during("moved on") {
+            second.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in other = true }
+            await until { other }
+            inTime = other
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in late.append("in between") }
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in newest = true }
+        }
+        await until { newest }
+        check(inTime, "a share that answers late in one list doesn't hold up Quick Look in another")
+        check(n == 1 && newest && late.isEmpty, "a check for files in the cloud stops when the selection moves on (asked about \(n) of \(urls.count) files, late: \(late))")
+        // Quick Look closed and opened again while a check is still running
+        guard let panel = QLPreviewPanel.shared() else { return check(false, "Quick Look has a panel") }
+        list.selectAllItems()
+        var wanted = 0
+        let opened = await during("opened") {
+            wanted = list.selectedURLs.count
+            list.beginQuickLook(panel)
+        }
+        let shown = list.numberOfPreviewItems(in: panel)
+        let closed = await during("closed") { list.endQuickLook(panel) }
+        if stuck.withLock({ $0 }) { check(false, "the made-up late share was not let go within 5 seconds") }
+        check(opened == 1 && closed == 1 && wanted > 0 && shown == wanted && late.isEmpty, "a late answer doesn't change a preview opened after it was asked (\(shown) of \(wanted) shown, late: \(late))")
     }
 
     /// 18. a picture replaced in place (Finder's Replace) shows its new thumbnail in Tiles
