@@ -41,6 +41,8 @@ impl Preview {
         } else {
             VisualKind::Picture
         };
+        // (after the layout is chosen, as in the pane at the right)
+        let pdf = pdf.or_else(|| if handler { None } else { self.own_layers(real.as_ref(), &e, p.hover, cx) });
         let hash_el = self.wide_hash(&path, &e, &p, cx);
         let mut inner = pp::inner(size.0, size.1, kind);
         if hash_el.is_none() {

@@ -155,6 +155,8 @@ pub struct Preview {
     scroll: ScrollHandle,
     /// The selected PDF drawn here (setting `preview_pdf_own`) instead of by the installed PDF program's preview handler.
     pdf: Option<(PathBuf, OwnPdf)>,
+    /// The selected EXR file with its layers, once it is known to have some (`None` inside: it has none, or they are still asked for).
+    exr: Option<(PathBuf, Option<Entity<crate::look::viewers::image::ImageView>>, Task<()>)>,
     /// What the hosted preview handler currently shows: (file, screen rect).
     host: Option<(PathBuf, [i32; 4])>,
     /// Pane hidden or covered by a dialog/flyout: the host window must not show.
@@ -993,6 +995,7 @@ impl Preview {
             target: None,
             text: None,
             pdf: None,
+            exr: None,
             spans: None,
             folder_size: None,
             refreshed: false,
@@ -1206,6 +1209,7 @@ impl Preview {
         let real = self.real_of(&path);
         let pdf = self.own_pdf(real.as_ref(), &e, p.hover, cx);
         let handler = pdf.is_none() && !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
+        let pdf = pdf.or_else(|| if handler { None } else { self.own_layers(real.as_ref(), &e, p.hover, cx) });
         let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
         // audio / video: our player, as in the pane
         let playable = !handler && self.playable(&path, &e);
@@ -2008,6 +2012,32 @@ impl Preview {
         Some(div().size_full().overflow_hidden().rounded(theme::RADIUS).bg(bg).children(pages).into_any_element())
     }
 
+    /// An EXR file with more than one layer, with the bar of its layers under it as in DirectLook. None for every other file, and until the
+    /// layers are known: the picture then stands there as any other.
+    fn own_layers(&mut self, real: Option<&PathBuf>, e: &Entry, bg: Hsla, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let real = real.filter(|_| !e.is_dir() && !e.is_cloud_placeholder() && e.ext.eq_ignore_ascii_case("exr"))?;
+        if self.exr.as_ref().is_none_or(|(p, ..)| p != real) {
+            let path = real.clone();
+            let task = cx.spawn(async move |this, cx| {
+                // (stepping through a folder with the arrow keys does not open every file on the way)
+                cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                let asked = path.clone();
+                let Some(layers) = cx.background_spawn(async move { crate::look::viewers::image::open_layers(&asked) }).await else { return };
+                let _ = this.update(cx, |v, cx| {
+                    let view = crate::look::viewers::image::pane_view(path, layers, bg, cx);
+                    if let Some((_, shown, _)) = &mut v.exr {
+                        *shown = Some(view);
+                        cx.notify();
+                    }
+                });
+            });
+            self.exr = Some((real.clone(), None, task));
+        }
+        let view = self.exr.as_ref()?.1.clone()?;
+        self.hide_host();
+        Some(div().size_full().overflow_hidden().rounded(theme::RADIUS).child(view).into_any_element())
+    }
+
     /// Whether the text shown for `path` is an Office file read by rustyfiles itself (one downloaded from the internet).
     fn read_by_us(&self, path: &Path) -> bool {
         self.internet.as_ref().is_some_and(|(ip, marked)| ip == path && *marked == Some(true))
@@ -2248,6 +2278,7 @@ impl Preview {
         }));
         self.stop_player();
         self.pdf = None;
+        self.exr = None;
         self._autoplay_task = None;
         self._task = None;
         self.ts_video = None;
@@ -3084,6 +3115,8 @@ impl Preview {
         // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
         let picture_default = if handler || pdf.is_some() { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
         let picture_h = rf_core::previewpane::stored_picture_height(cx.global::<crate::settings::Settings>().preview_picture_height, picture_default);
+        // (after the height: the layers' bar takes its room from the picture, so nothing below moves when it comes)
+        let pdf = pdf.or_else(|| if handler { None } else { self.own_layers(real.as_ref(), &e, p.hover, cx) });
         let visual_box: AnyElement = if video_on {
             // our player draws the video here (its own window, kept over this box)
             let me = cx.entity().downgrade();

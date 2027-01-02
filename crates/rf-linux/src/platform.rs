@@ -5298,6 +5298,39 @@ pub mod look {
         pub fn raise_without_focus(_hwnd: isize) {}
     }
 
+    /// The layers of EXR files are read on Windows only so far: here such a file has none to choose from, and opens as before.
+    pub mod exr {
+        use std::path::Path;
+        use std::sync::atomic::AtomicBool;
+        use crate::thumbs::Bgra;
+
+        #[derive(Clone, Debug)]
+        pub struct Layer {
+            pub name: String,
+            pub channels: String,
+        }
+        impl Layer {
+            pub fn is_depth(&self) -> bool { false }
+            pub fn channel(&self, _key: char) -> Option<(usize, String)> { None }
+        }
+        pub struct Layers {
+            pub size: (u32, u32),
+            pub list: Vec<Layer>,
+        }
+        #[derive(Debug)]
+        pub struct Cancelled;
+        impl std::fmt::Display for Cancelled {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("the picture is no longer wanted") }
+        }
+        impl std::error::Error for Cancelled {}
+
+        pub fn threads() -> usize { 1 }
+        pub fn layers(_path: &Path) -> anyhow::Result<Layers> { anyhow::bail!("not on Linux yet") }
+        pub fn thumbnails(_path: &Path, _max_side: u32, _threads: usize, _cancel: Option<&AtomicBool>, _ready: impl FnMut(usize, Bgra)) -> anyhow::Result<()> {
+            anyhow::bail!("not on Linux yet")
+        }
+    }
+
     pub mod decode {
         use std::path::Path;
         use crate::thumbs::Bgra;
@@ -5343,6 +5376,9 @@ pub mod look {
         pub fn decode_raw_preview(_path: &Path, _max_side: u32) -> Option<Decoded> { None }
         /// (without it very large pictures were all decoded at once, issue 9030)
         pub fn dimensions(path: &Path) -> Option<(u32, u32)> { crate::thumbnails::oriented_size(path) }
+        pub fn exr_picture(_path: &Path, _layer: Option<&str>, _max_side: u32, _cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<Decoded> {
+            anyhow::bail!("not on Linux yet")
+        }
         pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
             decode(path, max_side)
         }
