@@ -42,7 +42,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium};
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, IDataObjectAsyncCapability};
+use windows::Win32::UI::Shell::{HDROP, IDataObjectAsyncCapability};
 use windows::core::{HRESULT, Interface, w};
 
 // ------------------------------------------------------------------ pure: the list, the names, the plan
@@ -1175,16 +1175,7 @@ fn delayed_paths(data: &IDataObject, later: &IDataObjectAsyncCapability, fetch: 
             log::warn!("a drop of files made at the drop: {e}");
             return None;
         }
-        let got = ask(data, CF_HDROP.0, -1, TYMED_HGLOBAL.0 as u32).map(|m| {
-            let drop = HDROP(m.0.u.hGlobal.0);
-            (0..DragQueryFileW(drop, u32::MAX, None))
-                .map(|i| {
-                    let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
-                    let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-                    PathBuf::from(String::from_utf16_lossy(&buf[..len]))
-                })
-                .collect::<Vec<_>>()
-        });
+        let got = ask(data, CF_HDROP.0, -1, TYMED_HGLOBAL.0 as u32).map(|m| crate::clipboard::file_paths(HDROP(m.0.u.hGlobal.0), u32::MAX));
         // (kept before the source hears that all is well: it may take its files away at that word, issue 590)
         let got = got.map(|paths| keep_under(paths, &std::env::temp_dir(), root));
         let result = got.as_ref().map_or_else(|e| e.code(), |_| windows::core::HRESULT(0));
@@ -1942,7 +1933,7 @@ mod tests {
     /// A drag like a web view's: the paths are refused until the target starts the asynchronous operation.
     #[implement(IDataObject, IDataObjectAsyncCapability)]
     struct DelayedSource {
-        path: String,
+        paths: Vec<PathBuf>,
         started: std::sync::Arc<AtomicBool>,
     }
 
@@ -1956,7 +1947,10 @@ mod tests {
             let mut bytes = 20u32.to_le_bytes().to_vec();
             bytes.extend([0u8; 12]);
             bytes.extend(1u32.to_le_bytes());
-            bytes.extend(self.path.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes));
+            for path in &self.paths {
+                bytes.extend(crate::wide::wide(path).into_iter().flat_map(u16::to_le_bytes));
+            }
+            bytes.extend([0, 0]);
             global_medium(&bytes)
         }
         fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
@@ -2010,12 +2004,22 @@ mod tests {
     #[test]
     fn a_drag_whose_files_are_made_at_the_drop_is_taken_and_asked_for() {
         let started = std::sync::Arc::new(AtomicBool::new(false));
-        let data: IDataObject = DelayedSource { path: r"C:\Temp\chrome_drag1\Teklif.pdf".into(), started: started.clone() }.into();
+        let data: IDataObject = DelayedSource { paths: vec![r"C:\Temp\chrome_drag1\Teklif.pdf".into()], started: started.clone() }.into();
         let root = PathBuf::from(r"C:\Temp\rustyfiles-drop");
         assert_eq!(drag_paths_under(&data, false, &root), Some(vec![root.join("attachment")]));
         assert!(!started.load(Ordering::Relaxed), "nothing is asked for while the drag is only over the window");
         assert_eq!(drag_paths_under(&data, true, &root), Some(vec![PathBuf::from(r"C:\Temp\chrome_drag1\Teklif.pdf")]));
         assert!(!started.load(Ordering::Relaxed), "the operation is ended");
+    }
+
+    #[test]
+    fn dropping_files_keeps_distinct_windows_names_distinct() {
+        use std::os::windows::ffi::OsStringExt;
+        let root = Path::new(r"Z:\example");
+        let path = |units: &[u16]| root.join(std::ffi::OsString::from_wide(units)).with_extension("txt");
+        let paths = vec![path(&[0xd800]), path(&[0xfffd]), path(&[0xdc00]), path(&[0xd83d, 0xde00])];
+        let data: IDataObject = DelayedSource { paths: paths.clone(), started: Default::default() }.into();
+        assert_eq!(drag_paths_under(&data, true, root), Some(paths));
     }
 
     /// An `IStream` that yields `first_chunk` on the first `Read`, then blocks on `gate` until released (simulating a
