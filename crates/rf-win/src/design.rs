@@ -1,6 +1,6 @@
 //! The picture a design program saves inside its file, for files Windows can't draw itself:
 //! CorelDRAW, Illustrator, EPS, Figma, Krita, OpenRaster, Sketch, Adobe XD, XMind, Paint.NET,
-//! Pixso, Procreate. The program writes it so that a file manager can show the design without
+//! Pixso, Procreate, AutoCAD (DWG). The program writes it so that a file manager can show the design without
 //! the program; we read only that picture (one ZIP entry, one TIFF section, one XMP packet), never
 //! the drawing itself.
 //!
@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use image::RgbaImage;
 
 /// Design files whose embedded picture we show (lower case, no dot).
-pub const EXTENSIONS: &[&str] = &["cdr", "cdrt", "ai", "eps", "epsf", "fig", "kra", "ora", "sketch", "xd", "xmind", "pdn", "pip", "pix", "procreate", "gcode", "gco", "bgcode"];
+pub const EXTENSIONS: &[&str] = &["cdr", "cdrt", "ai", "eps", "epsf", "fig", "kra", "ora", "sketch", "xd", "xmind", "pdn", "pip", "pix", "procreate", "dwg", "gcode", "gco", "bgcode"];
 
 /// DOS EPS: a binary header in front of the PostScript that points to a TIFF or WMF preview.
 const DOS_EPS: [u8; 4] = [0xC5, 0xD0, 0xD3, 0xC6];
@@ -73,6 +73,8 @@ pub fn sniff(ext: &str, head: &[u8]) -> bool {
         "bgcode" => head.starts_with(b"GCDE") && [&b"\x89PNG"[..], b"\xFF\xD8\xFF", b"qoif"].iter().any(|p| contains(head, p)),
         // up to CorelDRAW X3 a RIFF file ("RIFF", size, "CDR" + version letter)
         "cdr" if head.starts_with(b"RIFF") && head.get(8..11) == Some(b"CDR") => true,
+        // (every version's name: "AC1.50" to "AC1032")
+        "dwg" => head.starts_with(b"AC1"),
         e if is_design_ext(e) => head.starts_with(b"PK\x03\x04"),
         _ => false,
     }
@@ -453,6 +455,9 @@ fn riff_cdr(mut file: File) -> Option<RgbaImage> {
 /// A headerless Windows bitmap (BITMAPINFOHEADER, palette, pixels): given a BMP file header so
 /// the image crate reads it.
 fn dib(d: &[u8]) -> Option<RgbaImage> {
+    if d.len() < 40 {
+        return None;
+    }
     let header = u32_le(d, 0) as usize;
     if header < 40 || d.len() < header {
         return None;
@@ -470,6 +475,39 @@ fn dib(d: &[u8]) -> Option<RgbaImage> {
     bmp.extend_from_slice(&(pixels_at as u32).to_le_bytes());
     bmp.extend_from_slice(d);
     decode(&bmp)
+}
+
+/// What marks the beginning of the pictures in a DWG file.
+const DWG_PICTURES: [u8; 16] = [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28, 0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B];
+
+/// AutoCAD: the place of the pictures is at byte 13; there, after the mark and a length, their number and for each its kind (2 a
+/// bitmap without its file header, 6 a PNG), its place in the file and its length. A drawing saved without a preview has none. The
+/// other kind, 3, is a Windows metafile: a list of drawing commands for Windows to run, which is not done for a file from anywhere.
+fn dwg(mut file: File) -> Option<RgbaImage> {
+    let mut at = [0u8; 4];
+    file.seek(SeekFrom::Start(13)).ok()?;
+    file.read_exact(&mut at).ok()?;
+    let mut head = [0u8; 21];
+    file.seek(SeekFrom::Start(u32_le(&at, 0) as u64)).ok()?;
+    file.read_exact(&mut head).ok()?;
+    if head[..16] != DWG_PICTURES {
+        return None;
+    }
+    let mut list = vec![0u8; head[20] as usize * 9];
+    file.read_exact(&mut list).ok()?;
+    // (a file has one of them, or one of each kind: a damaged list can name 255, each to be read and decoded)
+    for picture in list.chunks_exact(9).filter(|p| matches!(p[0], 2 | 6)).take(4) {
+        let (at, size) = (u32_le(picture, 1) as u64, u32_le(picture, 5) as u64);
+        let mut bytes = Vec::new();
+        if size == 0 || size > ENTRY_MAX || file.seek(SeekFrom::Start(at)).is_err() || (&mut file).take(size).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let img = if picture[0] == 2 { dib(&bytes) } else { decode(&bytes) };
+        if img.is_some() {
+            return img;
+        }
+    }
+    None
 }
 
 fn read_preview(path: &Path) -> Option<RgbaImage> {
@@ -498,6 +536,9 @@ fn read_preview(path: &Path) -> Option<RgbaImage> {
     }
     if head.starts_with(b"PDN") {
         return pdn(file);
+    }
+    if ext == "dwg" {
+        return head.starts_with(b"AC1").then(|| dwg(file)).flatten();
     }
     if head.starts_with(b"%!PS") || head.starts_with(b"%PDF") {
         let mut start = Vec::new();
@@ -551,6 +592,54 @@ mod tests {
             z.write_all(data).unwrap();
         }
         z.finish().unwrap();
+    }
+
+    /// A DWG with these pictures (kind, bytes) in it.
+    fn dwg_file(name: &str, pictures: &[(u8, Vec<u8>)]) -> PathBuf {
+        let mut f = b"AC1032\0\0\0\0\0\0\0".to_vec();
+        f.extend(100u32.to_le_bytes());
+        f.resize(100, 0);
+        f.extend(DWG_PICTURES);
+        f.extend(0u32.to_le_bytes());
+        f.push(pictures.len() as u8);
+        let mut at = f.len() + pictures.len() * 9;
+        for (kind, bytes) in pictures {
+            f.push(*kind);
+            f.extend((at as u32).to_le_bytes());
+            f.extend((bytes.len() as u32).to_le_bytes());
+            at += bytes.len();
+        }
+        pictures.iter().for_each(|(_, bytes)| f.extend(bytes));
+        let p = temp(name);
+        std::fs::write(&p, f).unwrap();
+        p
+    }
+
+    /// Issue 5148: the picture AutoCAD saves in a DWG, as a PNG (since 2013) or a bitmap (before).
+    #[test]
+    fn a_dwg_shows_the_picture_saved_in_it() {
+        let img = preview(&dwg_file("png.dwg", &[(1, vec![0; 80]), (6, png(40, 30, [10, 200, 30]))])).unwrap();
+        assert_eq!((img.dimensions(), img.get_pixel(5, 5).0), ((40, 30), [10, 200, 30, 255]));
+
+        let mut bmp = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 4, image::Rgb([200, 0, 0])))
+            .write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        let img = preview(&dwg_file("bmp.dwg", &[(2, bmp[14..].to_vec())])).unwrap();
+        assert_eq!((img.dimensions(), img.get_pixel(5, 2).0), ((8, 4), [200, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_dwg_without_a_picture_or_cut_short_has_none() {
+        assert!(preview(&dwg_file("none.dwg", &[(1, vec![0; 80])])).is_none());
+        assert!(preview(&dwg_file("wmf.dwg", &[(3, vec![1; 80])])).is_none());
+        assert!(preview(&dwg_file("tiny.dwg", &[(2, vec![40, 0, 0])])).is_none());
+        let whole = std::fs::read(dwg_file("whole.dwg", &[(6, png(40, 30, [1, 2, 3])), (2, vec![0xff; 60])])).unwrap();
+        for n in 0..whole.len() {
+            let p = temp("cut.dwg");
+            std::fs::write(&p, &whole[..n]).unwrap();
+            let _ = read_preview(&p);
+        }
     }
 
     /// CorelDRAW: the whole drawing, not the page; a blank page is passed over.

@@ -2071,6 +2071,7 @@ pub const EN: &[(&str, &str)] = &[
     ("EXIF bilgisi", "EXIF info"),
     ("Zemin: koyu/açık", "Background: dark/light"),
     ("Bu resim açılamadı", "This image could not be opened"),
+    ("Bu çizimin içinde kayıtlı bir önizleme resmi yok", "This drawing has no preview picture saved in it"),
     ("rustyfiles'ta aç", "Open in rustyfiles"),
     ("arşivi", "archive"),
     ("ve", "and"),

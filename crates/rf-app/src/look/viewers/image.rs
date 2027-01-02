@@ -500,7 +500,9 @@ impl ImageView {
 
         // önce kabuk küçük resmi (çoğunlukla önbellekte, anında)
         let p = self.path.clone();
-        let kind = if raw { Kind::ThumbnailOnly } else { Kind::Thumbnail };
+        // (a type's icon is no picture of a DWG: without one saved in it, the view says so)
+        let dwg = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+        let kind = if raw || dwg { Kind::ThumbnailOnly } else { Kind::Thumbnail };
         let thumb = cx.background_spawn(async move { rf_win::thumbs::get_image(&p, 256, kind).ok() });
         self._tasks.push(cx.spawn(async move |this, cx| {
             if let Some(t) = thumb.await {
