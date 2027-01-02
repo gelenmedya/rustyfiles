@@ -673,10 +673,12 @@ fn take_chunk_buf(free_rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
 
 /// Reads one virtual file item from `data` and streams its bytes to `tx`, stopping early if `stop` is set or `tx` disconnects.
 ///
-/// WHY A SECOND WAY (issue 7131: files copied in a Sunlogin remote desktop did not paste, the first read failed with STG_E_REVERTED;
-/// File Explorer pastes them): when a source fails before its first byte, it is asked once more with the two things done differently
-/// that may upset it. Its stream is not put back to the start, and a source that can work the asynchronous way is told that the
-/// operation begins and ends. A source that gives its file the first time never sees any of this.
+/// WHY THE ASYNCHRONOUS OPERATION IS STARTED FIRST (issue 7131: files copied in Sunlogin pasted only after a long wait):
+/// Sunlogin offers `IDataObjectAsyncCapability` in asynchronous mode. Until `StartOperation` is called, its first `IStream::Read` on
+/// `FileContents` waits 60 seconds and returns `STG_E_REVERTED` (measured: 60,000.8 ms). Calling `StartOperation` first makes the same
+/// read return data at once. The retry below made the file arrive, but a minute late. So the operation is started before the first
+/// byte is asked for. If a source still fails before its first byte, it is asked once more the second way: the stream is not put back
+/// to the start, in case that is what upset it.
 fn stream_item(
     data: &IDataObject,
     contents: u16,
@@ -685,24 +687,32 @@ fn stream_item(
     free_rx: &std::sync::mpsc::Receiver<Vec<u8>>,
     stop: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let mut sent = false;
-    let Err(first) = stream_once(data, contents, p, tx, free_rx, stop, true, &mut sent) else { return Ok(()) };
-    if sent || stop.load(Ordering::Acquire) {
-        return Err(first);
-    }
     // SAFETY: COM calls on the clipboard's live data object
-    let later = data.cast::<IDataObjectAsyncCapability>().ok().filter(|l| unsafe { l.StartOperation(None) }.is_ok());
-    let second = stream_once(data, contents, p, tx, free_rx, stop, false, &mut sent);
+    let later = data
+        .cast::<IDataObjectAsyncCapability>()
+        .ok()
+        .filter(|l| unsafe { l.GetAsyncMode().is_ok_and(|on| on.as_bool()) && l.StartOperation(None).is_ok() });
+    let mut sent = false;
+    let first = stream_once(data, contents, p, tx, free_rx, stop, true, &mut sent);
+    let done = match first {
+        Ok(()) => Ok(()),
+        Err(first) if sent || stop.load(Ordering::Acquire) => Err(first),
+        Err(first) => {
+            let second = stream_once(data, contents, p, tx, free_rx, stop, false, &mut sent);
+            let told = match &second {
+                Ok(()) => "read the second way".to_string(),
+                Err(e) => format!("and the second way: {e:#}"),
+            };
+            log::warn!("paste from another program: {first:#}; {told} (asynchronous source: {})", later.is_some());
+            second.map_err(|_| first)
+        }
+    };
     if let Some(l) = &later {
-        let result = HRESULT(if second.is_ok() { 0 } else { E_FAIL.0 });
+        let failed = done.is_err() || stop.load(Ordering::Acquire);
+        let result = HRESULT(if failed { E_FAIL.0 } else { 0 });
         let _ = unsafe { l.EndOperation(result, None, DROPEFFECT_COPY.0) };
     }
-    let told = match &second {
-        Ok(()) => "read the second way".to_string(),
-        Err(e) => format!("and the second way: {e:#}"),
-    };
-    log::warn!("paste from another program: {first:#}; {told} (asynchronous source: {})", later.is_some());
-    second.map_err(|_| first)
+    done
 }
 
 /// One try of [`stream_item`]. `rewind`: the stream is put to its start first. `sent` is set at the first bytes handed on.
@@ -1950,11 +1960,19 @@ mod tests {
         /// A `Seek` ends the stream (issue 7131).
         seek_ends_it: bool,
         ended: AtomicBool,
+        /// Whether the data object's asynchronous operation has been started; the stream refuses to read until it has (Sunlogin).
+        operation_started: std::sync::Arc<AtomicBool>,
+        /// Reads attempted before that operation was started.
+        doomed_before_start: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     #[allow(non_snake_case)]
     impl windows::Win32::System::Com::ISequentialStream_Impl for StallingStream_Impl {
         fn Read(&self, pv: *mut c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
+            if !self.operation_started.load(Ordering::Acquire) {
+                self.doomed_before_start.fetch_add(1, Ordering::Relaxed);
+                return windows::Win32::Foundation::STG_E_REVERTED;
+            }
             if self.ended.load(Ordering::Acquire) {
                 return windows::Win32::Foundation::STG_E_REVERTED;
             }
@@ -2020,7 +2038,7 @@ mod tests {
     }
 
     /// Data object serving normal files plus one item backed by [`StallingStream`].
-    #[implement(IDataObject)]
+    #[implement(IDataObject, IDataObjectAsyncCapability)]
     struct StallingSource {
         formats: (u16, u16),
         group: Vec<u8>,
@@ -2030,6 +2048,29 @@ mod tests {
         stalled: std::sync::Arc<AtomicBool>,
         gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
         seek_ends_it: bool,
+        operation_started: std::sync::Arc<AtomicBool>,
+        doomed_before_start: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[allow(non_snake_case)]
+    impl IDataObjectAsyncCapability_Impl for StallingSource_Impl {
+        fn SetAsyncMode(&self, _: BOOL) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn GetAsyncMode(&self) -> windows::core::Result<BOOL> {
+            Ok(true.into())
+        }
+        fn StartOperation(&self, _: Ref<windows::Win32::System::Com::IBindCtx>) -> windows::core::Result<()> {
+            self.operation_started.store(true, Ordering::Release);
+            Ok(())
+        }
+        fn InOperation(&self) -> windows::core::Result<BOOL> {
+            Ok(self.operation_started.load(Ordering::Acquire).into())
+        }
+        fn EndOperation(&self, _: HRESULT, _: Ref<windows::Win32::System::Com::IBindCtx>, _: u32) -> windows::core::Result<()> {
+            self.operation_started.store(false, Ordering::Release);
+            Ok(())
+        }
     }
 
     #[allow(non_snake_case)]
@@ -2051,6 +2092,8 @@ mod tests {
                     gate: self.gate.clone(),
                     seek_ends_it: self.seek_ends_it,
                     ended: AtomicBool::new(false),
+                    operation_started: self.operation_started.clone(),
+                    doomed_before_start: self.doomed_before_start.clone(),
                 }
                 .into();
                 return Ok(STGMEDIUM {
@@ -2109,6 +2152,8 @@ mod tests {
                 stalled: Default::default(),
                 gate: std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new())),
                 seek_ends_it: true,
+                operation_started: Default::default(),
+                doomed_before_start: Default::default(),
             }
             .into();
             Ok(src)
@@ -2117,6 +2162,39 @@ mod tests {
         assert_eq!((got.failed, got.first_error), (0, None));
         assert_eq!(std::fs::read(dir.join("remote.txt")).unwrap(), b"hello");
         assert_eq!(std::fs::read(dir.join("plain.txt")).unwrap(), b"plain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sunlogin (issue 7131) holds its first read for a minute and fails unless the asynchronous operation has been started.
+    /// It must be started before the first read: a retry afterwards still leaves the paste a minute late.
+    #[test]
+    fn a_source_that_waits_for_the_operation_is_not_read_before_it_starts() {
+        let dir = scratch("async-first");
+        let started: std::sync::Arc<AtomicBool> = Default::default();
+        let doomed: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let (source_started, source_doomed) = (started.clone(), doomed.clone());
+        let got = paste_from_sta_source(&dir, Clash::KeepBoth, &mut |_| {}, &AtomicBool::new(false), move || {
+            let told: [Told; 1] = [("remote.pdf", Some(5), false, None)];
+            let src: IDataObject = StallingSource {
+                formats: formats(),
+                group: group(&told),
+                ready_files: vec![None],
+                stall_index: 0,
+                stall_chunk: b"hello".to_vec(),
+                stalled: Default::default(),
+                gate: std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new())),
+                seek_ends_it: false,
+                operation_started: source_started,
+                doomed_before_start: source_doomed,
+            }
+            .into();
+            Ok(src)
+        })
+        .unwrap();
+        assert_eq!((got.failed, got.first_error), (0, None));
+        assert_eq!(std::fs::read(dir.join("remote.pdf")).unwrap(), b"hello");
+        assert_eq!(doomed.load(Ordering::Relaxed), 0, "a read was tried before the asynchronous operation was started");
+        assert!(!started.load(Ordering::Acquire), "the asynchronous operation was not ended");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2156,6 +2234,8 @@ mod tests {
                 stalled: stalled_src,
                 gate: gate_src,
                 seek_ends_it: false,
+                operation_started: Default::default(),
+                doomed_before_start: Default::default(),
             }
             .into();
             Ok(src)
@@ -2218,6 +2298,8 @@ mod tests {
                 stalled: stalled_src,
                 gate: gate_src,
                 seek_ends_it: false,
+                operation_started: Default::default(),
+                doomed_before_start: Default::default(),
             }
             .into();
             Ok(src)
