@@ -82,6 +82,29 @@ fn shrink_to(img: RgbaImage, nw: u32, nh: u32, use_alpha: bool, filter: fast_ima
     image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
 }
 
+/// The part `[left, top, width, height]` of a picture of 8-bit RGBA, made `width` x `height` large. A part that has that size already
+/// is copied as it is.
+pub(crate) fn cut(rgba: &[u8], (w, h): (u32, u32), part: [f64; 4], (width, height): (u32, u32)) -> anyhow::Result<Vec<u8>> {
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images};
+    let [left, top, pw, ph] = part;
+    // (written so that what is no number is refused too)
+    let inside = left >= 0.0 && top >= 0.0 && pw >= 1.0 && ph >= 1.0 && left + pw <= f64::from(w) && top + ph <= f64::from(h);
+    anyhow::ensure!(inside && width > 0 && height > 0, "no such part of the picture");
+    if [left, top].iter().all(|v| v.fract() == 0.0) && (pw, ph) == (f64::from(width), f64::from(height)) {
+        let (from, len) = (left as usize * 4, width as usize * 4);
+        let mut out = Vec::with_capacity(len * height as usize);
+        for row in rgba.chunks_exact(w as usize * 4).skip(top as usize).take(height as usize) {
+            out.extend_from_slice(&row[from..from + len]);
+        }
+        return Ok(out);
+    }
+    let src = images::ImageRef::new(w, h, rgba, PixelType::U8x4)?;
+    let mut dst = images::Image::new(width, height, PixelType::U8x4);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)).crop(left, top, pw, ph);
+    Resizer::new().resize(&src, &mut dst, &options)?;
+    Ok(dst.into_vec())
+}
+
 fn shrink(img: RgbaImage, max_side: u32) -> RgbaImage {
     shrink_fast(img, max_side, true, fast_image_resize::FilterType::Bilinear)
 }
@@ -598,15 +621,34 @@ fn tiff(path: &Path, max_side: u32) -> Option<Decoded> {
 /// Windows Imaging Component: kurulu codec'ler (HEIC, AVIF, JXL, JPEG XR, kamera RAW…).
 fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::core::{Interface, PCWSTR};
-    crate::shell::ensure_com();
+    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
     // (the `\\?\` form: past 260 characters a plain path is not found by Windows' codecs)
     let w = crate::wide::long_path(path);
+    wic_with(max_side, |f| unsafe { f.CreateDecoderFromFilename(windows::core::PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand) })
+}
+
+/// The first frame of a picture file that is in memory only, at its own size, as the file's reader would show it: what the converter
+/// is about to write.
+pub fn decode_bytes(bytes: &[u8]) -> anyhow::Result<Decoded> {
+    use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
+    if let Ok(d) = with_image_crate_frames(bytes, u32::MAX, 1, shrink, false, false) {
+        return Ok(d);
+    }
+    let stream = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes)) }.context("no memory for the picture")?;
+    wic_with(u32::MAX, |f| unsafe { f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand) })
+}
+
+fn wic_with(
+    max_side: u32,
+    open: impl FnOnce(&windows::Win32::Graphics::Imaging::IWICImagingFactory) -> windows::core::Result<windows::Win32::Graphics::Imaging::IWICBitmapDecoder>,
+) -> anyhow::Result<Decoded> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::core::Interface;
+    crate::shell::ensure_com();
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let dec = open(&f)?;
         let frame = dec.GetFrame(0)?;
         let (mut fw, mut fh) = (0u32, 0u32);
         frame.GetSize(&mut fw, &mut fh)?;

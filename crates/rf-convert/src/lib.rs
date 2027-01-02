@@ -282,6 +282,15 @@ fn resized(img: &image::RgbaImage, w: u32, h: u32, filter: image::imageops::Filt
     })
 }
 
+/// The size a picture of `width` x `height` is written at: what was asked for, inside what the format allows.
+pub fn written_size((width, height): (u32, u32), format: PictureFormat, options: &PictureOptions) -> (u32, u32) {
+    let limit = match (options.max_side, format.max_side()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    limit.map_or((width, height), |m| fitted(width, height, m.max(1)))
+}
+
 /// Encodes `picture` as a file of `format`. The bytes are the whole file.
 pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Vec<u8>> {
     encode_picture_with(picture, format, options, None)
@@ -290,12 +299,7 @@ pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &Pic
 /// [`encode_picture`] with the source's EXIF note (made ready by [`prepare_exif`]) for the formats that hold one: JPEG, PNG, WebP.
 pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
     picture.check()?;
-    // the size: what was asked for, inside what the format allows
-    let limit = match (options.max_side, format.max_side()) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let (w, h) = limit.map_or((picture.width, picture.height), |m| fitted(picture.width, picture.height, m.max(1)));
+    let (w, h) = written_size((picture.width, picture.height), format, options);
     let smaller;
     let rgba: &[u8] = if (w, h) == (picture.width, picture.height) {
         picture.rgba

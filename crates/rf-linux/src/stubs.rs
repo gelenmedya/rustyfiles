@@ -1738,24 +1738,82 @@ pub mod convert {
     /// original (`rf_convert::write_new` numbers a name that is taken). An animated source keeps its frames for a format that
     /// holds them, unless the options ask for the first frame only.
     pub fn picture(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<PathBuf> {
+        let bytes = Opened::open(source, format, options)?.encode(format, options)?;
         let dir = source.parent().ok_or_else(|| anyhow::anyhow!("{} has no folder", source.display()))?;
-        let name = rf_convert::target_name(source, format.ext());
-        let exif = exif_for(source, format, options);
-        if !options.first_frame_only && rf_convert::holds_animation(format)
-            && let Some(frames) = animation(source)
-        {
-            let bytes = rf_convert::encode_animation(&frames, format, options)?;
-            return Ok(rf_convert::write_new(dir, &name, &bytes)?);
+        Ok(rf_convert::write_new(dir, &rf_convert::target_name(source, format.ext()), &bytes)?)
+    }
+
+    /// A picture read once, to be encoded as often as asked: the Windows layer's type of the same name, with this layer's decoders.
+    pub struct Opened {
+        /// `None` for what [`Opened::of_bytes`] read back.
+        source: Option<PathBuf>,
+        /// One frame, or those of an animation when they were asked for.
+        frames: Vec<Frame>,
+        /// Whether an animation's frames were looked for.
+        whole: bool,
+    }
+
+    impl Opened {
+        pub fn open(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Opened> {
+            let whole = wants_animation(format, options);
+            let frames = match if whole { animation(source) } else { None } {
+                Some(frames) => frames,
+                // (upright: the note that says how the camera was held is not kept, or says "not turned", see `prepare_exif`)
+                None => vec![still(crate::thumbnails::open_oriented(source)?.into())],
+            };
+            Ok(Opened { source: Some(source.to_path_buf()), frames, whole })
         }
-        // (upright: the note that says how the camera was held is not kept, or says "not turned", see `prepare_exif`)
-        let rgba = crate::thumbnails::open_oriented(source)?;
-        let bytes = rf_convert::encode_picture_with(
-            Picture { width: rgba.width(), height: rgba.height(), rgba: rgba.as_raw() },
-            format,
-            options,
-            exif.as_deref(),
-        )?;
-        Ok(rf_convert::write_new(dir, &name, &bytes)?)
+
+        /// What a file with these bytes shows: its first frame. An `Err` too for a format the image crate does not read.
+        pub fn of_bytes(bytes: &[u8]) -> anyhow::Result<Opened> {
+            Ok(Opened { source: None, frames: vec![still(image::load_from_memory(bytes)?)], whole: false })
+        }
+
+        /// Whether [`Opened::open`] would read the same for these options: if not, the source has to be opened again.
+        pub fn serves(&self, format: PictureFormat, options: &PictureOptions) -> bool {
+            self.whole || !wants_animation(format, options)
+        }
+
+        /// The whole file of `format`, as the conversion writes it.
+        pub fn encode(&self, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Vec<u8>> {
+            if self.frames.len() > 1 && wants_animation(format, options) {
+                return rf_convert::encode_animation(&self.frames, format, options);
+            }
+            let exif = self.source.as_ref().and_then(|s| exif_for(s, format, options));
+            let f = &self.frames[0];
+            rf_convert::encode_picture_with(Picture { width: f.width, height: f.height, rgba: &f.rgba }, format, options, exif.as_deref())
+        }
+
+        pub fn size(&self) -> (u32, u32) {
+            (self.frames[0].width, self.frames[0].height)
+        }
+
+        /// The part `[left, top, width, height]` (in pixels) of the picture's first frame, `width` x `height` large, for the screen.
+        pub fn cut(&self, part: [f64; 4], width: u32, height: u32) -> anyhow::Result<crate::thumbs::Bgra> {
+            let f = &self.frames[0];
+            let [x, y] = [part[0], part[1]].map(|v| v.round() as u32);
+            let (w, h) = ((part[2].round() as u32).min(f.width.saturating_sub(x)), (part[3].round() as u32).min(f.height.saturating_sub(y)));
+            anyhow::ensure!(w > 0 && h > 0 && width > 0 && height > 0, "no such part of the picture");
+            let whole = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(f.width, f.height, &f.rgba)
+                .ok_or_else(|| anyhow::anyhow!("the picture's data does not fit its size"))?;
+            // (not `crop_imm(..).to_image()`: that takes only pixels that are not borrowed)
+            let part = image::RgbaImage::from_fn(w, h, |i, j| *whole.get_pixel(x + i, y + j));
+            let img = if (w, h) == (width, height) { part } else { image::imageops::resize(&part, width, height, image::imageops::FilterType::Triangle) };
+            let mut data = img.into_raw();
+            for px in data.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            Ok(crate::thumbs::Bgra { width, height, data })
+        }
+    }
+
+    fn wants_animation(format: PictureFormat, options: &PictureOptions) -> bool {
+        !options.first_frame_only && rf_convert::holds_animation(format)
+    }
+
+    fn still(picture: image::DynamicImage) -> Frame {
+        let rgba = picture.into_rgba8();
+        Frame { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), delay_ms: 0 }
     }
 
     /// Converts a batch, one file after another: `progress(done, total, name)` as each file ends, and `cancel` stops the files not
