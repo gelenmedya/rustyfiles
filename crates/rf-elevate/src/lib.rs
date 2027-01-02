@@ -37,7 +37,8 @@ pub mod mft;
 /// 8: `usbstop` and `usbresume` are confirmed by the helper itself, as `deleteshared` and shortcut changes are.
 /// 9: the `mft` answer says each file's size on disk (wire version 2, #1155).
 /// 10: a shared shortcut's new hotkey is confirmed, and an icon on another computer is refused.
-pub const HELPER_VERSION: u32 = 10;
+/// 11: the `trayrefresh` request (broadcasts `TaskbarCreated` so already-running elevated apps re-register their tray icons).
+pub const HELPER_VERSION: u32 = 11;
 
 /// Whether `path` names a place on another computer (`\\server\share`, with either slash, also behind `\\?\UNC\`). Any other `\\?\`
 /// or `\\.\` form counts as one too: no icon needs it. Variables are expanded by Windows later, so one at the start is taken for one
@@ -205,6 +206,17 @@ pub enum Request {
     UsbStop(char),
     /// Enable again the USB device node with this device instance id (`USB\...`), as returned by [`Request::UsbStop`].
     UsbResume(String),
+    /// Broadcast `TaskbarCreated` from the elevated helper so already-running elevated programs re-register their
+    /// notification-area icons after the Dock's tray host starts. Takes no caller arguments and is rate-limited in the helper.
+    RefreshTrayIcons,
+}
+
+/// Minimum interval between two elevated `TaskbarCreated` broadcasts inside one helper run.
+pub const TRAY_REFRESH_COOLDOWN_MS: u64 = 5_000;
+
+/// Whether an elevated `TaskbarCreated` broadcast is allowed at `now_ms` given the previous one at `last_ms`.
+pub fn tray_refresh_allowed(last_ms: Option<u64>, now_ms: u64) -> bool {
+    last_ms.is_none_or(|prev| now_ms.saturating_sub(prev) >= TRAY_REFRESH_COOLDOWN_MS)
 }
 
 /// The most items one `deleteshared` request may name.
@@ -288,6 +300,9 @@ impl Request {
         if line == "version" {
             return Some(Request::Version);
         }
+        if line == "trayrefresh" {
+            return Some(Request::RefreshTrayIcons);
+        }
         if let Some(rest) = line.strip_prefix("usbstop ") {
             let mut c = rest.chars();
             return match (c.next(), c.next()) {
@@ -344,6 +359,7 @@ impl Request {
     pub fn line(&self) -> String {
         match self {
             Request::Version => "version".to_string(),
+            Request::RefreshTrayIcons => "trayrefresh".to_string(),
             Request::Mft(l) => format!("mft {l}"),
             Request::UsbStop(l) => format!("usbstop {l}"),
             Request::UsbResume(id) => format!("usbresume {id}"),
@@ -558,9 +574,23 @@ mod tests {
 
     #[test]
     fn the_helper_version_was_raised_for_the_usb_requests() {
-        // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer: an
-        // installed copy older than that is replaced
-        assert_eq!(HELPER_VERSION, 10);
+        // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer,
+        // 11 the trayrefresh broadcast: an installed copy older than that is replaced
+        assert_eq!(HELPER_VERSION, 11);
+    }
+
+    #[test]
+    fn tray_refresh_request_roundtrips_rejects_arguments_and_is_rate_limited() {
+        assert_eq!(Request::parse(&Request::RefreshTrayIcons.line()), Some(Request::RefreshTrayIcons));
+        assert_eq!(Request::parse("trayrefresh\r\n"), Some(Request::RefreshTrayIcons));
+        for bad in ["trayrefresh ", "trayrefresh 1", "trayrefresh\t0", " trayrefresh", "TRAYREFRESH", "trayrefresh\0"] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+        assert!(tray_refresh_allowed(None, 0));
+        assert!(!tray_refresh_allowed(Some(1_000), 1_000));
+        assert!(!tray_refresh_allowed(Some(1_000), 1_000 + TRAY_REFRESH_COOLDOWN_MS - 1));
+        assert!(tray_refresh_allowed(Some(1_000), 1_000 + TRAY_REFRESH_COOLDOWN_MS));
+        assert!(!tray_refresh_allowed(Some(2_000), 1_000));
     }
 
     #[test]

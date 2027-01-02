@@ -11,7 +11,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CR_NO_SUCH_DEVNODE, CR_SUCCESS, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, WPARAM};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -37,7 +37,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_MESSAGE, RegisterWindowMessageW, SW_HIDE, SendNotifyMessageW};
 use windows::core::{BSTR, HSTRING, PCWSTR, PWSTR, w};
 
 use crate::{EXE_NAME, INSTALL_DIR_NAME, Request, exit, wire};
@@ -952,6 +952,43 @@ fn serve_usb_resume(pipe: HANDLE, id: &str) {
     }
 }
 
+/// `trayrefresh`: broadcasts `TaskbarCreated` from this elevated helper so already-running elevated programs re-register their
+/// notification-area icons with the Dock's tray host. Takes no caller arguments, never touches arbitrary messages or handles, and
+/// enforces [`crate::TRAY_REFRESH_COOLDOWN_MS`] between broadcasts.
+fn serve_refresh_tray_icons(pipe: HANDLE, last_refresh: &mut Option<u64>, now_ms: u64) {
+    const MAX_MSG_WINDOWS: usize = 4096;
+    if !crate::tray_refresh_allowed(*last_refresh, now_ms) {
+        write_line(pipe, "throttled");
+        return;
+    }
+    // SAFETY: NUL-terminated static literal; returns 0 on failure.
+    let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    if msg == 0 {
+        write_line(pipe, "error register");
+        return;
+    }
+    *last_refresh = Some(now_ms);
+    // SAFETY: standard fixed TaskbarCreated broadcast with zero payload.
+    let _ = unsafe { SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0)) };
+    let own = std::process::id();
+    let mut told = 0usize;
+    let mut after = HWND::default();
+    for _ in 0..MAX_MSG_WINDOWS {
+        // SAFETY: enumerates HWND_MESSAGE children to reach programs that keep tray icons on message-only windows.
+        let Ok(h) = (unsafe { FindWindowExW(Some(HWND_MESSAGE), Some(after), None, None) }) else { break };
+        if h.0.is_null() {
+            break;
+        }
+        after = h;
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid != 0 && pid != own && unsafe { SendNotifyMessageW(h, msg, WPARAM(0), LPARAM(0)) }.is_ok() {
+            told += 1;
+        }
+    }
+    write_line(pipe, &format!("ok {told}"));
+}
+
 /// `serve`: what the task runs. Listens on the user's pipe, answers one request per connection, exits after a minute without one.
 /// The pipe is made as the first and only instance of its name: if another program holds the name already, the helper does not
 /// serve (and the app, which checks the other end, does not believe that program either).
@@ -991,6 +1028,7 @@ pub fn serve() -> u32 {
         });
     }
     let elevated = is_elevated();
+    let mut last_tray_refresh: Option<u64> = None;
     loop {
         // (a client that connected between the create and this call is already there: ERROR_PIPE_CONNECTED)
         if let Err(e) = unsafe { ConnectNamedPipe(pipe, None) }
@@ -1027,6 +1065,11 @@ pub fn serve() -> u32 {
             Some(Request::DeleteShared(ref paths)) => {
                 busy.store(true, Ordering::Relaxed);
                 serve_delete_shared(pipe, paths);
+                busy.store(false, Ordering::Relaxed);
+            }
+            Some(Request::RefreshTrayIcons) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_refresh_tray_icons(pipe, &mut last_tray_refresh, started.elapsed().as_millis() as u64);
                 busy.store(false, Ordering::Relaxed);
             }
             None => {
