@@ -9,7 +9,8 @@ not in it is missing in no locale, and is shown in English everywhere).
 Where the texts come from:
   * the table of crates/rf-app/src/i18n_en.rs: (Turkish, English); the key is the Turkish text;
   * the inline pairs `i18n::tx("Türkçe", "English")` in crates/rf-app/src: the key is "en:<English>";
-  * the counted and templated texts of i18n.rs, whose keys begin with "@": they are kept as _source.json has them.
+  * the counted and templated texts of crates/rf-i18n/src/lib.rs, whose keys begin with "@" ("@items_one"). "@percent" is kept as
+    _source.json has it. The "_few" texts are not listed: only some languages have that form, and one without it uses its plural.
 An entry is {"id", "key", "tr", "en"} (and a "note" when a person wrote one); the id is FNV-1a 32 of the key, as `i18n::key_id`.
 
 What it does to the list: an entry the program still has stays where it is, with its English renewed when that changed; an
@@ -119,14 +120,36 @@ def inline_pairs():
     return [(tr, en) for en, tr in out.items()]
 
 
+COUNTED = re.compile(r'\bcounted\(\s*n,\s*("[^"]*"),\s*\["(@\w+)",\s*"@\w+_few",\s*"(@\w+)"\],\s*("[^"]*"),\s*("[^"]*")')
+TEMPLATE = re.compile(r'\bago_template\(\s*"(@\w+)",\s*("[^"]*"),\s*("[^"]*")')
+
+
+def templates(listed):
+    """The {key: (Turkish, English)} of the texts of rf-i18n whose keys begin with "@". Stops at a key it can neither read nor find
+    among the `listed` ones: such a text would be in English in every language, and nothing would say so."""
+    text = (ROOT / "crates" / "rf-i18n" / "src" / "lib.rs").read_text(encoding="utf-8").split("#[cfg(test)]\nmod ")[0]
+    value = lambda literal: string_at(literal, 0)[0]
+    out = {}
+    for tr, one, other, en_one, en_other in COUNTED.findall(text):
+        out[one] = (value(tr), value(en_one))
+        out[other] = (value(tr), value(en_other))
+    for key, tr, en in TEMPLATE.findall(text):
+        out[key] = (value(tr), value(en))
+    unknown = {k for k in re.findall(r'"(@\w+)"', text) if k not in out and k not in listed and not k.endswith("_few")}
+    if unknown:
+        raise ValueError(f"rf-i18n/src/lib.rs: no Turkish and English found for {sorted(unknown)}")
+    return out
+
+
 def build(old):
     """The new list from the old one, and what changed: (list, added, gone, reworded, rekeyed)."""
     want = {tr: (tr, en) for tr, en in table()}
     want.update({f"en:{en}": (tr, en) for tr, en in inline_pairs()})
+    want.update(templates({e["key"] for e in old}))
     out, gone, reworded, rekeyed, seen = [], [], [], [], set()
     for e in old:
         key = e["key"]
-        if key.startswith("@"):
+        if key.startswith("@") and key not in want:
             out.append(e)
         elif key in want:
             tr, en = want[key]

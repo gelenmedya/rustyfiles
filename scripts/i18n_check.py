@@ -5,7 +5,8 @@
 
 A locale file is crates/rf-app/locales/<code>.json: {"<id>": "<translation>", ...} with one
 entry per id in _source.json. Reports missing / unknown ids, empty values, and placeholders
-({n}, {n:03}, {v}, ...) that differ from the English text. Exit code 1 if anything is wrong.
+({n}, {n:03}, {v}, ...) that differ from the English text. Without a code, every language that rf-i18n names
+must have its file too. Exit code 1 if anything is wrong.
 """
 import json
 import pathlib
@@ -15,7 +16,8 @@ import sys
 # Windows consoles default to a legacy code page; texts here are in every script
 sys.stdout.reconfigure(encoding="utf-8")
 
-LOC = pathlib.Path(__file__).resolve().parent.parent / "crates" / "rf-app" / "locales"
+CRATES = pathlib.Path(__file__).resolve().parent.parent / "crates"
+LOC = CRATES / "rf-app" / "locales"
 PH = re.compile(r"\{[^{}]*\}")
 
 
@@ -35,9 +37,18 @@ def check(path, source):
     return problems
 
 
+def named():
+    """The codes of the languages in the NATIVE list of rf-i18n. A language whose file is gone just leaves the language list."""
+    text = (CRATES / "rf-i18n" / "src" / "lib.rs").read_text(encoding="utf-8")
+    codes = re.findall(r'^    \("([^"]+)", "', text.split("const NATIVE: ", 1)[1].split("\n];", 1)[0], re.M)
+    if not codes:
+        raise ValueError("rf-i18n/src/lib.rs: no language found in NATIVE")
+    return codes
+
+
 def main():
     source = json.loads((LOC / "_source.json").read_text(encoding="utf-8"))
-    files = [LOC / f"{c}.json" for c in sys.argv[1:]] or sorted(p for p in LOC.glob("*.json") if not p.name.startswith("_"))
+    files = [LOC / f"{c}.json" for c in sys.argv[1:]] or sorted({p for p in LOC.glob("*.json") if not p.name.startswith("_")} | {LOC / f"{c}.json" for c in named()})
     bad = 0
     for f in files:
         if not f.exists():
