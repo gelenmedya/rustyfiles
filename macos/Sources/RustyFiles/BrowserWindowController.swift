@@ -1234,6 +1234,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         let pl = listFor(t) ?? list
         let (column, ascending, first, hidden) = (pl.sortKey.sort, pl.ascending, pl.foldersFirst, pl.showHidden)
+        let dates = AppSettings.showsColumn(.added)
         if t === tab { updateChrome() }
         Task.detached(priority: .userInitiated) {
             // a place inside an archive is listed from the archive (once; then from memory)
@@ -1261,6 +1262,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             } else {
                 result = Result { try Folder.open(path: url.path, column: column, ascending: ascending, foldersFirst: first, showHidden: hidden) }
             }
+            // (here, not once it is on screen: a folder listed again while it changes would blink)
+            if dates, case .success(let f) = result { f.readDatesAdded() }
             await MainActor.run { [weak self] in
                 guard let self, t.loadID == id else { return }
                 t.cancelLoadingDelay()
@@ -1351,11 +1354,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         // "tag:red AND work", "tag:red OR blue NOT done" (Windows' tag query): Spotlight's tags
         if let expr = TagQuery.expression(spec.query) {
             let (column, ascending, first, hidden) = (pl.sortKey.sort, pl.ascending, pl.foldersFirst, pl.showHidden)
+            let dates = AppSettings.showsColumn(.added)
             let names = TagStore.all.map(\.name)
             let label = t.url.absoluteString
             Task.detached(priority: .userInitiated) {
                 let paths = TagQuery.run(expr, under: spec.root.path, known: names)
                 let f = Folder.gathered(label: label, paths: paths, column: column, ascending: ascending, foldersFirst: first, showHidden: hidden)
+                if dates { f.readDatesAdded() }
                 await MainActor.run { [weak self] in
                     guard let self, t.loadID == id else { return }
                     t.cancelLoadingDelay()
@@ -1403,8 +1408,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             let paths = Array(t.searchHits.prefix(want)), label = t.url.absoluteString
             let pl = listFor(t) ?? list
             let (column, ascending, first, hidden) = (pl.sortKey.sort, pl.ascending, pl.foldersFirst, pl.showHidden)
+            let dates = AppSettings.showsColumn(.added)
             Task.detached(priority: .userInitiated) {
                 let f = Folder.gathered(label: label, paths: paths, column: column, ascending: ascending, foldersFirst: first, showHidden: hidden)
+                if dates { f.readDatesAdded() }
                 await MainActor.run { [weak self] in
                     guard let self, t.loadID == id else { return }
                     t.searchGathering = false

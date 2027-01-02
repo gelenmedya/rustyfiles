@@ -614,6 +614,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let typeW = types.map { w($0) }.max() ?? 0
         measured = [
             .modified: Self.fit(dateW, heading: head(.modified), air: 14),
+            .added: Self.fit(dateW, heading: head(.added), air: 14),
             .type: Self.fit(typeW, heading: head(.type), air: 14),
             .size: Self.fit(sizeW, heading: head(.size), air: 0),
         ]
@@ -948,6 +949,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "columns":
             rebuildColumns()
             if let url { loadColumnData(url) }
+            if let folder { readDatesAdded(folder) }
             applyColumnWidths()
             reloadItems()
         case "columnViewStartAtFolder":
@@ -2736,6 +2738,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }
         case .modified: cell.text = display.date(item.modifiedMs)
         case .created: cell.text = item.createdMs > 0 ? display.date(item.createdMs) : ""
+        case .added: cell.text = item.addedMs > 0 ? display.date(item.addedMs) : ""
         case .tags: cell.text = (tagsByName[item.name] ?? []).joined(separator: ", ")
         case .git: cell.text = gitByName[item.name] ?? ""
         case .dimensions, .duration, .artist, .album, .title, .camera: cell.text = propsByName[item.name]?[col] ?? ""
@@ -3483,12 +3486,26 @@ extension FileListController {
             }
             folder.setDirSizes(sizes: sizes)
         }
+        readDatesAdded(folder)
         folder.arrange(column: column, ascending: asc, foldersFirst: first, showHidden: showHidden, filter: filter,
             thenColumn: within, thenAscending: ascending)
         foldGroups(folder)
         // the header marks the column picked (the one sorting inside the groups, when grouped)
         header.sortKey = within == nil ? (groupBy.column ?? sortKey) : sortKey
         header.ascending = within == nil ? asc : ascending
+    }
+
+    /// The dates added are one more look at every item, so they are read only for a list that shows
+    /// or sorts by them. One made without them gets them now, off the main thread, and is sorted again.
+    func readDatesAdded(_ folder: Folder) {
+        guard sortKey == .added || AppSettings.showsColumn(.added), !folder.hasDatesAdded() else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            folder.readDatesAdded()
+            await MainActor.run { [weak self] in
+                guard let self, self.folder === folder else { return }
+                self.rearrange()
+            }
+        }
     }
 
     func computeGroups() {

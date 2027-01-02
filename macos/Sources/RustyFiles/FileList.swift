@@ -156,7 +156,7 @@ final class CommandBarView: FlippedView {
 /// The details columns, in the Windows app's default order and widths (folder_view.rs,
 /// settings.rs): Name (flex) · Date modified 150 · Type 150 · Size 100, right-aligned.
 enum ListColumn: String, CaseIterable {
-    case name, modified, created, type, size, tags, git
+    case name, modified, created, added, type, size, tags, git
     /// Where each item is: only in listings gathered from many folders (a search, a tag).
     case folder
     /// Online-only or on this device: only in a cloud folder (Google Drive, iCloud Drive and the
@@ -167,7 +167,7 @@ enum ListColumn: String, CaseIterable {
     case dimensions, duration, artist, album, title, camera
 
     /// The columns that can be turned on or off (Settings › Layout › Details columns).
-    static let optional: [ListColumn] = [.modified, .created, .type, .size, .tags, .git, .dimensions, .duration, .artist, .album, .title, .camera]
+    static let optional: [ListColumn] = [.modified, .created, .added, .type, .size, .tags, .git, .dimensions, .duration, .artist, .album, .title, .camera]
 
     /// The Spotlight properties.
     var isProperty: Bool { [.dimensions, .duration, .artist, .album, .title, .camera].contains(self) }
@@ -179,6 +179,7 @@ enum ListColumn: String, CaseIterable {
         case .type: String(localized: "Type")
         case .size: String(localized: "Size")
         case .created: String(localized: "Date created")
+        case .added: String(localized: "Date added")
         case .tags: String(localized: "Tags")
         case .git: String(localized: "Git status")
         case .folder: String(localized: "Folder")
@@ -195,7 +196,7 @@ enum ListColumn: String, CaseIterable {
     var defaultWidth: CGFloat {
         switch self {
         case .name: 320
-        case .modified, .created, .type: 150
+        case .modified, .created, .added, .type: 150
         case .size: 100
         case .tags: 120
         case .git: 100
@@ -215,6 +216,7 @@ enum ListColumn: String, CaseIterable {
         case .name, .tags, .git, .folder, .status, .dimensions, .duration, .artist, .album, .title, .camera: .name
         case .modified: .modified
         case .created: .created
+        case .added: .added
         case .type: .kind
         case .size: .size
         }
