@@ -775,7 +775,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     // (About's update rows went to System › Updates, its help rows to Help and tips: design 1.11 and 1.12, M21)
     (Page::About, &[Sub::About, Sub::Updates, Sub::GeneralStartup]),
     // (each installed add-on's settings on a page of its own, after the store: design 1.10, M23)
-    (Page::Addons, &[Sub::Addons, Sub::AddonHyperDownload, Sub::AddonHyperTask, Sub::AddonInalterm, Sub::AddonHypersnip, Sub::AddonHyperdrive]),
+    (Page::Addons, &[Sub::Addons, Sub::AddonHyperDownload, Sub::AddonHyperTask, Sub::AddonInalterm, Sub::AddonHypersnip, Sub::AddonHyperdrive, Sub::AddonRustycursor]),
     (Page::Dock, &[Sub::DockGeneral, Sub::DockLook, Sub::AppearanceGlass, Sub::DockLeft, Sub::DockMiddle, Sub::DockAltTab, Sub::DockRight]),
 ];
 

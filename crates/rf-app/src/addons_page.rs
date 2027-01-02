@@ -93,6 +93,13 @@ struct State {
     /// hypersnip's drawing tools after a region (its own settings file, read off the interface thread when its card first shows them).
     hypersnip_tools: Option<bool>,
     hypersnip_tools_reading: bool,
+    /// rustycursor's page: what was last read for it and when, and whether that is being read again.
+    rustycursor: addons::CursorState,
+    rustycursor_read: Option<std::time::Instant>,
+    rustycursor_reading: bool,
+    /// One of its two jobs is running; and the last one failed.
+    rustycursor_busy: bool,
+    rustycursor_failed: bool,
     /// Each add-on's stars and downloads, by id: the numbers kept on disk at once, GitHub's when they have come.
     stats: HashMap<String, addons::Stats>,
     /// The numbers were asked for (once for a list; the page's Refresh asks again), and whether the next asking is the Refresh's.
@@ -1313,7 +1320,7 @@ fn decode_logo(bytes: &[u8], url: &str) -> Option<Arc<RenderImage>> {
 
 /// The add-ons with a page of their own in Settings (design 1.10, M23), in the order the left list shows them: the ones
 /// `has_settings` names.
-const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
+const PAGES: [(&str, crate::settings_nav::Sub); 6] = {
     use crate::settings_nav::Sub;
     [
         (crate::hyperdownload::ID, Sub::AddonHyperDownload),
@@ -1321,6 +1328,7 @@ const PAGES: [(&str, crate::settings_nav::Sub); 5] = {
         (crate::ctx_menu::INALTERM, Sub::AddonInalterm),
         ("hypersnip", Sub::AddonHypersnip),
         ("hyperdrive", Sub::AddonHyperdrive),
+        (addons::RUSTYCURSOR, Sub::AddonRustycursor),
     ]
 };
 
@@ -1391,7 +1399,57 @@ fn open_addon_page(id: &str, cx: &mut App) {
 
 /// Whether an add-on has settings of its own in rustyfiles (its card gets a "Settings" button).
 fn has_settings(id: &str) -> bool {
-    id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && id == "hyperdrive")
+    id == crate::hyperdownload::ID || id == "hypertask" || id == crate::ctx_menu::INALTERM || id == "hypersnip" || (cfg!(windows) && (id == "hyperdrive" || id == addons::RUSTYCURSOR))
+}
+
+/// rustycursor as last read, and read again when that is a moment old: a pack is picked in rustycursor's own window, and the page is to
+/// show it when the user comes back. (Settings' search reads every page: it takes what is known.)
+fn cursor_state(cx: &mut App) -> addons::CursorState {
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+    let st = state(cx);
+    let old = st.rustycursor_read.is_none_or(|t| t.elapsed() >= FRESH);
+    if old && !st.rustycursor_reading && !st.rustycursor_busy && !crate::settings_view::collecting() {
+        st.rustycursor_reading = true;
+        cx.spawn(async move |cx| {
+            let now = cx.background_spawn(async { addons::rustycursor_state() }).await;
+            cx.update(|cx| {
+                let st = state(cx);
+                st.rustycursor_reading = false;
+                st.rustycursor_read = Some(std::time::Instant::now());
+                // (a job started meanwhile reads it itself when it ends)
+                if !st.rustycursor_busy && st.rustycursor != now {
+                    st.rustycursor = now;
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+    state(cx).rustycursor.clone()
+}
+
+/// Has rustycursor do a job without its window; the page shows what came of it.
+fn rustycursor_job(job: &'static str, cx: &mut App) {
+    let st = state(cx);
+    if std::mem::replace(&mut st.rustycursor_busy, true) {
+        return;
+    }
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let (done, now) = cx.background_spawn(async move { (addons::run_rustycursor(job), addons::rustycursor_state()) }).await;
+        cx.update(|cx| {
+            if let Err(e) = &done {
+                log::warn!("add-on: {e}");
+            }
+            let st = state(cx);
+            st.rustycursor_busy = false;
+            st.rustycursor_failed = done.is_err();
+            st.rustycursor = now;
+            st.rustycursor_read = Some(std::time::Instant::now());
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 /// hypersnip's drawing tools as its card shows them: read from its file the first time (true, its default, until then).
@@ -1607,6 +1665,41 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 crate::settings_view::switch("addon-hypertask-key", p, key_on, move |_, cx| crate::settings::update(cx, |s| s.hypertask_key = !key_on)),
             ));
         }
+        addons::RUSTYCURSOR => {
+            let now = cursor_state(cx);
+            out.push(card(
+                p,
+                L::MousePointer,
+                t!("Kullanılan imleçler"),
+                Some(now.in_use.as_deref().unwrap_or(t!("Paket seçmek, kurmak ya da içe aktarmak için rustycursor'ı açın"))),
+                button("addon-rustycursor-open", p, t!("Aç"), |_, cx| {
+                    if let Some(exe) = addons::program(addons::RUSTYCURSOR) {
+                        start_program(exe, None, cx);
+                    }
+                }),
+            ));
+            // (an older rustycursor does these only in its window)
+            if now.takes_jobs {
+                let failed = state(cx).rustycursor_failed.then(|| t!("rustycursor bunu yapamadı. Kendi penceresinden yeniden deneyin."));
+                let on = now.follows_theme;
+                out.push(card(
+                    p,
+                    L::SunMoon,
+                    t!("İmleçler Windows'un açık ve koyu temasını izlesin"),
+                    failed.or(Some(t!("Her temanın paketi rustycursor'ın penceresinde seçilir. Açıkken oturum açılışında rustycursor'ın küçük bir programı başlar."))),
+                    crate::settings_view::switch("addon-rustycursor-follow", p, on, move |_, cx| {
+                        rustycursor_job(if on { "--follow-theme=off" } else { "--follow-theme=on" }, cx)
+                    }),
+                ));
+                out.push(card(
+                    p,
+                    L::RotateCcw,
+                    t!("Önceki imleçleri geri yükle"),
+                    Some(t!("rustycursor'dan önceki imleçlerinize döner ve temayı izlemeyi kapatır")),
+                    button("addon-rustycursor-restore", p, t!("Geri yükle"), |_, cx| rustycursor_job("--restore", cx)),
+                ));
+            }
+        }
         _ => {}
     }
     out
@@ -1619,6 +1712,7 @@ fn symbol(id: &str) -> L {
         "hypertask" => L::Activity,
         "inalterm" => L::SquareTerminal,
         "hypersnip" => L::Scissors,
+        addons::RUSTYCURSOR => L::MousePointer,
         _ => L::Package,
     }
 }
@@ -2668,6 +2762,7 @@ mod tests {
         }
         assert!(has_settings("hyperdownload") && has_settings("hypertask") && has_settings("inalterm") && !has_settings("battray"));
         assert_eq!(has_settings("hyperdrive"), cfg!(windows));
+        assert_eq!(has_settings("rustycursor"), cfg!(windows));
         // inalterm becomes the terminal when it is installed, unless a terminal was chosen by hand; no other add-on touches it
         assert_eq!(super::terminal_after_install("inalterm", ""), Some("inalterm".to_string()));
         assert_eq!(super::terminal_after_install("inalterm", "  "), Some("inalterm".to_string()));
@@ -2824,8 +2919,9 @@ mod tests {
             assert_eq!(cat_of(sub), Cat::Addons, "{id}");
             assert_eq!(arg_of(sub), id, "its address is addons/{id}");
         }
-        for id in ["hyperdownload", "hypertask", "inalterm", "hypersnip", "hyperdrive", "battray", "rustyeq"] {
-            assert_eq!(has_settings(id), super::PAGES.iter().any(|x| x.0 == id) && (id != "hyperdrive" || cfg!(windows)), "{id}");
+        for id in ["hyperdownload", "hypertask", "inalterm", "hypersnip", "hyperdrive", "rustycursor", "battray", "rustyeq"] {
+            let windows_only = ["hyperdrive", "rustycursor"].contains(&id);
+            assert_eq!(has_settings(id), super::PAGES.iter().any(|x| x.0 == id) && (!windows_only || cfg!(windows)), "{id}");
         }
         // (nothing is installed in a test: no add-on page is listed, and the store is)
         for (_, sub) in super::PAGES {

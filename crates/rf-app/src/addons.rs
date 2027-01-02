@@ -1351,6 +1351,77 @@ pub fn set_hypersnip_tools(on: bool) -> Result<(), String> {
     std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------- rustycursor's page
+
+pub const RUSTYCURSOR: &str = "rustycursor";
+
+/// The first rustycursor that does a job without opening its window ([`run_rustycursor`]); an older one would open it instead.
+const RUSTYCURSOR_JOBS: &str = "0.1.2";
+
+/// rustycursor as its page in Settings shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CursorState {
+    /// The name of the pointers in use, as Windows keeps it (a pack's, or any other scheme's).
+    pub in_use: Option<String>,
+    /// Whether the pointers follow Windows' light and dark theme.
+    pub follows_theme: bool,
+    /// Whether the installed version takes [`run_rustycursor`]'s arguments.
+    pub takes_jobs: bool,
+}
+
+/// `follow_theme` in rustycursor's settings file; a missing or broken file is its default: off. Pure.
+fn follows_theme(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("follow_theme")?.as_bool()).unwrap_or(false)
+}
+
+/// Whether version `v` of rustycursor works without its window. Pure.
+fn takes_jobs(v: &str) -> bool {
+    !newer(RUSTYCURSOR_JOBS, v)
+}
+
+/// Reads what the page shows (blocking: off the interface thread). The settings file is in `RUSTYCURSOR_DATA` (its test copies) or
+/// `%LOCALAPPDATA%\rustycursor`, as rustycursor itself reads it.
+pub fn rustycursor_state() -> CursorState {
+    let dir = match std::env::var_os("RUSTYCURSOR_DATA").filter(|d| !d.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(RUSTYCURSOR)),
+    };
+    let settings = dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok()).unwrap_or_default();
+    #[cfg(windows)]
+    let in_use = windows_registry::CURRENT_USER.open(r"Control Panel\Cursors").and_then(|k| k.get_string("")).ok().filter(|n| !n.trim().is_empty());
+    #[cfg(not(windows))]
+    let in_use = None;
+    CursorState { in_use, follows_theme: follows_theme(&settings), takes_jobs: installed(RUSTYCURSOR).is_some_and(|i| takes_jobs(&i.version)) }
+}
+
+/// Has rustycursor do `job` (`--restore`, `--follow-theme=on` or `off`) without its window, and waits for its end (blocking). WHY not
+/// written to its files from here, as hypersnip's switch is: following the theme also starts a program of its own and its entry at
+/// sign-in, and only rustycursor knows which pointers were there before it.
+pub fn run_rustycursor(job: &str) -> Result<(), String> {
+    let exe = program(RUSTYCURSOR).ok_or("rustycursor is not installed")?;
+    let end = std::process::Command::new(&exe).arg(job).status().map_err(|e| e.to_string())?;
+    if end.success() { Ok(()) } else { Err(format!("rustycursor {job}: {end}")) }
+}
+
+#[cfg(test)]
+mod rustycursor_tests {
+    use super::*;
+
+    #[test]
+    fn following_the_theme_is_read_from_its_settings() {
+        assert!(follows_theme(r#"{"follow_theme": true, "light": "a", "dark": null}"#));
+        assert!(!follows_theme(r#"{"follow_theme": false}"#));
+        assert!(!follows_theme(""), "no file: off, rustycursor's default");
+        assert!(!follows_theme("{\"follow_theme\": tr"), "a broken file is the default");
+    }
+
+    #[test]
+    fn only_a_version_that_works_without_its_window_gets_jobs() {
+        assert!(!takes_jobs("0.1.1"), "it would open its window");
+        assert!(takes_jobs("0.1.2") && takes_jobs("0.2.0") && takes_jobs("1.0.0"));
+    }
+}
+
 #[cfg(test)]
 mod hypersnip_tests {
     use super::*;

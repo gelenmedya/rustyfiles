@@ -121,6 +121,7 @@ mod tests {
             ("crate::ctx_menu::INALTERM =>", Sub::AddonInalterm),
             ("\"hypersnip\" =>", Sub::AddonHypersnip),
             ("crate::hyperdrive::ID =>", Sub::AddonHyperdrive),
+            ("addons::RUSTYCURSOR =>", Sub::AddonRustycursor),
         ]
         .iter()
         .filter_map(|(arm, sub)| before.rfind(arm).map(|i| (i, *sub)))
