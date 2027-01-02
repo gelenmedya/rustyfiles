@@ -945,6 +945,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bağlantıdan indir…", "Download from a link…"),
     ("İndirilecek dosyaları seçin", "Choose the files to download"),
     ("Bağlantı bu klasöre indirilsin mi?", "Download the link into this folder?"),
+    ("İnen arşivleri çıkar", "Unpack downloaded archives"),
+    ("İnternetten inen zip, 7z, rar ve tar arşivlerini iner inmez bulundukları klasöre çıkarır", "Unpacks a zip, 7z, rar or tar archive from the web into its folder as soon as it is down"),
     ("hyperdownload ile indir", "Download with hyperdownload"),
     ("tarayıcıdan", "from the browser"),
     ("İzle", "Watch"),
