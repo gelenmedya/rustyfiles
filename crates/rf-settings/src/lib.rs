@@ -1382,6 +1382,8 @@ pub struct Settings {
     /// while still respecting per-app pinned folders (issue 5544).
     /// Off by default to preserve per-app remembered folders.
     pub dialog_auto_jump: bool,
+    /// When an app asks us to confirm replacement, give it a numbered name instead of asking.
+    pub dialog_keep_both: bool,
     /// The folders open in rustyfiles' windows come into our Open / Save window as tabs (issue 226). Off: only the tab it starts in (issue 7446).
     pub dialog_open_tabs: bool,
     pub sidebar_open: bool,
@@ -3244,6 +3246,7 @@ impl Default for Settings {
             picker_place: None,
             dialog_placement: DialogPlacement::default(),
             dialog_auto_jump: false,
+            dialog_keep_both: false,
             dialog_open_tabs: true,
             sidebar_open: true,
             sidebar_rail: false,
@@ -5117,6 +5120,15 @@ mod preview_pdf_tests {
 #[cfg(test)]
 mod dialog_auto_jump_tests {
     use super::Settings;
+
+    #[test]
+    fn save_dialogs_ask_before_replacing_unless_keep_both_is_on() {
+        assert!(!Settings::default().dialog_keep_both);
+        assert!(!Settings::parse_lenient("").unwrap().dialog_keep_both);
+        assert!(!Settings::parse_lenient("dialog_keep_both = 42").unwrap().dialog_keep_both);
+        let s = Settings { dialog_keep_both: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap().dialog_keep_both);
+    }
 
     #[test]
     fn dialog_auto_jump_defaults_off_and_round_trips() {

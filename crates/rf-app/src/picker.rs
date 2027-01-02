@@ -22,6 +22,8 @@ use crate::t;
 use crate::theme::{self, Palette};
 use crate::workspace::Workspace;
 
+mod save_name;
+
 /// Single-instance message: "pick this pipe's request".
 pub const PICK_PREFIX: &str = "\u{1}pick:";
 
@@ -35,6 +37,7 @@ pub struct PickSession {
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    save_attempt: Cell<u64>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -763,6 +766,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                save_attempt: Cell::new(0),
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
@@ -1443,8 +1447,8 @@ fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                 name.push(format!(".{ext}"));
                 target.set_file_name(name);
             }
-            if target.exists() && s.req.overwrite_prompt {
-                confirm_overwrite(target, window, cx);
+            if s.req.overwrite_prompt {
+                check_save_name(ws, s, target, window, cx);
                 return;
             }
             finish(ws, vec![target], window, cx);
@@ -1493,7 +1497,7 @@ pub(crate) fn pick_address_file(ws: &mut Workspace, tab: Entity<FolderView>, pat
             s.touched.set(true);
             *s.last_selection.borrow_mut() = vec![target.clone()];
             s.name.update(cx, |st, cx| st.set_value(name, window, cx));
-            confirm_overwrite(target, window, cx);
+            check_save_name(ws, s, target, window, cx);
         }
         AddressFileAction::Navigate(dir) => {
             tab.update(cx, |v, cx| v.navigate(Location::Path(dir), cx));
@@ -1504,27 +1508,61 @@ pub(crate) fn pick_address_file(ws: &mut Workspace, tab: Entity<FolderView>, pat
     }
 }
 
-fn confirm_overwrite(target: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) {
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let ws_handle = cx.entity().downgrade();
-    let t2 = target.clone();
-    crate::prompt::show(
-        format!("{name} {}", t!("zaten var.")),
-        Some(t!("Değiştirmek istiyor musunuz?").to_string()),
-        None,
-        vec![
-            crate::prompt::Button::new(t!("Değiştir"), crate::prompt::Kind::Primary, move |_, window, cx| {
-                if let Some(ws) = ws_handle.upgrade() {
-                    let p = t2.clone();
-                    ws.update(cx, |ws, cx| finish(ws, vec![p], window, cx));
+fn check_save_name(ws: &Workspace, s: Rc<PickSession>, target: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) {
+    use crate::prompt::Kind;
+    use save_name::SaveName;
+
+    let automatic = cx.global::<crate::settings::Settings>().dialog_keep_both;
+    let attempt = s.save_attempt.get().wrapping_add(1);
+    s.save_attempt.set(attempt);
+    let text = s.name.read(cx).value();
+    let filter = s.filter_ix.get();
+    let dir = ws.active_view().read(cx).save_dir();
+    // A network folder can answer after the user changed the name, folder or type, or pressed Save again.
+    let current = move |ws: &Workspace, cx: &App| {
+        s.save_attempt.get() == attempt && s.pipe.borrow().is_some() && s.filter_ix.get() == filter
+            && s.name.read(cx).value() == text && ws.active_view().read(cx).save_dir() == dir
+    };
+    cx.spawn_in(window, async move |ws, cx| {
+        let checked = cx.background_executor().spawn(async move { save_name::check(target, automatic) }).await;
+        let path = match checked {
+            Ok(SaveName::Use(path)) => Ok(path),
+            Ok(SaveName::Ask(path)) => {
+                let Ok(Some(answer)) = ws.update_in(cx, |ws, window, cx| {
+                    if !current(ws, cx) {
+                        return None;
+                    }
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let buttons = vec![
+                        (t!("Değiştir").into(), Kind::Danger),
+                        (t!("İkisini de tut").into(), Kind::Normal),
+                        (t!("İptal").into(), Kind::Normal),
+                    ];
+                    Some(crate::prompt::pick_rich_with_default(
+                        format!("{name} {}", t!("zaten var.")),
+                        t!("Mevcut dosyayı değiştirmek mi, yoksa yenisini numaralı bir adla kaydetmek mi istiyorsunuz?").to_string(),
+                        None, buttons, 2, window, cx,
+                    ))
+                }) else { return };
+                match answer.await {
+                    Ok(0) => Ok(path),
+                    // Look now, not before asking: another app may have taken a name in the meantime.
+                    Ok(1) => cx.background_executor().spawn(async move { save_name::numbered(&path) }).await,
+                    _ => return,
                 }
-                Ok(())
-            }),
-            crate::prompt::Button::cancel(),
-        ],
-        window,
-        cx,
-    );
+            }
+            Err(e) => Err(e),
+        };
+        let _ = ws.update_in(cx, |ws, window, cx| {
+            if current(ws, cx) {
+                match path {
+                    Ok(path) => finish(ws, vec![path], window, cx),
+                    Err(_) => tell(t!("Kullanılabilir bir dosya adı bulunamadı. Başka bir ad veya klasör seçin."), window, cx),
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 fn tell(msg: &str, window: &mut Window, cx: &mut App) {

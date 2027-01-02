@@ -1328,6 +1328,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosya bulunamadı. Adı ve klasörü denetleyin.", "File not found. Check the name and the folder."),
     ("Önce kaydedilecek klasörü açın.", "Open the folder to save in first."),
     ("zaten var.", "already exists."),
+    ("Mevcut dosyayı değiştirmek mi, yoksa yenisini numaralı bir adla kaydetmek mi istiyorsunuz?", "Replace the existing file or save the new one with a numbered name?"),
+    ("Kullanılabilir bir dosya adı bulunamadı. Başka bir ad veya klasör seçin.", "Couldn’t find an available file name. Choose another name or folder."),
     ("Değiştirmek istiyor musunuz?", "Do you want to replace it?"),
     ("PDF açılamadı.", "The PDF could not be opened."),
     ("Açılıyor…", "Opening…"),
@@ -4648,6 +4650,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Açık rustyfiles klasörleri Aç / Kaydet penceresine sekme olarak gelsin", "Open rustyfiles folders come into the Open / Save window as tabs"),
     ("Kapalıyken pencerede yalnızca başladığı sekme olur.", "When off, the window has only the tab it starts in."),
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
+    ("Kaydederken iki dosyayı da otomatik olarak tut", "Automatically keep both files when saving"),
+    ("Değiştirme onayı isteyen programlarda, sormadan yeni dosyanın adına (1), (2) gibi bir sayı ekler.", "Adds (1), (2), and so on to the new file name instead of asking whether to replace an existing file."),
     ("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless a folder is pinned for the app. Pre-filled file names in Save dialogs are preserved."),
     // The interface's icon set
     ("Arayüz simgeleri", "Interface icons"),
