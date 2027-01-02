@@ -466,8 +466,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    static TREE_FD_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_tree_is_heard_all_the_way_down_and_in_folders_made_later() {
+        let _fd_guard = TREE_FD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("rf-inotify-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("a/b")).unwrap();
@@ -538,20 +541,28 @@ mod tests {
     /// Issue 6346: the system's limit counts instances, and every open folder took one.
     #[test]
     fn many_folders_take_one_instance() {
+        let _fd_guard = TREE_FD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = scratch("one");
-        let watches: Vec<_> = (0..40)
-            .map(|i| {
-                let sub = d.join(i.to_string());
-                std::fs::create_dir(&sub).unwrap();
-                (heard(&sub, 20), sub)
-            })
-            .collect();
-        let instances = std::fs::read_dir("/proc/self/fd")
-            .unwrap()
-            .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
-            .filter(|l| l.to_string_lossy().contains("inotify"))
-            .count();
-        assert_eq!(instances, 1);
+        let count_inotify = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+                .filter(|l| l.to_string_lossy().contains("inotify"))
+                .count()
+        };
+        let sub0 = d.join("0");
+        std::fs::create_dir(&sub0).unwrap();
+        let first = (heard(&sub0, 20), sub0);
+        // Baseline after the shared hub is initialized (accounting for any inotify fd inherited from a parent IDE/terminal).
+        let base = count_inotify();
+        assert!(base >= 1);
+        let mut watches = vec![first];
+        for i in 1..40 {
+            let sub = d.join(i.to_string());
+            std::fs::create_dir(&sub).unwrap();
+            watches.push((heard(&sub, 20), sub));
+        }
+        assert_eq!(count_inotify(), base);
         // and each hears its own folder only
         for (i, (_, sub)) in watches.iter().enumerate() {
             std::fs::write(sub.join(format!("f{i}")), b"x").unwrap();

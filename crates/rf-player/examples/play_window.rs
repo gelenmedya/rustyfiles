@@ -1,6 +1,18 @@
 //! Deneme penceresi: `cargo run --release -p rf-player --example play_window -- <video> [--sound]`
 //! Videoyu küçük bir pencerede oynatır, bitince kapanır. Varsayılan sessizdir (NullSink).
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("play_window example uses Win32/D3D11 directly and is Windows-only.");
+}
+
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    win::main()
+}
+
+#[cfg(windows)]
+mod win {
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -61,7 +73,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
-fn main() -> anyhow::Result<()> {
+pub(super) fn main() -> anyhow::Result<()> {
     let path = std::env::args().nth(1).expect("video yolu");
     let sound = std::env::args().any(|a| a == "--sound");
     let shot_path = std::env::args().skip_while(|a| a != "--shot").nth(1);
@@ -130,4 +142,5 @@ fn main() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_millis(4));
         }
     }
+}
 }

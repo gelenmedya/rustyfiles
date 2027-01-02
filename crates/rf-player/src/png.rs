@@ -7,10 +7,12 @@ use std::sync::Once;
 
 use filmcraft_codecs::{CodecError, DecodedFrame, VideoDecoder};
 use filmcraft_frame::VideoFrame;
+#[cfg(windows)]
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
     WICDecodeMetadataCacheOnDemand,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 
 /// Adds the decoder to FilmCraft's (once; before a file is opened).
@@ -40,6 +42,7 @@ impl VideoDecoder for PngDecoder {
     }
 }
 
+#[cfg(windows)]
 thread_local! {
     /// The decoding thread's WIC factory (a COM object stays on the thread that made it).
     static FACTORY: Option<IWICImagingFactory> = unsafe {
@@ -50,6 +53,7 @@ thread_local! {
 }
 
 /// One PNG picture as 8-bit RGBA (alpha not premultiplied), any bit depth or colour type.
+#[cfg(windows)]
 fn decode(png: &[u8]) -> windows::core::Result<(u32, u32, Vec<u8>)> {
     let Some(f) = FACTORY.with(|f| f.clone()) else { return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)) };
     unsafe {
@@ -65,6 +69,26 @@ fn decode(png: &[u8]) -> windows::core::Result<(u32, u32, Vec<u8>)> {
         conv.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
         Ok((w, h, data))
     }
+}
+
+/// Pure-Rust PNG sample decoder for non-Windows platforms (Linux, macOS).
+#[cfg(not(windows))]
+fn decode(sample: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(sample));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info()?;
+    let buf_size = reader.output_buffer_size().ok_or_else(|| anyhow::anyhow!("invalid PNG size"))?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf)?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buf.into_iter().flat_map(|g| [g, g, g, 255]).collect(),
+        other => anyhow::bail!("unsupported PNG color type: {other:?}"),
+    };
+    Ok((info.width, info.height, rgba))
 }
 
 #[cfg(test)]
