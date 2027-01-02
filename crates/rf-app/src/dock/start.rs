@@ -258,9 +258,10 @@ pub struct StartView {
     /// Whether the field shows the short placeholder of the island's row (the field stands there) and not the panel's own sentence.
     placeholder_short: bool,
     query: String,
-    /// What the user opened most for these letters before is a file or a folder (`quick_search::best_is_a_file`): Enter waits for
-    /// the files, which arrive after the other rows.
-    best_is_file: bool,
+    /// What lifts an item for the current query, made once when the query changed and shared by the local rows and every rebuild
+    /// of the entries: what the user opened most for these letters before being a file or a folder is in it too, and Enter waits
+    /// for the files then, which arrive after the other rows.
+    ranking: quick_search::Ranking,
     /// The page shown when nothing is typed; the panel opens on the home page every time.
     page: Page,
     /// The keyboard cursor on the home page (a pinned tile or a recommended entry) and on the all-apps page (an app).
@@ -305,7 +306,8 @@ pub struct StartView {
     files: Vec<Item>,
     files_state: Files,
     files_req: u64,
-    entries: Vec<Entry>,
+    /// Shared, so a frame of the results borrows the rows by reference instead of cloning them all.
+    entries: std::rc::Rc<Vec<Entry>>,
     selection: Selection,
     sel_ix: usize,
     pending: Option<How>,
@@ -578,7 +580,7 @@ impl StartView {
             input,
             placeholder_short: false,
             query: String::new(),
-            best_is_file: false,
+            ranking: quick_search::Ranking::default(),
             page: Page::Home,
             spot: None,
             cursor: None,
@@ -610,7 +612,7 @@ impl StartView {
             files: Vec::new(),
             files_state: Files::Idle,
             files_req: 0,
-            entries: Vec::new(),
+            entries: std::rc::Rc::new(Vec::new()),
             selection: Selection::First,
             sel_ix: 0,
             pending: None,
@@ -855,7 +857,7 @@ impl StartView {
         self.local.clear();
         self.files.clear();
         self.files_state = Files::Idle;
-        self.entries.clear();
+        self.entries = std::rc::Rc::new(Vec::new());
         self.selection = Selection::First;
         self.sel_ix = 0;
         self.detail = detail::Detail::default();
@@ -1002,7 +1004,7 @@ impl StartView {
         self.query = q.clone();
         self.alphabet = None;
         self.suggestion_cursor = None;
-        self.best_is_file = quick_search::best_is_a_file(&q);
+        self.ranking = quick_search::Ranking::for_query(&q);
         super::panel::set_typed(&q, cx);
         self.cursor = None;
         self.spot = None;
@@ -1017,7 +1019,7 @@ impl StartView {
             self.local.clear();
             self.files.clear();
             self.files_state = Files::Idle;
-            self.entries.clear();
+            self.entries = std::rc::Rc::new(Vec::new());
             cx.notify();
             return;
         }
@@ -1035,7 +1037,8 @@ impl StartView {
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
         // (the pinned shortcuts are in no app list: they are looked through beside it, issue 4730)
         let pinned: Vec<AppEntry> = self.pin_apps.iter().filter(|a| startpins::own_link(&a.id).is_some()).cloned().collect();
-        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned) });
+        let ranking = self.ranking.clone();
+        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned, &ranking) });
         self._search = Some(cx.spawn(async move |this, cx| {
             let local = work.await;
             let _ = this.update(cx, |me, cx| {
@@ -1120,7 +1123,7 @@ impl StartView {
     }
 
     fn rebuild_entries(&mut self) {
-        self.entries = search::entries(&self.query, &self.local, &self.files, self.files_state);
+        self.entries = std::rc::Rc::new(search::entries(&self.query, &self.ranking, &self.local, &self.files, self.files_state));
         self.sel_ix = self.selection.index(&self.entries);
     }
 
@@ -1133,7 +1136,7 @@ impl StartView {
     }
 
     fn must_wait(&self) -> bool {
-        self.local_for != self.generation || search::enter_must_wait(&self.selection, &self.entries, self.files_state, self.best_is_file)
+        self.local_for != self.generation || search::enter_must_wait(&self.selection, &self.entries, self.files_state, self.ranking.best_is_a_file())
     }
 
     fn move_selection(&mut self, up: bool) {
@@ -1257,7 +1260,7 @@ impl StartView {
         Self::let_it_come_forward();
         std::thread::spawn(move || {
             // (the path is not logged: it can be a document from the user's recent files)
-            super::panel_parts::open_now("start: a file or folder could not be opened", move || rf_win::openrules::open(&path));
+            super::panel_parts::open_now("start: a file or folder could not be opened", move || rf_win::openrules::open_and_note(&path));
         });
     }
 
