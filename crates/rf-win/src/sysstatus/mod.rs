@@ -44,6 +44,7 @@ pub mod inuse;
 pub mod power;
 pub mod radio;
 pub mod toggles;
+pub mod vpn;
 pub mod wifi;
 
 use std::sync::Arc;

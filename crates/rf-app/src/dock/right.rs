@@ -903,6 +903,7 @@ impl RightIsland {
                 first_button + buttons.iter().position(|b| *b == s)?,
                 // (the battery says its level and what it is doing, as Windows' own does)
                 match s {
+                    Status::Vpn => format!("VPN · {}", super::cc_model::vpn_text(super::sysstate::vpn(cx), true, super::cc_model::Words::current()).subtitle),
                     Status::Battery => super::sysstate::battery_tip(cx),
                     // (the network says what the PC is connected through, as Windows' own does, and the speed while it is read)
                     Status::Network => network_tip(super::sysstate::network(cx), self.speed.as_ref()),
@@ -953,6 +954,7 @@ impl RightIsland {
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
 fn run_status(which: Status, cx: &mut App) {
     match which {
+        Status::Vpn => super::panel::show_vpn_on(MonId::HOME, cx),
         Status::Eject => super::panel::toggle_eject(cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
         // (the island's own: `RightIsland::open_methods_menu`, `RightIsland::toggle_ime`)
@@ -2225,6 +2227,7 @@ impl Render for RightIsland {
                     Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
                     Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
                     Status::Network => network_button(network_icon, self.speed.as_ref().filter(|_| !vertical), pal, k),
+                    Status::Vpn => icon_button("dock-vpn", super::cc_model::vpn_icon(super::sysstate::vpn(cx)), pal, k).into_any_element(),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),
                 };
