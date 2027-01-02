@@ -50,6 +50,7 @@ mod bench_view;
 mod fast_start;
 mod brand;
 mod ui_font;
+mod sequence;
 mod settings_bundle;
 mod settings_transfer;
 mod donate;

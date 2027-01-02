@@ -157,7 +157,7 @@ impl LookManager {
             None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
             None => window::prepare_viewer(&path, cx),
         };
-        let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
+        let size = geometry::fit_above(prepared.preferred, prepared.below, work, prepared.fit_ratio);
         let r = geometry::first_rect(size, work);
         let topmost = opts.topmost || s.look_topmost;
         // imlecin monitörü: GPUI koordinatları o monitörün ölçeğiyle çevirsin (çok monitörlü, farklı DPI)

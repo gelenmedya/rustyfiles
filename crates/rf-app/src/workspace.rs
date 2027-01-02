@@ -17351,7 +17351,12 @@ impl Render for Workspace {
         }
         let recent_list = if overlay_open { None } else { self.render_recent_list(&p, window, cx) };
         let covered = !pane_shown || overlay_open || recent_list.is_some() || self.quick_look.is_some();
-        self.preview.update(cx, |pv, _| pv.set_occluded(covered));
+        self.preview.update(cx, |pv, _| {
+            pv.set_occluded(covered);
+            if !pane_shown {
+                pv.let_film_go();
+            }
+        });
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
         if window.is_window_active() {
             rf_win::fileops::set_dialog_owner(crate::look::window::hwnd_of(window));
