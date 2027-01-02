@@ -331,11 +331,19 @@ pub const PROP_MAX_COLS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropPlan {
-    /// Index ranges into the property list, one per column, in order.
-    pub columns: Vec<Range<usize>>,
+    /// Index ranges into the property list, one per column, in order; only the first `n` count.
+    ranges: [Range<usize>; PROP_MAX_COLS],
+    n: usize,
     pub col_w: f32,
     /// More rows than the height shows (the box then scrolls).
     pub overflow: bool,
+}
+
+impl PropPlan {
+    /// The column ranges, in order.
+    pub fn columns(&self) -> &[Range<usize>] {
+        &self.ranges[..self.n]
+    }
 }
 
 /// How many columns the properties get in a box `avail_w` x `avail_h`, and which go in which one. The properties keep their order and
@@ -343,16 +351,24 @@ pub struct PropPlan {
 /// When even the widest arrangement is too tall, the rows are shared evenly and the box scrolls.
 pub fn property_plan(avail_w: f32, avail_h: f32, count: usize) -> PropPlan {
     if count == 0 {
-        return PropPlan { columns: Vec::new(), col_w: avail_w.max(0.), overflow: false };
+        return PropPlan { ranges: [0..0, 0..0, 0..0, 0..0], n: 0, col_w: avail_w.max(0.), overflow: false };
     }
     let rows_fit = (((avail_h + PROP_GAP) / (PROP_ROW_H + PROP_GAP)).floor() as usize).max(1);
     let by_width = (((avail_w + PROP_COL_GAP) / (PROP_MIN_COL_W + PROP_COL_GAP)).floor() as usize).clamp(1, PROP_MAX_COLS);
     let needed = count.div_ceil(rows_fit);
     let cols = needed.clamp(1, by_width);
     let per = count.div_ceil(cols);
-    let columns: Vec<Range<usize>> = (0..cols).map(|c| (c * per).min(count)..((c + 1) * per).min(count)).filter(|r| !r.is_empty()).collect();
-    let n = columns.len().max(1) as f32;
-    PropPlan { col_w: ((avail_w - (n - 1.) * PROP_COL_GAP) / n).max(0.), overflow: per > rows_fit, columns }
+    let mut ranges = [0..0, 0..0, 0..0, 0..0];
+    let mut n = 0;
+    for c in 0..cols {
+        let r = (c * per).min(count)..((c + 1) * per).min(count);
+        if !r.is_empty() {
+            ranges[n] = r;
+            n += 1;
+        }
+    }
+    let w = n.max(1) as f32;
+    PropPlan { ranges, n, col_w: ((avail_w - (w - 1.) * PROP_COL_GAP) / w).max(0.), overflow: per > rows_fit }
 }
 
 #[cfg(test)]
@@ -556,8 +572,8 @@ mod tests {
         // against 176 of content: it must not be planned as one column that overflows by 2 px.
         let p = property_plan(600., props_avail_h(176., false), 7);
         let need = |rows: usize| rows as f32 * PROP_ROW_H + rows.saturating_sub(1) as f32 * PROP_GAP;
-        for r in &p.columns {
-            assert!(TITLE_H + STACK_GAP + need(r.len()) <= 176., "{:?}", p.columns);
+        for r in p.columns() {
+            assert!(TITLE_H + STACK_GAP + need(r.len()) <= 176., "{:?}", p.columns());
         }
         // every plan that does not overflow fits the content height, button or not
         for under in [false, true] {
@@ -565,7 +581,7 @@ mod tests {
                 for h in [120., 176., 300., 496.] {
                     let p = property_plan(900., props_avail_h(h - 24., under), count);
                     if !p.overflow {
-                        let tallest = p.columns.iter().map(|r| r.len()).max().unwrap_or(0);
+                        let tallest = p.columns().iter().map(|r| r.len()).max().unwrap_or(0);
                         let stack = TITLE_H + STACK_GAP + need(tallest) + if under { STACK_GAP + HASH_BTN_H } else { 0. };
                         assert!(stack <= h - 24. + 0.01, "under {under} count {count} h {h}");
                     }
@@ -585,40 +601,40 @@ mod tests {
     fn properties_use_as_few_columns_as_the_height_needs() {
         // 176 high shows 8 rows (8*16 + 7*6 = 170); 7 properties: one column
         let p = property_plan(600., 176., 7);
-        assert_eq!(p.columns, vec![0..7]);
+        assert_eq!(p.columns(), [0..7].as_slice());
         assert!(!p.overflow);
         // 12 properties need two columns of 6
         let p = property_plan(600., 176., 12);
-        assert_eq!(p.columns, vec![0..6, 6..12]);
+        assert_eq!(p.columns(), [0..6, 6..12].as_slice());
         assert!(!p.overflow);
         assert_eq!(p.col_w, (600. - 20.) / 2.);
         // 17 properties need three columns, shared evenly (6, 6, 5)
         let p = property_plan(800., 176., 17);
-        assert_eq!(p.columns, vec![0..6, 6..12, 12..17]);
+        assert_eq!(p.columns(), [0..6, 6..12, 12..17].as_slice());
         // a narrow box has room for one column only: the rows scroll
         let p = property_plan(250., 176., 12);
-        assert_eq!(p.columns, vec![0..12]);
+        assert_eq!(p.columns(), [0..12].as_slice());
         assert!(p.overflow);
         // width limits the columns, never more than four
         let p = property_plan(2000., 40., 30);
-        assert_eq!(p.columns.len(), 4);
+        assert_eq!(p.columns().len(), 4);
         assert!(p.overflow);
         // every property is in exactly one column, in order
         for count in 0..40usize {
             for w in [200., 500., 900., 1600.] {
                 for h in [20., 60., 176., 400.] {
                     let p = property_plan(w, h, count);
-                    let flat: Vec<usize> = p.columns.iter().flat_map(|r| r.clone()).collect();
+                    let flat: Vec<usize> = p.columns().iter().flat_map(|r| r.clone()).collect();
                     assert_eq!(flat, (0..count).collect::<Vec<_>>(), "w {w} h {h} count {count}");
-                    assert!(p.columns.len() <= PROP_MAX_COLS);
+                    assert!(p.columns().len() <= PROP_MAX_COLS);
                     assert!(p.col_w >= 0.);
                 }
             }
         }
         // nothing to show
-        assert!(property_plan(600., 176., 0).columns.is_empty());
+        assert!(property_plan(600., 176., 0).columns().is_empty());
         // a box shorter than one row still shows one row per column
-        assert_eq!(property_plan(600., 5., 3).columns.len(), 2);
+        assert_eq!(property_plan(600., 5., 3).columns().len(), 2);
     }
 
     /// Windowless probe: the shares for common window sizes (run with --nocapture to read the table), and the invariants that must

@@ -133,7 +133,7 @@ impl Preview {
         // (a few pixels of safety in the width: the box is measured by arithmetic, not by the layout. The height counts the name, the
         // gaps of the stack and the button under the properties; a value that wraps still makes its column taller, and the box scrolls)
         let plan = pp::property_plan((info_w - 4.).max(0.), pp::props_avail_h(inner.props_h, hash_under.is_some()), rows.len());
-        let columns = plan.columns.iter().map(|r| {
+        let columns = plan.columns().iter().map(|r| {
             v_flex()
                 .w(px(plan.col_w))
                 .flex_shrink_0()
