@@ -1727,7 +1727,7 @@
     {
       "id": "rustyicons",
       "name": "Rusty Icons",
-      "version": "0.7.1",
+      "version": "0.9.0",
       "license": "MIT",
       "source": "https://github.com/MrRealORG/rustyicons",
       "by": "community",
@@ -1736,18 +1736,19 @@
       "uninstall": "--uninstall",
       "files": {
         "x64": {
-          "url": "https://github.com/MrRealORG/rustyicons/releases/download/v0.7.1/rustyicons-0.7.1-x64.zip",
-          "sha256": "a659fb8122c63135bb778af1da66f0318075b05e43e56881112543372c02f08e",
-          "size": 6481759
+          "url": "https://github.com/MrRealORG/rustyicons/releases/download/v0.9.0/rustyicons-0.9.0-x64.zip",
+          "sha256": "de13bca5832df263038c1e0e0a09b0e9da252398b04abf3ed98b9be93b437062",
+          "size": 2949224
         }
       },
-      "icon": "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/logo.svg",
-      "summary": "Choose which icons to change in rustyfiles and Windows Explorer.",
-      "description": "Browse icon packs or use your own images. The gallery loads previews from Pling. Refresh contacts GNOME Look and KDE Look. Apply downloads a selected online pack from the store or its file hosts and mirrors, including DigitalOcean Spaces, GitHub, GitLab and OpenCode. Your images stay on this PC. Apply installs the RustyIcons theme in rustyfiles. In Explorer it can change desktop.ini and folder attributes for six personal folders and up to 64 other folders you choose. It can also change your icons for This PC, Network and the Recycle Bin. HyperGlass processes the desktop locally and may hide the window from screen captures.",
-      "usage": "Choose what to change under All icons. To include other Explorer folders, select Folder and use Folders → Choose folders. Click Apply on a pack. In rustyfiles, open Appearance → File and folder icons and choose RustyIcons. If the old icons still show, switch to Windows and back. Use + to create or import a pack. Restore and removal undo Explorer changes and remove the generated theme. Choose Windows to switch back in rustyfiles. Your library, cached packs, backups and WebView2 data remain in %LOCALAPPDATA%\\RustyIcons.",
+      "icon": "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.9.0/logo.svg",
+      "summary": "Customize file, folder and Windows shortcut icons.",
+      "description": "Preview and save packs or make your own. The gallery loads Pling covers. Refresh contacts GNOME Look and KDE Look. Packs can download from those stores and mirrors including GitHub, GitLab, OpenCode and DigitalOcean Spaces. Share opens Pling for manual uploads. About can request download counts from GitHub. Apply installs a theme and can change desktop.ini and attributes for six personal folders and up to 64 selected folders, plus Explorer icons for selected drives, This PC, Network and the Recycle Bin. Apps edits a chosen shortcut or creates a desktop shortcut. With confirmation, Connect changes two icon preferences in settings.toml and saves their previous values beside it. HyperGlass processes desktop pixels locally and may hide the window from screen captures.",
+      "usage": "Choose targets under All icons and Folders. Download saves a pack. Apply uses it. To select RustyIcons in rustyfiles, confirm the prompt or use Folders \u2192 Connect. Restart rustyfiles if needed. In Apps choose a design and a local .lnk or .exe. Restore app icons undoes shortcut changes separately. Full Restore and removal also undo Explorer changes, remove the generated theme and restore the previous connected selection. Later edits are preserved. Settings, library, backups, cached packs and WebView2 data remain in %LOCALAPPDATA%\\RustyIcons.",
       "screenshots": [
-        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
-        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
+        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.9.0/Explore.png",
+        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.9.0/Apps.png",
+        "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.9.0/Guide.png"
       ]
     }
   ]
