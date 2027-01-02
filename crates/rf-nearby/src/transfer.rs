@@ -731,9 +731,23 @@ pub fn link_stays_inside_of(rel: &str, to: &str, links: &std::collections::HashS
     if at.is_empty() {
         return false;
     }
-    let is_link = |path: &str| links.contains(&folded(path));
-    if (1..=at.len()).any(|n| is_link(&at[..n].join("/"))) {
-        return false;
+    // the folded form of `at`, built one part at a time, with the length of every prefix of it: joining and
+    // folding the whole prefix again for each part made a deep crafted path quadratic. Folding part by part
+    // gives the same string, because the "/" between parts ends any letter combination or case rule that
+    // could cross it.
+    // (a prefix longer than every link cannot be one of them, and asking the set would hash the whole of it)
+    let longest_link = links.iter().map(|l| l.len()).max().unwrap_or(0);
+    let mut folded_at = String::new();
+    let mut prefix_lens: Vec<usize> = Vec::with_capacity(at.len());
+    for part in &at {
+        if !prefix_lens.is_empty() {
+            folded_at.push('/');
+        }
+        folded_at.push_str(&folded(part));
+        prefix_lens.push(folded_at.len());
+        if folded_at.len() <= longest_link && links.contains(folded_at.as_str()) {
+            return false;
+        }
     }
     let parts: Vec<&str> = to.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     for (i, part) in parts.iter().enumerate() {
@@ -743,15 +757,20 @@ pub fn link_stays_inside_of(rel: &str, to: &str, links: &std::collections::HashS
                     return false;
                 }
                 at.pop();
+                prefix_lens.pop();
+                folded_at.truncate(*prefix_lens.last().unwrap_or(&0));
             }
             p => {
                 at.push(p);
+                if !prefix_lens.is_empty() {
+                    folded_at.push('/');
+                }
+                folded_at.push_str(&folded(p));
+                prefix_lens.push(folded_at.len());
                 // (a link on the way, not the last part: what lies after it is not where the text says;
                 // case-insensitive match for APFS/HFS+ on macOS)
-                if i + 1 < parts.len() {
-                    if is_link(&at.join("/")) {
-                        return false;
-                    }
+                if i + 1 < parts.len() && folded_at.len() <= longest_link && links.contains(folded_at.as_str()) {
+                    return false;
                 }
             }
         }
@@ -1198,6 +1217,14 @@ mod tests {
         assert!(link_stays_inside_of("Top/x/l1", "..", &chain), "the first link itself stays inside");
         assert!(!link_stays_inside_of("Top/x/l1/l2", "../..", &chain), "made through l1");
         assert!(!link_stays_inside_of("Top/X/L1/l2/l3", "a", &chain), "case-variant, deeper");
+        // folding part by part must give the folded whole: a final sigma and a decomposed accent included
+        let greek: std::collections::HashSet<String> = [folded("Top/\u{39f}\u{3a3}/l"), folded("Top/caf\u{e9}")].into();
+        assert!(!link_stays_inside_of("Top/\u{39f}\u{3a3}/l/x", "a", &greek), "through the link, final sigma");
+        assert!(!link_stays_inside_of("Top/cafe\u{301}/x", "a", &greek), "through the link, decomposed accent");
+        let deep = format!("Top/{}/link", vec!["Folder"; 500].join("/"));
+        assert!(link_stays_inside_of(&deep, &vec!["Sub"; 500].join("/"), &chain), "a deep path that goes through no link");
+        let through = format!("Top/x/l1/{}/link", vec!["Folder"; 500].join("/"));
+        assert!(!link_stays_inside_of(&through, "a", &chain), "a deep path made through the link");
     }
 
     #[cfg(unix)]
