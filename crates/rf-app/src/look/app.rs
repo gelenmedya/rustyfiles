@@ -296,6 +296,7 @@ pub fn main() {
     crate::run_ui(rf_ui::Interface::Viewer, move |cx| {
         // rustyfiles'ın ayarları: yalnız dil, tema, tarih biçimi için okunur, asla yazılmaz
         cx.set_global(crate::settings::Settings::load());
+        crate::settings::note_direct_change();
         crate::configure_text_encoding();
         crate::settings::apply_window_theme(cx);
         crate::theme::follow_system_accent(cx);

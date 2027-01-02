@@ -357,6 +357,13 @@ pub(crate) fn changes() -> u64 {
     CHANGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A setting was written straight into the global, not through [`update`] or [`update_live`]
+/// (the preview height while it is dragged, the sidebar rail while it is dragged, a reload):
+/// count it, so a snapshot keyed on [`changes`] is not shown stale.
+pub(crate) fn note_direct_change() {
+    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The patterns of "Hide files by name", folded for `rf_core::entry::Filter::hide_names`: none while it is off (issue 3794).
 pub fn hide_names(s: &Settings) -> Vec<String> {
     if s.hide_names { rf_core::entry::name_patterns(&s.hide_name_list) } else { Vec::new() }

@@ -223,6 +223,7 @@ impl Workspace {
         }
         self.preview_dock.height = h;
         cx.update_global::<crate::settings::Settings, _>(|s, _| s.preview_height = h);
+        crate::settings::note_direct_change();
         self.preview_dock.save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             cx.update(|cx| {

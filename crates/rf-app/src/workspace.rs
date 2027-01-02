@@ -9060,6 +9060,7 @@ impl Workspace {
                 self.sidebar_rail = rail;
                 if self.picker.is_none() {
                     cx.update_global::<crate::settings::Settings, _>(|s, _| s.sidebar_rail = rail);
+                    crate::settings::note_direct_change();
                 } else {
                     // (a dialog keeps its own: the next Open/Save dialog starts the same way, issue 473)
                     crate::settings::update(cx, |s| s.picker_sidebar_rail = rail);

@@ -937,7 +937,7 @@ fn mark_link(p: &Palette, window: &mut Window, cx: &mut App) {
     let Some(title) = ui(cx).link.take() else {
         return;
     };
-    let s = cx.global::<Settings>().clone();
+    let s = snapshot(cx);
     let found: Vec<Found> = collect(p, &s, cx).into_iter().filter(|f| f.title == title).collect();
     let at = ui(cx).at;
     if let Some(f) = found.iter().find(|f| Some(f.sub) == at.sub).or(found.first()) {
@@ -2053,6 +2053,30 @@ fn page_blurb(p: &Palette, text: &'static str) -> AnyElement {
 }
 
 /// `lens_owner`: this page owns the window's settings lens (see `FolderView::lens_owner`); only then is the selected entry glass.
+thread_local! {
+    /// The settings as the page last drew them, and the [`settings::changes`] of that moment:
+    /// a frame with no change since reuses it instead of cloning all of the settings again.
+    static SNAPSHOT: std::cell::RefCell<Option<(u64, std::rc::Rc<Settings>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The settings to draw from: the last snapshot while nothing changed, a fresh clone when
+/// something did. Every write counts itself in [`settings::changes`], the direct ones too
+/// ([`settings::note_direct_change`]), so this never shows a stale value.
+fn snapshot(cx: &App) -> std::rc::Rc<Settings> {
+    let changes = settings::changes();
+    SNAPSHOT.with(|snap| {
+        let mut snap = snap.borrow_mut();
+        if let Some((at, s)) = &*snap {
+            if *at == changes {
+                return s.clone();
+            }
+        }
+        let s = std::rc::Rc::new(cx.global::<Settings>().clone());
+        *snap = Some((changes, s.clone()));
+        s
+    })
+}
+
 pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, scroll: &ScrollHandle) -> AnyElement {
     use rf_ui::input::InputState;
     mark_link(p, window, cx);
