@@ -284,7 +284,8 @@ fn desc_short(text: &str, at: usize) -> String {
 /// The settings whose description is a warning that must stay whole (what the switch does to Windows' sign-in or asks the
 /// administrator for).
 fn never_cut(title: &str) -> bool {
-    [t!("Yönetici izni gereken özellikler"), t!("Windows kabuğu olarak rustyfiles (deneysel)")].contains(&title)
+    // (the times of the three qualities are there to be compared)
+    [t!("Yönetici izni gereken özellikler"), t!("Windows kabuğu olarak rustyfiles (deneysel)"), t!("Bu bilgisayardaki hız")].contains(&title)
 }
 
 /// The inline link is part of the same selectable string as the path or
@@ -9520,6 +9521,8 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .collect()
         }),
     )));
+    v.push(section(p, t!("3D modeller")));
+    v.extend(look_models(p, &l).into_iter().map(&dl));
     // which file types DirectLook previews (its own page until M19 merged it into this one: three rows, design 1.7.3)
     v.push(section(p, t!("Dosya türleri")));
     v.push(dl(card(
@@ -9560,6 +9563,98 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         }),
     )));
     v
+}
+
+/// The 3D preview: one choice, the four things it stands for, and what it takes on this PC.
+fn look_models(p: &Palette, l: &LookSettings) -> Vec<AnyElement> {
+    use crate::look::{config::ModelQuality, viewers::model::measure::measure};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static MEASURING: AtomicBool = AtomicBool::new(false);
+    let quality = l.model_quality();
+    let names = [t!("Hızlı"), t!("Dengeli"), t!("Yüksek")];
+    let mut named: Vec<(ModelQuality, String)> = ModelQuality::ALL.into_iter().zip(names.map(String::from)).collect();
+    if !ModelQuality::ALL.contains(&quality) {
+        named.push((quality, t!("Özel").into()));
+    }
+    let times = if l.look_model_times.len() == names.len() {
+        let line = |(name, m): (&&str, &crate::look::config::ModelTimes)| {
+            t!("{quality}: {ready} ms sonra hazır, dönerken {turning} ms, dururken {still} ms, {memory} MB")
+                .replace("{quality}", name)
+                .replace("{ready}", &format!("{:.0}", m.ready))
+                .replace("{turning}", &format!("{:.0}", m.turning))
+                .replace("{still}", &format!("{:.0}", m.still))
+                .replace("{memory}", &m.memory.to_string())
+        };
+        names.iter().zip(&l.look_model_times).map(line).collect::<Vec<_>>().join("\n")
+    } else {
+        t!("Henüz ölçülmedi. Yarım milyon üçgenli bir örnek model birkaç saniyede okunup çizilir.").to_string()
+    };
+    let pixels = |side: u32| (side, format!("{}K", side / 1024));
+    vec![
+        card(
+            p,
+            L::SlidersHorizontal,
+            t!("3D önizleme kalitesi"),
+            Some(t!("Dönerken her model hızlı çizilir; seçim, dururken nasıl göründüğünü ve ne kadar bellek aldığını belirler. Bir sonraki modelde geçerli olur.")),
+            ldropdown("look-model-quality", p, quality, named, |s, v| s.set_model_quality(v)),
+        ),
+        card(
+            p,
+            L::PenTool,
+            t!("Kenar yumuşatma"),
+            None,
+            ldropdown("look-model-edges", p, l.look_model_edges, vec![(1, t!("Kapalı").into()), (2, "2x".into()), (4, "4x".into())], |s, v| s.look_model_edges = v),
+        ),
+        card(
+            p,
+            L::Image,
+            t!("En büyük doku"),
+            Some(t!("Dokular birlikte en çok 256 MB alır; çok dokusu olan bir modelde her biri daha küçük olur.")),
+            ldropdown("look-model-texture", p, l.look_model_texture, vec![pixels(1024), pixels(2048), pixels(4096), (0, t!("Özgün boyut").into())], |s, v| s.look_model_texture = v),
+        ),
+        card(
+            p,
+            L::Sun,
+            t!("Işık"),
+            Some(t!("Yumuşak ışık köşeleri yuvarlar ve girintileri biraz koyulaştırır.")),
+            ldropdown("look-model-light", p, l.look_model_soft_light, vec![(false, t!("Basit").into()), (true, t!("Yumuşak").into())], |s, v| s.look_model_soft_light = v),
+        ),
+        card(
+            p,
+            L::Package,
+            t!("En büyük model"),
+            Some(t!("Daha çok üçgeni olan bir model gösterilmez.")),
+            ldropdown(
+                "look-model-triangles",
+                p,
+                l.look_model_triangles,
+                [1u32, 2, 4, 6].map(|n| (n, t!("{n} milyon üçgen").replace("{n}", &n.to_string()))).to_vec(),
+                |s, v| s.look_model_triangles = v,
+            ),
+        ),
+        card(
+            p,
+            L::Gauge,
+            t!("Bu bilgisayardaki hız"),
+            Some(&times),
+            button("look-model-measure", p, if MEASURING.load(Relaxed) { t!("Ölçülüyor…") } else { t!("Bu bilgisayarda ölç") }, |window, cx| {
+                if MEASURING.swap(true, Relaxed) {
+                    return;
+                }
+                window.refresh();
+                let work = cx.background_spawn(async { measure() });
+                cx.spawn(async move |cx| {
+                    let times = work.await;
+                    MEASURING.store(false, Relaxed);
+                    cx.update(|cx| match times {
+                        Some(times) => look_update(cx, |s| s.look_model_times = times),
+                        None => cx.refresh_windows(),
+                    })
+                })
+                .detach();
+            }),
+        ),
+    ]
 }
 
 fn update_recent_rules(cx: &mut App, change: impl FnOnce(&mut Rules)) {

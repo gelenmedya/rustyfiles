@@ -5267,6 +5267,25 @@ pub mod look {
         pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
             decode(path, max_side)
         }
+        /// The largest file read as a texture of a 3D model.
+        pub const TEXTURE_FILE: usize = (256 << 20) + 4096;
+        /// A picture that a 3D model brings with it or names: only the formats that models use, and only up to 8K.
+        /// (TGA, DDS, EXR and HDR are read on Windows only: the decoders are not in this build.)
+        pub fn decode_texture(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
+            use image::ImageFormat as F;
+            let open = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+            let reader = open()?;
+            anyhow::ensure!(bytes.len() <= TEXTURE_FILE && matches!(reader.format(), Some(F::Png | F::Jpeg | F::Bmp | F::WebP)), "no texture");
+            let (width, height) = reader.into_dimensions()?;
+            let pixels = u64::from(width) * u64::from(height);
+            anyhow::ensure!(pixels > 0 && pixels <= 1 << 26, "too large");
+            // (large ones one at a time: a set of them would take gigabytes together)
+            static LARGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _turn = (pixels >= 1 << 24).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+            let img = open()?.decode()?.into_rgba8();
+            let frame = crate::thumbnails::to_bgra(&crate::thumbnails::fit(img, max_side.max(16)));
+            Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height })
+        }
         /// The picture itself on Linux (issue 5784). DirectLook shows a small thumbnail first and then asks here for
         /// the full picture. This was a stub that always failed, so the thumbnail stayed on screen stretched over
         /// the window. The decoders are the ones Linux thumbnails already use, with the EXIF turn applied.
