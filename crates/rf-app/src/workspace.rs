@@ -10637,6 +10637,7 @@ impl Workspace {
             && tab.selected.iter().all(|&i| tab.entries.get(i as usize).is_some_and(|e| !e.is_dir() && rf_archive::is_supported_name(e.name.as_ref())));
         // a phone's folder takes a cut, a delete and a paste through Windows' engine (issue 221); its items are not renamed here
         let in_shell = matches!(tab.location(), Location::Shell { .. });
+        let in_gallery = matches!(tab.location(), Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing));
         let can_organize = can_sort_or_filter(tab.location());
         let rules_can_run = organizer_can_run(tab.location());
         let writable_sel = has_sel;
@@ -11017,6 +11018,11 @@ impl Workspace {
             };
             if let Some(el) = el {
                 slots.push(Some((name.clone(), el, as_row.take())));
+            }
+            if name == "view" && in_gallery {
+                let label = crate::i18n::tx("Koleksiyonlar", "Collections");
+                let el = drop("cb-gallery-collections", L::Images, Some(label), "Galeri koleksiyonları", true, crate::toolbar_layout::Look::Both, cx, |_, _| crate::ctx_menu::BarMenu::GalleryCollections).into_any_element();
+                slots.push(Some(("gallery_collections".to_string(), el, None)));
             }
         }
         // What the bar has no room for goes into the "…" menu, the last commands first, as Explorer's bar does it: every button kept
@@ -12603,7 +12609,9 @@ impl Workspace {
                 }
             }));
         // (the row can be turned off as the sections can: the address bar's house and Alt+Home still go there, issue 3576)
-        if !cx.global::<crate::settings::Settings>().sidebar_hidden.iter().any(|h| h == "home") {
+        let show_home = !cx.global::<crate::settings::Settings>().sidebar_hidden.iter().any(|h| h == "home");
+        let show_gallery = cx.global::<crate::settings::Settings>().show_gallery && self.places.read(cx).gallery_available;
+        if show_home {
             head = head.child(self.sidebar_item(
                 "sb-home".into(),
                 if rf_core::history::HOME_AS_THIS_PC.load(std::sync::atomic::Ordering::Relaxed) { L::Monitor } else { L::House },
@@ -12617,9 +12625,27 @@ impl Workspace {
                 cx,
                 &["user-home", "folder-home"],
             ));
-            if !rail_layout && explorer_look {
-                head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
-            }
+        }
+        if show_gallery {
+            let gallery_loc = Location::Shell { parsing: rf_win::shellfolder::GALLERY.to_string(), name: t!("Galeri").to_string() };
+            let gallery_active = matches!(&cur, Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing));
+            head = head.child(self.sidebar_item_with_shell_icon(
+                "sb-gallery".into(),
+                L::Images,
+                p.accent,
+                t!("Galeri").into(),
+                gallery_loc,
+                gallery_active,
+                false,
+                None,
+                p,
+                cx,
+                &["folder-pictures", "image-x-generic"],
+                Some(rf_win::shellfolder::GALLERY),
+            ));
+        }
+        if (show_home || show_gallery) && !rail_layout && explorer_look {
+            head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
         // Dropping folders on the header pins them at the end of the list (the way in while nothing is pinned yet); between the pins a
         // line shows where a dropped folder goes (`pin_insert`), so the header no longer turns into a "drop here to pin" row while

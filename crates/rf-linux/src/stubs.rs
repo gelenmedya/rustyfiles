@@ -862,6 +862,15 @@ pub mod libraries {
     }
     pub fn list() -> Vec<Library> { Vec::new() }
     pub fn load(_path: &std::path::Path) -> Option<Library> { None }
+    pub fn libraries_dir() -> Option<PathBuf> { None }
+    pub fn pictures_library_path() -> Option<PathBuf> { None }
+    pub fn gallery_collections() -> Vec<PathBuf> { Vec::new() }
+    pub fn add_gallery_collection(_folder: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("not supported on Linux")
+    }
+    pub fn remove_gallery_collection(_folder: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("not supported on Linux")
+    }
 }
 
 pub mod localized {
@@ -1356,6 +1365,9 @@ pub mod shellfolder {
     use std::path::PathBuf;
     pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
     pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+    pub const GALLERY: &str = "::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}";
+    pub fn is_gallery(_parsing: &str) -> bool { false }
+    pub fn gallery_available() -> bool { false }
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Place {
         pub parsing: String,

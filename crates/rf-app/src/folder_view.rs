@@ -3110,6 +3110,8 @@ pub struct FolderView {
     /// When the current soft reload (watcher) started (for the live trace).
     soft_started: Instant,
     _watch: Option<rf_win::watch::DirWatch>,
+    /// Extra watchers for multi-folder virtual views (such as Windows 11 Gallery's Pictures library collections).
+    _extra_watches: Vec<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
     pub renaming: Option<(u32, RenameInput)>,
     /// Several items renamed in place at once (`multi_rename.rs`); `renaming` is then the leading item's box.
@@ -3665,6 +3667,7 @@ impl FolderView {
             space_key_at: None,
             soft_started: Instant::now(),
             _watch: None,
+            _extra_watches: Vec::new(),
             _watch_task: None,
             renaming: None,
             multi: None,
@@ -3788,6 +3791,7 @@ impl FolderView {
             Location::Tag(_) => L::Tag,
             Location::Library { .. } => L::Library,
             Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC) => L::Monitor,
+            Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing) => L::Images,
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
@@ -5214,6 +5218,25 @@ impl FolderView {
         self.load_inner(true, cx);
     }
 
+    pub(crate) fn gallery_folders(&self, cx: &App) -> Vec<PathBuf> {
+        self.places.read(cx).gallery_folders.clone()
+    }
+
+    /// Re-lists Windows 11 Gallery while keeping the previous listing visible until the shell answers
+    /// (`shell_merge::kept_listing`), and refreshes its collection watchers when collections changed.
+    pub fn reload_gallery(&mut self, rearm_watch: bool, cx: &mut Context<Self>) {
+        if !matches!(self.location(), Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing)) {
+            return;
+        }
+        if rearm_watch {
+            self.places.update(cx, |p, cx| p.refresh(cx));
+        }
+        self.load_inner(false, cx);
+        if rearm_watch {
+            self.start_watch(cx);
+        }
+    }
+
     /// A transfer or a deletion is over. Read again when it changed what is shown here and no notice of that can be relied on: the folder is on a
     /// network drive or in a WSL distribution, or its watcher could not be started. A server's folder (FTP, SFTP) never has a watcher:
     /// it was left out here, as a paste read it again itself, but a drop did not, and what it brought stayed unlisted until F5
@@ -5417,6 +5440,7 @@ impl FolderView {
     /// `listed`: the folder was read before this, so what changed since then is still to be read.
     fn try_watch(&mut self, listed: bool, cx: &mut Context<Self>) {
         self._watch = None;
+        self._extra_watches.clear();
         self._watch_task = None;
         self.watch_trying = false;
         // (kept while the same folder is tried again, so that the notice does not flicker on a refresh)
@@ -5424,6 +5448,91 @@ impl FolderView {
             self.watch_trouble = None;
         }
         if self.is_search() {
+            return;
+        }
+        if let Location::Shell { parsing, .. } = self.location()
+            && rf_win::shellfolder::is_gallery(parsing)
+        {
+            // Windows 11 Gallery aggregates photos from the Pictures library collections; watch each collection
+            // folder recursively so new screenshots or downloads appear without F5, and watch the Libraries folder
+            // so changes to collections (here or in Explorer) re-arm the watches automatically.
+            enum GalleryChange {
+                Files,
+                Collections,
+            }
+            let (tx, mut rx) = mpsc::unbounded::<GalleryChange>();
+            let setup = cx.background_spawn(async move {
+                let collections = rf_win::libraries::gallery_collections();
+                let mut watches = Vec::new();
+                for dir in &collections {
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    let tx_files = tx.clone();
+                    match rf_win::watch::watch_dir_tree(dir, Duration::from_millis(250), move || {
+                        let _ = tx_files.unbounded_send(GalleryChange::Files);
+                    }) {
+                        Ok(w) => watches.push(w),
+                        Err(e) => {
+                            let _ = watch_failed(dir, dir.clone(), false, &e);
+                        }
+                    }
+                }
+                if let Some(libs_dir) = rf_win::libraries::libraries_dir().filter(|d| d.is_dir()) {
+                    let tx_cols = tx.clone();
+                    match rf_win::watch::watch_dir(&libs_dir, Duration::from_millis(250), move || {
+                        let _ = tx_cols.unbounded_send(GalleryChange::Collections);
+                    }) {
+                        Ok(w) => watches.push(w),
+                        Err(e) => {
+                            let _ = watch_failed(&libs_dir, libs_dir.clone(), false, &e);
+                        }
+                    }
+                }
+                (collections, watches)
+            });
+            self.watch_gen += 1;
+            let generation = self.watch_gen;
+            self._watch_task = Some(cx.spawn(async move |this, cx| {
+                let (collections, watches) = setup.await;
+                let keep = this
+                    .update(cx, |v, cx| {
+                        if v.watch_gen == generation {
+                            v.places.update(cx, |p, cx| {
+                                if p.gallery_folders != collections {
+                                    p.gallery_folders = collections;
+                                    cx.notify();
+                                }
+                            });
+                            if watches.is_empty() {
+                                return false;
+                            }
+                            v._extra_watches = watches;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    return;
+                }
+                while let Some(ev) = rx.next().await {
+                    let mut collections_changed = matches!(ev, GalleryChange::Collections);
+                    // coalesce any burst of events queued while the UI thread was busy
+                    while let Ok(more) = rx.try_recv() {
+                        if matches!(more, GalleryChange::Collections) {
+                            collections_changed = true;
+                        }
+                    }
+                    let r = this.update(cx, |v, cx| {
+                        v.reload_gallery(collections_changed, cx);
+                    });
+                    if r.is_err() || collections_changed {
+                        break;
+                    }
+                }
+            }));
             return;
         }
         let Some(path) = self.location().path().map(|p| p.to_path_buf()) else { return };
