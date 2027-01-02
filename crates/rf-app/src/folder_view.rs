@@ -57,6 +57,7 @@ mod sync_ext;
 mod overlay_again;
 /// The marks of a compared split tab ("Panelleri karşılaştır").
 pub(crate) mod compare;
+mod disk_map;
 // (a phone's folder read again by a merge, not from nothing)
 mod shell_merge;
 
@@ -3121,6 +3122,7 @@ pub struct FolderView {
     _bin_sub: Option<Subscription>,
     /// The disk usage page of this tab (kept while the tab stays on that folder).
     disk_usage: Option<Entity<crate::disk_usage::DiskUsageView>>,
+    disk_map: Option<disk_map::DiskMap>,
     /// HyperDownload's page, while this view shows it.
     pub(crate) downloads: Option<Entity<crate::downloads_view::DownloadsView>>,
     /// Git status of the repository containing this folder (if any).
@@ -3688,6 +3690,7 @@ impl FolderView {
             recycle: None,
             _bin_sub: None,
             disk_usage: None,
+            disk_map: None,
             downloads: None,
             git: None,
             git_commits: None,
@@ -4386,6 +4389,7 @@ impl FolderView {
                     .when(go_on && vi + 1 == self.visible.len(), |d| d.child(stripes_below(&p, vi % 2 == 1, 0.)))
                     // the "Recent changes heatmap" (Sort and group menu), as in Details
                     .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
+                    .when(!selected && self.map_highlights(vi), |d| d.bg(if alternating { p.stripe_hover() } else { p.hover }))
                     .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
                     .child(div().flex_shrink_0().relative().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                         faded(picture, dim, row_icons.side),
@@ -4812,6 +4816,7 @@ impl FolderView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_disk_map();
         // A phone's folder (any shell folder that is listed): read again in the background and merged, the list and its pictures
         // staying on the screen; asks close together are one reading (see `shell_merge`). Read from nothing, every picture was
         // asked of the phone again after deleting one photo.
@@ -4848,7 +4853,12 @@ impl FolderView {
             dv.update(cx, |d, cx| d.rescan(cx));
         }
         // folders whose size was asked for are measured again, not forgotten
-        let measured: Vec<PathBuf> = self.folder_sizes.keys().cloned().collect();
+        // The open map already measures the whole folder on F5.
+        let measured: Vec<PathBuf> = if self.disk_map_open() && self.can_show_disk_map(cx) {
+            Vec::new()
+        } else {
+            self.folder_sizes.keys().cloned().collect()
+        };
         // (issue 3908: F5 in a plain folder lists it again through the soft swap the watcher uses, so the
         // selection, the cursor and the scroll place stay where they were. The hard load clears all three
         // and sends the list back to the top, and the keyboard focus went with them)
@@ -5219,6 +5229,7 @@ impl FolderView {
     /// it was left out here, as a paste read it again itself, but a drop did not, and what it brought stayed unlisted until F5
     /// (issue 3412). The side columns of the columns layout have no watcher at all.
     pub(crate) fn reread_touched(&mut self, touched: &rf_core::touched::Touched, cx: &mut Context<Self>) {
+        self.map_touched(touched, cx);
         // Results from many folders (search, a tag, a library) have no watcher and are never read again: a file deleted or moved away
         // from them stayed listed until F5, and a second delete said "The system cannot find the file" (issues 1756, 1722). The items
         // in the folders this operation changed are looked at on the disk, off this thread, and the ones that are gone leave the list.
@@ -9757,6 +9768,7 @@ impl FolderView {
             })
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
             .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
+            .when(!selected && self.map_highlights(vi), |d| d.bg(hover))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
             .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
             .on_mouse_down(
@@ -10020,6 +10032,7 @@ impl FolderView {
 
     /// Loads supported file metadata after a brief hover and feeds the item hover card popup; a folder is measured once its card opens (`hover_card_opened`).
     fn item_hover(&mut self, vi: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.map_hover(vi, on, cx);
         self.menu_prefetch_hover(vi, on, cx);
         if !on {
             self.sync_row_left(vi);
@@ -13983,6 +13996,7 @@ impl FolderView {
                 .when(go_on && r + 1 == total, |d| d.child(stripes_below(&p, vi % 2 == 1, 0.)))
                 // the "Recent changes heatmap" (Sort and group menu): over the stripe, under the hover
                 .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
+                .when(!selected && self.map_highlights(vi), |d| d.bg(if alternating { p.stripe_hover() } else { p.hover }))
                 .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
                 // the keyboard cursor during a Ctrl+arrow walk: an inner accent ring laid over the row, so it never shifts the row's
                 // content or pill (issue 276), and a stronger accent wash on a selected row (see `focus_ring`)
@@ -18420,6 +18434,7 @@ impl Render for FolderView {
             }
             _ => self.render_details(&p, window, cx),
         };
+        let content = self.with_disk_map(content, &p, cx);
         div()
             .id("folder-view")
             .key_context(FOLDER_CTX)
