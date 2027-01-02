@@ -10889,9 +10889,21 @@ impl Workspace {
             let open = in_folder && layout_now.0 == mode && (mode != ViewMode::Grid || layout_now.1 == style);
             extra(key).then(|| toggle(id, icon, name, "", open, in_folder, look(key), cx, run).flex_shrink_0().into_any_element())
         };
-        // The left group, in the saved order ("sep" a line; `toolbar_layout`). Each button as it always was, with the look the user
-        // chose for it; a button that is off gives nothing, and the lines next to it are tidied away.
-        let order = crate::toolbar_layout::order(&cx.global::<crate::settings::Settings>().toolbar_order, windows_theme);
+        // The buttons in the saved order ("sep" a line; `toolbar_layout`). Each as it always was, with the look the user chose for it; a
+        // button that is off gives nothing, and the lines next to it are tidied away.
+        let mut order = crate::toolbar_layout::bar_order(cx.global::<crate::settings::Settings>());
+        if pane.is_some() {
+            // (a pane's own bar has room for so many of those with no row in the "…" menu; the last ones are left out)
+            let mut room = crate::toolbar_layout::right_buttons_that_fit(bar_w, windows_theme);
+            order.retain(|k| {
+                if !crate::toolbar_layout::stays_on_bar(k, windows_theme) || !on(k) {
+                    return true;
+                }
+                let fits = room > 0;
+                room = room.saturating_sub(1);
+                fits
+            });
+        }
         let some_left_out = self.commands_left_out[slot] > 0;
         // (each with its name, and with its row in the "…" menu if it is a plain command)
         type Slot = Option<(String, AnyElement, Option<Item>)>;
@@ -11069,7 +11081,6 @@ impl Workspace {
                     let slot = usize::from(this.panes_have_toolbar(cx) && this.tabs[this.active].right_active);
                     crate::ctx_menu::BarMenu::More(this.commands_no_room[slot].clone())
                 }).into_any_element()),
-                // (in the Explorer look only: in the other one they stand in the right group)
                 "sort" => on("sort").then(|| drop("cb-sort", L::ArrowUpDown, sort_label, "Sırala ve gruplandır", can_organize, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
                 "view" => on("view").then(|| {
                     drop("cb-view", L::LayoutGrid, view_label, "Görünüm", true, look("view"), cx, move |this, cx| crate::ctx_menu::BarMenu::View {
@@ -11079,10 +11090,46 @@ impl Workspace {
                         shelf: this.is_shelf_open(),
                     }).into_any_element()
                 }),
+                "filter" => on("filter").then(|| {
+                    toggle("cb-filter", L::ListFilter, t!("Filtrele"), "", filter_on, can_filter, crate::toolbar_layout::Look::Icon, cx, Self::toggle_filter_bar)
+                        .flex_shrink_0()
+                        .into_any_element()
+                }),
+                "preview" => on("preview").then(|| {
+                    toggle("cb-preview", L::PanelRight, t!("Önizleme bölmesi  (Alt+P)"), "Alt+P", preview_open, true,
+                        crate::toolbar_layout::Look::Icon, cx, |this, _, cx| this.toggle_preview(cx))
+                        .flex_shrink_0()
+                        .into_any_element()
+                }),
+                // (it can be hidden like the other buttons: in the Photos layout every list is in groups, issue 4637)
+                "groups" => (has_groups && on("groups")).then(|| {
+                    let tip = if all_folded { t!("Tüm grupları genişlet") } else { t!("Tüm grupları daralt") };
+                    div()
+                        .id("cb-groups")
+                        .role(Role::Button)
+                        .aria_label(tip)
+                        .h(px(theme::command_button_px()))
+                        .w(px(36.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::RADIUS_SM)
+                        .hover(|s| s.bg(p.hover))
+                        .tooltip(move |_, cx| crate::preview::clear_of_preview(rf_ui::tooltip::text(crate::keymap_editor::current_tip(&format!("{tip}  (Ctrl+Shift+G)"), "Ctrl+Shift+G", cx), cx), cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let tab = this.active_tab().clone();
+                            tab.update(cx, |v, cx| v.toggle_all_groups(cx));
+                        }))
+                        .child(Icon::new(if all_folded { L::ChevronsUpDown } else { L::ChevronsDownUp }).size(icon::MD))
+                        .into_any_element()
+                }),
                 _ => None,
             };
             if let Some(el) = el {
-                slots.push(Some((name.clone(), el, as_row.take())));
+                // (Filter and the preview pane's button keep their place: they have no row in the "…" menu)
+                let row = as_row.take().filter(|_| !matches!(name.as_str(), "filter" | "preview"));
+                slots.push(Some((name.clone(), el, row)));
             }
         }
         // What the bar has no room for goes into the "…" menu, the last commands first, as Explorer's bar does it: every button kept
@@ -11100,7 +11147,7 @@ impl Workspace {
         let (places_left, places_right) = (places(&slots), places(&slots_right));
         let commands = slots.iter().chain(&slots_right).flatten().filter(|(_, _, row)| row.is_some()).count();
         let (mut keep, mut no_room) = (commands.saturating_sub(self.commands_left_out[slot]), Vec::new());
-        let mut drawn = |slots: Vec<Slot>| -> Vec<AnyElement> {
+        let mut drawn = |slots: Vec<Slot>, right: bool| -> Vec<AnyElement> {
             let mut shown = Vec::with_capacity(slots.len());
             for slot in slots {
                 let Some((name, el, row)) = slot else {
@@ -11118,10 +11165,10 @@ impl Workspace {
                 let measure = canvas(move |b, _, _| { widths.borrow_mut().insert(name, f32::from(b.size.width)); }, |_, _, _, _| {});
                 shown.push(Some(div().flex_shrink_0().child(el).child(measure.absolute().top_0().left_0().size_full()).into_any_element()));
             }
-            crate::toolbar_layout::tidy(shown).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect()
+            crate::toolbar_layout::tidy(shown, right).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect()
         };
-        let left_group = drawn(slots);
-        let moved_right = drawn(slots_right);
+        let left_side = drawn(slots, false);
+        let right_side = drawn(slots_right, true);
         self.commands_no_room[slot] = no_room;
         // the free room: the empty middle and the user's own commands, a strip that scrolls and gives way first; and the bar's end
         let free = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
@@ -11152,7 +11199,7 @@ impl Workspace {
                     let (line, gap, pad) = (1. + rem / 2., rem / 8., if windows_theme { rem / 4. } else { rem / 2. });
                     let used = f32::from(if gpui::layout_rtl() { bar.right() - end.get().left() } else { end.get().right() - bar.left() });
                     let on_right = right.iter().filter(|p| matches!(p, Place::Command(_))).count();
-                    let these = places_width(&left, now.saturating_sub(on_right), line, gap) + places_width(&right, now.min(on_right), line, gap);
+                    let these = places_width(&left, false, now.saturating_sub(on_right), line, gap) + places_width(&right, true, now.min(on_right), line, gap);
                     let room = f32::from(bar.size.width) - pad - (used - f32::from(free.get()) - these);
                     let out = commands_left_out(&left, &right, room, now, line, gap);
                     if out != now {
@@ -11216,8 +11263,8 @@ impl Workspace {
             .when(self.picker.is_none(), |d| {
                 d.on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.bookmarks_bar_menu(None, ev.position, window, cx)))
             })
-            // the left group, in the order the user put it (Settings > Appearance > Toolbar buttons; issues 373, 248), with their lines
-            .children(left_group)
+            // the left side, in the order the user put it (Settings > Appearance > Toolbar buttons; issues 373, 248), with its lines
+            .children(left_side)
             .children(measure_all)
             .children((!inline_commands.is_empty() || !menu_commands.is_empty()).then(sep))
             .when(!inline_commands.is_empty(), |d| {
@@ -11284,67 +11331,7 @@ impl Workspace {
                 )
             })
             .child(div().flex_1().child(adds_room(&free)))
-            .children(moved_right)
-            // (it can be hidden like the other buttons: in the Photos layout every list is in groups, issue 4637)
-            .when(has_groups && on("groups"), |d| {
-                let tip = if all_folded { t!("Tüm grupları genişlet") } else { t!("Tüm grupları daralt") };
-                d.child(
-                    div()
-                        .id("cb-groups")
-                        .role(Role::Button)
-                        .aria_label(tip)
-                        .h(px(theme::command_button_px()))
-                        .w(px(36.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::RADIUS_SM)
-                        .hover(|s| s.bg(p.hover))
-                        .tooltip(move |_, cx| crate::preview::clear_of_preview(rf_ui::tooltip::text(crate::keymap_editor::current_tip(&format!("{tip}  (Ctrl+Shift+G)"), "Ctrl+Shift+G", cx), cx), cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let tab = this.active_tab().clone();
-                            tab.update(cx, |v, cx| v.toggle_all_groups(cx));
-                        }))
-                        .child(Icon::new(if all_folded { L::ChevronsUpDown } else { L::ChevronsDownUp }).size(icon::MD)),
-                )
-            })
-            .children({
-                // the right group in the user's order (issue 405); Sort and View stand in the left group of the Explorer look
-                let mut order = crate::toolbar_layout::right_order(&cx.global::<crate::settings::Settings>().toolbar_right_order, windows_theme);
-                if pane.is_some() {
-                    order.retain(|k| on(k));
-                    order.truncate(crate::toolbar_layout::right_buttons_that_fit(bar_w, windows_theme));
-                }
-                let mut els: Vec<AnyElement> = Vec::new();
-                for key in order {
-                    let el: Option<AnyElement> = match key.as_str() {
-                        "filter" => on("filter").then(|| {
-                            toggle("cb-filter", L::ListFilter, t!("Filtrele"), "", filter_on, can_filter, crate::toolbar_layout::Look::Icon, cx, Self::toggle_filter_bar)
-                                .flex_shrink_0()
-                                .into_any_element()
-                        }),
-                        "sort" => (!windows_theme && on("sort")).then(|| drop("cb-sort", L::ArrowUpDown, None, "Sırala ve gruplandır", can_organize, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
-                        "view" => (!windows_theme && on("view")).then(|| {
-                            drop("cb-view", L::LayoutGrid, None, "Görünüm", true, look("view"), cx, move |this, cx| crate::ctx_menu::BarMenu::View {
-                                workspace: cx.entity().downgrade(),
-                                dual: this.is_dual_pane(),
-                                can_split: this.can_toggle_dual_pane(cx),
-                                shelf: this.is_shelf_open(),
-                            }).into_any_element()
-                        }),
-                        // (the line before it stays with it, wherever it stands)
-                        "preview" => on("preview").then(|| {
-                            let button = toggle("cb-preview", L::PanelRight, t!("Önizleme bölmesi  (Alt+P)"), "Alt+P", preview_open, true,
-                                crate::toolbar_layout::Look::Icon, cx, |this, _, cx| this.toggle_preview(cx));
-                            h_flex().flex_shrink_0().child(sep()).child(button).into_any_element()
-                        }),
-                        _ => None,
-                    };
-                    els.extend(el);
-                }
-                els
-            })
+            .children(right_side)
             // (drawn over the bar's gap before it, so the buttons stand where they stood)
             .child(div().w_0().ml(rems(-0.125)).flex_shrink_0().child(canvas(move |b, _, _| end.set(b), |_, _, _, _| {}).size_full()))
             .child(fit)
