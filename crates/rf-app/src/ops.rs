@@ -1501,7 +1501,9 @@ impl FolderView {
 
     /// "New folder" on a device: its name is asked, then the shell's engine makes it and the list is read again.
     fn ask_device_folder(&mut self, parsing: String, window: &mut Window, cx: &mut Context<Self>) {
-        let taken: Vec<String> = self.entries.iter().map(|e| e.name.to_lowercase()).collect();
+        // (the names themselves, shared: lowercasing every one of them to check the one typed name
+        // cost more than the check, in a folder with many entries)
+        let taken: Vec<std::sync::Arc<str>> = self.entries.iter().map(|e| e.name.clone()).collect();
         let me = cx.entity().downgrade();
         crate::prompt::show(
             t!("Yeni klasör"),
@@ -1511,7 +1513,7 @@ impl FolderView {
                 crate::prompt::Button::new(t!("Oluştur"), crate::prompt::Kind::Primary, move |typed, _, cx| {
                     let name = typed.unwrap_or_default().trim().to_string();
                     rf_core::rename::validate(&name).map_err(|e| e.to_string())?;
-                    if taken.contains(&name.to_lowercase()) {
+                    if taken.iter().any(|t| t.eq_ignore_ascii_case(&name) || ((!t.is_ascii() || !name.is_ascii()) && t.to_lowercase() == name.to_lowercase())) {
                         return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
                     }
                     let (parsing, made, me) = (parsing.clone(), name.clone(), me.clone());
@@ -1549,7 +1551,7 @@ impl FolderView {
         let open_rename = crate::settings::starts_rename_after_create(&cx.global::<crate::settings::Settings>());
         // inside an archive: a folder entry, or an empty text file added to it
         if let Some((archive, inner)) = crate::archive_view::split(&dir) {
-            let taken: Vec<String> = self.entries.iter().map(|e| e.name.to_string()).collect();
+            let taken: Vec<&str> = self.entries.iter().map(|e| &*e.name).collect();
             let inner = inner.to_string_lossy().replace('\\', "/").trim_matches('/').to_string();
             if folder {
                 let name = crate::archive_view::unique_name(t!("Yeni klasör"), "", &taken);
@@ -1569,7 +1571,19 @@ impl FolderView {
         let name = if folder { t!("Yeni klasör") } else { t!("Yeni metin belgesi") }.to_string();
         // on an FTP server: the server makes the folder, an empty file is uploaded (issue 223); then the rename box, as anywhere
         if rf_win::ftp::is_remote(&dir) {
-            let taken: Vec<String> = self.entries.iter().map(|e| e.name.to_lowercase()).collect();
+            // Only names that could be the plain or a numbered candidate are lowercased into the set.
+            let name_lower = name.to_lowercase();
+            let taken: std::collections::HashSet<String> = self
+                .entries
+                .iter()
+                .map(|e| &*e.name)
+                .filter(|t| {
+                    t.len() >= name.len()
+                        && (t.get(..name.len()).is_some_and(|head| head.eq_ignore_ascii_case(&name))
+                            || (!t.is_ascii() && t.to_lowercase().starts_with(&name_lower)))
+                })
+                .map(|t| t.to_lowercase())
+                .collect();
             let ext = if folder { "" } else { ".txt" };
             let mut pick = format!("{name}{ext}");
             let mut n = 2;

@@ -578,8 +578,19 @@ pub fn mkdir_inside(cx: &mut gpui::App, archive: PathBuf, inner_dir: String, nam
 }
 
 /// `name`, `name (2)`, … — the first one not among `taken` (case-insensitive).
-pub fn unique_name(base: &str, ext: &str, taken: &[String]) -> String {
-    let lower: Vec<String> = taken.iter().map(|t| t.to_lowercase()).collect();
+pub fn unique_name<'a>(base: &str, ext: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    // Only names that could be the plain or a numbered candidate are lowercased into the set:
+    // a huge archive listing is not lowercased whole to pick one new name.
+    let base_lower = base.to_lowercase();
+    let lower: std::collections::HashSet<String> = taken
+        .into_iter()
+        .filter(|t| {
+            t.len() >= base.len()
+                && (t.get(..base.len()).is_some_and(|head| head.eq_ignore_ascii_case(base))
+                    || (!t.is_ascii() && t.to_lowercase().starts_with(&base_lower)))
+        })
+        .map(|t| t.to_lowercase())
+        .collect();
     let mut n = 1;
     loop {
         let cand = if n == 1 { format!("{base}{ext}") } else { format!("{base} ({n}){ext}") };
