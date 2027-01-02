@@ -156,8 +156,11 @@ mod linux {
                 Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), open(None)),
                 Item::action(t!("Yeni sekmede aç"), MenuIcon::Lucide(L::SquarePlus), open(Some(FolderEvent::OpenInNewTab))),
                 Item::action(t!("Yeni pencerede aç"), MenuIcon::Lucide(L::AppWindow), open(Some(FolderEvent::OpenInNewWindow))),
-                Item::Separator,
             ];
+            if self.other_pane(self.active_tab()).is_some() {
+                items.push(Item::action(t!("Diğer panelde aç"), MenuIcon::Lucide(L::Columns2), open(Some(FolderEvent::OpenInOtherPane))));
+            }
+            items.push(Item::Separator);
             // (a group's row can hold an address that is no pin)
             if pin_of(&self.current_pins(cx), &path).is_some() {
                 items.push(Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), with(|ws, p, _, cx| ws.set_pinned(p, false, cx))));
