@@ -6076,6 +6076,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
+        L::Images,
+        t!("Kare dizilerini kendiliğinden oynat"),
+        Some(t!("Önizleme panelinde numaralı karelerden biri (kare.0001.png, kare.0002.png…) seçilince dizinin tamamı film gibi oynar")),
+        sw("preview-autoplay-sequences", p, s.preview_autoplay_sequences, |s, v| s.preview_autoplay_sequences = v),
+    )));
+    v.push((ag(AppearanceGroup::Preview), card(
+        p,
         L::Volume2,
         t!("Ses dosyaları kendiliğinden oynasın"),
         Some(t!("Önizleme panelinde seçilen ses dosyaları kendiliğinden oynamaya başlar")),
@@ -9321,7 +9328,7 @@ fn look_starts_with_windows(on: bool) {
 
 /// DirectLook (Hızlı Bakış, ayrı program) ayarları.
 fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    use crate::settings::{LookBackdrop, LookImageTheme};
+    use crate::settings::{LookBackdrop, LookImageTheme, LookSequenceOpen};
     // DirectLook da yazabilir: sayfa her açılışta dosyadan okunur
     let l = LookSettings::load();
     let enabled = s.directlook_enabled;
@@ -9484,6 +9491,23 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )),
         dl(card(p, L::FileText, t!("PDF kenarlığını gizle"), None, lsw("look-pdf-borderless", p, l.look_pdf_borderless, |s, v| s.look_pdf_borderless = v))),
         dl(card(p, L::RotateCw, t!("Videoları döngüde oynat"), None, lsw("look-loop", p, l.look_loop, |s, v| s.look_loop = v))),
+        dl(card(
+            p,
+            L::Images,
+            t!("Bir kare dizisinin karesi açılınca"),
+            Some(t!("Numaralı kareler (kare.0001.png…) film gibi oynar. Numarası dört haneden kısa olanlar (Slide1.png) oynat düğmesini bekler; EXR, DPX, HDR ve TGA beklemez")),
+            ldropdown(
+                "look-sequence-open",
+                p,
+                l.look_sequence_open,
+                vec![
+                    (LookSequenceOpen::Show, t!("O kareyi göster").into()),
+                    (LookSequenceOpen::Play, t!("O kareden oynat").into()),
+                    (LookSequenceOpen::PlayFromStart, t!("Baştan oynat").into()),
+                ],
+                |s, v| s.look_sequence_open = v,
+            ),
+        )),
         dl(card(p, L::VolumeX, t!("Videoları sessiz başlat"), Some(t!("Önizlemede video seçildiğinde ses kapalı başlar; oynatma denetiminden açabilirsiniz")), lsw("look-muted", p, l.look_muted, |s, v| s.look_muted = v))),
         dl(card(p, L::List, t!("Metinde satır numaraları"), Some(t!("Önizlemede Alt+L")), lsw("look-lines", p, l.look_text_line_numbers, |s, v| s.look_text_line_numbers = v))),
         dl(card(p, L::TextAlignJustify, t!("Metinde sözcük kaydırma"), Some(t!("Önizlemede Alt+Z")), lsw("look-wrap", p, l.look_text_wrap, |s, v| s.look_text_wrap = v))),
