@@ -240,6 +240,21 @@ impl Session {
         Ok(names)
     }
 
+    /// What one listing of a cloud folder says about each item in it, by upper-case name:
+    /// the same answers [`Self::inspect`] asks for one at a time, in one question.
+    fn listed(&self, folder: &CloudPath) -> Result<HashMap<String, Info>> {
+        current(self.client.generation).map_err(message)?;
+        let data = self.client.post(Request::List(folder), REQUEST).map_err(message)?;
+        Ok(decode_list(&data)
+            .map_err(message)?
+            .into_iter()
+            .map(|e| {
+                let time = (e.modified_ms > 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_millis(e.modified_ms as u64));
+                (e.name.to_uppercase(), Info { dir: e.is_dir(), size: (!e.is_dir()).then_some(e.size), time })
+            })
+            .collect())
+    }
+
     fn inspect(&self, item: &Endpoint) -> Result<Option<Info>> {
         match item {
             Endpoint::Local(p) => match std::fs::symlink_metadata(p) {
@@ -327,6 +342,30 @@ fn local_tree_size(root: &Path, tracker: &Tracker) -> Result<Option<u64>> {
 
 fn plan(session: &Session, kind: Transfer, sources: Vec<Endpoint>, dest: &Endpoint, tracker: &Tracker) -> Result<Option<Vec<Job>>> {
     let mut names = session.names(dest)?;
+    // Sources picked from one cloud folder are asked about together: one listing of their
+    // folder answers for all of them, where each was a stat question of its own. Only when
+    // enough share a folder to be worth listing it; a source the listing does not name is
+    // asked about on its own, as before.
+    let mut parents: HashMap<PathBuf, usize> = HashMap::new();
+    for src in &sources {
+        if let Endpoint::Cloud(p) = src {
+            if let Some(parent) = p.parent() {
+                *parents.entry(parent.address()).or_default() += 1;
+            }
+        }
+    }
+    let mut listed: HashMap<PathBuf, HashMap<String, Info>> = HashMap::new();
+    for src in &sources {
+        if let Endpoint::Cloud(p) = src {
+            if let Some(parent) = p.parent() {
+                let at = parent.address();
+                if parents.get(&at).is_some_and(|n| *n >= 8) && !listed.contains_key(&at) {
+                    if tracker.cancel.load(Ordering::Relaxed) { return Ok(None); }
+                    listed.insert(at, session.listed(&parent)?);
+                }
+            }
+        }
+    }
     let mut jobs = Vec::new();
     let mut conflicts = Vec::new();
     let mut indices = Vec::new();
@@ -337,7 +376,14 @@ fn plan(session: &Session, kind: Transfer, sources: Vec<Endpoint>, dest: &Endpoi
         let key = name.to_uppercase();
         if !incoming.insert(key.clone()) || src.contains(dest) { return Err(unsafe_path()); }
         let mut dst = dest.child(name)?;
-        let info = session.inspect(&src)?.ok_or_else(|| message(CloudError::Missing))?;
+        let from_listing = match &src {
+            Endpoint::Cloud(p) => p.parent().and_then(|parent| listed.get(&parent.address())).and_then(|m| m.get(&key)).copied(),
+            Endpoint::Local(_) => None,
+        };
+        let info = match from_listing {
+            Some(info) => info,
+            None => session.inspect(&src)?.ok_or_else(|| message(CloudError::Missing))?,
+        };
         if let Some(existing) = names.get(&key) {
             dst = dest.child(existing)?;
             if src.contains(&dst) {
