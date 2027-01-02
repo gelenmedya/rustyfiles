@@ -370,7 +370,8 @@ fn locale_blob(i: usize) -> Option<&'static [u8]> {
 /// `\u{1}` for one it does not have. A corrupt one returns empty (and falls back to English).
 fn unpack(code: &str, packed: &[u8]) -> LocaleTable {
     use std::io::Read as _;
-    let mut text = String::new();
+    // (a language unpacks to about four times its packed size: room for it at once, not grown by copying)
+    let mut text = String::with_capacity(packed.len() * 4);
     if let Err(e) = flate2::read::DeflateDecoder::new(packed).read_to_string(&mut text) {
         log::warn!("i18n: {code} could not be unpacked: {e}");
         return LocaleTable::empty();
