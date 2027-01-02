@@ -94,6 +94,9 @@ struct Side {
     text: String,
     lines: Vec<Range<usize>>,
     encoding: &'static str,
+    /// The file as read, kept only until the two sides are known identical or not: comparing
+    /// these is exact, where reading both files again to compare them was the old way.
+    bytes: Vec<u8>,
 }
 
 impl Side {
@@ -108,7 +111,7 @@ impl Side {
                 start..start + l.len()
             })
             .collect();
-        Ok(Side { text, lines, encoding })
+        Ok(Side { text, lines, encoding, bytes })
     }
 
     fn all(&self) -> Vec<&str> {
@@ -477,23 +480,18 @@ fn failed(e: impl std::fmt::Display) -> Loaded {
 }
 
 fn load_text(left: &Path, right: &Path, cancelled: &AtomicBool) -> Option<Loaded> {
-    let (l, r) = match (Side::read(left), Side::read(right)) {
+    let (mut l, mut r) = match (Side::read(left), Side::read(right)) {
         (Ok(l), Ok(r)) => (l, r),
         (Err(e), _) | (_, Err(e)) => return Some(failed(e)),
     };
     let diff = filediff::diff_lines(&l.all(), &r.all(), &|| cancelled.load(Ordering::Relaxed))?;
-    let identical = diff.is_same() && same_bytes(left, right, cancelled).unwrap_or(false);
+    let identical = diff.is_same() && l.bytes == r.bytes;
+    // the raw bytes have done their work; the text is what stays
+    l.bytes = Vec::new();
+    r.bytes = Vec::new();
     let width = |s: &Side| s.lines.iter().map(|r| s.text[r.clone()].chars().count()).max().unwrap_or(0);
     let cols = width(&l).max(width(&r)).min(LINE_CUT);
     Some(Loaded::Text(Box::new(Texts { left: l, right: r, diff, identical, cols })))
-}
-
-fn same_bytes(left: &Path, right: &Path, cancelled: &AtomicBool) -> std::io::Result<bool> {
-    if std::fs::metadata(left)?.len() != std::fs::metadata(right)?.len() {
-        return Ok(false);
-    }
-    let first = filediff::first_difference(&mut File::open(left)?, &mut File::open(right)?, &|| cancelled.load(Ordering::Relaxed))?;
-    Ok(first.is_none())
 }
 
 type ByteWindow = (u64, Vec<u8>, Vec<u8>, u64);
