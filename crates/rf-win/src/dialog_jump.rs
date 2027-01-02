@@ -15,7 +15,7 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -185,8 +185,11 @@ fn is_file_dialog(h: HWND) -> bool {
 }
 
 /// Whether rustyfiles itself opened it (Settings ask for a file here and there, DirectLook saves a picture from a process of its own): it
-/// starts where it was told to.
+/// starts where it was told to. Not the practice window of a tour: that one stands for another program's.
 fn is_ours(h: isize) -> bool {
+    if crate::practice_save::owns(h) {
+        return false;
+    }
     let theirs = crate::shellhost::mode::owner_of(h);
     // (the path alone would miss this process where it was started through a linked folder)
     theirs.own_process || theirs.path.zip(std::env::current_exe().ok()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b.to_string_lossy()))
@@ -209,6 +212,8 @@ pub enum Why {
     Opened(Opened),
     /// The user is in it: from here on it is the one used last ([`used_last`]).
     Used,
+    /// Another program holds the keys: they do nothing here.
+    KeysTaken,
 }
 
 type Handler = Box<dyn Fn(isize, Why) + Send>;
@@ -217,6 +222,18 @@ static ON_JUMP: Mutex<Option<Handler>> = Mutex::new(None);
 static FRONT: AtomicIsize = AtomicIsize::new(0);
 /// The Open / Save window that was in front last, whatever is in front now (0: none yet).
 static USED: AtomicIsize = AtomicIsize::new(0);
+/// Only the practice window is meant (`practice_save`): a tour runs, and the user has not turned this on.
+static ONLY_PRACTICE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a window is one to look after: `only_practice` is [`ONLY_PRACTICE`], `practice` whether it is that window. Pure.
+fn meant(only_practice: bool, practice: impl FnOnce() -> bool) -> bool {
+    !only_practice || practice()
+}
+
+/// Whether the keys are held while `front` is in front, and it may go by itself or along.
+fn looked_after(front: isize) -> bool {
+    front != 0 && meant(ONLY_PRACTICE.load(Ordering::Acquire), || crate::practice_save::owns(front)) && is_file_dialog(HWND(front as *mut _))
+}
 
 /// Called with an Open / Save window and [`Why`], on the watch's thread.
 pub fn set_handler(f: impl Fn(isize, Why) + Send + 'static) {
@@ -510,11 +527,14 @@ fn run(mods: HOT_KEY_MODIFIERS, vk: u32) {
                 // (also while its files are still missing: the user sees it, and may be about to type)
                 seen().shown(front, Instant::now());
                 looks += 1;
-                let found = front != 0 && is_file_dialog(HWND(front as *mut _));
+                let found = looked_after(front);
                 if found && !held && !taken {
                     // (another program may hold the keys: then they stay its own)
                     held = RegisterHotKey(None, ID, mods | MOD_NOREPEAT, vk).is_ok();
                     taken = !held;
+                    if taken {
+                        tell(front, Why::KeysTaken);
+                    }
                     if taken && !told {
                         told = true;
                         log::warn!("Windows' Open / Save windows: another program holds the keys");
@@ -561,11 +581,12 @@ impl Drop for Watch {
 }
 
 /// `keys` (as [`crate::hotkey::parse`] reads them) work in Windows' Open / Save windows from now on; `None` ends that. False: the keys
-/// are no shortcut, or Windows refused.
-pub fn set(keys: Option<&str>) -> bool {
+/// are no shortcut, or Windows refused. `only_practice`: in the practice window of a tour alone, every other window keeps its keys.
+pub fn set(keys: Option<&str>, only_practice: bool) -> bool {
     static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
     let mut w = WATCH.lock().unwrap_or_else(|p| p.into_inner());
     *w = None;
+    ONLY_PRACTICE.store(only_practice, Ordering::Release);
     let Some(keys) = keys else {
         USED.store(0, Ordering::Release);
         return true;
@@ -1150,6 +1171,12 @@ mod tests {
         let ms = Duration::from_millis;
         assert!(!Along::late(ms(999), true) && Along::late(ms(1000), true));
         assert!(!Along::late(ms(9_999), false) && Along::late(ms(10_000), false), "behind, there is time");
+    }
+
+    #[test]
+    fn a_tour_takes_the_keys_from_no_other_window() {
+        assert!(meant(false, || false) && meant(false, || true), "turned on: every window");
+        assert!(meant(true, || true) && !meant(true, || false), "only the practice window");
     }
 
     #[test]

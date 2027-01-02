@@ -102,8 +102,12 @@ impl QuickSearch {
         if self.generation != self.items_generation || self.dragging {
             return;
         }
-        let Some(item) = self.items.get(ix) else { return };
+        if ix >= self.items.len() {
+            return;
+        }
         self.selected = ix;
+        self.show_in_folder(cx);
+        let Some(item) = self.items.get(ix) else { return };
         // The list's children include section headings. Its painted bounds
         // include the scroll offset, even when the keyboard moved the row.
         let Some(bounds) = self.scroll.bounds_for_item(child) else { return };

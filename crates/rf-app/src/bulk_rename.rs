@@ -591,8 +591,9 @@ fn targets_first(moves: Vec<rename::Step>, orig: &std::collections::HashMap<Stri
     order.into_iter().filter_map(|k| moves[k].take()).collect()
 }
 
-fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
-    rf_ui::a11y::checkbox(h_flex().id(id), label, on)
+pub(crate) fn checkbox(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Palette) -> Stateful<Div> {
+    let label = label.into();
+    rf_ui::a11y::checkbox(h_flex().id(id), label.clone(), on)
         .gap_2()
         .items_center()
         .cursor_pointer()

@@ -2210,6 +2210,9 @@ pub struct Settings {
     /// searches"): the folder is filtered live by the letters and Enter searches its subfolders too, as the search box always does.
     /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
+    /// Typing in a folder's list opens HyperSearch with the letters (discussion 1224: as Listary does in Explorer). Wins over the two
+    /// above; needs `quick_search`.
+    pub type_to_hypersearch: bool,
     /// Ctrl+double-click on a folder opens it in a new tab, as a middle click does (discussion 3256). Off by default: Ctrl+double-
     /// click keeps doing what it did, as in Explorer, until someone turns this on.
     pub ctrl_double_new_tab: bool,
@@ -3577,6 +3580,7 @@ impl Default for Settings {
             type_to_filter: false,
             filter_arrow_navigation: false,
             type_to_search: false,
+            type_to_hypersearch: false,
             ctrl_double_new_tab: false,
             ctrl_double_other_pane: false,
             double_click_up: true,

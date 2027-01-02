@@ -13,8 +13,32 @@ use rf_win::dialog_jump::Why;
 
 use crate::settings::Settings;
 
-/// The keys held now (None: none).
-static HELD: Mutex<Option<String>> = Mutex::new(None);
+/// The keys held now (None: none), and whether only in the practice window of the tour (`dialog_tour`).
+static HELD: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// A way for a window to go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// With the keys.
+    Keys,
+    /// By itself, as it opens.
+    Itself,
+    /// Along with the user.
+    Along,
+}
+
+/// Whether a window goes this way: as Settings say, and the practice window (`practice`) as the step of its tour does (`tour`). Pure.
+fn goes(how: How, s: &Settings, practice: bool, tour: bool) -> bool {
+    if practice {
+        return tour;
+    }
+    s.dialog_windows_jump
+        && match how {
+            How::Keys => true,
+            How::Itself => s.dialog_windows_jump_at_start,
+            How::Along => s.dialog_windows_follow,
+        }
+}
 
 /// The keys of the quick jump in rustyfiles' own windows, the user's own ones included. A command without keys keeps Ctrl+G here: this
 /// has a switch of its own. Keys that are a letter with Shift or AltGr are not held where a file's name is typed: Ctrl+G there too.
@@ -22,18 +46,25 @@ pub fn keys(s: &Settings) -> String {
     s.keybindings.keys_of("QuickJump").filter(|k| rf_win::dialog_jump::takes(k)).unwrap_or("ctrl-g").to_string()
 }
 
-/// Settings applied.
+/// Whether the folder open here is compared with the window used last. The practice window from its first step on, although it goes along
+/// only in a later one: nothing wakes the loop in [`init`] when that step comes. Pure.
+fn watched(s: &Settings, practice: bool) -> bool {
+    practice || goes(How::Along, s, false, false)
+}
+
+/// Settings applied, or the tour began or ended.
 pub fn sync(s: &Settings) {
     // (one process holds the keys, the one that has HyperSearch's)
     if !crate::quick_search::hotkey_owner() {
         return;
     }
-    let want = s.dialog_windows_jump.then(|| keys(s));
+    let want = (s.dialog_windows_jump || crate::dialog_tour::runs()).then(|| (keys(s), !s.dialog_windows_jump));
     let mut held = HELD.lock().unwrap();
     if *held == want {
         return;
     }
-    if !rf_win::dialog_jump::set(want.as_deref()) {
+    let (held_keys, only_practice) = want.as_ref().map_or((None, false), |(keys, only)| (Some(keys.as_str()), *only));
+    if !rf_win::dialog_jump::set(held_keys, only_practice) {
         log::warn!("the keys for Windows' Open / Save windows could not be set");
     }
     *held = want;
@@ -63,14 +94,18 @@ pub fn init(cx: &mut App) {
                 Either::Left((told, _)) => told,
                 Either::Right(_) => None,
             };
-            let (at_start, along, folder, in_app) = cx.update(|cx| {
-                let s = cx.global::<Settings>();
-                (s.dialog_windows_jump_at_start, s.dialog_windows_follow, open_folder(cx), cx.active_window().is_some())
-            });
+            let (folder, in_app) = cx.update(|cx| (open_folder(cx), cx.active_window().is_some()));
+            let may = |how: How, dialog: isize| {
+                let practice = rf_win::practice_save::owns(dialog);
+                cx.update(|cx| {
+                    let tour = practice && crate::dialog_tour::goes(how, cx);
+                    goes(how, cx.global::<Settings>(), practice, tour)
+                })
+            };
             match told {
                 Some((dialog, why @ (Why::Keys | Why::Opened(_)))) => {
                     let opened = if let Why::Opened(o) = why { Some(o) } else { None };
-                    if opened.is_some() && !at_start {
+                    if !may(if opened.is_some() { How::Itself } else { How::Keys }, dialog) {
                         continue;
                     }
                     let Some(folder) = folder else {
@@ -81,9 +116,16 @@ pub fn init(cx: &mut App) {
                     take(dialog, folder, opened);
                 }
                 _ => {
-                    let dialog = if along { rf_win::dialog_jump::used_last() } else { None };
+                    if let Some((dialog, Why::KeysTaken)) = told
+                        && rf_win::practice_save::owns(dialog)
+                    {
+                        crate::dialog_tour::tell(crate::dialog_tour::Did::KeysTaken);
+                    }
+                    let dialog = rf_win::dialog_jump::used_last().filter(|d| cx.update(|cx| watched(cx.global::<Settings>(), rf_win::practice_save::owns(*d))));
                     let in_dialog = dialog.is_some_and(rf_win::dialog_jump::is_in_front);
-                    if let Some(folder) = follow.look(dialog.unwrap_or(0), folder, in_app, in_dialog, Instant::now()) {
+                    if let Some(folder) = follow.look(dialog.unwrap_or(0), folder, in_app, in_dialog, Instant::now())
+                        && may(How::Along, follow.dialog)
+                    {
                         take_along(follow.dialog, folder);
                     }
                 }
@@ -99,23 +141,33 @@ fn take(dialog: isize, folder: PathBuf, opened: Option<rf_win::dialog_jump::Open
     ALONG.fetch_add(1, Ordering::AcqRel);
     // (a thread of its own, not one of the few the interface shares: a window that hangs is waited for)
     let took = std::thread::Builder::new().name("rf-dialog-go".into()).spawn(move || {
+        let how = if opened.is_some() { How::Itself } else { How::Keys };
         // (a drive that sleeps gets the time to wake; a server that is gone is given up on. By itself the window goes at once or
         // not at all: a moment later the user may be in it, in a folder of their own choice)
         if !opens(&folder, opened.map_or(Duration::from_secs(5), |o| o.left())) {
             log::info!("Windows' Open / Save window: the open folder does not answer");
-            return;
+            return practised(dialog, how, None);
         }
         if opened.is_none() && !rf_win::dialog_jump::is_in_front(dialog) {
             log::info!("Windows' Open / Save window: another window came to the front meanwhile");
-            return;
+            return practised(dialog, how, None);
         }
-        match rf_win::dialog_jump::go(dialog, &folder, opened) {
+        let went = rf_win::dialog_jump::go(dialog, &folder, opened);
+        match &went {
             Ok(went) => log::info!("Windows' Open / Save window: to the open folder: {went:?}"),
             Err(e) => log::warn!("Windows' Open / Save window could not be taken to the open folder: {e:#}"),
         }
+        practised(dialog, how, went.ok());
     });
     if let Err(e) = took {
         log::warn!("Windows' Open / Save window: {e}");
+    }
+}
+
+/// Tells the tour what became of its window (None: it was not even asked).
+fn practised(dialog: isize, how: How, went: Option<rf_win::dialog_jump::Went>) {
+    if rf_win::practice_save::owns(dialog) {
+        crate::dialog_tour::tell(crate::dialog_tour::Did::Went(how, went == Some(rf_win::dialog_jump::Went::There)));
     }
 }
 
@@ -131,9 +183,14 @@ fn take_along(dialog: isize, folder: PathBuf) {
             log::info!("Windows' Open / Save window: the folder to go along to does not answer");
             return;
         }
-        match along.go(&folder, || ALONG.load(Ordering::Acquire) == this) {
+        let went = along.go(&folder, || ALONG.load(Ordering::Acquire) == this);
+        match &went {
             Ok(went) => log::info!("Windows' Open / Save window: along to the folder: {went:?}"),
             Err(e) => log::warn!("Windows' Open / Save window could not be taken along: {e:#}"),
+        }
+        // (one that is to go elsewhere by now has not stayed)
+        if ALONG.load(Ordering::Acquire) == this {
+            practised(dialog, How::Along, went.ok());
         }
     });
     if let Err(e) = took {
@@ -218,7 +275,7 @@ fn opens(folder: &Path, limit: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Follow, Instant, PathBuf, Settings, keys};
+    use super::{Duration, Follow, How, Instant, PathBuf, Settings, goes, keys, watched};
 
     /// A window that is followed, with the user in rustyfiles (or in the window), told in milliseconds.
     struct Try(Follow, Instant);
@@ -298,6 +355,23 @@ mod tests {
         assert_eq!((t.app(2100, r"C:\left"), t.app(3000, r"C:\left")), (None, None));
         t.0.went(1, std::path::Path::new(r"C:\other"));
         assert_eq!(t.app(3100, r"C:\left"), None, "that was the other window");
+    }
+
+    #[test]
+    fn with_the_switches_off_only_the_practice_window_goes() {
+        const WAYS: [How; 3] = [How::Keys, How::Itself, How::Along];
+        let mut s = Settings::default();
+        for how in WAYS {
+            assert!(!goes(how, &s, false, true), "another program's window, while the tour runs: {how:?}");
+            assert!(goes(how, &s, true, true) && !goes(how, &s, true, false), "its own goes as the step says: {how:?}");
+        }
+        assert!(watched(&s, true) && !watched(&s, false), "looked at before its step to go along, or it would sleep through it");
+        (s.dialog_windows_jump_at_start, s.dialog_windows_follow) = (true, true);
+        assert!(!WAYS.into_iter().any(|how| goes(how, &s, false, true)), "the two need the first one");
+        assert!(!watched(&s, false));
+        s.dialog_windows_jump = true;
+        assert!(WAYS.into_iter().all(|how| goes(how, &s, false, false)));
+        assert!(!goes(How::Itself, &s, true, false), "turned on, and the step shows the keys");
     }
 
     #[test]

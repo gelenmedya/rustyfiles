@@ -2945,7 +2945,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             p,
             L::SquareTerminal,
             t!("Açık klasör için komutlar"),
-            Some(t!("HyperSearch açıldığında önde olan klasör için: bir rustyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
+            Some(t!("HyperSearch açıldığında önde olan klasör için: bir rustyfiles ya da Explorer penceresindeki klasör veya masaüstü. QuickSearch'te, yazdığınız klasör için. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
             Some(sw("qs-commands-on", p, s.quick_search_commands, |s, v| s.quick_search_commands = v)),
             move || crate::quick_search::command_list().into_iter().map(|(word, follows, says)| sub(&pp, format!("{word} {follows}").trim(), Some(says), div().into_any_element())).collect(),
             cx,
@@ -7427,11 +7427,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(section(p, t!("Klasörde yazmak")));
     // what typing in a folder's list does: select (Explorer), filter (issue 106), or the search box (Discord, 2026-11-30)
-    let typing = |s: &Settings| if s.type_to_search { 2 } else if s.type_to_filter && s.filter_arrow_navigation { 3 } else if s.type_to_filter { 1 } else { 0 };
+    // or HyperSearch (discussion 1224), offered while HyperSearch is on
+    let typing = |s: &Settings| if s.type_to_hypersearch && s.quick_search { 4 } else if s.type_to_search { 2 } else if s.type_to_filter && s.filter_arrow_navigation { 3 } else if s.type_to_filter { 1 } else { 0 };
     let typing_label = |n: u8| match n {
         1 => t!("Klasörü süzer"),
         2 => t!("Arama kutusuna yazar"),
         3 => t!("Süzer, oklar sonuçlarda gezer"),
+        4 => t!("QuickSearch'ü açar"),
         _ => t!("Adına atlar"),
     };
     let now = typing(s);
@@ -7443,19 +7445,30 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.")),
         crate::select_box::select_box("type-action", p, typing_label(now), move |cx| {
             let now = typing(cx.global::<Settings>());
-            [0u8, 1, 3, 2]
+            let hyper = cx.global::<Settings>().quick_search;
+            [0u8, 1, 3, 2, 4]
                 .into_iter()
+                .filter(|n| *n != 4 || hyper)
                 .map(|n| {
                     Choice::new(typing_label(n), n == now, move |_, cx| {
                         settings::update(cx, move |s| {
                             s.type_to_filter = n == 1 || n == 3;
                             s.type_to_search = n == 2;
+                            s.type_to_hypersearch = n == 4;
                             s.filter_arrow_navigation = n == 3;
                         })
                     })
                 })
                 .collect()
         }),
+    ));
+    // (offered while it is off too: the tour shows it without turning it on)
+    v.push(card(
+        p,
+        L::Lightbulb,
+        t!("QuickSearch'ü deneyin"),
+        Some(t!("Bir alıştırma klasörü açar ve adım adım gösterir: yazarak bulmak, oklarla seçmek, önizlemek. Dosyalarınıza dokunmaz; sonunda klasör silinir.")),
+        button("quick-tour-start", p, t!("Başlat"), |_, cx| crate::workspace::Workspace::start_tour::<crate::quick_tour::Progress>(cx)),
     ));
     v.push(section(p, t!("Seçim")));
     v.push(card(p, L::MousePointer, t!("Üzerine gelince seç"), None, sw("hover-sel", p, s.select_on_hover, |s, v| s.select_on_hover = v)));
@@ -10259,6 +10272,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     {
         let (keys, at_start, follow) = (crate::keymap_editor::pretty(&crate::dialog_jump::keys(s)), s.dialog_windows_jump_at_start, s.dialog_windows_follow);
         let how_open = ui(cx).open.contains("dialog-windows-how");
+        let tour_keys = keys.clone();
         out.push(toggle_expander(
             "dialog-windows-jump",
             p,
@@ -10300,6 +10314,16 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             },
             cx,
         ));
+        // (offered while it is off too: the tour shows it without turning it on)
+        let tour = card(
+            p,
+            L::Lightbulb,
+            &t!("Bir Kaydet penceresinde {keys} deneyin").replace("{keys}", &tour_keys),
+            Some(t!("Bir alıştırma klasörü ve bir Kaydet penceresi açar, adım adım gösterir. Dosyalarınıza dokunmaz; sonunda klasör silinir.")),
+            button("dialog-tour-start", p, t!("Başlat"), |_, cx| crate::workspace::Workspace::start_tour::<crate::dialog_tour::Progress>(cx)),
+        );
+        // (one process holds the keys, and only there the tour can show them)
+        out.push(if crate::quick_search::hotkey_owner() { tour } else { inert_with_line(p, 50., t!("Kısayollar başka bir rustyfiles'ta: turu oradan başlatın."), tour) });
     }
     // the apps whose Open / Save windows stay Windows' own (added with the dialog's own button, issue 371), in a card of their own
     // that opens: one card per program made the page long (the reporter: "a sub-section ... to keep the menu clean"). A program can
