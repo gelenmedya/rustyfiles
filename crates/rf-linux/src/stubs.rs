@@ -788,6 +788,8 @@ pub mod hotkey {
     pub fn set(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
     pub fn set_second_handler(_f: impl Fn() + Send + 'static) {}
     pub fn set_second(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
+    pub fn set_fourth_handler(_f: impl Fn() + Send + 'static) {}
+    pub fn set_fourth(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
 }
 
 pub mod inputlang {

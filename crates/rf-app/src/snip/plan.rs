@@ -10,7 +10,7 @@ use rf_win::snip::clip::Written;
 use rf_win::snip::geom::Monitor;
 
 /// The toolbar's size, logical px.
-pub const TOOLBAR_W: f32 = 404.0;
+pub const TOOLBAR_W: f32 = 504.0;
 pub const TOOLBAR_H: f32 = 52.0;
 /// The gap between the top of the monitor and the toolbar, logical px.
 pub const TOOLBAR_TOP: f32 = 20.0;
@@ -38,6 +38,15 @@ fn centred(across: &Rect, y: i32, w: f32, h: f32, scale: f32) -> Rect {
 pub fn toolbar_rect(m: &Monitor) -> Rect {
     let s = scale_of(m);
     centred(&m.rect, m.rect.top + (TOOLBAR_TOP * s).round() as i32, TOOLBAR_W, TOOLBAR_H, s)
+}
+
+/// Where the toolbar stands while words of `area` are picked: at the bottom of the monitor when it covers a part of the area at the top
+/// and covers none there.
+pub fn toolbar_rect_beside(m: &Monitor, area: &Rect) -> Rect {
+    let top = toolbar_rect(m);
+    let gap = top.top - m.rect.top;
+    let bottom = Rect::new(top.left, m.rect.bottom - gap - top.height(), top.right, m.rect.bottom - gap);
+    if !top.intersect(area).is_empty() && bottom.intersect(area).is_empty() { bottom } else { top }
 }
 
 /// The notice: centred above the bottom of the monitor's work area. A work area that is missing or empty falls back to the monitor.
@@ -162,6 +171,8 @@ pub enum TextRead {
     Copied { first_line: String },
     /// The engine found no text in the picture.
     Empty,
+    /// It was read, and another program kept the clipboard to itself.
+    NotCopied,
     /// Windows has no OCR language here.
     NoLanguage,
     Failed,
@@ -170,7 +181,7 @@ pub enum TextRead {
 /// Whether the notice offers `Metni kopyala`: there is a picture, and its text has not been read yet (or reading it failed and may be
 /// tried again).
 pub fn offers_text(o: &Outcome, text: Option<&TextRead>) -> bool {
-    o.has_png && text.is_none_or(|t| *t == TextRead::Failed)
+    o.has_png && text.is_none_or(|t| matches!(t, TextRead::Failed | TextRead::NotCopied))
 }
 
 /// Whether the notice goes away now. It stays while the pointer is on it and while a save is going on.
@@ -294,14 +305,14 @@ mod tests {
     #[test]
     fn the_toolbar_is_centred_at_the_top_in_device_pixels() {
         let r = toolbar_rect(&mon(0, 0, 1920, 1080, 1.0));
-        assert_eq!((r.width(), r.height()), (404, 52));
-        assert_eq!(r.left, (1920 - 404) / 2);
+        assert_eq!((r.width(), r.height()), (504, 52));
+        assert_eq!(r.left, (1920 - 504) / 2);
         assert_eq!(r.top, 20);
         // 150 %: everything is 1.5 times larger in device pixels, and the gap too
         let r = toolbar_rect(&mon(-2560, -400, 0, 1040, 1.5));
-        assert_eq!((r.width(), r.height()), (606, 78));
+        assert_eq!((r.width(), r.height()), (756, 78));
         assert_eq!(r.top, -400 + 30);
-        assert_eq!(r.left, -2560 + (2560 - 606) / 2);
+        assert_eq!(r.left, -2560 + (2560 - 756) / 2);
         assert!(r.right <= 0 && r.left >= -2560, "inside its own monitor, which has a negative origin");
     }
 
@@ -323,9 +334,20 @@ mod tests {
     }
 
     #[test]
+    fn the_toolbar_gives_way_to_the_area_whose_words_are_picked() {
+        let m = mon(0, 0, 1920, 1080, 1.0);
+        let top = toolbar_rect(&m);
+        assert_eq!(toolbar_rect_beside(&m, &Rect::new(100, 200, 900, 1000)), top, "nothing is covered");
+        let moved = toolbar_rect_beside(&m, &Rect::new(0, 0, 1920, 400));
+        assert_eq!((moved.left, moved.bottom, moved.width(), moved.height()), (top.left, 1060, 504, 52));
+        assert_eq!(toolbar_rect_beside(&m, &m.rect), top, "the whole screen: one place is as good as the other");
+        assert_eq!(toolbar_rect_beside(&m, &Rect::new(2000, 0, 2500, 400)), top, "an area on another monitor");
+    }
+
+    #[test]
     fn a_nonsense_scale_is_one() {
         let r = toolbar_rect(&mon(0, 0, 1000, 500, 0.0));
-        assert_eq!(r.width(), 404);
+        assert_eq!(r.width(), 504);
     }
 
     #[test]

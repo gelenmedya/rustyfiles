@@ -31,7 +31,7 @@ fn script(c: char) -> Option<Script> {
 
 /// How much a word looks like one: 1 for a proper word, 0 for a stray sign, less for what an engine makes of letters it does not know
 /// (signs or a capital in the middle, letters of two scripts, a letter by itself).
-fn likeness(word: &str) -> f32 {
+pub(super) fn likeness(word: &str) -> f32 {
     let core = word.trim_matches(|c: char| !c.is_alphanumeric());
     if core.is_empty() {
         return 0.0;
@@ -70,7 +70,7 @@ fn is_mark(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED)
 }
 
-fn score(t: &Text) -> f32 {
+pub(super) fn score(t: &Text) -> f32 {
     t.words().map(|(_, w)| w.w.max(0.0) * likeness(&w.text)).sum()
 }
 
@@ -78,12 +78,21 @@ fn score(t: &Text) -> f32 {
 /// makes a few Latin letters (one Arabic word in an English line). A word whose only such letter is a "ı" at its start counts against
 /// the reading: the Turkish engine makes that of an English "I" ("ınvoice").
 fn own_letters(t: &Text) -> isize {
-    t.words()
-        .map(|(_, w)| {
-            let own = w.text.chars().filter(|c| !c.is_ascii() && c.is_alphabetic()).count() as isize;
-            if own == 1 && w.text.trim_start_matches(|c: char| !c.is_alphabetic()).starts_with('ı') { -1 } else { own }
-        })
-        .sum()
+    counted(t, char::is_alphabetic)
+}
+
+/// The accented Latin letters, with a "ı" at a word's start as in [`own_letters`].
+fn accents(t: &Text) -> isize {
+    counted(t, |c| script(c) == Some(Script::Latin))
+}
+
+fn counted(t: &Text, which: impl Fn(char) -> bool) -> isize {
+    t.words().map(|(_, w)| if is_english_i(&w.text) { -1 } else { w.text.chars().filter(|c| !c.is_ascii() && which(*c)).count() as isize }).sum()
+}
+
+/// Whether the word's only letter outside plain Latin is a "ı" at its start: what the Turkish engine makes of an English "I".
+fn is_english_i(word: &str) -> bool {
+    word.chars().filter(|c| !c.is_ascii() && c.is_alphabetic()).count() == 1 && word.trim_start_matches(|c: char| !c.is_alphabetic()).starts_with('ı')
 }
 
 /// Whether a language (its tag) is written in Latin letters: Windows has text recognition for these others.
@@ -96,25 +105,150 @@ pub(super) fn latin_language(tag: &str) -> bool {
 /// The best of the readings, which come in the order of the user's languages, each with whether its language is a Latin one. Two as
 /// good as each other: the one with more letters outside plain Latin, else the earlier one.
 pub(super) fn best(readings: Vec<(Text, bool)>) -> Option<Text> {
-    let mut best: Option<(f32, isize, Text)> = None;
-    for (t, latin) in readings {
+    let i = best_of(&readings)?;
+    readings.into_iter().nth(i).map(|(t, _)| t)
+}
+
+fn best_of(readings: &[(Text, bool)]) -> Option<usize> {
+    let mut best: Option<(f32, isize, usize)> = None;
+    for (i, (t, latin)) in readings.iter().enumerate() {
         // (only Latin letters: the engine of a Latin language reads them with fewer mistakes than the Arabic one does beside its own, which also puts
         // the dots and dashes on the wrong side of the words)
-        let plain = t.words().flat_map(|(_, w)| w.text.chars()).filter_map(script).all(|s| s == Script::Latin);
-        let (s, own) = (score(&t) * if latin || !plain { 1.0 } else { 0.6 }, own_letters(&t));
+        // (one Arabic letter by itself is what that engine makes of a "{")
+        let plain = t.words().filter(|(_, w)| w.text.chars().filter(|c| c.is_alphabetic()).count() > 1).flat_map(|(_, w)| w.text.chars()).filter_map(script).all(|s| s == Script::Latin);
+        let (s, own) = (score(t) * if *latin || !plain { 1.0 } else { 0.6 }, if plain { accents(t) } else { own_letters(t) });
         let better = match &best {
             None => true,
             Some((bs, bo, _)) => s > bs * 1.04 || (s >= bs * 0.96 && own > *bo),
         };
         if better {
-            best = Some((s, own, t));
+            best = Some((s, own, i));
         }
     }
-    best.map(|(.., t)| t)
+    best.map(|(.., i)| i)
+}
+
+/// The best reading, with each of its lines from the engine that read that one best, and each word of a line from the engine that knows
+/// its letters: in "افتح Downloads" the Arabic engine reads the name with more mistakes than the English one.
+pub(super) fn mixed(mut readings: Vec<(Text, bool)>) -> Text {
+    let Some(main) = best_of(&readings) else { return Text::default() };
+    if readings.len() < 2 {
+        return readings.swap_remove(main).0;
+    }
+    let mut out = readings[main].0.clone();
+    let mut spaced = out.spaced;
+    for line in &mut out.lines {
+        let (l, t, r, b) = around(line);
+        // (a vertical line of Japanese has its own order)
+        if b - t > r - l {
+            continue;
+        }
+        let here = |w: &Word| {
+            let (x, y) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
+            x > l - (b - t) && x < r + (b - t) && y > t && y < b
+        };
+        let of_each: Vec<(Text, bool)> = readings
+            .iter()
+            .enumerate()
+            .map(|(i, (text, latin))| {
+                let mut words: Vec<Word> = if i == main { line.clone() } else { text.words().filter(|(_, w)| here(w)).map(|(_, w)| w.clone()).collect() };
+                if i != main {
+                    words.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    in_reading_order(&mut words);
+                }
+                (Text { lines: vec![words], spaced: text.spaced, ..Text::default() }, *latin)
+            })
+            .collect();
+        let i = best_of(&of_each).unwrap_or(main);
+        // (as good as the one of the whole picture's: that one)
+        if i != main && score(&of_each[i].0) > score(&of_each[main].0) * 0.96 {
+            *line = of_each[i].0.lines[0].clone();
+            spaced |= of_each[i].0.spaced;
+        }
+        let mut turned = false;
+        let mut words = Vec::new();
+        for mut w in std::mem::take(line) {
+            if let Some(parts) = parts_of(&w, &of_each) {
+                words.extend(parts);
+                continue;
+            }
+            if let Some(new) = better_word(&w, &of_each) {
+                turned |= is_right_to_left(&new) != is_right_to_left(&w.text);
+                w.text = new;
+            }
+            words.push(w);
+        }
+        *line = words;
+        if turned {
+            in_reading_order(line);
+        }
+    }
+    out.spaced = spaced;
+    out
+}
+
+/// The words of a Latin language's engine where another engine ran them together ("andcopy"): the same letters, in several words.
+fn parts_of(w: &Word, of_each: &[(Text, bool)]) -> Option<Vec<Word>> {
+    if !w.text.is_ascii() || w.text.len() < 4 {
+        return None;
+    }
+    of_each.iter().filter(|(_, latin)| *latin).find_map(|(t, _)| {
+        let inside = |o: &&Word| o.x + o.w / 2.0 > w.x && o.x + o.w / 2.0 < w.x + w.w && o.y < w.y + w.h && w.y < o.y + o.h;
+        let mut parts: Vec<Word> = t.words().map(|(_, o)| o).filter(inside).cloned().collect();
+        parts.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let all: String = parts.iter().map(|p| p.text.as_str()).collect();
+        (parts.len() > 1 && all.is_ascii() && distance(&all, &w.text) * 5 <= w.text.len()).then_some(parts)
+    })
+}
+
+/// What another engine read at a word's place, when that one knows its letters better: a Latin language for a Latin word, and any for one
+/// that is no word.
+fn better_word(w: &Word, of_each: &[(Text, bool)]) -> Option<String> {
+    let mine = likeness(&w.text);
+    let plain = w.text.is_ascii() && w.text.contains(|c: char| c.is_ascii_alphabetic());
+    let from = |latin: bool| {
+        of_each.iter().filter(move |(_, l)| *l == latin).filter_map(|(t, _)| {
+            let mut there = t.words().map(|(_, o)| o).filter(|o| same_place(w, o));
+            there.next().filter(|_| there.next().is_none()).map(|o| o.text.clone())
+        })
+    };
+    if plain && let Some(new) = from(true).find(|n| likeness(n) >= mine && !is_english_i(n)) {
+        return (new != w.text).then_some(new);
+    }
+    if mine <= 0.2 { from(false).find(|n| likeness(n) > 1.0) } else { None }
+}
+
+/// The letters that look the same large and small ("c" and "C"), read by themselves: only their height tells them apart.
+const ALIKE: [char; 8] = ['c', 'o', 's', 'u', 'v', 'w', 'x', 'z'];
+
+/// A letter by itself that has a twin ([`ALIKE`]), as large as it stands beside the others of its line.
+pub(super) fn small_letters(lines: &mut [Vec<Word>]) {
+    let middle = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let is_tall = |c: char| c.is_ascii_digit() || matches!(c, 'b' | 'd' | 'f' | 'h' | 'k' | 'l') || (c.is_ascii_uppercase() && !ALIKE.contains(&c.to_ascii_lowercase()));
+    for line in lines {
+        // where the letters stand and how high a capital is, from the words that show it
+        let feet = |w: &&Word| !w.text.contains(['g', 'j', 'p', 'q', 'y', 'Q', ',', ';', '(', ')', '/', '|', '-', '_', '@']);
+        let Some(top) = middle(line.iter().filter(|w| w.text.chars().any(is_tall) && w.text.chars().next().is_some_and(char::is_alphanumeric)).map(|w| w.y).collect()) else { continue };
+        let Some(ground) = middle(line.iter().filter(feet).map(|w| w.y + w.h).collect()) else { continue };
+        for w in line.iter_mut() {
+            let mut letters = w.text.chars().filter(|c| c.is_alphanumeric());
+            let (Some(c), None) = (letters.next(), letters.next()) else { continue };
+            // (a sign beside it that is higher would count as its height)
+            if !ALIKE.contains(&c.to_ascii_lowercase()) || w.text.contains(|s: char| !s.is_alphanumeric() && !".,;".contains(s)) {
+                continue;
+            }
+            let high = (ground - w.y) / (ground - top).max(1.0);
+            let new = if high < 0.86 { c.to_ascii_lowercase() } else if high > 0.93 { c.to_ascii_uppercase() } else { c };
+            w.text = w.text.replace(c, &new.to_string());
+        }
+    }
 }
 
 /// How many letters have to change to make `b` of `a`.
-fn distance(a: &str, b: &str) -> usize {
+pub(super) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.chars().enumerate() {
@@ -155,14 +289,26 @@ pub(super) fn agreed(readings: Vec<Text>) -> Text {
         let most = votes.iter().map(|v| v.1).max().unwrap_or(1);
         if votes[0].1 < most {
             let text = votes.iter().find(|v| v.1 == most).map(|v| v.0.to_string());
-            w.text = text.unwrap_or_default();
+            let dotted = with_its_dots(text.as_deref().unwrap_or(""), &votes);
+            w.text = dotted.or(text).unwrap_or_default();
+        } else if let Some(dotted) = with_its_dots(votes[0].0, &votes) {
+            w.text = dotted;
         }
     }
     out
 }
 
+/// The same word with a point or a comma in it that `text` has not ("1.2" for "12"): a small dot is often missed, and seldom seen where
+/// there is none.
+fn with_its_dots(text: &str, votes: &[(&str, usize)]) -> Option<String> {
+    let dots = |s: &str| s.chars().filter(|c| ".,".contains(*c)).count();
+    let bare = |s: &str| s.chars().filter(|c| !".,".contains(*c)).collect::<String>();
+    let inside = |s: &str| s.trim_matches(['.', ',']).chars().any(|c| ".,".contains(c));
+    votes.iter().filter(|v| dots(v.0) > dots(text) && inside(v.0) && bare(v.0) == bare(text)).max_by_key(|v| (v.1, dots(v.0))).map(|v| v.0.to_string())
+}
+
 /// Whether two words of two readings stand at the same place: most of the longer one's width, and on the same line.
-fn same_place(a: &Word, b: &Word) -> bool {
+pub(super) fn same_place(a: &Word, b: &Word) -> bool {
     let across = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
     let down = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     across > 0.6 * a.w.max(b.w) && down > 0.4 * a.h.min(b.h)
@@ -185,7 +331,7 @@ fn dir(word: &Word) -> Dir {
 }
 
 /// The left, top, right and bottom of a line.
-fn around(line: &[Word]) -> (f32, f32, f32, f32) {
+pub(super) fn around(line: &[Word]) -> (f32, f32, f32, f32) {
     line.iter().fold((f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY), |b, w| (b.0.min(w.x), b.1.min(w.y), b.2.max(w.x + w.w), b.3.max(w.y + w.h)))
 }
 
@@ -200,9 +346,11 @@ pub(super) fn joined(lines: Vec<Vec<Word>>) -> Vec<Vec<Word>> {
         let mine = |o: &Vec<Word>| {
             let a = around(o);
             let low = (a.3 - a.1).min(b.3 - b.1);
+            // (the piece may be a sign by itself: "=")
+            let high = (a.3 - a.1).max(b.3 - b.1);
             let gap = (a.0 - b.2).max(b.0 - a.2);
-            let most = if o.iter().chain(&line).any(|w| dir(w) == Dir::Rtl) { 1.2 } else { 0.7 };
-            a.3.min(b.3) - a.1.max(b.1) > 0.6 * low && gap < most * low
+            let most = if o.iter().chain(&line).any(|w| dir(w) == Dir::Rtl) { 1.2 * low } else { 0.85 * high };
+            a.3.min(b.3) - a.1.max(b.1) > 0.6 * low && gap < most
         };
         match out.iter().position(mine) {
             Some(i) => {
@@ -335,7 +483,16 @@ pub(super) fn start_read_again<'a>(old: &str, readings: &'a [Text]) -> Option<&'
 }
 
 /// Whether a space goes between two words of a language written without them: between two Latin words or numbers in its text.
-pub(super) fn space_between(a: &str, b: &str) -> bool {
+pub(super) fn space_between(a: &str, b: &str, spaced: bool) -> bool {
+    let dense = |c: Option<char>| c.and_then(script) == Some(Script::Dense);
+    let (left, right) = (dense(a.chars().last()), dense(b.chars().next()));
+    if spaced {
+        return !(left && right);
+    }
+    // (a line of another language among the ones without spaces)
+    if !left && !right && a.chars().chain(b.chars()).filter_map(script).any(|s| s != Script::Latin) {
+        return true;
+    }
     let latin = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     latin(b.chars().next()) && a.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || ",.;:!?)".contains(c)) && (a.len() > 1 || b.len() > 1)
 }
@@ -346,7 +503,7 @@ mod tests {
 
     /// A line as the engine gives it: from left to right, a word every 50 pixels.
     fn line(words: &[&str]) -> Vec<Word> {
-        words.iter().enumerate().map(|(i, t)| Word { text: (*t).into(), x: i as f32 * 50.0, y: 0.0, w: 40.0, h: 12.0 }).collect()
+        words.iter().enumerate().map(|(i, t)| Word { text: (*t).into(), x: i as f32 * 50.0, y: 0.0, w: 40.0, h: 12.0, doubt: false }).collect()
     }
 
     fn read(words: &[&str]) -> String {
@@ -356,7 +513,7 @@ mod tests {
     }
 
     fn text(words: &[&str]) -> Text {
-        Text { lines: vec![line(words)], spaced: true }
+        Text { lines: vec![line(words)], spaced: true, ..Text::default() }
     }
 
     #[test]
@@ -430,6 +587,20 @@ mod tests {
     }
 
     #[test]
+    fn an_english_i_stays_when_each_word_is_chosen() {
+        // the second word is one only the Turkish engine knows, so its line is the better one as a whole
+        let (en, tr) = (text(&["Invoice", "degisti"]), text(&["ınvoice", "değişti"]));
+        for both in [vec![(en.clone(), true), (tr.clone(), true)], vec![(tr.clone(), true), (en.clone(), true)]] {
+            let out = mixed(both);
+            assert!(out.words().any(|(_, w)| w.text == "değişti"), "the Turkish word keeps its letters: {out:?}");
+        }
+        let (en, tr) = (text(&["Invoice", "sum", "total"]), text(&["ınvoice", "sum", "total"]));
+        for both in [vec![(en.clone(), true), (tr.clone(), true)], vec![(tr.clone(), true), (en.clone(), true)]] {
+            assert_eq!(mixed(both).lines[0][0].text, "Invoice", "whichever language comes first");
+        }
+    }
+
+    #[test]
     fn one_arabic_word_in_an_english_line_is_read_by_the_arabic_engine() {
         let rest = |w: &str| text(&["The", "word", w, "means", "hello", "in", "English"]);
         assert_eq!(best(vec![(rest("I-pp"), true), (rest("مرحبا"), false)]).unwrap(), rest("مرحبا"));
@@ -487,7 +658,7 @@ mod tests {
 
     #[test]
     fn the_pieces_of_an_arabic_line_are_one_line() {
-        let at = |text: &str, x: f32, y: f32| Word { text: text.into(), x, y, w: 40.0, h: 12.0 };
+        let at = |text: &str, x: f32, y: f32| Word { text: text.into(), x, y, w: 40.0, h: 12.0, doubt: false };
         // (the engine gave the left piece first)
         let pieces = vec![vec![at("جديد", 10.0, 1.0), at("من", 55.0, 0.0)], vec![at("الجلسة،", 100.0, 0.0), at("انتهت", 145.0, 0.0)]];
         let mut one = joined(pieces);
@@ -529,6 +700,62 @@ mod tests {
     }
 
     #[test]
+    fn each_line_and_each_word_comes_from_the_engine_that_knows_it() {
+        let two = |a: &[&str], b: &[&str]| {
+            let mut t = Text { lines: vec![line(a), line(b)], spaced: true, ..Text::default() };
+            t.lines[1].iter_mut().for_each(|w| w.y += 30.0);
+            t
+        };
+        let ar = two(&["Dowmloads", "folder"], &["الملفات", "RustyFi1es", "افتح"]);
+        let en = two(&["Downloads", "folder"], &[".-u-i", "RustyFiles", "EXO"]);
+        for both in [vec![(ar.clone(), false), (en.clone(), true)], vec![(en, true), (ar, false)]] {
+            let mixed = mixed(both);
+            let lines: Vec<Vec<&str>> = mixed.lines.iter().map(|l| l.iter().map(|w| w.text.as_str()).collect()).collect();
+            assert_eq!(lines[0], ["Downloads", "folder"]);
+            assert!(lines[1].contains(&"RustyFiles") && lines[1].contains(&"الملفات") && lines[1].contains(&"افتح"), "{lines:?}");
+        }
+        assert!(mixed(vec![]).is_empty());
+    }
+
+    #[test]
+    fn words_run_together_are_taken_apart() {
+        let long = Word { text: "andcopy".into(), x: 50.0, y: 0.0, w: 90.0, h: 12.0, doubt: false };
+        let en = vec![(text(&["x", "and", "copy"]), true)];
+        let parts = parts_of(&long, &en).unwrap();
+        assert_eq!(parts.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["and", "copy"]);
+        assert!(parts_of(&Word { text: "another".into(), ..long.clone() }, &en).is_none(), "other letters");
+        assert!(parts_of(&long, &[(text(&["x", "andcopy"]), true)]).is_none() && parts_of(&long, &[]).is_none());
+    }
+
+    #[test]
+    fn a_point_one_size_missed_is_kept() {
+        let of = |t: &str, votes: &[(&str, usize)]| with_its_dots(t, votes);
+        assert_eq!(of("12", &[("12", 2), ("1.2", 1)]).as_deref(), Some("1.2"));
+        assert_eq!(of("Version", &[("Version", 2), ("Version.", 1)]), None, "one at the end may be a speck");
+        assert_eq!(of("12", &[("12", 2), ("1.3", 1)]), None);
+        assert_eq!(of("1.2", &[("1.2", 2), ("12", 1)]), None);
+    }
+
+    #[test]
+    fn a_letter_by_itself_is_as_large_as_it_stands() {
+        let w = |t: &str, x: f32, y: f32, h: f32| Word { text: t.into(), x, y, w: 8.0, h, doubt: false };
+        // capitals and digits stand from 0 to 12, small letters from 4
+        let mut l = vec![vec![w("Plan", 0.0, 0.0, 12.0), w("c", 40.0, 0.0, 12.0), w("b,", 60.0, 0.0, 14.0), w("C,", 80.0, 4.0, 10.0), w("X", 100.0, 4.0, 8.0), w("d.", 120.0, 0.0, 12.0)]];
+        small_letters(&mut l);
+        assert_eq!(l[0].iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Plan", "C", "b,", "c,", "x", "d."]);
+        // nothing to compare with: left
+        let mut alone = vec![vec![w("C", 0.0, 4.0, 8.0)], vec![]];
+        small_letters(&mut alone);
+        assert_eq!(alone[0][0].text, "C");
+    }
+
+    #[test]
+    fn spaces_between_two_scripts() {
+        assert!(space_between("Open", "日本", true) && !space_between("日", "本", true), "a Chinese line among English ones");
+        assert!(space_between("مرحبا", "بك", false), "an Arabic line among Chinese ones");
+    }
+
+    #[test]
     fn letters_to_change() {
         assert_eq!([distance("", ""), distance("ab", ""), distance("", "ab"), distance("kitten", "sitting"), distance("مرحبا", "حبا")], [0, 2, 2, 3, 2]);
     }
@@ -541,11 +768,11 @@ mod tests {
 
     #[test]
     fn latin_words_in_japanese_or_chinese_text_keep_their_space() {
-        assert!(space_between("Visual", "Studio"));
-        assert!(space_between("Windows", "11"));
-        assert!(!space_between("日", "本"));
-        assert!(!space_between("は", "Windows"));
-        assert!(!space_between("2", "0"), "single signs: the engine may have cut a word up");
-        assert!(!space_between("", ""));
+        assert!(space_between("Visual", "Studio", false));
+        assert!(space_between("Windows", "11", false));
+        assert!(!space_between("日", "本", false));
+        assert!(!space_between("は", "Windows", false));
+        assert!(!space_between("2", "0", false), "single signs: the engine may have cut a word up");
+        assert!(!space_between("", "", false));
     }
 }

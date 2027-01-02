@@ -11,16 +11,19 @@ use windows::Storage::Streams::DataWriter;
 
 use crate::thumbs::Bgra;
 
+mod layout;
 mod reading;
 
 /// One word the engine read, and where it is on the picture that was given (pixels, from the top left corner).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Word {
     pub text: String,
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The engine was not sure of it: it read something else there at every size, as it does with letters it does not know.
+    pub doubt: bool,
 }
 
 impl Word {
@@ -42,6 +45,8 @@ pub struct Text {
     /// Whether the words of a line are written with spaces between them. Japanese and Chinese are not: the engine gives their
     /// characters as words, and a space between each would have to be taken out again by hand.
     pub spaced: bool,
+    /// What stands before a word where that is not one space: the tabs between a table's cells, the spaces of code.
+    pub gaps: std::collections::BTreeMap<At, String>,
 }
 
 impl Text {
@@ -76,7 +81,11 @@ impl Text {
             if start < end {
                 let mut line = String::new();
                 for (i, w) in words[start..end].iter().enumerate() {
-                    if i > 0 && (self.spaced || reading::space_between(&words[start + i - 1].text, &w.text)) {
+                    let at = (l, start + i);
+                    // (a cell or an indent before the first word goes with a line that is picked from its beginning)
+                    if let Some(gap) = self.gaps.get(&at).filter(|_| i > 0 || (at.1 == 0 && from != to)) {
+                        line.push_str(gap);
+                    } else if i > 0 && reading::space_between(&words[start + i - 1].text, &w.text, self.spaced) {
                         line.push(' ');
                     }
                     line.push_str(&w.text);
@@ -85,6 +94,11 @@ impl Text {
             }
         }
         out.join("\r\n")
+    }
+
+    /// How many of the words the engine was not sure of, and how many there are.
+    pub fn doubtful(&self) -> (usize, usize) {
+        (self.words().filter(|(_, w)| w.doubt).count(), self.words().count())
     }
 
     /// Whether word `at` lies between `a` and `b` (either way round), both included.
@@ -223,9 +237,10 @@ pub fn recognize(img: &Bgra) -> Result<Text, OcrError> {
     ensure_apartment();
     let engines = engines()?;
     // (one colour: there is nothing to read)
-    let Some((cut, left, top)) = framed(img) else { return Ok(Text { lines: Vec::new(), spaced: true }) };
+    let Some((cut, left, top)) = framed(img) else { return Ok(Text { spaced: true, ..Text::default() }) };
     let cut = stronger(&cut).unwrap_or(cut);
-    let mut text = pick_best(read_each(&engines, &cut, 1.0)?.into_iter().map(|(t, latin)| (reading::agreed(t), latin)).collect());
+    let each = read_each(&engines, &cut, 1.0)?;
+    let mut text = reading::mixed(each.into_iter().map(|(t, latin)| (reading::agreed(t), latin)).collect());
     if cut.width <= SHORT * cut.height && text.lines.len() < 2 {
         // a short word by itself is often not seen as text ("تم", "OK"), or read wrong: standing three times in a row it is read
         let short = read_short(&engines, &cut)?;
@@ -233,7 +248,14 @@ pub fn recognize(img: &Bgra) -> Result<Text, OcrError> {
             text = short;
         }
     }
+    read_large(&engines, &cut, &mut text)?;
+    read_unread(&engines, &cut, &mut text);
     read_dropped_starts(&engines, &cut, &mut text);
+    read_dropped_ends(&engines, &cut, &mut text);
+    reading::small_letters(&mut text.lines);
+    layout::laid_out(&mut text);
+    let latin: Vec<String> = engines.iter().map(tag_of).filter(|t| reading::latin_language(t)).collect();
+    layout::mark_doubt(&mut text, latin.iter().all(|t| t.to_ascii_lowercase().starts_with("en")));
     for w in text.lines.iter_mut().flatten() {
         w.x += left as f32;
         w.y += top as f32;
@@ -324,7 +346,7 @@ fn each_of_three(read: &Text, width: f32) -> [Text; 3] {
             line.iter_mut().for_each(|w| w.x -= i * width);
         }
         lines.retain(|l| !l.is_empty());
-        Text { lines, spaced: read.spaced }
+        Text { lines, spaced: read.spaced, ..Text::default() }
     })
 }
 
@@ -347,6 +369,201 @@ fn short_readings(engines: &[OcrEngine], img: &Bgra) -> Result<Vec<(Vec<Text>, b
         }
     }
     Ok(each)
+}
+
+/// Letters higher than this (px) are too large for the engine at two to four times their size: it leaves letters out, or the line.
+const LARGE: u32 = 56;
+/// ... and more than this is a picture, not a line of text.
+const LARGEST: u32 = 320;
+
+/// The lines in a title's size are read again by themselves, smaller.
+fn read_large(engines: &[OcrEngine], img: &Bgra, text: &mut Text) -> Result<(), OcrError> {
+    for (top, bottom) in ink_rows(img).into_iter().filter(|(t, b)| (LARGE..=LARGEST).contains(&(b - t))).take(4) {
+        let high = (bottom - top) as f32;
+        let inside = |l: &[Word]| l.iter().any(|w| w.y + w.h / 2.0 >= top as f32 && w.y + w.h / 2.0 <= bottom as f32);
+        // (many small lines that touch are not one large one)
+        let old: Vec<usize> = (0..text.lines.len()).filter(|&l| inside(&text.lines[l])).collect();
+        if old.len() > 3 || old.iter().flat_map(|&l| &text.lines[l]).any(|w| w.h > 0.0 && w.h < 0.25 * high && w.text.chars().count() > 3) {
+            continue;
+        }
+        let Some((strip, left, over)) = part_of(img, 0.0, top as f32, img.width as f32, bottom as f32).and_then(|p| framed(&p)) else { continue };
+        let each = read_each(engines, &strip, (TALL / 2.0 / high).min(1.0))?;
+        let mut new = reading::mixed(each.into_iter().map(|(t, latin)| (reading::agreed(t), latin)).collect());
+        if strip.width <= SHORT * strip.height {
+            let short = read_short(engines, &strip)?;
+            if reading::score(&short) > reading::score(&new) * 1.02 {
+                new = short;
+            }
+        }
+        let was = Text { lines: old.iter().map(|&l| text.lines[l].clone()).collect(), ..Text::default() };
+        if reading::score(&new) < reading::score(&was) * 0.98 || new.is_empty() {
+            continue;
+        }
+        for w in new.lines.iter_mut().flatten() {
+            w.x += left as f32;
+            w.y += (over + top as i32) as f32;
+        }
+        let at = old.first().copied().unwrap_or_else(|| text.lines.iter().position(|l| l.first().is_some_and(|w| w.y > top as f32)).unwrap_or(text.lines.len()));
+        for l in old.into_iter().rev() {
+            text.lines.remove(l);
+        }
+        text.lines.splice(at..at, new.lines);
+    }
+    Ok(())
+}
+
+/// How many pieces without a word on them are read by themselves. More of them: a picture with many icons or a photo.
+const MOST_UNREAD: usize = 12;
+
+/// Windows finds no text in a small piece that stands by itself: of a table it left out the cells "3 KB" and "7". Such a piece is read as
+/// a short word is, and taken when that comes out the same most of the time (an icon does not).
+fn read_unread(engines: &[OcrEngine], img: &Bgra, text: &mut Text) {
+    let mut pieces = Vec::new();
+    pieces_of(img, (0, 0, img.width, img.height), 0, &mut pieces);
+    let covered = |p: &(u32, u32, u32, u32)| {
+        text.words().any(|(_, w)| w.x < p.2 as f32 && w.x + w.w > p.0 as f32 && w.y < p.3 as f32 && w.y + w.h > p.1 as f32)
+    };
+    pieces.retain(|p| (6..=LARGE).contains(&(p.3 - p.1)) && (3..=8 * (p.3 - p.1)).contains(&(p.2 - p.0)) && !covered(p));
+    if pieces.is_empty() || pieces.len() > MOST_UNREAD {
+        return;
+    }
+    let mut found = Vec::new();
+    if let Some(pitch) = layout::pitch(&text.lines) {
+        pieces.retain(|p| {
+            let bracket = if (p.2 - p.0) as f32 <= 1.1 * pitch { layout::bracket(&ink_middles(img, p)) } else { None };
+            found.extend(bracket.map(|c| {
+                // (as wide as a character of this font, or it would not stand on the grid)
+                let x = (p.0 + p.2) as f32 / 2.0 - pitch * 0.45;
+                vec![Word { text: c.into(), x, y: p.1 as f32, w: pitch * 0.9, h: (p.3 - p.1) as f32, doubt: false }]
+            }));
+            bracket.is_none()
+        });
+    }
+    for some in pieces.chunks(4) {
+        found.extend(std::thread::scope(|s| {
+            let all: Vec<_> = some.iter().map(|p| s.spawn(|| read_piece(engines, img, p))).collect();
+            all.into_iter().filter_map(|t| t.join().unwrap_or(None)).collect::<Vec<_>>()
+        }));
+    }
+    if found.is_empty() {
+        return;
+    }
+    for line in found {
+        let below = text.lines.iter().position(|l| l.first().is_some_and(|w| w.y > line[0].y + line[0].h / 2.0)).unwrap_or(text.lines.len());
+        text.lines.insert(below, line);
+    }
+    text.lines = reading::joined(std::mem::take(&mut text.lines));
+    text.lines.iter_mut().for_each(|l| reading::in_reading_order(l));
+}
+
+/// The middle of what is on each row of a piece, from its left edge.
+fn ink_middles(img: &Bgra, p: &(u32, u32, u32, u32)) -> Vec<f32> {
+    let mut last = 0.0;
+    (p.1..p.3)
+        .map(|y| {
+            let far = |x: u32| img.data[((y * img.width + x) * 4) as usize..][..3].iter().zip(&img.data[..3]).map(|(a, b)| f32::from(a.abs_diff(*b))).sum::<f32>();
+            let (sum, all) = (p.0..p.2).fold((0.0, 0.0), |(s, a), x| (s + far(x) * (x - p.0) as f32, a + far(x)));
+            if all > 0.0 {
+                last = sum / all;
+            }
+            last
+        })
+        .collect()
+}
+
+/// The end of a line that is left out ("Ctrl" of "Ctrl+A"): there are letters behind its last word and no word on them. That word is read
+/// again by itself, up to where they end, and taken when it is the same with more behind it.
+fn read_dropped_ends(engines: &[OcrEngine], img: &Bgra, text: &mut Text) {
+    let mut ends = Vec::new();
+    for (l, line) in text.lines.iter().enumerate() {
+        let Some(last) = line.last().filter(|w| !reading::is_right_to_left(&w.text) && w.h <= LARGE as f32) else { continue };
+        if line.iter().any(|w| w.x > last.x) {
+            continue;
+        }
+        let Some(end) = dropped_start(img, text, last) else { continue };
+        ends.push((l, last.clone(), end));
+    }
+    ends.truncate(MOST_STARTS);
+    for some in ends.chunks(4) {
+        let new: Vec<(usize, Option<Vec<Word>>)> = std::thread::scope(|s| {
+            let piece = |w: &Word, end: f32| ((w.x - 2.0).max(0.0) as u32, (w.y - w.h * 0.3).max(0.0) as u32, (end + 2.0) as u32, (w.y + w.h * 1.3) as u32);
+            let all: Vec<_> = some.iter().map(|(l, last, end)| (*l, s.spawn(move || read_piece(engines, img, &piece(last, *end))))).collect();
+            all.into_iter().map(|(l, t)| (l, t.join().unwrap_or(None))).collect()
+        });
+        for (l, words) in new {
+            let Some(words) = words else { continue };
+            let Some(last) = text.lines[l].last() else { continue };
+            let all: String = words.iter().map(|w| w.text.as_str()).collect();
+            if all.len() > last.text.len() && all.starts_with(last.text.as_str()) {
+                text.lines[l].pop();
+                text.lines[l].extend(words);
+            }
+        }
+    }
+}
+
+fn read_piece(engines: &[OcrEngine], img: &Bgra, p: &(u32, u32, u32, u32)) -> Option<Vec<Word>> {
+    let (strip, left, top) = framed(&part_of(img, p.0 as f32, p.1 as f32, p.2 as f32, p.3 as f32)?)?;
+    let each = short_readings(engines, &strip).ok()?;
+    let mut best: Option<(usize, Text)> = None;
+    for (readings, _) in each {
+        for t in &readings {
+            let times = readings.iter().filter(|o| o.all() == t.all()).count();
+            if !t.is_empty() && times * 5 >= readings.len() * 2 && best.as_ref().is_none_or(|b| times > b.0) {
+                best = Some((times, t.clone()));
+            }
+        }
+    }
+    let (_, text) = best?;
+    let all = text.all();
+    // (a ring is an "O", a line an "l": one letter is taken for an icon)
+    let good = text.lines.len() == 1 && (all == "{" || all == "}" || text.words().all(|(_, w)| w.text.split('+').all(|p| reading::likeness(p) >= 0.5)) && (all.chars().count() > 1 || all.contains(|c: char| ('2'..='9').contains(&c))));
+    let mut line = text.lines.into_iter().next().filter(|_| good)?;
+    line.iter_mut().for_each(|w| {
+        w.x += left as f32 + p.0 as f32;
+        w.y += top as f32 + p.1 as f32;
+    });
+    Some(line)
+}
+
+/// Cuts a part of the picture at its empty rows and columns into the pieces that stand apart (left, top, right, bottom).
+fn pieces_of(img: &Bgra, part: (u32, u32, u32, u32), depth: usize, out: &mut Vec<(u32, u32, u32, u32)>) {
+    let (l, t, r, b) = part;
+    let Some(empty) = img.data.get(..4).map(<[u8]>::to_vec) else { return };
+    let ink = |x: u32, y: u32| img.data[((y * img.width + x) * 4) as usize..][..4].iter().zip(&empty).any(|(a, b)| a.abs_diff(*b) > 40);
+    // the bands of ink among `n` rows or columns that are more than `apart` from each other
+    let bands = |n: std::ops::Range<u32>, apart: u32, has: &dyn Fn(u32) -> bool| {
+        let mut bands: Vec<(u32, u32)> = Vec::new();
+        for i in n.filter(|&i| has(i)) {
+            match bands.last_mut() {
+                Some(band) if i - band.1 <= apart => band.1 = i + 1,
+                _ => bands.push((i, i + 1)),
+            }
+        }
+        bands
+    };
+    for (t, b) in bands(t..b, 1, &|y| (l..r).any(|x| ink(x, y))) {
+        let columns = bands(l..r, ((b - t) * 3 / 5).max(4), &|x| (t..b).any(|y| ink(x, y)));
+        for &(l, r) in &columns {
+            if columns.len() > 1 && depth < 6 { pieces_of(img, (l, t, r, b), depth + 1, out) } else { out.push((l, t, r, b)) }
+        }
+    }
+}
+
+/// The rows of a picture (from [`framed`]) with something on them, from the first to the one after the last, for every band of them.
+fn ink_rows(img: &Bgra) -> Vec<(u32, u32)> {
+    let Some(empty) = img.data.get(..4).map(<[u8]>::to_vec) else { return Vec::new() };
+    let mut bands: Vec<(u32, u32)> = Vec::new();
+    for (y, row) in img.data.chunks_exact(img.width as usize * 4).enumerate() {
+        if row.chunks_exact(4).any(|px| px.iter().zip(&empty).any(|(a, b)| a.abs_diff(*b) > 40)) {
+            match bands.last_mut() {
+                // (the dots over a letter may stand apart from it)
+                Some(b) if y as u32 - b.1 <= (b.1 - b.0) / 12 => b.1 = y as u32 + 1,
+                _ => bands.push((y as u32, y as u32 + 1)),
+            }
+        }
+    }
+    bands
 }
 
 /// What the [`short_readings`] agree on.
@@ -524,7 +741,7 @@ fn read_with(engine: &OcrEngine, bitmap: &SoftwareBitmap, scale: f32) -> Result<
             // (the boxes come back in the pixels that were read: back to the picture's own)
             let text = word.Text()?.to_string();
             let text = reading::known_mistake(if right_to_left { reading::sign_at_its_end(text) } else { text });
-            words.push(Word { text, x: r.X / scale, y: r.Y / scale, w: r.Width / scale, h: r.Height / scale });
+            words.push(Word { text, x: r.X / scale, y: r.Y / scale, w: r.Width / scale, h: r.Height / scale, doubt: false });
         }
         if !words.is_empty() {
             lines.push(words);
@@ -532,7 +749,7 @@ fn read_with(engine: &OcrEngine, bitmap: &SoftwareBitmap, scale: f32) -> Result<
     }
     let mut lines = reading::joined(lines);
     lines.iter_mut().for_each(|l| reading::in_reading_order(l));
-    Ok(Text { lines, spaced })
+    Ok(Text { lines, spaced, ..Text::default() })
 }
 
 /// [`recognize`] for an encoded picture (a PNG from the clipboard or a snip).
@@ -551,7 +768,7 @@ mod tests {
     use super::*;
 
     fn word(text: &str, x: f32, y: f32) -> Word {
-        Word { text: text.into(), x, y, w: 40.0, h: 12.0 }
+        Word { text: text.into(), x, y, w: 40.0, h: 12.0, doubt: false }
     }
 
     fn sample(spaced: bool) -> Text {
@@ -561,6 +778,7 @@ mod tests {
                 vec![word("Deuxième", 10.0, 30.0), word("ligne", 60.0, 30.0)],
             ],
             spaced,
+            ..Text::default()
         }
     }
 
@@ -578,7 +796,7 @@ mod tests {
 
     #[test]
     fn words_of_languages_without_spaces_are_joined_without_them() {
-        let t = Text { lines: vec![vec![word("日", 0.0, 0.0), word("本", 40.0, 0.0), word("語", 80.0, 0.0)]], spaced: false };
+        let t = Text { lines: vec![vec![word("日", 0.0, 0.0), word("本", 40.0, 0.0), word("語", 80.0, 0.0)]], ..Text::default() };
         assert_eq!(t.all(), "日本語");
         assert!(!spaced_language("ja"));
         assert!(!spaced_language("zh-Hans-CN"));
@@ -589,7 +807,7 @@ mod tests {
 
     #[test]
     fn nothing_read_is_empty_and_selects_nothing() {
-        let t = Text { lines: vec![], spaced: true };
+        let t = Text { spaced: true, ..Text::default() };
         assert!(t.is_empty());
         assert_eq!(t.bounds(), None);
         assert_eq!(t.all(), "");
@@ -668,7 +886,7 @@ mod tests {
         // a large one: the three stand apart by more than the frame
         let big = three_times(&Bgra { width: 50, height: 100, data: vec![9; 50 * 100 * 4] }, 90);
         assert_eq!((big.width, big.data.len()), ((50 + 90) * 3, 140 * 3 * 100 * 4));
-        let read = Text { lines: vec![vec![word("a", 10.0, 0.0), word("b", 110.0, 0.0), word("c", 210.0, 0.0)]], spaced: true };
+        let read = Text { lines: vec![vec![word("a", 10.0, 0.0), word("b", 110.0, 0.0), word("c", 210.0, 0.0)]], spaced: true, ..Text::default() };
         let each = each_of_three(&read, 100.0);
         assert_eq!(each.each_ref().map(Text::all), ["a", "b", "c"]);
         assert!(each.iter().all(|t| t.lines[0][0].x == 10.0));
@@ -686,13 +904,13 @@ mod tests {
             Bgra { width: 200, height: 40, data }
         };
         let first = word("حبا", 50.0, 10.0);
-        let alone = Text { lines: vec![vec![first.clone()]], spaced: true };
+        let alone = Text { lines: vec![vec![first.clone()]], spaced: true, ..Text::default() };
         assert_eq!(dropped_start(&img(&[50..90]), &alone, &first), None);
         assert_eq!(dropped_start(&img(&[50..93]), &alone, &first), None, "the edge of a letter");
         assert_eq!(dropped_start(&img(&[50..90, 92..104]), &alone, &first), Some(104.0));
         assert_eq!(dropped_start(&img(&[50..90, 110..120]), &alone, &first), None, "too far away to be of the line");
         // another column's word is not a start
-        let two = Text { lines: vec![vec![first.clone()], vec![word("ب", 92.0, 10.0)]], spaced: true };
+        let two = Text { lines: vec![vec![first.clone()], vec![word("ب", 92.0, 10.0)]], spaced: true, ..Text::default() };
         assert_eq!(dropped_start(&img(&[50..90, 92..130]), &two, &first), None);
         // ink on another line does not count, nor a word at the very edge
         let low = word("حبا", 50.0, 25.0);
@@ -714,6 +932,26 @@ mod tests {
         assert!(stronger(&img(200, 200, 200)).is_none(), "one colour");
         let photo = Bgra { width: 100, height: 1, data: (0..100u8).flat_map(|i| [i, i, i, 255]).collect() };
         assert!(stronger(&photo).is_none());
+    }
+
+    #[test]
+    fn a_picture_falls_into_the_pieces_that_stand_apart() {
+        // two cells beside each other, and one under the first
+        let mut data = vec![255u8; 200 * 60 * 4];
+        for (l, t, r, b) in [(10, 10, 40, 20), (100, 12, 130, 20), (10, 40, 30, 50)] {
+            for (x, y) in (t..b).flat_map(|y| (l..r).map(move |x| (x, y))) {
+                data[(y * 200 + x) * 4..][..3].fill(0);
+            }
+        }
+        let img = Bgra { width: 200, height: 60, data };
+        let mut pieces = Vec::new();
+        pieces_of(&img, (0, 0, 200, 60), 0, &mut pieces);
+        assert_eq!(pieces, [(10, 10, 40, 20), (100, 12, 130, 20), (10, 40, 30, 50)]);
+        assert_eq!(ink_rows(&img), [(10, 20), (40, 50)]);
+        let empty = Bgra { width: 3, height: 3, data: vec![7; 36] };
+        let mut none = Vec::new();
+        pieces_of(&empty, (0, 0, 3, 3), 0, &mut none);
+        assert!(none.is_empty() && ink_rows(&empty).is_empty());
     }
 
     #[test]
@@ -778,6 +1016,10 @@ mod tests {
             let started = std::time::Instant::now();
             let text = recognize_encoded(&std::fs::read(&f).unwrap()).unwrap();
             std::fs::write(f.with_extension("txt"), format!("{}\n{}", started.elapsed().as_millis(), text.all())).unwrap();
+            let boxes: Vec<String> = text.words().map(|(at, w)| format!("{at:?} {} x{:.1} y{:.1} w{:.1} h{:.1}", w.text, w.x, w.y, w.w, w.h)).collect();
+            std::fs::write(f.with_extension("box"), boxes.join("\n")).unwrap();
+            let unsure: Vec<&str> = text.words().filter(|(_, w)| w.doubt).map(|(_, w)| w.text.as_str()).collect();
+            std::fs::write(f.with_extension("doubt"), format!("{} {}\n{}", unsure.len(), text.doubtful().1, unsure.join("\n"))).unwrap();
         }
     }
 }
