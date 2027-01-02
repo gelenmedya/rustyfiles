@@ -1028,6 +1028,10 @@ pub struct MenuPrefs {
     pub show_hidden: bool,
     /// Show "Layout" in the empty space's menu (issue 1465); the toolbar's layout button stays.
     pub layout: bool,
+    /// Show "Undo" in the empty space's menu when there is something to undo (discussion 7821); Ctrl+Z and the toolbar's More stay.
+    pub undo: bool,
+    /// Show "Redo" there.
+    pub redo: bool,
     /// Show "Sort" in the empty space's menu (issue 5203); the toolbar's sort button and the column headers stay.
     pub sort: bool,
     /// Show "Group by" there.
@@ -1081,6 +1085,8 @@ impl Default for MenuPrefs {
             refresh: true,
             show_hidden: true,
             layout: true,
+            undo: true,
+            redo: true,
             sort: true,
             group_by: true,
             disk_usage: true,

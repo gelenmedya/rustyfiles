@@ -3863,6 +3863,8 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
                 (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
                 (t!("Sayfa düzeni"), m.layout, |s, v| s.menu.layout = v),
+                (t!("Geri al"), m.undo, |s, v| s.menu.undo = v),
+                (t!("Yinele"), m.redo, |s, v| s.menu.redo = v),
                 (t!("Sırala"), m.sort, |s, v| s.menu.sort = v),
                 (t!("Gruplandır"), m.group_by, |s, v| s.menu.group_by = v),
                 (t!("Disk kullanımını göster"), m.disk_usage, |s, v| s.menu.disk_usage = v),
