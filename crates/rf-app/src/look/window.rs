@@ -421,7 +421,7 @@ impl LookWindow {
             self.apply(prepared, resize, window, cx);
             return;
         }
-        if super::viewer::opens_slowly(&self.path) {
+        if super::viewer::opens_in_background(&self.path) {
             self.load_in_background(resize, window, cx);
             return;
         }

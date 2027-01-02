@@ -247,7 +247,7 @@ mod tests {
     use super::{EmailLoadError, EmailViewer, Probe, Viewer};
 
     fn probe(path: std::path::PathBuf) -> Probe {
-        Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
+        Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true, saved_picture: false }
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub struct Probe {
     pub head: Vec<u8>,
     pub is_dir: bool,
     pub exists: bool,
+    /// A picture is saved in the file, for the types whose first bytes do not tell (`rf_win::design::needs_a_look_inside`: 3MF).
+    pub saved_picture: bool,
 }
 
 impl Probe {
@@ -29,7 +31,7 @@ impl Probe {
     pub fn read(path: &Path) -> Probe {
         // a file being downloaded, played from HyperDownload's local stream (`crate::look::stream`)
         if let Some((url, name)) = crate::look::stream::parse(path) {
-            return Probe { path: path.to_path_buf(), ext: Probe::ext_of(Path::new(&name)), head: rf_player::stream_head(&url, HEAD_LEN), is_dir: false, exists: true };
+            return Probe { path: path.to_path_buf(), ext: Probe::ext_of(Path::new(&name)), head: rf_player::stream_head(&url, HEAD_LEN), is_dir: false, exists: true, saved_picture: false };
         }
         let virtual_item = path.to_string_lossy().starts_with("::");
         let meta = if virtual_item { None } else { std::fs::metadata(path).ok() };
@@ -42,7 +44,10 @@ impl Probe {
                 let _ = f.take(most as u64).read_to_end(&mut head);
             }
         }
-        Probe { path: path.to_path_buf(), ext: Probe::ext_of(path), head, is_dir, exists: meta.is_some() }
+        let ext = Probe::ext_of(path);
+        // (asked here, off the UI thread, see `opens_in_background`: the viewer is picked on it)
+        let saved_picture = !is_dir && rf_win::design::needs_a_look_inside(&ext) && rf_win::design::preview(path).is_some();
+        Probe { path: path.to_path_buf(), ext, head, is_dir, exists: meta.is_some(), saved_picture }
     }
 
     /// What the preview of `path` shows: the file itself, or for a shortcut to a document the document (issue 8864: a shortcut to a text
@@ -75,9 +80,11 @@ pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
     (!ext.is_empty() && !PROGRAMS.contains(&ext.as_str())).then_some(target)
 }
 
-/// Whether the preview of `path` has to be opened off the UI thread: it, or the document it is a shortcut to, is in a slow place.
-pub fn opens_slowly(path: &Path) -> bool {
-    rf_win::drives::slow_to_read(path) || shortcut_target(path).is_some_and(|t| rf_win::drives::slow_to_read(&t))
+/// Whether `path` is read off the UI thread, with "Opening…" in the window until then: it, or the document it is a shortcut to, is a
+/// file in a slow place, or one that has to be looked into before its viewer is known (a damaged ZIP is searched to its beginning).
+pub fn opens_in_background(path: &Path) -> bool {
+    let takes_time = |p: &Path| rf_win::design::needs_a_look_inside(&Probe::ext_of(p)) || rf_win::drives::slow_to_read(p);
+    takes_time(path) || shortcut_target(path).is_some_and(|t| takes_time(&t))
 }
 
 /// Whether the first bytes look like text. With a UTF-16 BOM, two zero bytes count as a NUL
@@ -191,7 +198,24 @@ pub fn pick(probe: &Probe) -> Box<dyn Viewer> {
 /// [`pick`] with the viewers that the user turned on in Settings.
 pub fn pick_for(probe: &Probe, cx: &mut App) -> Box<dyn Viewer> {
     let html_page = cx.global::<crate::settings::Settings>().preview_html_page;
-    pick_from(viewers_for(super::config::get(cx), html_page), probe)
+    let settings = super::config::get(cx);
+    pick_from(viewers_for(settings, html_page), &left_to_f3d(probe, f3d_shows(settings, probe)))
+}
+
+/// Whether F3D shows this file: turned on, installed, and a model it opens.
+#[cfg(windows)]
+fn f3d_shows(settings: &super::config::LookSettings, probe: &Probe) -> bool {
+    settings.look_f3d && super::viewers::f3d::F3dViewer::default().can_handle(probe)
+}
+
+#[cfg(not(windows))]
+fn f3d_shows(_: &super::config::LookSettings, _: &Probe) -> bool {
+    false
+}
+
+/// `probe` for picking the viewer: where F3D shows the model (a 3MF), the picture saved in the file is left out.
+fn left_to_f3d(probe: &Probe, f3d: bool) -> Probe {
+    Probe { saved_picture: probe.saved_picture && !f3d, ..probe.clone() }
 }
 
 #[cfg_attr(not(windows), allow(unused_variables, unused_mut))]
@@ -221,7 +245,7 @@ mod tests {
     use super::*;
 
     fn probe(name: &str, head: &[u8]) -> Probe {
-        Probe { path: PathBuf::from(name), ext: Probe::ext_of(Path::new(name)), head: head.to_vec(), is_dir: false, exists: true }
+        Probe { path: PathBuf::from(name), ext: Probe::ext_of(Path::new(name)), head: head.to_vec(), is_dir: false, exists: true, saved_picture: false }
     }
 
     #[test]
@@ -313,6 +337,38 @@ mod tests {
         assert_eq!(pick(&probe("logo.eps", b"\xC5\xD0\xD3\xC6\x20\0\0\0")).name(), "image");
         // a macOS "._" sidecar named like a design is not one
         assert_eq!(pick(&probe("._afis.cdr", b"\0\x05\x16\x07\0\x02\0\0")).name(), "hex");
+    }
+
+    /// A 3MF shows its saved picture; one without a picture is shown as before, and F3D, where turned on, the model.
+    #[test]
+    fn a_3mf_is_a_picture_only_with_one_inside() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("rf-look-3mf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, entry: &str| {
+            let mut picture = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(8, 8).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+            let mut z = rf_archive::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+            z.start_file(entry, rf_archive::SimpleFileOptions::default()).unwrap();
+            z.write_all(picture.get_ref()).unwrap();
+            z.finish().unwrap();
+            Probe::read(&dir.join(name))
+        };
+        let with = make("with.3mf", "Metadata/thumbnail.png");
+        assert_eq!(pick(&with).name(), "image");
+        assert_eq!(pick(&left_to_f3d(&with, false)).name(), "image");
+        assert_ne!(pick(&left_to_f3d(&with, true)).name(), "image", "F3D shows the model");
+        assert!(!f3d_shows(&Default::default(), &with), "off by default");
+        assert_eq!(pick(&make("without.3mf", "3D/Textures/wood.png")).name(), "hex");
+        // (a shortcut to it shows the same, and is looked into off the UI thread too)
+        #[cfg(windows)]
+        {
+            let link = dir.join("with.3mf link.lnk");
+            rf_win::shortcut::create(&link, &dir.join("with.3mf")).unwrap();
+            assert_eq!(pick(&Probe::shown(&link)).name(), "image");
+            assert!(opens_in_background(&link));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `.ts` hem TypeScript hem MPEG-TS: içerik karar verir (188 baytlık paketlerde 0x47 eşitleme baytı).

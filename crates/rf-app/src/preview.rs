@@ -2039,7 +2039,8 @@ impl Preview {
             return false;
         }
         // Design files show the picture saved inside them (their thumbnail): CorelDRAW's preview
-        // handler draws only the page, an empty sheet when the design sits beside it.
+        // handler draws only the page, an empty sheet when the design sits beside it. Windows' own handler for 3MF
+        // shows the same picture at its full size, cut off at the pane's edge.
         if rf_win::design::is_design_ext(&ext) && !handler_before_saved_picture(&ext) {
             return false;
         }
@@ -3682,7 +3683,7 @@ mod tests {
     #[test]
     fn a_handler_goes_before_the_saved_picture_only_for_some_types() {
         assert!(["ai", "eps", "gcode", "gco", "bgcode"].into_iter().all(super::handler_before_saved_picture));
-        assert!(!["cdr", "kra", "pdn", "sketch"].into_iter().any(super::handler_before_saved_picture));
+        assert!(!["cdr", "kra", "pdn", "sketch", "3mf"].into_iter().any(super::handler_before_saved_picture));
     }
 
     /// Issue 5047: only a PDF, only with the setting, and never one whose contents are still in the cloud (it would be fetched).

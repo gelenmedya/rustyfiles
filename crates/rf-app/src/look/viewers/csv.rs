@@ -265,7 +265,7 @@ mod tests {
     use super::{CsvViewer, Probe, ROWS_MAX, Viewer, detect, parse, told};
 
     fn probe(path: std::path::PathBuf) -> Probe {
-        Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
+        Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true, saved_picture: false }
     }
 
     #[test]

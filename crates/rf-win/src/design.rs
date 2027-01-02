@@ -5,7 +5,8 @@
 //! the drawing itself.
 //!
 //! A sliced 3D print (`.gcode`, `.bgcode`) is the same case: PrusaSlicer, OrcaSlicer, Bambu Studio and Cura's
-//! "Create Thumbnail" script write a picture of the plate near its start.
+//! "Create Thumbnail" script write a picture of the plate near its start. So is a 3D model to print (`.3mf`), a ZIP in which the
+//! slicer or the CAD program keeps a picture of the model.
 //!
 //! Where each picture is was checked on real files (CorelDRAW 467 ZIP files: whole drawing in
 //! `previews/thumbnail.png`, short side 256 px, while `previews/page1.png` is only the page and
@@ -20,7 +21,7 @@ use std::time::SystemTime;
 use image::RgbaImage;
 
 /// Design files whose embedded picture we show (lower case, no dot).
-pub const EXTENSIONS: &[&str] = &["cdr", "cdrt", "ai", "eps", "epsf", "fig", "kra", "ora", "sketch", "xd", "xmind", "pdn", "pip", "pix", "procreate", "gcode", "gco", "bgcode"];
+pub const EXTENSIONS: &[&str] = &["cdr", "cdrt", "ai", "eps", "epsf", "fig", "kra", "ora", "sketch", "xd", "xmind", "pdn", "pip", "pix", "procreate", "gcode", "gco", "bgcode", "3mf"];
 
 /// DOS EPS: a binary header in front of the PostScript that points to a TIFF or WMF preview.
 const DOS_EPS: [u8; 4] = [0xC5, 0xD0, 0xD3, 0xC6];
@@ -38,6 +39,10 @@ const GCODE_SCAN: u64 = 4 << 20;
 const GCODE_COMMANDS: usize = 64;
 /// The longest side of a slicer's picture that is decoded (they are made for a printer's screen or a web page; 640 px seen).
 const SLICER_SIDE_MAX: u32 = 4096;
+/// Most bytes read of a 3MF's list of what is what (`_rels/.rels`: a few hundred in real files).
+const RELS_MAX: u64 = 1 << 20;
+/// The kind a 3MF's own picture has in that list (Open Packaging Conventions).
+const THUMBNAIL_KIND: &str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
 
 pub fn is_design_ext(ext: &str) -> bool {
     EXTENSIONS.contains(&ext)
@@ -63,13 +68,14 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 /// to the PDF viewer (it draws the artboard itself, sharper than any thumbnail), unless there is
 /// no artwork in that PDF (`only_small_picture`); a macOS
 /// `._name` sidecar (00 05 16 07) is never taken for the design it is named after. A `.gcode` file is text people read, so
-/// its viewer stays the text one and only its thumbnail is the picture.
+/// its viewer stays the text one and only its thumbnail is the picture. Whether a `.3mf` has a picture its first bytes do not
+/// tell: [`needs_a_look_inside`].
 pub fn sniff(ext: &str, head: &[u8]) -> bool {
     match ext {
         "ai" => (head.starts_with(b"%!PS") && contains(head, b"xmpGImg:image")) || only_small_picture(head),
         "eps" | "epsf" => head.starts_with(&DOS_EPS) || (head.starts_with(b"%!PS") && contains(head, b"xmpGImg:image")),
         "pdn" => head.starts_with(b"PDN"),
-        "gcode" | "gco" => false,
+        "gcode" | "gco" | "3mf" => false,
         // (its pictures come first; one without any is shown as the bytes it is, as before)
         "bgcode" => head.starts_with(b"GCDE") && [&b"\x89PNG"[..], b"\xFF\xD8\xFF", b"qoif"].iter().any(|p| contains(head, p)),
         // up to CorelDRAW X3 a RIFF file ("RIFF", size, "CDR" + version letter)
@@ -77,6 +83,11 @@ pub fn sniff(ext: &str, head: &[u8]) -> bool {
         e if is_design_ext(e) => head.starts_with(b"PK\x03\x04"),
         _ => false,
     }
+}
+
+/// Files that only [`preview`] can tell to have a picture or not: a 3MF without one keeps the preview it had.
+pub fn needs_a_look_inside(ext: &str) -> bool {
+    ext == "3mf"
 }
 
 /// Whether `head` (the first [`XMP_SCAN`] bytes) is of an Illustrator file saved without "Create PDF Compatible File" that has a
@@ -126,6 +137,9 @@ fn zip_candidates(ext: &str) -> &'static [&'static str] {
         "xmind" => &["Thumbnails/thumbnail.png"],
         "pip" | "pix" => &["*.thumb.png"],
         "procreate" => &["*QuickLook/Thumbnail.png"],
+        // when the file does not say which one it is (`threemf_picture`): PrusaSlicer's and Cura's, then OrcaSlicer's and Bambu
+        // Studio's first plate
+        "3mf" => &["Metadata/thumbnail.png", "Metadata/plate_1.png"],
         _ => &[],
     }
 }
@@ -155,11 +169,21 @@ fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     Some(r.decode().ok()?.to_rgba8())
 }
 
+/// Where a 3MF says its picture is: the thumbnail relationship of the whole package (`/Metadata/thumbnail.png`).
+fn threemf_picture(zip: &mut zip::ZipArchive<BufReader<File>>) -> Option<String> {
+    let mut text = String::new();
+    zip.by_name("_rels/.rels").ok()?.take(RELS_MAX).read_to_string(&mut text).ok()?;
+    let xml = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
+    let node = xml.root_element().children().find(|n| n.attribute("Type") == Some(THUMBNAIL_KIND))?;
+    Some(node.attribute("Target")?.trim_start_matches('/').to_string())
+}
+
 fn zip_preview(file: File, ext: &str) -> Option<RgbaImage> {
     // the central directory only: a CorelDRAW file can unpack to gigabytes, one entry is read
     let mut zip = zip::ZipArchive::new(BufReader::new(file)).ok()?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).collect();
-    for want in zip_candidates(ext) {
+    let named = if ext == "3mf" { threemf_picture(&mut zip) } else { None };
+    for want in named.as_deref().into_iter().chain(zip_candidates(ext).iter().copied()) {
         let hit = |n: &&String| {
             let n = n.replace('\\', "/");
             match want.strip_prefix('*') {
@@ -178,7 +202,7 @@ fn zip_preview(file: File, ext: &str) -> Option<RgbaImage> {
             continue;
         }
         drop(entry);
-        let Some(img) = decode(&bytes) else { continue };
+        let Some(img) = (if ext == "3mf" { slicer_picture(&bytes) } else { decode(&bytes) }) else { continue };
         if may_be_blank(want) && is_blank(&img) {
             continue;
         }
@@ -308,7 +332,7 @@ fn xmp_thumbnail(bytes: &[u8]) -> Option<RgbaImage> {
     decode(&base64(&text)?)
 }
 
-/// A picture in a G-code file: PNG, JPEG or QOI, which are all that slicers write, and no larger than any of them would make it. The
+/// A picture in a G-code or 3MF file: PNG, JPEG or QOI, which are all that slicers write, and no larger than any of them would make it. The
 /// format is told by the first bytes, not by what the file calls it.
 fn slicer_picture(bytes: &[u8]) -> Option<RgbaImage> {
     use image::ImageFormat::{Jpeg, Png, Qoi};
@@ -540,6 +564,21 @@ fn read_preview(path: &Path) -> Option<RgbaImage> {
     None
 }
 
+/// Whether the file's data is on this PC: reading one that is only online would download it.
+fn is_here(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use rf_core::entry::attrs;
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & (attrs::OFFLINE | attrs::RECALL_ON_OPEN | attrs::RECALL_ON_DATA_ACCESS) == 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
 /// The last picture read: a viewer asks for the size first and the picture right after.
 static LAST: std::sync::Mutex<Option<(PathBuf, u64, Option<SystemTime>, RgbaImage)>> = std::sync::Mutex::new(None);
 
@@ -552,6 +591,9 @@ pub fn preview(path: &Path) -> Option<RgbaImage> {
         if (p, *l, *m) == (&key.0, key.1, key.2) {
             return Some(img.clone());
         }
+    }
+    if needs_a_look_inside(&ext_of(path)) && !is_here(&meta) {
+        return None;
     }
     let img = read_preview(path)?;
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.0, key.1, key.2, img.clone()));
@@ -612,6 +654,54 @@ mod tests {
         let q = temp("a.procreate");
         zip_file(&q, &[("Art/QuickLook/Thumbnail.png", png(12, 16, [9, 9, 9]))]);
         assert_eq!(preview(&q).map(|i| i.dimensions()), Some((12, 16)));
+    }
+
+    const MODEL_KIND: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
+
+    fn rels(items: &[(&str, &str)]) -> Vec<u8> {
+        let items: String = items.iter().enumerate().map(|(i, (kind, target))| format!(r#"<Relationship Id="r{i}" Type="{kind}" Target="{target}"/>"#)).collect();
+        format!(r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{items}</Relationships>"#).into_bytes()
+    }
+
+    #[test]
+    fn a_3mf_shows_the_picture_it_names_or_the_slicers_usual_one() {
+        let show = |name: &str, entries: &[(&str, Vec<u8>)]| {
+            let p = temp(name);
+            zip_file(&p, entries);
+            preview(&p).map(|i| i.dimensions())
+        };
+        let model = || ("3D/3dmodel.model", b"<model/>".to_vec());
+        let named = |target: &str| ("_rels/.rels", rels(&[(MODEL_KIND, "/3D/3dmodel.model"), (THUMBNAIL_KIND, target)]));
+        let (plate, usual) = (("Metadata/plate_1.png", png(50, 50, [1, 2, 3])), ("Metadata/thumbnail.png", png(40, 30, [1, 2, 3])));
+        // the one the file names, wherever it is, before the usual places
+        assert_eq!(show("a.3mf", &[model(), usual.clone(), ("Other/cover.png", png(20, 10, [1, 2, 3])), named("/Other/cover.png")]), Some((20, 10)));
+        // it names none, one that is not there, or its list does not read
+        assert_eq!(show("b.3mf", &[model(), plate.clone(), usual.clone()]), Some((40, 30)));
+        assert_eq!(show("c.3mf", &[model(), plate.clone(), named("/Metadata/gone.png")]), Some((50, 50)));
+        assert_eq!(show("d.3mf", &[model(), plate.clone(), ("_rels/.rels", b"<Relationships".to_vec())]), Some((50, 50)));
+        // a picture that does not read, is of another format or is far too large gives way to the next one
+        for bad in [b"\x89PNG\r\n\x1a\nx".to_vec(), bmp(40, 30), qoi_head(5000, 2)] {
+            assert_eq!(show("e.3mf", &[model(), ("Metadata/thumbnail.png", bad), plate.clone()]), Some((50, 50)));
+        }
+        assert_eq!(show("f.3mf", &[model(), named("/Metadata/thumbnail.png")]), None);
+    }
+
+    #[test]
+    fn a_damaged_3mf_has_no_picture_and_a_mended_one_does() {
+        let p = temp("g.3mf");
+        zip_file(&p, &[("_rels/.rels", rels(&[(THUMBNAIL_KIND, "/Metadata/thumbnail.png")])), ("Metadata/thumbnail.png", png(16, 16, [1, 2, 3]))]);
+        let file = std::fs::read(&p).unwrap();
+        // cut anywhere: never a crash
+        for end in 0..file.len() {
+            std::fs::write(&p, &file[..end]).unwrap();
+            assert!(read_preview(&p).is_none(), "cut at {end}");
+        }
+        // the file is whole again
+        assert!(preview(&p).is_none());
+        std::fs::write(&p, &file).unwrap();
+        assert_eq!(preview(&p).map(|i| i.dimensions()), Some((16, 16)));
+        // (its first bytes are any ZIP's)
+        assert!(!sniff("3mf", &file) && needs_a_look_inside("3mf"));
     }
 
     /// The objects Illustrator CS5 to 2025 write for the page of a file saved without PDF content, and for one with artwork.
