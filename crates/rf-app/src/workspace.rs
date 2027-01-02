@@ -1217,6 +1217,8 @@ pub struct Workspace {
     drag_hover_tab: Option<(usize, u64)>,
     /// Files are being dragged over the window: the sidebar shows its "drop here to pin" row.
     sidebar_ext_drag: bool,
+    /// Whether the collapsible "Hidden drives" group under Drives is expanded (issue 4089).
+    hidden_drives_open: bool,
     /// Settings → "tab_focus_cycle": the tab bar's own keyboard focus, and the tab its Left and Right have come to (its ring shows it).
     tabbar_focus: FocusHandle,
     tabbar_cursor: usize,
@@ -4069,6 +4071,7 @@ impl Workspace {
             recent_picked: None,
             drag_hover_tab: None,
             sidebar_ext_drag: false,
+            hidden_drives_open: false,
             tabbar_focus: cx.focus_handle(),
             tabbar_cursor: 0,
             sidebar_focus: cx.focus_handle(),
@@ -12893,7 +12896,8 @@ impl Workspace {
         // network drives under Network instead (discussion 1174): their rows are made with the others and put there below
         let net_apart = shown("network") && cx.global::<crate::settings::Settings>().sidebar_network_drives_apart;
         let is_net = |d: &rf_win::drives::Drive| net_apart && d.kind == rf_win::drives::DriveKind::Network;
-        if drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() || !stopped.is_empty() {
+        let hidden_drives: Vec<String> = if shown("drives") { cx.global::<crate::settings::Settings>().hidden_drives.clone() } else { Vec::new() };
+        if drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() || !stopped.is_empty() || !hidden_drives.is_empty() {
             col = col.child(self.sidebar_fold(header(t!("Sürücüler")), t!("Sürücüler"), "drives", drives_folded, rail, p, cx));
         }
         // (a folded section's rows are not made at all; the network drives listed under Network go with that section, not this one)
@@ -13024,6 +13028,79 @@ impl Workspace {
                         )
                         .child(button),
                 );
+            }
+        }
+        if !drives_folded && !rail && !hidden_drives.is_empty() {
+            let open = self.hidden_drives_open;
+            let count = hidden_drives.len();
+            let toggle = h_flex()
+                .id("sb-hidden-drives-toggle")
+                .role(Role::Button)
+                .aria_label(t!("Gizlenen sürücüler"))
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .cursor_pointer()
+                .text_xs()
+                .text_color(p.text_tertiary)
+                .hover(|s| s.bg(p.hover).text_color(p.text))
+                .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(icon::XS))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(format!("{} ({count})", t!("Gizlenen sürücüler"))))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.hidden_drives_open = !this.hidden_drives_open;
+                    cx.notify();
+                }));
+            col = col.child(toggle);
+            if open {
+                for (i, letter) in hidden_drives.iter().enumerate() {
+                    let drive_letter = letter.trim().trim_end_matches(':').to_ascii_uppercase();
+                    let path_text = format!("{drive_letter}:\\");
+                    let unhide_letter = drive_letter.clone();
+                    let show_btn = div()
+                        .id(("sb-unhide-drive", i))
+                        .role(Role::Button)
+                        .aria_label(t!("Göster"))
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(theme::RADIUS_SM)
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .hover(|s| s.bg(p.pressed).text_color(p.text))
+                        .child(t!("Göster"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            let target = unhide_letter.clone();
+                            crate::settings::update(cx, |s| {
+                                s.hidden_drives.retain(|h| !h.trim().trim_end_matches(':').eq_ignore_ascii_case(&target));
+                            });
+                            cx.notify();
+                        }));
+                    let open_path = PathBuf::from(&path_text);
+                    col = col.child(
+                        h_flex()
+                            .id(("sb-hidden-drive", i))
+                            .flex_shrink_0()
+                            .pl(px(20.))
+                            .pr_2()
+                            .py_1()
+                            .gap_2()
+                            .items_center()
+                            .rounded(theme::RADIUS_SM)
+                            .text_sm()
+                            .text_color(p.text_secondary)
+                            .hover(|s| s.bg(p.hover).text_color(p.text))
+                            .child(Icon::new(L::HardDrive).size(icon::SM).text_color(p.text_tertiary))
+                            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(path_text))
+                            .child(show_btn)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.navigate(Location::Path(open_path.clone()), window, cx);
+                            })),
+                    );
+                }
             }
         }
         for (i, path) in drive_places.into_iter().enumerate() {
