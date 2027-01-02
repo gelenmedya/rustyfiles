@@ -945,6 +945,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bağlantıdan indir…", "Download from a link…"),
     ("İndirilecek dosyaları seçin", "Choose the files to download"),
     ("Bağlantı bu klasöre indirilsin mi?", "Download the link into this folder?"),
+    ("Bu indirilemez", "This can't be downloaded"),
+    ("Buraya bir web bağlantısı, magnet bağlantısı ya da .torrent dosyası bırakın.", "Drop a web link, a magnet link or a .torrent file here."),
     ("hyperdownload ile indir", "Download with hyperdownload"),
     ("tarayıcıdan", "from the browser"),
     ("İzle", "Watch"),

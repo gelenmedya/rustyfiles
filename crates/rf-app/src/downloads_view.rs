@@ -615,6 +615,15 @@ impl Render for DownloadsView {
                     cx.stop_propagation();
                 }
             }))
+            // a link dragged out of a browser, or a .torrent file, as hyperdownload's own window takes them
+            .drag_over::<ExternalPaths>({
+                let over = p.accent.opacity(0.12);
+                move |s, _, _, _| s.bg(over)
+            })
+            .on_drop(|files: &ExternalPaths, window, cx| {
+                cx.stop_propagation();
+                crate::hyperdownload::dropped(files.paths().to_vec(), window, cx);
+            })
             .size_full()
             .text_color(p.text)
             .child(self.render_header_el(&p, cx))
