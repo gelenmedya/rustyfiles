@@ -97,16 +97,20 @@ impl SwitchItem {
         chain
     }
 
-    /// The key of this card's icon bitmap at `side` px: where it comes from and how big it was drawn (a bitmap made for a 100 %
-    /// monitor is blurry on a 150 % one).
-    pub fn icon_key(&self, side: u32) -> String {
-        format!("{:?}@{side}", self.icon_chain().first())
+    /// This card's icon at `side` px, worked out once when the switcher opens: the chain to ask, the key of its bitmap
+    /// (where it comes from and how big it was drawn: a bitmap made for a 100 % monitor is blurry on a 150 % one), and
+    /// whether that key means the same thing at the next opening. A program or a package does; a window's own handle does
+    /// not (Windows hands a destroyed window's handle value to another one), so that icon is asked for again every time.
+    /// The caller keeps the key beside the card, so drawing a frame does not build the chain again.
+    pub fn icon_plan(&self, side: u32) -> (String, bool, Vec<IconSource>) {
+        self.icon_plan_with(side, crate::dock::linkicon::start_menu_icon)
     }
 
-    /// Whether the icon's key means the same thing at the next opening: a program or a package does; a window's own handle does
-    /// not (Windows hands a destroyed window's handle value to another one), so that icon is asked for again every time.
-    pub fn icon_key_is_stable(&self) -> bool {
-        !matches!(self.icon_chain().first(), Some(IconSource::Window(_)) | None)
+    fn icon_plan_with(&self, side: u32, start_menu_icon: impl Fn(&Path) -> Option<IconSource>) -> (String, bool, Vec<IconSource>) {
+        let chain = self.icon_chain_with(start_menu_icon);
+        let key = format!("{:?}@{side}", chain.first());
+        let stable = !matches!(chain.first(), Some(IconSource::Window(_)) | None);
+        (key, stable, chain)
     }
 }
 
@@ -252,6 +256,25 @@ mod tests {
         assert_eq!(chain, vec![chosen.clone(), IconSource::File(PathBuf::from(r"C:\x\ytm-rs.exe")), IconSource::Window(9)]);
         let pk = item(Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), Some(r"C:\Program Files\WindowsApps\x\calc.exe"));
         assert_eq!(pk.icon_chain_with(|_| Some(chosen.clone()))[0], IconSource::Packaged("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()), "a package keeps its own");
+    }
+
+    #[test]
+    fn the_icon_plan_is_the_key_stability_and_chain_of_one_look() {
+        use std::cell::Cell;
+        let app = item(None, Some(r"C:\x\a.exe"));
+        let looks = Cell::new(0);
+        let (key, stable, chain) = app.icon_plan_with(64, |_| {
+            looks.set(looks.get() + 1);
+            None
+        });
+        assert_eq!(looks.get(), 1, "the Start menu is asked once, not once per question");
+        assert_eq!(key, format!("{:?}@64", chain.first()));
+        assert!(stable);
+        assert_eq!(chain, vec![IconSource::File(PathBuf::from(r"C:\x\a.exe")), IconSource::Window(9)]);
+        let window_only = item(None, None);
+        let (_, stable, chain) = window_only.icon_plan_with(64, |_| None);
+        assert!(!stable, "a window handle may be another window next time");
+        assert_eq!(chain, vec![IconSource::Window(9)]);
     }
 
     #[test]

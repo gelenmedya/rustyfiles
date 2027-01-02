@@ -107,6 +107,8 @@ pub struct SwitcherView {
     moving_until: Option<Instant>,
     /// The side, in px, the icons are asked for (part of their key: another monitor's scale is another bitmap).
     icon_px: u32,
+    /// Each card's icon key by window, worked out when the switcher opened: drawing reads it instead of rebuilding the chain.
+    icon_keys: HashMap<isize, String>,
     icons: HashMap<String, Arc<RenderImage>>,
     _tasks: Vec<Task<()>>,
     focus: FocusHandle,
@@ -226,6 +228,7 @@ impl SwitcherView {
             hooked,
             moving_until: None,
             icon_px,
+            icon_keys: HashMap::new(),
             icons: HashMap::new(),
             _tasks: Vec::new(),
             focus: cx.focus_handle(),
@@ -362,17 +365,17 @@ impl SwitcherView {
         let side = self.icon_px;
         let mut wanted: Vec<(String, bool, Vec<rf_win::dock::IconSource>)> = Vec::new();
         for item in self.session.items() {
-            let key = item.icon_key(side);
+            let (key, stable, chain) = item.icon_plan(side);
+            self.icon_keys.insert(item.hwnd, key.clone());
             if self.icons.contains_key(&key) || wanted.iter().any(|(k, _, _)| *k == key) {
                 continue;
             }
             // (a key that is a window's handle may mean another window at the next opening: those are not kept between openings)
-            let stable = item.icon_key_is_stable();
             if let Some(img) = stable.then(|| cached_icon(&key)).flatten() {
                 self.icons.insert(key, img);
                 continue;
             }
-            wanted.push((key, stable, item.icon_chain()));
+            wanted.push((key, stable, chain));
         }
         for (key, stable, chain) in wanted {
             let task = cx.spawn(async move |this, cx| {
@@ -725,7 +728,7 @@ impl Render for SwitcherView {
             let pic = self.layout.picture(i);
             let label = self.layout.label(i);
             let is_selected = selected == Some(i);
-            let icon = self.icons.get(&item.icon_key(self.icon_px)).cloned();
+            let icon = self.icon_keys.get(&item.hwnd).and_then(|key| self.icons.get(key)).cloned();
             let live = matches!(self.pictures.get(i), Some(Some(Picture::Live(_))));
             let icon_side = self.layout.small_icon();
             let big = self.layout.large_icon();
