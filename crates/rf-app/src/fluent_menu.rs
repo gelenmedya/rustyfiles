@@ -444,6 +444,9 @@ pub struct MenuView {
     min_w: f32,
     /// Per-level measured compact widths (keyed by submenu path `open[..lv]`), measured with GPUI's text system (#6489).
     measured_widths: RefCell<BTreeMap<Vec<usize>, f32>>,
+    /// What `measured_widths` was measured for: the root generation, the text scale and the font. While those
+    /// hold, an open path already measured is not measured again on every render.
+    measured_for: RefCell<Option<(u64, u32, SharedString)>>,
     /// Measures those widths before a level has a window, and keeps the measured labels while the menu is open (`sync_popups` looks at
     /// every change of the menu, the highlight's included).
     measuring: WindowTextSystem,
@@ -648,6 +651,7 @@ fn show_ex(
         original_icons,
         min_w,
         measured_widths: RefCell::new(BTreeMap::new()),
+        measured_for: RefCell::new(None),
         measuring: WindowTextSystem::new(cx.text_system().clone()),
         glides: RefCell::new(BTreeMap::new()),
         scrolls: RefCell::new(Vec::new()),
@@ -2481,8 +2485,16 @@ impl MenuView {
         }
         let run = TextStyle { font_family: cx.global::<rf_ui::Theme>().font_family.clone(), ..Default::default() };
         let (size, base, scale) = (compact_text(), menu_w(), crate::settings::text_scale());
+        let stamp = (self.root_gen, scale.to_bits(), run.font_family.clone());
         let mut widths = self.measured_widths.borrow_mut();
+        if self.measured_for.borrow().as_ref() != Some(&stamp) {
+            widths.clear();
+            *self.measured_for.borrow_mut() = Some(stamp);
+        }
         for (lv, items) in self.levels().iter().enumerate() {
+            if widths.contains_key(&self.open[..lv]) {
+                continue;
+            }
             let quick_count = if lv == 0 { self.quick.len() } else { 0 };
             let measured = compact_width_from_measure(items, quick_count, base, scale, |text| {
                 if text.is_empty() {
