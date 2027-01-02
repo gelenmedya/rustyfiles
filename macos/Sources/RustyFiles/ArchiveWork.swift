@@ -88,15 +88,21 @@ enum ArchiveWork {
         }, failed: failed)
     }
 
-    /// Extracts archive files; `one` says where each goes and what is shown for it in the end.
-    static func extract(_ urls: [URL], into folder: URL, _ one: @escaping @Sendable (URL) throws -> (dest: String, shown: String),
+    /// Extracts archive files; `one` says where each goes and what is shown for it in the end (nil: smartly, beside the archive).
+    static func extract(_ urls: [URL], into folder: URL, _ one: @escaping @Sendable (URL) throws -> (dest: String, shown: String)?,
                         done: @escaping ([String]) -> Void, failed: @escaping (String) -> Void) {
         run(String(localized: "Extracting \(names(urls)) to \(folder.lastPathComponent)"), folder: folder, { watch in
             try urls.map { u in
-                let to = try one(u)
-                _ = try Archive.open(path: u.path, password: nil).extractWatched(innerPaths: [], dest: to.dest, watch: watch)
+                let shown: String
+                if let to = try one(u) {
+                    _ = try extractArchive(archive: u.path, dest: to.dest, watch: watch)
+                    shown = to.shown
+                } else {
+                    let made = try extractArchiveSmartly(archive: u.path, into: u.deletingLastPathComponent().path, watch: watch)
+                    shown = URL(fileURLWithPath: made).lastPathComponent
+                }
                 watch.next()
-                return to.shown
+                return shown
             }
         }, done: done, failed: failed)
     }

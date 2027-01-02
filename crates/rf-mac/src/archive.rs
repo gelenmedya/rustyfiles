@@ -229,15 +229,33 @@ impl Archive {
     }
 }
 
-/// Where "Extract here" writes for `archive` inside `into`, as on Windows: an archive whose
-/// members are all under one folder is written as is, anything else into a new folder named
-/// after the archive. Returns (where to extract, the folder that then holds the result).
+/// Extracts all of `archive` into `dest` (created if missing), followed by `watch`. Returns how many files were written. Stopped, what
+/// is whole by then stays, as on Windows; a file cut short does not. The archive is not listed first, as [`Archive::open`] does: a tar
+/// has no list of its files, so making one unpacks all of it once more, without progress and without asking about Stop.
 #[uniffi::export]
-pub fn smart_extract_target(archive: String, into: String) -> Vec<String> {
-    let a = Path::new(&archive);
-    let entries = rf_archive::list(a).unwrap_or_default();
-    let (dest, shown) = rf_archive::smart_dest(a, Path::new(&into), &entries);
-    vec![dest.display().to_string(), shown.display().to_string()]
+pub fn extract_archive(archive: String, dest: String, watch: Arc<dyn ArchiveWatch>) -> Result<u64, ArchiveError> {
+    let (archive, dest) = (Path::new(&archive), Path::new(&dest));
+    let new = !dest.exists();
+    let stats = rf_archive::extract_with(archive, dest, &Default::default(), &mut |p| watch.progress(p.done_bytes, p.total_bytes), &|| watch.stopped())
+        // (a locked or damaged archive leaves no empty folder; one with files in it stays)
+        .inspect_err(|_| if new { let _ = std::fs::remove_dir(dest); })
+        .map_err(ArchiveError::from_anyhow)?;
+    left_out(archive, stats.skipped);
+    Ok(stats.files)
+}
+
+/// [`extract_archive`] for "Extract smartly", as on Windows: an archive whose members are all under one folder is written into `into` as
+/// is, anything else into a new folder named after the archive. Returns the folder that then holds the result.
+#[uniffi::export]
+pub fn extract_archive_smartly(archive: String, into: String, watch: Arc<dyn ArchiveWatch>) -> Result<String, ArchiveError> {
+    let (archive, into) = (Path::new(&archive), Path::new(&into));
+    let own = rf_archive::named_dir(archive, into);
+    let (stats, shown) =
+        rf_archive::extract_smart_with(archive, into, &Default::default(), &mut |p| watch.progress(p.done_bytes, p.total_bytes), &|| watch.stopped())
+            .inspect_err(|_| { let _ = std::fs::remove_dir(&own); })
+            .map_err(ArchiveError::from_anyhow)?;
+    left_out(archive, stats.skipped);
+    Ok(shown.display().to_string())
 }
 
 /// Looks again at the links among `items`, which were extracted elsewhere and are now in the folder `dest`: a link that was in `dest`
@@ -562,6 +580,84 @@ mod create_tests {
         assert!(tar.extract_watched(Vec::new(), to("part"), watch(2 * SIZE as u64)).is_err());
         let sizes: Vec<u64> = std::fs::read_dir(d.join("part/src")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).collect();
         assert!((1..12).contains(&sizes.len()) && sizes.iter().all(|s| *s == SIZE as u64), "only whole files stay: {sizes:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_whole_archive_is_extracted_where_it_belongs() {
+        let d = std::env::temp_dir().join(format!("rf-mac-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for (path, text) in [("one/a.txt", "a"), ("one/sub/b.txt", "b"), ("c.txt", "c")] {
+            let p = d.join("src").join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let at = |n: &str| d.join(n).display().to_string();
+        let watch = |limit| Arc::new(Watch { limit, done: AtomicU64::new(0) });
+        let pack = |n: &str, f, of: &[&str], pw: Option<&str>| {
+            compress_archive(of.iter().map(|n| at(&format!("src/{n}"))).collect(), at(n), f, 5, pw.map(Into::into), None, None, None).unwrap()
+        };
+        for (ext, f) in [("tar.gz", ArchiveFormat::TarGz), ("tar.zst", ArchiveFormat::TarZst), ("zip", ArchiveFormat::Zip)] {
+            let folder = pack(&format!("folder.{ext}"), f, &["one"], None);
+            let loose = pack(&format!("loose.{ext}"), f, &["one", "c.txt"], None);
+            let file = pack(&format!("file.{ext}"), f, &["c.txt"], None);
+            let into = d.join(format!("into-{ext}"));
+            std::fs::create_dir_all(into.join("one")).unwrap();
+            std::fs::write(into.join("one/a.txt"), b"mine").unwrap();
+            let smartly = |a: &String| PathBuf::from(extract_archive_smartly(a.clone(), into.display().to_string(), watch(u64::MAX)).unwrap());
+            // one folder joins the one that is there, over nothing
+            assert_eq!(smartly(&folder), into.join("one"), "{ext}");
+            assert_eq!(std::fs::read(into.join("one/a.txt")).unwrap(), b"mine", "{ext}");
+            assert_eq!(std::fs::read(into.join("one/a (2).txt")).unwrap(), b"a", "{ext}");
+            assert_eq!(smartly(&loose), into.join("loose"), "{ext}");
+            assert_eq!(std::fs::read(into.join("loose/one/sub/b.txt")).unwrap(), b"b", "{ext}");
+            assert_eq!(smartly(&file), into, "{ext}");
+            assert_eq!(std::fs::read(into.join("c.txt")).unwrap(), b"c", "{ext}");
+            let all = d.join(format!("all-{ext}"));
+            assert_eq!(extract_archive(loose, all.display().to_string(), watch(u64::MAX)).unwrap(), 3, "{ext}");
+            assert_eq!(std::fs::read(all.join("one/a.txt")).unwrap(), b"a", "{ext}");
+        }
+        // nothing written: no empty folder either
+        let locked = pack("locked.7z", ArchiveFormat::SevenZ, &["one", "c.txt"], Some("pw"));
+        std::fs::write(d.join("damaged.zip"), b"PK\x03\x04 and no more").unwrap();
+        let empty = d.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        for a in [locked.clone(), at("damaged.zip")] {
+            assert!(extract_archive_smartly(a.clone(), at("empty"), watch(u64::MAX)).is_err(), "{a}");
+            assert!(extract_archive(a.clone(), at("empty/own"), watch(u64::MAX)).is_err(), "{a}");
+            assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0, "{a}");
+        }
+        assert!(matches!(extract_archive(locked, at("empty"), watch(u64::MAX)), Err(ArchiveError::PasswordNeeded)));
+        assert!(empty.exists(), "a folder that was there stays");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A tar was unpacked once or twice before anything asked about Stop or told how far it was.
+    #[test]
+    fn stop_ends_the_extraction_of_a_tar_before_it_is_read() {
+        struct AtOnce(AtomicU64);
+        impl ArchiveWatch for AtOnce {
+            fn progress(&self, done: u64, _total: u64) {
+                self.0.fetch_max(done, Relaxed);
+            }
+            fn stopped(&self) -> bool {
+                true
+            }
+        }
+        let d = std::env::temp_dir().join(format!("rf-mac-stop-tar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::create_dir_all(d.join("into")).unwrap();
+        for i in 0..4 {
+            std::fs::write(d.join(format!("src/{i}.bin")), vec![i as u8; 5_000_000]).unwrap();
+        }
+        let at = |n: &str| d.join(n).display().to_string();
+        let tar = compress_archive(vec![at("src")], at("x.tar"), ArchiveFormat::Tar, 5, None, None, None, None).unwrap();
+        let w = Arc::new(AtOnce(AtomicU64::new(0)));
+        assert!(extract_archive_smartly(tar.clone(), at("into"), w.clone()).is_err());
+        assert!(extract_archive(tar, at("into/own"), w.clone()).is_err());
+        assert!(w.0.load(Relaxed) < 5_000_000, "{} bytes were read", w.0.load(Relaxed));
+        assert_eq!(std::fs::read_dir(d.join("into")).unwrap().count(), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

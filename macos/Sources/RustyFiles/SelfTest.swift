@@ -1685,6 +1685,12 @@ enum SelfTest {
             check(card?.state == .done && shown?.count == 2
                     && names(out) == ["src", "src/a (2).txt", "src/a (3).txt", "src/a.txt", "src/sub", "src/sub/b (2).txt", "src/sub/b.txt"],
                   "and puts out both archives, nothing over what is there (\(names(out)))")
+            shown = nil
+            ArchiveWork.extract([zip], into: top, { _ in nil }, done: { shown = $0 }, failed: { said = $0 })
+            card = StatusCenter.shared.cards.first
+            await until { card?.state != .running }
+            check(shown == ["src"] && names(src) == ["a (2).txt", "a.txt", "sub", "sub/b (2).txt", "sub/b.txt"],
+                  "extracting smartly puts one folder beside the archive (\(shown ?? []), \(names(src)))")
             um.undo()
             check(!fm.fileExists(atPath: zip.path), "undoing Compress takes the archive away")
             um.removeAllActions()

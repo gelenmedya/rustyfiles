@@ -2467,7 +2467,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Extract ▸ for archive files: here, smartly, to a folder of its own, to a place chosen.
     private func extractMenu(_ urls: [URL], _ m: MenuBuilder) {
         guard let here = urls.first?.deletingLastPathComponent() else { return }
-        let extract = { [weak self] (one: @escaping @Sendable (URL) throws -> (dest: String, shown: String)) in
+        let extract = { [weak self] (one: @escaping @Sendable (URL) throws -> (dest: String, shown: String)?) in
             ArchiveWork.extract(urls, into: here, one, done: { names in
                 self?.reloadSelecting(names)
                 // Files › Open the folder after extracting
@@ -2483,10 +2483,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             extract { u in (u.deletingLastPathComponent().path, u.lastPathComponent) }
         }
         m.add(String(localized: "Extract smartly"), "zap") {
-            extract { u in
-                let target = smartExtractTarget(archive: u.path, into: u.deletingLastPathComponent().path)
-                return (target[0], URL(fileURLWithPath: target[1]).lastPathComponent)
-            }
+            extract { _ in nil }
         }
         let own = urls.count == 1
             ? String(localized: "Extract to folder: \(urls[0].deletingPathExtension().lastPathComponent)/")

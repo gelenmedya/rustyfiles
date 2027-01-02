@@ -25,7 +25,7 @@ mod clones;
 mod diskusage;
 mod updates;
 mod namequery;
-pub use archive::{Archive, ArchiveError, ArchiveFormat, can_make_rar, compress, is_archive, smart_extract_target};
+pub use archive::{Archive, ArchiveError, ArchiveFormat, ArchiveWatch, can_make_rar, compress, extract_archive, extract_archive_smartly, is_archive};
 pub use ferry::{
     Ferry, FerryConfig, FerryError, FerryEstimate, FerryLink, FerryListener, FerryOffer, FerryPeer, FerryResult, FerrySpeed, FerryStatus,
     FerryVisibility,
