@@ -897,8 +897,7 @@ fn move_into_place(from: &Path, to: &Path, replace: bool) -> windows::core::Resu
 
 /// A temporary name next to `dst` for a copy that replaces it.
 fn part_name(dst: &Path, tag: &str) -> PathBuf {
-    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    dst.with_file_name(format!(".{name}.{tag}.rfpart"))
+    crate::wide::replacement_part(dst, ".", tag)
 }
 
 /// A copy into `to`; a resumed one carries on, and starts over if Windows can't (the partial
@@ -3498,6 +3497,27 @@ mod tests {
         let mut t = tracker();
         t.ask = Some(Box::new(move |c| Some(vec![r.clone(); c.len()])));
         t
+    }
+
+    #[test]
+    fn replacing_two_long_names_keeps_their_contents_separate() {
+        let root = base("long-replace");
+        let (src, dst) = (root.join("from"), root.join("to"));
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        let names = ["a", "b"].map(|end| format!("{}{end}.txt", "x".repeat(250)));
+        let sources = names.each_ref().map(|name| src.join(name));
+        for (i, name) in names.iter().enumerate() {
+            std::fs::write(&sources[i], [i as u8]).unwrap();
+            std::fs::write(dst.join(name), b"old").unwrap();
+        }
+        let out = copy(&sources, &dst, &answering(Resolve::Replace), 2);
+        let contents = names.each_ref().map(|name| std::fs::read(dst.join(name)).unwrap());
+        let count = std::fs::read_dir(&dst).unwrap().count();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(out.failed.is_empty() && out.whole.is_empty(), "the copy should finish without the shell");
+        assert_eq!(contents, [vec![0], vec![1]]);
+        assert_eq!(count, 2, "no temporary files left");
     }
 
     #[test]
