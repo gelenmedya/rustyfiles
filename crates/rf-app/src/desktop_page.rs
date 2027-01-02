@@ -48,8 +48,50 @@ pub(crate) enum Control {
     Choice(fn(&Settings) -> IconChoice, fn(&mut Settings, IconChoice)),
     /// A corner radius in logical px, one of [`RADII`].
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
+    Slider(SpotlightSlider),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SpotlightSlider {
+    id: usize,
+    min: u16,
+    max: u16,
+    step: u16,
+    unit: &'static str,
+    get: fn(&Settings) -> u16,
+    set: fn(&mut Settings, u16),
+}
+
+impl SpotlightSlider {
+    fn position(self, s: &Settings) -> u8 {
+        (((self.get)(s).clamp(self.min, self.max) - self.min) / self.step) as u8
+    }
+
+    fn control(self, p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+        use crate::settings_view::{SliderSpec, hg_focus, slider_dragged, slider_with_default};
+        use std::rc::Rc;
+        let spec = SliderSpec {
+            id: self.id,
+            max: ((self.max - self.min) / self.step) as u8,
+            big: 5,
+            get: Rc::new(move |cx| self.position(cx.global::<Settings>())),
+            apply: Rc::new(move |pos, cx| {
+                let value = (self.min + u16::from(pos) * self.step).min(self.max);
+                if (self.get)(cx.global::<Settings>()) != value {
+                    crate::settings::update_live(cx, |s| (self.set)(s, value));
+                }
+            }),
+            release: Some(Rc::new(|cx| crate::settings::update(cx, |_| {}))),
+        };
+        let value = (self.get)(s).clamp(self.min, self.max);
+        let slider = slider_with_default(spec, None, p, self.position(s), hg_focus(cx, self.id), slider_dragged(cx, self.id));
+        div().flex().items_center().gap_3().child(slider)
+            .child(div().w(px(68.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary)
+                .child(format!("{value}{}", self.unit)))
+            .into_any_element()
+    }
 }
 
 /// The radii the wallpaper's corners can have (0: square).
@@ -177,6 +219,56 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.desktop_hide_arrows, |s, v| s.desktop_hide_arrows = v),
         ),
         e(
+            "desktop-spotlight",
+            "desktop_spotlight",
+            General,
+            L::Sparkles,
+            t!("İmlecin yakınındaki masaüstü simgelerini göster"),
+            t!("İmleçten uzaktaki simgeleri soluklaştırır ve imleç yaklaştığında görünür hale getirir."),
+            None,
+            Control::Switch(|s| s.desktop_spotlight, |s, v| s.desktop_spotlight = v),
+        ),
+        e(
+            "desktop-spotlight-radius", "desktop_spotlight_radius", General, L::Sparkles,
+            t!("Işık yarıçapı"),
+            t!("İmlecin çevresinde simgelerin göründüğü alanı ayarlayın."),
+            None,
+            Control::Slider(SpotlightSlider {
+                id: 15, min: 60, max: 600, step: 10, unit: " px",
+                get: |s| s.desktop_spotlight_radius, set: |s, v| s.desktop_spotlight_radius = v,
+            }),
+        ),
+        e(
+            "desktop-spotlight-delay-ms", "desktop_spotlight_delay_ms", General, L::Sparkles,
+            t!("Bekleme süresi"),
+            t!("İmleç durduktan sonra simgeler solmadan önce ne kadar bekleneceğini ayarlayın."),
+            None,
+            Control::Slider(SpotlightSlider {
+                id: 16, min: 100, max: 5000, step: 100, unit: " ms",
+                get: |s| s.desktop_spotlight_delay_ms, set: |s, v| s.desktop_spotlight_delay_ms = v,
+            }),
+        ),
+        e(
+            "desktop-spotlight-fade-ms", "desktop_spotlight_fade_ms", General, L::Sparkles,
+            t!("Solma süresi"),
+            t!("Simgelerin ne kadar sürede solacağını ayarlayın. Anında solması için 0 seçin."),
+            None,
+            Control::Slider(SpotlightSlider {
+                id: 17, min: 0, max: 2000, step: 50, unit: " ms",
+                get: |s| s.desktop_spotlight_fade_ms, set: |s, v| s.desktop_spotlight_fade_ms = v,
+            }),
+        ),
+        e(
+            "desktop-spotlight-opacity", "desktop_spotlight_opacity", General, L::Sparkles,
+            t!("En düşük simge opaklığı"),
+            t!("Işığın dışında ve imleç durduğunda simgelerin ne kadar görünür kalacağını ayarlayın."),
+            None,
+            Control::Slider(SpotlightSlider {
+                id: 18, min: 0, max: 100, step: 1, unit: "%",
+                get: |s| s.desktop_spotlight_opacity, set: |s, v| s.desktop_spotlight_opacity = v,
+            }),
+        ),
+        e(
             "desktop-click-show-desktop",
             "desktop_click_show_desktop",
             General,
@@ -258,13 +350,29 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 // ---------------------------------------------------------------- the page
 
 /// The page: the intro, the lines that say whose is whose, then the sections.
-pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, mut app: Option<&mut App>) -> Vec<AnyElement> {
     let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
     let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
-        for e in rows {
-            out.push(row(p, s, &e));
+        for e in &rows {
+            if let Some(cx) = app.as_deref_mut() {
+                if matches!(e.control, Control::Slider(_)) {
+                    continue;
+                }
+                if let ("desktop_spotlight", Control::Switch(get, set)) = (e.field, e.control) {
+                    use crate::settings_view::{Kid, sub, toggle_expander};
+                    let sliders: Vec<_> = rows.iter().filter_map(|child| {
+                        let Control::Slider(knob) = child.control else { return None };
+                        Some((child, knob.control(p, s, cx)))
+                    }).collect();
+                    out.push(toggle_expander(e.id, p, e.icon, e.title, Some(e.desc), get(s), set, || {
+                        sliders.into_iter().map(|(child, control)| Kid::of(sub(p, child.title, Some(child.desc), control))).collect()
+                    }, cx));
+                    continue;
+                }
+            }
+            out.push(row(p, s, e));
         }
         if sec == Section::Icons && !parts::runs(s, Part::Desktop) {
             out.push(div().pt_1().text_xs().text_color(p.text_secondary).child(kept_line()).into_any_element());
@@ -285,6 +393,8 @@ fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
+        // The windowless search test has no focus handles for interactive sliders.
+        Control::Slider(_) => div().into_any_element(),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
     };
@@ -356,7 +466,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_only", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_click_show_desktop", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_only", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_spotlight", "desktop_spotlight_radius", "desktop_spotlight_delay_ms", "desktop_spotlight_fade_ms", "desktop_spotlight_opacity", "desktop_click_show_desktop", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -392,6 +502,7 @@ mod tests {
             let mut s = Settings::default();
             match e.control {
                 Control::Choice(_, set) => set(&mut s, IconChoice::Hide),
+                Control::Slider(k) => (k.set)(&mut s, k.max),
                 Control::Radius(_, set) => set(&mut s, 12),
                 Control::Switch(get, set) => {
                     let now = get(&s);
@@ -414,6 +525,7 @@ mod tests {
         for e in entries() {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
+                Control::Slider(k) => assert_eq!(k.min + u16::from(k.position(&d)) * k.step, (k.get)(&d)),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
                 // (the desktop's own switch reads its value as it is since M24: on, our desktop comes with the dock)
                 Control::Switch(get, _) if e.field == "shell_desktop_cover" => assert!(get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
@@ -421,6 +533,24 @@ mod tests {
             }
         }
         assert!(crate::shell::desktop::choices::from_settings(&d).is_default());
+    }
+
+    #[test]
+    fn spotlight_keeps_the_old_look_and_saves_each_slider() {
+        let mut s = Settings::parse_lenient_pub("desktop_spotlight = true\n").unwrap();
+        let values = |s: &Settings| (s.desktop_spotlight_radius, s.desktop_spotlight_delay_ms, s.desktop_spotlight_fade_ms, s.desktop_spotlight_opacity);
+        assert_eq!(values(&s), (220, 1500, 450, 0));
+        for e in entries() {
+            if let Control::Slider(k) = e.control {
+                (k.set)(&mut s, k.min);
+                assert_eq!(k.position(&s), 0);
+                (k.set)(&mut s, k.max);
+                assert_eq!(u16::from(k.position(&s)) * k.step, k.max - k.min);
+            }
+        }
+        let saved = Settings::parse_lenient_pub(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(saved.desktop_spotlight);
+        assert_eq!(values(&saved), (600, 5000, 2000, 100));
     }
 
     #[test]
@@ -440,9 +570,9 @@ mod tests {
 
     #[test]
     fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // Six switches: desktop shortcut arrows, click wallpaper to show desktop, "rustyfiles desktop", desktop only, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+        // Seven switches: desktop shortcut arrows, pointer spotlight, click wallpaper to show desktop, "rustyfiles desktop", desktop only, live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_only", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_click_show_desktop", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_only", "desktop_live_wallpaper", "desktop_hide_arrows", "desktop_spotlight", "desktop_click_show_desktop", "desktop_copy_windows"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
         // the desktop runs with the dock and stops with it
         let on = Settings { dock_enabled: true, ..Default::default() };

@@ -35,6 +35,7 @@ pub mod registry;
 pub mod render;
 pub mod shared_delete;
 pub mod showdesktop;
+pub mod spotlight;
 pub mod themewall;
 pub mod wallcache;
 pub mod wallhost;

@@ -4692,6 +4692,17 @@ pub const EN: &[(&str, &str)] = &[
     ("{author} tarafından yapılan Zed teması", "Zed theme by {author}"),
     // A portable copy is not made the default file manager (issue 6401)
     ("Bu taşınabilir bir kopya: klasörü taşınır ya da silinirse Windows klasörleri açamaz.", "This is a portable copy: if its folder is moved or deleted, Windows can no longer open folders."),
+    // Desktop icon pointer spotlight (Settings -> Desktop)
+    ("İmlecin yakınındaki masaüstü simgelerini göster", "Reveal desktop icons near the pointer"),
+    ("Işık yarıçapı", "Spotlight radius"),
+    ("İmlecin çevresinde simgelerin göründüğü alanı ayarlayın.", "Set how far the light reaches around the pointer."),
+    ("Bekleme süresi", "Spotlight idle delay"),
+    ("İmleç durduktan sonra simgeler solmadan önce ne kadar bekleneceğini ayarlayın.", "Choose how long to wait after the pointer stops before icons fade."),
+    ("Solma süresi", "Spotlight fade duration"),
+    ("Simgelerin ne kadar sürede solacağını ayarlayın. Anında solması için 0 seçin.", "Set how long icons take to fade. Choose 0 for an instant change."),
+    ("En düşük simge opaklığı", "Minimum icon opacity"),
+    ("Işığın dışında ve imleç durduğunda simgelerin ne kadar görünür kalacağını ayarlayın.", "Set how visible icons stay outside the light and after the fade."),
+    ("İmleçten uzaktaki simgeleri soluklaştırır ve imleç yaklaştığında görünür hale getirir.", "Dims desktop icons away from the pointer and reveals them as it moves over the desktop."),
     ("Bağlanmamış", "Not mounted"),
     // an option on the command line that rustyfiles does not know (issue 5696)
     ("Bilinmeyen seçenek:", "Unknown option:"),

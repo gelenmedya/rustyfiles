@@ -52,6 +52,7 @@ pub mod rename_check;
 pub mod select;
 pub mod shared;
 pub mod source;
+mod spotlight;
 pub mod tile;
 pub mod typeahead;
 pub mod wall;
@@ -146,6 +147,7 @@ pub fn open_preview(args: PreviewArgs, cx: &mut App) {
     };
     let title = if args.scratch() { crate::t!("rustyfiles masaüstü (önizleme, deneme klasörü)") } else { crate::t!("rustyfiles masaüstü (önizleme)") };
     let opts = WindowOptions {
+        window_background: if native_spotlight() { gpui::WindowBackgroundAppearance::Transparent } else { WindowOptions::default().window_background },
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.to_string().into()), ..Default::default() }),
         window_min_size: Some(size(px(480.), px(320.))),
@@ -155,4 +157,9 @@ pub fn open_preview(args: PreviewArgs, cx: &mut App) {
         Ok((handle, _)) => cx.set_global(PreviewWindow(handle)),
         Err(e) => log::error!("desktop preview: {e:#}"),
     }
+}
+
+fn native_spotlight() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("RUSTYFILES_SPOTLIGHT_LAYER").as_deref() == Some(std::ffi::OsStr::new("1")))
 }

@@ -209,7 +209,7 @@ pub mod desktop_page {
     }
     pub(crate) fn entries() -> Vec<Entry> { Vec::new() }
     pub(crate) fn switch_of(_s: &crate::settings::Settings, _field: &str) -> Option<(bool, fn(&mut crate::settings::Settings, bool))> { None }
-    pub fn page(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
+    pub fn page(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _app: Option<&mut App>) -> Vec<AnyElement> { Vec::new() }
 }
 
 pub mod dock_page {
