@@ -127,32 +127,125 @@ struct Layouts {
     map: HashMap<String, FolderLayout>,
     loaded: bool,
     dirty_gen: u64,
+    dirty: HashSet<String>,
 }
 impl Global for Layouts {}
 
 const MAX: usize = 4000;
 
 enum WriteJob {
+    Order(std::path::PathBuf, (bool, bool), (bool, bool)),
+    ForgetFolders(std::path::PathBuf),
+    ForgetOverrides(std::path::PathBuf, Vec<String>),
+    Rename(std::path::PathBuf, HashMap<String, String>),
+    Scopes(std::path::PathBuf, crate::layout_scopes::Edit),
     Layouts(std::path::PathBuf, HashMap<String, FolderLayout>),
     Columns(std::path::PathBuf, HashMap<String, crate::settings::ColumnPrefs>),
     FolderDefaults(std::path::PathBuf, HashMap<String, FolderDefault>),
     Folds(std::path::PathBuf, HashMap<String, FoldedGroups>),
 }
 
+// Serializing this process's writes is not enough when two windows run in
+// separate processes. Lock a stable sidecar across read, merge and rename.
 fn write_job(job: WriteJob) -> Result<(), String> {
-    let (path, text) = match job {
-        WriteJob::Layouts(path, map) => (path, serde_json::to_vec(&map)),
-        WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
-        WriteJob::FolderDefaults(path, map) => (path, serde_json::to_vec(&map)),
-        WriteJob::Folds(path, map) => (path, serde_json::to_vec(&map)),
+    let path = match &job {
+        WriteJob::Order(p, ..) | WriteJob::Rename(p, _) | WriteJob::Scopes(p, _) | WriteJob::Layouts(p, _)
+        | WriteJob::Columns(p, _) | WriteJob::FolderDefaults(p, _) | WriteJob::Folds(p, _) | WriteJob::ForgetFolders(p)
+        | WriteJob::ForgetOverrides(p, _) => p,
     };
-    let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(path.with_extension("lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let text = match &job {
+        WriteJob::Scopes(_, edit) => {
+            let mut rules = match bytes {
+                Some(b) => crate::layout_scopes::Rules::decode(&b).ok_or("Invalid layout rules")?,
+                None => Default::default(),
+            };
+            rules.edit(edit);
+            serde_json::to_vec(&rules)
+        }
+        // A different process may have changed the sort or added a folder since startup.
+        // Use each saved sort direction, including changes made by another process.
+        WriteJob::Order(_, up, down) => {
+            let Some(bytes) = bytes else { return Ok(()) };
+            let mut records: HashMap<String, serde_json::Map<String, serde_json::Value>> =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            for record in records.values_mut() {
+                let (dirs, files) = if record.get("desc").and_then(|v| v.as_bool()) == Some(true) { down } else { up };
+                record.insert("dirs_first".into(), (*dirs).into());
+                record.insert("files_first".into(), (*files).into());
+            }
+            serde_json::to_vec(&records)
+        }
+        WriteJob::Rename(_, pairs) => {
+            // Move the latest records under the same lock as saves from other processes.
+            let Some(bytes) = bytes else { return Ok(()) };
+            let mut records: HashMap<String, serde_json::Value> =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if !rekey(&mut records, pairs) { return Ok(()) }
+            serde_json::to_vec(&records)
+        }
+        WriteJob::ForgetOverrides(_, keys) => {
+            // Only reset the confirmed folders. Another process may have pinned one since then.
+            let Some(bytes) = bytes else { return Ok(()) };
+            let mut records: HashMap<String, serde_json::Value> =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            for key in keys {
+                if records.get(key).and_then(|v| v.get("pinned")).and_then(|v| v.as_bool()) != Some(true) {
+                    records.remove(key);
+                }
+            }
+            serde_json::to_vec(&records)
+        }
+        WriteJob::ForgetFolders(_) => {
+            let Some(bytes) = bytes else { return Ok(()) };
+            let mut records: HashMap<String, serde_json::Value> =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            records.retain(|key, _| !is_folder_key(key));
+            serde_json::to_vec(&records)
+        }
+        WriteJob::FolderDefaults(_, map) => serde_json::to_vec(map),
+        WriteJob::Folds(_, map) => serde_json::to_vec(map),
+        WriteJob::Layouts(_, changes) => merge_records(bytes, changes),
+        WriteJob::Columns(_, changes) => merge_records(bytes, changes),
+    }.map_err(|e| format!("{}: {e}", path.display()))?;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     rf_core::write_flushed(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn merge_records<T: Serialize>(bytes: Option<Vec<u8>>, changes: &HashMap<String, T>) -> serde_json::Result<Vec<u8>> {
+    let mut records: HashMap<String, serde_json::Value> = match bytes {
+        Some(b) => serde_json::from_slice(&b)?,
+        None => HashMap::new(),
+    };
+    for (key, value) in changes {
+        records.insert(key.clone(), serde_json::to_value(value)?);
+    }
+    if records.len() > MAX {
+        let mut remaining = records.len() - MAX;
+        // Prefer keeping pinned layouts on disk just as evict_half does in memory.
+        records.retain(|key, value| {
+            if remaining == 0 || changes.contains_key(key) || value.get("pinned") == Some(&serde_json::Value::Bool(true)) { return true }
+            remaining -= 1;
+            false
+        });
+        records.retain(|key, _| {
+            if remaining == 0 || changes.contains_key(key) { return true }
+            remaining -= 1;
+            false
+        });
+    }
+    serde_json::to_vec(&records)
 }
 
 fn write_jobs(rx: mpsc::Receiver<WriteJob>) {
@@ -192,11 +285,15 @@ pub fn follow(cx: &mut App, pairs: &[(std::path::PathBuf, std::path::PathBuf)]) 
     if pairs.is_empty() {
         return;
     }
-    if rekey(&mut store(cx).map, &pairs) {
-        write_soon(cx);
+    #[cfg(windows)]
+    follow_scopes(cx, &pairs);
+    let layouts = store(cx);
+    if rekey_pending(&mut layouts.map, &mut layouts.dirty, &pairs) && let Some(path) = file() {
+        write_later(WriteJob::Rename(path, pairs.clone()));
     }
-    if rekey(&mut columns_store(cx).map, &pairs) {
-        write_columns_later(cx);
+    let columns = columns_store(cx);
+    if rekey_pending(&mut columns.map, &mut columns.dirty, &pairs) && let Some(path) = columns_file() {
+        write_later(WriteJob::Rename(path, pairs.clone()));
     }
     if rekey(&mut defaults_store(cx).map, &pairs) {
         write_defaults_later(cx);
@@ -206,19 +303,28 @@ pub fn follow(cx: &mut App, pairs: &[(std::path::PathBuf, std::path::PathBuf)]) 
     }
 }
 
+// A sort or column change can still be waiting for its timer when the folder moves.
+// Keep the timer, but have it read those changes under their new names.
+fn rekey_pending<V>(map: &mut HashMap<String, V>, dirty: &mut HashSet<String>, pairs: &HashMap<String, String>) -> bool {
+    if !rekey(map, pairs) { return false }
+    *dirty = dirty.drain().map(|k| new_key(&k, pairs).unwrap_or(k)).collect();
+    true
+}
+
+fn new_key(k: &str, pairs: &HashMap<String, String>) -> Option<String> {
+    let mut at = k;
+    loop {
+        if let Some(to) = pairs.get(at) {
+            return Some(format!("{to}{}", &k[at.len()..]));
+        }
+        at = parent_key(at)?;
+    }
+}
+
 /// Gives the entries at and under the old keys of `pairs` their new ones, all at once: folders of a batch may take each other's names.
 /// Whether there were any.
 fn rekey<V>(map: &mut HashMap<String, V>, pairs: &HashMap<String, String>) -> bool {
-    let new_key = |k: &str| {
-        let mut at = k;
-        loop {
-            if let Some(to) = pairs.get(at) {
-                return Some(format!("{to}{}", &k[at.len()..]));
-            }
-            at = parent_key(at)?;
-        }
-    };
-    let moves: Vec<(String, String)> = map.keys().filter_map(|k| Some((k.clone(), new_key(k)?))).collect();
+    let moves: Vec<(String, String)> = map.keys().filter_map(|k| Some((k.clone(), new_key(k, pairs)?))).collect();
     let moved: Vec<(String, V)> = moves.into_iter().filter_map(|(old, new)| Some((new, map.remove(&old)?))).collect();
     let any = !moved.is_empty();
     map.extend(moved);
@@ -271,8 +377,10 @@ pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
     }
     if s.map.len() >= MAX {
         evict_half(&mut s.map);
+        s.dirty.retain(|k| s.map.contains_key(k));
     }
     s.map.insert(key(path), layout);
+    s.dirty.insert(key(path));
     write_soon(cx);
 }
 
@@ -282,8 +390,9 @@ pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
 /// folder after the switch was flipped is kept as before: it stands until the switch moves again.
 /// `up` and `down`: (folders first, files first) for a list in ascending and in descending order (issue 5179).
 pub fn set_order_everywhere(up: (bool, bool), down: (bool, bool), cx: &mut App) {
-    if apply_order(&mut store(cx).map, up, down) {
-        write_soon(cx);
+    apply_order(&mut store(cx).map, up, down);
+    if let Some(path) = file() {
+        write_later(WriteJob::Order(path, up, down));
     }
 }
 
@@ -293,9 +402,12 @@ pub fn set_order_everywhere(up: (bool, bool), down: (bool, bool), cx: &mut App) 
 /// that are no folder's stay (the searches', the tags', and the one of "the same layout in all folders"), and so do the columns a
 /// folder was given (`folder-columns.json`, issue 4053). Gives back how many were forgotten.
 pub fn forget_folder_layouts(cx: &mut App) -> usize {
-    let n = forget_folders(&mut store(cx).map);
-    if n > 0 {
-        write_soon(cx);
+    let s = store(cx);
+    let n = forget_folders(&mut s.map);
+    s.dirty.retain(|key| !is_folder_key(key));
+    if n > 0 && let Some(path) = file() {
+        // An empty change set would leave the forgotten records on disk.
+        write_later(WriteJob::ForgetFolders(path));
     }
     n
 }
@@ -346,7 +458,9 @@ fn write_soon(cx: &mut App) {
                 return;
             }
             if let Some(f) = file() {
-                write_later(WriteJob::Layouts(f, s.map.clone()));
+                let changes = std::mem::take(&mut s.dirty).into_iter()
+                    .filter_map(|k| Some((k.clone(), s.map.get(&k)?.clone()))).collect();
+                write_later(WriteJob::Layouts(f, changes));
             } else {
                 log::error!("layout: no configuration directory");
             }
@@ -366,6 +480,7 @@ struct FolderColumns {
     map: HashMap<String, crate::settings::ColumnPrefs>,
     loaded: bool,
     dirty_gen: u64,
+    dirty: HashSet<String>,
 }
 impl Global for FolderColumns {}
 
@@ -402,9 +517,11 @@ pub fn set_columns(path: &Path, cols: crate::settings::ColumnPrefs, cx: &mut App
         let drop: Vec<String> = s.map.keys().take(MAX / 2).cloned().collect();
         for k in drop {
             s.map.remove(&k);
+            s.dirty.remove(&k);
         }
     }
     s.map.insert(key(path), cols);
+    s.dirty.insert(key(path));
     write_columns_later(cx);
 }
 
@@ -420,7 +537,9 @@ fn write_columns_later(cx: &mut App) {
                 return;
             }
             if let Some(f) = columns_file() {
-                write_later(WriteJob::Columns(f, s.map.clone()));
+                let changes = std::mem::take(&mut s.dirty).into_iter()
+                    .filter_map(|k| Some((k.clone(), s.map.get(&k)?.clone()))).collect();
+                write_later(WriteJob::Columns(f, changes));
             } else {
                 log::error!("layout: no configuration directory");
             }
@@ -547,12 +666,12 @@ fn inherited_overrides<T>(map: &HashMap<String, T>, defaults: &HashMap<String, F
     }).collect()
 }
 
-fn clear_inherited_overrides(map: &mut HashMap<String, FolderLayout>, defaults: &HashMap<String, FolderDefault>, root: &str) -> usize {
+fn clear_inherited_overrides(map: &mut HashMap<String, FolderLayout>, defaults: &HashMap<String, FolderDefault>, root: &str) -> Vec<String> {
     let keys = inherited_overrides(map, defaults, root, |l| l.pinned);
     for k in &keys {
         map.remove(k);
     }
-    keys.len()
+    keys
 }
 
 /// How many remembered layouts prevent the default from applying.
@@ -564,9 +683,14 @@ pub fn subfolder_override_count(path: &Path, cx: &mut App) -> usize {
 /// Use the existing default in already visited subfolders too, without opening them or changing their files.
 pub fn forget_subfolder_overrides(path: &Path, cx: &mut App) -> usize {
     let defaults = defaults_store(cx).map.clone();
-    let n = clear_inherited_overrides(&mut store(cx).map, &defaults, &key(path));
-    if n > 0 {
-        write_soon(cx);
+    let s = store(cx);
+    let keys = clear_inherited_overrides(&mut s.map, &defaults, &key(path));
+    for k in &keys {
+        s.dirty.remove(k);
+    }
+    let n = keys.len();
+    if n > 0 && let Some(path) = file() {
+        write_later(WriteJob::ForgetOverrides(path, keys));
     }
     n
 }
@@ -732,6 +856,68 @@ mod tests {
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
     use super::{FolderDefault, FolderLayout, MAX, WriteJob, apply_order, covering_columns_in, covering_in, default_grid, default_row, evict_half, folds_of, forget_folders, clear_inherited_overrides, inherited_overrides, put_capped, put_folds, rekey, write_job, write_jobs};
 
+    #[test]
+    fn order_updates_keep_other_process_fields() {
+        let dir = std::env::temp_dir().join(format!("rf-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("layouts.json");
+        let mut other = layout(SortKey::Size);
+        other.photo_group_off = true;
+        other.pinned = true;
+        let mut ascending = layout(SortKey::Name);
+        ascending.desc = false;
+        write_job(WriteJob::Layouts(path.clone(), HashMap::from([
+            ("other".into(), other.clone()), ("<search results>".into(), ascending.clone()),
+        ]))).unwrap();
+        write_job(WriteJob::Order(path.clone(), (true, false), (false, true))).unwrap();
+        let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        other.dirs_first = false;
+        other.files_first = true;
+        assert_eq!(saved["other"], other);
+        assert_eq!(saved["<search results>"], ascending);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_layouts_removes_only_folder_records_on_disk() {
+        let dir = std::env::temp_dir().join(format!("rf-forget-{}", std::process::id()));
+        let path = dir.join("layouts.json");
+        let search = layout(SortKey::Name);
+        write_job(WriteJob::Layouts(path.clone(), HashMap::from([
+            ("other".into(), layout(SortKey::Size)), ("<search results>".into(), search.clone()),
+        ]))).unwrap();
+        write_job(WriteJob::ForgetFolders(path.clone())).unwrap();
+        let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, HashMap::from([("<search results>".into(), search)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn merging_a_full_layout_file_keeps_pinned_folders_and_new_choices() {
+        let mut records: HashMap<_, _> = (0..MAX).map(|i| (i.to_string(), layout(SortKey::Size))).collect();
+        records.get_mut("0").unwrap().pinned = true;
+        let bytes = serde_json::to_vec(&records).unwrap();
+        let changes = HashMap::from([("new".into(), layout(SortKey::Name))]);
+        let saved = super::merge_records(Some(bytes), &changes).unwrap();
+        let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved.len(), MAX);
+        assert!(saved["0"].pinned);
+        assert_eq!(saved["new"], changes["new"]);
+    }
+
+    #[test]
+    fn failed_replacement_preserves_existing_records() {
+        let dir = std::env::temp_dir().join(format!("rf-write-error-{}", std::process::id()));
+        let path = dir.join("layouts.json");
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let original = br#"{"old":{"sort":"Size"}}"#;
+        std::fs::write(&path, original).unwrap();
+        assert!(write_job(WriteJob::Layouts(path.clone(), HashMap::from([("new".into(), layout(SortKey::Name))]))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn layout(sort: SortKey) -> FolderLayout {
         FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false, pinned: false }
     }
@@ -795,6 +981,29 @@ mod tests {
     }
 
     #[test]
+    fn resetting_subfolders_on_disk_keeps_new_and_newly_pinned_records() {
+        let dir = std::env::temp_dir().join(format!("rf-reset-subfolders-{}", std::process::id()));
+        let path = dir.join("layouts.json");
+        let root = r"c:\year";
+        let child = r"c:\year\a";
+        let pinned = r"c:\year\b";
+        let new = r"c:\year\c";
+        let defaults = HashMap::from([(root.to_string(), FolderDefault { layout: layout(SortKey::Name), columns: None })]);
+        let mut saved = HashMap::from([(child.to_string(), layout(SortKey::Type)), (pinned.to_string(), layout(SortKey::Size))]);
+        write_job(WriteJob::Layouts(path.clone(), saved.clone())).unwrap();
+        let keys = clear_inherited_overrides(&mut saved, &defaults, root);
+        let later = HashMap::from([
+            (pinned.to_string(), FolderLayout { pinned: true, ..layout(SortKey::Size) }),
+            (new.to_string(), layout(SortKey::Modified)),
+        ]);
+        write_job(WriteJob::Layouts(path.clone(), later.clone())).unwrap();
+        write_job(WriteJob::ForgetOverrides(path.clone(), keys)).unwrap();
+        let reopened: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(reopened, later);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn resetting_subfolders_keeps_the_year_and_other_subtrees() {
         let root = r"c:\example\2026";
         let nested = r"c:\example\2026\nested";
@@ -810,7 +1019,7 @@ mod tests {
             .into_iter().map(|k| (k.to_string(), layout(SortKey::Name))).collect();
         saved.insert(pinned.to_string(), FolderLayout { pinned: true, ..layout(SortKey::Size) });
         assert_eq!(inherited_overrides(&saved, &defaults, root, |l| l.pinned).len(), 2);
-        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root), 2);
+        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root).len(), 2);
         assert_eq!(saved[root].view, 0, "the year stays a list");
         for k in [other_year, similar, nested, nested_raw, pinned, "<all folders>", "<search results>"] {
             assert!(saved.contains_key(k), "{k} is outside this reset");
@@ -820,7 +1029,7 @@ mod tests {
             let inherited = covering_in(&defaults, k).unwrap().1.layout;
             assert_eq!((inherited.view, inherited.sort, inherited.desc), (1, SortKey::Type, false));
         }
-        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root), 0);
+        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root).len(), 0);
         // A later manual override is still local to one folder.
         saved.insert(child.to_string(), layout(SortKey::Modified));
         assert_eq!(saved[child].sort, SortKey::Modified);
@@ -838,9 +1047,9 @@ mod tests {
             ("/photos/2026/raw".to_string(), layout(SortKey::Name)),
             ("/photos/20260/raw".to_string(), layout(SortKey::Name)),
         ]);
-        assert_eq!(clear_inherited_overrides(&mut saved, &HashMap::new(), root), 0);
+        assert_eq!(clear_inherited_overrides(&mut saved, &HashMap::new(), root).len(), 0);
         let defaults = HashMap::from([(root.to_string(), FolderDefault { layout: layout(SortKey::Type), columns: None })]);
-        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root), 1);
+        assert_eq!(clear_inherited_overrides(&mut saved, &defaults, root).len(), 1);
         assert_eq!(saved.len(), 2);
         assert!(saved.contains_key(root));
         assert!(saved.contains_key("/photos/20260/raw"));
@@ -861,7 +1070,66 @@ mod tests {
         let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["c:\\a"].sort, SortKey::Size);
         assert!(write_job(WriteJob::Layouts(file.join("invalid.json"), HashMap::new())).is_err());
+        std::fs::remove_file(file.with_extension("lock")).unwrap();
         std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn separate_processes_merge_only_their_changed_records() {
+        use crate::layout_scopes::{Edit, Rules, Scope, Target};
+        const CHILD: &str = "RF_TEST_SCOPE_WRITER";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            let id = std::env::var("RF_TEST_SCOPE_KEY").unwrap();
+            let here = Target::new(id.clone(), "Media").unwrap();
+            let edit = Edit::set(&here, Scope::Folder, 3);
+            write_job(WriteJob::Scopes(dir.join("rules.json"), edit)).unwrap();
+            write_job(WriteJob::Layouts(dir.join("layouts.json"), HashMap::from([(id, layout(SortKey::Size))]))).unwrap();
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rf-layout-overlap-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let children: Vec<_> = ["one", "two"].into_iter().map(|id| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name]).env(CHILD, &dir).env("RF_TEST_SCOPE_KEY", id).spawn().unwrap()
+        }).collect();
+        for mut child in children { assert!(child.wait().unwrap().success()); }
+        let saved = Rules::decode(&std::fs::read(dir.join("rules.json")).unwrap()).unwrap();
+        let map: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(dir.join("layouts.json")).unwrap()).unwrap();
+        for id in ["one", "two"] {
+            let here = Target::new(id.into(), "Media").unwrap();
+            assert_eq!(saved.matching(&here).next().unwrap().view, 3);
+            assert_eq!(map[id].sort, SortKey::Size);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scopes_save_in_order_without_changing_the_folder_record() {
+        use crate::layout_scopes::{Edit, Rules, Scope, Target};
+        let dir = std::env::temp_dir().join(format!("rf-scopes-{}", std::process::id()));
+        let file = dir.join("scopes.json");
+        let folder = dir.join("layouts.json");
+        let legacy = layout(SortKey::Size);
+        write_job(WriteJob::Layouts(folder.clone(), HashMap::from([("old".into(), legacy.clone())]))).unwrap();
+        let here = Target::new("volume".into(), "Media").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for view in [1, 2, 5] {
+            tx.send(WriteJob::Scopes(file.clone(), Edit::set(&here, Scope::All, view))).unwrap();
+        }
+        drop(tx);
+        write_jobs(rx);
+        let saved = Rules::decode(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved.matching(&here).next().unwrap().view, 5);
+        let old: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&folder).unwrap()).unwrap();
+        assert_eq!(old["old"], legacy);
+        assert!(write_job(WriteJob::Scopes(file.join("bad"), Edit::set(&here, Scope::All, 1))).is_err());
+        std::fs::remove_file(file.with_extension("lock")).unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(folder.with_extension("lock")).unwrap();
+        std::fs::remove_file(folder).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
@@ -1060,6 +1328,78 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_takes_its_layout_rules_and_pending_column_sizes_with_it() {
+        use crate::layout_scopes::{Edit, Pending, Rules, Scope::*, Target};
+        let dir = std::env::temp_dir().join(format!("rf-rules-move-{}", std::process::id()));
+        let path = dir.join("layout-scopes.json");
+        let save = |edit| write_job(WriteJob::Scopes(path.clone(), edit)).unwrap();
+        let at = |drive: &str, name: &str| Target::new(drive.into(), name).unwrap();
+        let a = at("one", "a");
+        let b = at("two", "b");
+        let child = at("one", "a/child");
+        save(Edit::set(&a, All, 0));
+        save(Edit::set(&a, Drive, 1));
+        save(Edit::set(&a, Tree, 2));
+        save(Edit::set(&child, Folder, 3));
+        save(Edit::set(&b, Folder, 4));
+        save(Edit::set(&at("one", "ab"), Folder, 5));
+        let pending = Pending::default();
+        pending.choose(5);
+        let choice = pending.take().unwrap();
+        let before = crate::layout_scopes::order();
+        save(Edit::set(&at("two", "b/later"), Folder, 4));
+        save(Edit::Move(HashMap::from([(a.clone(), b.clone()), (b.clone(), a.clone())]), before));
+        save(Edit::shortcut(at("two", "b/pending"), choice));
+        assert!(pending.finish(&at("one", "a/pending")).is_none());
+        let rules = Rules::decode(&std::fs::read(&path).unwrap()).unwrap();
+        let view = |target: &Target| rules.matching(target).next().unwrap().view;
+        assert_eq!(view(&a), 4);
+        assert_eq!(view(&child), 1);
+        assert_eq!(view(&at("one", "ab")), 5);
+        assert_eq!(view(&at("two", "b/child")), 3);
+        assert_eq!(view(&at("two", "b/new")), 2);
+        assert_eq!(view(&at("two", "b/pending")), 5);
+        assert_eq!(view(&at("two", "b/later")), 4);
+        assert_eq!(view(&at("two", "elsewhere")), 0);
+
+        let cols = crate::settings::ColumnPrefs {
+            order: vec!["size".into(), "type".into()], widths: [101, 202, 303, 404], name_width: 250, ..Default::default()
+        };
+        let old = r"c:\a\child".to_string();
+        let mut map = HashMap::from([(old.clone(), cols.clone())]);
+        let mut dirty = HashSet::from([old]);
+        let pairs = HashMap::from([(r"c:\a".to_string(), r"d:\b".to_string())]);
+        assert!(super::rekey_pending(&mut map, &mut dirty, &pairs));
+        let file = dir.join("folder-columns.json");
+        write_job(WriteJob::Columns(file.clone(), dirty.into_iter().map(|k| (k.clone(), map[&k].clone())).collect())).unwrap();
+        let reopened: HashMap<String, crate::settings::ColumnPrefs> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(reopened, HashMap::from([(r"d:\b\child".into(), cols)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rename_moves_pending_changes_and_preserves_other_process_records() {
+        let pairs = HashMap::from([(r"c:\a".into(), r"c:\b".into()), (r"c:\b".into(), r"c:\a".into())]);
+        let mut map = HashMap::from([(r"c:\a\in".into(), 1), (r"c:\b".into(), 2), (r"c:\ab".into(), 3)]);
+        let mut dirty = HashSet::from([r"c:\a\in".into(), r"c:\b".into(), r"c:\ab".into()]);
+        assert!(super::rekey_pending(&mut map, &mut dirty, &pairs));
+        assert_eq!(dirty, HashSet::from([r"c:\b\in".into(), r"c:\a".into(), r"c:\ab".into()]));
+        assert_eq!(map[r"c:\b\in"], 1);
+
+        let dir = std::env::temp_dir().join(format!("rf-layout-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["layouts.json", "folder-columns.json"] {
+            let path = dir.join(name);
+            let before = serde_json::json!({r"c:\a\in": {"other": 7}, r"c:\b": {"value": 2}, r"c:\ab": {"value": 3}});
+            std::fs::write(&path, before.to_string()).unwrap();
+            write_job(WriteJob::Rename(path.clone(), pairs.clone())).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(saved, serde_json::json!({r"c:\b\in": {"other": 7}, r"c:\a": {"value": 2}, r"c:\ab": {"value": 3}}));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn what_is_remembered_of_a_folder_follows_its_new_name() {
         let map = |list: &[(&str, u8)]| list.iter().map(|(k, v)| (k.to_string(), *v)).collect::<HashMap<String, u8>>();
         let pairs = |list: &[(&str, &str)]| list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<HashMap<String, String>>();
@@ -1089,4 +1429,120 @@ mod tests {
         assert!(map["c:\\users\\me\\downloads"].pinned);
         assert_eq!(map.len(), MAX + 1 - MAX / 2);
     }
+}
+
+#[cfg(windows)]
+type Lookup = std::cell::Cell<Option<crate::layout_scopes::Pending>>;
+
+#[cfg(windows)]
+#[derive(Default)]
+struct ScopeMoves {
+    lookups: Vec<(String, std::rc::Weak<Lookup>)>,
+    previous: Option<Task<()>>,
+}
+#[cfg(windows)]
+impl Global for ScopeMoves {}
+
+#[cfg(windows)]
+pub fn track_lookup(cx: &mut App, path: &Path, pending: crate::layout_scopes::Pending) -> std::rc::Rc<Lookup> {
+    let lookup = std::rc::Rc::new(Lookup::new(Some(pending)));
+    let lookups = &mut cx.default_global::<ScopeMoves>().lookups;
+    lookups.retain(|(_, weak)| weak.strong_count() != 0);
+    lookups.push((key(path), std::rc::Rc::downgrade(&lookup)));
+    lookup
+}
+
+#[cfg(windows)]
+fn follow_scopes(cx: &mut App, pairs: &HashMap<String, String>) {
+    use crate::layout_scopes::{Edit, Target};
+    if !accepting_scopes(cx) { return }
+    let moves = cx.default_global::<ScopeMoves>();
+    // A shortcut can still be waiting for a folder that no longer exists.
+    let choices: Vec<_> = moves.lookups.iter().filter_map(|(old, weak)| {
+        Some((new_key(old, pairs)?, weak.upgrade()?.take()?.take()?))
+    }).collect();
+    let previous = moves.previous.take();
+    let before = crate::layout_scopes::order();
+    let paths = pairs.clone();
+    let work = cx.background_spawn(async move {
+        // The old name is gone. Resolve the containing folder once per batch,
+        // even when another rename has already moved the destination again.
+        let mut parents = HashMap::new();
+        let mut target = |name: &str| -> Option<Target> {
+            let path = Path::new(name);
+            let parent = path.parent()?;
+            let (volume, relative) = parents.entry(parent.to_owned())
+                .or_insert_with(|| rf_win::drives::layout_volume(parent)).as_ref()?;
+            Target::new(volume.clone(), &format!(r"{}\{}", relative, path.file_name()?.to_str()?))
+        };
+        let pairs: HashMap<_, _> = paths.iter().filter_map(|(a, b)| Some((target(a)?, target(b)?))).collect();
+        let mut edits = Vec::new();
+        if !pairs.is_empty() { edits.push(Edit::Move(pairs, before)); }
+        for (path, choice) in choices {
+            if let Some(here) = target(&path) { edits.push(Edit::shortcut(here, choice)); }
+        }
+        edits
+    });
+    let task = cx.spawn(async move |cx| {
+        if let Some(previous) = previous { previous.await; }
+        let edits = work.await;
+        let _ = cx.update(|cx| {
+            for edit in edits { edit_scopes(cx, edit); }
+        });
+    });
+    cx.default_global::<ScopeMoves>().previous = Some(task);
+}
+
+/// One ordered snapshot for every window. Never overwrite unreadable preferences.
+pub struct Scopes {
+    file: std::path::PathBuf,
+    pub rules: crate::layout_scopes::Rules,
+}
+impl Global for Scopes {}
+
+#[derive(Default)]
+struct Loading(Option<Vec<crate::layout_scopes::Edit>>);
+
+#[cfg(windows)]
+pub fn accepting_scopes(cx: &App) -> bool {
+    cx.has_global::<Scopes>() || cx.try_global::<Loading>().is_some_and(|l| l.0.is_some())
+}
+impl Global for Loading {}
+
+#[cfg(windows)]
+pub fn load_scopes(cx: &mut App) {
+    cx.set_global(Loading(Some(Vec::new())));
+    let work = cx.background_spawn(async {
+        let file = crate::settings::app_dir()?.join("layout-scopes.json");
+        let rules = match std::fs::read(&file) {
+            Ok(bytes) => crate::layout_scopes::Rules::decode(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(_) => return None,
+        };
+        Some(Scopes { file, rules })
+    });
+    cx.spawn(async move |cx| {
+        if let Some(scopes) = work.await {
+            let _ = cx.update(|cx| {
+                cx.set_global(scopes);
+                for edit in cx.global_mut::<Loading>().0.take().unwrap_or_default() {
+                    edit_scopes(cx, edit);
+                }
+            });
+        } else {
+            let _ = cx.update(|cx| cx.global_mut::<Loading>().0 = None);
+            log::error!("Could not load layout scopes");
+        }
+    }).detach();
+}
+
+pub fn edit_scopes(cx: &mut App, edit: crate::layout_scopes::Edit) {
+    if !cx.has_global::<Scopes>() {
+        if let Some(queue) = &mut cx.global_mut::<Loading>().0 { queue.push(edit); }
+        return;
+    }
+    cx.update_global::<Scopes, _>(|s, _| {
+        s.rules.edit(&edit);
+        write_later(WriteJob::Scopes(s.file.clone(), edit));
+    });
 }

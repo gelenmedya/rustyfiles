@@ -2,6 +2,7 @@
 //! slider, and switches for hidden items, file extensions and adaptive layout (plus our dual
 //! pane and shelf). Everything applies to the current folder (remembered per folder).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
@@ -18,9 +19,12 @@ const WIDTH: f32 = 476.;
 
 pub fn open(ws: WeakEntity<Workspace>, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let owner = window.window_handle();
+    let focus = cx.focus_handle();
+    let first = Cell::new(true);
     let body: crate::flyout::Body = Rc::new(move |p, window, cx| {
         let Some(ws) = ws.upgrade() else { return div().into_any_element() };
-        render(&ws, owner, p, window, cx)
+        if cfg!(windows) && first.replace(false) { window.focus(&focus, cx); }
+        render(&ws, &focus, owner, p, window, cx)
     });
     let explorer_style = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
     crate::flyout::toggle("layout", pos, WIDTH, body, explorer_style, window, cx);
@@ -63,7 +67,7 @@ fn divider(p: &Palette) -> Div {
     div().mt_2().h(px(1.)).w_full().bg(p.divider)
 }
 
-fn render(ws: &Entity<Workspace>, owner: AnyWindowHandle, p: &Palette, _window: &mut Window, cx: &mut App) -> AnyElement {
+fn render(ws: &Entity<Workspace>, focus: &FocusHandle, owner: AnyWindowHandle, p: &Palette, _window: &mut Window, cx: &mut App) -> AnyElement {
     let (v, d, can_split, sh) = {
         let w = ws.read(cx);
         (w.active_view(), w.is_dual_pane(), w.can_toggle_dual_pane(cx), w.is_shelf_open())
@@ -221,11 +225,33 @@ fn render(ws: &Entity<Workspace>, owner: AnyWindowHandle, p: &Palette, _window: 
     // (a switch whose item is pinned to the command bar is left out here, so it is not offered twice: discussion 2971)
     let pinned = |key: &str| crate::toolbar_layout::view_item_pinned(s.show_toolbar, &s.toolbar_extra, key);
 
+    let scope_menu = move |cx: &mut App| {
+        let weak = weak.clone();
+        cx.defer(move |cx| {
+            crate::flyout::close(cx);
+            let _ = owner.update(cx, |_, window, cx| {
+                if let Some(ws) = weak.upgrade() {
+                    let view = ws.read(cx).active_view();
+                    let items = crate::ctx_menu::scope_items(&view.downgrade(), view.read(cx), cx);
+                    let menu = crate::fluent_menu::Menu { quick: Vec::new(), items };
+                    crate::fluent_menu::show_wide(menu, window.mouse_position(), 360., window, cx);
+                }
+            });
+        });
+    };
+    let keyboard = scope_menu.clone();
     v_flex()
         .w_full()
+        .track_focus(focus)
+        .on_key_down(move |ev: &KeyDownEvent, _, cx| {
+            if cfg!(windows) && ev.keystroke.key == "enter" { keyboard(cx); }
+        })
         .pb_2()
         .child(section(p, t!("Sayfa düzeni")))
         .child(tiles)
+        .when(cfg!(windows), |d| d.child(h_flex().id("layout-scope").px_4().h(px(34.)).text_sm().justify_between()
+            .hover(|s| s.bg(p.hover)).child(t!("Düzeni uygula")).child("Enter  ›")
+            .on_click(move |_, _, cx| scope_menu(cx))))
         .child(divider(p))
         .child(section(p, t!("Boyut")).when(!enabled, |d| d.text_color(p.text_tertiary)))
         .child(slider)

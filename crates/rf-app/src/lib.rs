@@ -112,6 +112,7 @@ mod last_window;
 mod launch_prefetch;
 mod logfile;
 mod layouts;
+mod layout_scopes;
 pub mod look;
 mod image_cache;
 mod flip_tiles;
@@ -2433,6 +2434,8 @@ pub fn main() {
             }
             s
         });
+        #[cfg(windows)]
+        layouts::load_scopes(cx);
         start_mark("settings loaded");
         // (an update may have written the shortcuts again: the chosen icon goes back on them)
         if !dock {
