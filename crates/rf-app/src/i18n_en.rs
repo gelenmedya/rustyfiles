@@ -3607,6 +3607,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Cihazlar eşleştirilemedi. Diğer cihazı kontrol edip yeniden deneyin.", "Couldn't pair the devices. Check the other device, then try again."),
     ("Ferry ile gönder", "Send with Ferry"),
     ("O cihaz yalnızca güvenilir cihazlarından dosya alıyor. Önce eşleştirin.", "That device only takes files from its trusted devices. Pair with it first."),
+    ("Karşı taraf beklemeyi bıraktı. Dosyaları yeniden göndermesini isteyin.", "The other device stopped waiting. Ask for the files to be sent again."),
     ("Karşı taraf reddetti.", "The other device declined."),
     ("Cihaz yanıt vermedi.", "The device did not answer."),
     ("Bir dosya bozuk geldi. Yeniden gönderin: kalan kısım kaldığı yerden gelir.", "A file arrived damaged. Send again: the rest picks up where it stopped."),

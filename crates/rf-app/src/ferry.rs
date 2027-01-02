@@ -435,12 +435,17 @@ fn track(cx: &mut App, transfer: u64, title: String, dest: Option<PathBuf>) {
     }
 }
 
+/// The reason of a yes that came after the other device had stopped waiting.
+const OFFER_OVER: &str = "the offer is over";
+
 /// The crate's reasons are English sentences for logs: the ones a user meets get words of the interface.
 fn failure_text(error: Option<&str>) -> String {
     let e = error.unwrap_or_default();
     let has = |s: &str| e.contains(s);
     if has("only takes files from its trusted devices") {
         t!("O cihaz yalnızca güvenilir cihazlarından dosya alıyor. Önce eşleştirin.").to_string()
+    } else if has(OFFER_OVER) {
+        t!("Karşı taraf beklemeyi bıraktı. Dosyaları yeniden göndermesini isteyin.").to_string()
     } else if has("declined") {
         t!("Karşı taraf reddetti.").to_string()
     } else if has("did not answer") || has("no answer") || has("timed out") {
@@ -492,9 +497,15 @@ fn answer(q: &Question, yes: bool, cx: &mut App) {
     match q {
         Question::Offer(o) if yes => {
             let dest = inbox_of(cx.global::<Settings>());
-            n.accept(o.id, dest.to_string_lossy().into_owned());
-            cx.global_mut::<Ferry>().incoming.insert(o.transfer, o.from_name.clone());
+            let in_time = n.accept_in_time(o.id, dest.to_string_lossy().into_owned());
+            if in_time {
+                cx.global_mut::<Ferry>().incoming.insert(o.transfer, o.from_name.clone());
+            }
             track(cx, o.transfer, format!("{}: {}", t!("Ferry ile alınıyor"), o.from_name), Some(dest));
+            // (no news comes for an offer that is over: its card ends here, it used to wait for ever)
+            if !in_time && let Some(tx) = cx.global_mut::<Ferry>().transfers.remove(&o.transfer) {
+                let _ = tx.send(Step::End(TransferResult { ok: false, cancelled: false, error: Some(OFFER_OVER.into()), paths: Vec::new() }));
+            }
         }
         Question::Offer(o) => n.reject(o.id),
         Question::Pair { peer, .. } => {

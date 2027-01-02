@@ -204,6 +204,21 @@ fn a_file_that_grew_after_the_offer_arrives_as_it_was_offered() {
 }
 
 #[test]
+fn an_answer_to_an_offer_that_is_over_says_so() {
+    let a = device("A", true);
+    let b = device("B", true);
+    b.nearby.set_visibility(Visibility::Everyone);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("x.txt");
+    std::fs::write(&file, b"x").unwrap();
+    a.nearby.send_to_address(addr(&b), vec![file]).unwrap();
+    let Ev::Offer(offer) = next(&b.events) else { panic!() };
+    let inbox = b.inbox.path().to_string_lossy().into_owned();
+    assert!(b.nearby.accept_in_time(offer.id, inbox.clone()));
+    assert!(!b.nearby.accept_in_time(offer.id, inbox), "nobody waits for a second answer");
+}
+
+#[test]
 fn a_declined_offer_sends_nothing() {
     let a = device("A", true);
     let b = device("B", true);

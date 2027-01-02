@@ -365,7 +365,13 @@ impl Nearby {
 
     /// Takes an offer, into `dest_dir`.
     pub fn accept(&self, offer_id: u64, dest_dir: String) {
-        self.inner.decide(offer_id, Some(PathBuf::from(dest_dir)));
+        self.accept_in_time(offer_id, dest_dir);
+    }
+
+    /// [`accept`](Self::accept) that says whether the offer was still waiting. False: its time was over, so nothing will arrive and no
+    /// [`NearbyListener::finished`] comes for it.
+    pub fn accept_in_time(&self, offer_id: u64, dest_dir: String) -> bool {
+        self.inner.decide(offer_id, Some(PathBuf::from(dest_dir)))
     }
 
     pub fn reject(&self, offer_id: u64) {
@@ -593,10 +599,15 @@ impl Inner {
         rx
     }
 
-    fn decide(&self, offer_id: u64, dest: Option<PathBuf>) {
-        if let Some(tx) = self.offers.lock().unwrap_or_else(|e| e.into_inner()).remove(&offer_id) {
-            let _ = tx.send(dest);
-        }
+    /// The user's answer to an offer; false when nobody waits for it any more.
+    fn decide(&self, offer_id: u64, dest: Option<PathBuf>) -> bool {
+        let waiting = self.offers.lock().unwrap_or_else(|e| e.into_inner()).remove(&offer_id);
+        waiting.is_some_and(|tx| tx.send(dest).is_ok())
+    }
+
+    /// An offer whose time is over takes no answer (it used to stay in the list for good).
+    pub(crate) fn forget_offer(&self, offer_id: u64) {
+        self.offers.lock().unwrap_or_else(|e| e.into_inner()).remove(&offer_id);
     }
 
     /// Takes a place among the offers waiting for the user, for `device`; false when it has one waiting already or too many wait.

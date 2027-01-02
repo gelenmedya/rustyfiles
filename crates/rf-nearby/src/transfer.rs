@@ -419,8 +419,10 @@ async fn receive(
             proto::write_frame(ctl_send, &decline("the device is busy with other offers")).await?;
             return Err(Declined.into());
         }
+        let offer_id = offer.id;
         let rx = inner.ask(offer);
         let answer = tokio::time::timeout(DECISION, rx).await.ok().and_then(|r| r.ok()).flatten();
+        inner.forget_offer(offer_id);
         inner.end_asking(&hello.id);
         answer
     };
