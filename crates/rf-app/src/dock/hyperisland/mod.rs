@@ -106,6 +106,8 @@ fn hyper_mut(cx: &mut App) -> Option<&mut Hyper> {
 pub(crate) fn on_settings(cx: &mut App) {
     let want = cx.try_global::<crate::settings::Settings>().map_or(Mode::Off, |s| want_mode(s.dock_hyperisland, s.shell_volume_indicator, s.desktop_only, crate::shell::live::current()));
     sources::set_lock_keys(want == Mode::Full && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_lock_keys));
+    let hidden = if want == Mode::Full { cx.try_global::<crate::settings::Settings>().map(|s| s.dock_hyperisland_hidden.as_slice()) } else { None };
+    sources::set_hidden_events(hidden.unwrap_or(&[]));
     match (want, cx.try_global::<Hyper>().map(|h| h.mode)) {
         (Mode::Off, Some(_)) => stop(cx),
         (Mode::Off, None) => {}
@@ -339,7 +341,7 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
     let Some(h) = hyper_mut(cx) else { return };
     let (hwnd, shown, closing) = (h.hwnd, h.shown, h.closing);
     if request.is_some() {
-        if hwnd == 0 || h.model.form() == Form::Expanded {
+        if hwnd == 0 || h.model.form() == Form::Expanded || !sources::event_enabled(rules::events::EventItem::AddOn) {
             return;
         }
     } else {

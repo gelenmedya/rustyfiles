@@ -100,6 +100,7 @@ mod list_turn;
 mod row_glide;
 pub mod size_pref;
 pub mod cc_card;
+pub mod hyperisland_card;
 pub mod menu_card;
 pub mod status_card;
 pub(crate) mod side_card;

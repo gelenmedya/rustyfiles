@@ -9,6 +9,7 @@
 //!   until it is put back (the times start again then, so nothing vanishes the moment it is let go).
 //! * THE TIMES (design, "My calls"): volume and brightness 1.5 s after the last change, the other phase-1 alerts 3 s.
 
+pub mod events;
 pub mod notice;
 pub mod pipe;
 

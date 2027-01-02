@@ -1871,6 +1871,12 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             if e.field == "dock_enabled" {
                 out.extend(takes_over(p, s, shell_holds_dock));
             }
+            // which events HyperIsland shows: a list too, so a card of its own (`dock/hyperisland_card.rs`) right under HyperIsland's
+            // switch; inert while the Dock or HyperIsland is off (discussion 7484)
+            if e.field == "dock_hyperisland" {
+                let live = Needs::HyperIsland.met(s);
+                out.push(crate::dock::hyperisland_card::card(p, s, live).into_any_element());
+            }
             // the weather from the PC's position belongs with the weather city: its card (`dock/weather_card.rs`, a switch and Windows' own
             // permission, which an entry cannot show) follows that row directly instead of standing at the end of the page
             if e.field == "dock_weather_city" {
@@ -2813,10 +2819,11 @@ mod tests {
                 // (`dock_status_order` and `dock_status_hidden` are on this page too: the list of the right island's own buttons, a card of
                 // its own at the end of the right island's section, `dock/status_card.rs`, added by `page` above)
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
+                // (`dock_hyperisland_hidden` is on this page too: what HyperIsland shows, a card of its own: `dock/hyperisland_card.rs`)
                 // (`dock_app_menu_hidden` is on this page too: the rows of the icons' right-click menu, a card of its own: `dock/menu_card.rs`)
                 // (`dock_menu_hidden` too: the rows of the empty glass's menu, in the same file)
                 // (`dock_side_*` and `dock_other_*` live in the two size cards right under `dock_size`: `dock/side_card.rs`)
-                let own_cards = ["dock_weather_location", "dock_weather_fahrenheit", "dock_status_order", "dock_status_hidden", "dock_autohide_shown_on", "dock_cc_hidden", "dock_app_menu_hidden", "dock_menu_hidden", "dock_side_same", "dock_side_size", "dock_other_same", "dock_other_size"];
+                let own_cards = ["dock_weather_location", "dock_weather_fahrenheit", "dock_status_order", "dock_status_hidden", "dock_autohide_shown_on", "dock_cc_hidden", "dock_hyperisland_hidden", "dock_app_menu_hidden", "dock_menu_hidden", "dock_side_same", "dock_side_size", "dock_other_same", "dock_other_size"];
                 // Clipboard history lives with Win+. in Shortcuts, including when the Dock is off
                 if name == "shell_clip_panel" {
                     assert!(uses_field(include_str!("settings_view.rs"), name));
@@ -3506,13 +3513,13 @@ mod tests {
         let dock_pages = |e: &Entry| !matches!(e.section, Section::HyperTask | Section::Keys);
         let sections = grouped(&all).iter().filter(|(sec, rows)| !matches!(sec, Section::HyperTask | Section::Keys) && group_heading(rows[0].field).is_none()).count() + all.iter().filter(|e| group_heading(e.field).is_some()).count();
         let all: Vec<Entry> = all.into_iter().filter(dock_pages).collect();
-        // (+ "What the Dock takes over": its heading and its card under the one switch, M28; + the cards of the icons' menu rows and of the Dock's own;
-        // + the Glass section's line under its heading)
-        let extras = 2 + crate::dock::weather_card::cards(&p, &s).len() + 4 + 1;
+        // (+ "What the Dock takes over": its heading and its card under the one switch, M28; + HyperIsland, control centre, the icons'
+        // menu, the Dock's own menu and status cards; + the Glass section's line under its heading)
+        let extras = 2 + crate::dock::weather_card::cards(&p, &s).len() + 5 + 1;
         let ungrouped = 1 + sections + all.len() + extras;
         assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let off_extras = 2 + crate::dock::weather_card::cards(&p, &off).len() + 4 + 1;
+        let off_extras = 2 + crate::dock::weather_card::cards(&p, &off).len() + 5 + 1;
         assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
     }
 

@@ -9,13 +9,13 @@
 //! that shell already shows its own volume bar (issue 2698).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::StreamExt as _;
 use gpui::*;
-use rf_win::dock::hyperisland::{Activity, LockKey, TransferState, pipe};
+use rf_win::dock::hyperisland::{Activity, LockKey, TransferState, events::{self, EventItem}, pipe};
 use rf_win::sysstatus::bluetooth::Device;
 use rf_win::sysstatus::power::BatterySnapshot;
 use rf_win::shellhost::appcmd::{Shell, shell_now};
@@ -118,14 +118,28 @@ pub fn brightness_alert(shell: Shell) -> bool {
 
 /// What a music session's change is news of: a new track (title or artist changed) always; pause or play only when the user pressed
 /// a media key a moment before (a program pausing by itself, a call starting, is not shown). The first reading is not news. Pure.
+#[cfg(test)]
 pub fn music_alert(before: Option<&(String, String, bool)>, now: &MediaSession, user_key: bool) -> Option<Activity> {
+    music_alert_filtered(before, now, user_key, true, true, true)
+}
+
+/// [`music_alert`] with per-event switches for track changes, playback started/resumed, and playback paused (discussion 7484). Pure.
+pub fn music_alert_filtered(
+    before: Option<&(String, String, bool)>,
+    now: &MediaSession,
+    user_key: bool,
+    on_track: bool,
+    on_play: bool,
+    on_pause: bool,
+) -> Option<Activity> {
     let b = before?;
     if now.title.is_empty() {
         return None;
     }
     let new_track = b.0 != now.title || b.1 != now.artist;
-    let toggled = b.2 != now.playing && user_key;
-    (new_track || toggled).then(|| music_of(now))
+    let resumed = !b.2 && now.playing && user_key;
+    let paused = b.2 && !now.playing && user_key;
+    ((new_track && on_track) || (resumed && on_play) || (paused && on_pause)).then(|| music_of(now))
 }
 
 /// The playing session as the island's activity. A session with no title yet goes by the program's name. Pure.
@@ -234,9 +248,22 @@ fn keep_player(p: Option<Player>) {
 /// Whether the lock keys are shown (their switch), read by the watch's thread.
 static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 
+/// Bitmask of hidden HyperIsland events (`events::hidden_mask`), read by the background watchers (discussion 7484).
+static HIDDEN_EVENTS: AtomicU32 = AtomicU32::new(0);
+
 /// The settings were read.
 pub fn set_lock_keys(on: bool) {
     LOCK_KEYS.store(on, Ordering::Relaxed);
+}
+
+/// Updates the bitmask of hidden HyperIsland events when settings are read.
+pub fn set_hidden_events(hidden: &[String]) {
+    HIDDEN_EVENTS.store(events::hidden_mask(hidden), Ordering::Relaxed);
+}
+
+/// Whether `item` is currently enabled in HyperIsland.
+pub fn event_enabled(item: EventItem) -> bool {
+    events::mask_allows(HIDDEN_EVENTS.load(Ordering::Relaxed), item)
 }
 
 /// The looks at a lock's state after its key went down, ms after it: the hook hears of a key before Windows has flipped the lock.
@@ -403,8 +430,11 @@ impl Sources {
     }
 }
 
-/// News from the Dock's islands (the keyboard language, a safe eject); nothing happens while HyperIsland is off.
+/// News from the Dock's islands (the keyboard language, a safe eject); nothing happens while HyperIsland or that event is off.
 pub fn push(a: Activity, cx: &mut App) {
+    if !events::mask_allows_kind(HIDDEN_EVENTS.load(Ordering::Relaxed), a.kind()) {
+        return;
+    }
     super::apply(Event::Push(a), cx);
 }
 
@@ -439,7 +469,7 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
         let changed = prev.is_some_and(|p| p != now);
         *prev = Some(now);
         let change = last_change(clock_ms());
-        if changed && change.is_some_and(|c| volume_alert(Some(c), shell_now(), crate::shell::keylayer::volume_keys_ours())) {
+        if changed && (volume_only || event_enabled(EventItem::Volume)) && change.is_some_and(|c| volume_alert(Some(c), shell_now(), crate::shell::keylayer::volume_keys_ours())) {
             let _ = audio_tx.unbounded_send(Event::Push(Activity::Volume { level: snap.volume, muted: snap.muted }));
         }
     });
@@ -448,7 +478,9 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
         let last_power = std::sync::Mutex::new(None::<BatterySnapshot>);
         power::subscribe(move |now| {
             let mut prev = last_power.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(a) = power_alert(*prev, now) {
+            if event_enabled(EventItem::Power)
+                && let Some(a) = power_alert(*prev, now)
+            {
                 let _ = power_tx.unbounded_send(Event::Push(a));
             }
             *prev = Some(now);
@@ -460,7 +492,9 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
         // (issue 3184: this one runs with nothing open, so it is not read every few seconds like the panel's)
         bluetooth::subscribe_paced(bluetooth::Pace::Background, move |snap| {
             let mut prev = last_devices.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(before) = prev.as_ref() {
+            if event_enabled(EventItem::Headset)
+                && let Some(before) = prev.as_ref()
+            {
                 for d in headset_connected(before, &snap.devices) {
                     let _ = bt_tx.unbounded_send(Event::Push(Activity::Headset { name: d.name, battery: d.battery }));
                 }
@@ -472,26 +506,34 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
         let media_tx = tx.clone();
         let last_track = std::sync::Mutex::new(None::<(String, String, bool)>);
         media::subscribe(move |snap| {
+            let (on_track, on_play, on_pause) = (event_enabled(EventItem::MusicTrack), event_enabled(EventItem::MusicPlay), event_enabled(EventItem::MusicPause));
+            let any_music = on_track || on_play || on_pause;
             let Some(now) = snap.session.as_ref() else {
                 // (the player is gone: its buttons dim)
                 keep_player(None);
-                let _ = media_tx.unbounded_send(Event::Cover);
+                if any_music {
+                    let _ = media_tx.unbounded_send(Event::Cover);
+                }
                 return;
             };
             keep_player(Some(player_of(now, snap)));
-            keep_app_icon(&snap.aumid, &media_tx);
-            // (the cover first: a new track's activity finds it when it is drawn; a cover that comes later draws the island again)
-            if keep_cover(now) {
-                let _ = media_tx.unbounded_send(Event::Cover);
+            if any_music {
+                keep_app_icon(&snap.aumid, &media_tx);
+                // (the cover first: a new track's activity finds it when it is drawn; a cover that comes later draws the island again)
+                if keep_cover(now) {
+                    let _ = media_tx.unbounded_send(Event::Cover);
+                }
             }
             let mut prev = last_track.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_key(), clock_ms())) {
+            if let Some(a) = music_alert_filtered(prev.as_ref(), now, user_caused(last_key(), clock_ms()), on_track, on_play, on_pause) {
                 let _ = media_tx.unbounded_send(Event::Push(a));
             }
             *prev = Some((now.title.clone(), now.artist.clone(), now.playing));
             // (after the news: a pause from the island's own button notes no key and is no news, yet the symbol has to follow it, and
             // the buttons the player allows may have changed)
-            let _ = media_tx.unbounded_send(Event::Refresh(music_of(now)));
+            if any_music {
+                let _ = media_tx.unbounded_send(Event::Refresh(music_of(now)));
+            }
         })
     });
     let watch_tx = tx;
@@ -510,7 +552,11 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
                 return;
             }
             let mut prev = last_brightness.lock().unwrap_or_else(|e| e.into_inner());
-            if brightness_changed(*prev, v) && brightness_alert(shell_now()) && !user_caused(stored_time(LAST_DOCK_BRIGHTNESS.load(Ordering::Relaxed)), clock_ms()) {
+            if event_enabled(EventItem::Brightness)
+                && brightness_changed(*prev, v)
+                && brightness_alert(shell_now())
+                && !user_caused(stored_time(LAST_DOCK_BRIGHTNESS.load(Ordering::Relaxed)), clock_ms())
+            {
                 let _ = watch_tx.unbounded_send(Event::Push(Activity::Brightness { level: v as f32 / 100.0 }));
             }
             *prev = Some(v);
@@ -531,8 +577,10 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
             cx.observe(&ops, move |ops, cx| {
                 let o = ops.read(cx);
                 let events = transfer_news(&mut transfers, o.newest_running(), |id| o.summary(id).map(|s| s.1), clock_ms());
-                for e in events {
-                    super::apply(e, cx);
+                if event_enabled(EventItem::Transfer) {
+                    for e in events {
+                        super::apply(e, cx);
+                    }
                 }
             })
         })
@@ -611,6 +659,19 @@ mod tests {
         assert!(music_alert(Some(&was), &track("Song", "Band", false), true).is_some(), "paused with the media key");
         assert_eq!(music_alert(None, &track("Song", "Band", true), true), None, "the first reading");
         assert_eq!(music_alert(Some(&was), &track("", "", true), true), None, "nothing playing");
+    }
+
+    #[test]
+    fn music_alert_filters_track_changes_resumes_and_pauses_independently() {
+        use super::music_alert_filtered;
+        let playing = ("Song".to_string(), "Band".to_string(), true);
+        let paused = ("Song".to_string(), "Band".to_string(), false);
+        assert!(music_alert_filtered(Some(&playing), &track("Next", "Band", true), false, false, true, true).is_none(), "track changes hidden");
+        assert!(music_alert_filtered(Some(&playing), &track("Next", "Band", true), false, true, false, false).is_some(), "track changes shown");
+        assert!(music_alert_filtered(Some(&paused), &track("Song", "Band", true), true, true, false, true).is_none(), "resume hidden");
+        assert!(music_alert_filtered(Some(&paused), &track("Song", "Band", true), true, false, true, false).is_some(), "resume shown");
+        assert!(music_alert_filtered(Some(&playing), &track("Song", "Band", false), true, true, true, false).is_none(), "pause hidden");
+        assert!(music_alert_filtered(Some(&playing), &track("Song", "Band", false), true, false, false, true).is_some(), "pause shown");
     }
 
     #[test]

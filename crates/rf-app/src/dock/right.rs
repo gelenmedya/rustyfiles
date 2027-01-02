@@ -1205,8 +1205,11 @@ fn language_poll_same(prev: &rf_win::inputlang::Current, now: &rf_win::inputlang
 /// too, or the button is there and no full-screen window hides it.
 fn language_poll_needed(mon: MonId, cx: &App) -> bool {
     let hidden = super::host::is_fullscreen_on(mon, cx);
-    cx.try_global::<crate::settings::Settings>()
-        .is_none_or(|s| s.dock_hyperisland || (!hidden && !status_order::is_hidden(&s.dock_status_hidden, Status::Language)))
+    cx.try_global::<crate::settings::Settings>().is_none_or(|s| {
+        (s.dock_hyperisland
+            && !rf_win::dock::hyperisland::events::is_hidden(&s.dock_hyperisland_hidden, rf_win::dock::hyperisland::events::EventItem::Language))
+            || (!hidden && !status_order::is_hidden(&s.dock_status_hidden, Status::Language))
+    })
 }
 
 /// The input language as the island reads it. `RUSTYFILES_DOCK_LANG=ENG` stands in for a second keyboard layout on a PC that has one,

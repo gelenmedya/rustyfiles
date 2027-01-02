@@ -11877,7 +11877,8 @@ mod search_tests {
                     // (and the card of what our control centre shows, right under that switch: one more)
                     // (and the card of the rows of the icons' right-click menu, right under that menu's switch: one more)
                     // (and the card of the rows of the Dock's own menu, right under the switch about its gaps: one more)
-                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 4;
+                    // (and the card of what HyperIsland shows, right under HyperIsland's switch: one more)
+                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 5;
                     assert_eq!(noted.len(), entries.len() + extra, "one card per entry, none dropped and none twice");
                     assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Ağ, ses, pil ve dil simgeleri"), "the buttons' card closes the page");
                     for e in &entries {

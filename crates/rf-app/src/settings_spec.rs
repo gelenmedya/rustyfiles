@@ -479,6 +479,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.3 dock/apps
     p("dock_hyperisland", Some(DockApps), Top),
     p("dock_hyperisland_lock_keys", Some(DockApps), Child),
+    p("dock_hyperisland_hidden", Some(DockApps), Child),
     p("dock_hover_previews", Some(DockApps), Top),
     p("dock_preview_size", Some(DockApps), Child),
     p("dock_preview_open_ms", Some(DockApps), Child),
@@ -1741,6 +1742,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dock_status_order", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_status_hidden", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_cc_hidden", "Denetim merkezinde gösterilenler", Shown::Name),
+    ("dock_hyperisland_hidden", "HyperIsland'da gösterilenler", Shown::Name),
     ("quick_search_typos", "Yanlış ya da eksik yazılan adları da bul", Shown::Switch),
     ("quick_search_stay_open", "Sonuç açılınca pencere açık kalsın", Shown::Switch),
 ];
@@ -2223,7 +2225,7 @@ pub(crate) mod tests {
     }
 
     /// The page code the labels were read from (`LABELS`), kept per file so tie rules never cross between pages.
-    fn page_sources() -> [&'static str; 11] {
+    fn page_sources() -> [&'static str; 12] {
         [
             include_str!("settings_view.rs"),
             include_str!("open_rules_page.rs"),
@@ -2236,6 +2238,7 @@ pub(crate) mod tests {
             include_str!("dock/menu_card.rs"),
             include_str!("dock/status_card.rs"),
             include_str!("dock/cc_card.rs"),
+            include_str!("dock/hyperisland_card.rs"),
         ]
     }
 
@@ -2250,7 +2253,7 @@ pub(crate) mod tests {
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
-        "dock_cc_hidden", "dock_menu_hidden",
+        "dock_cc_hidden", "dock_hyperisland_hidden", "dock_menu_hidden",
     ];
 
     /// Issue 6082: a setting with a row on a page has a title, so the Changed list shows it as a row with a reset of its own and
