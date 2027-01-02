@@ -4866,6 +4866,11 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            #[cfg(windows)]
+            FolderEvent::OpenHomeUsage(root) => {
+                this.open_tab_beside(Location::DiskUsage(root.clone()), None, true, window, cx);
+                this.active_tab().update(cx, |tab, cx| tab.open_addon_page(root.clone(), window, cx));
+            }
             FolderEvent::OpenInNewTab(loc) => {
                 // a view asked for by name (disk usage) is what the user wants to see now
                 let wanted = matches!(loc, Location::DiskUsage(_));
@@ -17254,6 +17259,11 @@ impl Render for Workspace {
         let recent_list = if overlay_open { None } else { self.render_recent_list(&p, window, cx) };
         let covered = !pane_shown || overlay_open || recent_list.is_some() || self.quick_look.is_some();
         self.preview.update(cx, |pv, _| pv.set_occluded(covered));
+        #[cfg(windows)]
+        if matches!(self.active_tab().read(cx).location(), Location::DiskUsage(_)) {
+            let covered = overlay_open || recent_list.is_some() || self.quick_look.is_some();
+            self.active_tab().update(cx, |tab, cx| tab.cover_addon_page(covered, cx));
+        }
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
         if window.is_window_active() {
             rf_win::fileops::set_dialog_owner(crate::look::window::hwnd_of(window));

@@ -1264,6 +1264,8 @@ pub enum FolderEvent {
     #[cfg(target_os = "linux")]
     NetworkSharePassword(String, bool),
     OpenInNewTab(Location),
+    #[cfg(windows)]
+    OpenHomeUsage(PathBuf),
     /// A new tab for the folder, with the item of that name selected once it is listed ("Open file location" with Ctrl).
     OpenInNewTabSelecting(Location, String),
     /// Open a folder in a new tab without switching to it, whatever the "switch to new tabs" setting says.
@@ -3121,6 +3123,8 @@ pub struct FolderView {
     _bin_sub: Option<Subscription>,
     /// The disk usage page of this tab (kept while the tab stays on that folder).
     disk_usage: Option<Entity<crate::disk_usage::DiskUsageView>>,
+    #[cfg(windows)]
+    addon_page: Option<crate::addon_page::Page>,
     /// HyperDownload's page, while this view shows it.
     pub(crate) downloads: Option<Entity<crate::downloads_view::DownloadsView>>,
     /// Git status of the repository containing this folder (if any).
@@ -3688,6 +3692,8 @@ impl FolderView {
             recycle: None,
             _bin_sub: None,
             disk_usage: None,
+            #[cfg(windows)]
+            addon_page: None,
             downloads: None,
             git: None,
             git_commits: None,
@@ -14989,7 +14995,42 @@ impl FolderView {
         crate::fluent_menu::show(Menu { quick: Vec::new(), items }, pos, window, cx);
     }
 
-    fn render_home(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    #[cfg(windows)]
+    pub(crate) fn cover_addon_page(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.addon_page
+            && page.covered != covered
+        {
+            page.covered = covered;
+            cx.notify();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open_addon_page(&mut self, root: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        let (page, ended) = crate::addon_page::Page::open(root, window);
+        self.addon_page = Some(page);
+        cx.spawn(async move |this, cx| {
+            let _ = ended.await;
+            let _ = this.update(cx, |view, cx| {
+                view.addon_page = None;
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn render_home(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(windows)]
+        let addon = crate::addon_page::available(window, cx);
+        #[cfg(not(windows))]
+        let addon = false;
+        let usage_icon = if addon { L::FolderTree } else { L::ChartPie };
+        let usage_event = move |root: PathBuf| {
+            #[cfg(windows)]
+            if addon {
+                return FolderEvent::OpenHomeUsage(root);
+            }
+            FolderEvent::OpenInNewTab(Location::DiskUsage(root))
+        };
         let places = self.places.read(cx);
         let pinned = places.pinned.clone();
         let drives = places.drives.clone();
@@ -15302,9 +15343,9 @@ impl FolderView {
                                 .tooltip(|_, cx| rf_ui::tooltip::label(t!("Disk kullanımını göster"), cx))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(usage_root.clone())))
+                                    cx.emit(usage_event(usage_root.clone()))
                                 }))
-                                .child(Icon::new(L::ChartPie).size(icon::SM).text_color(p.text_secondary))
+                                .child(Icon::new(usage_icon).size(icon::SM).text_color(p.text_secondary))
                                 .into_any_element()
                         })
                         .when(picked(drive_tile.0, drive_tile.1, &root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
@@ -15399,9 +15440,9 @@ impl FolderView {
                                         .tooltip(|_, cx| rf_ui::tooltip::label(t!("Disk kullanımını göster"), cx))
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.stop_propagation();
-                                            cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(usage_root.clone())))
+                                            cx.emit(usage_event(usage_root.clone()))
                                         }))
-                                        .child(Icon::new(L::ChartPie).size(icon::MD).text_color(p.text_secondary)),
+                                        .child(Icon::new(usage_icon).size(icon::MD).text_color(p.text_secondary)),
                                 )
                             }),
                     )
@@ -18363,6 +18404,10 @@ impl Render for FolderView {
             crate::settings_view::entered(cx);
         }
         self.settings_shown = on_settings;
+        #[cfg(windows)]
+        if !matches!(self.location(), Location::DiskUsage(_)) {
+            self.addon_page = None;
+        }
         let content = match self.location() {
             Location::Home => {
                 let page = self.render_home(&p, window, cx);
@@ -18371,6 +18416,10 @@ impl Render for FolderView {
             Location::Settings => {
                 let page = crate::settings_view::render(&p, window, cx, self.lens_owner, &self.settings_scroll);
                 self.wrap_nav_anim(page, true)
+            }
+            #[cfg(windows)]
+            Location::DiskUsage(root) if self.addon_page.as_ref().is_some_and(|page| &page.root == root) => {
+                self.addon_page.as_ref().unwrap().render(window, cx)
             }
             Location::DiskUsage(root) => {
                 let root = root.clone();

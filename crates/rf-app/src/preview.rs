@@ -1549,7 +1549,7 @@ impl Preview {
 
     /// Physical screen rect for the visible portion of `bounds`, or `None` when scrolled or
     /// clipped completely out of view (including sub-pixel slivers that round to zero).
-    fn visible_screen_rect(bounds: Bounds<Pixels>, window: &Window) -> Option<[i32; 4]> {
+    pub(crate) fn visible_screen_rect(bounds: Bounds<Pixels>, window: &Window) -> Option<[i32; 4]> {
         let shown = visible_part(bounds, window)?;
         let r = Self::screen_rect(shown, window);
         (r[2] > r[0] && r[3] > r[1]).then_some(r)

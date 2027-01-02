@@ -108,6 +108,14 @@ Give users a way to reach your settings and tell them where it is in `usage`. Th
 
 At rest, stop drawing hidden windows and suspend unused timers. Reuse a watcher across windows where appropriate. Release subscriptions, threads, handles and textures with their owner. For a resident program run the [required leak check](contributing/performance-and-memory.md#required-leak-check) on its own PID, including repeated Open, close and return to the tray. Check idle CPU and GPU use after rest.
 
+## Show disk usage in a tab on Windows
+
+An installed add-on can offer a switch for the drive buttons on Home. Leave it off by default. When the user turns it on, write `disk-usage-v1.json` in the add-ons root with your installed ID and version, for example `{"id":"example","version":"1.0.0"}`. When they turn it off, remove the file only if it still selects your version. The built-in view takes over if the add-on is missing, its version changes or it exits.
+
+Each tab starts the installed executable with three arguments, the drive path, `--rustyfiles-page-v1` and a single string containing the process ID and the window handle of rustyfiles in decimal, separated by a space. Verify that the window belongs to the process that started you. Keep the page hidden until the first size arrives.
+
+Read lines from standard input. Each line contains four space-separated integers giving the left edge, top edge, width and height in physical screen pixels. A zero size hides the page until the tab comes back. Keep the scan while hidden. Close the page when the stream ends. Keep the position and size of standalone windows separate.
+
 ## Updates and removal
 
 For an update, publish a new tag and raise the entry's version. Replace each changed URL, byte count and hash together. Test an upgrade from the previous listed build. Check that settings survive, old processes let go of files and the next launch runs the new code.

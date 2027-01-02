@@ -53,6 +53,8 @@ mod settings_transfer;
 mod donate;
 mod ferry;
 mod addon_look;
+#[cfg(windows)]
+mod addon_page;
 mod addons;
 mod addons_page;
 mod hyperdownload;
