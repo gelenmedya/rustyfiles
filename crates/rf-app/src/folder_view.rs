@@ -11165,8 +11165,9 @@ impl FolderView {
                 return false;
             }
             let (Some(entry), Some(dir)) = (self.entries.get(ei as usize), self.parent_of(ei)) else { return false };
-            let name: &str = entry.real_name.as_deref().unwrap_or(&entry.name);
-            let plain = !dir.as_os_str().is_empty()
+            let name: &str = &entry.name;
+            let plain = entry.real_name.is_none()
+                && !dir.as_os_str().is_empty()
                 && !name.is_empty()
                 && name != "."
                 && name != ".."
