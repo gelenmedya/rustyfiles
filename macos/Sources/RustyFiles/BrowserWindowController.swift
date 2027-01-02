@@ -33,7 +33,9 @@ final class BrowserTab {
     /// Set while the tab shows a folder inside an archive.
     var archive: ArchiveView?
     var selection: [String] = []
-    var scrollY: CGFloat?
+    var scrolled: NSPoint?
+    /// Where the folders this tab has left were scrolled to, and what was selected in them, for coming back.
+    var places: [String: (selection: [String], scrolled: NSPoint)] = [:]
     var loadID = 0
     /// The listing on its way was asked for by the folder's watch (a change in it).
     var fromWatch = false
@@ -741,7 +743,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func saveTabState() {
         for (t, l) in panes where l.url == t.url {
             t.selection = l.selectedNames
-            t.scrollY = l.scrollY
+            t.scrolled = l.scrolled
+            t.places[Sessions.string(t.url)] = (l.selectedNames, l.scrolled)
         }
     }
 
@@ -779,7 +782,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.disk = l.showDiskUsage(root, scan: t.disk) { [weak t] scan in t?.disk = scan }
         } else if let folder = t.folder {
             if t.archive == nil, t.searchSpec == nil { l.prepareLayout(for: t.url) }
-            l.show(folder, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: t.archive)
+            l.show(folder, at: t.url, selecting: t.selection, scrollTo: t.scrolled, archive: t.archive)
             if t.searchSpec != nil { l.showSearching(!t.searchDone) }
         } else if let error = t.error {
             l.show(error: error.text, at: t.url, needsAccess: error.needsAccess)
@@ -1197,9 +1200,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         saveTabState()
         tab.back.append(tab.url)
         tab.forward.removeAll()
+        // out to a folder this one is in (Up, the path bar): it is where it was left, unless
+        // the item to select is another one than then, which may be anywhere in it
+        let left = tab.url.path.hasPrefix(url.path == "/" ? "/" : url.path + "/") ? tab.places[Sessions.string(url)] : nil
         tab.url = url
         tab.selection = name.map { [$0] } ?? []
-        tab.scrollY = nil
+        let sameItem = name.map { left?.selection.contains($0) == true } ?? true
+        tab.scrolled = sameItem ? left?.scrolled : nil
         navBar.omnibar.end()
         load(tab)
         refreshTabs()
@@ -1275,7 +1282,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                     t.error = Self.describe(e, at: url)
                 }
                 guard let l = self.listFor(t) else { return }
-                if keepScroll { t.scrollY = l.scrollY }
+                if keepScroll { t.scrolled = l.scrolled }
                 self.refreshPane(t)
                 // a file still being written (copied in by Finder, downloaded) changes its size, not the
                 // folder, so the watch says nothing more: while one was written in the last seconds the
@@ -1336,7 +1343,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         tab.url = url
         tab.selection = []
-        tab.scrollY = nil
+        tab.scrolled = nil
         load(tab)
         refreshTabs()
     }
@@ -1412,11 +1419,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                     if !done && t.searchDone { return }
                     if let l = self.listFor(t), l.url == t.url {
                         t.selection = l.selectedNames
-                        t.scrollY = l.scrollY
+                        t.scrolled = l.scrolled
                     }
                     t.folder = f
                     t.searchDone = done
-                    self.listFor(t)?.show(f, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: nil)
+                    self.listFor(t)?.show(f, at: t.url, selecting: t.selection, scrollTo: t.scrolled, archive: nil)
                     self.listFor(t)?.showSearching(!done)
                 }
             }
@@ -1498,7 +1505,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.archive = nil
             t.error = nil
             t.selection = []
-            t.scrollY = nil
+            t.scrolled = nil
             t.forward.removeAll()
             t.back.removeAll(where: isOnVolume)
             if t === tab { navBar.omnibar.end() }
@@ -1560,7 +1567,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if names?.isEmpty ?? true, !rename, list.isRenaming || pendingRename { return }
         if let names, !names.isEmpty {
             tab.selection = names
-            tab.scrollY = nil
+            tab.scrolled = nil
         } else {
             tab.selection = list.selectedNames
         }
@@ -1729,7 +1736,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         tab.forward.append(tab.url)
         tab.url = url
         tab.selection = []
-        tab.scrollY = nil
+        tab.scrolled = tab.places[Sessions.string(url)]?.scrolled
         load(tab)
         refreshTabs()
     }
@@ -1740,7 +1747,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         tab.back.append(tab.url)
         tab.url = url
         tab.selection = []
-        tab.scrollY = nil
+        tab.scrolled = tab.places[Sessions.string(url)]?.scrolled
         load(tab)
         refreshTabs()
     }
