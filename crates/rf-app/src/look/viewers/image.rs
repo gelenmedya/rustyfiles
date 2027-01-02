@@ -34,6 +34,14 @@ pub(super) const MAX_SIDE: u32 = 8192;
 const RAW_PREVIEW_SIDE: u32 = 2560;
 /// How often a playing film asks whether its window can be seen, and so how soon it goes on once it can.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How long a picture may take before the loading text shows (issue 9359). Stepping
+/// between pictures usually lands inside this wait and the text flashing on every
+/// step is the distraction the issue names.
+const LOADING_TEXT_DELAY: Duration = Duration::from_millis(150);
+
+fn loading_text_due(elapsed: Duration) -> bool {
+    elapsed >= LOADING_TEXT_DELAY
+}
 
 #[derive(Default)]
 pub struct ImageViewer {
@@ -225,6 +233,9 @@ pub struct ImageView {
     has_alpha: bool,
     exif: Vec<(String, String)>,
     state: State,
+    /// When this picture started loading. The loading text waits for
+    /// LOADING_TEXT_DELAY from here before it shows.
+    loading_since: Instant,
     /// None = sığdır.
     zoom: Option<f32>,
     offset: (f32, f32),
@@ -437,6 +448,7 @@ impl ImageView {
             has_alpha: false,
             exif: Vec::new(),
             state: State::Loading,
+            loading_since: Instant::now(),
             zoom: None,
             offset: (0.0, 0.0),
             drag: None,
@@ -461,6 +473,16 @@ impl ImageView {
             }
         })
         .detach();
+        // Wake the view once the loading text comes due so a slow picture still
+        // gets its text even though nothing else changes at that moment.
+        v._tasks.push(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOADING_TEXT_DELAY).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.active.get() && matches!(v.state, State::Loading) && v.thumb.is_none() {
+                    cx.notify();
+                }
+            });
+        }));
         if raw {
             let load = cx.background_spawn(async move {
                 let stamp = FileStamp::read(&path);
@@ -994,9 +1016,12 @@ impl Render for ImageView {
                     .children(self.exif.iter().map(|(k, v)| h_flex().gap_2().child(div().opacity(0.7).child(k.clone())).child(v.clone()))),
             );
         }
-        root.when(matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
-            d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
-        })
+        root.when(
+            matches!(self.state, State::Loading) && self.thumb.is_none() && loading_text_due(self.loading_since.elapsed()),
+            |d| {
+                d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
+            },
+        )
     }
 }
 
@@ -1007,10 +1032,20 @@ mod tests {
     use gpui::Modifiers;
     use rf_win::thumbs::Bgra;
 
-    use super::{FileStamp, ImageAction, ImageViewer, PendingActions, Probe, Viewer, detail_improves, encode_png, invert_pixels, turn_of_key, turn_pixels, turned_size, turns_left};
+    use super::{FileStamp, ImageAction, ImageViewer, LOADING_TEXT_DELAY, PendingActions, Probe, Viewer, detail_improves, encode_png, invert_pixels, loading_text_due, turn_of_key, turn_pixels, turned_size, turns_left};
 
     fn probe(path: std::path::PathBuf) -> Probe {
         Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
+    }
+
+    #[test]
+    fn the_loading_text_waits_for_its_delay() {
+        // Issue 9359: a picture that lands inside the wait shows no loading text
+        // at all and one that takes longer shows it once the wait is over.
+        assert!(!loading_text_due(std::time::Duration::ZERO));
+        assert!(!loading_text_due(LOADING_TEXT_DELAY - std::time::Duration::from_millis(1)));
+        assert!(loading_text_due(LOADING_TEXT_DELAY));
+        assert!(loading_text_due(LOADING_TEXT_DELAY + std::time::Duration::from_secs(5)));
     }
 
     /// Issue 8952: of two very large pictures the second waits, one that is passed meanwhile gives its place up, and a picture of an
