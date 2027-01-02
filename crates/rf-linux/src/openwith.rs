@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::ctxmenu::ShellIcon;
 
@@ -66,7 +67,8 @@ pub fn set_default(ext: &str, id: &str) -> anyhow::Result<()> {
 fn set_default_in(ext: &str, id: &str, dirs: &Dirs) -> anyhow::Result<()> {
     let ext = ext.trim_start_matches('.');
     let mime = mime_of(ext, &dirs.data).ok_or_else(|| anyhow::anyhow!("no file type is known for .{ext}"))?;
-    let aliases = Aliases::read(&dirs.data);
+    let data = mime_data(dirs);
+    let aliases = &data.aliases;
     // (xdg-open / xdg-mime on non-GNOME/KDE desktops still query legacy aliases such as video/x-matroska
     // without consulting mime/aliases, so every alias of the type gets the new default too)
     let mimes = aliases.names(&mime);
@@ -543,9 +545,10 @@ pub(crate) fn open_as(mime: &str, path: &Path) -> bool {
 }
 
 fn apps_for_mime(mime: &str, dirs: &Dirs) -> Vec<Entry> {
-    let aliases = Aliases::read(&dirs.data);
-    let types = with_parents(mime, &dirs.data, &aliases);
-    let lists = MimeApps::read(dirs, &aliases);
+    let data = mime_data(dirs);
+    let aliases = &data.aliases;
+    let types = expand_parents(mime, &data.parents, aliases);
+    let lists = &data.lists;
     let lang = language(|k| std::env::var(k).ok());
 
     let mut ids: Vec<String> = Vec::new();
@@ -565,7 +568,7 @@ fn apps_for_mime(mime: &str, dirs: &Dirs) -> Vec<Entry> {
         }
     }
     for t in &types {
-        for id in cached_ids(t, &dirs.data, &aliases) {
+        for id in cached_ids(&data.cached, t, aliases) {
             push(&id, &mut ids);
         }
     }
@@ -676,8 +679,8 @@ impl Aliases {
     }
 }
 
-/// `mime` and the types it is a kind of (`subclasses`), nearest first; every text type is also `text/plain`.
-fn with_parents(mime: &str, data: &[PathBuf], aliases: &Aliases) -> Vec<String> {
+/// The `subclasses` table: each type and the types it is a kind of.
+fn parents_map(data: &[PathBuf], aliases: &Aliases) -> HashMap<String, Vec<String>> {
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
     for d in data {
         let Ok(text) = std::fs::read_to_string(d.join("mime/subclasses")) else { continue };
@@ -692,6 +695,11 @@ fn with_parents(mime: &str, data: &[PathBuf], aliases: &Aliases) -> Vec<String> 
             }
         }
     }
+    parents
+}
+
+/// `mime` and the types it is a kind of, nearest first; every text type is also `text/plain`.
+fn expand_parents(mime: &str, parents: &HashMap<String, Vec<String>>, aliases: &Aliases) -> Vec<String> {
     let mime = aliases.canonical(mime);
     let mut out = vec![mime.to_string()];
     let mut i = 0;
@@ -718,7 +726,7 @@ pub(crate) struct MimeApps {
 }
 
 impl MimeApps {
-    fn read(dirs: &Dirs, aliases: &Aliases) -> MimeApps {
+    fn files(dirs: &Dirs) -> Vec<PathBuf> {
         let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(str::to_lowercase).collect();
         let mut files: Vec<PathBuf> = Vec::new();
         for d in &dirs.config {
@@ -732,9 +740,13 @@ impl MimeApps {
             // (the list before mimeapps.list: still the only one on some systems)
             files.push(apps.join("defaults.list"));
         }
+        files
+    }
+
+    fn read_files(files: &[PathBuf], aliases: &Aliases) -> MimeApps {
         let mut out = MimeApps::default();
         for f in files {
-            if let Ok(text) = std::fs::read_to_string(&f) {
+            if let Ok(text) = std::fs::read_to_string(f) {
                 out.merge_with(&text, aliases);
             }
         }
@@ -768,20 +780,82 @@ impl MimeApps {
     }
 }
 
-/// The desktop ids `mimeinfo.cache` lists for `mime` (or any of its aliases), folder by folder.
-fn cached_ids(mime: &str, data: &[PathBuf], aliases: &Aliases) -> Vec<String> {
+/// Each folder's `mimeinfo.cache`, parsed into its lines in file order: type, then the ids it lists.
+fn cached_maps(data: &[PathBuf]) -> Vec<Vec<(String, Vec<String>)>> {
+    data.iter()
+        .map(|d| {
+            let mut lines = Vec::new();
+            if let Ok(text) = std::fs::read_to_string(d.join("applications/mimeinfo.cache")) {
+                for line in text.lines() {
+                    if let Some((m, ids)) = line.split_once('=') {
+                        lines.push((m.trim().to_string(), ids.split(';').map(str::trim).filter(|i| !i.is_empty()).map(String::from).collect()));
+                    }
+                }
+            }
+            lines
+        })
+        .collect()
+}
+
+/// The desktop ids `mimeinfo.cache` lists for `mime` (or any of its aliases), folder by folder, in file order.
+fn cached_ids(maps: &[Vec<(String, Vec<String>)>], mime: &str, aliases: &Aliases) -> Vec<String> {
     let mut out = Vec::new();
-    for d in data {
-        let Ok(text) = std::fs::read_to_string(d.join("applications/mimeinfo.cache")) else { continue };
-        for line in text.lines() {
-            if let Some((m, ids)) = line.split_once('=')
-                && aliases.canonical(m.trim()) == mime
-            {
-                out.extend(ids.split(';').map(str::trim).filter(|i| !i.is_empty()).map(String::from));
+    for lines in maps {
+        for (m, ids) in lines {
+            if aliases.canonical(m) == mime {
+                out.extend(ids.iter().cloned());
             }
         }
     }
     out
+}
+
+/// The parsed MIME tables one Open-with lookup needs, kept between lookups.
+struct MimeData {
+    aliases: Aliases,
+    parents: HashMap<String, Vec<String>>,
+    lists: MimeApps,
+    cached: Vec<Vec<(String, Vec<String>)>>,
+}
+
+/// What a source file looked like when it was parsed: there or not, its modified time and its size.
+/// Installing a program, changing a default or regenerating a cache changes at least one of them,
+/// so a lookup after such a change parses again instead of answering from before it.
+type Stamp = (bool, Option<std::time::SystemTime>, u64);
+
+fn stamp(path: &Path) -> Stamp {
+    match std::fs::metadata(path) {
+        Ok(md) => (true, md.modified().ok(), md.len()),
+        Err(_) => (false, None, 0),
+    }
+}
+
+/// The MIME tables for `dirs`, parsed once and kept while every source file is unchanged.
+/// A lookup still stats each source file, so a new program or a changed default is seen at once;
+/// what it no longer does is re-read and re-parse the whole of each table for every file type asked.
+fn mime_data(dirs: &Dirs) -> Arc<MimeData> {
+    let lists = MimeApps::files(dirs);
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for d in &dirs.data {
+        sources.push(d.join("mime/aliases"));
+        sources.push(d.join("mime/subclasses"));
+        sources.push(d.join("applications/mimeinfo.cache"));
+    }
+    sources.extend(lists.iter().cloned());
+    let key: Vec<(PathBuf, Stamp)> = sources.iter().map(|p| (p.clone(), stamp(p))).collect();
+    static KEPT: Mutex<Option<(Vec<(PathBuf, Stamp)>, Arc<MimeData>)>> = Mutex::new(None);
+    if let Ok(kept) = KEPT.lock()
+        && let Some((kept_key, data)) = &*kept
+        && *kept_key == key
+    {
+        return Arc::clone(data);
+    }
+    let aliases = Aliases::read(&dirs.data);
+    let data = Arc::new(MimeData { parents: parents_map(&dirs.data, &aliases), lists: MimeApps::read_files(&lists, &aliases), cached: cached_maps(&dirs.data), aliases });
+    if let Ok(mut kept) = KEPT.lock() {
+        *kept = Some((key, Arc::clone(&data)));
+    }
+    data
 }
 
 /// The `.desktop` file of a desktop id, from the first data folder that has it (`a-b.desktop` may also be `a/b.desktop`).
