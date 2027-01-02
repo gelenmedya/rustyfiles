@@ -322,9 +322,12 @@ impl Folder {
         };
         // by size, a folder counts with the size worked out for it; one not counted yet goes
         // last, whichever way the column is sorted (issue 1348: folders stayed in name order)
-        let sizes = self.dir_sizes.read().unwrap().clone();
+        let sizes = if matches!(column, SortColumn::Size) { self.dir_sizes.read().unwrap().clone() } else { Default::default() };
         let by_size = matches!(column, SortColumn::Size) && !sizes.is_empty();
-        let size_of = |e: &Entry| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) };
+        let entry_sizes: Vec<Option<u64>> = if by_size {
+            self.entries.iter().map(|e| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) }).collect()
+        } else { Vec::new() };
+        let lower_names: Vec<String> = if by_size { self.entries.iter().map(|e| e.name.to_lowercase()).collect() } else { Vec::new() };
         let cmp = |&a: &u32, &b: &u32| -> std::cmp::Ordering {
             let (ea, eb) = (&self.entries[a as usize], &self.entries[b as usize]);
             // an unknown size goes last too
@@ -337,13 +340,13 @@ impl Folder {
                 if folders_first && ea.is_dir() != eb.is_dir() {
                     return if ea.is_dir() { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
                 }
-                let o = match (size_of(ea), size_of(eb)) {
+                let o = match (entry_sizes[a as usize], entry_sizes[b as usize]) {
                     (Some(x), Some(y)) => if ascending { x.cmp(&y) } else { y.cmp(&x) },
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
                     (None, None) => std::cmp::Ordering::Equal,
                 };
-                return o.then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase()));
+                return o.then_with(|| lower_names[a as usize].cmp(&lower_names[b as usize]));
             }
             match &then {
                 Some(t) => spec.compare_key(ea, eb).then_with(|| t.compare(ea, eb)),
