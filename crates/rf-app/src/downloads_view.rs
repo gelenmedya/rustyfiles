@@ -427,6 +427,188 @@ impl DownloadsView {
             .detach();
     }
 
+    /// One command to the add-on off the interface thread; what it answers when it refuses is shown.
+    fn ask_addon(&mut self, method: &'static str, params: Vec<Value>, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(why) = cx.background_spawn(async move { rpc.call(method, params) }).await {
+                let _ = cx.update(|window, cx| crate::prompt::notice(title, why, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The right-click menu of a download that is not done yet, or of a torrent that is being shared.
+    fn live_context_menu(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (as the page shows it now: a download that ended meanwhile has no menu)
+        let Some(d) = self.live.iter().flatten().find(|d| d.gid == gid).cloned() else { return };
+        // a torrent's menu has its files, which the page does not keep: they are asked for first
+        let Some(rpc) = self.rpc.clone().filter(|_| d.torrent && !d.searching && !d.choosing) else {
+            return self.show_live_menu(d, TorrentFiles::default(), window.mouse_position(), window, cx);
+        };
+        let at = window.mouse_position();
+        cx.spawn_in(window, async move |this, cx| {
+            let files = cx.background_spawn(async move { rpc.call("aria2.tellStatus", vec![json!(gid)]).map(|v| files_of(&v)).unwrap_or_default() }).await;
+            let _ = this.update_in(cx, |v, window, cx| v.show_live_menu(d, files, at, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_live_menu(&mut self, d: Live, files: TorrentFiles, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let mut items = Vec::new();
+        if d.torrent {
+            if files.list.len() > 1 {
+                let (choose, gid, name, list) = (me.clone(), d.gid.clone(), d.name.clone(), files.list.clone());
+                items.push(Item::action(t!("Dosyaları seç…"), MenuIcon::Lucide(L::ListChecks), move |_, cx| {
+                    let _ = choose.update(cx, |v, cx| v.choose_files(gid.clone(), name.clone(), &list, cx));
+                }));
+                if files.has_priorities && !d.seeding {
+                    items.push(Item::sub(t!("Önce indir"), MenuIcon::Lucide(L::ArrowUp), first_items(&d.gid, &files.list, &me)));
+                }
+            }
+            if let Some(on) = files.in_order.filter(|_| !d.seeding) {
+                let (order, gid) = (me.clone(), d.gid.clone());
+                let row = Item::action(t!("Sırayla indir"), MenuIcon::None, move |window, cx| {
+                    let _ = order.update(cx, |v, cx| v.ask_addon("hd.setSequential", vec![json!(gid), json!(!on)], t!("Sırayla indir"), window, cx));
+                });
+                items.push(row.checked(on));
+            }
+            if d.seeding {
+                let (go, gid) = (me.clone(), d.gid.clone());
+                items.push(Item::action(t!("Klasöre taşı"), MenuIcon::Lucide(L::FolderInput), move |window, cx| {
+                    let _ = go.update(cx, |v, cx| v.move_torrent(gid.clone(), window, cx));
+                }));
+            }
+            if !items.is_empty() {
+                items.push(Item::Separator);
+            }
+            let (add, gid) = (me.clone(), d.gid.clone());
+            items.push(Item::action(t!("İzleyici ekle…"), MenuIcon::Lucide(L::Plus), move |window, cx| {
+                let _ = add.update(cx, |v, cx| v.ask_trackers(gid.clone(), window, cx));
+            }));
+            let (again, gid) = (me, d.gid.clone());
+            items.push(Item::action(t!("İzleyicilere yeniden sor"), MenuIcon::Lucide(L::RefreshCw), move |window, cx| {
+                let _ = again.update(cx, |v, cx| v.ask_addon("hd.reannounce", vec![json!(gid)], t!("İzleyicilere yeniden sor"), window, cx));
+            }));
+        } else {
+            let gid = d.gid.clone();
+            let fresh = Item::action(t!("Sürdürmek için yeni bağlantı yapıştır…"), MenuIcon::Lucide(L::Link), move |window, cx| {
+                let _ = me.update(cx, |v, cx| v.ask_fresh_link(gid.clone(), window, cx));
+            });
+            // (the add-on takes another link only while nothing is being fetched by the old one)
+            items.push(fresh.enabled(matches!(d.status.as_str(), "paused" | "error")));
+        }
+        fluent_menu::show(Menu { quick: Vec::new(), items }, at, window, cx);
+    }
+
+    /// Asks for a folder and moves a shared torrent there, as a card of the Status Center.
+    fn move_torrent(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Klasöre taşı"), rf_win::dialogs::Pick::Folder));
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Some(dest)) = rx.await else { return };
+            let ready = cx.background_spawn(async move { crate::hd_move::Moving::of(rpc, gid) }).await;
+            let _ = cx.update(|window, cx| match ready {
+                Err(why) => crate::prompt::notice(t!("Klasöre taşı"), why, window, cx),
+                Ok(torrent) => {
+                    let title = format!("{} {}", t!("Taşınıyor:"), torrent.name);
+                    let work = move |t: std::sync::Arc<rf_win::fileops::Tracker>| {
+                        let Some((from, to)) = torrent.run(&dest, &t)? else { return Ok(false) };
+                        hd_history::relocate(&from, &to);
+                        Ok(true)
+                    };
+                    crate::status_center::start_with_id(cx, title, work, None);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The file list a new torrent asks with, again: what is ticked is what is downloaded.
+    fn choose_files(&mut self, gid: String, name: String, files: &[TorrentFile], cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        let was: Vec<usize> = (0..files.len()).filter(|&i| files[i].chosen).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::hyperdownload::ask_files(name, files.iter().map(|f| (f.path.clone(), f.size)).collect(), was.clone(), tx, cx);
+        // (a thread of its own: it waits for as long as the list is open)
+        std::thread::spawn(move || {
+            let Ok(Some(now)) = rx.recv() else { return };
+            if now.is_empty() || now == was {
+                return;
+            }
+            let numbers = now.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(",");
+            if let Err(why) = rpc.call("aria2.changeOption", vec![json!(gid), json!({ "select-file": numbers })]) {
+                log::warn!("downloads: the torrent's files were not changed: {why}");
+            }
+        });
+    }
+
+    /// Another link for the same file, for a download whose link ran out: what is there already stays, and it goes on.
+    fn ask_fresh_link(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| is_web_link(t)).unwrap_or_default();
+        let me = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("Yeni bağlantı"),
+            Some(t!("Kısmi indirme korunarak yeni bir indirme bağlantısı yapıştırın:").to_string()),
+            Some((copied, "https://…".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Sürdür"), crate::prompt::Kind::Primary, move |text, window, cx| {
+                    let url = text.unwrap_or_default().trim().to_string();
+                    if !is_web_link(&url) {
+                        return Err(t!("Geçerli bir http:// veya https:// bağlantısı girin").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| v.go_on_from(gid.clone(), url, window, cx));
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn go_on_from(&mut self, gid: String, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            let done = cx
+                .background_spawn(async move {
+                    rpc.call("hd.setUrl", vec![json!(gid), json!(url)])?;
+                    rpc.call("aria2.unpause", vec![json!(gid)])
+                })
+                .await;
+            if let Err(why) = done {
+                let _ = cx.update(|window, cx| crate::prompt::notice(t!("Yeni bağlantı"), why, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn ask_trackers(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("İzleyici ekle…"),
+            Some(t!("İzleyici adresleri (http, https veya udp), aralarında boşlukla:").to_string()),
+            Some((String::new(), "udp://…".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Ekle"), crate::prompt::Kind::Primary, move |text, window, cx| {
+                    let urls: Vec<String> = text.unwrap_or_default().split_whitespace().map(str::to_string).collect();
+                    if urls.is_empty() {
+                        return Err(t!("İzleyici adresleri (http, https veya udp), aralarında boşlukla:").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| v.ask_addon("hd.addTrackers", vec![json!(gid), json!(urls)], t!("İzleyici ekle…"), window, cx));
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// The last minute's total speed: thin ember columns over one hairline, the newest at the right and the brightest. The scale has
     /// room above the fastest reading (a steady download is a calm plateau, not a wall), and never less than 1 MB/s (a trickle stays
     /// low).
@@ -676,6 +858,67 @@ fn col(w: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
     div().w(px(w)).flex_shrink_0().text_right().text_xs().text_color(color).whitespace_nowrap().child(text.into())
 }
 
+/// One of a torrent's files, as the row's menu needs it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TorrentFile {
+    path: String,
+    size: u64,
+    chosen: bool,
+    first: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TorrentFiles {
+    list: Vec<TorrentFile>,
+    /// The add-on can fetch some files before others, or the pieces in order (`None`: it is older and cannot).
+    has_priorities: bool,
+    in_order: Option<bool>,
+}
+
+/// A torrent's files from its status. Pure.
+fn files_of(v: &Value) -> TorrentFiles {
+    let files = v.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    TorrentFiles {
+        list: files
+            .iter()
+            .map(|f| TorrentFile {
+                path: f.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                size: num(f, "length"),
+                chosen: f.get("selected").and_then(Value::as_str) != Some("false"),
+                first: num(f, "hdPriority") == 2,
+            })
+            .collect(),
+        has_priorities: files.first().is_some_and(|f| f.get("hdPriority").is_some()),
+        in_order: v.get("hdSequential").and_then(Value::as_bool),
+    }
+}
+
+/// The chosen files, to be ticked as the ones to fetch first. The largest ones when there are many: a menu is no list of hundreds.
+fn first_items(gid: &str, files: &[TorrentFile], me: &WeakEntity<DownloadsView>) -> Vec<Item> {
+    const MOST: usize = 25;
+    let mut at: Vec<usize> = (0..files.len()).filter(|&i| files[i].chosen).collect();
+    at.sort_by_key(|&i| (!files[i].first, std::cmp::Reverse(files[i].size)));
+    at.truncate(MOST);
+    at.sort();
+    at.into_iter()
+        .map(|i| {
+            let (gid, me, first) = (gid.to_string(), me.clone(), files[i].first);
+            let name = files[i].path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+            Item::action(name, MenuIcon::None, move |window, cx| {
+                let change = vec![json!(gid), json!([[i + 1, if first { 1 } else { 2 }]])];
+                let _ = me.update(cx, |v, cx| v.ask_addon("hd.setFilePriorities", change, t!("Önce indir"), window, cx));
+            })
+            .checked(first)
+            .hint(format::size(files[i].size))
+        })
+        .collect()
+}
+
+/// A link one file comes from (not a magnet). Pure.
+fn is_web_link(text: &str) -> bool {
+    crate::hyperdownload::is_link(text) && !text.trim().to_ascii_lowercase().starts_with("magnet:")
+}
+
 fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
     let paused = d.status == "paused";
     let failed = d.status == "error";
@@ -722,7 +965,7 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
             let _ = me.update(cx, |v, cx| v.watch(gid.clone(), file, name.clone(), cx));
         })
     });
-    let (g1, g2, m1, m2) = (d.gid.clone(), d.gid.clone(), me.clone(), me);
+    let (g1, g2, g3, m1, m2, m3) = (d.gid.clone(), d.gid.clone(), d.gid.clone(), me.clone(), me.clone(), me);
     let toggle = icon_button(("dl-toggle", hash_of(&d.gid)), if paused || failed { L::Play } else { L::Pause }, if paused || failed { t!("Sürdür") } else { t!("Duraklat") }, p).on_click(move |_, _, cx| {
         let method = if paused || failed { "aria2.unpause" } else { "aria2.pause" };
         let _ = m1.update(cx, |v, cx| v.command(method, g1.clone(), cx));
@@ -737,6 +980,9 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let _ = m3.update(cx, |v, cx| v.live_context_menu(g3.clone(), window, cx));
+        })
         .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if d.torrent { L::Magnet } else { L::FileDown }).size(icon::MD).text_color(p.text_secondary)))
         .child(
             v_flex()
@@ -768,7 +1014,7 @@ fn seeding_caption(d: &Live) -> String {
 
 /// A finished torrent that goes on sharing, in the Finished list: a full bar, what it gives back, and a button to stop sharing.
 fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
-    let gid = d.gid.clone();
+    let (gid, menu_gid, menu) = (d.gid.clone(), d.gid.clone(), me.clone());
     let stop = icon_button(("dl-seed-stop", hash_of(&d.gid)), L::X, t!("Paylaşımı durdur"), p).on_click(move |_, _, cx| {
         let _ = me.update(cx, |v, cx| v.command("aria2.remove", gid.clone(), cx));
     });
@@ -779,6 +1025,9 @@ fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyEleme
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let _ = menu.update(cx, |v, cx| v.live_context_menu(menu_gid.clone(), window, cx));
+        })
         .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(L::FolderDown).size(icon::MD).text_color(ember())))
         .child(
             v_flex()
@@ -1135,5 +1384,23 @@ mod source_tip_tests {
         assert!(super::should_ask_recycle(DeletePref::PermanentOnly, true));
         assert!(!super::should_ask_recycle(DeletePref::Never, false));
         assert!(!super::should_ask_recycle(DeletePref::Never, true));
+    }
+
+    #[test]
+    fn a_fresh_link_is_a_web_link() {
+        assert!(super::is_web_link("https://example.com/f.zip?token=2") && super::is_web_link(" HTTP://example.com/f "));
+        assert!(!super::is_web_link("magnet:?xt=urn:btih:abc") && !super::is_web_link("example.com/f.zip") && !super::is_web_link(""));
+    }
+
+    #[test]
+    fn a_torrents_files_are_read_with_and_without_the_newer_answers() {
+        use super::{TorrentFile, files_of};
+        use serde_json::json;
+        let old = files_of(&json!({ "files": [{ "path": "a/b.mkv", "length": "5", "selected": "true" }, { "path": "c.txt", "length": "1", "selected": "false" }] }));
+        assert_eq!(old.list, [TorrentFile { path: "a/b.mkv".into(), size: 5, chosen: true, first: false }, TorrentFile { path: "c.txt".into(), size: 1, chosen: false, first: false }]);
+        assert!(!old.has_priorities && old.in_order.is_none());
+        let new = files_of(&json!({ "hdSequential": true, "files": [{ "path": "a", "length": "5", "selected": "true", "hdPriority": 2 }] }));
+        assert!(new.has_priorities && new.list[0].first && new.in_order == Some(true));
+        assert!(files_of(&json!({})).list.is_empty());
     }
 }

@@ -309,7 +309,7 @@ pub fn download_folder(s: &crate::settings::Settings) -> Option<PathBuf> {
 }
 
 /// Where the add-on keeps its lists, its torrent session and `rpc.json`.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     crate::settings::local_data_dir().map(|d| d.join("hyperdownload"))
 }
 
@@ -544,7 +544,7 @@ type Ask = (String, Vec<(String, u64)>, Vec<usize>, std::sync::mpsc::Sender<Opti
 
 /// Shows the torrent's files as a folder tree with check boxes over a main window (the one in front when it is one); "İndir" sends
 /// the ticked ones (`torrent_choice`). Without a main window the suggested files are taken.
-fn ask_files(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, reply: std::sync::mpsc::Sender<Option<Vec<usize>>>, cx: &mut gpui::App) {
+pub(crate) fn ask_files(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, reply: std::sync::mpsc::Sender<Option<Vec<usize>>>, cx: &mut gpui::App) {
     let mains = crate::workspace::main_windows(cx);
     // (only a main window paints the choice: one in front that is Settings or DirectLook would leave the download waiting)
     let win = cx.active_window().filter(|w| mains.iter().any(|m| m.window_id() == w.window_id())).or_else(|| mains.first().copied());
