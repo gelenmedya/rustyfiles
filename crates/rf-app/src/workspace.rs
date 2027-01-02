@@ -11833,7 +11833,9 @@ impl Workspace {
                     (crate::i18n::t("Zorla durdur").into(), crate::prompt::Kind::Danger),
                     (crate::i18n::t("İptal").into(), crate::prompt::Kind::Normal),
                 ];
-                let rx = crate::prompt::pick_rich_with_default(crate::i18n::t("Güvenle çıkar"), message, None, labels, 1, window, cx);
+                // (which drive: with several plugged in, the question did not say. A long name is cut, so the title stays one line)
+                let title = format!("{}: {} ({}:)", crate::i18n::t("Güvenle çıkar"), crate::status_center::short_name(&label, 24), letter.to_ascii_uppercase());
+                let rx = crate::prompt::pick_with_default(rf_ui::IconName::Usb, title, message, labels, 1, window, cx);
                 Some((rx, label))
             });
             let Ok(Some((rx, label))) = asked else { return };

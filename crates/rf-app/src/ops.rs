@@ -922,10 +922,10 @@ impl FolderView {
         let items = self.ftp_items(&paths);
         let what = if paths.len() == 1 { format!("\"{}\"", rf_core::history::display_name(&paths[0])) } else { crate::i18n::items(paths.len()) };
         let view = cx.entity().downgrade();
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            rf_ui::IconName::Trash,
             t!("Kalıcı olarak silinsin mi?"),
             Some(format!("{what} {}", t!("geri alınamayacak şekilde silinecek."))),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     let (items, view) = (items.clone(), view.clone());
@@ -1017,10 +1017,10 @@ impl FolderView {
             );
             return;
         }
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            rf_ui::IconName::Trash,
             t!("Kalıcı olarak silinsin mi?"),
             Some(format!("{what} {}", t!("geri alınamayacak şekilde silinecek."))),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     let view = view.clone();
@@ -1327,7 +1327,7 @@ impl FolderView {
                 message.push_str(t!("Seçili klasörlerin tüm içeriği de silinecek."));
             }
             let view = cx.entity().downgrade();
-            crate::prompt::show(t!("hyperdrive üzerinden silinsin mi?"), Some(message), None, vec![
+            crate::prompt::show_with_symbol(rf_ui::IconName::Trash, t!("hyperdrive üzerinden silinsin mi?"), Some(message), vec![
                 crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     cloud_edit(view.clone(), target.clone(), Edit::Delete(items.clone()), cx);
                     Ok(())
@@ -1393,10 +1393,10 @@ impl FolderView {
                 .map(|(_, i)| i.to_string_lossy().replace('\\', "/"))
                 .collect();
             let what = if inners.len() == 1 { format!("\"{}\"", inners[0].rsplit('/').next().unwrap_or_default()) } else { crate::i18n::items(inners.len()) };
-            crate::prompt::show(
+            crate::prompt::show_with_symbol(
+                rf_ui::IconName::Trash,
                 t!("Arşivden silinsin mi?"),
                 Some(format!("{what} {}", t!("arşivden kalıcı olarak silinecek."))),
-                None,
                 vec![
                     crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                         crate::archive_view::delete_inside(cx, archive.clone(), inners.clone());
@@ -1438,10 +1438,10 @@ impl FolderView {
             (t!("Geri dönüşüm kutusuna taşınsın mı?"), format!("{what} {}", t!("geri dönüşüm kutusuna taşınacak.")))
         };
         let msg = if device { format!("{msg} {}", t!("An item named like a Windows device (such as \"nul\") cannot go to the Recycle Bin.")) } else { msg };
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            rf_ui::IconName::Trash,
             title,
             Some(msg),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), if permanent { crate::prompt::Kind::Danger } else { crate::prompt::Kind::Primary }, move |_, _, cx| {
                     crate::status_center::delete_then(cx, paths.clone(), permanent, after_delete(after.clone()));
