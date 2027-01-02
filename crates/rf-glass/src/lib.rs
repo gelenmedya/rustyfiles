@@ -365,6 +365,8 @@ pub(crate) enum Cmd {
     SetOptions { hwnd: isize, opts: GlassOptions },
     SetEffects { hwnd: isize, effects: GlassEffects },
     SetDark { hwnd: isize, dark: bool },
+    /// How fast the window's lenses move, as a share of their usual speed.
+    SetLensSpeed { hwnd: isize, speed: f32 },
     Detach { hwnd: isize },
     /// The registry of extra windows changed (see [`exclude_from_capture`]).
     ExtrasChanged,
@@ -398,6 +400,7 @@ impl Cmd {
             Cmd::SetOptions { .. } => "set_options",
             Cmd::SetEffects { .. } => "set_effects",
             Cmd::SetDark { .. } => "set_dark",
+            Cmd::SetLensSpeed { .. } => "set_lens_speed",
             Cmd::Detach { .. } => "detach",
             Cmd::ExtrasChanged => "extras",
             Cmd::SetLens { .. } => "set_lens",
@@ -874,6 +877,14 @@ pub fn set_lens(hwnd: isize, slot: u8, lens: Option<LensSpec>, animate: bool) {
         };
     }
     send_if_running(Cmd::SetLens { hwnd, slot, lens, animate });
+}
+
+/// How fast the window's lenses slide and fade: 1.0 is their usual speed (what a window starts with), 2.0 twice as fast. A value that is
+/// no speed (not finite, zero or less) changes nothing. Cheap from any thread.
+pub fn set_lens_speed(hwnd: isize, speed: f32) {
+    if speed.is_finite() && speed > 0.0 {
+        send_if_running(Cmd::SetLensSpeed { hwnd, speed });
+    }
 }
 
 /// Sets the look of the glass for every window that has it and for windows that get it later. The values are cut to 0..=100. Every glass

@@ -66,7 +66,7 @@ mod host;
 pub(crate) mod hyperisland;
 pub(crate) use host::{dock_edge, secondary_dock_monitors};
 mod hover_preview;
-mod preview_fade;
+pub(crate) mod preview_fade;
 mod island_menu;
 mod icon_levels;
 mod icon_shadow;

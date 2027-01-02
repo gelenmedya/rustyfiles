@@ -728,6 +728,8 @@ struct Win {
     lenses: LensSet,
     /// When the lenses were last advanced; `None` while they rest, so the first step of a new motion is a zero step.
     lens_tick: Option<Instant>,
+    /// How fast the lenses move (1.0: as `spring.rs` has it).
+    lens_speed: f32,
     /// The backdrop has to be copied and blurred again (a new picture of the screen, another place or size, another look). A draw that
     /// is dirty for a lens alone keeps the last backdrop.
     stale: bool,
@@ -773,6 +775,7 @@ impl Win {
             stats: Stats::new(Instant::now()),
             lenses: LensSet::new(),
             lens_tick: None,
+            lens_speed: 1.0,
             stale: true,
             care: Care::Front,
             freezable: false,
@@ -1485,6 +1488,11 @@ impl Engine {
                     w.restale();
                 }
             }
+            Cmd::SetLensSpeed { hwnd, speed } => {
+                if let Some(w) = self.wins.get_mut(&hwnd) {
+                    w.lens_speed = speed;
+                }
+            }
             Cmd::SetLens { hwnd, slot, lens, animate } => {
                 // a window the engine does not know (detached since, or failed) has nothing to put a lens on
                 if let Some(w) = self.wins.get_mut(&hwnd) {
@@ -1682,7 +1690,7 @@ impl Engine {
             }
             let dt = w.lens_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
             w.lens_tick = Some(now);
-            w.lenses.advance(dt);
+            w.lenses.advance(dt * w.lens_speed);
             if !w.lenses.animating() {
                 // At rest: the next motion starts with a zero step, not with the time that passed since this one's last step.
                 w.lens_tick = None;

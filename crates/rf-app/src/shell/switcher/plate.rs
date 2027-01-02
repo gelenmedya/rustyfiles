@@ -1,6 +1,7 @@
-//! The mark of the selected card where the switcher has no glass: a plate that slides from card to card. With glass the mark is the
-//! engine's lens (`rf_glass`, `spring.rs`), and this moves the same way: each edge is a spring of its own and the edges in front of
-//! the travel are the stiffer ones, so the plate stretches like a drop on its way. Pure arithmetic on a time in ms.
+//! The mark of the selected card as the view paints it, sliding from card to card: a filled plate where the switcher has no glass, and
+//! the coloured frame around the engine's lens (`rf_glass`, `spring.rs`) where it has. It moves the lens's way, so that frame and glass
+//! leave together and arrive together: each edge is a spring of its own and the edges in front of the travel are the stiffer ones, so
+//! the mark stretches like a drop on its way. Pure arithmetic on a time in ms.
 
 use rf_win::dock::Rect;
 use rf_win::dock::spring::Spring;
@@ -61,6 +62,23 @@ impl Plate {
         (self.key, self.to, self.ms, self.since) = (key, to, [left, top, right, bottom], now);
     }
 
+    /// [`Plate::go`] by the lens's rule for a card that got another place without the selection moving (a window was closed, the cards
+    /// were laid out anew): a mark at rest is put there, one on its way goes on towards the new place.
+    pub fn go_with_lens(&mut self, key: isize, r: Rect, now: f32, animate: bool) {
+        let to = edges(r);
+        if self.key != key || self.to == to {
+            self.go(key, r, now, animate);
+        } else if self.place(now).1 {
+            for i in 0..4 {
+                let (off, vel) = self.edge(i, now);
+                (self.off[i], self.vel[i]) = (self.to[i] + off - to[i], vel);
+            }
+            (self.to, self.since) = (to, now);
+        } else {
+            *self = Plate::at(key, r);
+        }
+    }
+
     fn edge(&self, i: usize, now: f32) -> (f32, f32) {
         Spring::new(self.ms[i], BOUNCE).at(self.off[i], self.vel[i], now - self.since)
     }
@@ -104,6 +122,34 @@ mod tests {
         let (after, moving) = p.place(90.0);
         assert!(moving && before.iter().zip(after).all(|(a, b)| (a - b).abs() < 0.01), "{before:?} {after:?}");
         assert_eq!(p.place(2000.0), ([20.0, 20.0, 280.0, 220.0], false));
+    }
+
+    /// The frame and the lens run on two clocks (the view's and the engine's): they stay on each other because the motion is the same one.
+    #[test]
+    fn the_frame_goes_where_the_glass_goes() {
+        let hz = 120.0;
+        let rect = |r: Rect| [r.left as f32, r.top as f32, r.width() as f32, r.height() as f32];
+        let lens = rf_win::glass::simulate_slide(rect(A), rect(B), hz);
+        let mut p = Plate::at(1, A);
+        p.go_with_lens(2, B, 0.0, true);
+        let near = |i: usize| {
+            let ([l, t, r, b], [x, y, w, h]) = (p.place(i as f32 * 1000.0 / hz).0, lens[i]);
+            [l - x, t - y, r - x - w, b - y - h].iter().all(|d| d.abs() < 1.0)
+        };
+        assert!(lens.len() > 20 && (0..lens.len()).all(near));
+    }
+
+    #[test]
+    fn a_card_that_only_got_another_place_takes_the_mark_with_it_as_the_lens_does() {
+        let mut p = Plate::at(1, A);
+        p.go_with_lens(1, B, 50.0, true);
+        assert_eq!(p.place(50.0), ([300.0, 20.0, 560.0, 220.0], false), "at rest: put there");
+        p.go_with_lens(2, A, 100.0, true);
+        let (before, _) = p.place(180.0);
+        p.go_with_lens(2, B, 180.0, true);
+        let (after, moving) = p.place(180.0);
+        assert!(moving && before.iter().zip(after).all(|(a, b)| (a - b).abs() < 0.01), "on its way: no jump");
+        assert_eq!(p.place(2500.0), ([300.0, 20.0, 560.0, 220.0], false));
     }
 
     #[test]
