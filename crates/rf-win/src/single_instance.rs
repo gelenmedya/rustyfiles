@@ -42,6 +42,11 @@ pub(crate) fn names_for(app: &str) -> (String, String) {
     names_in_session(app, session_id())
 }
 
+/// The named pipe path of an application's single-instance group in the current session.
+pub fn pipe_name(app: &str) -> String {
+    names_for(app).1
+}
+
 /// [`names_for`] for a given session (the tests need to ask for another one).
 fn names_in_session(app: &str, session: u32) -> (String, String) {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
