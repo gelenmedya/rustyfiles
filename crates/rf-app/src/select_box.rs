@@ -339,7 +339,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     // opens, and Windows tells the app window then; told too late, its Mica or Acrylic went flat under an open list (issue 6183).
     gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
     let opened = cx.open_window_sync(opts, move |w, cx| {
-        let hwnd = theme::style_popup(w, cx, dark, liquid);
+        let hwnd = theme::style_menu_popup(w, cx, dark, liquid);
         crate::glass::keep_out_of_capture(hwnd);
         cx.new(|cx| SelectView::new(key_open, choices, search, main, surface, dark, false, w, cx))
     });
@@ -709,12 +709,11 @@ impl Render for SelectView {
                     )
             });
         }
-        v_flex()
+        p.menu_surface(v_flex(), self.surface, self.glass.as_ref(), false)
             .size_full()
             .children(rf_ui::wheel_pan::in_window(window, cx))
             .px(px(m.pad_x))
             .py(px(m.pad_y))
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
             .text_color(p.text)
