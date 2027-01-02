@@ -247,10 +247,36 @@ impl FolderView {
         let is_dir = |i: usize| self.entry(m.items[i].ei).is_dir();
         // The names there are, from the list. On a network drive the disk is not asked beside it: that is a wait for each file, on this
         // thread (a name that came since the last listing is refused by the rename itself).
-        let listed: std::collections::HashSet<String> =
-            (0..self.entries.len() as u32).filter(|&i| self.parent_of(i).is_some_and(|d| d == dir)).map(|i| lower(&self.entry(i).name)).collect();
+        // Renaming a few items in a huge folder does not lowercase every name in it first: the
+        // names are scanned for each candidate, and the answer remembered. A big rename, whose
+        // numbering asks about many names, builds the set as before.
+        let names: Vec<&str> = (0..self.entries.len() as u32)
+            .filter(|&i| self.parent_of(i).is_some_and(|d| d == dir))
+            .map(|i| &*self.entry(i).name)
+            .collect();
+        let listed: Option<std::collections::HashSet<String>> =
+            (pairs.len() > 64).then(|| names.iter().map(|n| lower(n)).collect());
+        let scanned: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
         let ask_disk = !rf_win::localized::is_network(&dir);
-        let taken = |n: &str| !olds.contains(&lower(n)) && (listed.contains(&lower(n)) || (ask_disk && dir.join(n).exists()));
+        let taken = |n: &str| {
+            if olds.contains(&lower(n)) {
+                return false;
+            }
+            let in_list = match &listed {
+                Some(listed) => listed.contains(&lower(n)),
+                None => {
+                    let key = lower(n);
+                    if let Some(yes) = scanned.borrow().get(&key) {
+                        *yes
+                    } else {
+                        let yes = names.iter().any(|name| name.eq_ignore_ascii_case(n) || (!name.is_ascii() && lower(name) == key));
+                        scanned.borrow_mut().insert(key, yes);
+                        yes
+                    }
+                }
+            };
+            in_list || (ask_disk && dir.join(n).exists())
+        };
         if let Some(numbered) = rename::number_same_names(&news, is_dir, |n| style.text(n), |n| taken(n)) {
             problems.clear();
             for ((old, new), n) in pairs.iter_mut().zip(numbered) {
