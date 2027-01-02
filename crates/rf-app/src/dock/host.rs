@@ -1485,6 +1485,8 @@ pub fn request_layout(cx: &mut App) {
             // is in front, and the homes kept while parked follow the new layout so coming back puts each island where the layout says
             // then — after a resolution, scale or monitor change: issue 3200)
             let parked = place && !dock.parked.is_empty();
+            // (the virtual screen once for the islands, not once per island: it enumerates every monitor)
+            let screen = parked.then(virtual_screen).flatten();
             for p in &dock.placed {
                 let pl = geo.placement(p.kind);
                 let own = p.kind != Kind::Middle;
@@ -1493,7 +1495,7 @@ pub fn request_layout(cx: &mut App) {
                 }
                 let win = if p.kind == Kind::Right && rshift != (0, 0) { shift_rect(pl.window, rshift) } else { pl.window };
                 // (set down again past the whole virtual screen: a resolution or monitor change can move its edge)
-                let at = if parked { parked_rect(win, edge) } else { win };
+                let at = if parked { parked_rect(win, edge, screen) } else { win };
                 jobs.push((Job { hwnd: p.hwnd, window: at, parts: own.then(|| side_parts_for(&pl, geo.side_unit, drop, edge, square_right && p.kind == Kind::Right)) }, place));
             }
             if parked {
@@ -1659,8 +1661,8 @@ const PARK_GAP: i32 = 64;
 /// Where a full-screen program parks an island: its client rectangle moved wholly past the dock edge of the whole virtual screen, so
 /// the window stays shown (and keeps its glass) while no part of it touches any monitor. The union matters: past this monitor's edge
 /// may be a neighbouring monitor's screen when one stands below or to the right.
-fn parked_rect(r: Rect, edge: DockEdge) -> Rect {
-    let Some(screen) = virtual_screen() else { return r };
+fn parked_rect(r: Rect, edge: DockEdge, screen: Option<Rect>) -> Rect {
+    let Some(screen) = screen else { return r };
     match edge {
         DockEdge::Bottom => {
             let dy = screen.bottom + PARK_GAP - r.top;
@@ -1767,7 +1769,8 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     let park = stay_parked && !leaving && !already_parked && dock.geo.is_some();
     let parked_homes: Vec<(isize, Rect)> = if park || already_parked { island_windows(dock) } else { Vec::new() };
     let (park_move, coming_back): (Vec<(isize, Rect)>, Vec<(isize, Rect)>) = if park {
-        let moved: Vec<(isize, Rect)> = parked_homes.iter().map(|(h, r)| (*h, parked_rect(*r, edge))).collect();
+        let screen = virtual_screen();
+        let moved: Vec<(isize, Rect)> = parked_homes.iter().map(|(h, r)| (*h, parked_rect(*r, edge, screen))).collect();
         if let Some(d) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
             d.parked = parked_homes;
         }
@@ -2820,7 +2823,7 @@ fn rehost_left(cx: &mut App) {
             // (a dock parked for a full-screen program keeps its new island parked too, and shown past the screens with the
             // others: a window shown for the first time off the screens never needs hiding and showing again — issue 3200)
             let parked = host_mut(cx).and_then(|h| h.dock_mut(mon)).is_some_and(|d| !d.parked.is_empty());
-            let at = if parked { parked_rect(pl.window, edge) } else { pl.window };
+            let at = if parked { parked_rect(pl.window, edge, virtual_screen()) } else { pl.window };
             setup.push(Setup { job: Job { hwnd: placed.hwnd, window: at, parts: Some(rest_parts(&pl, geo.side_unit)) }, glass: glass.clone(), unit: geo.side_unit, show: show || parked });
             if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
                 dock.geo = Some(geo);
