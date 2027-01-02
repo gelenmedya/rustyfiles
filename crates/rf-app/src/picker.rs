@@ -77,17 +77,18 @@ impl PickSession {
     /// The app is already waiting to read, so the write doesn't block.
     fn answer(&self, resp: Response) {
         if let Some(mut f) = self.pipe.borrow_mut().take() {
-            if self.req.owner != 0 {
-                let (top, taken) = rf_win::window::hand_foreground(self.req.owner);
-                dialog_log(&format!("app picker: the foreground goes back to {top:#x} (owner {:#x}), taken: {taken}", self.req.owner));
-            }
+            // Do NOT call cross-process `hand_foreground(owner)` here: `rf-dialog` inside the
+            // calling process already enables and focuses `owner` in-process as soon as `write_msg`
+            // returns, whereas cross-process `SetForegroundWindow`/`EnableWindow` stalls our UI
+            // thread when hosts like SketchUp/LayOut start handling the picked file.
             if let Err(e) = write_msg(&mut f, &resp) {
                 log::warn!("picker answer: {e}");
                 // the app that asked is gone (crashed, ended): it disabled its window for the
                 // dialog and can no longer enable it again; left so, that window ignored every
                 // click (a Chrome window whose print to PDF ended mid-way)
                 if self.req.owner != 0 {
-                    rf_win::window::enable(self.req.owner);
+                    let owner = self.req.owner;
+                    let _ = std::thread::spawn(move || rf_win::window::enable(owner));
                 }
             }
         }
@@ -115,6 +116,37 @@ fn is_pick_pipe(pipe: &str) -> bool {
         && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+fn is_slow_path(p: &Path) -> bool {
+    p.to_string_lossy().starts_with(r"\\") || rf_win::drives::slow_to_read(p)
+}
+
+fn picker_extra_tabs(open: Vec<PathBuf>, saved: Vec<PathBuf>, start_path: Option<&Path>, limit: usize) -> Vec<PathBuf> {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy();
+        let trimmed = s.trim_end_matches(['\\', '/']);
+        if trimmed.len() == 2 && trimmed.as_bytes().get(1) == Some(&b':') {
+            format!("{trimmed}\\").to_ascii_lowercase()
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
+    };
+    let start_key = start_path.map(norm);
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in open.into_iter().chain(saved) {
+        let key = norm(&p);
+        if start_key.as_deref() == Some(key.as_str()) || seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(p);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
 /// `--pick <pipe>` (or the same message from a second launch): read the request, open the window.
 pub fn begin(pipe: String, cx: &mut App) {
     if !is_pick_pipe(&pipe) {
@@ -124,6 +156,7 @@ pub fn begin(pipe: String, cx: &mut App) {
         }
         return;
     }
+    let t0 = std::time::Instant::now();
     let task = cx.background_spawn(async move {
         let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe)?;
         let req: Request = read_msg(&mut f)?;
@@ -131,15 +164,31 @@ pub fn begin(pipe: String, cx: &mut App) {
     });
     cx.spawn(async move |cx| match task.await {
         Ok((f, req)) => {
+            let read_ms = t0.elapsed().as_millis();
             let candidates = cx.update(|cx| start_folder_candidates(&req, cx));
-            // Resolve directory existence off the UI thread so slow/offline shares never stall the app.
-            let start = cx
-                .background_spawn(async move {
-                    resolve_start_folder(candidates, |p, limit| crate::is_dir_bounded(p.to_path_buf(), limit))
+            // Fast path: check local paths synchronously in microseconds without a second thread hop.
+            let has_slow = candidates.iter().any(|c| is_slow_path(Path::new(&c.path)));
+            let start = if !has_slow {
+                resolve_start_folder(candidates, |p, _| Some(std::fs::metadata(p).is_ok_and(|m| m.is_dir())))
+            } else {
+                // Resolve directory existence off the UI thread so slow/offline shares never stall the app.
+                cx.background_spawn(async move {
+                    resolve_start_folder(candidates, |p, limit| {
+                        if is_slow_path(p) {
+                            crate::is_dir_bounded(p.to_path_buf(), limit)
+                        } else {
+                            Some(std::fs::metadata(p).is_ok_and(|m| m.is_dir()))
+                        }
+                    })
                 })
-                .await;
+                .await
+            };
+            let resolve_ms = t0.elapsed().as_millis().saturating_sub(read_ms);
+            if let Location::Path(p) = &start {
+                crate::launch_prefetch::start(p);
+            }
             cx.update(|cx| {
-                if !open_window(f, req, start, cx) && crate::background::one_shot() {
+                if !open_window(f, req, start, read_ms, resolve_ms, cx) && crate::background::one_shot() {
                     crate::last_window::settle(cx, true);
                 }
             });
@@ -216,9 +265,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
         });
     }
     s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
-    Workspace::hide_window(window);
-    Workspace::release_preview_host(window);
-    window.remove_window();
+    close_picker_window(window, cx);
 }
 
 /// The button for it, beside the pin; only when the dialog named its app.
@@ -676,7 +723,8 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool {
+fn open_window(pipe: File, req: Request, start: Location, read_ms: u128, resolve_ms: u128, cx: &mut App) -> bool {
+    let t_open = std::time::Instant::now();
     crate::preview_trace::process_facts("picker: window requested");
     let title = {
         let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { req.title.clone() };
@@ -702,44 +750,41 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
         window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
         ..rf_ui::title_bar::window_options()
     };
-    // the folders open in rustyfiles' own windows come along as tabs (issue 226), after the one the dialog starts in, unless that is
-    // switched off (issue 7446)
+    // the folders open in rustyfiles' own windows (and saved from the last session) come along as tabs (issue 226), unless switched off (issue 7446)
     let start_path = start.path().map(Path::to_path_buf);
     let with_tabs = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dialog_open_tabs);
-    let others: Vec<PathBuf> = if with_tabs { crate::workspace::open_folders(cx) } else { Vec::new() }
-        .into_iter()
-        .filter(|p| start_path.as_ref().is_none_or(|s| !s.as_os_str().eq_ignore_ascii_case(p.as_os_str())))
-        .take(MORE_TABS)
-        .collect();
+    let others = if with_tabs {
+        picker_extra_tabs(
+            crate::workspace::open_folders(cx),
+            crate::workspace::saved_session_folders(cx),
+            start_path.as_deref(),
+            MORE_TABS,
+        )
+    } else {
+        Vec::new()
+    };
     let pipe = RefCell::new(Some(pipe));
     let shown_hwnd = Rc::new(Cell::new(0isize));
     let sh = shown_hwnd.clone();
     let opened = rf_ui::root::open(options, cx, move |window, cx| {
+        let t_win = t_open.elapsed().as_millis();
         window.set_window_title(&title);
         let hwnd = crate::look::window::hwnd_of(window);
         sh.set(hwnd);
-        if owner != 0 {
-            // stays above the app that asked, like its own dialog would
-            rf_win::window::set_owner(hwnd, owner);
-        }
-        if owner != 0 && rf_win::window::owner_chain_topmost(owner) {
-            // the app's window is "always on top" (Prism's Download File dialog): a normal window, however far forward, stays under
-            // it. Windows' own dialog would be topmost with its owner, so ours is too (it goes away with the picker).
-            let _ = rf_win::window::set_topmost(hwnd, true);
-            dialog_log("app picker: owner is always on top, picker made topmost");
-        }
-        rf_win::window::bring_to_front(hwnd);
-        if owner != 0 {
-            // setting the owner did not move us above it (see raise_above_owner)
-            dialog_log(&format!("app picker: shown, above its owner: {:?}", rf_win::window::is_above(hwnd, owner)));
-            raise_off_thread(hwnd);
-        }
+        // Never call cross-process `set_owner(GWLP_HWNDPARENT)` or synchronous `bring_to_front`
+        // inside GPUI's `open_window` borrow (causes RefCell re-entrancy & 2-3 s SketchUp/LayOut stalls).
         let pipe = pipe.borrow_mut().take();
         let uia_title = title.clone();
         cx.new(|cx| {
             let mut ws = Workspace::new(crate::workspace::WindowStart::At(start), None, window, cx);
-            for p in others {
-                ws.add_quiet_tab(Location::Path(p), window, cx);
+            // Defer background tabs to the next frame so the dialog & active folder paint on Frame 1.
+            if !others.is_empty() {
+                cx.on_next_frame(window, move |ws: &mut Workspace, window, cx| {
+                    for p in others {
+                        ws.add_quiet_tab(Location::Path(p), window, cx);
+                    }
+                    cx.notify();
+                });
             }
             // (the box's own words, shown while it is empty: the strip has no label beside it any more)
             let edit_label = if req.mode == Mode::Folder { t!("Klasör:") } else { t!("Dosya adı:") };
@@ -806,7 +851,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
                                         let _ = ws_ent.update(cx, |ws, cx| accept(ws, window, cx));
                                     }
                                     rf_win::picker_uia::PickerUiaCmd::Cancel => {
-                                        let _ = ws_ent.update(cx, |ws, _| cancel(ws, window));
+                                        let _ = ws_ent.update(cx, |ws, cx| cancel(ws, window, cx));
                                     }
                                 }
                             });
@@ -852,6 +897,10 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
                 });
             }
             crate::preview_trace::mark("picker: workspace built");
+            dialog_log(&format!(
+                "app picker timing: read={read_ms}ms resolve={resolve_ms}ms win={t_win}ms total={}ms",
+                t_open.elapsed().as_millis()
+            ));
             ws
         })
     });
@@ -862,6 +911,8 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
             return false;
         }
     };
+    // Raise & focus asynchronously OUTSIDE GPUI's borrow, without cross-process GWLP_HWNDPARENT.
+    rf_win::window::show_picker_async(shown_hwnd.get(), owner);
     // The app that asked can go away while its dialog is up (it crashed, or was ended): its window goes with it, and the dialog
     // stayed on the screen with nobody left to answer (seen on 2026-12-04, with a test program closed under its Open dialog: two
     // such windows were still there minutes later). Windows closes a dialog with its owner; ours belongs to another process, so
@@ -878,7 +929,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
                 if !rf_win::window::exists(owner) {
                     dialog_log("app picker: the window that asked is gone, the picker closes");
                     let (handle, workspace) = &picker;
-                    let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |ws, _| cancel(ws, window)));
+                    let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |ws, cx| cancel(ws, window, cx)));
                     break;
                 }
             }
@@ -890,61 +941,21 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
     cx.spawn(async move |cx| {
         let mut waited = 0;
         let mut retries = 0;
-        for ms in [50u64, 250, 600, 1200] {
+        for ms in [60u64, 220] {
             cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
             waited += ms;
             let hwnd = shown_hwnd.get();
             if !should_retry_picker_front(hwnd, rf_win::window::foreground(), rf_win::window::app_in_front()) {
                 break;
             }
-            log::info!("picker: not in front after {ms} ms, bringing it forward");
             retries += 1;
-            rf_win::window::bring_to_front(hwnd);
+            rf_win::window::show_picker_async(hwnd, owner);
         }
         let hwnd = shown_hwnd.get();
-        // next to the dialog DLL's own lines: a picker that opened behind is visible there
         dialog_log(&format!(
             "app picker: owner 0x{owner:x}, in front: {}, {retries} retries in {waited} ms",
             hwnd != 0 && rf_win::window::is_foreground(hwnd)
         ));
-        // Chrome: the picker is in front at first, yet users find it behind Chrome afterwards.
-        // For the next 10 s, every change of what is in front, whether the picker still has its
-        // owner and lies above it: which window takes over, and when, is in the log.
-        let mut last = String::new();
-        let mut lines = 0;
-        let mut t = waited;
-        while hwnd != 0 && t < 10_000 && lines < 20 {
-            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-            t += 100;
-            if !rf_win::window::exists(hwnd) {
-                dialog_log(&format!("app picker: closed at {t} ms"));
-                break;
-            }
-            // The app hides the window it asked from, and the picker with it (issue 8237, Dia's about:blank download window).
-            if owner != 0 && rf_win::window::show_without_cloaked_owner(hwnd) {
-                dialog_log(&format!("app picker at {t} ms: its owner is cloaked and hid the picker too, shown without an owner"));
-                rf_win::window::bring_to_front(hwnd);
-            }
-            // For the first seconds, whoever puts the app back over the picker (the app's own
-            // activation, a late show) is answered: the picker goes back above it — unless another
-            // window of ours (such as a newly opened main window, issue 658) now holds the front.
-            if owner != 0 && t <= 3_000 && !rf_win::window::app_in_front() && rf_win::window::is_above(hwnd, owner) == Some(false) {
-                dialog_log(&format!("app picker at {t} ms: under its owner again, raised"));
-                raise_off_thread(hwnd);
-            }
-            let front = rf_win::window::foreground();
-            let state = format!(
-                "front {}, picker's owner 0x{:x}, picker above its owner: {:?}",
-                if front == hwnd { "picker".to_string() } else { rf_win::window::describe(front) },
-                rf_win::window::owner_of(hwnd),
-                if owner != 0 { rf_win::window::is_above(hwnd, owner) } else { None },
-            );
-            if state != last {
-                dialog_log(&format!("app picker at {t} ms: {state}"));
-                last = state;
-                lines += 1;
-            }
-        }
     })
     .detach();
     true
@@ -969,12 +980,6 @@ mod front_retry_tests {
         assert!(should_retry_picker_front(42, 99, false), "host app or another app is foreground");
         assert!(should_retry_picker_front(42, 0, false), "nothing is foreground");
     }
-}
-
-/// Raises the picker above its owner on a short-lived thread: the owner moves with it, and a
-/// hung owner would block the caller (measured: 7.7 s), here the whole file manager.
-fn raise_off_thread(hwnd: isize) {
-    let _ = std::thread::Builder::new().name("picker-raise".into()).spawn(move || rf_win::window::raise_above_owner(hwnd));
 }
 
 /// The selected entries of the current folder, with whether each is a folder.
@@ -1170,6 +1175,15 @@ fn suggestions(s: &Rc<PickSession>, p: &Palette) -> Option<AnyElement> {
     Some(deferred(list).with_priority(2).into_any_element())
 }
 
+/// File name placed into a Save dialog when the user selects an existing file:
+/// strips only the final extension so typing or changing format never produces broken/double extensions.
+pub(crate) fn save_picked_name(path: &Path) -> String {
+    path.file_stem()
+        .or_else(|| path.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Keeps the name box in step with the selection (files when opening or saving, a folder when
 /// picking one).
 fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App) {
@@ -1201,8 +1215,24 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
         return;
     }
     *s.last_selection.borrow_mut() = wanted.clone();
-    let text = names_text(&wanted);
+    let text = if s.req.mode == Mode::Save {
+        wanted.first().map(|p| save_picked_name(p)).unwrap_or_default()
+    } else {
+        names_text(&wanted)
+    };
     s.name.update(cx, |st, cx| st.set_value(text, window, cx));
+}
+
+/// Hides the picker HWND in 0 ms (`ShowWindowAsync(SW_HIDE)`) and defers GPUI window teardown
+/// until the current input/event borrow ends.
+fn close_picker_window(window: &mut Window, cx: &mut App) {
+    let hwnd = crate::look::window::hwnd_of(window);
+    rf_win::window::hide_async(hwnd);
+    Workspace::release_preview_host(window);
+    let wh = window.window_handle();
+    cx.defer(move |cx| {
+        let _ = wh.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 /// Changing type on Home can hide some or all checked files. Update the suggested names only if the user kept them.
@@ -1230,6 +1260,8 @@ fn recent_files(req: &Request, paths: &[PathBuf]) -> Vec<PathBuf> {
 const RECENT_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    let hwnd = crate::look::window::hwnd_of(window);
+    rf_win::window::hide_async(hwnd);
     let mut recent = Vec::new();
     if let Some(s) = ws.picker() {
         recent = recent_files(&s.req, &paths);
@@ -1241,15 +1273,11 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
         }
         s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
     }
-    Workspace::hide_window(window);
-    Workspace::release_preview_host(window);
     if recent.is_empty() {
-        window.remove_window();
+        close_picker_window(window, cx);
         return;
     }
-    // Windows' own dialog puts the file in the recent items itself; ours did not, so a browser's download saved outside Downloads was
-    // nowhere in Home's Recent. The window, off the screen already, is taken away only after that (it waits briefly): a rustyfiles
-    // started only for this dialog ends with its window. Not waited for here: the other windows are drawn by this thread.
+    Workspace::release_preview_host(window);
     let noted = cx.background_spawn(async move {
         rf_win::sta::call(RECENT_LIMIT, move || recent.iter().for_each(|p| rf_win::shell::note_recent(p)));
     });
@@ -1261,11 +1289,11 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
         .detach();
 }
 
-pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
+pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window, cx: &mut App) {
+    let hwnd = crate::look::window::hwnd_of(window);
+    rf_win::window::hide_async(hwnd);
     answer_cancel(ws);
-    Workspace::hide_window(window);
-    Workspace::release_preview_host(window);
-    window.remove_window();
+    close_picker_window(window, cx);
 }
 
 /// The window is closing anyway (X, Alt+F4): just tell the app.
@@ -1291,7 +1319,7 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
         // saving over an existing file: the same question as the button
         Mode::Save => {
             if let Some(p) = paths.into_iter().next() {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = save_picked_name(&p);
                 s.name.update(cx, |st, cx| st.set_value(name, window, cx));
                 accept(ws, window, cx);
             }
@@ -1679,7 +1707,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
             button("pick-cancel", t!("İptal").into(), false)
                 .relative()
                 .child(uia_place(s, rf_win::picker_uia::PickerPart::Cancel))
-                .on_click(cx.listener(|ws, _, window, _| cancel(ws, window))),
+                .on_click(cx.listener(|ws, _, window, cx| cancel(ws, window, cx))),
         );
     v_flex()
         .w_full()
@@ -2034,5 +2062,30 @@ mod start_folder_tests {
         assert_eq!(finished_folder(Mode::Save, &[dir.join("new.txt")]), Some(dir.clone()));
         assert_eq!(finished_folder(Mode::Folder, &[dir.join("x")]), Some(dir.join("x")));
         assert_eq!(finished_folder(Mode::Open, &[]), None::<PathBuf>);
+    }
+
+    #[test]
+    fn save_picked_name_strips_only_final_extension() {
+        use super::save_picked_name;
+        assert_eq!(save_picked_name(Path::new(r"C:\a\12. Thuy Duong Bed 1m8.skp")), "12. Thuy Duong Bed 1m8");
+        assert_eq!(save_picked_name(Path::new(r"C:\a\chair_01.obj")), "chair_01");
+        assert_eq!(save_picked_name(Path::new(r"C:\a\render.v2.png")), "render.v2");
+        assert_eq!(save_picked_name(Path::new(r"C:\a\README")), "README");
+        assert_eq!(save_picked_name(Path::new(r"C:\a\.gitignore")), ".gitignore");
+    }
+
+    #[test]
+    fn picker_extra_tabs_merges_live_and_saved_deduplicated() {
+        use super::picker_extra_tabs;
+        let p = |s: &str| PathBuf::from(s);
+        let merged = picker_extra_tabs(
+            vec![p(r"D:\Start"), p(r"D:\LiveA")],
+            vec![p(r"d:\start\"), p(r"d:\livea\"), p(r"D:\SavedB"), p(r"D:\SavedC")],
+            Some(Path::new(r"D:\Start")),
+            2,
+        );
+        assert_eq!(merged, vec![p(r"D:\LiveA"), p(r"D:\SavedB")]);
+        let fallback = picker_extra_tabs(vec![], vec![p(r"D:\SavedA"), p(r"D:\SavedB")], Some(Path::new(r"d:\saveda\")), 5);
+        assert_eq!(fallback, vec![p(r"D:\SavedB")]);
     }
 }

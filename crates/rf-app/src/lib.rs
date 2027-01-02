@@ -1008,6 +1008,11 @@ fn open_main_window_handle(
                 whats_new::offer(cx);
             }
             app_icon::on_window_opened(cx);
+            if cx.global::<settings::Settings>().hide_taskbar_icon {
+                if let Ok(hwnd) = handle.update(cx, |_, window, _| look::window::hwnd_of(window)) {
+                    background::sync_window_taskbar(hwnd, true);
+                }
+            }
             Some((handle, ws))
         }
         Err(e) => {

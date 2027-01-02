@@ -227,6 +227,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.1 windows/startup
     p("run_in_background", Some(WindowsStartup), Top),
     p("hide_tray_icon", Some(WindowsStartup), Child),
+    p("hide_taskbar_icon", Some(WindowsStartup), Top),
     // 1.1 windows/dialogs
     p("picker_see_through", Some(WindowsDialogs), Child),
     p("picker_sidebar_rail", Some(WindowsDialogs), Child),
@@ -707,6 +708,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.5 tabs/opening
     p("launch_in_new_window", Some(TabsOpening), Top),
     p("reuse_window_on_launch", Some(TabsOpening), Top),
+    p("win_e_last_folder", Some(TabsOpening), Top),
     p("reuse_existing_tab", Some(TabsOpening), Top),
     p("open_folders_in_new_tab", Some(TabsOpening), Top),
     p("sidebar_in_new_tab", Some(TabsOpening), Top),
@@ -1331,6 +1333,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("quick_setup_closed", "Hızlı kurulum", Shown::Name),
     ("tips_off", "Öneriler", Shown::Flipped),
     ("hide_tray_icon", "Tepsi simgesini gizle", Shown::Switch),
+    ("hide_taskbar_icon", "Hide taskbar icon", Shown::Switch),
     ("run_in_background", "Pencere kapatılınca arka planda çalışmaya devam et", Shown::Switch),
     ("notify_long_ops", "Uzun işlemler bitince bildirim göster", Shown::Switch),
     ("sound_long_ops", "Uzun işlemler bitince ses çal", Shown::Switch),
@@ -1421,6 +1424,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("close_unused_tabs_hours", "Kullanılmayan sekmeleri kapat", Shown::Name),
     ("launch_in_new_window", "Başka programlardan açılan klasörler şurada açılsın", Shown::Name),
     ("reuse_window_on_launch", "rustyfiles'ı yeniden başlatmak açık pencereyi öne getirsin", Shown::Switch),
+    ("win_e_last_folder", "Open last folder on Win+E", Shown::Switch),
     ("new_tab_address", "Yeni sekmede adres çubuğuna yaz", Shown::Switch),
     ("new_tab_folder", "Yeni sekmenin klasörü", Shown::Name),
     ("new_tab_opens", "Yeni sekme şunu açar", Shown::Name),

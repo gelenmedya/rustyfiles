@@ -523,17 +523,39 @@ mod com {
                     }
                 }
             }
-            {
+            let (chosen_type_index, chosen_ext) = {
                 let mut st = self.st.borrow_mut();
                 // (an app that set no file types gets 0, as from Windows' dialog: Flutter reads 1 as the first entry of its empty list, issue 5705)
-                st.type_index = if st.filters.is_empty() { 0 } else { resp.filter_index.max(1) };
+                st.type_index = if st.filters.is_empty() { 0 } else { resp.filter_index.clamp(1, st.filters.len() as u32) };
+                let ext = st
+                    .filters
+                    .get(st.type_index.saturating_sub(1) as usize)
+                    .and_then(|f| crate::proto::first_ext(&f.spec));
                 st.file_name = std::path::Path::new(&resp.paths[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 st.result = Some(resp.paths.clone());
+                (st.type_index, ext)
+            };
+            // Sync both the 1-based file type index AND default extension into the wrapped real COM dialog
+            // so apps querying GetFileTypeIndex or relying on OnTypeChange (e.g. SketchUp LayOut 2D Export)
+            // immediately switch from default PNG to PDF/DWG/etc.
+            if chosen_type_index > 0 {
+                let _ = unsafe { self.real.SetFileTypeIndex(chosen_type_index) };
+            }
+            if let Some(ext) = chosen_ext {
+                let w: Vec<u16> = ext.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = unsafe { self.real.SetDefaultExtension(PCWSTR(w.as_ptr())) };
             }
             // The app may still refuse the choice: only S_FALSE from OnFileOk does that. Anything else accepts, as in Windows'
             // dialog: Chrome's sinks answer E_NOTIMPL, which windows-rs would report as an error.
             let me: IFileDialog = self.to_interface::<IFileOpenDialog>().cast()?;
             let sinks: Vec<IFileDialogEvents> = self.st.borrow().sinks.iter().map(|(_, s)| s.clone()).collect();
+            // Never fire OnTypeChange when no file types were set (type_index == 0):
+            // Qt6 (qwindows.dll) computes GetFileTypeIndex() - 1 = -1 and indexes filterList[-1], crashing Qt6Core.
+            if chosen_type_index > 0 {
+                for s in &sinks {
+                    let _ = unsafe { (Interface::vtable(s).OnTypeChange)(Interface::as_raw(s), Interface::as_raw(&me)) };
+                }
+            }
             // The folder the pick was made in is told first, as Windows' dialog tells every folder it goes to (OnFolderChanging).
             // WHY (issue 1107, Free Download Manager: "the path in FDM still doesn't update" after 1.1.2; the reporter found it in Qt's
             // source): Qt 6's dialog keeps its `currentFolder` only from OnFolderChanging, and FDM reads that, not the selection, so
@@ -1463,6 +1485,68 @@ mod com {
                     assert_eq!(dialog.GetFileTypeIndex().unwrap(), expected, "{} types, {answered} answered", types.len());
                 }
             }
+        }
+
+        #[implement(IFileDialogEvents)]
+        struct TypeChangeRecorder {
+            calls: std::rc::Rc<std::cell::Cell<usize>>,
+            last_index: std::rc::Rc<std::cell::Cell<u32>>,
+        }
+
+        #[allow(non_snake_case)]
+        impl IFileDialogEvents_Impl for TypeChangeRecorder_Impl {
+            fn OnFileOk(&self, _: Ref<IFileDialog>) -> Result<()> { Ok(()) }
+            fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+            fn OnFolderChange(&self, _: Ref<IFileDialog>) -> Result<()> { Ok(()) }
+            fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> Result<()> { Ok(()) }
+            fn OnShareViolation(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<FDE_SHAREVIOLATION_RESPONSE> { Ok(FDESVR_DEFAULT) }
+            fn OnTypeChange(&self, pfd: Ref<IFileDialog>) -> Result<()> {
+                self.calls.set(self.calls.get() + 1);
+                if let Ok(d) = pfd.ok() {
+                    if let Ok(idx) = unsafe { d.GetFileTypeIndex() } {
+                        self.last_index.set(idx);
+                    }
+                }
+                Ok(())
+            }
+            fn OnOverwrite(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<FDE_OVERWRITE_RESPONSE> { Ok(FDEOR_DEFAULT) }
+        }
+
+        #[test]
+        fn on_type_change_only_fires_when_file_types_exist() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            let types = [COMDLG_FILTERSPEC { pszName: w!("PDF"), pszSpec: w!("*.pdf") }, COMDLG_FILTERSPEC { pszName: w!("PNG"), pszSpec: w!("*.png") }];
+            let picked = std::env::temp_dir().join("export.pdf").to_string_lossy().into_owned();
+
+            // 1. No file types (SketchUp UI.savepanel): OnTypeChange MUST NOT fire (prevents Qt6 index -1 crash).
+            let dialog: IFileSaveDialog = Dialog::new(true).unwrap().into();
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let last_index = std::rc::Rc::new(std::cell::Cell::new(999));
+            let sink: IFileDialogEvents = TypeChangeRecorder { calls: calls.clone(), last_index: last_index.clone() }.into();
+            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, windows: false }));
+            unsafe {
+                dialog.Advise(&sink).unwrap();
+                dialog.Show(None).unwrap();
+                assert_eq!(dialog.GetFileTypeIndex().unwrap(), 0);
+            }
+            assert_eq!(calls.get(), 0, "OnTypeChange must not fire when no file types were set");
+
+            // 2. With file types: OnTypeChange fires and out-of-bounds index is clamped to filters.len().
+            let dialog2: IFileSaveDialog = Dialog::new(true).unwrap().into();
+            let calls2 = std::rc::Rc::new(std::cell::Cell::new(0));
+            let last_index2 = std::rc::Rc::new(std::cell::Cell::new(0));
+            let sink2: IFileDialogEvents = TypeChangeRecorder { calls: calls2.clone(), last_index: last_index2.clone() }.into();
+            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked], filter_index: 99, windows: false }));
+            unsafe {
+                dialog2.SetFileTypes(&types).unwrap();
+                dialog2.Advise(&sink2).unwrap();
+                dialog2.Show(None).unwrap();
+                assert_eq!(dialog2.GetFileTypeIndex().unwrap(), 2);
+            }
+            assert_eq!(calls2.get(), 1);
+            assert_eq!(last_index2.get(), 2);
         }
 
         #[test]

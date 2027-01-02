@@ -625,7 +625,11 @@ pub fn tasks_on(all_desktops: bool) -> Vec<Task> {
 /// or unreadable property gives null, so on systems without it the usual window rules still decide.
 pub(crate) fn off_taskbar(hwnd: isize) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetPropW;
-    !unsafe { GetPropW(HWND(hwnd as *mut _), windows::core::w!("ITaskList_Deleted")) }.0.is_null()
+    let h = HWND(hwnd as *mut _);
+    if !unsafe { GetPropW(h, crate::tray::KEEP_IN_DOCK_PROP) }.0.is_null() {
+        return false;
+    }
+    !unsafe { GetPropW(h, windows::core::w!("ITaskList_Deleted")) }.0.is_null()
 }
 
 #[derive(Default)]

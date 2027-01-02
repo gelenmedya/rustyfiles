@@ -162,6 +162,55 @@ pub fn notify(title: &str, body: &str) {
     post(Cmd::Notify { title: title.to_string(), body: body.to_string() });
 }
 
+/// Window property marking an HWND that stays visible in RustyFiles' Dock even after `ITaskbarList::DeleteTab`.
+pub const KEEP_IN_DOCK_PROP: windows::core::PCWSTR = windows::core::w!("ZTools.KeepInDock");
+
+/// Shows or hides a window's button on the Windows taskbar via `ITaskbarList::DeleteTab` / `AddTab`.
+/// Tags the window with `KEEP_IN_DOCK_PROP` before hiding so RustyFiles' Dock keeps showing it.
+/// Runs on a short background thread so COM calls never stall the UI thread.
+pub fn set_taskbar_button_hidden(hwnd: isize, hidden: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+        use windows::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+        unsafe {
+            let h = HWND(hwnd as *mut _);
+            if hidden {
+                let _ = SetPropW(h, KEEP_IN_DOCK_PROP, Some(HANDLE(1 as *mut _)));
+            }
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let result = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+                .and_then(|list| {
+                    list.HrInit()?;
+                    if hidden {
+                        list.DeleteTab(h)
+                    } else {
+                        list.AddTab(h)
+                    }
+                });
+            if !hidden {
+                let _ = RemovePropW(h, KEEP_IN_DOCK_PROP);
+            }
+            if let Err(e) = result {
+                log::warn!("taskbar button visibility ({hidden}): {e}");
+                if hidden {
+                    let _ = RemovePropW(h, KEEP_IN_DOCK_PROP);
+                }
+            }
+            if initialized {
+                CoUninitialize();
+            }
+        }
+    });
+}
+
 fn copy_into(dst: &mut [u16], s: &str) {
     let v: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
     dst[..v.len()].copy_from_slice(&v);

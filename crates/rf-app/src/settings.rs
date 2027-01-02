@@ -395,6 +395,9 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if keybindings_changed(&old, &s) && crate::actions::is_bound(cx) {
         crate::actions::rebind(cx);
     }
+    if s.hide_taskbar_icon != old.hide_taskbar_icon {
+        crate::background::sync_all_windows_taskbar(s.hide_taskbar_icon, cx);
+    }
     // GPUI's own animations (the message windows) ask GPUI, not `animations()`, and it was told only when a tab was opened: until then
     // a change of Settings > Animations did nothing to them.
     if s.animations != old.animations {

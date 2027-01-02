@@ -1598,6 +1598,12 @@ pub struct Settings {
     /// behaviour stays unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_tray_icon: bool,
+    /// Keep RustyFiles' own windows off the Windows taskbar while keeping them on the Dock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_taskbar_icon: bool,
+    /// Open the most recently visited local folder instead of Home when launching with Win+E or without a folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub win_e_last_folder: bool,
     /// Status bar: listing time and the GPU/CPU renderer badge (developer info).
     pub show_perf_info: bool,
     /// A notification when a long operation finishes while rustyfiles is not in front.
@@ -3323,6 +3329,8 @@ impl Default for Settings {
             open_packaged_alone: false,
             run_in_background: true,
             hide_tray_icon: false,
+            hide_taskbar_icon: false,
+            win_e_last_folder: false,
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,

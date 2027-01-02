@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
+use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ASFW_ANY, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
@@ -200,6 +200,73 @@ fn store_package_exe(img: &std::path::Path) -> bool {
     img.starts_with(&prefix) && img.ends_with(r"\rustyfiles.exe") && !img.contains(r"\..\")
 }
 
+/// Mirrors `rf_win::portable::data_dir_for`: returns `<root>\data` when `exe` sits in `<root>\current`
+/// and `<root>\.portable` exists as a file.
+fn portable_data_dir_for(exe: &std::path::Path) -> Option<PathBuf> {
+    let current = exe.parent()?;
+    if !current.file_name()?.to_string_lossy().eq_ignore_ascii_case("current") {
+        return None;
+    }
+    let root = current.parent()?;
+    root.join(".portable").is_file().then(|| root.join("data"))
+}
+
+/// Name of the running `rustyfiles.exe` single-instance handover pipe
+/// (mirrors `rf_win::single_instance::names_in_session("rustyfiles", _)`).
+fn running_instance_pipe(exe: &std::path::Path) -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let dir = std::env::var_os("RUSTYFILES_CONFIG_DIR").or_else(|| portable_data_dir_for(exe).map(|d| d.into_os_string()));
+    let suffix = match dir {
+        Some(dir) => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            dir.to_string_lossy().to_lowercase().hash(&mut h);
+            format!("-{:08x}", h.finish() as u32)
+        }
+        None => String::new(),
+    };
+    format!(r"\\.\pipe\rustyfiles-{user}{suffix}")
+}
+
+/// Fast-path: send `\u{1}pick:<pipe_name>\n` directly to an already-running `rustyfiles.exe`
+/// in < 2 ms without spawning a throwaway child process.
+unsafe fn try_forward_to_running(exe: &std::path::Path, pick_pipe_name: &str) -> bool {
+    let pipe_str = running_instance_pipe(exe);
+    let w = HSTRING::from(pipe_str.as_str());
+    let busy = ERROR_PIPE_BUSY.to_hresult();
+    let mut handle = None;
+    for attempt in 0..2 {
+        match unsafe {
+            CreateFileW(
+                &w,
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        } {
+            Ok(h) => {
+                handle = Some(Handle(h));
+                break;
+            }
+            Err(e) if e.code() == busy && attempt == 0 => {
+                let _ = unsafe { WaitNamedPipeW(&w, 150) };
+            }
+            Err(_) => return false,
+        }
+    }
+    let Some(h) = handle else { return false };
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h.0, &mut pid) }.is_ok() && pid != 0 {
+        let _ = unsafe { AllowSetForegroundWindow(pid) };
+    }
+    let msg = format!("\u{1}pick:{pick_pipe_name}\n");
+    let mut written = 0u32;
+    unsafe { WriteFile(h.0, Some(msg.as_bytes()), Some(&mut written), None) }.is_ok() && written as usize == msg.len()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -323,6 +390,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(super::same_file(std::path::Path::new(r"C:\Windows\notepad.exe"), std::path::Path::new(r"\\?\c:\windows\NOTEPAD.EXE")));
     }
+
+    #[test]
+    fn portable_data_dir_and_instance_pipe_match_layout() {
+        let root = std::env::temp_dir().join(format!("rf-dialog-portable-{}", std::process::id()));
+        let current = root.join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let portable_exe = current.join("rustyfiles.exe");
+        std::fs::write(&portable_exe, b"x").unwrap();
+        // Without `.portable`, not a portable layout.
+        assert!(super::portable_data_dir_for(&portable_exe).is_none());
+        let plain_pipe = super::running_instance_pipe(&portable_exe);
+        // With `.portable`, resolves to `<root>\data` and hashes into the pipe suffix (when RUSTYFILES_CONFIG_DIR is unset).
+        std::fs::write(root.join(".portable"), b"").unwrap();
+        let expected_data = root.join("data");
+        assert_eq!(super::portable_data_dir_for(&portable_exe).as_deref(), Some(expected_data.as_path()));
+        let portable_pipe = super::running_instance_pipe(&portable_exe);
+        if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() {
+            assert_ne!(plain_pipe, portable_pipe);
+            let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+            assert_eq!(plain_pipe, format!(r"\\.\pipe\rustyfiles-{user}"));
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            expected_data.to_string_lossy().to_lowercase().hash(&mut h);
+            assert_eq!(portable_pipe, format!(r"\\.\pipe\rustyfiles-{user}-{:08x}", h.finish() as u32));
+        }
+        // Non-`current` parent returns None even if `.portable` is nearby.
+        let other_dir = root.join("dist");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        assert!(super::portable_data_dir_for(&other_dir.join("rustyfiles.exe")).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Asks rustyfiles. `None`: it couldn't be reached or broke off (the caller shows Windows'
@@ -357,13 +455,19 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             return None;
         }
         let event = Handle(CreateEventW(None, true, false, None).ok()?);
+        let t0 = Instant::now();
         // rustyfiles' window has to come to the front over this app
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        if let Err(e) = std::process::Command::new(&exe).args(["--pick", &name]).spawn() {
-            crate::log(&format!("pick: can't start {}: {e}", exe.display()));
-            return None;
+        let fast_forwarded = try_forward_to_running(&exe, &name);
+        if !fast_forwarded {
+            if let Err(e) = std::process::Command::new(&exe).args(["--pick", &name]).spawn() {
+                crate::log(&format!("pick: can't start {}: {e}", exe.display()));
+                return None;
+            }
         }
+        let t_fwd = t0.elapsed().as_millis();
 
+        crate::log(&format!("pick: fast={fast_forwarded} fwd={t_fwd}ms"));
         let _ = owner;
         // only rustyfiles itself may answer (a private security report: another program that connected first could hand the app a
         // forged answer)

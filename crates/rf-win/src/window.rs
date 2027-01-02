@@ -475,6 +475,51 @@ pub fn enable(hwnd: isize) {
     }
 }
 
+/// Hides `hwnd` asynchronously (`ShowWindowAsync(SW_HIDE)`) in 0 ms without waiting for any
+/// cross-thread or cross-process message queue.
+pub fn hide_async(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+    unsafe {
+        let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_HIDE);
+    }
+}
+
+/// Raises and focuses a Picker dialog off the UI thread WITHOUT cross-process `GWLP_HWNDPARENT`
+/// (`set_owner`) or `AttachThreadInput`, eliminating 2.0-3.0 s stalls against OpenGL/Ruby hosts
+/// like SketchUp/LayOut and avoiding GPUI `RefCell` re-entrancy.
+pub fn show_picker_async(hwnd: isize, owner: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("picker-show".into()).spawn(move || {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_TOP, HWND_TOPMOST, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOOWNERZORDER,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+        };
+        let h = HWND(hwnd as *mut _);
+        let topmost = owner != 0 && owner_chain_topmost(owner);
+        let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+        unsafe {
+            let _ = ShowWindowAsync(h, SW_SHOW);
+            let _ = SetWindowPos(
+                h,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+            );
+            let _ = SetForegroundWindow(h);
+        }
+    });
+}
+
 /// Gives the foreground back to `owner` (another app's window) while we still hold it: when our
 /// window closes, Windows would otherwise activate whatever window comes next.
 ///
