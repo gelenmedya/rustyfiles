@@ -1,9 +1,10 @@
 //! Documents read into something the previewer can draw without the program that made them:
 //! Word, Excel and PowerPoint files (docx, xlsx, pptx), OpenDocument text, RTF and HTML become
-//! Markdown or cleaned HTML; SQLite databases, crash dumps and prefetch files (see [`binary`])
-//! become a Markdown summary. Text and structure only: no fonts, pictures or
+//! Markdown or cleaned HTML; SQLite databases, crash dumps, prefetch files (see [`binary`]) and
+//! After Effects projects become a Markdown summary. Text and structure only: no fonts, pictures or
 //! page layout. Pure parsing, off the UI thread.
 
+mod aftereffects;
 pub mod binary;
 mod kindle;
 
@@ -37,6 +38,8 @@ pub enum Kind {
     Sqlite,
     Minidump,
     Prefetch,
+    /// An After Effects project: the list of its compositions.
+    AfterEffects,
 }
 
 /// Gives a label of a summary in the user's language (the labels are our Turkish texts).
@@ -59,6 +62,7 @@ pub fn kind_of(ext: &str, head: &[u8]) -> Option<Kind> {
         "pf" if head.starts_with(b"MAM") || head.get(4..8) == Some(b"SCCA") => Some(Kind::Prefetch),
         _ if head.starts_with(b"SQLite format 3\0") => Some(Kind::Sqlite),
         _ if head.starts_with(b"MDMP") => Some(Kind::Minidump),
+        _ if aftereffects::has_signature(head) => Some(Kind::AfterEffects),
         _ => None,
     }
 }
@@ -85,6 +89,7 @@ pub fn read(path: &Path, kind: Kind, tr: Tr) -> Result<Doc> {
         Kind::Sqlite => Doc::Markdown(binary::sqlite(path, tr)?),
         Kind::Minidump => Doc::Markdown(binary::minidump(path, tr)?),
         Kind::Prefetch => Doc::Markdown(binary::prefetch(path, tr)?),
+        Kind::AfterEffects => Doc::Markdown(aftereffects::compositions(std::fs::File::open(path)?, tr)?),
     })
 }
 

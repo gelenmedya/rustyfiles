@@ -839,9 +839,14 @@ fn is_office_doc(e: &Entry) -> bool {
     matches!(&*e.ext, "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "xltx" | "pptx" | "pptm" | "ppsx" | "potx")
 }
 
-/// A spreadsheet among them: its cells stay on one line in rustyfiles' reading (`office_text`).
+/// A spreadsheet among them, or a list shown as one: its cells stay on one line in rustyfiles' reading (`office_text`).
 fn is_sheet(e: &Entry) -> bool {
-    matches!(&*e.ext, "xlsx" | "xlsm" | "xltx")
+    matches!(&*e.ext, "xlsx" | "xlsm" | "xltx") || is_after_effects(e)
+}
+
+/// An After Effects project, for which Windows has no preview: `rf_win::docs` lists its compositions.
+fn is_after_effects(e: &Entry) -> bool {
+    matches!(&*e.ext, "aep" | "aet")
 }
 
 fn is_text_like(e: &Entry) -> bool {
@@ -2289,13 +2294,14 @@ impl Preview {
         self.downloaded = None;
         self._internet_task = None;
         let reader = cx.global::<crate::settings::Settings>().preview_office_reader;
-        let always = self.target.as_ref().is_some_and(|(_, e)| match reader {
+        let project = self.target.as_ref().is_some_and(|(_, e)| is_after_effects(e));
+        let always = project || self.target.as_ref().is_some_and(|(_, e)| match reader {
             crate::settings::OfficeReader::Downloaded => false,
             crate::settings::OfficeReader::Sheets => is_sheet(e),
             crate::settings::OfficeReader::All => true,
         });
         if let Some((path, e)) = &self.target
-            && is_office_doc(e)
+            && (is_office_doc(e) || project)
             && !e.is_dir()
             && !e.is_cloud_placeholder()
             && !in_archive
@@ -2306,11 +2312,12 @@ impl Preview {
             self.internet = Some((path.clone(), None));
             let (p, ext) = (path.clone(), e.ext.to_string());
             let work = cx.background_spawn(async move {
-                let downloaded = rf_win::preview_host::from_the_internet(&p);
+                // (nobody refuses a project: no line about where it came from)
+                let downloaded = !project && rf_win::preview_host::from_the_internet(&p);
                 if !downloaded && !always {
                     return (false, false, None);
                 }
-                let mut head = [0u8; 8];
+                let mut head = [0u8; 12];
                 let n = std::fs::File::open(&p).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
                 let md = rf_win::docs::kind_of(&ext, &head[..n])
                     .and_then(|kind| rf_win::docs::read(&p, kind, &|s| crate::i18n::t(s).to_string()).ok())

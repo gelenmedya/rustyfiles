@@ -293,6 +293,9 @@ mod tests {
         assert_eq!(pick(&probe("veri.db", b"SQLite format 3\0")).name(), "document");
         assert_eq!(pick(&probe("sayfa.html", b"<!doctype html>")).name(), "document");
         assert_eq!(pick(&probe("cokme.dmp", b"MDMP\x93\xa7")).name(), "document");
+        // an After Effects project by its content; another program's RIFX file is not one
+        assert_eq!(pick(&probe("titles.aep", b"RIFX\0\0\0\x04Egg!")).name(), "document");
+        assert_eq!(pick(&probe("movie.dir", b"RIFX\0\0\0\x04MV93")).name(), "hex");
         assert_eq!(pick(&probe("a.unknownext", b"\0\0\x01")).name(), "hex");
         assert_eq!(pick(&probe("setup.exe", b"MZ\x90\0\x03\0\0\0")).name(), "info");
         assert_eq!(pick(&probe("notlar.unknownext", b"metin")).name(), "text");
