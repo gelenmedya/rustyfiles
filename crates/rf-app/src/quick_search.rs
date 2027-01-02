@@ -1773,6 +1773,7 @@ pub fn toggle(cx: &mut App) {
     rf_win::indexer::wake();
     let here = commands::Here::of(cx);
     let outside = if here.is_none() { commands::Here::window_outside(cx) } else { None };
+    let switch_target = capture_switch_target(here.is_some(), cx);
     let images = match host(cx).images.clone() {
         Some(i) => i,
         None => {
@@ -1870,7 +1871,7 @@ pub fn toggle(cx: &mut App) {
         } else if !test {
             rf_win::window::bring_to_front(hwnd);
         }
-        cx.new(|cx| QuickSearch::new(images, ready, max_h, glassy, bar, origin, here, outside, window, cx))
+        cx.new(|cx| QuickSearch::new(images, ready, max_h, glassy, bar, origin, here, outside, switch_target, window, cx))
     }) {
         Ok(w) => host(cx).window = Some(w),
         Err(e) => log::warn!("quick search window: {e:#}"),
@@ -1889,6 +1890,122 @@ struct DragPress {
     item: Item,
     origin: Point<Pixels>,
     button: MouseButton,
+}
+
+/// The File Explorer window or Open / Save dialog that was in front when HyperSearch opened (Listary-style quick switch).
+#[derive(Clone)]
+pub(super) enum SwitchTarget {
+    /// A rustyfiles Open / Save dialog (picker).
+    Picker(AnyWindowHandle, WeakEntity<crate::workspace::Workspace>),
+    /// A Windows File Explorer window (`CabinetWClass` / `ExploreWClass`).
+    #[cfg(windows)]
+    Explorer(isize),
+    /// A Windows native Open / Save dialog (`#32770`).
+    #[cfg(windows)]
+    Dialog(isize),
+}
+
+impl SwitchTarget {
+    fn open_label(&self) -> &'static str {
+        match self {
+            SwitchTarget::Picker(..) => t!("İletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Dialog(_) => t!("İletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Explorer(_) => t!("Explorer'da aç"),
+        }
+    }
+
+    fn enter_hint(&self) -> &'static str {
+        match self {
+            SwitchTarget::Picker(..) => t!("Enter: iletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Dialog(_) => t!("Enter: iletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Explorer(_) => t!("Enter: Explorer'da aç"),
+        }
+    }
+
+    fn ctrl_enter_hint(&self) -> &'static str {
+        match self {
+            SwitchTarget::Picker(..) => t!("Ctrl+Enter: iletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Dialog(_) => t!("Ctrl+Enter: iletişim kutusunda aç"),
+            #[cfg(windows)]
+            SwitchTarget::Explorer(_) => t!("Ctrl+Enter: Explorer'da aç"),
+        }
+    }
+
+    fn switch_to(&self, folder: PathBuf, cx: &mut App) {
+        match self.clone() {
+            SwitchTarget::Picker(handle, ws) => {
+                cx.defer(move |cx| crate::workspace::navigate_picker(handle, ws, folder, cx));
+            }
+            #[cfg(windows)]
+            SwitchTarget::Explorer(hwnd) => {
+                let spawned = std::thread::Builder::new().name("rf-qs-explorer-go".into()).spawn(move || {
+                    if !crate::dialog_jump::opens(&folder, Duration::from_secs(5)) {
+                        log::info!("quick search: the chosen folder does not answer");
+                        return;
+                    }
+                    if let Err(e) = rf_win::look::target::navigate_explorer(hwnd, &folder) {
+                        log::warn!("quick search: could not switch Explorer to {}: {e:#}", folder.display());
+                    }
+                });
+                if let Err(e) = spawned {
+                    log::warn!("quick search: could not start Explorer switch thread: {e}");
+                }
+            }
+            #[cfg(windows)]
+            SwitchTarget::Dialog(hwnd) => {
+                let spawned = std::thread::Builder::new().name("rf-qs-dialog-go".into()).spawn(move || {
+                    if !crate::dialog_jump::opens(&folder, Duration::from_secs(5)) {
+                        log::info!("quick search: the chosen folder does not answer");
+                        return;
+                    }
+                    match rf_win::dialog_jump::go_from_search(hwnd, &folder) {
+                        Ok(went) => log::info!("quick search: switched dialog to {}: {went:?}", folder.display()),
+                        Err(e) => log::warn!("quick search: could not switch dialog to {}: {e:#}", folder.display()),
+                    }
+                });
+                if let Err(e) = spawned {
+                    log::warn!("quick search: could not start dialog switch thread: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Captures the active rustyfiles picker, Windows File Explorer window, or native Open / Save dialog before HyperSearch takes focus.
+fn capture_switch_target(in_rustyfiles_folder: bool, cx: &App) -> Option<SwitchTarget> {
+    if let Some((handle, ws)) = crate::workspace::picker_in_front(cx) {
+        return Some(SwitchTarget::Picker(handle, ws));
+    }
+    if in_rustyfiles_folder {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let (kind, hwnd) = rf_win::look::target::foreground_target();
+        if kind == TargetKind::Explorer && hwnd != 0 {
+            return Some(SwitchTarget::Explorer(hwnd));
+        }
+        // Check the raw foreground window too so legacy `#32770` dialogs without `DUIViewWndClassName` are detected.
+        let raw = rf_win::window::foreground();
+        if raw != 0 && rf_win::dialog_jump::is_switchable_dialog(raw) {
+            return Some(SwitchTarget::Dialog(raw));
+        }
+    }
+    None
+}
+
+/// Which folder should be sent to an active Explorer window or Open / Save dialog for this target and key action, if any.
+fn switch_folder_for(path: &Path, dir: bool, how: How) -> Option<PathBuf> {
+    match (dir, how) {
+        (true, How::Open | How::ShowInFolder) => Some(path.to_path_buf()),
+        (false, How::ShowInFolder) => path.parent().map(Path::to_path_buf),
+        _ => None,
+    }
 }
 
 pub struct QuickSearch {
@@ -1938,6 +2055,8 @@ pub struct QuickSearch {
     _glass_watch: Option<Task<()>>,
     /// The open folder, for the commands.
     here: Option<commands::Here>,
+    /// The Explorer window or Open / Save dialog to switch when a folder is picked.
+    switch_target: Option<SwitchTarget>,
     /// The folder of the desktop or the Explorer window in front is being asked for; Enter waits, "mkdir name" would search the web.
     asking: Option<Task<()>>,
     _search: Option<Task<()>>,
@@ -1946,7 +2065,7 @@ pub struct QuickSearch {
 
 impl QuickSearch {
     #[allow(clippy::too_many_arguments)]
-    fn new(images: Entity<ImageCache>, ready: Option<Vec<Item>>, max_h: f32, glassy: bool, bar: bool, asked: Point<Pixels>, here: Option<commands::Here>, outside: Option<(TargetKind, isize)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(images: Entity<ImageCache>, ready: Option<Vec<Item>>, max_h: f32, glassy: bool, bar: bool, asked: Point<Pixels>, here: Option<commands::Here>, outside: Option<(TargetKind, isize)>, switch_target: Option<SwitchTarget>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Uygulama, dosya ya da web'de ara")));
         let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
             if ev.changes_search() {
@@ -2035,6 +2154,7 @@ impl QuickSearch {
             preview_wanted: false,
             _glass_watch: glass_watch,
             here,
+            switch_target,
             asking: None,
             _search: None,
             _subs: subs,
@@ -2246,6 +2366,12 @@ impl QuickSearch {
                         log::warn!("quick search: start {}: {e:#}", app.name);
                     }
                 });
+            }
+            (Target::Path { path, dir }, how)
+                if self.switch_target.is_some() && switch_folder_for(path, *dir, how).is_some() =>
+            {
+                let folder = switch_folder_for(path, *dir, how).unwrap();
+                self.switch_target.as_ref().unwrap().switch_to(folder, cx);
             }
             (Target::Path { path, .. }, How::ShowInFolder) => {
                 let msg = format!("{}{}", crate::workspace::SELECT_HERE_PREFIX, path.display());
@@ -2723,8 +2849,10 @@ impl Render for QuickSearch {
             let hint = if sel && bar {
                 "\u{21b5}"
             } else if sel {
-                match &item.target {
-                    Target::Path { .. } => t!("Ctrl+Enter: klasörde göster"),
+                match (&item.target, &self.switch_target) {
+                    (Target::Path { dir: true, .. }, Some(st)) => st.enter_hint(),
+                    (Target::Path { dir: false, .. }, Some(st)) => st.ctrl_enter_hint(),
+                    (Target::Path { .. }, None) => t!("Ctrl+Enter: klasörde göster"),
                     _ => "Enter",
                 }
             } else {
@@ -2846,6 +2974,9 @@ impl Render for QuickSearch {
         let on_answer = matches!(self.items.get(self.selected), Some(Item { target: Target::Calc { .. }, .. }));
         // (a command has no folder to be shown in and nothing to preview)
         let on_command = matches!(self.items.get(self.selected), Some(Item { target: Target::Command { .. }, .. }));
+        let on_dir = matches!(self.items.get(self.selected), Some(Item { target: Target::Path { dir: true, .. }, .. }));
+        let on_file = matches!(self.items.get(self.selected), Some(Item { target: Target::Path { dir: false, .. }, .. }));
+        let switch_hint = self.switch_target.as_ref().filter(|_| on_dir || on_file);
         let margin = if bar { bar_look::MARGIN } else { 0. };
         let width = if bar { bar_look::WIDTH + 2. * margin } else { WIDTH };
         let vh = window.viewport_size().height;
@@ -3061,7 +3192,11 @@ impl Render for QuickSearch {
                             if on_answer {
                                 hints.push(format!("\u{21b5} {}", t!("Panoya kopyala")).into());
                             } else if !on_command {
-                                hints.push(t!("Ctrl+Enter: klasörde göster").into());
+                                if let Some(st) = switch_hint {
+                                    hints.push(if on_dir { format!("\u{21b5} {}", st.open_label()) } else { st.ctrl_enter_hint().to_string() }.into());
+                                } else {
+                                    hints.push(t!("Ctrl+Enter: klasörde göster").into());
+                                }
                                 hints.push(preview_hint.clone());
                             }
                             if find_hint {
@@ -3082,7 +3217,15 @@ impl Render for QuickSearch {
                                     .text_xs()
                                     .text_color(p.text_tertiary)
                                     .when(on_command, |d| d.child(t!("Enter: çalıştır")))
-                                    .when(!on_answer && !on_command, |d| d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(preview_hint.clone()))
+                                    .when(!on_answer && !on_command, |d| {
+                                        if let Some(st) = switch_hint {
+                                            d.child(if on_dir { st.enter_hint() } else { t!("Enter: aç") })
+                                                .when(on_file, |d| d.child(st.ctrl_enter_hint()))
+                                                .child(preview_hint.clone())
+                                        } else {
+                                            d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(preview_hint.clone())
+                                        }
+                                    })
                                     .when(on_answer, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
                                     .when(find_hint && !query.trim().is_empty(), |d| d.child(format!("Ctrl+F: {}", t!("Her yerde ara"))))
                                     .child(t!("Esc: kapat")),
@@ -3133,6 +3276,21 @@ impl Render for QuickSearch {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn switch_target_takes_folders_and_parent_folders_only_for_open_or_reveal() {
+        use super::{How, switch_folder_for};
+        use std::path::Path;
+        let dir = Path::new(r"C:\Projects\Logo");
+        let file = Path::new(r"C:\Projects\Logo\sign.cdr");
+        assert_eq!(switch_folder_for(dir, true, How::Open), Some(dir.to_path_buf()));
+        assert_eq!(switch_folder_for(dir, true, How::ShowInFolder), Some(dir.to_path_buf()));
+        assert_eq!(switch_folder_for(file, false, How::ShowInFolder), Some(dir.to_path_buf()));
+        assert_eq!(switch_folder_for(file, false, How::Open), None);
+        assert_eq!(switch_folder_for(dir, true, How::Preview), None);
+        assert_eq!(switch_folder_for(file, false, How::Preview), None);
+    }
+
     #[test]
     fn bookmarks_are_found_by_the_profile_folders() {
         let root = std::env::temp_dir().join(format!("rf-bookmark-profiles-{}", std::process::id()));

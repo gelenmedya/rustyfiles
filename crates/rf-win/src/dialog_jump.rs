@@ -855,6 +855,143 @@ fn leave_empty(dialog: HWND, (band, buttons): (isize, isize)) -> Result<(isize, 
     Err(Went::NoAddressBar)
 }
 
+/// Whether `h` is a Windows Open / Save dialog that HyperSearch can switch to a chosen folder: either a modern dialog with an address
+/// bar (or Up button in an empty folder), or a legacy common dialog with a file list and file name box. Skips rustyfiles' own dialogs
+/// and elevated windows (UIPI blocks messages to them).
+pub fn is_switchable_dialog(hwnd: isize) -> bool {
+    let h = HWND(hwnd as *mut _);
+    if !is_dialog(h) || is_ours(hwnd) || crate::cliphist::paste::target_is_higher_integrity(hwnd) {
+        return false;
+    }
+    let parts = children(h);
+    if address_box(&parts).is_some() || up_button(&parts).is_some() {
+        return true;
+    }
+    parts.iter().any(|c| c.class == "SHELLDLL_DefView" && c.visible) && name_box(&parts).is_some()
+}
+
+/// Formats `folder` with a single trailing backslash for a legacy common dialog's file name box (where `IDOK` on a directory path
+/// ending with `\` switches folders without saving or closing). Pure.
+fn legacy_target_text(folder: &Path) -> Option<String> {
+    let mut s = folder.to_string_lossy().into_owned();
+    if s.is_empty() || s.contains('\0') {
+        return None;
+    }
+    if !s.ends_with(['\\', '/']) {
+        s.push('\\');
+    }
+    (s.encode_utf16().count() < 260).then_some(s)
+}
+
+/// Whether the saved text from a legacy dialog's file name box is safe to restore after switching folders (only a bare file name,
+/// never a path that could redirect the next Save/Open). Pure.
+fn should_restore_name(saved: &str) -> bool {
+    let t = saved.trim();
+    !t.is_empty() && !t.contains(['\\', '/', ':'])
+}
+
+/// Takes `dialog` to `folder` after the user explicitly picked it in HyperSearch. Waits briefly for `dialog` to regain the foreground
+/// after the search popup closes, uses the safe address-bar path first, and falls back to the file name box only for legacy dialogs
+/// that have no address bar.
+pub fn go_from_search(dialog: isize, folder: &Path) -> anyhow::Result<Went> {
+    let h = HWND(dialog as *mut _);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return Ok(Went::NoAddressBar);
+    }
+    // Quick Search is closing as this thread starts: give Windows a moment to return foreground to the dialog.
+    let waited = wait_for(Duration::from_millis(800), || {
+        let front = unsafe { GetForegroundWindow() };
+        !unsafe { IsWindow(Some(h)) }.as_bool() || front == h
+    });
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return Ok(Went::NoAddressBar);
+    }
+    if !waited {
+        let front = unsafe { GetForegroundWindow() };
+        if !front.is_invalid() && front != h {
+            return Ok(Went::Busy);
+        }
+    }
+    let went = go(dialog, folder, None)?;
+    if went == Went::NoAddressBar {
+        return Ok(go_legacy_dialog(dialog, folder));
+    }
+    Ok(went)
+}
+
+/// Navigates a legacy `#32770` Open / Save dialog (without an address bar) by temporarily writing `folder\` into its file name box
+/// and sending `IDOK`, then restoring any bare file name the user had typed. Only called when explicitly triggered from HyperSearch.
+fn go_legacy_dialog(dialog: isize, folder: &Path) -> Went {
+    let h = HWND(dialog as *mut _);
+    if !is_dialog(h) || is_ours(dialog) || crate::cliphist::paste::target_is_higher_integrity(dialog) {
+        return Went::NoAddressBar;
+    }
+    if !unsafe { IsWindowEnabled(h) }.as_bool() {
+        return Went::Busy;
+    }
+    if !folder.is_dir() {
+        return Went::Unfit;
+    }
+    let parts = children(h);
+    if address_box(&parts).is_some() || up_button(&parts).is_some() {
+        return Went::NoAddressBar;
+    }
+    if !parts.iter().any(|c| c.class == "SHELLDLL_DefView" && c.visible) {
+        return Went::NoAddressBar;
+    }
+    let Some(edit_raw) = name_box(&parts) else {
+        return Went::NoAddressBar;
+    };
+    let Some(target) = legacy_target_text(folder) else {
+        return Went::Unfit;
+    };
+    if !wait_for(LET_GO, || !modifiers_down()) {
+        return Went::KeysDown;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    if !front.is_invalid() && front != h {
+        return Went::Busy;
+    }
+    let edit = HWND(edit_raw as *mut _);
+    let saved = text(edit).unwrap_or_default();
+    let target_w: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    let send = |wnd: HWND, msg: u32, w: usize, l: isize| {
+        let mut answer = 0usize;
+        (unsafe { SendMessageTimeoutW(wnd, msg, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1000, Some(&mut answer)) }.0 != 0).then_some(answer)
+    };
+    let matches_target = || {
+        let mut now = vec![0u16; target_w.len() + 1];
+        send(edit, WM_GETTEXT, now.len(), now.as_mut_ptr() as isize).map(|n| n == target_w.len() - 1 && now[..n] == target_w[..n])
+    };
+    if send(edit, WM_SETTEXT, 0, target_w.as_ptr() as isize).is_none() || matches_target() != Some(true) {
+        return Went::Silent;
+    }
+    // IDOK (1) on a common dialog whose file name box ends with `\` switches to that directory.
+    unsafe {
+        let _ = SendNotifyMessageW(h, WM_COMMAND, WPARAM(1), LPARAM(0));
+    }
+    let mut navigated = false;
+    let since = Instant::now();
+    while since.elapsed() < ARRIVE && unsafe { IsWindow(Some(h)) }.as_bool() {
+        if send(edit, WM_NULL, 0, 0).is_some() {
+            if let Some(cur) = text(edit) {
+                if !cur.eq_ignore_ascii_case(&target) {
+                    navigated = true;
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if navigated && should_restore_name(&saved) && unsafe { IsWindow(Some(edit)) }.as_bool() {
+        if text(edit).is_some_and(|cur| cur.trim().is_empty()) {
+            let saved_w: Vec<u16> = saved.encode_utf16().chain([0]).collect();
+            let _ = send(edit, WM_SETTEXT, 0, saved_w.as_ptr() as isize);
+        }
+    }
+    if navigated { Went::There } else { Went::Asked }
+}
+
 /// [`go_once`] in this process.
 pub fn go_here(dialog: isize, folder: &Path, limit: Option<Limit>) -> Went {
     if !fits(folder) {
@@ -1157,5 +1294,19 @@ mod tests {
         assert_eq!(go_here(0, Path::new(r"C:\"), None), Went::NoAddressBar);
         assert_eq!(Along::new(0).go(Path::new(r"C:\"), || true).unwrap(), Went::NoAddressBar);
         assert_eq!(Along::new(0).go(Path::new(r"C:\"), || false).unwrap(), Went::TooLate, "the user has gone on");
+        assert!(!is_switchable_dialog(0));
+    }
+
+    #[test]
+    fn legacy_dialog_paths_end_with_separator_and_restore_only_bare_names() {
+        assert_eq!(legacy_target_text(Path::new(r"C:\Work\Sub")).as_deref(), Some(r"C:\Work\Sub\"));
+        assert_eq!(legacy_target_text(Path::new(r"C:\")).as_deref(), Some(r"C:\"));
+        assert_eq!(legacy_target_text(Path::new("")), None);
+        assert_eq!(legacy_target_text(Path::new(&format!(r"C:\{}", "a".repeat(260)))), None);
+        assert!(should_restore_name("logo.cdr"));
+        assert!(should_restore_name("  design v2.cdr  "));
+        assert!(!should_restore_name(""));
+        assert!(!should_restore_name(r"C:\Old\logo.cdr"));
+        assert!(!should_restore_name(r"sub\logo.cdr"));
     }
 }

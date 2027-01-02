@@ -1815,6 +1815,34 @@ pub(crate) fn folder_in_front(cx: &App) -> Option<Entity<FolderView>> {
     (ws.picker.is_none() && matches!(view.read(cx).location(), Location::Path(_)) && view.read(cx).location().path().is_some()).then_some(view)
 }
 
+/// The active rustyfiles Open / Save dialog when it is the window in front, so HyperSearch can navigate it directly.
+pub(crate) fn picker_in_front(cx: &App) -> Option<(AnyWindowHandle, WeakEntity<Workspace>)> {
+    let front = cx.active_window()?.window_id();
+    let (handle, weak) = cx.try_global::<OpenWorkspaces>()?.0.iter().find(|(h, _)| h.window_id() == front)?;
+    let ws = weak.upgrade()?;
+    ws.read(cx).picker.is_some().then(|| (*handle, weak.clone()))
+}
+
+/// Navigates a rustyfiles Open / Save dialog to `folder`, keeping the typed file name in Save mode.
+pub(crate) fn navigate_picker(handle: AnyWindowHandle, weak: WeakEntity<Workspace>, folder: PathBuf, cx: &mut App) {
+    let _ = handle.update(cx, move |_, window, cx| {
+        if let Some(ws) = weak.upgrade() {
+            ws.update(cx, |this, cx| {
+                if this.picker.is_none() {
+                    return;
+                }
+                let is_save_picker = this.picker().is_some_and(|s| s.req.mode == rustyfiles_dialog::proto::Mode::Save);
+                this.navigate(Location::Path(folder), window, cx);
+                if is_save_picker && let Some(s) = this.picker() {
+                    s.name.update(cx, |st, cx| st.focus(window, cx));
+                } else {
+                    this.focus_active(window, cx);
+                }
+            });
+        }
+    });
+}
+
 /// The folders open in the tabs of rustyfiles' windows (not an Open / Save dialog's), each once, in the order of the windows and their
 /// tabs. Issue 226: the dialog offers them as tabs of its own, one click away.
 #[cfg(windows)]

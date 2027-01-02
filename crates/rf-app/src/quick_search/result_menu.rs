@@ -17,14 +17,17 @@ pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    Open, Location, Preview, Admin, OpenWith, Terminal, Copy, CopyPath, CopyLink, Properties, More, Forget,
+    Open, OpenInRustyFiles, Location, Preview, Admin, OpenWith, Terminal, Copy, CopyPath, CopyLink, Properties, More, Forget,
 }
 
-fn commands(target: &Target, recent: bool) -> Vec<Command> {
+fn commands(target: &Target, recent: bool, switching: bool) -> Vec<Command> {
     use Command::*;
     let mut rows = vec![Open];
     match target {
         Target::Path { path, dir } => {
+            if switching && *dir {
+                rows.push(OpenInRustyFiles);
+            }
             #[cfg(windows)]
             if !dir {
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -34,7 +37,7 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
                     rows.push(OpenWith);
                 }
             }
-            if path.parent().is_some() {
+            if path.parent().is_some() && !(switching && *dir) {
                 rows.push(Location);
             }
             if *dir {
@@ -57,16 +60,18 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
     rows
 }
 
-fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
+fn face(action: Command, target: &Target, switch_label: Option<&'static str>) -> (&'static str, L, &'static str) {
     use Command::*;
     match action {
         Open => match target {
+            Target::Path { dir: true, .. } if switch_label.is_some() => (switch_label.unwrap(), L::FolderOpen, "Enter"),
             Target::Calc { .. } => (t!("Panoya kopyala"), L::Copy, "Enter"),
             Target::Web { .. } => (t!("Webde ara"), L::Search, "Enter"),
             Target::Url { .. } => (t!("Tarayıcıda aç"), L::Globe, "Enter"),
             _ => (t!("Aç"), L::SquareArrowOutUpRight, "Enter"),
         },
-        Location => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
+        OpenInRustyFiles => (t!("rustyfiles'ta aç"), L::SquareArrowOutUpRight, ""),
+        Location => (switch_label.unwrap_or(t!("Dosya konumunu aç")), L::FolderOpen, "Ctrl+Enter"),
         Preview => (t!("Hızlı Bakış"), L::Eye, "Shift+Enter"),
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
@@ -110,12 +115,13 @@ impl QuickSearch {
         let pos = point(self.scroll.bounds().right() + px(4.), bounds.top().max(self.scroll.bounds().top()));
         let screen = screen_point(pos, window);
         let generation = self.generation;
+        let switch_label = self.switch_target.as_ref().map(SwitchTarget::open_label);
         let mut rows = Vec::new();
-        for action in commands(&item.target, item.section == Section::Recent) {
+        for action in commands(&item.target, item.section == Section::Recent, switch_label.is_some()) {
             if matches!(action, Command::Copy | Command::More | Command::Forget) {
                 rows.push(Row::Separator);
             }
-            let (label, icon, hint) = face(action, &item.target);
+            let (label, icon, hint) = face(action, &item.target, switch_label);
             let me = cx.entity().downgrade();
             let target = item.target.clone();
             let mut row = Row::action(label, MenuIcon::Lucide(icon), move |_, cx| {
@@ -151,6 +157,10 @@ impl QuickSearch {
         use Command::*;
         match (action, target) {
             (Open, _) => return self.activate(How::Open, cx),
+            (OpenInRustyFiles, Target::Path { path, .. }) => {
+                let msg = path.display().to_string();
+                cx.defer(move |cx| crate::workspace::route_ipc(msg, cx));
+            }
             (Location, _) => return self.activate(How::ShowInFolder, cx),
             (Preview, _) => return self.activate(How::Preview, cx),
             (Forget, _) => return self.forget_recent(Some(self.selected), cx),
@@ -290,10 +300,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn files_folders_and_drive_roots_have_different_actions() {
-        let actions = |p: &str, dir| commands(&Target::Path { path: p.into(), dir }, false);
+        let actions = |p: &str, dir| commands(&Target::Path { path: p.into(), dir }, false, false);
         assert_eq!(actions(r"C:\work\notes.txt", false), [Open, OpenWith, Location, Preview, Copy, CopyPath, Properties, More]);
         assert_eq!(actions(r"C:\work", true), [Open, Location, Terminal, Preview, Copy, CopyPath, Properties, More]);
         assert_eq!(actions(r"C:\", true), [Open, Terminal, Preview, CopyPath, Properties, More]);
+        assert!(commands(&Target::Path { path: r"C:\work".into(), dir: true }, false, true).contains(&OpenInRustyFiles));
+        assert!(!commands(&Target::Path { path: r"C:\work".into(), dir: true }, false, true).contains(&Location));
+        assert!(commands(&Target::Path { path: r"C:\work\notes.txt".into(), dir: false }, false, true).contains(&Location));
         assert!(actions("tool.EXE", false).contains(&Admin));
         assert!(!actions("notes.exe.pdf", false).contains(&Admin));
         assert!(!actions("folder.exe", true).contains(&Admin));
@@ -301,8 +314,8 @@ mod tests {
 
     #[test]
     fn apps_use_windows_actions_and_recent_removal_is_separate() {
-        assert_eq!(commands(&Target::App { id: "app".into(), name: "Example".into() }, true), [Open, Forget]);
-        assert_eq!(commands(&Target::Url { url: "https://example.com".into() }, false), [Open, CopyLink]);
+        assert_eq!(commands(&Target::App { id: "app".into(), name: "Example".into() }, true, false), [Open, Forget]);
+        assert_eq!(commands(&Target::Url { url: "https://example.com".into() }, false, false), [Open, CopyLink]);
         for verb in ["RunAs", "OpenFileLocation", "OpenNewWindow", "UnpinFromStartScreen", "TaskbarPin", "Uninstall"] {
             assert!(app_icon(verb).is_some());
         }

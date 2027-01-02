@@ -1,6 +1,6 @@
 //! Ön plandaki pencerenin türü (Explorer, masaüstü, iletişim kutusu…) ve içindeki seçili öğe.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IDataObject, IDispatch, IServiceProvider};
@@ -225,6 +225,33 @@ pub fn open_explorer_folders() -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Navigates an open Windows File Explorer window (or its active tab on Windows 11) to `folder`.
+/// Blocking COM call: run off the UI thread.
+pub fn navigate_explorer(hwnd: isize, folder: &Path) -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::{ILFree, SBSP_ABSOLUTE, SBSP_SAMEBROWSER, SHParseDisplayName};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    let h = HWND(hwnd as *mut _);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        anyhow::bail!("Explorer window is closed");
+    }
+    if !folder.is_dir() {
+        anyhow::bail!("target folder does not exist: {}", folder.display());
+    }
+    crate::shell::ensure_com();
+    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }?;
+    let browser = explorer_browser(&windows, h).ok_or_else(|| anyhow::anyhow!("Explorer window browser not found"))?;
+    let path_w = wide(folder);
+    let mut pidl = std::ptr::null_mut();
+    unsafe { SHParseDisplayName(PCWSTR(path_w.as_ptr()), None, &mut pidl, 0, None) }?;
+    if pidl.is_null() {
+        anyhow::bail!("could not parse folder path: {}", folder.display());
+    }
+    let result = unsafe { browser.BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER) };
+    unsafe { ILFree(Some(pidl)) };
+    result?;
+    Ok(())
 }
 
 /// The first selected item of a shell view, as a path.

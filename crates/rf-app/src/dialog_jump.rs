@@ -207,7 +207,7 @@ fn open_folder(cx: &mut App) -> Option<PathBuf> {
 
 /// Whether the files of `folder` can be listed, known within `limit` (a server that is gone takes far longer). WHY not only whether it is
 /// there: the window answers a folder that may not be read with a message.
-fn opens(folder: &Path, limit: Duration) -> bool {
+pub(crate) fn opens(folder: &Path, limit: Duration) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     let folder = folder.to_path_buf();
     std::thread::spawn(move || {
