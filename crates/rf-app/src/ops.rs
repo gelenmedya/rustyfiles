@@ -473,6 +473,11 @@ fn flatten(dir: &std::path::Path, t: &fileops::Tracker, rec: &mut Flattened) -> 
     };
     let mut files = Vec::new();
     let mut dirs = Vec::new();
+    // The top folder's names, read once: a taken name is a set lookup, not a metadata call per try
+    // (a link that leads nowhere has its name all the same, and the listing includes it).
+    let name_key = |name: &str| if cfg!(windows) { name.to_lowercase() } else { name.to_string() };
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut next_number: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         if stopped() {
@@ -481,6 +486,9 @@ fn flatten(dir: &std::path::Path, t: &fileops::Tracker, rec: &mut Flattened) -> 
         for e in std::fs::read_dir(exact(&d))?.flatten() {
             if stopped() {
                 return Ok(false);
+            }
+            if d == dir {
+                taken.insert(name_key(&e.file_name().to_string_lossy()));
             }
             let p = d.join(e.file_name());
             let ft = e.file_type()?;
@@ -499,17 +507,38 @@ fn flatten(dir: &std::path::Path, t: &fileops::Tracker, rec: &mut Flattened) -> 
         }
         let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
         (t.on_progress)(total, i as u32, Some(name.clone()));
-        let mut dest = dir.join(&name);
         let (stem, ext) = match name.rfind('.') {
             Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
             _ => (name.clone(), String::new()),
         };
-        let mut n = 2;
-        // (a link that leads nowhere has its name all the same, and a rename would replace it)
-        while std::fs::symlink_metadata(exact(&dest)).is_ok() {
-            dest = dir.join(format!("{stem} ({n}){ext}"));
-            n += 1;
+        let mut candidate = name.clone();
+        if taken.contains(&name_key(&candidate)) {
+            let mut n = *next_number.get(&name_key(&name)).unwrap_or(&2);
+            loop {
+                candidate = format!("{stem} ({n}){ext}");
+                n += 1;
+                if !taken.contains(&name_key(&candidate)) {
+                    break;
+                }
+            }
+            next_number.insert(name_key(&name), n);
         }
+        let mut dest = dir.join(&candidate);
+        // One last check on disk: a file created by someone else during the run is still not replaced.
+        while std::fs::symlink_metadata(exact(&dest)).is_ok() {
+            taken.insert(name_key(&candidate));
+            let mut n = *next_number.get(&name_key(&name)).unwrap_or(&2);
+            loop {
+                candidate = format!("{stem} ({n}){ext}");
+                n += 1;
+                if !taken.contains(&name_key(&candidate)) {
+                    break;
+                }
+            }
+            next_number.insert(name_key(&name), n);
+            dest = dir.join(&candidate);
+        }
+        taken.insert(name_key(&candidate));
         if stopped() {
             return Ok(false);
         }
