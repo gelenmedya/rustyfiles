@@ -338,6 +338,12 @@ enum Look {
     Ghost,
 }
 
+/// The desktop listing already has these details. Reading the file on hover could download an online-only file (issue 8269).
+fn hover_entry(item: Option<&DesktopItem>, enabled: bool, busy: bool) -> Option<Entry> {
+    let it = item.filter(|it| enabled && !busy && !it.is_virtual())?;
+    Some(Entry::new(&it.name, if it.is_dir { EntryKind::Dir } else { EntryKind::File }, it.size, it.modified_ms, 0, it.attrs))
+}
+
 /// What `render` works out once for all tiles.
 struct Frame {
     p: Palette,
@@ -1527,6 +1533,45 @@ impl DesktopView {
         }
     }
 
+    fn busy_for_hover(&self, cx: &App) -> bool {
+        self.renaming.is_some() || self.press.is_some() || self.band.is_some() || self.drag.is_some()
+            || self.icon_opacity <= 0.0 || cx.has_active_drag() || crate::fluent_menu::is_open(cx)
+    }
+
+    fn tile_hover(&self, id: &ItemId, on: bool, window: &Window, cx: &mut Context<Self>) {
+        let hwnd = crate::look::window::hwnd_of(window);
+        // The id includes which Desktop folder this is. A late leave still has its key after a rename.
+        let key = (hwnd, id.to_string());
+        if !on {
+            crate::hover_tip::hover_leave(key, cx);
+            return;
+        }
+        let s = cx.global::<crate::settings::Settings>();
+        let item = self.item(id);
+        let Some(entry) = hover_entry(item, s.item_hover_details, self.busy_for_hover(cx)) else { return };
+        let Some(path) = self.path_of(id) else { return };
+        let Some(placement) = self.resolved.placed.get(id).copied() else { return };
+        let filter = rf_core::entry::Filter {
+            show_hidden: s.show_hidden,
+            show_system: s.show_system_files,
+            dot_hidden: !s.show_dot_files,
+            hide_names: crate::settings::hide_names(s),
+            ..Default::default()
+        };
+        let mut data = crate::hover_tip::ItemTipData::new(entry, Some(path), filter, window, cx);
+        let view = cx.entity().downgrade();
+        let id = id.clone();
+        let item = item.cloned();
+        data.desktop = Some(std::rc::Rc::new(move |cx| {
+            let Some(view) = view.upgrade() else { return false };
+            let view = view.read(cx);
+            cx.global::<crate::settings::Settings>().item_hover_details && !view.busy_for_hover(cx)
+                && view.item(&id) == item.as_ref() && view.resolved.placed.get(&id) == Some(&placement)
+                && rf_win::dock::hit::pointer_over_window(hwnd) == Some(true)
+        }));
+        crate::hover_tip::hover(Some((key, data)), cx);
+    }
+
     /// One tile. `shift`: canvas pixels to move it by (a dragged ghost).
     #[allow(clippy::too_many_arguments)]
     fn tile(&mut self, ix: usize, it: &DesktopItem, cell: Rect, shift: (i32, i32), look: Look, drop_target: bool, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1731,6 +1776,9 @@ impl DesktopView {
             } else if nlines > label::NORMAL_LINES {
                 // The extended label hides the tile under it and the canvas's own drop handler.
                 el = el.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.on_external_drop_background(paths, window, cx)));
+            }
+            if !it.is_virtual() && cx.global::<crate::settings::Settings>().item_hover_details {
+                el = el.on_hover(cx.listener(move |this, on: &bool, window, cx| this.tile_hover(&id, *on, window, cx)));
             }
         }
         el.into_any_element()
@@ -2047,6 +2095,11 @@ impl Render for DesktopView {
         let events = canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        crate::hover_tip::press(cx);
+                    }
+                });
                 let t = this.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
@@ -2128,6 +2181,26 @@ impl Drop for DesktopView {
 mod label_tests {
     use super::super::label_shadow::Strength;
     use super::{Area, LightGrid, PictureShadows, Rect, Size, Shadow, WrapKey};
+
+    #[test]
+    fn hover_shows_files_and_folders_but_skips_system_icons_and_busy_tiles() {
+        use super::{VirtualKind, hover_entry};
+        use rf_core::desktop::items::{DesktopFile, DesktopModel, FolderOrigin, VirtualState};
+        let mut model = DesktopModel::default();
+        let file = DesktopFile { name: "notes.txt".into(), is_dir: false, size: 321, modified_ms: 42, attrs: 0 };
+        model.set_files(FolderOrigin::User, vec![file.clone()]);
+        model.set_files(FolderOrigin::Public, vec![DesktopFile { name: "Plans".into(), is_dir: true, ..file }]);
+        model.set_virtuals(VirtualState { shown: vec![VirtualKind::RecycleBin], ..Default::default() });
+        let items = model.items();
+        let file = items.iter().find(|it| it.name == "notes.txt");
+        let entry = hover_entry(file, true, false).unwrap();
+        assert_eq!((&*entry.name, entry.size, entry.modified_ms), ("notes.txt", 321, 42));
+        assert!(hover_entry(items.iter().find(|it| it.name == "Plans"), true, false).unwrap().is_dir());
+        assert!(hover_entry(Some(items.iter().find(|it| it.is_virtual()).unwrap()), true, false).is_none());
+        assert!(hover_entry(file, false, false).is_none());
+        assert!(hover_entry(file, true, true).is_none());
+        assert!(hover_entry(None, true, false).is_none());
+    }
 
     #[test]
     fn a_move_uses_the_last_shadow_until_the_new_position_has_been_measured_once() {

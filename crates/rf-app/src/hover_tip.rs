@@ -240,6 +240,32 @@ fn content_value(count: usize, names: &[String]) -> String {
     format!("{count}: {}{suffix}", names.join(", "))
 }
 impl ItemTipData {
+    pub fn new(entry: Entry, path: Option<PathBuf>, contents_filter: rf_core::entry::Filter, window: &Window, cx: &App) -> Self {
+        let scale = window.scale_factor();
+        let display = window.display(cx);
+        let work = display.as_ref().map(|d| {
+            let b = d.bounds();
+            Rect {
+                left: (f32::from(b.origin.x) * scale).round() as i32,
+                top: (f32::from(b.origin.y) * scale).round() as i32,
+                right: ((f32::from(b.origin.x) + f32::from(b.size.width)) * scale).round() as i32,
+                bottom: ((f32::from(b.origin.y) + f32::from(b.size.height)) * scale).round() as i32,
+            }
+        }).unwrap_or(Rect { left: 0, top: 0, right: 1920, bottom: 1080 });
+        Self {
+            entry, path, contents_filter, scale, work,
+            owner_hwnd: crate::look::window::hwnd_of(window), dark: Palette::for_window(window).dark,
+            display: display.map(|d| d.id()), measure: None, folder_size: None, media: Vec::new(), contents: None, git: None, desktop: None,
+        }
+    }
+
+    fn can_show(&self, cx: &App) -> bool {
+        self.owner_hwnd != 0 && match &self.desktop {
+            Some(over_tile) => over_tile(cx),
+            None => rf_win::dock::foreground_root() == self.owner_hwnd,
+        }
+    }
+
     fn details(&self) -> Vec<(&'static str, String)> {
         let mut rows = self.media.clone();
         if let Some(c) = &self.contents {
@@ -355,6 +381,8 @@ pub type ItemTipKey = (isize, String);
 
 #[derive(Clone)]
 pub struct ItemTipData {
+    /// A desktop icon can be under the pointer while another window has the keyboard (issue 8269).
+    pub desktop: Option<Rc<dyn Fn(&App) -> bool>>,
     /// The list to tell when the card opens for a folder whose size should be measured then (`FolderView::hover_card_opened`).
     pub measure: Option<gpui::WeakEntity<crate::folder_view::FolderView>>,
     pub entry: Entry,
@@ -705,7 +733,7 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
     else {
         return;
     };
-    if data.owner_hwnd == 0 || rf_win::dock::foreground_root() != data.owner_hwnd {
+    if !data.can_show(cx) {
         dismiss(cx);
         return;
     }
@@ -739,10 +767,15 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         let _ = handle.update(cx, |_, window, _| window.refresh());
         cx.background_executor().timer(Duration::from_millis(17)).await;
         if cx.update(|cx| {
-            let host = cx.try_global::<HoverTipHost>().map(|h| (h.generation, h.shown));
-            !should_apply_shown(host, generation)
-                || crate::fluent_menu::is_open(cx)
-                || rf_win::dock::foreground_root() != owner_hwnd
+            let Some(host) = cx.try_global::<HoverTipHost>() else { return true };
+            if !should_apply_shown(Some((host.generation, host.shown)), generation) {
+                return true;
+            }
+            if crate::fluent_menu::is_open(cx) || !host.shown_data.as_ref().is_some_and(|d| d.can_show(cx)) {
+                dismiss(cx);
+                return true;
+            }
+            false
         }) {
             return;
         }
@@ -833,7 +866,7 @@ fn look_once(generation: u64, owner_hwnd: isize, cx: &mut App) -> bool {
     if !h.shown || h.generation != generation {
         return false;
     }
-    if crate::fluent_menu::is_open(cx) || rf_win::dock::foreground_root() != owner_hwnd {
+    if crate::fluent_menu::is_open(cx) || !h.shown_data.as_ref().is_some_and(|d| d.can_show(cx)) {
         dismiss(cx);
         return false;
     }

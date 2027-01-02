@@ -400,6 +400,10 @@ pub(crate) fn item_tip_card(
     };
     let mut table = v_flex().gap(px(4.)).text_xs().line_height(px(16.));
     for (label, value) in crate::preview::item_property_rows(path, entry, folder_size, media) {
+        // The desktop listing has no creation time (issue 8269).
+        if value.is_empty() {
+            continue;
+        }
         table = table.child(line(label.into(), div().child(value).into_any_element()));
     }
     if let Some(state) = git {
@@ -10043,49 +10047,21 @@ impl FolderView {
                 .and_then(|p| hover_media_kept(&hover_media_cache().lock(), p, (entry.modified_ms, entry.size)))
                 .map(|m| (*m).clone())
                 .unwrap_or_default();
-            let git = self.git_state_of(ei);
-            let owner_hwnd = crate::look::window::hwnd_of(window);
-            let scale = window.scale_factor();
-            let display = window.display(cx).map(|d| d.id());
-            let work = window
-                .display(cx)
-                .map(|d| {
-                    let b = d.bounds();
-                    rf_win::dock::layout::Rect {
-                        left: (f32::from(b.origin.x) * scale).round() as i32,
-                        top: (f32::from(b.origin.y) * scale).round() as i32,
-                        right: ((f32::from(b.origin.x) + f32::from(b.size.width)) * scale).round() as i32,
-                        bottom: ((f32::from(b.origin.y) + f32::from(b.size.height)) * scale).round() as i32,
-                    }
-                })
-                .unwrap_or_else(|| rf_win::dock::layout::Rect { left: 0, top: 0, right: 1920, bottom: 1080 });
-            let dark = Palette::for_window(window).dark;
-            let key_name = path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name.to_string());
-            let key = (owner_hwnd, key_name);
-            // (the card opening starts the measurement: `hover_tip::show_now`)
-            let measure = (entry.is_dir() && self.hover_measures(cx)).then(|| cx.entity().downgrade());
-            let data = crate::hover_tip::ItemTipData {
-                measure,
-                entry,
-                path: path.clone(),
-                folder_size,
-                media,
-                contents: None,
-                contents_filter: rf_core::entry::Filter {
-                    show_hidden: self.filter.show_hidden,
-                    show_system: self.filter.show_system,
-                    dot_hidden: self.filter.dot_hidden,
-                    hide_names: self.filter.hide_names.clone(),
-                    ..Default::default()
-                },
-                git,
-                dark,
-                owner_hwnd,
-                scale,
-                work,
-                display,
+            let filter = rf_core::entry::Filter {
+                show_hidden: self.filter.show_hidden,
+                show_system: self.filter.show_system,
+                dot_hidden: self.filter.dot_hidden,
+                hide_names: self.filter.hide_names.clone(),
+                ..Default::default()
             };
-            crate::hover_tip::hover(Some((key, data)), cx);
+            let key_name = path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name.to_string());
+            let mut data = crate::hover_tip::ItemTipData::new(entry, path.clone(), filter, window, cx);
+            // (the card opening starts the measurement: `hover_tip::show_now`)
+            data.measure = (data.entry.is_dir() && self.hover_measures(cx)).then(|| cx.entity().downgrade());
+            data.folder_size = folder_size;
+            data.media = media;
+            data.git = self.git_state_of(ei);
+            crate::hover_tip::hover(Some(((data.owner_hwnd, key_name), data)), cx);
         }
         let Some(path) = path else { return };
         if self.hover_detail_target.as_ref().is_some_and(|(target, _)| target == &path) {
