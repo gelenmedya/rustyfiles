@@ -130,7 +130,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rf-grant-link-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let real = dir.join("real");
-        std::fs::create_dir_all(&real).unwrap();
+        let sid = crate::dock::startuser::current_sid().unwrap();
+        // The folder gets all its rights from the one above, so that "/inheritance:r" below takes them all away. Where a temporary
+        // folder passes nothing on, as on the build server, Windows gives a new folder rights of its own, and they would stay.
+        std::fs::create_dir_all(&dir).unwrap();
+        let passed_on = Command::new("icacls").arg(&dir).args(["/grant", &format!("*{sid}:(OI)(CI)F")]).output().unwrap();
+        std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("inside.txt"), b"x").unwrap();
         // (a link to a link, as a folder moved twice leaves behind)
         let (near, link) = (dir.join("near"), dir.join("link"));
@@ -142,8 +147,7 @@ mod tests {
             let mut names = Vec::new();
             crate::list_dir(&link, 100, &|| false, &mut |b| names.extend(b.iter().map(|e| e.name.to_string()))).map(|_| names).map_err(|e| e.to_string())
         };
-        // The rights are read from the folder itself: an administrator with the backup privilege on, as on the build server, lists
-        // a closed folder too. (icacls saves them as text, one "(A;" for each account that is let in, the same in every language.)
+        // (icacls saves the folder's rights as text, one "(A;" for each account that is let in, the same in every language)
         let saved = dir.join("rights.txt");
         let let_in = || {
             Command::new("icacls").arg(&real).arg("/save").arg(&saved).output().unwrap();
@@ -154,14 +158,14 @@ mod tests {
             text.matches("(A;").count()
         };
         let before = let_in();
-        let args = grant_args(&link, &crate::dock::startuser::current_sid().unwrap()).unwrap();
+        let args = grant_args(&link, &sid).unwrap();
         let granted = Command::new("icacls").raw_arg(&args).output().unwrap();
         let (after, listed) = (let_in(), names());
         let _ = Command::new("icacls").arg(&real).args(["/reset", "/T"]).output();
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir(&near);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(locked.status.success() && granted.status.success(), "{locked:?} {granted:?}");
+        assert!(passed_on.status.success() && locked.status.success() && granted.status.success(), "{locked:?} {granted:?}");
         assert_eq!(before, 1, "only Windows itself is let in to begin with");
         assert_eq!(after, 2, "the folder itself lets the account in after {args}");
         assert_eq!(listed, Ok(vec!["inside.txt".to_string()]), "the junction lists its folder after {args}");
