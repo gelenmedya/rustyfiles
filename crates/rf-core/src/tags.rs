@@ -1,6 +1,6 @@
 //! File tags (Files' "Tags"): colored labels assigned to paths, persisted as JSON.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,9 @@ pub struct TagStore {
     /// Key: the absolute path as `navtree::norm` writes it.
     pub items: BTreeMap<String, Tagged>,
     pub next_id: u32,
+    /// Keep pins by id so they follow a tag through changes to its name, colour and position.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pinned: BTreeSet<u32>,
     /// Set when `load` could not read an existing file (such as a lock or permission error)
     /// so a later `save` does not overwrite the user's tags with an empty store.
     #[serde(skip)]
@@ -59,6 +62,7 @@ impl Default for TagStore {
                 .collect(),
             items: BTreeMap::new(),
             next_id: defaults.len() as u32 + 1,
+            pinned: BTreeSet::new(),
             unreadable: false,
         }
     }
@@ -74,6 +78,18 @@ fn key(p: &Path) -> String {
 impl TagStore {
     pub fn def(&self, id: u32) -> Option<&TagDef> {
         self.defs.iter().find(|d| d.id == id)
+    }
+
+    pub fn is_pinned(&self, id: u32) -> bool {
+        self.pinned.contains(&id)
+    }
+
+    pub fn set_pinned(&mut self, id: u32, pin: bool) {
+        if pin && self.def(id).is_some() {
+            self.pinned.insert(id);
+        } else {
+            self.pinned.remove(&id);
+        }
     }
 
     /// Creates a tag; returns its id.
@@ -120,6 +136,7 @@ impl TagStore {
     /// Deletes a tag and takes it off every item.
     pub fn remove(&mut self, id: u32) {
         self.defs.retain(|d| d.id != id);
+        self.pinned.remove(&id);
         self.clear_tag(id);
     }
 
@@ -754,6 +771,32 @@ mod tests {
                 spelled(base.join("Workshop").join("b.txt")),
             ]
         );
+    }
+
+    #[test]
+    fn a_tag_keeps_its_pin_after_a_rename_and_reload() {
+        let mut store: TagStore = serde_json::from_str(r#"{"next_id":8}"#).unwrap();
+        assert!(!store.is_pinned(1));
+        let id = store.add("Work", 0x112233);
+        let file = PathBuf::from(r"C:\notes.txt");
+        store.toggle(std::slice::from_ref(&file), id);
+        store.set_pinned(id, true);
+        store.rename(id, "Notes");
+        store.recolor(id, 0x445566);
+        store.shift(id, true);
+
+        let mut back: TagStore = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+        assert!(back.is_pinned(id));
+        assert_eq!(back.def(id).unwrap().name, "Notes");
+        assert_eq!(back.def(id).unwrap().color, 0x445566);
+        back.set_pinned(id, false);
+        assert!(!back.is_pinned(id));
+        assert!(back.has(&file, id));
+        back.set_pinned(id, true);
+        back.remove(id);
+        assert!(!back.is_pinned(id));
+        back.set_pinned(id, true);
+        assert!(!back.is_pinned(id), "An old menu cannot pin a deleted tag");
     }
 
     #[test]
