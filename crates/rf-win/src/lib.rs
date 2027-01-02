@@ -18,6 +18,7 @@ pub mod helper;
 pub mod share;
 pub mod apps_direct;
 pub mod bench;
+pub mod cad;
 pub mod cert;
 pub mod clipboard;
 pub mod cliphist;

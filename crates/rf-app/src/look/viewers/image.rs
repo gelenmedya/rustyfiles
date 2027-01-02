@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::*;
@@ -32,6 +33,10 @@ pub const EXTENSIONS: &[&str] = &[
 /// Tam görüntünün en uzun kenarı (GPU doku sınırının altında).
 pub(super) const MAX_SIDE: u32 = 8192;
 const RAW_PREVIEW_SIDE: u32 = 2560;
+/// The long side a drawing (DXF) is taken to have: how far it can be zoomed in.
+const DRAWING_SIDE: u32 = 8192;
+/// The long side of the picture of the whole of it, under the part that is painted for the screen.
+const DRAWING_UNDER_SIDE: u32 = 2048;
 /// How long a picture may take before the window says that it is loading. Most are there sooner, and the words only flashed
 /// while stepping from one to the next (#9359).
 const LOADING_WORDS_AFTER: Duration = Duration::from_millis(250);
@@ -50,7 +55,8 @@ struct LoadedImage {
 }
 
 fn load_image(f: &Probe) -> LoadedImage {
-    let dims = if rf_win::look::decode::is_raw(&f.ext) {
+    // (a drawing has no size in pixels, and is read in the background)
+    let dims = if rf_win::look::decode::is_raw(&f.ext) || rf_win::cad::is_drawing(&f.ext) {
         None
     } else {
         rf_win::look::decode::dimensions(&f.path)
@@ -67,7 +73,7 @@ impl Viewer for ImageViewer {
     }
     fn can_handle(&self, f: &Probe) -> bool {
         // design files (CorelDRAW, EPS, Krita…): the picture saved inside them
-        f.is_file() && (EXTENSIONS.contains(&f.ext.as_str()) || rf_win::design::sniff(&f.ext, &f.head))
+        f.is_file() && (EXTENSIONS.contains(&f.ext.as_str()) || rf_win::design::sniff(&f.ext, &f.head) || rf_win::cad::sniff(&f.ext, &f.head))
     }
     fn loader(&self) -> Option<fn(&Probe) -> Loaded> {
         Some(|f| Box::new(load_image(f)))
@@ -78,6 +84,7 @@ impl Viewer for ImageViewer {
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let name = super::file_name(&f.path);
         let raw = rf_win::look::decode::is_raw(&f.ext);
+        let drawing = rf_win::cad::is_drawing(&f.ext);
         let loaded = self.loaded.take();
         let path = f.path.clone();
         self.cleanup();
@@ -85,7 +92,7 @@ impl Viewer for ImageViewer {
         let active = Rc::new(Cell::new(true));
         self.active = Some(active.clone());
         self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, active, cx)));
-        let (w, h) = dims.map_or((800.0, 600.0), |(w, h)| (w as f32, h as f32));
+        let (w, h) = dims.map_or(if drawing { (1100.0, 760.0) } else { (800.0, 600.0) }, |(w, h)| (w as f32, h as f32));
         let title = match dims {
             _ if rf_win::design::only_small_picture(&f.head) => format!("{name} ({})", t!("yalnızca dosyadaki küçük resim")),
             // (a design file's picture is its preview, not the design's size)
@@ -247,8 +254,55 @@ pub struct ImageView {
     redraw_generation: u64,
     show_exif: bool,
     raw_detail: Option<Task<()>>,
+    drawing: Option<DrawingView>,
+    /// The view is gone: a drawing still being read or painted for it stops.
+    gone: Arc<AtomicBool>,
     pending_actions: PendingActions,
     _tasks: Vec<Task<()>>,
+}
+
+/// A drawing (DXF) has no pixels of its own: the part of it on screen is painted again whenever it is zoomed or moved, so that its
+/// lines stay sharp. Until that is ready the picture under it shows, enlarged.
+struct DrawingView {
+    drawing: Arc<rf_win::cad::Drawing>,
+    /// The part painted last, and what it is a part of.
+    shown: Option<(DrawingPart, Arc<RenderImage>)>,
+    painting: Option<Task<()>>,
+}
+
+/// A piece of a drawing in the screen's pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawingPart {
+    /// The whole drawing at the zoom it is shown at.
+    whole: (f32, f32),
+    at: (u32, u32),
+    size: (u32, u32),
+    turned: u8,
+    inverted: bool,
+}
+
+impl DrawingPart {
+    /// What of a drawing of `whole` pixels is on screen when it begins at `offset`, with `around` more pixels on every side.
+    fn on_screen(whole: (f32, f32), offset: (f32, f32), area: (f32, f32), around: f32) -> ((u32, u32), (u32, u32)) {
+        let axis = |whole: f32, offset: f32, area: f32| {
+            let from = (-offset - around).clamp(0.0, whole).floor();
+            let to = (area - offset + around).clamp(from, whole).ceil();
+            (from as u32, ((to - from) as u32).max(1))
+        };
+        let ((x, w), (y, h)) = (axis(whole.0, offset.0, area.0), axis(whole.1, offset.1, area.1));
+        ((x, y), (w, h))
+    }
+
+    fn covers(&self, at: (u32, u32), size: (u32, u32)) -> bool {
+        self.at.0 <= at.0 && self.at.1 <= at.1 && self.at.0 + self.size.0 >= at.0 + size.0 && self.at.1 + self.size.1 >= at.1 + size.1
+    }
+
+    /// Its edges as parts of the whole.
+    fn edges(&self) -> [f64; 4] {
+        let (w, h) = (self.whole.0 as f64, self.whole.1 as f64);
+        let (x, y) = (self.at.0 as f64, self.at.1 as f64);
+        [x / w, y / h, (x + self.size.0 as f64) / w, (y + self.size.1 as f64) / h]
+    }
 }
 
 fn render_image(b: &Bgra) -> Option<Arc<RenderImage>> {
@@ -457,13 +511,21 @@ impl ImageView {
             redraw_generation: 0,
             show_exif: false,
             raw_detail: None,
+            drawing: None,
+            gone: Arc::default(),
             pending_actions: PendingActions::default(),
             _tasks: Vec::new(),
         };
         // pencere kapanınca ya da başka dosyaya geçilince GPU dokuları bırakılır
         cx.on_release(|v: &mut Self, cx| {
+            v.gone.store(true, Ordering::Relaxed);
+            let part = v.drawing.take().and_then(|d| {
+                // (up to two million shapes to let go of: not on the interface thread)
+                cx.background_spawn(async move { drop(d.drawing) }).detach();
+                d.shown.map(|(_, img)| img)
+            });
             let film = v.player.take().map(Player::stop).unwrap_or_default();
-            for img in film.into_iter().chain(v.frame.take()).chain(v.thumb.take()) {
+            for img in film.into_iter().chain(v.frame.take()).chain(v.thumb.take()).chain(part) {
                 cx.drop_image(img, None);
             }
         })
@@ -477,7 +539,9 @@ impl ImageView {
                 }
             });
         }));
-        if raw {
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| rf_win::cad::is_drawing(&e.to_ascii_lowercase())) {
+            v.load_drawing(cx);
+        } else if raw {
             let load = cx.background_spawn(async move {
                 let stamp = FileStamp::read(&path);
                 let preview = rf_win::look::decode::decode_raw_preview(&path, RAW_PREVIEW_SIDE)?;
@@ -510,13 +574,90 @@ impl ImageView {
         v
     }
 
+    fn load_drawing(&mut self, cx: &mut Context<Self>) {
+        let (path, gone) = (self.path.clone(), self.gone.clone());
+        let load = cx.background_spawn(async move {
+            let stop = || gone.load(Ordering::Relaxed);
+            let drawing = rf_win::cad::Drawing::open(&path, &stop)?;
+            let (w, h) = drawing.pixels(DRAWING_UNDER_SIDE);
+            let picture = drawing.draw([0.0, 0.0, 1.0, 1.0], 0, w, h, &stop).ok_or_else(|| anyhow::anyhow!("drawing size"))?;
+            let (width, height) = drawing.pixels(DRAWING_SIDE);
+            let decoded = rf_win::look::decode::Decoded {
+                source: DecodedSource::Image,
+                frames: vec![(picture, 0)],
+                orientation: 1,
+                exif: drawing.facts(),
+                width,
+                height,
+            };
+            anyhow::Ok((ready(decoded), Arc::new(drawing)))
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let (image, drawing) = match load.await {
+                Ok((image, drawing)) => (Ok(Self::turn_like_view(&this, image, cx).await), Some(drawing)),
+                Err(e) => (Err(e), None),
+            };
+            let _ = this.update(cx, |v, cx| {
+                v.drawing = drawing.map(|drawing| DrawingView { drawing, shown: None, painting: None });
+                v.loaded(image, None, cx);
+            });
+        }));
+    }
+
+    /// Has the part of a drawing that is on screen painted, unless it is already there, and gives what there is of it with its place
+    /// and size on screen. One part is painted at a time: when it is ready, the view is drawn again and asks for the next.
+    fn drawing_part(&mut self, offset: (f32, f32), shown: (f32, f32), area: (f32, f32), scale: f32, cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, [f32; 4])> {
+        let (turned, inverted, gone) = (self.shown_turned, self.frame_inverted, self.gone.clone());
+        let view = self.drawing.as_mut()?;
+        let device = |(x, y): (f32, f32)| ((x * scale).round(), (y * scale).round());
+        let (whole, offset, area) = (device(shown), device(offset), device(area));
+        if whole.0 < 1.0 || whole.1 < 1.0 {
+            return None;
+        }
+        let (at, size) = DrawingPart::on_screen(whole, offset, area, 0.0);
+        let same = |p: &DrawingPart| p.turned == turned && p.inverted == inverted;
+        if view.painting.is_none() && !view.shown.as_ref().is_some_and(|(p, _)| same(p) && p.whole == whole && p.covers(at, size)) {
+            let (at, size) = DrawingPart::on_screen(whole, offset, area, 200.0);
+            let part = DrawingPart { whole, at, size, turned, inverted };
+            let drawing = view.drawing.clone();
+            let paint = cx.background_spawn(async move {
+                let mut b = drawing.draw(part.edges(), part.turned, part.size.0, part.size.1, &|| gone.load(Ordering::Relaxed))?;
+                if part.inverted {
+                    invert_pixels(&mut b.data);
+                }
+                render_image_owned(b)
+            });
+            view.painting = Some(cx.spawn(async move |this, cx| {
+                let painted = paint.await;
+                let _ = this.update(cx, |v, cx| {
+                    let Some(view) = &mut v.drawing else { return };
+                    // (a part that could not be painted is not asked for without end)
+                    if let Some(img) = painted {
+                        view.painting = None;
+                        if let Some((_, old)) = view.shown.replace((part, img)) {
+                            cx.drop_image(old, None);
+                        }
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        let (part, img) = view.shown.as_ref().filter(|(p, _)| same(p))?;
+        // (painted at another zoom: enlarged to this one until the next is ready)
+        let k = whole.0 / part.whole.0;
+        let place = [offset.0 + part.at.0 as f32 * k, offset.1 + part.at.1 as f32 * k, part.size.0 as f32 * k, part.size.1 as f32 * k];
+        Some((img.clone(), place.map(|v| v / scale)))
+    }
+
     fn load_with_thumbnail(&mut self, raw: bool, cx: &mut Context<Self>) {
         use rf_win::look::decode::{decode_full, decode_picture};
         use rf_win::thumbs::Kind;
 
         // önce kabuk küçük resmi (çoğunlukla önbellekte, anında)
         let p = self.path.clone();
-        let kind = if raw { Kind::ThumbnailOnly } else { Kind::Thumbnail };
+        // (a type's icon is no picture of a DWG: without one saved in it, the view says so)
+        let dwg = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+        let kind = if raw || dwg { Kind::ThumbnailOnly } else { Kind::Thumbnail };
         let thumb = cx.background_spawn(async move { rf_win::thumbs::get_image(&p, 256, kind).ok() });
         self._tasks.push(cx.spawn(async move |this, cx| {
             if let Some(t) = thumb.await {
@@ -897,6 +1038,7 @@ impl Render for ImageView {
             self.offset = zoom::clamp_offset(self.offset, shown, area);
         }
         let (ox, oy) = self.offset;
+        let part = layout.and_then(|(_, _, shown)| self.drawing_part((ox, oy), shown, area, window.scale_factor(), cx));
         let image = self.frame.clone().or_else(|| self.thumb.clone());
         let label = self.label_until.filter(|t| Instant::now() < *t).and(layout).map(|(z, ..)| crate::i18n::pct(z * 100.0));
 
@@ -970,6 +1112,7 @@ impl Render for ImageView {
                 );
             }
             root = root.child(gpui::img(img_src).absolute().left(px(ox)).top(px(oy)).w(px(shown.0)).h(px(shown.1)).object_fit(ObjectFit::Fill));
+            root = root.children(part.map(|(img, [x, y, w, h])| gpui::img(img).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill)));
         } else if let State::Failed(e) = &self.state {
             root = root.child(
                 v_flex()
@@ -1023,7 +1166,7 @@ mod tests {
     use gpui::Modifiers;
     use rf_win::thumbs::Bgra;
 
-    use super::{FileStamp, ImageAction, ImageViewer, PendingActions, Probe, Viewer, detail_improves, encode_png, invert_pixels, turn_of_key, turn_pixels, turned_size, turns_left};
+    use super::{DrawingPart, FileStamp, ImageAction, ImageViewer, PendingActions, Probe, Viewer, detail_improves, encode_png, invert_pixels, turn_of_key, turn_pixels, turned_size, turns_left};
 
     fn probe(path: std::path::PathBuf) -> Probe {
         Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
@@ -1051,6 +1194,21 @@ mod tests {
         let b = turn_pixels(Bgra { width: 3, height: 2, data }, quarters);
         assert!(b.data.chunks_exact(4).all(|p| p[1] == p[0] + 10 && p[2] == p[0] + 20 && p[3] == p[0] + 30), "a pixel's bytes stay together");
         (b.width, b.height, b.data.chunks_exact(4).map(|p| p[0]).collect())
+    }
+
+    #[test]
+    fn the_part_of_a_drawing_on_screen_stays_inside_it() {
+        // smaller than the window: all of it
+        assert_eq!(DrawingPart::on_screen((400.0, 300.0), (200.0, 150.0), (800.0, 600.0), 50.0), ((0, 0), (400, 300)));
+        // zoomed in: the window's part, and a little around it for the next move
+        let whole = (8000.0, 4000.0);
+        let (at, size) = DrawingPart::on_screen(whole, (-1000.0, -30.0), (800.0, 600.0), 50.0);
+        assert_eq!((at, size), ((950, 0), (900, 680)));
+        let part = DrawingPart { whole, at, size, turned: 0, inverted: false };
+        let window = |x: f32, y: f32| DrawingPart::on_screen(whole, (x, y), (800.0, 600.0), 0.0);
+        let covers = |(at, size)| part.covers(at, size);
+        assert!(covers(window(-1000.0, -30.0)) && covers(window(-1040.0, 0.0)) && !covers(window(-1100.0, -30.0)));
+        assert_eq!(part.edges(), [950.0 / 8000.0, 0.0, 1850.0 / 8000.0, 680.0 / 4000.0]);
     }
 
     #[test]

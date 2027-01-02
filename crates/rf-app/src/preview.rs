@@ -254,9 +254,9 @@ fn own_pdf_for(on: bool, e: &Entry) -> bool {
 }
 
 /// Files with a picture saved in them whose preview handler goes first, if one is installed: Adobe's for Illustrator and EPS draws the
-/// artwork itself, and a G-code file may have no picture at all.
+/// artwork itself, a CAD program's for DWG the drawing, and a G-code file may have no picture at all.
 fn handler_before_saved_picture(ext: &str) -> bool {
-    matches!(ext, "ai" | "eps" | "epsf" | "gcode" | "gco" | "bgcode")
+    matches!(ext, "ai" | "eps" | "epsf" | "dwg" | "gcode" | "gco" | "bgcode")
 }
 
 /// Whether the pane shows this file as the page it makes (issue 6544), not as its text.
@@ -399,6 +399,8 @@ enum Extra {
     /// The same of a selected folder (issue 4163).
     Folder(Vec<(String, bool, u64)>, usize),
     Shortcut { target: String, args: String, dir: String },
+    /// Why there is no picture.
+    Note(&'static str),
 }
 
 /// The opened folders of the Folder contents tree: which are open, the children read for them, and the ones being read now.
@@ -2390,6 +2392,12 @@ impl Preview {
                         dir: s.working_dir.to_string_lossy().into_owned(),
                     })
                 }))
+            } else if &*e.ext == "dwg" && !in_archive {
+                Some(cx.background_spawn(async move {
+                    use rf_win::thumbs::{Kind, get_image};
+                    let none = rf_win::design::preview(&p).is_none() && get_image(&p, 96, Kind::ThumbnailOnly).is_err();
+                    none.then(|| Extra::Note(t!("Bu çizimin içinde kayıtlı bir önizleme resmi yok")))
+                }))
             } else {
                 None
             };
@@ -2915,6 +2923,7 @@ fn render_extra_sized(
                 .children(rows)
                 .into_any_element()
         }
+        Extra::Note(text) => div().w_full().text_xs().text_color(p.text_secondary).child(*text).into_any_element(),
         Extra::Shortcut { target, args, dir } => v_flex()
             .w_full()
             .gap_1p5()
@@ -3681,7 +3690,7 @@ mod tests {
     /// A G-code file without a picture keeps the preview it had; a CorelDRAW drawing its saved picture.
     #[test]
     fn a_handler_goes_before_the_saved_picture_only_for_some_types() {
-        assert!(["ai", "eps", "gcode", "gco", "bgcode"].into_iter().all(super::handler_before_saved_picture));
+        assert!(["ai", "eps", "dwg", "gcode", "gco", "bgcode"].into_iter().all(super::handler_before_saved_picture));
         assert!(!["cdr", "kra", "pdn", "sketch"].into_iter().any(super::handler_before_saved_picture));
     }
 

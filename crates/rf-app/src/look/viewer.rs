@@ -311,6 +311,10 @@ mod tests {
         assert_eq!(pick(&probe("afis.cdr", b"PK\x03\x04\x14\0\0\x08")).name(), "image");
         assert_eq!(pick(&probe("logo.ai", b"%PDF-1.6\n%")).name(), "pdf");
         assert_eq!(pick(&probe("logo.eps", b"\xC5\xD0\xD3\xC6\x20\0\0\0")).name(), "image");
+        // a DWG by its picture, a DXF drawn; a text file only named like one is still text
+        assert_eq!(pick(&probe("plan.dwg", b"AC1032\0\0")).name(), "image");
+        assert_eq!(pick(&probe("plan.dxf", b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n")).name(), "image");
+        assert_eq!(pick(&probe("notes.dxf", b"nothing drawn here\n")).name(), "text");
         // a macOS "._" sidecar named like a design is not one
         assert_eq!(pick(&probe("._afis.cdr", b"\0\x05\x16\x07\0\x02\0\0")).name(), "hex");
     }

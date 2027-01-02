@@ -1336,6 +1336,13 @@ fn decode_full_with_orientation(
             return Ok(d);
         }
     }
+    // (a DWG has a picture saved in it or nothing we can show: a CAD program on the PC may still draw one)
+    if ext == "dwg" {
+        let picture = crate::thumbs::get_image(path, max_side.min(1024), crate::thumbs::Kind::ThumbnailOnly);
+        let t = picture.map_err(|_| anyhow!(crate::tr::tr("Bu çizimin içinde kayıtlı bir önizleme resmi yok")))?;
+        let (width, height) = (t.width, t.height);
+        return Ok(Decoded { source: DecodedSource::ShellThumbnail, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height });
+    }
     // (before reading the file: a PSB can be multi-GB on NAS;
     // stream header/merged rows for .psb while keeping ordinary .psd files on the full-resolution path below)
     if ext == "psb" {
