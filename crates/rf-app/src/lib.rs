@@ -38,6 +38,7 @@ mod convert_video_helper;
 mod cursor_blur;
 mod convert_documents;
 mod aliases;
+pub mod address_history;
 mod app_icon;
 mod background;
 mod background_picture;

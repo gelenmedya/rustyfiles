@@ -1014,6 +1014,21 @@ fn session_text_width(
 /// How long after the last letter the search box starts on the subfolders.
 const LIVE_SEARCH_WAIT_MS: u64 = 350;
 
+#[derive(Clone, Debug)]
+enum AddrSuggest {
+    Path(PathBuf),
+    History(String),
+}
+
+impl AddrSuggest {
+    fn display_text(&self) -> String {
+        match self {
+            AddrSuggest::Path(p) => p.to_string_lossy().into_owned(),
+            AddrSuggest::History(s) => s.clone(),
+        }
+    }
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
@@ -1094,8 +1109,8 @@ pub struct Workspace {
     /// This frame's strip gave the selected tab its lens / the "+" button its lens. A frame that ends without a claim takes the lens out.
     tab_lens_claimed: bool,
     plus_lens_claimed: bool,
-    /// Address-bar folder completions for the typed text, and the highlighted one.
-    addr_suggest: Vec<PathBuf>,
+    /// Address-bar folder completions and history entries for the typed text, and the highlighted one.
+    addr_suggest: Vec<AddrSuggest>,
     addr_sel: Option<usize>,
     _addr_task: Option<Task<()>>,
     search: Entity<InputState>,
@@ -3699,12 +3714,13 @@ impl Workspace {
         }));
         subs.push(cx.subscribe_in(&address, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
-                let from_completion = this.addr_sel.and_then(|i| this.addr_suggest.get(i)).is_some();
-                let text = match this.addr_sel.and_then(|i| this.addr_suggest.get(i)) {
-                    Some(p) => p.to_string_lossy().into_owned(),
-                    None => input.read(cx).value().to_string(),
+                let (text, from_completion) = match this.addr_sel.and_then(|i| this.addr_suggest.get(i)) {
+                    Some(AddrSuggest::Path(p)) => (p.to_string_lossy().into_owned(), true),
+                    Some(AddrSuggest::History(s)) => (s.clone(), false),
+                    None => (input.read(cx).value().to_string(), false),
                 };
                 this.finish_address_edit();
+                crate::address_history::record(&text);
                 if address_cmd::is_shell_name(&text) {
                     this.enter_shell_name(text.trim().to_string(), window, cx);
                     return;
@@ -7485,20 +7501,26 @@ impl Workspace {
         self._addr_task = None;
     }
 
-    /// Folder completions for the address text, computed off the UI thread (network paths can
-    /// be slow); stale answers are dropped with the task.
+    /// Folder completions and remembered history entries for the address text, computed off the
+    /// UI thread (network paths can be slow); stale answers are dropped with the task.
     fn update_suggestions(&mut self, text: String, cx: &mut Context<Self>) {
         // "@pro": the matching folder aliases
         if text.trim_start().starts_with(crate::aliases::PREFIX) && !text.contains(['\\', '/']) {
             self._addr_task = None;
-            self.addr_suggest = crate::aliases::matches(&text).into_iter().map(|(_, p)| p).take(8).collect();
+            self.addr_suggest = crate::aliases::matches(&text).into_iter().map(|(_, p)| AddrSuggest::Path(p)).take(8).collect();
             self.addr_sel = None;
             cx.notify();
             return;
         }
+        let hist: Vec<AddrSuggest> = crate::address_history::matching(text.trim(), 8)
+            .into_iter()
+            .map(AddrSuggest::History)
+            .collect();
         let expanded = expand_env(text.trim());
         if rf_core::hyperdrive::is_cloud(Path::new(&expanded)) || !rf_win::complete::completable(&expanded) {
-            self.clear_suggestions();
+            self._addr_task = None;
+            self.addr_suggest = hist;
+            self.addr_sel = None;
             cx.notify();
             return;
         }
@@ -7508,7 +7530,21 @@ impl Workspace {
             let list = work.await;
             let _ = this.update(cx, |ws, cx| {
                 if ws.editing_address {
-                    ws.addr_suggest = list;
+                    let mut merged = hist;
+                    for p in list {
+                        if merged.len() >= 8 {
+                            break;
+                        }
+                        let ps = p.to_string_lossy();
+                        let dup = merged.iter().any(|m| match m {
+                            AddrSuggest::History(h) => h.eq_ignore_ascii_case(ps.as_ref()),
+                            AddrSuggest::Path(ep) => ep == &p,
+                        });
+                        if !dup {
+                            merged.push(AddrSuggest::Path(p));
+                        }
+                    }
+                    ws.addr_suggest = merged;
                     ws.addr_sel = None;
                     cx.notify();
                 }
@@ -7529,8 +7565,11 @@ impl Workspace {
             return;
         }
         let pick = self.addr_sel.unwrap_or(0);
-        if let Some(p) = self.addr_suggest.get(pick).cloned() {
-            let text = completed_text(&p);
+        if let Some(item) = self.addr_suggest.get(pick).cloned() {
+            let text = match item {
+                AddrSuggest::Path(p) => completed_text(&p),
+                AddrSuggest::History(s) => s,
+            };
             self.address.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
             self.update_suggestions(text, cx);
         }
@@ -7560,8 +7599,8 @@ impl Workspace {
                 });
                 // the highlighted folder goes into the box too, as in Explorer (issue 2196), so
                 // typing "\" next goes on into it; set_value sends no Change, so the list stays
-                if let Some(p) = self.addr_sel.and_then(|i| self.addr_suggest.get(i)) {
-                    let text = p.to_string_lossy().into_owned();
+                if let Some(item) = self.addr_sel.and_then(|i| self.addr_suggest.get(i)) {
+                    let text = item.display_text();
                     self.address.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
                 cx.stop_propagation();
@@ -7721,38 +7760,80 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .shadow_lg();
-        for (i, path) in self.addr_suggest.iter().enumerate() {
+        for (i, item) in self.addr_suggest.iter().enumerate() {
             let sel = self.addr_sel == Some(i);
-            let target = path.clone();
-            list = list.child(
-                h_flex()
-                    .id(("addr-sug", i))
-                    .mx_1()
-                    .px_2()
-                    .h(px(28.))
-                    .gap_2()
-                    .items_center()
-                    .rounded(theme::RADIUS_SM)
-                    .text_sm()
-                    .when(sel, |d| d.bg(p.selection))
-                    .hover(|s| s.bg(p.hover))
-                    .cursor_pointer()
-                    .child(Icon::new(L::Folder).size(icon::SM).text_color(p.accent))
-                    .children(alias_mode.then(|| crate::aliases::name_of(path)).flatten().map(|n| {
-                        div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(format!("@{n}"))
-                    }))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(crate::rtl::display_path(&path.to_string_lossy())))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.finish_address_edit();
-                            this.navigate(Location::Path(target.clone()), window, cx);
-                            this.focus_active(window, cx);
-                            cx.notify();
-                        }),
-                    ),
-            );
+            let row = match item {
+                AddrSuggest::Path(path) => {
+                    let target = path.clone();
+                    h_flex()
+                        .id(("addr-sug", i))
+                        .mx_1()
+                        .px_2()
+                        .h(px(28.))
+                        .gap_2()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .text_sm()
+                        .when(sel, |d| d.bg(p.selection))
+                        .hover(|s| s.bg(p.hover))
+                        .cursor_pointer()
+                        .child(Icon::new(L::Folder).size(icon::SM).text_color(p.accent))
+                        .children(alias_mode.then(|| crate::aliases::name_of(path)).flatten().map(|n| {
+                            div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(format!("@{n}"))
+                        }))
+                        .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(crate::rtl::display_path(&path.to_string_lossy())))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.finish_address_edit();
+                                this.navigate(Location::Path(target.clone()), window, cx);
+                                this.focus_active(window, cx);
+                                cx.notify();
+                            }),
+                        )
+                }
+                AddrSuggest::History(entry) => {
+                    let chosen = entry.clone();
+                    h_flex()
+                        .id(("addr-sug", i))
+                        .mx_1()
+                        .px_2()
+                        .h(px(28.))
+                        .gap_2()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .text_sm()
+                        .when(sel, |d| d.bg(p.selection))
+                        .hover(|s| s.bg(p.hover))
+                        .cursor_pointer()
+                        .child(Icon::new(L::Clock).size(icon::SM).text_color(p.text_secondary))
+                        .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(entry.clone()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let trimmed = chosen.trim();
+                                if address_cmd::is_shell_name(trimmed) {
+                                    this.finish_address_edit();
+                                    this.enter_shell_name(trimmed.to_string(), window, cx);
+                                } else {
+                                    let expanded = expand_env(trimmed);
+                                    if Path::new(&expanded).is_dir() {
+                                        this.finish_address_edit();
+                                        this.navigate(Location::Path(PathBuf::from(expanded)), window, cx);
+                                        this.focus_active(window, cx);
+                                    } else {
+                                        this.address.update(cx, |s, cx| s.set_value(chosen.clone(), window, cx));
+                                        this.clear_suggestions();
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                }
+            };
+            list = list.child(row);
         }
         Some(deferred(list).with_priority(2).into_any_element())
     }
