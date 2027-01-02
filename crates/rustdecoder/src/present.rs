@@ -338,8 +338,9 @@ pub struct Converter {
     gpu_samples: u64,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     deinterlace: bool,
-    /// The last thumbnail's textures, kept for the next one of the same size (see `thumbnail`).
-    thumb: Option<ThumbTextures>,
+    /// The last few thumbnail sizes' textures, least recent first, kept for the next thumbnail of
+    /// one of those sizes: a folder of mixed-aspect videos otherwise recreates them per thumbnail.
+    thumb: Vec<ThumbTextures>,
 }
 
 /// What a thumbnail of one size is made in: the converted picture with its mipmaps, and the staging copy of the last level.
@@ -407,7 +408,7 @@ impl Converter {
                 gpu_samples: 0,
                 staging: None,
                 deinterlace: false,
-                thumb: None,
+                thumb: Vec::new(),
             })
         }
     }
@@ -659,10 +660,22 @@ impl Converter {
         }
         let (bw, bh) = (tw << levels, th << levels);
         unsafe {
-            if self.thumb.as_ref().is_none_or(|t| t.size != (tw, th, levels)) {
-                self.thumb = Some(self.thumb_textures(tw, th, levels)?);
-            }
-            let t = self.thumb.as_ref().unwrap();
+            let at = match self.thumb.iter().position(|t| t.size == (tw, th, levels)) {
+                Some(i) => {
+                    let t = self.thumb.remove(i);
+                    self.thumb.push(t);
+                    self.thumb.len() - 1
+                }
+                None => {
+                    let t = self.thumb_textures(tw, th, levels)?;
+                    self.thumb.push(t);
+                    if self.thumb.len() > 4 {
+                        self.thumb.remove(0);
+                    }
+                    self.thumb.len() - 1
+                }
+            };
+            let t = &self.thumb[at];
             let (target, srv, staging) = (Target { texture: t.target.texture.clone(), rtv: t.target.rtv.clone(), width: bw, height: bh }, t.srv.clone(), t.staging.clone());
             self.convert(src, params, &target)?;
             if let Some(srv) = &srv {
