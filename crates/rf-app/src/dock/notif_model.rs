@@ -42,10 +42,20 @@ pub const LEAVE_SLIDE: f32 = 72.0;
 /// Must stay above `POLL_EVERY` (2 s) plus debounced removal read and WinRT latency so items do not snap back (issue 5158).
 pub const LEAVE_HOLD_MS: u32 = 4000;
 
-/// Whether a leaving notification has finished its slide-out animation and should be collapsed out of the list
-/// instead of occupying an empty invisible row while waiting for Windows to confirm removal (issue 5158).
-pub fn is_hidden_leaving(since_ms: i64) -> bool {
-    since_ms >= i64::from(LEAVE_MS)
+/// The room of the notifications that left is given up this long after the last of them began to go, ms: it is nearly out of sight then.
+pub const ROOM_AFTER_MS: u32 = 160;
+
+/// How much of its room (its height and the gap under it) a notification that left still takes, `ms` after the panel's glass began to
+/// go to its new size (`None`: not yet, all of it). It runs on the glass's own spring, so that the notifications under it stand still
+/// on the screen while the panel's top comes down to them; like the glass it goes a little past its end (below 0).
+pub fn room_left(ms: Option<f32>) -> f32 {
+    let Some(ms) = ms else { return 1.0 };
+    if ms >= room_settle_ms() { 0.0 } else { rf_win::dock::grow::resize_left(ms) }
+}
+
+/// How long the room takes to close, ms.
+pub fn room_settle_ms() -> f32 {
+    rf_win::dock::grow::resize_settle_ms()
 }
 
 /// Keeps existing app group order steady across removals (issue 5158): groups with newly arrived notifications
@@ -324,11 +334,19 @@ mod tests {
         let after_arrive = vec![toast(1, "discord", 300), toast(3, "grok", 100), toast(4, "outlook", 200), toast(5, "outlook", 400)];
         let moved = keep_group_order(&prev_keys, &prev_ids, &after_arrive, group(&after_arrive));
         assert_eq!(moved.iter().map(|g| g.app_id.as_str()).collect::<Vec<_>>(), ["outlook", "discord", "grok"]);
+    }
 
-        // Slide-out completion hides the row from layout.
-        assert!(!is_hidden_leaving(0));
-        assert!(!is_hidden_leaving(i64::from(LEAVE_MS) - 1));
-        assert!(is_hidden_leaving(i64::from(LEAVE_MS)));
+    #[test]
+    fn the_room_of_a_notification_that_left_closes_without_a_jump() {
+        use super::room_left;
+        assert_eq!((room_left(None), room_left(Some(0.0))), (1.0, 1.0), "it has all of its room until the glass moves");
+        let mut last = 1.0;
+        for ms in 0..2_000 {
+            let left = room_left(Some(ms as f32));
+            assert!((left - last).abs() < 0.02, "at {ms}: {last} to {left}");
+            last = left;
+        }
+        assert_eq!(last, 0.0);
         assert!(LEAVE_HOLD_MS > 2000);
     }
 }

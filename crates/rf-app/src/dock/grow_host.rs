@@ -327,9 +327,10 @@ fn plain_window_later(hwnd: isize, cx: &mut App) {
     .detach();
 }
 
-/// The window of a panel that took another one's place: it may grow and never shrinks while the panel is open. A smaller window gives
-/// the glass new, empty buffers, and that was a flash at the very end of the movement (the user, 2026-12-30). The room left over is
-/// outside the window's region: nothing is drawn there and a click goes to what lies under it.
+/// The window of a panel that took another one's place, and that of the notifications (which get fewer as they are removed): it may grow
+/// and never shrinks while the panel is open. A smaller window gives the glass new, empty buffers, and that was a flash at the very end
+/// of the movement (the user, 2026-12-30). The room left over is outside the window's region: nothing is drawn there and a click goes to
+/// what lies under it.
 fn hold_window(need: Rect, prev: Rect) -> Rect {
     union(need, prev)
 }
@@ -573,7 +574,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
         let mut resize_for = None;
         let glided = g.glide.is_some();
         let held = |need: Rect, prev: Rect| {
-            if glided {
+            if glided || p.id == super::panel::NOTIFICATIONS {
                 hold_window(need, prev)
             } else if p.id == PanelId::CONTROL_CENTRE {
                 Rect::new(need.left, prev.top.min(need.top), need.right, need.bottom)

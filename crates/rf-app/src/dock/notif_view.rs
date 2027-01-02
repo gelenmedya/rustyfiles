@@ -103,12 +103,35 @@ pub struct NotifView {
     /// so an older fallback timer cannot clear a re-dismissed id (issue 5158).
     leaving: Vec<(u32, Instant, u64)>,
     leave_gen: u64,
+    /// The leavings (by their token) whose room is being given up, and since when: from the moment the glass goes to its new size.
+    closing_up: Vec<(u64, Instant)>,
+    /// A reading that came while notifications were on their way out: it is shown when they have gone (it would cut them off).
+    waiting: Option<Snapshot>,
+    /// The panel's glass goes to a new size on a spring (it grew out of its island), and not at once.
+    on_spring: bool,
+    /// How tall each notification was when it was last drawn whole (logical px): its text decides that.
+    heights: Rc<RefCell<HashMap<u32, f32>>>,
     /// Windows' banners are off ("Do not disturb"), read when the panel opens and after each press of the mute button.
     muted: bool,
     /// Bumped on every open, hide and toggle so a stale background COM read cannot overwrite a newer state.
     mute_gen: u64,
     /// True while a `toggle_mute` COM call is in flight on the background executor.
     mute_busy: bool,
+}
+
+/// A notification as it is drawn at a moment: its opacity, how far it has slid to the side, how much of its room it still takes
+/// (`notif_model::room_left`), and whether it is not drawn any more.
+struct Leave {
+    alpha: f32,
+    slide: f32,
+    room: f32,
+    gone: bool,
+}
+
+/// The margin under a row of height `h` that has `room` of its place left: the gap under it closes too, and past the end (the
+/// spring's swing, below 0) what is under it goes that far beyond.
+fn under_room(h: f32, room: f32) -> f32 {
+    notif_model::GAP * (room - 1.0) + h * room.min(0.0)
 }
 
 /// What is removed when a leaving has been shown.
@@ -144,6 +167,10 @@ impl NotifView {
             reported: 0.0,
             leaving: Vec::new(),
             leave_gen: 0,
+            closing_up: Vec::new(),
+            waiting: None,
+            on_spring: false,
+            heights: Rc::default(),
             muted: false,
             mute_gen: 0,
             mute_busy: false,
@@ -161,7 +188,14 @@ impl NotifView {
             None => Content::Loading { items: notif_state::last_count(cx) },
             Some(s) if !s.access.may_read() => Content::NoAccess,
             Some(s) if s.toasts.is_empty() => Content::Empty,
-            Some(s) => Content::List { groups: self.groups.len(), items: s.toasts.len() },
+            // (the glass goes to the size without those that leave while their room closes)
+            Some(s) => {
+                let stays = |id: u32| !self.leaving.iter().any(|(l, _, g)| *l == id && self.closing_up.iter().any(|(c, _)| c == g));
+                match s.toasts.iter().filter(|t| stays(t.id)).count() {
+                    0 => Content::Empty,
+                    items => Content::List { groups: self.groups.iter().filter(|g| g.items.iter().any(|&i| stays(s.toasts[i].id))).count(), items },
+                }
+            }
         }
     }
 
@@ -269,6 +303,9 @@ impl NotifView {
         self.order = Vec::new();
         self.cursor = None;
         self.leaving.clear();
+        self.closing_up.clear();
+        self.waiting = None;
+        self.heights.borrow_mut().clear();
         self.mute_busy = false;
         self.mute_gen = self.mute_gen.wrapping_add(1);
         // keep only active groups' icons at the current scale (capped) and retire evicted pictures from GPUI's atlas
@@ -307,6 +344,15 @@ impl NotifView {
         if !self.shown {
             return;
         }
+        // (Windows has often removed them before they are out of sight: the list without them would cut their motion off, and the
+        // ones under them would jump)
+        let at = Instant::now();
+        if self.leaving.iter().any(|&(id, ..)| !self.leave_state(id, at).gone) {
+            notif_state::told_by_panel(snap.access, snap.toasts.len(), cx);
+            self.waiting = Some(snap);
+            return;
+        }
+        self.waiting = None;
         let same = self.snapshot.as_ref().is_some_and(|old| old.access == snap.access && old.remove_refused == snap.remove_refused && toasts::diff(&old.toasts, &snap.toasts).is_empty());
         if same {
             return;
@@ -324,6 +370,8 @@ impl NotifView {
         notif_state::told_by_panel(snap.access, snap.toasts.len(), cx);
         // (a notification that left and is no longer listed is done with)
         self.leaving.retain(|(id, _, _)| snap.toasts.iter().any(|t| t.id == *id));
+        self.closing_up.retain(|(g, _)| self.leaving.iter().any(|(_, _, l)| l == g));
+        self.heights.borrow_mut().retain(|id, _| snap.toasts.iter().any(|t| t.id == *id));
         self.groups = std::rc::Rc::new(groups);
         self.order = order;
         self.snapshot = Some(snap);
@@ -455,16 +503,38 @@ impl NotifView {
         for (i, id) in ids.iter().enumerate() {
             self.leaving.push((*id, now + Duration::from_millis(u64::from(notif_model::leave_delay(i, n))), leave_gen));
         }
+        // (the keyboard goes on to a notification that stays)
+        let stay = self.staying();
+        self.cursor = toasts::keep_cursor(&self.order, self.cursor, &stay);
         // Start Windows removal immediately alongside the animation instead of waiting behind it.
         ask(self);
-        let hold = Duration::from_millis(u64::from(notif_model::leave_total(n) + notif_model::LEAVE_HOLD_MS));
+        let room = Duration::from_millis(u64::from(notif_model::leave_delay(n - 1, n) + notif_model::ROOM_AFTER_MS));
+        let settled = Duration::from_millis(notif_model::room_settle_ms() as u64 + 1);
+        let hold = Duration::from_millis(u64::from(notif_model::leave_total(n) + notif_model::LEAVE_HOLD_MS)).saturating_sub(room + settled);
         cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(room).await;
+            // the glass goes to its new size, and the room they had closes with it
+            let _ = this.update(cx, |me, cx| {
+                if me.leaving.iter().any(|(_, _, g)| *g == leave_gen) {
+                    me.closing_up.push((leave_gen, Instant::now()));
+                    me.refit(cx);
+                    cx.notify();
+                }
+            });
+            cx.background_executor().timer(settled).await;
+            let _ = this.update(cx, |me, cx| {
+                if let Some(snap) = me.waiting.take() {
+                    me.apply(snap, cx);
+                }
+            });
             cx.background_executor().timer(hold).await;
             // (still listed: it was not removed, so it is shown again)
             let _ = this.update(cx, |me, cx| {
                 let before = me.leaving.len();
                 me.leaving.retain(|(id, _, g)| !(*g == leave_gen && ids.contains(id)));
+                me.closing_up.retain(|(g, _)| *g != leave_gen);
                 if me.leaving.len() != before {
+                    me.refit(cx);
                     cx.notify();
                 }
             });
@@ -473,13 +543,20 @@ impl NotifView {
         cx.notify();
     }
 
-    /// How a notification is drawn at this moment: its opacity, horizontal slide, whether its leaving is still moving,
-    /// and whether it has finished leaving and should collapse out of layout.
-    fn leave_state(&self, id: u32, now: Instant) -> (f32, f32, bool, bool) {
-        let Some((_, start, _)) = self.leaving.iter().find(|(l, _, _)| *l == id) else { return (1.0, 0.0, false, false) };
+    /// The notifications that are not on their way out, in the order they are drawn.
+    fn staying(&self) -> Vec<u32> {
+        self.order.iter().copied().filter(|id| !self.is_leaving(*id)).collect()
+    }
+
+    /// How a notification is drawn at this moment.
+    fn leave_state(&self, id: u32, now: Instant) -> Leave {
+        let Some((_, start, leave_gen)) = self.leaving.iter().find(|(l, _, _)| *l == id) else { return Leave { alpha: 1.0, slide: 0.0, room: 1.0, gone: false } };
         let since = if now >= *start { now.duration_since(*start).as_millis() as i64 } else { -(start.duration_since(now).as_millis() as i64) };
         let (alpha, slide) = notif_model::leave_frame(since);
-        (alpha, slide, since < i64::from(notif_model::LEAVE_MS), notif_model::is_hidden_leaving(since))
+        let closing = self.closing_up.iter().find(|(g, _)| g == leave_gen).map(|(_, t)| now.saturating_duration_since(*t).as_secs_f32() * 1000.0);
+        // (a panel whose window takes its new size at once gives the room up at once too)
+        let closing = closing.map(|ms| if self.on_spring { ms } else { f32::MAX });
+        Leave { alpha, slide, room: notif_model::room_left(closing), gone: closing.is_some_and(|ms| ms >= notif_model::room_settle_ms()) }
     }
 
     fn open_privacy(&mut self, cx: &mut Context<Self>) {
@@ -492,7 +569,7 @@ impl NotifView {
     }
 
     fn move_cursor(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(next) = notif_model::step_cursor(&self.order, self.cursor, down) else { return };
+        let Some(next) = notif_model::step_cursor(&self.staying(), self.cursor, down) else { return };
         self.cursor = Some(next);
         if let Some(s) = &self.snapshot
             && let Some(child) = notif_model::child_index(&self.groups, &s.toasts, next)
@@ -567,8 +644,8 @@ impl NotifView {
             }));
         let body = toasts::body_lines(&t.body);
         let item_label = if t.title.trim().is_empty() { body.clone() } else { t.title.clone() };
-        let (alpha, slide, _, _) = self.leave_state(id, Instant::now());
-        rf_ui::a11y::list_item(h_flex().id(("notif", id as usize)), item_label, selected)
+        let Leave { alpha, slide, room, .. } = self.leave_state(id, Instant::now());
+        let row = rf_ui::a11y::list_item(h_flex().id(("notif", id as usize)), item_label, selected)
             .group("notif-row")
             .w_full()
             .flex_shrink_0()
@@ -600,8 +677,15 @@ impl NotifView {
                     .when(!body.is_empty(), |d| d.child(div().w_full().line_clamp(3).text_ellipsis().text_xs().text_color(secondary).child(body))),
             )
             .when(removable, |d| d.child(div().flex_shrink_0().opacity(if selected { 1.0 } else { 0.0 }).group_hover("notif-row", |s| s.opacity(1.0)).child(x)))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_app(id, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_app(id, cx)));
+        let heights = self.heights.clone();
+        let tall = heights.borrow().get(&id).copied().filter(|_| room != 1.0);
+        let row = div().relative().w_full().flex_shrink_0().child(row);
+        match tall {
+            // on its way out: its room closes, and the ones under it come up with it
+            Some(h) => row.h(px(h * room.max(0.0))).mb(px(under_room(h, room))).overflow_hidden().into_any_element(),
+            None => row.child(canvas(move |b, _, _| heights.borrow_mut().insert(id, f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0()).into_any_element(),
+        }
     }
 
     fn render_list(&mut self, snap: &Snapshot, removable: bool, look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
@@ -611,7 +695,7 @@ impl NotifView {
         let mut column = v_flex().id("notif-list").w_full().flex_1().min_h_0().gap(px(notif_model::GAP)).overflow_y_scroll().track_scroll(&self.scroll);
         let at = Instant::now();
         for (gi, g) in groups.iter().enumerate() {
-            let visible_items: Vec<usize> = g.items.iter().copied().filter(|&i| !self.leave_state(snap.toasts[i].id, at).3).collect();
+            let visible_items: Vec<usize> = g.items.iter().copied().filter(|&i| !self.leave_state(snap.toasts[i].id, at).gone).collect();
             if visible_items.is_empty() {
                 continue;
             }
@@ -619,7 +703,7 @@ impl NotifView {
             let picture = self.picture(&g.app_id, &name, look, cx);
             let group_ids: Vec<u32> = g.items.iter().map(|&i| snap.toasts[i].id).collect();
             // (a program's heading goes with the last of its notifications)
-            let heading = visible_items.iter().map(|&i| self.leave_state(snap.toasts[i].id, at).0).fold(0.0f32, f32::max);
+            let (heading, room) = visible_items.iter().map(|&i| self.leave_state(snap.toasts[i].id, at)).fold((0.0f32, f32::MIN), |(a, r), l| (a.max(l.alpha), r.max(l.room)));
             let group_x = panel_parts::round_button(("notif-group-x", gi), L::X, X_SIZE, look, None, Some(t!("Bu uygulamanın bildirimlerini temizle")), true)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -630,8 +714,9 @@ impl NotifView {
                 h_flex()
                     .id(("notif-group", gi))
                     .group("notif-group-head")
-                    .h(px(GROUP_H))
+                    .h(px(GROUP_H * room.max(0.0)))
                     .flex_shrink_0()
+                    .when(room != 1.0, |d| d.mb(px(under_room(GROUP_H, room))).overflow_hidden())
                     .when(heading < 1.0, |d| d.opacity(heading))
                     .px(px(6.))
                     .gap(px(8.))
@@ -764,7 +849,8 @@ impl Render for NotifView {
             (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
         };
         let now = Instant::now();
-        let leaving = self.leaving.iter().any(|(id, _, _)| self.leave_state(*id, now).2);
+        self.on_spring = grown.is_some();
+        let leaving = self.leaving.iter().any(|(id, _, _)| !self.leave_state(*id, now).gone);
         if !frame.done || grown.is_some_and(|g| g.moving) || leaving {
             window.request_animation_frame();
         }
@@ -787,7 +873,7 @@ impl Render for NotifView {
                     .into_any_element()
             }
             Some(s) if !s.access.may_read() => self.render_message(&look, words, Some(s.access), cx),
-            Some(s) if s.toasts.is_empty() => self.render_message(&look, words, None, cx),
+            Some(s) if s.toasts.iter().all(|t| self.leave_state(t.id, now).gone) => self.render_message(&look, words, None, cx),
             Some(s) => self.render_list(s, removable, &look, words, cx),
         };
         self.snapshot = snap;

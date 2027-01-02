@@ -400,6 +400,17 @@ fn edges_of(r: Rect) -> [f32; 4] {
     [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]
 }
 
+/// How much of a change of size is left `ms` after it began (1 at its start, 0 at its end, a little past it on the way): for what moves
+/// inside the panel together with its glass.
+pub fn resize_left(ms: f32) -> f32 {
+    Resize::spring().at(1.0, 0.0, ms).0
+}
+
+/// When [`resize_left`] has come to rest (a thousandth of the way).
+pub fn resize_settle_ms() -> f32 {
+    Resize::spring().settle_ms(1.0, 0.0, 0.001)
+}
+
 impl Resize {
     fn spring() -> super::spring::Spring {
         super::spring::Spring::new(RESIZE_MS, RESIZE_BOUNCE)
