@@ -835,7 +835,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { nameColumnFits(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2972,6 +2972,46 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { wait(tries - 1) } }
         }
         wait(60)
+    }
+
+    /// A double click on the edge after Name: the longest name is whole, with little room after it.
+    private static func nameColumnFits(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("name-fits"), fm = FileManager.default, grouped = withoutGroups()
+        let d = UserDefaults.standard, widths = d.object(forKey: "columnWidths"), boxes = d.object(forKey: "selectionBoxes")
+        d.removeObject(forKey: "columnWidths")
+        for (longest, what) in [("a somewhat longer name.txt", "short names"), (String(repeating: "Wide name ", count: 6) + ".txt", "a name that was cut")] {
+            for box in [false, true] {
+                d.set(box, forKey: "selectionBoxes")
+                try? fm.removeItem(at: dir)
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                for f in ["a.txt", longest] { fm.createFile(atPath: dir.appendingPathComponent(f).path, contents: Data()) }
+                let (list, window) = dropList(dir, .details)
+                let name = list.table.tableColumns[0]
+                /// The empty room between the longest name and the end of its column; negative: it is cut.
+                func gap() -> CGFloat {
+                    list.card.layoutSubtreeIfNeeded()
+                    guard let row = list.folder?.rowOf(name: longest), let field = list.nameField(Int(row), make: true), let cell = field.superview else { return -1 }
+                    cell.layoutSubtreeIfNeeded()
+                    let cut = field.frame.width - field.intrinsicContentSize.width
+                    return cut < 0 ? cut : cell.bounds.width - field.frame.minX - field.intrinsicContentSize.width
+                }
+                func doubleClick() {
+                    let h = list.header, at = h.convert(NSPoint(x: name.width, y: 10), to: nil)
+                    if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1) { h.mouseDown(with: e) }
+                }
+                let was = name.width, before = gap()
+                doubleClick()
+                let after = gap()
+                check(after >= 0 && after <= 16, "\(what), boxes \(box): a double click on Name's edge fits it (room \(Int(before)), then \(Int(after)))")
+                doubleClick()
+                check(abs(name.width - was) < 1, "\(what), boxes \(box): a second one gives Name the rest of the width again (\(Int(was)), then \(Int(name.width)))")
+                window.orderOut(nil)
+            }
+        }
+        d.set(widths, forKey: "columnWidths")
+        d.set(boxes, forKey: "selectionBoxes")
+        grouped()
+        done()
     }
 
     /// The rows change while a name is being edited: the file now in that row got the name.

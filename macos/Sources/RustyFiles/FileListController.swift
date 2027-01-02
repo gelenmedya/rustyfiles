@@ -286,6 +286,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             ColumnWidths.set(col, nil)
             self?.applyColumnWidths()
         }
+        header.onFitName = { [weak self] in self?.fitNameColumn() }
 
         message.alignment = .center
         message.font = Metrics.textSm
@@ -637,6 +638,31 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         if abs(table.frame.width - avail) > 0.5 { table.setFrameSize(NSSize(width: max(avail, table.tableColumns.reduce(0) { $0 + $1.width }), height: table.frame.height)) }
         header.needsDisplay = true
+    }
+
+    /// The width that shows the longest name whole (of the first 20,000 rows, as `measure`).
+    private func longestName() -> CGFloat {
+        guard let folder else { return 0 }
+        let dots = !AppSettings.showsColumn(.tags), box = AppSettings.selectionBoxes
+        var widest: CGFloat = 0
+        for r in 0..<min(folder.count(), 20_000) where !foldedRows.contains(Int(r)) {
+            guard let item = folder.item(row: r) else { continue }
+            let tags = dots ? (tagsByName[item.name] ?? []).filter { TagStore.color(of: $0) != nil }.count : 0
+            widest = max(widest, NameCellView.width(name: Draw.textWidth(display.name(item), font: Metrics.textSm), dots: tags, box: box))
+        }
+        return widest
+    }
+
+    /// Name fitted to its longest name. The column beside it gives or takes the difference, as when their divider is dragged;
+    /// with Name fitted already that column goes back to its own width, and Name to all that is left.
+    func fitNameColumn() {
+        let shown = table.tableColumns.filter { !$0.isHidden }
+        guard shown.count > 1, let beside = ListColumn(rawValue: shown[1].identifier.rawValue) else { return }
+        let name = shown[0], trail = shown.count == 2 ? geometry.trail : 0
+        let both = name.width + shown[1].width - trail
+        let width = min(max(longestName(), name.minWidth), both - shown[1].minWidth)
+        ColumnWidths.set(beside, abs(name.width - width) < 1 ? nil : both - width)
+        applyColumnWidths()
     }
 
     @objc private func columnsChanged() {

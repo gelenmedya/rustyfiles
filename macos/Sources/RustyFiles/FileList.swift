@@ -256,6 +256,8 @@ final class ListHeaderView: HoverView {
     var onResize: (([(ListColumn, CGFloat)]) -> Void)?
     /// A double click on a column's edge: it is automatic again.
     var onResetWidth: ((ListColumn) -> Void)?
+    /// A double click on the edge after Name: Name takes the width of its longest name.
+    var onFitName: (() -> Void)?
 
     private var resizing: (left: Int, right: Int, startX: CGFloat, leftStart: CGFloat, rightStart: CGFloat)?
 
@@ -327,9 +329,8 @@ final class ListHeaderView: HoverView {
         let pt = convert(event.locationInWindow, from: nil)
         if let i = handle(at: pt), let table, i > 0, i < table.tableColumns.count {
             if event.clickCount == 2 {
-                // Double-clicking a divider resets the column to its left (or right when Name is on the left).
-                let target = i > 1 ? columns[i - 1].0 : columns[i].0
-                onResetWidth?(target)
+                // Double-clicking a divider resets the column to its left; Name is fitted to its longest name.
+                if i > 1 { onResetWidth?(columns[i - 1].0) } else { onFitName?() }
                 return
             }
             resizing = (i - 1, i, event.locationInWindow.x, table.tableColumns[i - 1].width, table.tableColumns[i].width)
@@ -462,6 +463,12 @@ final class NameCellView: NSTableCellView {
     /// The colours of the file's tags, drawn after the name.
     var tagDots: [NSColor] = [] { didSet { needsLayout = true; needsDisplay = true } }
     private static let dot: CGFloat = 8, dotGap: CGFloat = 2
+    private static func room(dots: Int) -> CGFloat { dots == 0 ? 0 : 4 + CGFloat(dots) * (dot + dotGap) }
+    /// The width of a cell of the details that shows a name this wide whole, with its tags' dots (see `layout`).
+    static func width(name: CGFloat, dots: Int, box: Bool) -> CGFloat {
+        // (the field pads its text by 2 at both ends)
+        ListGeometry.lead + 8 + (box ? 24 : 0) + 16 + 8 + ceil(name) + 4 + 8 + room(dots: dots)
+    }
     /// The file this cell shows now: a thumbnail that arrives late is for it or it is dropped.
     var thumbPath = ""
 
@@ -525,7 +532,7 @@ final class NameCellView: NSTableCellView {
         boxRect = showsBox ? NSRect(x: lead - 2, y: base + (rowH - 16) / 2 - 2, width: 20, height: 20) : .zero
         imageView?.frame = NSRect(x: lead + boxW, y: base + (rowH - 16) / 2, width: 16, height: 16)
         let x = lead + boxW + 16 + 8
-        let dots = tagDots.isEmpty ? 0 : 4 + CGFloat(tagDots.count) * (Self.dot + Self.dotGap)
+        let dots = Self.room(dots: tagDots.count)
         if dots > 0 { needsDisplay = true }
         // (renaming: the field's frame needs more room than the text alone)
         let h = textHeight.map { textField?.isEditable == true ? max(20, min($0 + 5, rowH)) : $0 } ?? 20
