@@ -1,6 +1,6 @@
 //! File tags (Files' "Tags"): colored labels assigned to paths, persisted as JSON.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -78,8 +78,11 @@ impl TagStore {
 
     /// Creates a tag; returns its id.
     pub fn add(&mut self, name: &str, color: u32) -> u32 {
-        let id = self.next_id.max(self.defs.iter().map(|d| d.id + 1).max().unwrap_or(1));
-        self.next_id = id + 1;
+        let mut id = self.next_id.max(self.defs.iter().map(|d| d.id.saturating_add(1)).max().unwrap_or(1));
+        if self.defs.iter().any(|d| d.id == id) {
+            id = (1..).find(|i| self.defs.iter().all(|d| d.id != *i)).unwrap_or(1);
+        }
+        self.next_id = id.saturating_add(1);
         self.defs.push(TagDef { id, name: name.trim().to_string(), color });
         id
     }
@@ -165,9 +168,24 @@ impl TagStore {
 
     /// Adds `id` to all paths, or removes it from all when every path already has it.
     pub fn toggle(&mut self, paths: &[PathBuf], id: u32) {
-        let all = !paths.is_empty() && paths.iter().all(|p| self.has(p, id));
-        for p in paths {
-            let k = key(p);
+        // The keys are worked out while asking whether every path has the tag, and kept for the change below: asking and then
+        // changing each made the key again, so a large selection paid the path normalisation twice. The asking still stops at the
+        // first path without the tag, and the rest are worked out in the change pass.
+        let mut keys = Vec::new();
+        let mut all = !paths.is_empty();
+        if all {
+            for p in paths {
+                let k = key(p);
+                let has = self.items.get(&k).is_some_and(|v| v.tags.contains(&id));
+                keys.push(k);
+                if !has {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        for (p, k) in paths.iter().zip(keys.into_iter().map(Some).chain(std::iter::repeat_with(|| None))) {
+            let k = k.unwrap_or_else(|| key(p));
             let v = self.items.entry(k.clone()).or_insert_with(|| Tagged { path: p.clone(), tags: Vec::new() });
             if all {
                 v.tags.retain(|t| *t != id);
@@ -347,15 +365,18 @@ impl TagStore {
                 "tags file could not be read; refusing to overwrite",
             ));
         }
-        static LOCK: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
-        let mut n = LOCK.lock();
-        *n += 1;
+        // serialising and making the folder happen before the lock: a second save waits
+        // only for the write and rename, not for this store to be turned into JSON
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), *n));
         // never replace the real file with an empty one if serialization fails
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        static LOCK: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), n));
+        let _guard = LOCK.lock();
         crate::write_flushed(&tmp, bytes)?;
         if current() {
             std::fs::rename(tmp, path)
@@ -389,11 +410,6 @@ fn extend_keys_at_or_under<'a>(items: &'a BTreeMap<String, Tagged>, root: &str, 
     keys.extend(items.range(under.clone()..).take_while(|(k, _)| k.starts_with(&under)).map(|(k, _)| k));
 }
 
-/// Whether the key `k` is the key `root` or lies under it (both as [`key`] makes them).
-fn is_at_or_under(k: &str, root: &str) -> bool {
-    k == root || k.strip_prefix(root).is_some_and(|rest| root.ends_with('\\') || rest.starts_with('\\'))
-}
-
 /// Where tagged items went in a move: for each of `tagged`, its new path as the engine's (source, result) `pairs` tell it; an item
 /// no pair speaks of is left out.
 ///
@@ -408,24 +424,80 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
     }
     let keyed: Vec<(String, &PathBuf, &PathBuf)> = pairs.iter().map(|(src, dst)| (key(src), src, dst)).collect();
     let depth = |p: &Path| p.components().count();
+    // The pairs by their key, so an item is answered by looking its own key and the folders over it up instead of comparing it with
+    // every pair: a move of a large tagged selection is as many pairs as tagged items. Per key, the first pair (an exact hit is the
+    // first pair for the item) and the deepest-spelled one (the nearest folder above the item wins, the first of those).
+    let mut by_key: HashMap<&str, (usize, usize)> = HashMap::with_capacity(keyed.len());
+    for (i, (sk, src, _)) in keyed.iter().enumerate() {
+        let e = by_key.entry(sk.as_str()).or_insert((i, i));
+        if depth(src) > depth(pairs[e.1].0.as_path()) {
+            e.1 = i;
+        }
+    }
+    // For a tagged folder moved file by file, the pairs under it: their keys sorted once, with a smallest-index tree over that order,
+    // so the first pair under the folder in the engine's own order is found without looking at the rest. Built only if one is needed.
+    let mut sorted: Option<(Vec<usize>, Vec<usize>)> = None;
     let mut out = Vec::new();
     for item in tagged {
         let k = key(item);
+        let exact = by_key.get(k.as_str()).map(|e| &pairs[e.0].1);
         let mut above: Option<(&PathBuf, &PathBuf)> = None;
         let mut inside: Option<(&PathBuf, &PathBuf)> = None;
-        let mut exact: Option<&PathBuf> = None;
-        for (sk, src, dst) in keyed.iter().map(|(sk, src, dst)| (sk, *src, *dst)) {
-            if *sk == k {
-                exact = Some(dst);
-                break;
-            }
-            if is_at_or_under(&k, sk) {
-                // (the nearest folder above the item wins)
-                if above.is_none_or(|(s, _)| depth(src) > depth(s)) {
-                    above = Some((src, dst));
+        if exact.is_none() {
+            let mut best: Option<usize> = None;
+            for (i, b) in k.bytes().enumerate() {
+                if b != b'\\' {
+                    continue;
                 }
-            } else if inside.is_none() && is_at_or_under(sk, &k) {
-                inside = Some((src, dst));
+                let over = &k[..i];
+                let root;
+                let mut cands: [&str; 2] = [over, over];
+                if over.ends_with(':') {
+                    root = format!("{over}\\");
+                    cands = [&root, over];
+                }
+                for cand in cands {
+                    if let Some(e) = by_key.get(cand) {
+                        let i = e.1;
+                        if best.is_none_or(|j| depth(&pairs[i].0) > depth(&pairs[j].0) || (depth(&pairs[i].0) == depth(&pairs[j].0) && i < j)) {
+                            best = Some(i);
+                        }
+                    }
+                }
+            }
+            above = best.map(|i| (&pairs[i].0, &pairs[i].1));
+        }
+        if exact.is_none() && above.is_none() {
+            let (order, tree) = sorted.get_or_insert_with(|| {
+                let mut order: Vec<usize> = (0..keyed.len()).collect();
+                order.sort_unstable_by(|&a, &b| keyed[a].0.cmp(&keyed[b].0));
+                let size = order.len().next_power_of_two().max(1);
+                let mut tree = vec![usize::MAX; 2 * size];
+                tree[size..size + order.len()].copy_from_slice(&order);
+                for i in (1..size).rev() {
+                    tree[i] = tree[2 * i].min(tree[2 * i + 1]);
+                }
+                (order, tree)
+            });
+            let below = format!("{}\\", k.trim_end_matches('\\'));
+            let lo = order.partition_point(|&i| keyed[i].0 < below);
+            let hi = order.partition_point(|&i| keyed[i].0 < below || keyed[i].0.starts_with(&below));
+            if lo < hi {
+                let size = tree.len() / 2;
+                let (mut l, mut r, mut first) = (lo + size, hi + size, usize::MAX);
+                while l < r {
+                    if l % 2 == 1 {
+                        first = first.min(tree[l]);
+                        l += 1;
+                    }
+                    if r % 2 == 1 {
+                        r -= 1;
+                        first = first.min(tree[r]);
+                    }
+                    l /= 2;
+                    r /= 2;
+                }
+                inside = Some((&pairs[first].0, &pairs[first].1));
             }
         }
         let to = if let Some(dst) = exact {
@@ -461,6 +533,22 @@ mod tests {
         s.toggle(&[odd.clone(), "/home/a.txt".into()], 1);
         let back: TagStore = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert!(back.has(&odd, 1) && back.has(Path::new("/home/a.txt"), 1));
+    }
+
+    #[test]
+    fn toggling_a_selection_with_a_repeat_and_a_gap() {
+        let p = |s: &str| PathBuf::from(s);
+        let mut t = TagStore::default();
+        // one path twice and one without the tag: the tag goes on all of them, once
+        t.toggle(&[p(r"C:\A\one.txt"), p(r"c:\a\ONE.txt"), p(r"C:\A\two.txt")], 5);
+        assert_eq!(t.tags_of(&p(r"C:\A\one.txt")), &[5]);
+        assert_eq!(t.tags_of(&p(r"C:\A\two.txt")), &[5]);
+        assert_eq!(t.items.len(), 2);
+        // every path has it (the repeat included): the tag comes off and the empty entries go
+        t.toggle(&[p(r"C:\A\one.txt"), p(r"C:\A\two.txt"), p(r"C:\A\one.txt")], 5);
+        assert!(t.items.is_empty());
+        t.toggle(&[], 5);
+        assert!(t.items.is_empty());
     }
 
     #[test]
@@ -535,6 +623,35 @@ mod tests {
         // nothing tagged, or nothing moved: nothing to do
         assert!(moved_to(&[], &pairs).is_empty());
         assert!(moved_to(&[p(r"C:\Elsewhere\z.txt")], &pairs).is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn a_move_keeps_the_first_pair_and_the_nearest_folder() {
+        let p = |s: &str| PathBuf::from(s);
+        let tagged = [p(r"C:\A\Folder"), p(r"C:\A\Folder\deep.txt"), p(r"C:\Split"), p(r"C:\A\one.txt")];
+        let pairs = [
+            // a folder moved file by file: the first pair under it says where it went, not the first by name
+            (p(r"C:\Split\z.bin"), p(r"D:\First\z.bin")),
+            (p(r"C:\Split\a.bin"), p(r"D:\Second\a.bin")),
+            // a folder over the item, and the nearer folder over it
+            (p(r"C:\A"), p(r"D:\Outer")),
+            (p(r"C:\A\Folder"), p(r"D:\Inner")),
+            // the same item twice: the first pair is its new place
+            (p(r"C:\A\one.txt"), p(r"D:\First\one.txt")),
+            (p(r"C:\A\one.txt"), p(r"D:\Second\one.txt")),
+        ];
+        assert_eq!(
+            moved_to(&tagged, &pairs),
+            vec![
+                (p(r"C:\A\Folder"), p(r"D:\Inner")),
+                (p(r"C:\A\Folder\deep.txt"), p(r"D:\Inner\deep.txt")),
+                (p(r"C:\Split"), p(r"D:\First")),
+                (p(r"C:\A\one.txt"), p(r"D:\First\one.txt")),
+            ]
+        );
+        // a drive's root over the item
+        assert_eq!(moved_to(&[p(r"C:\root.txt")], &[(p(r"C:\"), p(r"D:\Root"))]), vec![(p(r"C:\root.txt"), p(r"D:\Root\root.txt"))]);
     }
 
     #[test]
