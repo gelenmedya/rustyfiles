@@ -44,7 +44,7 @@ fn main() {
             let f = spec.at(s);
             println!(
                 "  +{t:>3} ms  s {s:.3}  glass x {:>6.1} y {:>6.1} w {:>6.1} h {:>6.1}  radius {:>5.1}  content {:.2}  region {} px2",
-                f.rect[0], f.rect[1], f.rect[2], f.rect[3], f.radius, f.content, region_area(s)
+                f.rect[0], f.rect[1], f.rect[2], f.rect[3], f.radius, m.content_at(t0 + t), region_area(s)
             );
         }
     }

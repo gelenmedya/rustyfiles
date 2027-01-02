@@ -10,11 +10,12 @@
 //! exactly where it is and is the bottom row of the grown glass. The panel's content fades in over the second half of the motion.
 //!
 //! ONE NUMBER DRIVES IT. `s`, the position along the motion, 0 (the island) to 1 (the panel). Opening moves `s` up at 1 / 220 ms,
-//! closing moves it down at 1 / 160 ms, and a reversal at any moment simply turns the direction, so the motion is continuous in `s`
-//! and "the same motion backwards" is literally that: the glass follows `u = ease_out(s)`, so it leaves the island fast and settles
-//! gently when opening, and the way back is the same curve run the other way (it leaves the panel gently and arrives fast). The
-//! content's fade follows `s` itself, which is time: the panel's content is there from the middle on, and in a closing the content
-//! goes first and the glass shrinks after it.
+//! closing brings it down in 160 ms, and a reversal at any moment turns from the `s` it is at, so the motion is continuous. The glass
+//! follows `u = ease_out(s)`: it leaves the island fast and settles gently when opening. In a closing `s` falls as the square of the
+//! time that is left: falling evenly, the glass stood nearly still for half of the time and then went at once.
+//!
+//! THE CONTENT ([`Motion::content_at`]) fades in over the second half of an opening. In a closing it goes WITH the glass, as faint as
+//! the glass is small: it had an even way back once, was gone at half time, and an empty panel was left standing.
 //!
 //! WHAT IS HERE. [`Spec`] (the three rectangles, the corner that stays and the radii) turns an `s` into a [`Frame`]; [`Motion`] turns
 //! the clock into an `s`; [`arm_done`] decides when the clock may start (the panel's glass must be running or have had its time);
@@ -174,7 +175,6 @@ impl Spec {
             u,
             rect,
             radius,
-            content: smoothstep(CONTENT_FADE_START, 1.0, s),
         }
     }
 
@@ -195,8 +195,6 @@ pub struct Frame {
     pub rect: FRect,
     /// Its corner radius, device px.
     pub radius: f32,
-    /// The opacity of the panel's content (the header, the pages).
-    pub content: f32,
 }
 
 /// The panel's wash over its glass: how opaque it is, and whether it is the PLAIN fill (the dense one a window with no glass paints) or
@@ -211,6 +209,8 @@ pub struct Wash {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Motion {
     s0: f32,
+    /// The content's opacity where the motion last turned: it goes on from there.
+    c0: f32,
     t0: u64,
     open: bool,
 }
@@ -218,25 +218,44 @@ pub struct Motion {
 impl Motion {
     /// At rest as the island.
     pub const fn closed() -> Motion {
-        Motion { s0: 0.0, t0: 0, open: false }
+        Motion { s0: 0.0, c0: 0.0, t0: 0, open: false }
     }
 
     /// The position at `now`.
     pub fn s_at(&self, now: u64) -> f32 {
         let dt = now.saturating_sub(self.t0) as f32;
-        if self.open { (self.s0 + dt / OPEN_MS as f32).min(1.0) } else { (self.s0 - dt / CLOSE_MS as f32).max(0.0) }
+        if self.open {
+            return (self.s0 + dt / OPEN_MS as f32).min(1.0);
+        }
+        let whole = self.s0 * CLOSE_MS as f32;
+        if dt >= whole { 0.0 } else { self.s0 * (1.0 - dt / whole).powi(2) }
+    }
+
+    /// The opacity of the panel's content (the header, the pages) at `now`: over the second half of an opening, and with the glass in a
+    /// closing. Turned round on the way it goes on from what it was.
+    pub fn content_at(&self, now: u64) -> f32 {
+        let s = self.s_at(now);
+        if self.open {
+            let fade = |s: f32| smoothstep(CONTENT_FADE_START, 1.0, s);
+            let from = fade(self.s0);
+            if from >= 1.0 { 1.0 } else { lerp(self.c0, 1.0, (fade(s) - from) / (1.0 - from)) }
+        } else if s <= 0.0 {
+            0.0
+        } else {
+            self.c0 * ease_out(s) / ease_out(self.s0)
+        }
     }
 
     /// Turns towards the panel from wherever it is (with `animate` false: it is there at once).
     pub fn open(&mut self, now: u64, animate: bool) {
-        self.s0 = if animate { self.s_at(now) } else { 1.0 };
+        (self.s0, self.c0) = if animate { (self.s_at(now), self.content_at(now)) } else { (1.0, 1.0) };
         self.t0 = now;
         self.open = true;
     }
 
     /// Turns back towards the island from wherever it is (with `animate` false: it is there at once).
     pub fn close(&mut self, now: u64, animate: bool) {
-        self.s0 = if animate { self.s_at(now) } else { 0.0 };
+        (self.s0, self.c0) = if animate { (self.s_at(now), self.content_at(now)) } else { (0.0, 0.0) };
         self.t0 = now;
         self.open = false;
     }
@@ -253,8 +272,11 @@ impl Motion {
 
     /// Milliseconds until it arrives (0 when it has).
     pub fn remaining_ms(&self, now: u64) -> u32 {
-        let s = self.s_at(now);
-        if self.open { ((1.0 - s) * OPEN_MS as f32).ceil() as u32 } else { (s * CLOSE_MS as f32).ceil() as u32 }
+        if self.open {
+            ((1.0 - self.s_at(now)) * OPEN_MS as f32).ceil() as u32
+        } else {
+            (self.s0 * CLOSE_MS as f32 - now.saturating_sub(self.t0) as f32).max(0.0).ceil() as u32
+        }
     }
 }
 
@@ -504,6 +526,14 @@ impl Run {
         }
     }
 
+    /// The content's opacity: nothing until the clock runs and once the island is home.
+    pub fn content_at(&self, now: u64) -> f32 {
+        match self.phase {
+            Phase::Arming | Phase::Closed => 0.0,
+            Phase::Running => self.motion.content_at(now),
+        }
+    }
+
     pub fn is_opening(&self) -> bool {
         self.motion.is_opening()
     }
@@ -739,11 +769,9 @@ mod tests {
                     let first = spec.at(0.0);
                     assert_eq!(first.rect, frect(island), "{dpi} {s:?} {side:?}");
                     assert_eq!(first.radius, spec.radius_from.min(island.height() as f32 / 2.0));
-                    assert_eq!(first.content, 0.0);
                     let last = spec.at(1.0);
                     assert_eq!(last.rect, frect(spec.grown));
                     assert_eq!(last.radius, spec.radius_to);
-                    assert_eq!(last.content, 1.0);
                 }
             }
         }
@@ -794,21 +822,76 @@ mod tests {
 
     #[test]
     fn the_content_fades_in_over_the_second_half_and_nothing_of_the_islands_row_does() {
-        let (_, _, spec) = setup(1.0, 1.0, Side::Left);
-        let mut last_content = 0.0;
-        for i in 0..=100 {
-            let f = spec.at(i as f32 / 100.0);
-            assert!(f.content >= last_content - 1e-6);
-            last_content = f.content;
-            if f.s <= CONTENT_FADE_START {
-                assert_eq!(f.content, 0.0, "nothing of the panel before the middle: s={}", f.s);
+        let mut m = Motion::closed();
+        m.open(0, true);
+        let mut last = 0.0;
+        for t in 0..=220 {
+            let c = m.content_at(t);
+            assert!(c >= last - 1e-6);
+            last = c;
+            if m.s_at(t) <= CONTENT_FADE_START {
+                assert_eq!(c, 0.0, "nothing of the panel before the middle: t={t}");
             }
         }
-        assert!(spec.at(0.75).content > 0.0 && spec.at(0.75).content < 1.0);
-        assert_eq!(spec.at(1.0).content, 1.0);
+        assert!(m.content_at(165) > 0.0 && m.content_at(165) < 1.0);
+        assert_eq!(m.content_at(220), 1.0);
         // the island's row stays whole in both kinds of growth; only the left island's field is the panel's
         assert!(Stays::RowAndField.field_is_the_panels());
         assert!(!Stays::Row.field_is_the_panels());
+    }
+
+    /// The panel's text was gone at half of a closing, with nine tenths of the glass still standing, and the empty glass then went in the
+    /// last 60 ms.
+    #[test]
+    fn in_a_closing_the_content_and_the_glass_go_together() {
+        for (opened_for, whole) in [(220, 160), (180, 131)] {
+            let mut m = Motion::closed();
+            m.open(0, true);
+            m.close(opened_for, true);
+            let glass = |t: u64| ease_out(m.s_at(opened_for + t));
+            let content = |t: u64| m.content_at(opened_for + t);
+            let (g0, c0) = (glass(0), content(0));
+            for t in 0..whole {
+                assert!((content(t) / c0 - glass(t) / g0).abs() < 1e-4, "as faint as the glass is small: t={t}");
+                assert!(content(t) > 0.0 || glass(t) == 0.0, "no empty panel: t={t}");
+                assert!(glass(t + 1) <= glass(t) && glass(t) - glass(t + 1) < 0.02, "it goes all the way and never at once: t={t}");
+            }
+            assert_eq!((glass(whole), content(whole)), (0.0, 0.0), "and both are gone at the same moment");
+            // at half time about half of the way is done
+            let half = glass(whole / 2) / g0;
+            assert!((0.4..0.7).contains(&half), "{half}");
+        }
+    }
+
+    #[test]
+    fn the_content_never_jumps_where_the_motion_turns() {
+        for turn in [20, 60, 80, 120, 159] {
+            let mut m = Motion::closed();
+            m.open(0, false);
+            m.close(1_000, true);
+            let (s, c) = (m.s_at(1_000 + turn), m.content_at(1_000 + turn));
+            m.open(1_000 + turn, true);
+            assert!((m.content_at(1_000 + turn) - c).abs() < 1e-6 && m.s_at(1_000 + turn) == s, "turn={turn}");
+            let mut last = c;
+            for t in turn..=turn + 220 {
+                let c = m.content_at(1_000 + t);
+                assert!(c >= last - 1e-6 && c - last < 0.05 && c <= 1.0, "turn={turn} t={t}: {last} to {c}");
+                last = c;
+            }
+            assert_eq!(last, 1.0);
+            // and closed again before it was whole
+            let at = 1_000 + turn + 30;
+            let c = m.content_at(at);
+            m.close(at, true);
+            assert!((m.content_at(at) - c).abs() < 1e-6);
+            assert_eq!(m.content_at(at + 160), 0.0);
+        }
+        // animations off: whole and gone in one frame
+        let mut m = Motion::closed();
+        m.open(0, false);
+        assert_eq!(m.content_at(0), 1.0);
+        m.close(5, false);
+        assert_eq!(m.content_at(5), 0.0);
     }
 
     #[test]
@@ -826,7 +909,8 @@ mod tests {
         assert_eq!(m.remaining_ms(1_220), 0);
         m.close(2_000, true);
         assert!(!m.is_opening() && m.s_at(2_000) == 1.0);
-        assert!((m.s_at(2_080) - 0.5).abs() < 1e-5);
+        assert!((m.s_at(2_080) - 0.25).abs() < 1e-5);
+        assert_eq!(m.remaining_ms(2_080), 80);
         assert_eq!(m.remaining_ms(2_000), 160);
         assert!(!m.settled(2_159) && m.settled(2_160) && m.s_at(2_160) == 0.0);
     }
@@ -846,10 +930,10 @@ mod tests {
         m.open(1_000, true);
         m.close(2_000, true);
         let down = m.s_at(2_040);
-        assert!((down - 0.75).abs() < 1e-5);
+        assert!((down - 0.5625).abs() < 1e-5);
         m.open(2_040, true);
         assert_eq!(m.s_at(2_040), down);
-        assert_eq!(m.remaining_ms(2_040), 55);
+        assert_eq!(m.remaining_ms(2_040), 97);
         // and the glass is continuous across a turn (a pure function of s)
         let (_, _, spec) = setup(1.5, 1.2, Side::Left);
         assert_eq!(spec.at(m.s_at(2_040)), spec.at(down));
@@ -996,7 +1080,7 @@ mod tests {
         r.settle(220);
         assert!(matches!(r.begin_close(1_000), Shrink::Shrinking { .. }));
         let at_turn = r.s_at(1_080);
-        assert!((at_turn - 0.5).abs() < 1e-5);
+        assert!((at_turn - 0.25).abs() < 1e-5);
         let again = r.reopen(1_080, true);
         assert!(r.is_opening() && !r.is_closing());
         assert_eq!(r.s_at(1_080), at_turn, "no jump at the turn");
@@ -1004,12 +1088,12 @@ mod tests {
         match again {
             Again::TurnedBack { from, remaining_ms } => {
                 assert_eq!(from, at_turn);
-                assert_eq!(remaining_ms, 110, "the rest of the way up is the rest of 220 ms");
+                assert_eq!(remaining_ms, 165, "the rest of the way up is the rest of 220 ms");
             }
             other => panic!("{other:?}"),
         }
         assert_eq!(r.reopen(1_081, true), Again::Same, "pressed while it opens: nothing turns");
-        assert_eq!(r.settle(1_190), Arrival::Opened);
+        assert_eq!(r.settle(1_245), Arrival::Opened);
         // it had come home and the window was about to go when the button was pressed: it starts again from the island
         let mut h = Run::new(true);
         h.start(0);

@@ -75,7 +75,7 @@
 //! bottom right corner, which does not move. The island's WHOLE row stays as the bottom row of the grown glass: the network and volume
 //! buttons, the clock, the bell and the tray strip are the island's own window (raised above the panel's, as the logo is for the
 //! Start panel), so they are drawn where they were and keep working; nothing of the row fades. A hairline stands above the row
-//! ([`ViewFrame::line_y`]) and the panel's content comes in over the second half of the motion and leaves first on closing, exactly as
+//! ([`ViewFrame::line_y`]) and the panel's content comes in over the second half of the motion and leaves with the glass on closing, exactly as
 //! the Start panel's. The panel's content is drawn in [`ViewFrame::area`], its own rectangle inside the glass (the narrow overflow
 //! panel is lined up with the island's right edge, where it stands with the setting off). Each panel keeps the contents and the layout it has.
 //!
@@ -1104,7 +1104,7 @@ pub fn view_frame(id: PanelId, window: &mut Window, cx: &mut App) -> Option<View
         area[3] = area[3].max(0.0);
     }
     let vf = ViewFrame {
-        content: if running { f.content } else { 0.0 },
+        content: g.run.content_at(now),
         field_alpha: if running { 1.0 } else { 0.0 },
         grow: if running { f.u } else { 0.0 },
         wash: logical(f.rect),
