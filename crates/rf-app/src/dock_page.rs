@@ -2268,6 +2268,8 @@ fn preview_delay_choices(values: &[u16], default: u64) -> Vec<(u16, String)> {
 /// 2 always one bar (`dock_backdrop_always`), 3 the three islands drawn as one Dock (`dock_unified`). People who picked "Separate
 /// islands" after trying one bar kept the backdrop that one bar had turned on, and saw one bar again at every maximized window ("I set
 /// separate but it shows one dock"): the style shows that case as its own choice now, and "Separate islands" turns the backdrop off.
+/// 4 and 5 two islands, the left one merged into the middle one (`dock_merge_left`): in the middle of the screen, or at its left end
+/// with the taskbar layout "Everything at the left" (`dock_apps_left`).
 fn style_of(s: &Settings) -> u8 {
     if s.dock_unified {
         3
@@ -2275,16 +2277,28 @@ fn style_of(s: &Settings) -> u8 {
         2
     } else if s.dock_maximized_backdrop.is_on() {
         1
+    } else if s.dock_merge_left {
+        if s.dock_apps_left { 5 } else { 4 }
     } else {
         0
     }
 }
 
 fn set_style(s: &mut Settings, v: u8) {
+    let at_the_left = style_of(s) == 5;
     s.dock_unified = v == 3;
+    // (a bar and the one island leave the merged left island as it was: the bar that stands at a maximised window goes with it too)
+    if matches!(v, 0 | 4 | 5) {
+        s.dock_merge_left = v != 0;
+        if v == 5 {
+            set_taskbar_layout(s, 2);
+        } else if at_the_left || v == 4 && s.dock_apps_left {
+            set_taskbar_layout(s, 0);
+        }
+    }
     match v {
         // (the look of the bar is only put aside: people who tried the islands for a moment found the merged glass in its place)
-        0 | 3 => s.drop_dock_bar(),
+        0 | 3 | 4 | 5 => s.drop_dock_bar(),
         1 => {
             s.set_dock_backdrop_always(false);
             s.need_dock_bar();
@@ -2305,7 +2319,7 @@ fn needs_for_one_bar(s: &mut Settings) {
 
 /// The Dock's styles, as [`style_of`] numbers them.
 fn style_choices() -> Vec<(u8, String)> {
-    vec![(0, t!("Üç ada").into()), (1, t!("Pencere büyükken tek çubuk").into()), (2, t!("Her zaman tek çubuk").into()), (3, t!("Tek ada").into())]
+    vec![(0, t!("Üç ada").into()), (1, t!("Pencere büyükken tek çubuk").into()), (2, t!("Her zaman tek çubuk").into()), (3, t!("Tek ada").into()), (4, t!("İki ada (ortada)").into()), (5, t!("İki ada (solda)").into())]
 }
 
 /// The rows that read and write more than their entry's own field (design 4.7: the Dock style, "one row, two controls"; and the
@@ -3511,6 +3525,38 @@ mod tests {
         let off = Settings { dock_enabled: false, ..Default::default() };
         let off_extras = 2 + crate::dock::weather_card::cards(&p, &off).len() + 4 + 1;
         assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+    }
+
+    /// "Two islands" among the styles: the left island merged into the middle one, in the middle or at the left end.
+    #[test]
+    fn two_islands_are_styles_of_their_own() {
+        use super::{set_style, style_of, taskbar_layout_of};
+        for (v, _) in super::style_choices() {
+            for from in [0u8, 1, 2, 3, 4, 5] {
+                let mut s = Settings::default();
+                set_style(&mut s, from);
+                set_style(&mut s, v);
+                assert_eq!(style_of(&s), v, "from {from}");
+            }
+        }
+        let mut s = Settings::default();
+        set_style(&mut s, 5);
+        assert!(s.dock_merge_left && s.dock_apps_left && !s.dock_unified && !s.dock_maximized_backdrop.is_on());
+        set_style(&mut s, 0);
+        assert!(!s.dock_merge_left && !s.dock_apps_left, "three islands stand where they did before");
+        // a merged left island from before this choice shows as it, and a bar leaves it alone
+        let mut s = Settings { dock_merge_left: true, ..Default::default() };
+        assert_eq!(style_of(&s), 4);
+        set_style(&mut s, 1);
+        assert!(s.dock_merge_left && style_of(&s) == 1);
+        // three islands with everything at the left, and Start beside the apps, keep their layout
+        for layout in [1u8, 2] {
+            let mut s = Settings::default();
+            super::set_taskbar_layout(&mut s, layout);
+            set_style(&mut s, 3);
+            set_style(&mut s, 0);
+            assert_eq!(taskbar_layout_of(&s), layout);
+        }
     }
 
     /// The bar's look was lost by a look at the islands: Blurred, then "Three islands", then one bar again gave the merged glass.

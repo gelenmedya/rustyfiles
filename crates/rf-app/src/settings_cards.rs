@@ -255,12 +255,17 @@ pub(crate) fn theme_preview(p: &Palette, v: View, theme: crate::settings::ThemeP
     frame(light, p.border).child(body).into_any_element()
 }
 
-/// Dock style, as `dock_page::style_of` numbers it: three islands, one bar while a window is maximised, always one bar, one island.
+/// Dock style, as `dock_page::style_of` numbers it: three islands, one bar while a window is maximised, always one bar, one island,
+/// two islands in the middle, two islands at the left.
 pub(crate) fn dock_style_preview(p: &Palette, v: View, style: u8) -> AnyElement {
     let island = p.text_secondary.opacity(0.55);
     let mut s = screen(p);
     if style == 3 {
         return s.child(v.mid(16., 44., PREVIEW_W - 32., 8., island)).into_any_element();
+    }
+    if style >= 4 {
+        let apps = if style == 4 { v.mid(24., 44., 54., 8., island) } else { v.left(8., 44., 54., 8., island) };
+        return s.child(apps).child(v.right(86., 44., 22., 8., island)).into_any_element();
     }
     if style == 1 {
         // a maximised window above the bar

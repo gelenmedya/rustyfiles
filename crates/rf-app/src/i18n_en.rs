@@ -2449,6 +2449,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Her zaman tek çubuk", "Always one bar"),
     ("Üç ada ya da ekran boyunca tek bir çubuk; çubuğun görünüşü aşağıda seçilir. Tek çubuk tarzı “Dock için ekranda yer ayır”ı da açar; otomatik gizleme açık kalabilir.", "Three islands, or one bar across the screen; the bar's look is chosen below. A one-bar style also turns on “Reserve room for the Dock”; auto-hide may stay on."),
     ("Tek ada", "One island"),
+    ("İki ada (ortada)", "Two islands (centre)"),
+    ("İki ada (solda)", "Two islands (left)"),
     ("Bu ayar yalnızca ayrı adalar düzeninde geçerlidir; Tek ada veya Her zaman tek çubuk seçiliyken kullanılamaz.", "This setting only applies to the separate islands layout; it cannot be used while One island or Always one bar is selected."),
     ("Bu ayar yalnızca normal pil simgesini değiştirir; dolu blok görünümü sayıyı her zaman gösterir.", "This setting only changes the normal battery icon; the filled block look always shows the number."),
     ("Bulanık (Akrilik)", "Blurred (Acrylic)"),
