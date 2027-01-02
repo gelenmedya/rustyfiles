@@ -608,14 +608,16 @@ fn abort_active(active: &mut Option<ActiveFile>, done: &mut u64) {
     }
 }
 
-/// Returns a `STREAM_CHUNK`-sized buffer from `free_rx` when available, avoiding per-chunk heap allocations on large streams.
+/// Returns an empty buffer with `STREAM_CHUNK` capacity from `free_rx` when available, avoiding per-chunk heap
+/// allocations on large streams. The read fills the spare capacity, so nothing is zeroed first: only the bytes the
+/// source reports are ever sent on.
 fn take_chunk_buf(free_rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
     match free_rx.try_recv() {
         Ok(mut buf) if buf.capacity() == STREAM_CHUNK => {
-            buf.resize(STREAM_CHUNK, 0);
+            buf.clear();
             buf
         }
-        _ => vec![0u8; STREAM_CHUNK],
+        _ => Vec::with_capacity(STREAM_CHUNK),
     }
 }
 
@@ -680,13 +682,16 @@ fn stream_once(
             }
             let mut buf = take_chunk_buf(free_rx);
             let mut got = 0u32;
-            unsafe { stream.Read(buf.as_mut_ptr() as *mut c_void, buf.len() as u32, Some(&mut got)) }
+            // SAFETY: the buffer's spare capacity is `STREAM_CHUNK` bytes the source may write; the length is set
+            // only to the count it reports, so no uninitialised or stale byte is ever handed on.
+            unsafe { stream.Read(buf.spare_capacity_mut().as_mut_ptr() as *mut c_void, STREAM_CHUNK as u32, Some(&mut got)) }
                 .ok()
                 .context("reading from the source")?;
             if stop.load(Ordering::Acquire) || got == 0 {
                 return Ok(());
             }
-            buf.truncate(got as usize);
+            // SAFETY: the source wrote `got` bytes into the spare capacity (never more than it was offered).
+            unsafe { buf.set_len((got as usize).min(STREAM_CHUNK)) };
             *sent = true;
             if tx.send(StreamEvent::Chunk(buf)).is_err() {
                 return Ok(());
