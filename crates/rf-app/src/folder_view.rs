@@ -1082,6 +1082,13 @@ fn marquee_cols(x0: f32, x1: f32, pad: f32, width: f32, cw: f32, cols: usize, rt
     (first <= last).then_some((first, last))
 }
 
+/// Whether a selection box from `x0` to `x1` lies wholly past the rows, which end `end` px from the side they begin at. `width`: of the
+/// list. `rtl`: the rows begin at the right edge, while the pointer's coordinates stay as they are. WHY (issue 9459): a box drawn in
+/// the empty space right of the last column selected every row beside it; File Explorer selects only what the box touches.
+fn box_past_rows(x0: f32, x1: f32, end: f32, width: f32, rtl: bool) -> bool {
+    if rtl { width - x1 > end } else { x0 > end }
+}
+
 /// The selection a box gives: the items under it (`band`) join `base`, or with Ctrl (`toggle`) flip against it (issue 4633).
 fn marquee_selection(base: &HashSet<u32>, band: HashSet<u32>, toggle: bool) -> HashSet<u32> {
     // With no initial selection the box's set is already the result, with or without Ctrl.
@@ -1127,6 +1134,10 @@ mod marquee_ctrl_tests {
     #[test]
     fn a_selection_box_takes_the_columns_under_it_in_a_mirrored_grid_too() {
         // 500 wide, 6 of room on each side, four columns of 104
+        // (issue 9459: rows 400 px wide in a list of 900)
+        let past = |x0, x1, rtl| super::box_past_rows(x0, x1, 400., 900., rtl);
+        assert!(past(500., 700., false) && !past(390., 700., false) && !past(0., 20., false));
+        assert!(past(100., 300., true) && !past(300., 510., true) && !past(600., 880., true));
         let cols = |x0, x1, rtl| super::marquee_cols(x0, x1, 6., 500., 104., 4, rtl);
         assert_eq!(cols(10., 90., false), Some((0, 0)));
         assert_eq!(cols(100., 120., false), Some((0, 1)));
@@ -10725,6 +10736,13 @@ impl FolderView {
                 if y1 < pad || rows == 0 {
                     return BandKey::Empty;
                 }
+                // a row with a Name column of a set width ends with its columns (10 px before the name, 4 after the last column);
+                // any other row goes to the list's edge
+                if let Some(name) = self.name_fixed(cx)
+                    && box_past_rows(x0, x1, 14. + name + self.used_width(cx), f32::from(self.content_width), gpui::layout_rtl())
+                {
+                    return BandKey::Empty;
+                }
                 let first = ((y0 - pad).max(0.0) / h) as usize;
                 let last = (((y1 - pad) / h) as usize).min(rows - 1);
                 if first > last {
@@ -10758,7 +10776,8 @@ impl FolderView {
                     let rows = self.list_rows;
                     let rh = marquee_pitch(contents_h, rows, rh);
                     let (pt, pl) = (LIST_PAD_TOP, LIST_PAD_LEFT);
-                    if y1 < pt || x1 < pl {
+                    let end = self.list_cols.last().map_or(0., |&(left, w)| left + w);
+                    if y1 < pt || x1 < pl || x0 > end {
                         return BandKey::Empty;
                     }
                     let r0 = ((y0 - pt).max(0.0) / rh) as usize;
