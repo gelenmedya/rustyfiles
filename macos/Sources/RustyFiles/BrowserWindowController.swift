@@ -1584,10 +1584,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// the first 20,000 rows at most.
     private static func hasFileBeingWritten(_ f: Folder) -> Bool {
         let since = Int64(Date().timeIntervalSince1970 * 1000) - 3000
-        for row in 0..<min(f.count(), 20_000) {
-            if let i = f.item(row: row), !i.isDir, i.modifiedMs >= since { return true }
-        }
-        return false
+        return f.anyModifiedSince(cutoffMs: since, limit: 20_000)
     }
 
     /// An in-app move, trash or undo changed these folders: every pane showing one lists it
