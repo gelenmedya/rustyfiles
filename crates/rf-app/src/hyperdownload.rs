@@ -515,6 +515,99 @@ pub fn seen(v: &Value) -> Seen {
     }
 }
 
+/// How videos are watched, by hyperdownload's own options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watching {
+    /// "built-in", or the id of one of `players`.
+    pub player: String,
+    pub language: String,
+    pub remember: bool,
+    pub passthrough: bool,
+    /// A finished web video opens in DirectLook.
+    pub directlook: bool,
+    /// The players on this PC (id, name). `None`: not known, hyperdownload was not running.
+    pub players: Option<Vec<(String, String)>>,
+}
+
+static WATCHING_SEEN: std::sync::Mutex<Option<Watching>> = std::sync::Mutex::new(None);
+
+impl Default for Watching {
+    /// What hyperdownload has when nothing was ever changed.
+    fn default() -> Self {
+        Self { player: "built-in".into(), language: "tr".into(), remember: true, passthrough: false, directlook: false, players: None }
+    }
+}
+
+/// From hyperdownload's answer (text) or `options.json`; what is missing is `or`'s. Pure.
+fn watching_of(v: &Value, or: Watching) -> Watching {
+    let text = |k: &str, or: String| v.get(k).and_then(Value::as_str).map_or(or, str::to_string);
+    let on = |k: &str, or: bool| v.get(k).and_then(|x| x.as_bool().or_else(|| x.as_str()?.parse().ok())).unwrap_or(or);
+    Watching {
+        player: text("hd-player", or.player),
+        language: text("hd-subtitle-language", or.language),
+        remember: on("hd-remember-position", or.remember),
+        passthrough: on("hd-passthrough", or.passthrough),
+        directlook: on("hd-directlook", or.directlook),
+        players: or.players,
+    }
+}
+
+/// A code hyperdownload takes for the subtitles' language. Pure.
+pub fn is_language(code: &str) -> bool {
+    (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// As they were at the last look.
+pub fn watching() -> Watching {
+    WATCHING_SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+/// Asks for them again, or reads its file when it is not running; true when they changed. Blocking: off the UI thread. The players are asked for once: they do not change while hyperdownload runs.
+pub fn look_at_watching(rpc: Option<&Rpc>) -> bool {
+    let mut players = watching().players;
+    let answer = match rpc {
+        Some(r) if players.is_none() => r.call("hd.state", vec![]).ok().map(|mut state| {
+            let named = |v: &Value| Some((v["id"].as_str()?.to_string(), v["name"].as_str()?.to_string()));
+            players = state["players"].as_array().map(|all| all.iter().filter_map(named).collect());
+            state["options"].take()
+        }),
+        Some(r) => r.call("aria2.getGlobalOption", vec![]).ok(),
+        None => data_dir().and_then(|d| std::fs::read(d.join("options.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()),
+    };
+    let Some(answer) = answer else { return false };
+    let now = watching_of(&answer, Watching { players, ..Watching::default() });
+    WATCHING_SEEN.lock().unwrap_or_else(|e| e.into_inner()).replace(now.clone()) != Some(now)
+}
+
+/// Changes options of hyperdownload by their own names, starting it when it is not running (it writes them down itself). The new
+/// values show at once; when it refuses them, the ones it has come back.
+pub fn change_options(change: Value, cx: &mut gpui::App) {
+    {
+        let mut seen = WATCHING_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        *seen = Some(watching_of(&change, seen.take().unwrap_or_default()));
+    }
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .spawn(async move {
+                match connect() {
+                    Ok(rpc) => {
+                        if let Err(e) = rpc.call("aria2.changeGlobalOption", vec![change]) {
+                            log::warn!("hyperdownload refused a setting: {e}");
+                        }
+                        look_at_watching(Some(&rpc));
+                    }
+                    Err(_) => {
+                        look_at_watching(None);
+                    }
+                }
+            })
+            .await;
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
+}
+
 /// The name a link's download is shown under before the server has said (the URL's last part, or the magnet's name).
 pub fn label_of(url: &str) -> String {
     if url.starts_with("magnet:") {
@@ -1118,6 +1211,20 @@ mod e2e {
         std::thread::sleep(Duration::from_millis(800));
         unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn how_videos_are_watched_is_read_from_the_answer_and_from_the_file() {
+        use super::{Watching, is_language, watching_of};
+        assert_eq!(watching_of(&json!({}), Watching::default()), Watching::default());
+        let rpc = json!({ "hd-player": "vlc", "hd-subtitle-language": "en", "hd-remember-position": "false", "hd-directlook": "true" });
+        let file = json!({ "hd-player": "vlc", "hd-subtitle-language": "en", "hd-remember-position": false, "hd-directlook": true });
+        let known = Watching { players: Some(vec![("vlc".into(), "VLC".into())]), ..Watching::default() };
+        let got = watching_of(&rpc, known.clone());
+        assert_eq!(got, watching_of(&file, known.clone()));
+        assert_eq!((got.player.as_str(), got.language.as_str(), got.remember, got.passthrough, got.directlook), ("vlc", "en", false, false, true));
+        assert_eq!(got.players, known.players);
+        assert!(is_language("tr") && is_language("eng") && !is_language("t") && !is_language("1a") && !is_language("english"));
     }
 
     #[test]
