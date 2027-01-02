@@ -5463,6 +5463,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.animations = v,
             ),
         )),
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Pin,
+            t!("Sürüklenen öğeye listede yer açılsın"),
+            Some(t!("Kenar çubuğundaki sabitlenen klasörlerde, sürüklenen klasörün ineceği yer bir çizgi yerine açılan bir boşlukla gösterilir")),
+            sw("drag-makes-room", p, s.drag_makes_room, |s, v| s.drag_makes_room = v),
+        )),
         (ag(AppearanceGroup::Window), selection_fade_card(p, s, cx)),
         (ag(AppearanceGroup::Window), card(
             p,

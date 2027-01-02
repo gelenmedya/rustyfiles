@@ -47,6 +47,9 @@ pub(crate) mod network_pin;
 // a tab dragged onto the edge of the folder splits the view (discussion 3230)
 #[path = "tab_split.rs"]
 mod tab_split;
+// the place that opens in a list where something dragged would land (setting `drag_makes_room`)
+#[path = "drop_gap.rs"]
+mod drop_gap;
 // the sidebar's folder groups under the pins (setting `sidebar_groups_on`): their headings, rows and New group button
 #[path = "sidebar_groups_view.rs"]
 mod sidebar_groups_view;
@@ -72,11 +75,17 @@ struct PinDrag {
     /// Identity of the dragged pin (indices of the drawn list can be stale).
     path: PathBuf,
     title: SharedString,
+    icon: L,
+    /// With `drag_makes_room`, the row's size: it is lifted out of the list as a tab is out of the strip.
+    lifted: Option<Size<Pixels>>,
 }
 
 impl Render for PinDrag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        if let Some(size) = self.lifted {
+            return drop_gap::lifted_row(self.icon, self.title.clone(), size, &p);
+        }
         div()
             .px_3()
             .py_1p5()
@@ -95,11 +104,16 @@ impl Render for PinDrag {
 #[derive(Clone)]
 struct RecyclePinDrag {
     ix: usize,
+    /// As [`PinDrag::lifted`].
+    lifted: Option<Size<Pixels>>,
 }
 
 impl Render for RecyclePinDrag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        if let Some(size) = self.lifted {
+            return drop_gap::lifted_row(L::Trash, t!("Geri Dönüşüm Kutusu").into(), size, &p);
+        }
         div().px_3().py_1p5().rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.accent)
             .text_sm().text_color(p.text).shadow_md().child(t!("Geri Dönüşüm Kutusu"))
     }
@@ -1234,6 +1248,9 @@ pub struct Workspace {
     pin_drag_dirs: DragDirCache,
     /// Folders dragged over the Pinned heading: they go before the first pin (this one), where the same line shows.
     pin_header_drop: Option<PathBuf>,
+    /// With `drag_makes_room`, instead of those lines: the place that opens among the pinned folders for one dragged to them, and for
+    /// one of them that is moved. By the rows' folders (`None`: the Recycle Bin's row).
+    pin_gap: drop_gap::DropGap<Option<PathBuf>>,
     /// The bookmark whose name is being edited on the bookmarks bar, its text field and the field's events.
     bookmark_rename: Option<(usize, Entity<InputState>, Subscription)>,
     /// With "live" dragging on the bookmarks bar, where what is dragged over it would land (the others make room).
@@ -4135,6 +4152,7 @@ impl Workspace {
             pin_insert: None,
             pin_drag_dirs: DragDirCache::default(),
             pin_header_drop: None,
+            pin_gap: Default::default(),
             bookmark_rename: None,
             bookmark_drop: None,
             bookmarks_fit: None,
@@ -9232,9 +9250,10 @@ impl Workspace {
         let settings = cx.global::<crate::settings::Settings>();
         let bin = settings.sidebar_recycle_place == crate::settings::SidebarRecyclePlace::Pinned
             && !settings.sidebar_hidden.iter().any(|s| s == "recycle");
-        let Some((list, position)) = reordered_sidebar_pins(&list, bin, settings.recycle_pin_position, from, to) else { return };
+        let Some((new, position)) = reordered_sidebar_pins(&list, bin, settings.recycle_pin_position, from, to) else { return };
+        self.pin_place_held(new != list, cx);
         crate::settings::update(cx, |s| {
-            s.pinned = Some(list);
+            s.pinned = Some(new);
             if bin { s.recycle_pin_position = position; }
         });
         self.places.update(cx, |p, cx| p.refresh(cx));
@@ -9245,6 +9264,89 @@ impl Workspace {
         let roots: Vec<PathBuf> = self.places.read(cx).drives.iter().map(|d| d.root.clone()).collect();
         let Some(order) = places::moved_drive_order(&cx.global::<crate::settings::Settings>().drive_order, &roots, from, to) else { return };
         crate::settings::update(cx, |s| s.drive_order = order);
+    }
+
+    /// Keeps the place open that something was just let go of in, until the pins as drawn have it: they are read again off the
+    /// interface thread, and with the place closed at once the old order would show for a moment.
+    fn pin_place_held(&mut self, pins_change: bool, cx: &mut Context<Self>) -> Option<u64> {
+        let serial = self.pin_gap.hold(pins_change)?;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            let _ = this.update(cx, |ws, cx| ws.pin_place_released(Some(serial), cx));
+        })
+        .detach();
+        Some(serial)
+    }
+
+    fn pin_place_released(&mut self, serial: Option<u64>, cx: &mut Context<Self>) {
+        if serial.is_some_and(|s| self.pin_gap.release(s)) {
+            cx.notify();
+        }
+    }
+
+    /// With `drag_makes_room`: a pinned folder (or the Recycle Bin, `None`) is dragged; the place it would take among the pins opens,
+    /// and its own closes.
+    fn pin_moves_over<T: 'static>(&mut self, row: Option<&Path>, title: SharedString, ev: &DragMoveEvent<T>, side: usize, row_h: f32, cx: &mut Context<Self>) {
+        let moved = self.pin_gap.rows().iter().position(|r| r.as_deref() == row);
+        let what = moved.map(|m| drop_gap::Dragged { moved: Some(m), title });
+        if self.pin_gap.pointer(side, ev.bounds, ev.event.position, what, row_h, |_| false) {
+            cx.notify();
+        }
+    }
+
+    /// Let go of in that place. By the rows' folders, not their numbers, as [`Self::move_sidebar_pin`] says.
+    fn pin_moved(&mut self, row: Option<&Path>, cx: &mut Context<Self>) {
+        let rows = self.pin_gap.rows();
+        let from = rows.iter().position(|r| r.as_deref() == row);
+        let onto = from.zip(self.pin_gap.lands()).and_then(|(from, k)| drop_gap::row_moved_onto(from, k)).and_then(|i| rows.get(i).cloned());
+        if let Some(onto) = onto {
+            self.move_sidebar_pin(row, onto.as_deref(), cx);
+        }
+    }
+
+    /// With `drag_makes_room`: files dragged over the pinned folders. At a row's top or bottom quarter, or over the heading, a place
+    /// opens for the folders among them; elsewhere on a row they go into that folder, as with the lines.
+    fn pins_dragged_over(&mut self, ev: &DragMoveEvent<ExternalPaths>, side: usize, row_h: f32, cx: &mut Context<Self>) {
+        let mut what = None;
+        if ev.bounds.contains(&ev.event.position) && self.drag_has_dir(ev, cx) {
+            let paths = ev.drag(cx).paths();
+            let first = paths.first().map(|f| rf_core::history::pin_name(f)).unwrap_or_default();
+            what = Some(drop_gap::Dragged { moved: None, title: if paths.len() > 1 { format!("{first}, …") } else { first }.into() });
+        }
+        // (the Recycle Bin's row takes files anywhere on it: a folder meant for the bin must not be pinned beside it)
+        let passed = self.pin_gap.passing();
+        if self.pin_gap.pointer(side, ev.bounds, ev.event.position, what, row_h, Option::is_none) {
+            cx.notify();
+        }
+        if let Some(serial) = self.pin_gap.passing().filter(|s| passed != Some(*s)) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(drop_gap::REST_MS)).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.pin_gap.rested(serial) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if self.pin_gap.lands().is_some() {
+            gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::LINK);
+        }
+    }
+
+    /// Files let go of over the pinned folders: `true` when a place was open there and took them.
+    fn pin_place_takes(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) -> bool {
+        let Some(k) = self.pin_gap.lands() else { return false };
+        let rows = self.pin_gap.rows();
+        match (rows.get(k).cloned(), rows.last().cloned()) {
+            (Some(at), _) => self.pin_dropped_at(paths, at.as_deref(), false, cx),
+            (None, Some(last)) => self.pin_dropped_at(paths, last.as_deref(), true, cx),
+            (None, None) => {
+                self.pin_place_held(true, cx);
+                self.pin_dropped(paths, cx)
+            }
+        }
+        true
     }
 
     fn confirm_unpin(
@@ -10033,6 +10135,13 @@ impl Workspace {
     /// row the drop goes into the folder, as before.
     fn pin_insert_over(&mut self, row: &Path, ev: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
         let at = ev.event.position;
+        if cx.global::<crate::settings::Settings>().drag_makes_room {
+            // (`pins_dragged_over` has said Link before the row set its own hint: again)
+            if ev.bounds.contains(&at) && self.pin_gap.lands().is_some() {
+                gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::LINK);
+            }
+            return;
+        }
         let mut want = None;
         if ev.bounds.contains(&at) && self.drag_has_dir(ev, cx) {
             want = pin_insert_zone(f32::from(ev.bounds.top()), f32::from(ev.bounds.bottom()), f32::from(at.y)).map(|after| (row.to_path_buf(), after));
@@ -10071,27 +10180,27 @@ impl Workspace {
         }
     }
 
-    /// Folders dropped at a pin's edge: pinned before or after it (files are ignored, as on the pin header). A folder that is pinned
-    /// already moves there.
-    fn pin_dropped_at(&mut self, paths: &ExternalPaths, at: &Path, after: bool, cx: &mut Context<Self>) {
+    /// Folders dropped at a pin's edge (`None`: the Recycle Bin's): pinned before or after it (files are ignored, as on the pin
+    /// header). A folder that is pinned already moves there.
+    fn pin_dropped_at(&mut self, paths: &ExternalPaths, at: Option<&Path>, after: bool, cx: &mut Context<Self>) {
         self.sidebar_ext_drag = false;
         let raw = paths.paths().to_vec();
         if raw.is_empty() {
             return;
         }
-        let at = at.to_path_buf();
+        let at = at.map(Path::to_path_buf);
+        let held = self.pin_place_held(true, cx);
         cx.spawn(async move |this, cx| {
             let dirs = cx.background_spawn(async move { filter_local_dirs(raw) }).await;
-            if dirs.is_empty() {
-                return;
-            }
             let _ = this.update(cx, |ws, cx| {
                 let mut list = ws.current_pins(cx);
                 let mut names = cx.global::<crate::settings::Settings>().pinned_names.clone();
                 let dirs: Vec<PathBuf> = dirs.into_iter().map(|d| network_pin::adopt(&mut list, &mut names, d)).collect();
                 let s = cx.global::<crate::settings::Settings>();
                 let bin = s.sidebar_recycle_place == crate::settings::SidebarRecyclePlace::Pinned && !s.sidebar_hidden.iter().any(|k| k == "recycle");
-                let Some((new, position)) = pins_with_inserted(&list, bin, s.recycle_pin_position, &dirs, &at, after) else { return };
+                let Some((new, position)) = pins_with_inserted(&list, bin, s.recycle_pin_position, &dirs, at.as_deref(), after) else {
+                    return ws.pin_place_released(held, cx);
+                };
                 crate::settings::update(cx, |s| {
                     s.pinned = Some(new);
                     s.pinned_names = names;
@@ -11997,6 +12106,9 @@ impl Workspace {
             // (folders over the Pinned heading go before the first pin: its top line)
             at_edge.or_else(|| self.pin_header_drop.as_ref().filter(|p| *p == dir).map(|_| false))
         });
+        // `drag_makes_room`: a place is open among the pins and takes what is let go of, not the row under the pointer (which may
+        // still be on its way)
+        let lands_beside = pin_indicator && self.pin_gap.lands().is_some();
         let metrics = crate::settings::explorer_metrics();
         // (the sidebar that comes out of the rail keeps the rail's icons as they are, in size and in place: issue 5330)
         let from_rail = self.in_rail_peek();
@@ -12346,7 +12458,7 @@ impl Workspace {
                 let slot = crate::spring_load::Slot::Sidebar(cx.entity().entity_id(), kb_ix);
                 let is_open = self.active_tab().read(cx).location().path().is_some_and(|cur| crate::spring_load::same_path(cur, &dir));
                 // (at a pin's edge the row is not the drop's target: no highlight, the line says where the pin goes)
-                d.drag_over::<ExternalPaths>(move |s, _, _, cx| if insert_here.is_some() { s } else { s.bg(crate::spring_load::cue(slot, &cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border) })
+                d.drag_over::<ExternalPaths>(move |s, _, _, cx| if insert_here.is_some() || lands_beside { s } else { s.bg(crate::spring_load::cue(slot, &cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border) })
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
                     // files held over a place (a pinned folder, a drive, a folder of the list of places) open it in the tab in front
                     .on_drag_move::<ExternalPaths>({
@@ -12358,7 +12470,7 @@ impl Workspace {
                                     let _ = ws.update(cx, |ws, cx| ws.navigate(to.clone(), window, cx));
                                 }
                             };
-                            let inside = ev.bounds.contains(&ev.event.position) && !is_open && insert_here.is_none();
+                            let inside = ev.bounds.contains(&ev.event.position) && !is_open && insert_here.is_none() && !lands_beside;
                             crate::spring_load::hover(slot, &spring_dir, ev, inside, window, cx, &open);
                         }
                     })
@@ -12369,7 +12481,8 @@ impl Workspace {
                     d.on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| this.pin_insert_over(&over, ev, cx)))
                 })
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| match (this.pin_insert.take(), &drop_to) {
-                    (Some((at, after)), _) if at == row => this.pin_dropped_at(paths, &at, after, cx),
+                    _ if pin_indicator && this.pin_place_takes(paths, cx) => {}
+                    (Some((at, after)), _) if at == row => this.pin_dropped_at(paths, Some(&at), after, cx),
                     (_, Some(dir)) => drop_files(paths, dir.clone(), cx),
                     _ => {}
                 }))
@@ -12390,23 +12503,29 @@ impl Workspace {
             // files dropped on the Recycle Bin go into it, as on macOS' Trash and Explorer's own bin (issue 232). The log line
             // is for issue 1936: the drop was taken and nothing happened, with no trace of whether this handler ran.
             .when(matches!(target3, Location::RecycleBin), |d| {
-                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
-                    .on_drag_move::<ExternalPaths>(|ev, _, _| {
-                        if ev.bounds.contains(&ev.event.position) {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| if lands_beside { s } else { s.bg(drop_bg).border_1().border_color(drop_border) })
+                    .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, _| {
+                        if ev.bounds.contains(&ev.event.position) && !(pin_indicator && this.pin_gap.lands().is_some()) {
                             gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::MOVE);
                         }
-                    })
-                    .on_drop(|paths: &ExternalPaths, _, cx| {
+                    }))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                        // (with a place open beside the pinned bin, the bin only slides past under the pointer)
+                        if pin_indicator && this.pin_place_takes(paths, cx) {
+                            return;
+                        }
                         let items = recycle_drop_items(paths.paths());
                         log::info!("sidebar: {} item(s) dropped on the Recycle Bin", items.len());
                         if !items.is_empty() {
                             crate::status_center::delete(cx, items, false);
                         }
-                    })
+                    }))
             })
     }
 
-    fn pinned_recycle_item(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn pinned_recycle_item(&self, row: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let room = cx.global::<crate::settings::Settings>().drag_makes_room;
+        let size = self.pin_gap.row_size(usize::from(self.sidebar_rail), row);
         let len = self.places.read(cx).pinned.len();
         let position = cx.global::<crate::settings::Settings>().recycle_pin_position.unwrap_or(len).min(len);
         let active = self.active_tab().read(cx).location() == &Location::RecycleBin;
@@ -12418,11 +12537,16 @@ impl Workspace {
             Location::RecycleBin, active, true, None, p, cx, theme_names,
         );
         div().id("sb-recycle-pin-wrap").flex_shrink_0()
-            .on_drag(RecyclePinDrag { ix: position }, |d, _, _, cx| cx.new(|_| d.clone()))
-            .drag_over::<PinDrag>(move |s, d, _, _| {
-                if d.ix < position { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+            .on_drag(RecyclePinDrag { ix: position, lifted: None }, move |d, _, _, cx| {
+                let lifted = size().filter(|_| room);
+                cx.new(|_| RecyclePinDrag { lifted, ..d.clone() })
             })
-            .on_drop(cx.listener(|this, d: &PinDrag, _, cx| this.move_sidebar_pin(Some(&d.path), None, cx)))
+            .when(!room, |d| {
+                d.drag_over::<PinDrag>(move |s, d, _, _| {
+                    if d.ix < position { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+                })
+                .on_drop(cx.listener(|this, d: &PinDrag, _, cx| this.move_sidebar_pin(Some(&d.path), None, cx)))
+            })
             .child(item)
     }
 
@@ -12698,30 +12822,40 @@ impl Workspace {
         let pinned = if pins_folded { Vec::new() } else { pinned };
         let first_pin = pinned.first().map(|f| f.path.clone());
         let none_pinned = first_pin.is_none();
-        head = head.when(pins_heading, |head| head.child(
-            div()
-                .id("sb-pin-header")
-                .flex_shrink_0()
-                .rounded(theme::RADIUS_SM)
-                .child(pin_header)
-                // with pins, a line over the first one says where the folders go; with none, the heading itself lights up
-                .drag_over::<ExternalPaths>(move |s, _, _, _| if none_pinned { s.bg(drop_bg) } else { s })
-                .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                    let over = ev.bounds.contains(&ev.event.position) && this.drag_has_dir(ev, cx);
-                    if over {
-                        gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::LINK);
-                    }
-                    let want = if over { first_pin.clone() } else { None };
-                    if this.pin_header_drop != want {
-                        this.pin_header_drop = want;
-                        cx.notify();
-                    }
-                }))
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| match this.pin_header_drop.take() {
-                    Some(first) => this.pin_dropped_at(paths, &first, false, cx),
-                    None => this.pin_dropped(paths, cx),
-                })),
-        ));
+        let room = cx.global::<crate::settings::Settings>().drag_makes_room;
+        // (the rail keeps its row "drop here to pin", and a folded section has no rows between which a place could open)
+        let files_open_room = room && !rail && !pins_folded;
+        // (no heading, no row of it: the first pin's own edge is the place before it then)
+        let mut pin_rows: Vec<AnyElement> = Vec::new();
+        if pins_heading {
+            pin_rows.push(
+                div()
+                    .id("sb-pin-header")
+                    .flex_shrink_0()
+                    .rounded(theme::RADIUS_SM)
+                    .child(pin_header)
+                    // with pins, a line over the first one says where the folders go; with none, the heading itself lights up
+                    .when(!files_open_room, |d| {
+                        d.drag_over::<ExternalPaths>(move |s, _, _, _| if none_pinned { s.bg(drop_bg) } else { s })
+                        .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                            let over = ev.bounds.contains(&ev.event.position) && this.drag_has_dir(ev, cx);
+                            if over {
+                                gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::LINK);
+                            }
+                            let want = if over { first_pin.clone() } else { None };
+                            if this.pin_header_drop != want {
+                                this.pin_header_drop = want;
+                                cx.notify();
+                            }
+                        }))
+                        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| match this.pin_header_drop.take() {
+                            Some(first) => this.pin_dropped_at(paths, Some(&first), false, cx),
+                            None => this.pin_dropped(paths, cx),
+                        }))
+                    })
+                    .into_any_element(),
+            );
+        }
         let accent = p.accent;
         let (hd_top, recycle_place, recycle_shown, recycle_position) = {
             let s = cx.global::<crate::settings::Settings>();
@@ -12753,47 +12887,90 @@ impl Workspace {
             let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::places::pin_title(f, names), f.path.as_path())).collect();
             crate::places::pin_labels(&named)
         };
-        let mut recycle_item = bin_layout.recycle_in_pinned.then(|| self.pinned_recycle_item(p, cx).into_any_element());
+        // `drag_makes_room`: the rows as they stand now, with the bin's among them, and the place that is open between two of them
+        let side = usize::from(rail);
+        let drawn_pins: Vec<PathBuf> = self.places.read(cx).pinned.iter().map(|f| f.path.clone()).collect();
+        // (a moved pin is let go of, and `places` still has the old order: the bin waits for it in its old place too)
+        let bin_waits = self.pin_gap.waits() && self.pin_gap.rows().iter().flatten().eq(&drawn_pins);
+        let recycle_position = if bin_waits { self.pin_gap.rows().iter().position(Option::is_none) } else { recycle_position };
+        let bin_row = recycle_position.unwrap_or(drawn_pins.len()).min(drawn_pins.len());
+        let mut rows: Vec<Option<PathBuf>> = if room { drawn_pins.into_iter().map(Some).collect() } else { Vec::new() };
+        if room && bin_layout.recycle_in_pinned {
+            rows.insert(bin_row, None);
+        }
+        let row_count = rows.len();
+        self.pin_gap.set_rows(rows);
+        let icon_px = sidebar_icon_px(cx.global::<crate::settings::Settings>());
+        // (where a row's icon has its middle, as `sidebar_item` lays it out: the open place's own icon stands under it)
+        let slot_icon_x = if rail {
+            None
+        } else if rail_peek {
+            let icon_px = icon_px.max(RAIL_ICON);
+            Some(rail_peek_icon_pad(explorer_look, icon_px, crate::settings::text_rem()) + icon_px / 2.)
+        } else {
+            Some(if pins_tree { 28. } else if explorer_look { 24. } else { 8. } + icon_px / 2.)
+        };
+        let mut row_at = Vec::new();
+        let mut recycle_item = bin_layout.recycle_in_pinned.then(|| self.pin_gap.row(bin_row, self.pinned_recycle_item(bin_row, p, cx)).into_any_element());
         for (i, f) in pinned.into_iter().enumerate() {
-            if recycle_position == Some(i) {
-                head = head.children(recycle_item.take());
+            if recycle_position == Some(i) && let Some(bin) = recycle_item.take() {
+                pin_rows.extend(self.pin_gap.place(i, slot_icon_x, p));
+                row_at.push((pin_rows.len(), false));
+                pin_rows.push(bin);
             }
+            // (the bin's row, once it is drawn, counts too)
+            let k = i + usize::from(bin_layout.recycle_in_pinned && recycle_item.is_none());
+            pin_rows.extend(self.pin_gap.place(k, slot_icon_x, p));
             let loc = Location::Path(f.path.clone());
             let active = !follow_pin && network_pin::is_at(&f.path, &cur, &network);
             let title = labels[i].clone();
-            let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into() };
+            let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into(), icon: f.icon, lifted: None };
+            let size = self.pin_gap.row_size(side, k);
             let target_path = f.path.clone();
             let recycle_target = f.path.clone();
             let (arrow, branch) = if pins_tree { self.pin_tree(&f.path, pin_row_h, p, cx) } else { None }.unzip();
             let item = self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES);
             // drag a pin onto another to reorder
-            head = head.child(
-                div()
-                    .id(("sb-pin-wrap", i))
+            let branch = branch.flatten();
+            row_at.push((pin_rows.len(), branch.is_some()));
+            pin_rows.push(
+                self.pin_gap
+                    .row(k, div().id(("sb-pin-wrap", i)))
                     .when(explorer_look, |d| d.flex_shrink_0())
-                    .on_drag(drag, |d: &PinDrag, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<PinDrag>(move |s, d: &PinDrag, _, _| {
-                        // moving down inserts after the target, moving up before it
-                        if d.ix < i { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+                    .on_drag(drag, move |d: &PinDrag, _, _, cx| {
+                        let lifted = size().filter(|_| room);
+                        cx.new(|_| PinDrag { lifted, ..d.clone() })
                     })
-                    .on_drop(cx.listener(move |this, d: &PinDrag, _, cx| this.move_sidebar_pin(Some(&d.path), Some(&target_path), cx)))
-                    .drag_over::<RecyclePinDrag>(move |s, d: &RecyclePinDrag, _, _| {
-                        if d.ix <= i { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+                    .when(!room, |d| {
+                        d.drag_over::<PinDrag>(move |s, d: &PinDrag, _, _| {
+                            // moving down inserts after the target, moving up before it
+                            if d.ix < i { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+                        })
+                        .on_drop(cx.listener(move |this, d: &PinDrag, _, cx| this.move_sidebar_pin(Some(&d.path), Some(&target_path), cx)))
+                        .drag_over::<RecyclePinDrag>(move |s, d: &RecyclePinDrag, _, _| {
+                            if d.ix <= i { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
+                        })
+                        .on_drop(cx.listener(move |this, _: &RecyclePinDrag, _, cx| this.move_sidebar_pin(None, Some(&recycle_target), cx)))
                     })
-                    .on_drop(cx.listener(move |this, _: &RecyclePinDrag, _, cx| this.move_sidebar_pin(None, Some(&recycle_target), cx)))
                     // a bookmark dropped on a pin is pinned too
                     .drag_over::<bookmarks_bar::BookmarkDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
                     .on_drop(cx.listener(|this, d: &bookmarks_bar::BookmarkDrag, _, cx| this.pin_bookmark(d, cx)))
                     .relative()
                     .child(item)
-                    .children(arrow),
+                    .children(arrow)
+                    .into_any_element(),
             );
             // (beside the pin's box and not in it: a drag of a folder in the branch is not a drag of the pin)
-            head = head.children(branch.flatten().map(|b| div().id(("sb-pin-tree", i)).w_full().flex_shrink_0().child(b)));
+            // (it folds away while its pin is moved, and a place after the pin is after the branch too)
+            pin_rows.extend(branch.map(|b| self.pin_gap.branch(side, k, div().id(("sb-pin-tree", i)).w_full().flex_shrink_0().child(b)).into_any_element()));
+        }
+        // (the place after the last pin, with the bin's row still to come after it)
+        if room && recycle_item.is_some() {
+            pin_rows.extend(self.pin_gap.place(row_count - 1, slot_icon_x, p));
         }
         // HyperDownload, when the user pinned it: right under the pinned folders
         if hd_top {
-            head = head.child(self.sidebar_item(
+            pin_rows.push(self.sidebar_item(
                 "sb-downloads".into(),
                 L::ArrowDownToLine,
                 crate::downloads_view::ember(),
@@ -12805,9 +12982,41 @@ impl Workspace {
                 p,
                 cx,
                 &["folder-downloads", "user-downloads"],
-            ));
+            ).into_any_element());
         }
-        head = head.children(recycle_item);
+        if let Some(bin) = recycle_item {
+            row_at.push((pin_rows.len(), false));
+            pin_rows.push(bin);
+        }
+        pin_rows.extend(self.pin_gap.place(row_count, slot_icon_x, p));
+        head = if room {
+            head.child(
+                v_flex()
+                    .on_children_prepainted(self.pin_gap.measure(side, row_at))
+                    .id("sb-pin-rows")
+                    .w_full()
+                    .flex_shrink_0()
+                    .when((!metrics || rail_layout) && !extra_compact, |d| d.gap_0p5())
+                    .on_drag_move::<PinDrag>(cx.listener(move |this, ev: &DragMoveEvent<PinDrag>, _, cx| {
+                        let (path, title) = (ev.drag(cx).path.clone(), ev.drag(cx).title.clone());
+                        this.pin_moves_over(Some(&path), title, ev, side, pin_row_h, cx);
+                    }))
+                    .on_drop(cx.listener(|this, d: &PinDrag, _, cx| this.pin_moved(Some(&d.path), cx)))
+                    .on_drag_move::<RecyclePinDrag>(cx.listener(move |this, ev: &DragMoveEvent<RecyclePinDrag>, _, cx| {
+                        this.pin_moves_over(None, t!("Geri Dönüşüm Kutusu").into(), ev, side, pin_row_h, cx);
+                    }))
+                    .on_drop(cx.listener(|this, _: &RecyclePinDrag, _, cx| this.pin_moved(None, cx)))
+                    .when(files_open_room, |d| {
+                        d.on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| this.pins_dragged_over(ev, side, pin_row_h, cx)))
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                this.pin_place_takes(paths, cx);
+                            }))
+                    })
+                    .children(pin_rows),
+            )
+        } else {
+            head.children(pin_rows)
+        };
         // (the narrow rail has no header to say it in: there the row stays)
         if ext_drag && rail {
             head = head.child(
@@ -12964,7 +13173,7 @@ impl Workspace {
             let bar = space.lines(&d, p);
             let apart = is_net(&d);
             let name = crate::places::drive_name(&d);
-            let drag = DriveDrag { pin: PinDrag { ix: i, path: d.root.clone(), title: name.clone().into() }, apart };
+            let drag = DriveDrag { pin: PinDrag { ix: i, path: d.root.clone(), title: name.clone().into(), icon: places::drive_icon(&d), lifted: None }, apart };
             let target_root = d.root.clone();
             let row = self.sidebar_item(
                 ("sb-drive", i).into(),
@@ -13901,18 +14110,16 @@ fn pin_insert_zone(top: f32, bottom: f32, y: f32) -> Option<bool> {
 }
 
 /// `pins` with `dirs` pinned before or after `at`; a folder pinned already moves there, in the order dropped. With the Recycle Bin
-/// among them (`bin`, at `position`, as in [`reordered_sidebar_pins`]) its place comes back too: it is a number, and a folder pinned
-/// above the bin would otherwise leave it one row too high. `None` when nothing changes (no folders, `at` is not pinned or is one of
-/// the dropped folders, or they are there already).
+/// among them (`bin`, at `position`, as in [`reordered_sidebar_pins`]) `at` can be its row (`None`), and its place comes back too, so
+/// that it stays between the same folders. `None` when nothing changes (no folders, `at` is not there, or they are there already).
 fn pins_with_inserted(
-    pins: &[PathBuf], bin: bool, position: Option<usize>, dirs: &[PathBuf], at: &Path, after: bool,
+    pins: &[PathBuf], bin: bool, position: Option<usize>, dirs: &[PathBuf], at: Option<&Path>, after: bool,
 ) -> Option<(Vec<PathBuf>, Option<usize>)> {
-    if dirs.is_empty() || dirs.iter().any(|d| d == at) {
-        return None;
-    }
     let rows = pin_rows(pins, bin, position);
-    let mut out: Vec<Option<PathBuf>> = rows.iter().filter(|r| !r.as_ref().is_some_and(|p| dirs.contains(p))).cloned().collect();
-    let ix = out.iter().position(|p| p.as_deref() == Some(at))? + usize::from(after);
+    let at = rows.iter().position(|p| p.as_deref() == at)? + usize::from(after);
+    let dropped = |row: &Option<PathBuf>| row.as_ref().is_some_and(|p| dirs.contains(p));
+    let ix = rows[..at].iter().filter(|r| !dropped(r)).count();
+    let mut out: Vec<Option<PathBuf>> = rows.iter().filter(|r| !dropped(r)).cloned().collect();
     let mut seen = Vec::new();
     for d in dirs {
         if !seen.contains(&Some(d.clone())) {
@@ -14200,7 +14407,7 @@ mod pin_insert_tests {
 
     /// Without the bin among the pins.
     fn pinned(pins: &[PathBuf], dirs: &[PathBuf], at: &std::path::Path, after: bool) -> Option<Vec<PathBuf>> {
-        pins_with_inserted(pins, false, None, dirs, at, after).map(|(pins, _)| pins)
+        pins_with_inserted(pins, false, None, dirs, Some(at), after).map(|(pins, _)| pins)
     }
 
     #[test]
@@ -14228,19 +14435,31 @@ mod pin_insert_tests {
     }
 
     #[test]
+    fn several_folders_land_together_where_one_of_them_stands() {
+        let pins = [p(r"C:\a"), p(r"C:\b"), p(r"C:\c")];
+        assert_eq!(pinned(&pins, &[p(r"C:\b"), p(r"D:\x")], &p(r"C:\b"), false), Some(vec![p(r"C:\a"), p(r"C:\b"), p(r"D:\x"), p(r"C:\c")]));
+    }
+
+    #[test]
     fn the_bin_stays_between_the_same_folders() {
         let pins = [p(r"C:\a"), p(r"C:\b"), p(r"C:\c")];
         let x = [p(r"D:\x")];
         // a, b, bin, c
-        let above = pins_with_inserted(&pins, true, Some(2), &x, &p(r"C:\a"), true).unwrap();
+        let above = pins_with_inserted(&pins, true, Some(2), &x, Some(&p(r"C:\a")), true).unwrap();
         assert_eq!(above, (vec![p(r"C:\a"), p(r"D:\x"), p(r"C:\b"), p(r"C:\c")], Some(3)));
-        let below = pins_with_inserted(&pins, true, Some(2), &x, &p(r"C:\c"), false).unwrap();
+        let below = pins_with_inserted(&pins, true, Some(2), &x, Some(&p(r"C:\c")), false).unwrap();
         assert_eq!(below, (vec![p(r"C:\a"), p(r"C:\b"), p(r"D:\x"), p(r"C:\c")], Some(2)));
         // a pin from above the bin goes below it
-        let moved = pins_with_inserted(&pins, true, Some(2), &[p(r"C:\a")], &p(r"C:\c"), true).unwrap();
+        let moved = pins_with_inserted(&pins, true, Some(2), &[p(r"C:\a")], Some(&p(r"C:\c")), true).unwrap();
         assert_eq!(moved, (vec![p(r"C:\b"), p(r"C:\c"), p(r"C:\a")], Some(1)));
         // the bin under all the pins stays there
-        assert_eq!(pins_with_inserted(&pins, true, None, &x, &p(r"C:\c"), true).unwrap().1, None);
+        assert_eq!(pins_with_inserted(&pins, true, None, &x, Some(&p(r"C:\c")), true).unwrap().1, None);
+        // beside the bin's own row
+        let before_it = pins_with_inserted(&pins, true, Some(2), &x, None, false).unwrap();
+        assert_eq!(before_it, (vec![p(r"C:\a"), p(r"C:\b"), p(r"D:\x"), p(r"C:\c")], Some(3)));
+        // the last row, and nothing else pinned
+        assert_eq!(pins_with_inserted(&pins, true, None, &x, None, true).unwrap().1, Some(3));
+        assert_eq!(pins_with_inserted(&[], true, None, &x, None, false).unwrap(), (vec![p(r"D:\x")], None));
     }
 
     #[test]
@@ -16734,6 +16953,7 @@ impl Render for Workspace {
         self.ensure_side_tree(window, cx);
         // (Settings → "tab_focus_cycle": the sidebar's places have the keyboard, and their row Up and Down came to wears a ring)
         self.sidebar_kb_ring = (cx.global::<crate::settings::Settings>().tab_focus_cycle && self.sidebar_focus.is_focused(window)).then_some(self.sidebar_kb);
+        self.pin_gap.frame(cx.has_active_drag(), window);
         let sidebar = show_sidebar.then(|| self.render_sidebar(&p, cx));
         self.sidebar_lens = false;
         let plan = crate::glass::lens_plan(

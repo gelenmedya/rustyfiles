@@ -1447,6 +1447,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Akıcı kaydırma", "Smooth scrolling"),
     ("Pencere arka planı", "Window background"),
     ("Animasyonlar", "Animations"),
+    ("Sürüklenen öğeye listede yer açılsın", "Lists make room for a dragged item"),
+    ("Kenar çubuğundaki sabitlenen klasörlerde, sürüklenen klasörün ineceği yer bir çizgi yerine açılan bir boşlukla gösterilir", "Among the pinned folders in the sidebar, a place opens where the dragged folder would land, instead of a line"),
     ("Dock'un simgeleri işaretçinin altında yine büyür, yalnızca yumuşak geçiş olmadan. Büyümeyi durdurmak için: Dock'un görünüşü › Simge büyütme › Kapalı.", "Dock icons still grow on hover, just without the smooth animation. To stop them growing: Dock look › Icon magnification › Off."),
     ("Masaüstü seçiminin solması", "Desktop selection fade"),
     ("Bıraktıktan sonra masaüstündeki seçim dikdörtgeninin ne kadar sürede solacağı. Varsayılan, KDE Plasma'nın 100 ms'si; 0 anında kaybolur. Animasyonlar ayarına uyar.", "How long the selection rectangle on the desktop takes to fade after you let go. The default is KDE Plasma's 100 ms; 0 is gone at once. Follows the Animations setting."),

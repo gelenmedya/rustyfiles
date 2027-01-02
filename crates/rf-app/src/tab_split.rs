@@ -131,19 +131,17 @@ fn over_other_window(cx: &App) -> bool {
     cx.try_global::<TabDragPopupHost>().is_some_and(|h| h.hovered_target.is_some() || h.snapped.is_some())
 }
 
-/// The place among the tabs where a dragged tab named `title` would go. `narrow`: the column of tabs is folded to its icons.
+/// The empty place where something dragged would land: a tab among the tabs, a pinned folder among the pinned ones (`super::drop_gap`).
+pub(super) fn landing_frame(p: &Palette) -> Div {
+    h_flex().flex_shrink_0().overflow_hidden().rounded(theme::RADIUS).bg(p.accent.opacity(0.18)).border_1().border_dashed().border_color(p.accent)
+}
+
+/// The place where something new to a list would go, with its name (`title`). `narrow`: the list is folded to its icons.
 pub(super) fn landing_slot(title: SharedString, narrow: bool, p: &Palette) -> Div {
-    h_flex()
-        .flex_shrink_0()
-        .overflow_hidden()
+    landing_frame(p)
         .px_3()
         .gap_2()
         .items_center()
-        .rounded(theme::RADIUS)
-        .bg(p.accent.opacity(0.18))
-        .border_1()
-        .border_dashed()
-        .border_color(p.accent)
         .text_sm()
         .text_color(p.text)
         .when(narrow, |d| d.px_0().justify_center())
