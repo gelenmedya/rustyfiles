@@ -94,8 +94,7 @@ const GAP_WAIT_MS: u32 = 250;
 const VOL_HUD_FOR: Duration = Duration::from_millis(1300);
 /// How often the island checks that the pointer is still over its window while the magnification bell is up (issue 6338).
 const LEAVE_WATCH_EVERY: Duration = Duration::from_millis(80);
-/// A wheel event that comes in pixels (a touchpad): this many are a line.
-const WHEEL_PX_PER_LINE: f32 = 16.0;
+
 
 /// A sound level shown on an app's icon: the app, its level after the wheel (`None`: it has no sound to turn), and which showing it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -270,6 +269,8 @@ pub struct MiddleIsland {
     vol_hud: Option<VolHud>,
     /// The part of a notch the wheel has turned so far, and the app it was turned over (a fine wheel gives parts of a notch).
     vol_rest: (String, f32),
+    /// The part of a notch the wheel has turned over the dock's own glass and not used yet (issue 3770).
+    dock_rest: f32,
     /// Counts the showings of a level: the timer that ends one ends only its own.
     vol_serial: u64,
     rest_items: Vec<(f32, f32)>,
@@ -423,6 +424,7 @@ impl MiddleIsland {
             hover_ix: None,
             vol_hud: None,
             vol_rest: (String::new(), 0.0),
+            dock_rest: 0.0,
             vol_serial: 0,
             rest_items: Vec::new(),
             rest_prefix: 0.0,
@@ -1323,7 +1325,8 @@ impl MiddleIsland {
     /// Windows' volume mixer shows; the system's level is not touched. An app that has played nothing has no level: the icon says so and
     /// nothing is changed. The audio service is asked on a worker (`rf_win::appvolume`: a few milliseconds). With
     /// `dock_scroll_volume_overall` on, the wheel turns the system's overall volume instead, by the rule the volume symbol of the right
-    /// island follows, and the icon shows the system's new level (issue 3604), unless HyperIsland shows it.
+    /// island follows, and the right island shows the new level (issue 3604), unless HyperIsland shows it; the event stops here so the
+    /// glass under the icon turns nothing a second time.
     fn item_scrolled(&mut self, ix: usize, ev: &ScrollEvent, cx: &mut Context<Self>) {
         if self.drag.is_some() {
             return;
@@ -1369,15 +1372,12 @@ impl MiddleIsland {
         if target == WheelTarget::None {
             return;
         }
-        let lines = match ev.delta {
-            ScrollDelta::Lines(p) => if p.y != 0.0 { p.y } else { p.x },
-            ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_PX_PER_LINE,
-            // (a wheel set to one screen at a time: a page is one notch)
-        };
+        // the wheel over an icon is the icon's: it does not also reach the dock's glass under it (issue 3770)
+        cx.stop_propagation();
         if self.vol_rest.0 != a.key {
             self.vol_rest = (a.key.clone(), 0.0);
         }
-        let notches = rf_win::appvolume::take_notches(&mut self.vol_rest.1, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
+        let notches = super::right::wheel_notches(&mut self.vol_rest.1, ev);
         if notches == 0 {
             return;
         }
@@ -1410,8 +1410,7 @@ impl MiddleIsland {
         .detach();
     }
 
-    /// A sound level (the app's own, or the system's with `dock_scroll_volume_overall`) was turned (or found to be none): its icon
-    /// shows it until [`VOL_HUD_FOR`] after the last turn.
+    /// A sound level (the app's own) was turned (or found to be none): its icon shows it until [`VOL_HUD_FOR`] after the last turn.
     fn volume_shown(&mut self, key: String, level: Option<rf_win::appvolume::Level>, cx: &mut Context<Self>) {
         self.vol_serial += 1;
         let serial = self.vol_serial;
@@ -1442,6 +1441,19 @@ impl MiddleIsland {
         self.vol_hud.as_ref().filter(|h| h.key == key).map(|h| level_square(vol_hud_look(h.level), w))
     }
 
+    /// The wheel was turned over the dock's own glass, away from the item cells (an icon's cell handles the wheel over it and stops the
+    /// event there): with `dock_scroll_volume_overall` on the whole dock is the volume surface and the system's volume goes a step up or
+    /// down for each notch (issue 3770), as over the volume symbol, which shows the new level in a slider around it. Off, the glass turns
+    /// nothing: an app's own level needs its icon.
+    fn dock_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        // (an icon in the hand is being carried, not a volume surface)
+        if self.drag.is_some() {
+            return;
+        }
+        if let Some(volume) = super::right::glass_scrolled(&mut self.dock_rest, ev, cx) {
+            super::right::show_volume(volume, cx);
+        }
+    }
     /// The pointer came onto item `ix` (`on`) or left it: a running app's icon is what a preview belongs to.
     fn item_hover(&mut self, ix: usize, on: bool, cx: &mut Context<Self>) {
         // (no preview opens over an icon in the hand)
@@ -3035,6 +3047,9 @@ impl Render for MiddleIsland {
                             me.pointer_left(cx);
                         }
                     }))
+                    // the wheel over the glass between and around the icons: with the overall switch on, the system's volume (issue
+                    // 3770); an item cell handles the wheel over an icon and stops it there
+                    .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| me.dock_scrolled(ev, cx)))
                     // files dragged over the dock: the icons grow under them as under the pointer
                     .on_drag_move::<ExternalPaths>(cx.listener(move |me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                         if !ev.bounds.contains(&ev.event.position) {
