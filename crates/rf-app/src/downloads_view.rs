@@ -219,6 +219,66 @@ fn look_at_disk(list: &[Entry]) -> (Vec<bool>, Option<u64>) {
     (there, free)
 }
 
+/// Which downloads the page shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Only {
+    #[default]
+    All,
+    Web,
+    Torrents,
+}
+
+/// What the finished downloads are sorted by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum By {
+    #[default]
+    Date,
+    Name,
+    Size,
+}
+
+/// What the page's search field, chips and sort button ask for.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Asked {
+    /// In small letters.
+    words: Vec<String>,
+    only: Only,
+    by: By,
+    /// The newest and the largest come first, and names go from A to Z; turned round it is the other way.
+    turned: bool,
+}
+
+impl Asked {
+    /// Every word is somewhere in the name or the link. Pure.
+    fn shows(&self, name: &str, source: &str, torrent: bool) -> bool {
+        let of_kind = match self.only {
+            Only::All => true,
+            Only::Web => !torrent,
+            Only::Torrents => torrent,
+        };
+        let text = format!("{name}\n{source}").to_lowercase();
+        of_kind && self.words.iter().all(|w| text.contains(w))
+    }
+
+    fn hides_some(&self) -> bool {
+        self.only != Only::All || !self.words.is_empty()
+    }
+
+    /// The finished downloads to show, as places in `list` (which is newest first), in the order asked for. Pure.
+    fn finished(&self, list: &[Entry]) -> Vec<usize> {
+        let mut at: Vec<usize> = (0..list.len()).filter(|&i| self.shows(&list[i].name, &list[i].source, list[i].torrent)).collect();
+        match self.by {
+            By::Date => at.sort_by_key(|&i| std::cmp::Reverse(list[i].finished_ms)),
+            By::Name => at.sort_by_cached_key(|&i| list[i].name.to_lowercase()),
+            By::Size => at.sort_by_key(|&i| std::cmp::Reverse(list[i].size)),
+        }
+        if self.turned {
+            at.reverse();
+        }
+        at
+    }
+}
+
 pub struct DownloadsView {
     rpc: Option<Rpc>,
     /// `None`: the add-on is not running.
@@ -229,6 +289,9 @@ pub struct DownloadsView {
     selected: Option<PathBuf>,
     free: Option<u64>,
     history_gen: u64,
+    asked: Asked,
+    /// Made when the page is first drawn (a field needs its window).
+    find: Option<Entity<rf_ui::input::InputState>>,
     /// In a window of its own (no "open in window" button then).
     windowed: bool,
     focus: FocusHandle,
@@ -290,7 +353,7 @@ impl DownloadsView {
                 cx.background_executor().timer(EVERY).await;
             }
         });
-        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), selected: None, free: None, history_gen: 0, windowed, focus, _watch: watch }
+        DownloadsView { rpc: None, live: None, speeds: VecDeque::new(), history: Vec::new(), there: Vec::new(), selected: None, free: None, history_gen: 0, asked: Asked::default(), find: None, windowed, focus, _watch: watch }
     }
 
     /// Selects a finished download row and moves keyboard focus to this view so Delete works right away.
@@ -360,7 +423,9 @@ impl DownloadsView {
 
     /// Deletes the currently selected finished download to the Recycle Bin (returns false if nothing is selected).
     pub(crate) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(path) = self.selected.clone() else { return false };
+        // (a row the search hides now is not deleted: nobody sees that it is the selected one)
+        let shown = |e: &Entry| Some(&e.path) == self.selected.as_ref() && self.asked.shows(&e.name, &e.source, e.torrent);
+        let Some(path) = self.history.iter().find(|e| shown(e)).map(|e| e.path.clone()) else { return false };
         self.delete_entry(path, window, cx);
         true
     }
@@ -564,9 +629,13 @@ impl Render for DownloadsView {
 
         // --- what is downloading
         // a finished torrent that goes on sharing is a finished download: it lists under "Bitenler", not here
-        let (seeding, live): (Vec<Live>, Vec<Live>) = self.live.clone().unwrap_or_default().into_iter().partition(|d| d.seeding);
+        let shown = self.live.clone().unwrap_or_default().into_iter().filter(|d| self.asked.shows(&d.name, "", d.torrent));
+        let (seeding, live): (Vec<Live>, Vec<Live>) = shown.partition(|d| d.seeding);
         list = list.child(section_title(t!("İndiriliyor"), Some(live.len().to_string()), None, &p));
-        if live.is_empty() {
+        let hidden = self.asked.hides_some();
+        if live.is_empty() && hidden && self.live.as_ref().is_some_and(|l| l.iter().any(|d| !d.seeding)) {
+            list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
+        } else if live.is_empty() {
             let line = if self.live.is_none() { t!("hyperdownload şu an çalışmıyor: bir indirme başlayınca kendiliğinden açılır.") } else { t!("Şu an inen bir şey yok. Bir bağlantıyı herhangi bir klasöre yapıştırın ya da buradan ekleyin.") };
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(line));
         }
@@ -575,9 +644,10 @@ impl Render for DownloadsView {
         }
 
         // --- what was downloaded
-        let total_size: u64 = self.history.iter().map(|e| e.size).sum();
-        let summary = (!self.history.is_empty()).then(|| format!("{} {}, {}", self.history.len(), t!("dosya"), format::size(total_size)));
-        let nothing_finished = self.history.is_empty() && seeding.is_empty();
+        let finished = self.asked.finished(&self.history);
+        let total_size: u64 = finished.iter().map(|&i| self.history[i].size).sum();
+        let summary = (!finished.is_empty()).then(|| format!("{} {}, {}", finished.len(), t!("dosya"), format::size(total_size)));
+        let nothing_finished = finished.is_empty() && seeding.is_empty();
         let free = self.free.map(|f| format!("{} {}", format::size(f), t!("boş (İndirilenler)")));
         let clear = (!self.history.is_empty()).then(|| {
             rf_ui::a11y::button(div().id("dl-clear"), t!("Listeyi temizle"))
@@ -597,10 +667,13 @@ impl Render for DownloadsView {
         for d in &seeding {
             list = list.child(seeding_row(d, &p, me.clone()));
         }
-        if nothing_finished {
+        if nothing_finished && hidden && !self.history.is_empty() {
+            list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
+        } else if nothing_finished {
             list = list.child(div().px_2().py_3().text_sm().text_color(p.text_secondary).child(t!("Biten indirmeler burada, kapladıkları yerle birlikte listelenir.")));
         }
-        for (i, e) in self.history.iter().enumerate() {
+        for i in finished {
+            let e = &self.history[i];
             let there = self.there.get(i).copied().unwrap_or(true);
             let selected = self.selected.as_ref() == Some(&e.path);
             list = list.child(done_row(i, e, there, selected, &p, me.clone()));
@@ -618,12 +691,80 @@ impl Render for DownloadsView {
             .size_full()
             .text_color(p.text)
             .child(self.render_header_el(&p, cx))
+            .children(self.render_find(&p, window, cx))
             .child(div().h(px(1.)).bg(p.divider))
             .child(list)
     }
 }
 
 impl DownloadsView {
+    /// The search field, which downloads are shown, and the order of the finished ones. Not there while there is nothing to look for.
+    fn render_find(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.history.is_empty() && self.live.as_ref().is_none_or(Vec::is_empty) && !self.asked.hides_some() {
+            return None;
+        }
+        let find = match &self.find {
+            Some(f) => f.clone(),
+            None => {
+                let f = cx.new(|cx| rf_ui::input::InputState::new(window, cx).placeholder(t!("İndirmelerde ara")));
+                cx.observe(&f, |v, f, cx| {
+                    let words = f.read(cx).value().split_whitespace().map(str::to_lowercase).collect();
+                    if v.asked.words != words {
+                        v.asked.words = words;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                self.find.insert(f).clone()
+            }
+        };
+        let chip = |id: &'static str, label: &str, only: Only| {
+            crate::addons_page::chip(p, id, label, self.asked.only == only).on_click(cx.listener(move |v, _, _, cx| {
+                v.asked.only = only;
+                cx.notify();
+            }))
+        };
+        let row = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .px_5()
+            .pb_3()
+            .items_center()
+            .child(crate::text_menu::search(&find, p).w(px(240.)).max_w_full())
+            .child(chip("dl-only-all", t!("Tümü"), Only::All))
+            .child(chip("dl-only-web", t!("Web"), Only::Web))
+            .child(chip("dl-only-torrents", t!("Torrentler"), Only::Torrents))
+            .child(div().flex_1())
+            .child(icon_button("dl-sort", L::ArrowDownUp, t!("Sırala"), p).on_click(cx.listener(|v, _, window, cx| v.sort_menu(window, cx))));
+        Some(row.into_any_element())
+    }
+
+    fn sort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let pick = |label: &'static str, on: bool, change: fn(&mut Asked)| {
+            let me = me.clone();
+            Item::action(label, MenuIcon::None, move |_, cx| {
+                let _ = me.update(cx, |v, cx| {
+                    change(&mut v.asked);
+                    cx.notify();
+                });
+            })
+            .checked(on)
+        };
+        let a = &self.asked;
+        // (the newest and the largest come first by themselves: that is "descending", and for names it is Z to A)
+        let descending = (a.by == By::Name) == a.turned;
+        let items = vec![
+            pick(t!("Tarih"), a.by == By::Date, |a| (a.by, a.turned) = (By::Date, false)),
+            pick(t!("Ad"), a.by == By::Name, |a| (a.by, a.turned) = (By::Name, false)),
+            pick(t!("Boyut"), a.by == By::Size, |a| (a.by, a.turned) = (By::Size, false)),
+            Item::Separator,
+            pick(t!("Artan"), !descending, |a| a.turned = a.by != By::Name),
+            pick(t!("Azalan"), descending, |a| a.turned = a.by == By::Name),
+        ];
+        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+    }
+
     fn render_header_el(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let total: u64 = self.live.as_ref().map_or(0, |l| l.iter().map(|d| d.speed).sum());
         let add = crate::settings_view::button("dl-add", p, t!("Bağlantı ekle"), |window, cx| {
@@ -1135,5 +1276,22 @@ mod source_tip_tests {
         assert!(super::should_ask_recycle(DeletePref::PermanentOnly, true));
         assert!(!super::should_ask_recycle(DeletePref::Never, false));
         assert!(!super::should_ask_recycle(DeletePref::Never, true));
+    }
+
+    #[test]
+    fn finished_downloads_are_searched_filtered_and_sorted() {
+        use super::{Asked, By, Only};
+        let entry = |name: &str, source: &str, size: u64, torrent: bool, at: i64| crate::hd_history::Entry { name: name.into(), path: name.into(), size, source: source.into(), torrent, finished_ms: at };
+        let list = [entry("Film.mkv", "", 900, true, 4), entry("beta.zip", "https://example.com/x", 50, false, 3), entry("Alpha.zip", "", 70, false, 2), entry("İstanbul.pdf", "", 10, false, 1)];
+        let asked = |words: &str, only, by, turned| Asked { words: words.split_whitespace().map(str::to_lowercase).collect(), only, by, turned }.finished(&list);
+        assert_eq!(asked("", Only::All, By::Date, false), [0, 1, 2, 3]);
+        assert_eq!(asked("", Only::All, By::Date, true), [3, 2, 1, 0]);
+        assert_eq!(asked("", Only::Web, By::Name, false), [2, 1, 3]);
+        assert_eq!(asked("", Only::All, By::Size, false), [0, 2, 1, 3]);
+        assert_eq!(asked("ZIP", Only::All, By::Date, false), [1, 2]);
+        // (every word, in the name or the link)
+        assert_eq!(asked("example zip", Only::All, By::Date, false), [1]);
+        assert_eq!(asked("İSTANBUL", Only::All, By::Date, false), [3]);
+        assert!(asked("zip", Only::Torrents, By::Date, false).is_empty());
     }
 }
