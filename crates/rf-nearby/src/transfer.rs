@@ -398,10 +398,22 @@ async fn receive(
     let targets = targets(&dest, &items);
     // everything is written at its staging path and takes its real name only once the whole transfer checks out
     let stages: Vec<PathBuf> = targets.iter().map(|t| staging(&dest, t)).collect();
+    // (the top-level staging folders, worked out once from the staging paths: a folder of 100,000 files has one of them,
+    // and each used to be rebuilt and checked on disk again for every file in it)
+    let mut top_stages: Vec<PathBuf> = Vec::new();
+    let mut seen_tops: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for stage in &stages {
+        let top = match stage.strip_prefix(&dest).ok().and_then(|r| r.components().next()) {
+            Some(first) => dest.join(first.as_os_str()),
+            None => stage.clone(),
+        };
+        if seen_tops.insert(top.clone()) {
+            top_stages.push(top);
+        }
+    }
     // (what an earlier attempt left there is a file or a folder of ours; a link in its place would be written through)
-    for t in &targets {
-        let top = staging(&dest, &top_of(&dest, t));
-        anyhow::ensure!(!std::fs::symlink_metadata(&top).is_ok_and(|m| m.is_symlink()), "{} is a link", top.display());
+    for top in &top_stages {
+        anyhow::ensure!(!std::fs::symlink_metadata(top).is_ok_and(|m| m.is_symlink()), "{} is a link", top.display());
     }
     let resume: Vec<u64> = items
         .iter()
@@ -522,7 +534,7 @@ async fn receive(
     if failure.is_none() {
         // (what an earlier attempt left under names this offer does not have is no part of it, and half a file at worst: issue #8541)
         let offered: std::collections::HashSet<String> = stages.iter().map(|s| folded(&s.to_string_lossy())).collect();
-        let folders: std::collections::HashSet<PathBuf> = targets.iter().map(|t| staging(&dest, &top_of(&dest, t))).collect();
+        let folders: std::collections::HashSet<PathBuf> = top_stages.iter().cloned().collect();
         tokio::task::spawn_blocking(move || folders.iter().for_each(|f| drop_leftovers(f, &offered))).await?;
         let links: std::collections::HashSet<String> = items.iter().filter(|i| i.link.is_some()).map(|i| folded(&i.path)).collect();
         for (index, item) in items.iter().enumerate() {
@@ -575,38 +587,64 @@ async fn receive(
 /// already taken there (by a finished file or folder, not by an unfinished `.ferrying`) gets " (2)", " (3)"... before its extension, and
 /// so does an item whose path differs from an earlier one only in letter case (they would be one file on NTFS and APFS).
 pub fn targets(dest: &Path, items: &[Item]) -> Vec<PathBuf> {
-    let mut renamed = std::collections::HashMap::new();
+    // (the name a top-level item takes, by its lowercased name: one slot for a file of that name, one for a folder of it.
+    // The lowercased name is kept with it, and the taken set holds paths relative to `dest` lowercased once, so planning a
+    // folder of 100,000 files does not lowercase the destination and the shared prefix again for every file)
+    let mut renamed: std::collections::HashMap<String, [Option<(String, String)>; 2]> = std::collections::HashMap::new();
+    let mut lower_tops: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
     items
         .iter()
         .map(|i| {
             let parts = proto::safe_parts(&i.path).unwrap_or_default();
             let top = parts.first().copied().unwrap_or_default();
-            // With docs already on disk, docs and docs (2) in one offer could both become docs (2) (#6654).
-            // Reserve the folder as soon as its first child arrives, even if the offer lists only the children.
-            let key = (top.to_lowercase(), i.dir || parts.len() > 1);
-            let top_new = renamed.entry(key).or_insert_with(|| {
-                let name = free_name_if(dest, &proto::local_name(top), |p| !taken.contains(&p.to_string_lossy().to_lowercase()));
+            let top_lower = lower_tops.entry(top).or_insert_with(|| top.to_lowercase());
+            let slot = usize::from(i.dir || parts.len() > 1);
+            if renamed.get(top_lower.as_str()).is_none_or(|slots| slots[slot].is_none()) {
+                // With docs already on disk, docs and docs (2) in one offer could both become docs (2) (#6654).
+                // Reserve the folder as soon as its first child arrives, even if the offer lists only the children.
+                let name = free_name_if(dest, &proto::local_name(top), |p| {
+                    !taken.contains(&p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default())
+                });
+                let name_lower = name.to_lowercase();
                 if parts.len() > 1 {
-                    taken.insert(dest.join(&name).to_string_lossy().to_lowercase());
+                    taken.insert(name_lower.clone());
                 }
-                name
-            });
-            let mut p = dest.join(top_new.as_str());
-            for rest in parts.iter().skip(1) {
-                p.push(proto::local_name(rest));
+                renamed.entry(top_lower.clone()).or_default()[slot] = Some((name, name_lower));
             }
-            if !taken.insert(p.to_string_lossy().to_lowercase()) {
+            let (top_new, top_new_lower) = renamed[top_lower.as_str()][slot].as_ref().unwrap();
+            let mut p = dest.join(top_new.as_str());
+            let mut rel_lower = top_new_lower.clone();
+            rel_lower.reserve(i.path.len());
+            for rest in parts.iter().skip(1) {
+                let local = proto::local_name(rest);
+                rel_lower.push('/');
+                if local.is_ascii() {
+                    rel_lower.extend(local.chars().map(|c| c.to_ascii_lowercase()));
+                } else {
+                    rel_lower.push_str(&local.to_lowercase());
+                }
+                p.push(local);
+            }
+            if taken.contains(&rel_lower) {
                 // (an item whose path only differs in case from an earlier one: number its own name)
                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let parent = p.parent().map(Path::to_path_buf).unwrap_or_default();
+                let parent_lower = rel_lower.rsplit_once('/').map(|(before, _)| before.to_string());
                 for n in 2.. {
-                    let candidate = parent.join(numbered(&name, n));
-                    if (parts.len() > 1 || !candidate.exists()) && taken.insert(candidate.to_string_lossy().to_lowercase()) {
+                    let numbered_name = numbered(&name, n);
+                    let candidate = parent.join(&numbered_name);
+                    let candidate_lower = match &parent_lower {
+                        Some(before) => format!("{before}/{}", numbered_name.to_lowercase()),
+                        None => numbered_name.to_lowercase(),
+                    };
+                    if (parts.len() > 1 || !candidate.exists()) && taken.insert(candidate_lower) {
                         p = candidate;
                         break;
                     }
                 }
+            } else {
+                taken.insert(rel_lower);
             }
             p
         })
