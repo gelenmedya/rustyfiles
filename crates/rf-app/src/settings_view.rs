@@ -808,6 +808,17 @@ fn page_parts(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<(Sub, 
 fn build_sub(sub: Sub, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let mut out = Vec::new();
     for page in PAGES.iter().map(|x| x.0).filter(|&pg| sources_of(pg).contains(&sub)) {
+        // (the Dock page's sections are its sub-pages: build only this one's rows, unless the search is
+        // collecting, when every row must be built for the index)
+        if page == Page::Dock && !collecting() {
+            let s = &*crate::dock_page::as_the_dock_is(s);
+            let size = crate::dock::size_slider::control(p, s, cx);
+            let side = crate::dock::side_card::card(p, s, cx);
+            let opacity = crate::dock_page::opacity_slider(p, s, cx);
+            crate::dock::parts_status::poll(cx);
+            out.extend(crate::dock_page::page_for(p, s, Some(size), Some(side), Some(opacity), Some(sub)));
+            continue;
+        }
         for (part, rows) in page_parts(page, p, s, cx) {
             if part == sub {
                 out.extend(rows);
