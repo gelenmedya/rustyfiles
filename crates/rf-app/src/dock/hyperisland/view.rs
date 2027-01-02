@@ -277,7 +277,24 @@ fn icon_of(a: &Activity) -> L {
 }
 
 /// What the island says: its main words, the quieter second line (the artist, the drive...) and the level (0 to 1) when it has one.
-fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
+/// Kept for the activity in front: the capsule redraws every animation frame and the words do not change.
+fn words_of(a: &Activity) -> (SharedString, Option<SharedString>, Option<f32>) {
+    thread_local! {
+        static KEPT: std::cell::RefCell<Option<(Activity, &'static str, SharedString, Option<SharedString>, Option<f32>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let lang = crate::i18n::active().code();
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.as_ref().is_none_or(|(at, l, ..)| at != a || *l != lang) {
+            let (main, second, level) = words_made(a);
+            *kept = Some((a.clone(), lang, main.into(), second.map(SharedString::from), level));
+        }
+        kept.as_ref().map(|(_, _, main, second, level)| (main.clone(), second.clone(), *level)).unwrap_or_default()
+    })
+}
+
+fn words_made(a: &Activity) -> (String, Option<String>, Option<f32>) {
     let pct = |v: f32| crate::i18n::pct((v.clamp(0.0, 1.0) * 100.0).round());
     match a {
         Activity::Volume { muted: true, .. } => (t!("Sessiz").to_string(), None, Some(0.0)),
