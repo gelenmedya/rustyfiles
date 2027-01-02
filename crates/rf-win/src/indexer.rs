@@ -170,6 +170,13 @@ fn idle_for() -> Duration {
     Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(li.dwTime) as u64)
 }
 
+/// Whether someone is using the PC. A walk that waited for an idle PC pauses when they come back. WHY: it only looked before it
+/// started, so it kept eight threads and the disk busy for minutes while the user was typing.
+fn in_use() -> bool {
+    // (tests, see [`wait_until_idle`])
+    !cfg!(test) && idle_for() < IDLE_BEFORE_WALK
+}
+
 /// Waits until the PC has been idle for [`IDLE_BEFORE_WALK`]; false when cancelled meanwhile.
 fn wait_until_idle(root: &Path, cancel: &AtomicBool) -> bool {
     // (tests walk temporary folders and must not wait for the person at the keyboard)
@@ -533,7 +540,8 @@ fn run(slot: Arc<Slot>, cancel: Arc<AtomicBool>) {
     }
     if slot.journaled {
         slot.progress.store(0, Ordering::Relaxed);
-        let fresh = Index::build_counting(&slot.root, &cancel, &slot.progress);
+        // (a first walk doesn't pause: until it is done there is nothing to search)
+        let fresh = Index::build_drive(&slot.root, &cancel, &slot.progress, &|| loaded && in_use());
         slot.progress.store(0, Ordering::Relaxed);
         finish_walk(&slot, fresh);
         follow(slot, &cancel);
@@ -1032,7 +1040,8 @@ fn follow_journal_with(slot: &Slot, cancel: &AtomicBool, sleep_after: Duration) 
                     return;
                 }
                 slot.progress.store(0, Ordering::Relaxed);
-                let fresh = Index::build_counting(&slot.root, cancel, &slot.progress);
+                let searchable = slot.index.read().is_some();
+                let fresh = Index::build_drive(&slot.root, cancel, &slot.progress, &|| searchable && in_use());
                 slot.progress.store(0, Ordering::Relaxed);
                 if cancel.load(Ordering::Relaxed) {
                     return;
