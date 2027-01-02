@@ -26,6 +26,9 @@ pub const DEFAULT_WIDTH: u16 = 130;
 pub const MIN_WIDTH: u16 = 70;
 pub const MAX_WIDTH: u16 = 600;
 
+/// The video has no usable data or index. Keep its sort value empty.
+pub const VIDEO_WARNING: &str = "⚠";
+
 /// A property's canonical name looks like `System.Media.Duration`. Anything else in the settings file
 /// is dropped instead of being handed to the property system.
 pub fn is_canonical_name(s: &str) -> bool {

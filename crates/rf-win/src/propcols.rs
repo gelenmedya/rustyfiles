@@ -624,6 +624,10 @@ fn call_timed<R: Send + 'static>(queue_wait: Duration, run_limit: Duration, f: i
 
 impl PropSource for SystemSource {
     fn read(&self, path: &Path, names: &[Arc<str>]) -> Result<Vec<PropCell>, ReadFail> {
+        #[cfg(target_arch = "x86_64")]
+        if names.iter().any(|n| matches!(&**n, video::CODEC | video::CARD)) {
+            return video::read(self, path, names);
+        }
         use std::os::windows::fs::MetadataExt;
         // (asked on the caller's own thread: a placeholder's attributes are read without recalling it.
         // The caller only reads plain local folders: network shares are left out by the view, because
@@ -679,6 +683,9 @@ impl PropSource for SystemSource {
 pub const QUEUE_WAIT: Duration = Duration::from_secs(10);
 
 type FakeAnswer = dyn Fn(&Path, &[Arc<str>]) -> Result<Vec<PropCell>, ReadFail> + Send + Sync;
+
+#[cfg(target_arch = "x86_64")]
+mod video;
 
 /// A source made of a closure, for tests: counts its calls.
 pub struct FakeSource {

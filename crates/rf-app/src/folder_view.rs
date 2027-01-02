@@ -9142,6 +9142,7 @@ impl FolderView {
         // the row of tiles (by its first tile) that the lines above have drawn already
         let mut drawn = None;
         let go_on = style == GridStyle::List && stripes_go_on(cx);
+        let mut card_range: Option<(usize, usize)> = None;
         for row in range {
             // (start, how many, the slice of the row) in the grouped Grid; a whole row of `cols` otherwise
             let (start, len, part) = match units.as_ref().map(|u| u.0.get(row).cloned()) {
@@ -9178,12 +9179,19 @@ impl FolderView {
                 .when(go_on && start + len >= self.visible.len(), |d| d.child(stripes_below(&p, (start / cols) % 2 == 1, 4.)));
             for c in 0..len {
                 let Some(cell) = self.grid_cell(start + c, part, &g, window, cx) else { break };
+                if style == GridStyle::Cards {
+                    let vi = start + c;
+                    card_range = Some(card_range.map_or((vi, vi), |(a, b)| (a.min(vi), b.max(vi))));
+                }
                 r = r.child(cell);
             }
             match part {
                 None => out.push(r.into_any_element()),
                 Some(part) => out.push(div().w_full().h(slice_h).child(div().relative().top(-(slice_h * part as f32)).w_full().child(r)).into_any_element()),
             }
+        }
+        if card_range.is_some() {
+            self.props_after_rows(card_range, true, cx);
         }
         out
     }
@@ -9526,7 +9534,7 @@ impl FolderView {
                 .into_any_element(),
         };
         let facts = (style == GridStyle::Cards).then(|| {
-            let mut f = vec![icons::type_label(e).to_string()];
+            let mut f = vec![self.video_card(ei).unwrap_or_else(|| icons::type_label(e).to_string())];
             if !e.is_dir() {
                 f.push(format::size(e.size));
             } else if let Some(size) = card_dir_size.clone() {

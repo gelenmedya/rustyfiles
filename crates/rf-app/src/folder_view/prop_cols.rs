@@ -28,6 +28,8 @@ const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Windows' media duration property: the built-in Duration column (discussion 3039) reads it through
 /// the same queue and cache as a chosen property column, so the two never ask the system twice.
 const DURATION_PROP: &str = "System.Media.Duration";
+const CODEC: &str = "RustyFiles.VideoCodec";
+const VIDEO_CARD: &str = "RustyFiles.VideoCard";
 /// Rows read ahead of and behind the visible ones.
 const MARGIN: usize = 30;
 /// Most rows planned at once.
@@ -111,7 +113,13 @@ pub(crate) fn property_list() -> Option<Arc<Vec<wp::PropInfo>>> {
 }
 
 /// Keeps the list the chooser loaded, and the names and kinds in it for the headers.
-pub(crate) fn set_property_list(list: Vec<wp::PropInfo>) -> Arc<Vec<wp::PropInfo>> {
+pub(crate) fn set_property_list(mut list: Vec<wp::PropInfo>) -> Arc<Vec<wp::PropInfo>> {
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        list.push(wp::PropInfo {
+            canonical: CODEC.to_string(), display: label_of(CODEC), kind: PropKind::Text,
+            default_width: pc::DEFAULT_WIDTH, multiple: false,
+        });
+    }
     {
         let mut c = catalog().lock();
         for p in &list {
@@ -126,6 +134,7 @@ fn kind_of(name: &str) -> PropKind {
 }
 
 fn label_of(name: &str) -> String {
+    if name == CODEC { return t!("Video kodlayıcısı").to_string(); }
     catalog().lock().get(name).map_or_else(|| pc::fallback_label(name), |p| p.display.clone())
 }
 
@@ -253,7 +262,21 @@ impl FolderView {
     /// libraries, tags or the shell's virtual folders (their files are not at a path the property
     /// system opens).
     fn props_applicable(&self) -> bool {
-        self.view_mode == ViewMode::Details && self.props_local()
+        self.view_mode == ViewMode::Details && (self.props_local() || self.video_folder())
+    }
+
+    fn video_folder(&self) -> bool {
+        cfg!(all(windows, target_arch = "x86_64")) && matches!(self.location(), Location::Path(p)
+            if !rf_core::hyperdrive::is_cloud(p) && !crate::archive_view::is_browsable_path_by_name(p) && !rf_win::ftp::is_remote(p))
+    }
+
+    pub(super) fn video_card(&self, ei: u32) -> Option<String> {
+        let e = &self.entries[ei as usize];
+        let path = self.path_of(ei)?;
+        let guard = cache().lock();
+        let text = &guard.get(&path, e.size, e.modified_ms, VIDEO_CARD)?.text;
+        if &**text == pc::VIDEO_WARNING { return Some(t!("⚠ Video bozuk olabilir").to_string()); }
+        (!text.is_empty()).then(|| text.to_string())
     }
 
     /// Whether the properties of this folder's files are read at all (a local folder): what a sort by a property needs, in any layout.
@@ -296,7 +319,10 @@ impl FolderView {
             return Vec::new();
         }
         // every one: what does not fit the pane is scrolled to sideways (issues 342, 372)
-        chosen.iter().cloned().enumerate().collect()
+        let local = self.props_local();
+        chosen.iter().cloned().enumerate().filter(|(_, c)| {
+            if c.name == CODEC { self.video_folder() } else { local }
+        }).collect()
     }
 
     /// Pixels the visible property columns take; the fixed columns share what is left.
@@ -537,6 +563,8 @@ impl FolderView {
                         if &**name == wp::RATING {
                             // Show Windows' 0-99 rating tiers as five star glyphs instead of a raw number (issue 6058).
                             pc::rating_cell_stars(c).map(|s| Arc::from(pc::rating_stars_text(s)))
+                        } else if &**name == CODEC && &*c.text == pc::VIDEO_WARNING {
+                            Some(Arc::from(t!("⚠ Video bozuk olabilir").to_string()))
                         } else {
                             (!c.text.is_empty()).then(|| c.text.clone())
                         }
@@ -574,11 +602,17 @@ impl FolderView {
             return;
         }
         let Some((first, last)) = shown else { return };
-        let mut names = self.props_chosen(cx).names();
+        let cards = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::Cards;
+        let mut names: Vec<Arc<str>> = if cards && self.video_folder() {
+            vec![Arc::from(VIDEO_CARD)]
+        } else {
+            self.props_visible(cx).into_iter().map(|(_, c)| Arc::from(c.name)).collect()
+        };
         // (the built-in Duration column asks for the same property as "Diğer sütunlar…" would)
-        if self.visible_cols(cx).duration && !names.iter().any(|n| &**n == DURATION_PROP) {
+        if !cards && self.props_local() && self.visible_cols(cx).duration && !names.iter().any(|n| &**n == DURATION_PROP) {
             names.push(Arc::from(DURATION_PROP));
         }
+        if names.is_empty() { return; }
         // (the order of the rows is part of the key: a sort, filter or fold puts other files on the same rows)
         let key = (first, last, self.entries_gen, CACHE_VERSION.load(Ordering::Relaxed), visible_hash(&self.visible, first, last));
         if self.props.plan_key == Some(key) && self.props.plan_names == names {
@@ -589,6 +623,7 @@ impl FolderView {
         self.ensure_pump(cx);
         self.props_ensure_catalog(&names, cx);
         // rows whose values are not in yet: the visible ones first, then ahead, then behind
+        let margin = if cards || !self.props_local() { 0 } else { MARGIN };
         let wanted: Vec<wp::QueueJob> = {
             let guard = cache().lock();
             let waiting = backoff().lock();
@@ -612,7 +647,7 @@ impl FolderView {
                     None => true,
                 }
             };
-            pc::plan(first..last + 1, MARGIN, self.visible.len(), done, PLAN_LIMIT)
+            pc::plan(first..last + 1, margin, self.visible.len(), done, PLAN_LIMIT)
                 .into_iter()
                 .filter_map(|vi| {
                     let ei = *self.visible.get(vi)?;
@@ -652,6 +687,7 @@ impl FolderView {
     fn props_ensure_catalog(&mut self, names: &[Arc<str>], cx: &mut Context<Self>) {
         let missing: Vec<Arc<str>> = names
             .iter()
+            .filter(|n| !matches!(&***n, CODEC | VIDEO_CARD))
             .filter(|n| !catalog().lock().contains_key(&***n) && self.props.catalog_asked.insert(n.to_string()))
             .cloned()
             .collect();
@@ -1112,9 +1148,19 @@ impl FolderView {
             items.push(fixed(t!("Süre"), c.duration, |c| c.duration = !c.duration));
         }
         let chosen = self.props_chosen(cx);
+        if self.video_folder() && !chosen.contains(CODEC) {
+            let view = me.clone();
+            items.push(Item::action(label_of(CODEC), MenuIcon::None, move |_, cx| {
+                let _ = view.update(cx, |v, cx| v.update_cols(cx, |cols| {
+                    let mut c = ChosenColumns::from_setting(&cols.properties);
+                    c.toggle(CODEC, pc::DEFAULT_WIDTH);
+                    cols.properties = c.to_setting();
+                }));
+            }).checked(false));
+        }
         if !chosen.is_empty() {
             items.push(Item::Separator);
-            for col in chosen.iter() {
+            for (_, col) in self.props_visible(cx) {
                 let (name, me) = (col.name.clone(), me.clone());
                 items.push(
                     Item::action(label_of(&col.name), MenuIcon::None, move |_, cx| {
