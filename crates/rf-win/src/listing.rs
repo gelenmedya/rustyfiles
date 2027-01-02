@@ -99,12 +99,12 @@ fn joined_target(dir: &Path, target: std::path::PathBuf) -> std::path::PathBuf {
 
 /// While it lives, this thread is shown Cloud Files placeholders as they are. Windows hides their reparse point and its tag from a
 /// program that does not ask, so a file of a connected OneDrive read as an ordinary one and the sync status column went away.
-/// For the listing only: everything else keeps seeing plain files.
+/// Keep the mode scoped to listing or inspecting pin metadata on this thread.
 ///
 /// The call is asked for by name while the program runs and is not linked into it. It arrived with Windows 10 1709. A linked name
 /// that an older Windows does not have stops the whole program before it opens (issue 7089: Windows 10 LTSB 1607). Such a Windows
 /// has no Cloud Files placeholders either. There is nothing to expose there and the listing goes on as it is.
-struct SeePlaceholders(i8);
+pub(crate) struct SeePlaceholders(i8);
 
 type SetPlaceholderMode = unsafe extern "system" fn(i8) -> i8;
 
@@ -133,7 +133,7 @@ fn set_placeholder_mode() -> Option<SetPlaceholderMode> {
 }
 
 impl SeePlaceholders {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
         // (nothing found means no earlier mode to go back to, as a negative answer from the call itself does)
         Self(set_placeholder_mode().map_or(-1, |set| unsafe { set(PHCM_EXPOSE_PLACEHOLDERS) }))

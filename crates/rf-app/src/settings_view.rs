@@ -6175,6 +6175,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ))));
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
+    #[cfg(windows)]
+    let preserve = s.preserve_pin_order;
     let user_folders = s.sidebar_user_folders;
     let recent = s.sidebar_recent;
     let groups_on = s.sidebar_groups_on;
@@ -6201,6 +6203,12 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             let shown = |k: &str| !hidden.iter().any(|h| h == k);
             vec![
+                #[cfg(windows)]
+                sub(&pp, t!("Sabitlenen klasörleri içe aktar"), Some(t!("Hızlı erişim klasörlerini eklemeden önce gözden geçirin.")),
+                    button("import-pins", &pp, t!("Şimdi içe aktar…"), crate::pin_import::open)),
+                #[cfg(windows)]
+                sub(&pp, t!("Kaynak sırasını koru"), Some(t!("Kapalıyken yeni klasörler tam yollarına göre sıralanır.")),
+                    switch("preserve-pin-order", &pp, preserve, move |_, cx| settings::update(cx, |s| s.preserve_pin_order = !preserve))),
                 // (issue 3576)
                 sub(&pp, t!("Ana Sayfa"), Some(t!("En üstteki satır; kapalıyken adres çubuğundaki ev düğmesi yine oraya götürür")), switch("sb-home-shown", &pp, shown("home"), {
                     let on = shown("home");

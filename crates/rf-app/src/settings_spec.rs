@@ -330,6 +330,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("bookmarks_bar_tab_height", Some(AppearanceBars), State),
     // 1.2 appearance/sidebar
     p("sidebar_rail", Some(AppearanceSidebar), Top),
+    p("preserve_pin_order", Some(AppearanceSidebar), Top),
     p("sidebar_rail_opens_on_hover", Some(AppearanceSidebar), Top),
     p("sidebar_full_height", Some(AppearanceSidebar), Top),
     p("sidebar_user_folders", Some(AppearanceSidebar), Top),
@@ -934,6 +935,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("sidebar_devices_split", None, Bookkeeping),
     p("whats_new_seen", None, Bookkeeping),
     p("dock_one_switch", None, Bookkeeping),
+    p("pin_epoch", None, Bookkeeping),
     p("dock_bar_before", None, Bookkeeping),
     p("parts_unnamed_in_old_file", None, Bookkeeping),
     p("window", None, Bookkeeping),
@@ -1401,6 +1403,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("sidebar_text_percent", "Kenar çubuğunda yazı boyutu", Shown::Name),
     ("sidebar_tree", "Klasör ağacı", Shown::Switch),
     ("sidebar_tree_follow", "Açık klasörü izle", Shown::Switch),
+    ("preserve_pin_order", "Kaynak sırasını koru", Shown::Switch),
     ("sidebar_tree_close_others", "Diğer dalları kapat", Shown::Switch),
     ("sidebar_tree_follow_pins", "Sabitlenen klasörleri ağaçta göster", Shown::Switch),
     ("sidebar_tree_hide_profile", "Klasör ağacında kullanıcı klasörünü gizle", Shown::Switch),
