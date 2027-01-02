@@ -402,6 +402,45 @@ pub fn set_owner(hwnd: isize, owner: isize) {
     }
 }
 
+/// Gives a popup window an owner and `WS_POPUP` before it is first shown.
+///
+/// WHY (issue 8869): GPUI creates `WindowKind::PopUp` unowned, with `WS_EX_TOOLWINDOW` and
+/// without `WS_POPUP`. When it activates, Windows sends `HSHELL_WINDOWACTIVATED(NULL)` so the
+/// owner's taskbar button loses its active highlight, and `GetAncestor(GA_ROOTOWNER)` stops at
+/// the popup itself. Setting the owner and `WS_POPUP` before `ShowWindow` keeps both on the
+/// owner while leaving `WS_EX_TOOLWINDOW` in place.
+pub fn attach_popup_owner(hwnd: isize, owner: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_POPUP};
+    if hwnd == 0 || owner == 0 || hwnd == owner {
+        return;
+    }
+    set_owner(hwnd, owner);
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: `hwnd` is a live window of this thread; adding `WS_POPUP` without `SWP_FRAMECHANGED`
+    // does not change its frame or trigger synchronous layout messages.
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        if style & WS_POPUP.0 == 0 {
+            SetWindowLongPtrW(h, GWL_STYLE, (style | WS_POPUP.0) as isize);
+        }
+    }
+}
+
+/// Shows a popup window that was created hidden so its owner could be attached first (issue 8869).
+/// Call outside GPUI's window update borrow, as `SW_SHOW` dispatches `WM_ACTIVATE` synchronously.
+pub fn show_popup(hwnd: isize, focus: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOW, SW_SHOWNA, ShowWindow};
+    if hwnd == 0 {
+        return;
+    }
+    // SAFETY: Caller verified `hwnd` still belongs to the open popup window.
+    unsafe {
+        let _ = ShowWindow(HWND(hwnd as *mut _), if focus { SW_SHOW } else { SW_SHOWNA });
+    }
+}
+
 /// Whether the program behind `hwnd` hides it by cloaking it. (The shell's own cloaking, a window on another virtual desktop, is not
 /// this.)
 fn cloaked_by_app(hwnd: isize) -> bool {
@@ -1264,6 +1303,70 @@ mod tests {
     fn a_radius_gets_the_nearest_corner_the_system_has() {
         for (radius, corner) in [(0.0, 0), (1.9, 0), (2.0, 4), (4.0, 4), (5.9, 4), (6.0, 8), (8.0, 8), (24.0, 8)] {
             assert_eq!(nearest_corner(radius), corner, "{radius}");
+        }
+    }
+
+    /// Issue 8869: attaching an owner and `WS_POPUP` before showing keeps `WS_EX_TOOLWINDOW` and
+    /// makes `GetAncestor(GA_ROOTOWNER)` resolve to the owner window.
+    #[test]
+    fn attaching_a_popup_owner_sets_owner_and_popup_style_while_keeping_toolwindow() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+            GetWindowLongPtrW, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        };
+        let owner = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                windows::core::w!("STATIC"),
+                None,
+                WS_OVERLAPPEDWINDOW,
+                -30000,
+                -30000,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let popup = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_WINDOWEDGE,
+                windows::core::w!("STATIC"),
+                None,
+                WS_CAPTION | WS_CLIPSIBLINGS,
+                -30000,
+                -30000,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let (o, p) = (owner.0 as isize, popup.0 as isize);
+
+        attach_popup_owner(0, o);
+        attach_popup_owner(p, 0);
+        attach_popup_owner(p, p);
+        assert_eq!(owner_of(p), 0, "invalid owner arguments must leave the popup unowned");
+
+        attach_popup_owner(p, o);
+        assert_eq!(owner_of(p), o, "popup should be owned by its parent window");
+        let style = unsafe { GetWindowLongPtrW(popup, GWL_STYLE) } as u32;
+        let ex = unsafe { GetWindowLongPtrW(popup, GWL_EXSTYLE) } as u32;
+        assert_ne!(style & WS_POPUP.0, 0, "popup should carry WS_POPUP so GA_ROOTOWNER walks to the owner");
+        assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0, "popup should keep WS_EX_TOOLWINDOW");
+        assert_eq!(unsafe { GetAncestor(popup, GA_ROOTOWNER) }.0 as isize, o, "GA_ROOTOWNER should resolve to the owner");
+
+        unsafe {
+            let _ = DestroyWindow(popup);
+            let _ = DestroyWindow(owner);
         }
     }
 

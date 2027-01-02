@@ -539,6 +539,8 @@ struct PopupState {
     area: Bounds<Pixels>,
     /// That display, named to every level window (`theme::popup_display`, issue 47).
     display: Option<DisplayId>,
+    /// Native handle of the window that opened the menu, so popup windows are owned by it (issue 8869).
+    owner_hwnd: isize,
     /// Open level windows with the layout key they were built for (shared with `Host`, so
     /// closing never has to read the view, which may be the one being updated).
     wins: Wins,
@@ -805,6 +807,7 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
         let anchor = window.bounds().origin + view.read(cx).pos;
         let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
         let display = crate::theme::popup_display(window, cx);
+        let owner_hwnd = crate::look::window::hwnd_of(window);
         let wins = state.wins.clone();
         let in_submenu = !cx.global::<crate::settings::Settings>().menu.effective_inline_more();
         view.update(cx, |m, _| {
@@ -814,7 +817,7 @@ fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
             let late = m.kind.as_ref().filter(|_| waited).map_or(0., |kind| ROOM.lock().expected(kind));
             let h = popup_height(&m.root, !m.quick.is_empty(), m.show_quick_labels(), &liquid::metrics(m.surface.glass()), m.bordered());
             let room = room_for_late_rows(f32::from(area.bottom()), f32::from(anchor.y), h, late);
-            m.popup = Some(PopupState { anchor, area, display, wins, late_shell, full_width, room });
+            m.popup = Some(PopupState { anchor, area, display, owner_hwnd, wins, late_shell, full_width, room });
         });
         state.popup = true;
         cx.set_global(Host(Some(state.clone())));
@@ -1214,10 +1217,11 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
 /// Opens / rebuilds / closes level windows to match the menu state. False if the root popup
 /// could not be created.
 fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
-    let (wanted, have, dark, display, surface) = {
+    let (wanted, have, dark, display, owner_hwnd, surface) = {
         let m = view.read(cx);
         let Some(pp) = &m.popup else { return false };
         let display = pp.display;
+        let owner_hwnd = pp.owner_hwnd;
         // Measured before the windows are made. Measured at the first drawing instead, a compact menu opened at the full width, and a
         // second window at its own width opened over that one: an empty frame, or two of them, before the rows.
         m.measure_levels(cx);
@@ -1233,7 +1237,7 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
             })
             .collect();
         let have: Vec<(AnyWindowHandle, LevelKey)> = pp.wins.borrow().clone();
-        (wanted, have, m.dark, display, m.surface)
+        (wanted, have, m.dark, display, owner_hwnd, m.surface)
     };
     let passive = host(cx).map(|h| h.passive).unwrap_or(false);
     let mut have = have;
@@ -1254,7 +1258,7 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     for (lv, key) in wanted.iter().enumerate().skip(keep) {
         // a level that only changed its size or place (rows that came late) takes its old window's spot without a fade
         let replaces = lv < have.len() && have[lv].1.root_gen == key.root_gen && have[lv].1.path == key.path;
-        match open_level(view.clone(), lv, key.bounds, lv == 0 && !passive, replaces, dark, display, surface, passive, cx) {
+        match open_level(view.clone(), lv, key.bounds, lv == 0 && !passive, replaces, dark, display, owner_hwnd, surface, passive, cx) {
             Some(h) => wins.push((h, key.clone())),
             None if lv == 0 => return false,
             None => break,
@@ -1295,6 +1299,12 @@ fn needs_square_fill(surface: Popup, os_corners: bool) -> bool {
     surface == Popup::Card && os_corners
 }
 
+/// Whether a popup window must start hidden so its owner can be set before `ShowWindow` (issue 8869).
+/// Solid popups already wait for their first frame; glass popups show inside `open_window` before our callback runs.
+fn defers_popup_show(owner_hwnd: isize, passive: bool, liquid: bool) -> bool {
+    owner_hwnd != 0 && !passive && liquid
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_level(
     view: Entity<MenuView>,
@@ -1304,11 +1314,14 @@ fn open_level(
     replaces: bool,
     dark: bool,
     display: Option<DisplayId>,
+    #[cfg_attr(not(windows), allow(unused_variables))] owner_hwnd: isize,
     surface: Popup,
     passive: bool,
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let liquid = surface.glass();
+    let attach_owner = cfg!(windows) && owner_hwnd != 0 && !passive;
+    let defer_show = cfg!(windows) && defers_popup_show(owner_hwnd, passive, liquid);
     // Settings › "ClearType text": an opaque menu's window is opaque too, and Windows rounds its corners. Only Windows 11 rounds a
     // window's corners: on Windows 10 that opaque square window showed its four corners white around the rounded panel (issue 4333),
     // so there the menu keeps the transparent window whose corners clear, as the flyouts do.
@@ -1319,7 +1332,7 @@ fn open_level(
         display_id: display,
         titlebar: None,
         focus,
-        show: true,
+        show: !defer_show,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -1332,12 +1345,20 @@ fn open_level(
         inactive_frame_interval: None,
         ..Default::default()
     };
+    let created_hwnd = Rc::new(std::cell::Cell::new(0isize));
+    let created_hwnd_in = created_hwnd.clone();
     let r = cx.open_window_sync(opts, move |w, cx| {
         rf_win::window::set_title(crate::look::window::hwnd_of(w), &crate::t!("Menü"));
         if made_with(surface, background) != background {
             w.set_background_appearance(background);
         }
         let hwnd = theme::style_popup(w, cx, dark, liquid);
+        created_hwnd_in.set(hwnd);
+        #[cfg(windows)]
+        if attach_owner {
+            // Set before first show so Windows sends HSHELL_WINDOWACTIVATED for the owner (issue 8869).
+            rf_win::window::attach_popup_owner(hwnd, owner_hwnd);
+        }
         // DWM faded the new window in over the list although its menu was already on the screen: the menu flickered when the
         // shell's rows came after it had opened (issue 5499).
         if replaces {
@@ -1359,7 +1380,23 @@ fn open_level(
         cx.new(|cx| LevelView::new(view, level, surface, dark, passive, os_corners, w, cx))
     });
     match r {
-        Ok(h) => Some(h.into()),
+        Ok(h) => {
+            #[cfg(windows)]
+            if defer_show {
+                let hwnd = created_hwnd.get();
+                let handle: AnyWindowHandle = h.into();
+                cx.spawn(async move |cx| {
+                    let alive = handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok() == Some(hwnd);
+                    if alive {
+                        rf_win::window::show_popup(hwnd, focus);
+                        let _ = handle.update(cx, |_, w, _| w.refresh());
+                    }
+                })
+                .detach();
+                return Some(handle);
+            }
+            Some(h.into())
+        }
         Err(e) => {
             log::warn!("menu popup: {e:#}");
             None
@@ -3029,6 +3066,15 @@ mod tests {
         assert_eq!(after_close(true, false), AfterClose::Restore);
         assert_eq!(after_close(false, true), AfterClose::RefreshMain);
         assert_eq!(after_close(false, false), AfterClose::DismissOwner);
+    }
+
+    /// Issue 8869: glass popups start hidden so their owner is set before Windows shows them.
+    #[test]
+    fn only_owned_non_passive_liquid_menus_defer_show() {
+        assert!(super::defers_popup_show(123, false, true));
+        assert!(!super::defers_popup_show(123, false, false), "solid menus already wait for their first frame");
+        assert!(!super::defers_popup_show(123, true, true), "passive menus stay unowned");
+        assert!(!super::defers_popup_show(0, false, true), "menus without an owner handle show as before");
     }
 
     /// Issue 368: when an empty "Show more options" row goes, the separators around it do not pile up.
