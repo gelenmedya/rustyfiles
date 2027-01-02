@@ -1,6 +1,7 @@
 //! Hızlı Bakış (QuickLook): Boşluk ile açılan önizleme penceresi ve pencere yöneticisi.
 
 pub mod app;
+pub mod asciidoc;
 pub mod config;
 pub mod geometry;
 pub mod ipc;

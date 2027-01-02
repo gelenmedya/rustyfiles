@@ -3,6 +3,7 @@
 
 mod animation;
 pub mod archive;
+pub mod asciidoc;
 /// (not in `all`: made for two files, see `LookManager::compare`)
 pub mod compare;
 pub(crate) mod code_syntax;
@@ -36,6 +37,7 @@ pub fn all() -> Vec<Box<dyn Viewer>> {
         Box::new(document::DocumentViewer::default()),
         Box::new(archive::ArchiveViewer::default()),
         Box::new(markdown::MarkdownViewer::default()),
+        Box::new(asciidoc::AsciiDocViewer::default()),
         Box::new(csv::CsvViewer::default()),
         Box::new(email::EmailViewer::default()),
         Box::new(font::FontViewer::default()),

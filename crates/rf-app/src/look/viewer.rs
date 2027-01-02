@@ -300,6 +300,8 @@ mod tests {
         // more table and Markdown extensions, notebooks, font collections
         assert_eq!(pick(&probe("veri.psv", b"a|b\n1|2\n")).name(), "csv");
         assert_eq!(pick(&probe("analiz.qmd", b"# Title\n")).name(), "markdown");
+        assert_eq!(pick(&probe("notes.adoc", b"= Notes\n")).name(), "asciidoc");
+        assert_eq!(pick(&probe("notes.asciidoc", b"= Notes\n")).name(), "asciidoc");
         assert_eq!(pick(&probe("defter.ipynb", b"{\"cells\": []}")).name(), "markdown");
         assert_eq!(pick(&probe("yazi.otc", b"ttcf\0\x02\0\0")).name(), "font");
         assert_eq!(pick(&probe("rapor.pdf", b"%PDF-1.7\n")).name(), "pdf");

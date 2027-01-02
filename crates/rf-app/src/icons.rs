@@ -281,7 +281,7 @@ pub const KNOWN_EXTS: &[&str] = &[
     "htm", "css", "scss", "json", "toml", "yaml", "yml", "xml", "sh", "ps1", "bat", "cmd", "lua", "sql", "vue", "svelte",
     "dart", "zig", "mjs", "cjs", "ini", "cfg", "lock", "doc", "docx", "odt", "rtf", "udf", "pages", "ppt", "pptx", "key", "odp", "xls",
     "xlsx", "csv", "ods", "numbers", "pdf", "exe", "msi", "appx", "msix", "dll", "sys", "lnk", "url", "com", "scr", "txt", "md",
-    "log", "nfo", "srt", "vtt",
+    "adoc", "asciidoc", "log", "nfo", "srt", "vtt",
 ];
 
 pub fn category_for_ext(ext: &str) -> Category {
@@ -307,7 +307,7 @@ pub fn category_for_ext(ext: &str) -> Category {
         "xls" | "xlsx" | "csv" | "ods" | "numbers" => Spreadsheet,
         "pdf" => Pdf,
         "exe" | "msi" | "appx" | "msix" | "dll" | "sys" | "lnk" | "url" | "com" | "scr" => Executable,
-        "txt" | "md" | "log" | "nfo" | "srt" | "vtt" => Text,
+        "txt" | "md" | "adoc" | "asciidoc" | "log" | "nfo" | "srt" | "vtt" => Text,
         _ => Other,
     }
 }

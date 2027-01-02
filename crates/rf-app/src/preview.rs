@@ -506,6 +506,10 @@ fn is_markdown(e: &Entry) -> bool {
     matches!(&*e.ext, "md" | "markdown" | "mdx")
 }
 
+fn is_asciidoc(e: &Entry) -> bool {
+    crate::look::asciidoc::is_ext(&e.ext)
+}
+
 fn preview_properties(path: &Path) -> Vec<(&'static str, String)> {
     let mut props = rf_win::props::media_props(path);
     #[cfg(windows)]
@@ -2443,6 +2447,7 @@ impl Preview {
                 let path = path.clone();
                 let p2 = path.clone();
                 let md = is_markdown(e);
+                let adoc = is_asciidoc(e);
                 let read = cx.background_spawn(async move {
                     // inside an archive: the extracted copy (small members only)
                     let real = if p2.exists() { Some(p2.clone()) } else { crate::archive_view::real_copy(&p2) };
@@ -2451,6 +2456,9 @@ impl Preview {
                     real.and_then(|r| read_text_head(&r)).map(|t| {
                         if md {
                             (PreviewText::Markdown(crate::look::viewers::markdown::parse(&t)), None)
+                        } else if adoc {
+                            let md = crate::look::asciidoc::to_markdown(&t);
+                            (PreviewText::Markdown(crate::look::viewers::markdown::parse(&md)), None)
                         } else {
                             let t = rf_core::textload::break_long_lines(t, TEXT_LINE_LIMIT);
                             let spans = crate::look::viewers::text::syntax_highlight(&p2, &t, dark);
@@ -3779,6 +3787,9 @@ mod tests {
     fn the_pane_shows_every_type_directlook_shows_as_text() {
         let entry = |ext: &str| Entry::new(format!("a.{ext}").as_str(), EntryKind::File, 10, 0, 0, 0);
         for ext in crate::look::viewers::text::EXTENSIONS {
+            assert!(super::is_text_like(&entry(ext)), "{ext}");
+        }
+        for ext in crate::look::asciidoc::EXTENSIONS {
             assert!(super::is_text_like(&entry(ext)), "{ext}");
         }
         for ext in ["exe", "docx", "png", "zip", "mp4"] {
