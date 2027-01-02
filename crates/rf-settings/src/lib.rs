@@ -2801,6 +2801,10 @@ pub struct Settings {
     pub dock_icon_gap: u8,
     /// The size of the window previews over the Dock's icons, in percent of the normal (issue 463): 80, 100, 130 or 160.
     pub dock_preview_size: u8,
+    /// Temporarily reveal the window when the pointer rests on its thumbnail.
+    pub dock_preview_peek: bool,
+    /// Time on a thumbnail in 10 ms units, using the same choices as dock reveal.
+    pub dock_preview_peek_delay: u8,
     /// Time on a running app's icon before the first preview opens (0 to 500 ms).
     pub dock_preview_open_ms: u16,
     /// Time on another app's icon before the preview switches (0 to 200 ms).
@@ -3744,6 +3748,8 @@ impl Default for Settings {
             dock_edge_gap: 4,
             dock_icon_gap: 10,
             dock_preview_size: 100,
+            dock_preview_peek: false,
+            dock_preview_peek_delay: 30,
             dock_preview_open_ms: 80,
             dock_preview_switch_ms: 200,
             dock_preview_close_ms: 300,

@@ -117,6 +117,7 @@ pub mod panel;
 pub mod pinargs;
 pub mod pinorder;
 pub mod pins;
+pub mod peek;
 pub mod preview;
 pub mod recents;
 pub mod searchmark;

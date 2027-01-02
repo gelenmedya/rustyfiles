@@ -37,6 +37,7 @@ use rf_win::dock::{island, toolbar};
 use rf_win::sysstatus::media::{self, PreviewMedia, Transport};
 use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
+use rf_win::dock::peek;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
 use rf_win::dock::winops::{self, WinRef};
 use rf_win::dock::{DockApp, DockItem};
@@ -90,6 +91,7 @@ struct PreviewHost {
     t0: Instant,
     timer: Option<Task<()>>,
     looker: Option<Task<()>>,
+    peek: peek::Peek,
     /// The window is on the screen.
     shown: bool,
     /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
@@ -122,6 +124,7 @@ fn host_g(cx: &mut App) -> &mut PreviewHost {
             t0: Instant::now(),
             timer: None,
             looker: None,
+            peek: peek::Peek::default(),
             shown: false,
             generation: 0,
             basis: None,
@@ -279,6 +282,9 @@ fn feed(input: Input<String>, cx: &mut App) {
 }
 
 fn act(out: Output<String>, cx: &mut App) {
+    if !matches!(out, Output::Nothing) {
+        host_g(cx).peek.stop();
+    }
     match out {
         Output::Open(key) | Output::Swap(key) => {
             let started = Instant::now();
@@ -446,6 +452,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
     let generation = {
         let host = host_g(cx);
+        host.peek.stop();
         host.generation += 1;
         host.shown = true;
         host.basis = Some((scale, work, glass.top));
@@ -491,6 +498,7 @@ fn hide_begin(cx: &mut App) -> Option<(WindowHandle<PreviewView>, isize)> {
     let made = h.made.as_ref()?;
     let (handle, hwnd) = (made.handle, made.hwnd);
     let h = cx.global_mut::<PreviewHost>();
+    h.peek.stop();
     h.shown = false;
     h.generation += 1;
     h.looker = None;
@@ -529,6 +537,9 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
         return false;
     }
     let Some(key) = key else { return false };
+    if !cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_peek) {
+        host_g(cx).peek.stop();
+    }
     // The pointer. Windows tells a window that the pointer left it but sends no last move, so a pointer that goes from a card out of
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
@@ -585,6 +596,7 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
 /// A card was clicked: its window is brought forward with the switcher's activation sequence (it may wait up to a quarter of a second
 /// for a minimised window to restore, so not on the UI thread), and the preview goes.
 fn activate_window(win: WinRef, cx: &mut App) {
+    host_g(cx).peek.stop();
     // (the window the card showed is gone, or its number belongs to another program now: nothing is brought forward)
     if !win.is_still() {
         log::debug!("dock: the window of a preview card is gone");
@@ -610,6 +622,7 @@ fn middle_closes(cx: &App) -> bool {
 
 /// The x of a card, or a middle click on it: the window is asked to close, and its card goes at once.
 fn close_window(win: WinRef, cx: &mut App) {
+    host_g(cx).peek.stop();
     if !winops::close_window(win) {
         log::debug!("dock: a window could not be asked to close");
         return;
@@ -822,6 +835,13 @@ impl PreviewView {
         }
         let mut set = ThumbSet::new(Dwm, self.hwnd).with_origin(origin);
         self.pictures = set.show(&boxes);
+        // Only the picture rectangles sent to DWM count. Titles, close buttons and gaps stay usable (#3557).
+        if let Some(s) = cx.try_global::<Settings>().filter(|s| s.dock_preview_peek && s.dock_hover_previews) {
+            let delay = Duration::from_millis(u64::from(s.dock_preview_peek_delay) * 10);
+            let pictures = self.cards.iter().zip(&boxes).map(|(card, b)| (card.win, b.2)).collect();
+            let host = host_g(cx);
+            host.peek.show(self.hwnd, host.rect, pictures, delay);
+        }
         self.thumbs = Some(set);
         cx.notify();
         self.pictures.iter().filter(|p| matches!(p, Picture::Live(_))).count()
@@ -1049,6 +1069,19 @@ mod tests {
         assert_eq!(hidden, [main]);
         let restored = updated_cards(&hidden, &[1, 3], &[1, 3, 2], |h| (h == 2).then_some(pet));
         assert_eq!(restored, [main, pet]);
+    }
+
+    #[test]
+    fn peek_is_opt_in_and_the_delay_survives_a_save() {
+        use crate::settings::Settings;
+        let mut settings = Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap();
+        assert!(!settings.dock_preview_peek);
+        assert_eq!(settings.dock_preview_peek_delay, 30);
+        settings.dock_preview_peek = true;
+        settings.dock_preview_peek_delay = 15;
+        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert!(back.dock_preview_peek);
+        assert_eq!(back.dock_preview_peek_delay, 15);
     }
 
     #[test]

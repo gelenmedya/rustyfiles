@@ -346,6 +346,8 @@ pub struct Keys {
     pub icon_gap: u8,
     /// The previews' size: read when a preview opens.
     pub preview_size: u8,
+    pub preview_peek: bool,
+    pub preview_peek_delay: u8,
     pub preview_open_ms: u16,
     pub preview_switch_ms: u16,
     /// How long a hover preview stays after the pointer leaves the icon or preview (issue 6202): applied to the running dock immediately.
@@ -522,6 +524,8 @@ impl Keys {
             edge_gap: s.dock_edge_gap,
             icon_gap: s.dock_icon_gap,
             preview_size: s.dock_preview_size,
+            preview_peek: s.dock_preview_peek,
+            preview_peek_delay: s.dock_preview_peek_delay,
             preview_open_ms: s.dock_preview_open_ms,
             preview_switch_ms: s.dock_preview_switch_ms,
             preview_close_ms: s.dock_preview_close_ms,
