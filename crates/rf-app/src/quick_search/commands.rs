@@ -226,8 +226,11 @@ pub(super) fn found(query: &str, here: Option<&Here>) -> Commands {
 /// The rows of the commands among those the search `found`.
 pub(super) fn with(commands: Commands, mut found: Vec<Item>) -> Vec<Item> {
     found.retain(|i| !commands.rows.iter().any(|c| c.target.key() == i.target.key()));
-    // (not under the web search, which is the last row always)
-    let at = if commands.after { found.iter().position(|i| i.section == Section::Web).unwrap_or(found.len()) } else { 0 };
+    // (right under the open folder's own rows, which are there first: what comes after them, from the folders in it and from every drive,
+    // goes below, so that the row never moves. Without such rows not under the web search, which is the last row always)
+    let own = found.iter().rposition(|i| i.section == Section::Here && i.detail.is_empty()).map(|i| i + 1);
+    let last = || found.iter().position(|i| i.section == Section::Web).unwrap_or(found.len());
+    let at = if commands.after { own.unwrap_or_else(last) } else { 0 };
     found.splice(at..at, commands.rows);
     found
 }

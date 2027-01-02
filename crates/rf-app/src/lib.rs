@@ -196,6 +196,7 @@ mod properties_view;
 mod quick_commands;
 mod quick_jump;
 mod quick_search;
+mod quick_tour;
 mod quicklook;
 mod recent_tab_list;
 mod retry;
@@ -910,6 +911,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     shell::keylayer::watch_main(cx);
     // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
     organizer::init(cx);
+    quick_tour::init(cx);
     // Ferry (off until the user turns it on): only the main process listens
     ferry::init(cx);
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
@@ -2700,6 +2702,7 @@ pub fn main() {
         cx.on_app_quit(|cx| cx.background_spawn(async { hyperdrive::shutdown() })).detach();
         cx.on_window_closed(move |cx, id| {
             workspace::save_closed_placement(id, cx);
+            quick_tour::window_closed(id, cx);
             last_window::settle(cx, switcher_preview);
         })
         .detach();
