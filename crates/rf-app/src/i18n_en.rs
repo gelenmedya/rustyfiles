@@ -4704,6 +4704,12 @@ pub const EN: &[(&str, &str)] = &[
     // Click empty wallpaper to toggle Show Desktop (desktop_page.rs)
     ("Boş masaüstüne tıklayınca masaüstünü göster", "Click wallpaper to reveal desktop"),
     ("Masaüstünün boş bir yerine tek tıklamak açık pencereleri gizler; tekrar tıklamak pencereleri geri getirir.", "Clicking empty space on the desktop hides open windows; clicking again restores them."),
+    // Screen edge gaps for maximized windows (dock_page.rs, settings_spec.rs, #7245)
+    ("Büyütülmüş pencerelerde kenar boşluğu", "Screen edge gaps for maximized windows"),
+    ("Büyütülmüş pencereler ile ekran kenarları arasında boşluk bırakır. Yalnızca Dock'un bulunmadığı kenarlara uygulanır ve tam ekran oyunlar ile videoları atlar. Pencereler büyütülmüş durumda kaldığı için Windows 11 köşeleri kare bırakır.", "Leaves space between maximized windows and the screen edges. Applies only to edges without the Dock and skips full-screen games and videos. Windows 11 keeps maximized window corners square."),
+    ("Büyütülmüş pencere boşluğu", "Maximized window gap"),
+    ("Büyütülmüş pencerelerin Dock olmayan kenarlardan uzaklığını ayarlar. Ekran ölçeğine göre uyarlanır.", "Sets the space between maximized windows and edges without the Dock. Scales with the display."),
+    ("Kenar boşluğu kapalı: bu ayar yalnızca “Büyütülmüş pencerelerde kenar boşluğu” açıkken işe yarar.", "Edge gaps are off: this setting only applies while \"Screen edge gaps for maximized windows\" is on."),
 
     // Linux executable permission (issue 4512)
     ("Çalıştırılabilir", "Executable"),

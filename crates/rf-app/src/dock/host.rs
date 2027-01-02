@@ -180,6 +180,9 @@ pub struct Prefs {
     pub font: Option<String>,
     /// rustyfiles' chosen app icon (Settings › Appearance › App icon; issue #4891).
     pub app_icon: Option<String>,
+    /// Screen edge gaps for maximized windows on non-dock edges (#7245).
+    pub maximized_gaps: bool,
+    pub maximized_gap_px: u8,
 }
 
 /// Settings > Dock > "One bar follows the app's theme", which only counts in the One bar style (`dock_backdrop_always` with a
@@ -250,6 +253,8 @@ impl Prefs {
             weather_colors: s.dock_weather_colors,
             font: crate::settings::effective_dock_font(s),
             app_icon: s.app_icon.clone(),
+            maximized_gaps: s.dock_maximized_gaps && !s.desktop_only,
+            maximized_gap_px: s.dock_maximized_gap_px.min(rf_settings::MAXIMIZED_GAP_MAX),
         }
     }
 
@@ -589,6 +594,8 @@ pub struct Host {
     slow_plain: bool,
     /// Polls for incoming remote-desktop host sessions; runs only while the Dock uses HyperGlass.
     remote_watch: Option<Task<()>>,
+    /// Event-driven watcher applying screen edge gaps to maximized windows while the Dock runs (#7245).
+    max_gaps: Option<rf_win::dock::maxgaps::MaxGapsWatch>,
 }
 
 impl Global for Host {}
@@ -3411,6 +3418,31 @@ pub(super) fn sync_plain(cx: &mut App) {
     set_plain(cx, on);
 }
 
+/// Starts, updates, or stops the maximized-window screen edge gaps watcher to match the current Dock prefs (#7245).
+/// When disabled or gap becomes 0, dropping the watcher posts a non-blocking restore to `rcWork` and unhooks `SetWinEventHook`.
+fn sync_max_gaps(cx: &mut App) {
+    let Some(host) = host_mut(cx) else { return };
+    let cfg = rf_win::dock::maxgaps::GapConfig {
+        enabled: host.prefs.maximized_gaps && !host.prefs.desktop_only,
+        gap_logical: host.prefs.maximized_gap_px.min(rf_settings::MAXIMIZED_GAP_MAX),
+        dock_edge: host.prefs.position,
+        dock_all_monitors: host.prefs.all_monitors,
+    };
+    if !cfg.enabled || cfg.gap_logical == 0 {
+        // Dropping posts WM_APP_STOP: the background thread restores gapped windows to rcWork and unhooks.
+        host.max_gaps = None;
+        return;
+    }
+    if let Some(watch) = &host.max_gaps {
+        watch.update(cfg);
+    } else {
+        match rf_win::dock::maxgaps::MaxGapsWatch::start(cfg) {
+            Ok(watch) => host.max_gaps = Some(watch),
+            Err(e) => log::warn!("dock: maximized window edge gaps watcher did not start: {e:#}"),
+        }
+    }
+}
+
 /// Watches for active incoming remote-desktop sessions (#1046) only while the Dock uses HyperGlass. When a remote session
 /// connects and HyperGlass hides windows from screen capture (`WDA_EXCLUDEFROMCAPTURE`), the Dock switches temporarily to its
 /// solid fill so it stays visible in the stream, and restores HyperGlass once the session disconnects.
@@ -3838,6 +3870,11 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         || host.prefs.other_same != new.other_same
         || host.prefs.other_size != new.other_size;
     let rehost = host.prefs.merge_left != new.merge_left;
+    let max_gaps_changed = host.prefs.maximized_gaps != new.maximized_gaps
+        || host.prefs.maximized_gap_px != new.maximized_gap_px
+        || ch.position
+        || ch.monitors
+        || ch.desktop_only;
     rf_win::dock::layout::set_radius(new.radius as f32);
     rf_win::dock::layout::set_edge_gap(new.edge_gap as f32);
     // (before the middle islands give their widths again: `ch.apps`)
@@ -3879,6 +3916,9 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     if ch.autohide {
         sync_autohide(cx);
+    }
+    if max_gaps_changed {
+        sync_max_gaps(cx);
     }
     if ch.opaque {
         apply_opaque(cx);
@@ -4150,6 +4190,9 @@ pub fn shutdown(cx: &mut App) {
     rf_win::dock::system::watch_all_monitors(false);
     host.secondary_watch = None;
     host.tone_watch = None;
+    if let Some(watch) = host.max_gaps.take() {
+        watch.stop();
+    }
     for dock in &mut host.docks {
         close_windows(dock, cx);
     }
@@ -4340,6 +4383,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         remote_plain: false,
         slow_plain: crate::settings::glass_card_slow(),
         remote_watch: None,
+        max_gaps: None,
     };
     // the first styling, placing, region and glass, from the message loop (the windows exist now but are still being set up). Each glass
     // is told where it is in its window now, before it starts: it never covers the whole window, not even for a frame.
@@ -4388,6 +4432,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // adaptive tone's watch (nothing runs while the setting is off)
     sync_tone_watch(cx);
     sync_remote_watch(cx);
+    // maximized window edge gaps watcher (nothing runs while the setting is off; #7245)
+    sync_max_gaps(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
@@ -4917,7 +4963,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false, maximized_gaps: false, maximized_gap_px: 8 }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

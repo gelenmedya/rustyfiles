@@ -109,6 +109,7 @@ pub mod launch;
 pub mod layout;
 pub mod linkicon;
 pub mod magnify;
+pub mod maxgaps;
 pub mod model;
 pub mod monitors;
 mod msilink;

@@ -423,6 +423,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_autohide_slide", Some(Dock), Child),
     p("dock_reveal_delay", Some(Dock), Child),
     p("dock_reserve", Some(Dock), Top),
+    p("dock_maximized_gaps", Some(Dock), Top),
+    p("dock_maximized_gap_px", Some(Dock), Child),
     p("dock_fullscreen_ignored_apps", Some(Dock), Top),
     p("shell_hide_taskbar", Some(Dock), Top),
     p("shell_taskbar_fully_hidden", Some(Dock), Child),
@@ -985,6 +987,8 @@ pub(crate) enum Needs {
     SeparateIslands,
     /// The normal battery icon is shown (not the filled block look, which always shows the number).
     NormalBatteryIcon,
+    /// The dock runs with maximized window edge gaps enabled (#7245).
+    MaximizedGaps,
 }
 
 /// Whether rustyfiles is the Windows shell (never on Linux, which has no Dock).
@@ -1018,6 +1022,7 @@ impl Needs {
             Needs::AsShellNoHistory => as_shell() && !s.shell_clip_panel,
             Needs::SeparateIslands => s.dock_enabled && !s.dock_unified && !s.dock_backdrop_always,
             Needs::NormalBatteryIcon => s.dock_enabled && !s.dock_battery_block,
+            Needs::MaximizedGaps => s.dock_enabled && s.dock_maximized_gaps,
         }
     }
 
@@ -1034,7 +1039,7 @@ impl Needs {
             }),
             Needs::Switcher => Some(|s| s.shell_own_switcher = true),
             Needs::TrayHost => Some(|s| s.shell_tray_host = true),
-            Needs::Nothing | Needs::DockOn | Needs::AutoHide | Needs::HyperIsland | Needs::Glass | Needs::StartBeside | Needs::AsShell | Needs::AsShellNoHistory | Needs::SeparateIslands | Needs::NormalBatteryIcon => None,
+            Needs::Nothing | Needs::DockOn | Needs::AutoHide | Needs::HyperIsland | Needs::Glass | Needs::StartBeside | Needs::AsShell | Needs::AsShellNoHistory | Needs::SeparateIslands | Needs::NormalBatteryIcon | Needs::MaximizedGaps => None,
         }
     }
 
@@ -1056,6 +1061,7 @@ impl Needs {
             Needs::TrayHost => t!("Programların tepsi simgeleri Dock'ta değil: bu ayar yalnızca “Programların tepsi simgeleri Dock'ta” açıkken işe yarar."),
             Needs::SeparateIslands => t!("Bu ayar yalnızca ayrı adalar düzeninde geçerlidir; Tek ada veya Her zaman tek çubuk seçiliyken kullanılamaz."),
             Needs::NormalBatteryIcon => t!("Bu ayar yalnızca normal pil simgesini değiştirir; dolu blok görünümü sayıyı her zaman gösterir."),
+            Needs::MaximizedGaps => t!("Kenar boşluğu kapalı: bu ayar yalnızca “Büyütülmüş pencerelerde kenar boşluğu” açıkken işe yarar."),
         }
     }
 }

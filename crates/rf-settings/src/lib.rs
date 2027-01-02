@@ -14,6 +14,8 @@ pub mod size_pref;
 /// How many files the quick search lists by default, and at most (Settings → Quick search).
 pub const DEFAULT_FILE_RESULT_LIMIT: usize = 7;
 pub const MAX_FILE_RESULT_LIMIT: usize = 60;
+/// Maximum logical-pixel screen edge gap for maximized windows (0..=32; #7245).
+pub const MAXIMIZED_GAP_MAX: u8 = 32;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -2825,6 +2827,10 @@ pub struct Settings {
     /// The distance of the islands from the edge the dock stands at, in logical px (0 to 16; issue 4359). 4 is the dock's own;
     /// 0 stands flush with the screen edge.
     pub dock_edge_gap: u8,
+    /// Leave a screen edge gap around maximized windows on non-dock edges while the Dock runs (off by default; #7245).
+    pub dock_maximized_gaps: bool,
+    /// Gap in logical px for maximized windows on non-dock edges (0 to 32; default 8; #7245).
+    pub dock_maximized_gap_px: u8,
     /// The gap between two icons of the middle island in logical px (issue 3197). 10 is the dock's own, so nothing changes for
     /// anyone who does not choose another.
     pub dock_icon_gap: u8,
@@ -3801,6 +3807,8 @@ impl Default for Settings {
             dock_panel_radius: 8,
             dock_search_radius: 255,
             dock_edge_gap: 4,
+            dock_maximized_gaps: false,
+            dock_maximized_gap_px: 8,
             dock_icon_gap: 10,
             dock_preview_size: 100,
             dock_preview_open_ms: 80,
@@ -4588,6 +4596,7 @@ impl Settings {
         whole.extend(table);
         if let Ok(mut s) = Settings::deserialize(toml::Value::Table(whole)) {
             s.parts_unnamed_in_old_file = unnamed;
+            s.dock_maximized_gap_px = s.dock_maximized_gap_px.min(MAXIMIZED_GAP_MAX);
             return Ok(s);
         }
         let table = read()?;
@@ -4664,6 +4673,7 @@ impl Settings {
         }
         let mut s = Settings::deserialize(toml::Value::Table(base)).unwrap_or_default();
         s.parts_unnamed_in_old_file = unnamed;
+        s.dock_maximized_gap_px = s.dock_maximized_gap_px.min(MAXIMIZED_GAP_MAX);
         Ok(s)
     }
 
@@ -4759,6 +4769,7 @@ impl Settings {
 
     fn save_table(&self) -> Result<toml::Table, toml::ser::Error> {
         let mut mine = toml::Table::try_from(self)?;
+        mine.insert("dock_maximized_gap_px".into(), toml::Value::Integer(i64::from(self.dock_maximized_gap_px.min(MAXIMIZED_GAP_MAX))));
         // A caller may have added records since the file was read. Keep the same list on disk as on the next load.
         if let Some(toml::Value::Array(rows)) = mine.get_mut("settings_recent") {
             keep_recent(rows, |a, b| match (a.as_array(), b.as_array()) {
@@ -5196,6 +5207,32 @@ mod parse_lenient_nested_tests {
     #[test]
     fn a_toml_syntax_error_is_still_an_error() {
         assert!(Settings::parse_lenient("[columns\nmodified = false\n").is_err());
+    }
+
+    #[test]
+    fn maximized_gaps_defaults_off_roundtrips_and_clamps_on_load_and_save() {
+        let d = Settings::default();
+        assert!(!d.dock_maximized_gaps, "new setting must be off by default");
+        assert_eq!(d.dock_maximized_gap_px, 8);
+
+        let parsed = Settings::parse_lenient("dock_maximized_gaps = true\ndock_maximized_gap_px = 99\n").unwrap();
+        assert!(parsed.dock_maximized_gaps);
+        assert_eq!(parsed.dock_maximized_gap_px, super::MAXIMIZED_GAP_MAX, "load clamps to 0..=32");
+
+        let zero = Settings::parse_lenient("dock_maximized_gaps = true\ndock_maximized_gap_px = 0\n").unwrap();
+        assert_eq!(zero.dock_maximized_gap_px, 0);
+
+        let raw = Settings { dock_maximized_gaps: true, dock_maximized_gap_px: 200, ..Default::default() };
+        let table = raw.save_table().unwrap();
+        assert_eq!(
+            table.get("dock_maximized_gap_px").and_then(toml::Value::as_integer),
+            Some(i64::from(super::MAXIMIZED_GAP_MAX)),
+            "save clamps to 0..=32"
+        );
+        let text = toml::to_string(&table).unwrap();
+        let back = Settings::parse_lenient(&text).unwrap();
+        assert!(back.dock_maximized_gaps);
+        assert_eq!(back.dock_maximized_gap_px, super::MAXIMIZED_GAP_MAX);
     }
 }
 

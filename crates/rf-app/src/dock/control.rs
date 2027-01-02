@@ -396,6 +396,9 @@ pub struct Keys {
     pub font: Option<String>,
     /// rustyfiles' chosen app icon (Settings › Appearance › App icon): the Dock reloads its icon immediately (issue #4891).
     pub app_icon: Option<String>,
+    /// Screen edge gaps for maximized windows (#7245).
+    pub maximized_gaps: bool,
+    pub maximized_gap_px: u8,
 }
 
 impl Keys {
@@ -562,6 +565,8 @@ impl Keys {
             icon_shadow: s.dock_icon_shadow,
             window_title_size: s.dock_window_title_size,
             app_icon: s.app_icon.clone(),
+            maximized_gaps: s.dock_maximized_gaps,
+            maximized_gap_px: s.dock_maximized_gap_px.min(rf_settings::MAXIMIZED_GAP_MAX),
         }
     }
 }

@@ -401,6 +401,26 @@ fn dock_rows() -> Vec<Entry> {
             Control::Switch(|s| s.dock_reserve, |s, v| s.dock_reserve = v),
         ),
         e(
+            "dock-maximized-gaps",
+            "dock_maximized_gaps",
+            Dock,
+            dock,
+            L::Maximize,
+            t!("Büyütülmüş pencerelerde kenar boşluğu"),
+            Some(t!("Büyütülmüş pencereler ile ekran kenarları arasında boşluk bırakır. Yalnızca Dock'un bulunmadığı kenarlara uygulanır ve tam ekran oyunlar ile videoları atlar. Pencereler büyütülmüş durumda kaldığı için Windows 11 köşeleri kare bırakır.")),
+            Control::Switch(|s| s.dock_maximized_gaps, |s, v| s.dock_maximized_gaps = v),
+        ),
+        e(
+            "dock-maximized-gap-px",
+            "dock_maximized_gap_px",
+            Dock,
+            Needs::MaximizedGaps,
+            L::MoveVertical,
+            t!("Büyütülmüş pencere boşluğu"),
+            Some(t!("Büyütülmüş pencerelerin Dock olmayan kenarlardan uzaklığını ayarlar. Ekran ölçeğine göre uyarlanır.")),
+            Control::Pick(|s| s.dock_maximized_gap_px, |s, v| s.dock_maximized_gap_px = v.min(rf_settings::MAXIMIZED_GAP_MAX), maximized_gap_choices),
+        ),
+        e(
             "dock-fullscreen-ignored-apps",
             "dock_fullscreen_ignored_apps",
             Dock,
@@ -2441,6 +2461,11 @@ fn edge_gap_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Kenara bitişik").into()), (2, "2 px".into()), (4, t!("Varsayılan").into()), (8, "8 px".into()), (12, "12 px".into()), (16, "16 px".into())]
 }
 
+/// Logical-pixel gap choices for maximized windows on non-dock edges (0..=32; #7245).
+fn maximized_gap_choices() -> Vec<(u8, String)> {
+    vec![(0, "0 px".into()), (4, "4 px".into()), (8, t!("Varsayılan").into()), (12, "12 px".into()), (16, "16 px".into()), (24, "24 px".into()), (32, "32 px".into())]
+}
+
 /// The gap between the dock's icons (issue 3197): 10 is the dock's own.
 fn icon_gap_choices() -> Vec<(u8, String)> {
     vec![(4, t!("Dar").into()), (10, t!("Varsayılan").into()), (16, t!("Geniş").into()), (24, t!("Çok geniş").into())]
@@ -2991,7 +3016,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
+        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_merge_left", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_open_on_clicked_monitor", "dock_start_main_only", "dock_autohide", "dock_autohide_keep_room", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_maximized_gaps", "dock_maximized_gap_px", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu", "dock_gap_click_at_once"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_panel_radius", "dock_search_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_search_history", "dock_search_home", "dock_weather_city", "dock_weather_colors"]);
@@ -3075,7 +3100,7 @@ mod tests {
     #[test]
     fn everything_but_the_dock_switch_needs_the_dock() {
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let on = Settings { dock_enabled: true, dock_autohide: true, dock_hyperisland: true, dock_apps_left: true, ..Default::default() };
+        let on = Settings { dock_enabled: true, dock_autohide: true, dock_hyperisland: true, dock_apps_left: true, dock_maximized_gaps: true, ..Default::default() };
         for e in entries() {
             // (the two keys left to other programs need the Windows shell, which a test never is: inert either way)
             if e.section == Section::Keys {
@@ -3091,7 +3116,7 @@ mod tests {
                 assert!(e.needs.met(&off), "the switch that starts the dock must work while the dock is off");
                 assert_eq!(e.state(&off), RowState::Live);
             } else {
-                assert!(matches!(e.needs, Needs::DockOn | Needs::AutoHide | Needs::HyperIsland | Needs::Glass | Needs::Taskbar | Needs::OwnStart | Needs::WinKey | Needs::Switcher | Needs::TrayHost | Needs::StartBeside | Needs::SeparateIslands | Needs::NormalBatteryIcon), "{}", e.field);
+                assert!(matches!(e.needs, Needs::DockOn | Needs::AutoHide | Needs::HyperIsland | Needs::Glass | Needs::Taskbar | Needs::OwnStart | Needs::WinKey | Needs::Switcher | Needs::TrayHost | Needs::StartBeside | Needs::SeparateIslands | Needs::NormalBatteryIcon | Needs::MaximizedGaps), "{}", e.field);
                 assert!(!e.needs.met(&off), "{} must not be usable while the dock is off", e.field);
                 assert!(e.needs.met(&on));
                 assert!(!e.needs.reason().is_empty());
