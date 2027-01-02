@@ -5528,7 +5528,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::PanelLeft,
             t!("Kenar çubuğu pencere boyunca"),
-            Some(t!("Kenar çubuğu pencerenin en üstünden en altına uzanır; sekmeler ve adres çubuğu yanında durur. Dar kenar çubuğunda geçerli değildir.")),
+            Some(t!("Kenar çubuğu pencerenin en üstünden en altına uzanır; sekmeler ve adres çubuğu yanında durur.")),
             sw("sidebar-full-height", p, s.sidebar_full_height, |s, v| s.sidebar_full_height = v),
         )),
         (ag(AppearanceGroup::Files), card(

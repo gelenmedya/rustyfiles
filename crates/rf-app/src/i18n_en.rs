@@ -3738,7 +3738,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Çıkarılabilir sürücüler", "Removable drives"),
     ("Ağ sürücüleri", "Network drives"),
     ("Kenar çubuğu pencere boyunca", "Full-height sidebar"),
-    ("Kenar çubuğu pencerenin en üstünden en altına uzanır; sekmeler ve adres çubuğu yanında durur. Dar kenar çubuğunda geçerli değildir.", "The sidebar goes from the top of the window to the bottom, with the tabs and the address bar beside it. Does not apply to the narrow sidebar."),
+    ("Kenar çubuğu pencerenin en üstünden en altına uzanır; sekmeler ve adres çubuğu yanında durur.", "The sidebar goes from the top of the window to the bottom, with the tabs and the address bar beside it."),
     ("Dar kenar çubuğu (yalnızca simgeler)", "Narrow sidebar (icons only)"),
     ("Dar kenar çubuğu üzerine gelince açılsın", "Narrow sidebar opens on hover"),
     ("Kapalıyken simge şeridi dar kalır ve üzerine gelinen simgenin adı gösterilir. Aç / Kaydet penceresinde de geçerlidir.", "When off, the icon strip stays narrow, and pointing at an icon shows its name. The Open / Save window follows this too."),

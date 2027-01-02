@@ -872,9 +872,9 @@ fn narrow_sidebar_mode(compact_mode: bool, viewport_width: f32, sidebar_width: f
 }
 
 /// The width a sidebar as high as the window takes from the bars beside it (issue 3576), 0 when it stands under them: with the setting
-/// off, while it is hidden, and as the strip of icons, whose panel opens over the list alone.
-fn tall_sidebar_width(full_height: bool, shown: bool, rail: bool, width: f32) -> f32 {
-    if full_height && shown && !rail { width } else { 0. }
+/// off or while it is hidden. Applies to the narrow icon rail as well as the wide sidebar.
+fn tall_sidebar_width(full_height: bool, shown: bool, width: f32) -> f32 {
+    if full_height && shown { width } else { 0. }
 }
 
 fn vertical_tabs_layout(setting_width: f32, setting_collapsed: bool, viewport_width: f32) -> (f32, bool, bool) {
@@ -16501,7 +16501,7 @@ impl Render for Workspace {
         // a sidebar as high as the window (issue 3576): the bars above the list are beside it and as wide as the list
         let side_w = if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
         let show_sidebar = main_sidebar_visible(self.sidebar_open, self.compact.is_some(), self.viewport_w, side_w, vtab_w);
-        self.tall_side_w = tall_sidebar_width(cx.global::<crate::settings::Settings>().sidebar_full_height, show_sidebar, self.sidebar_rail, side_w);
+        self.tall_side_w = tall_sidebar_width(cx.global::<crate::settings::Settings>().sidebar_full_height, show_sidebar, side_w);
         let tall_sidebar = self.tall_side_w > 0.;
         // the accent wash of the selected tab (Settings › Appearance › Theme): only that colour changes, so the rest of the title bar is
         // drawn as before
@@ -16688,7 +16688,7 @@ impl Render for Workspace {
                     this.rail_peek[1] = *h;
                     cx.notify();
                 }))
-                .child(div().h_full().w(px(full_w)).when(rtl, |d| d.ml(px(-1.))).flex_shrink_0().child(full))
+                .child(div().h_full().w(px(full_w)).when(rtl, |d| d.ml(px(-1.))).when(tall_sidebar, |d| d.pt_2()).flex_shrink_0().child(full))
                 // the rail's own handle lies under this panel while it is out: the panel's edge sizes the sidebar too, so a rail made by
                 // dragging can be dragged wide again (a user on Discord, 2026-11-20: "now seems impossible")
                 .child(resize_handle("rail-peek-resize", ResizeSidebar, false, rtl));
@@ -17694,6 +17694,44 @@ impl Render for Workspace {
                         // drawn after the list and the preview, so it lies over them
                         .children(peek.map(|d| deferred(d).with_priority(1)))
                 });
+                // Clip the overlapped strip so HyperGlass shows cleanly behind the translucent peek panel without text/lenses
+                // bleeding through. When the rail is full-height, clip the whole right column (bars + content card).
+                let wrap_glass_peek = |card: Div| -> AnyElement {
+                    let full_w = self.sidebar_w;
+                    let opening = peek_wanted;
+                    let (serial, from) = (self.rail_peek_serial, self.rail_peek_from);
+                    let rtl = gpui::layout_rtl();
+                    // (the far edge stays where it is, the one at the rail moves with the panel)
+                    let far_edge = move |d: Stateful<Div>| if rtl { d.left_0() } else { d.right_0() };
+                    let clip_box = far_edge(div().id("content-peek-clip").absolute().top_0().bottom_0()).overflow_hidden();
+                    let inner_box = far_edge(h_flex().id("content-peek-inner").absolute().top_0().bottom_0()).child(card);
+                    let clipped = if crate::settings::animations() {
+                        let ms = rail_peek_ms(opening);
+                        let inner_el = from_rail_edge(inner_box, 0., rtl).with_animation(
+                            ("content-peek-inner", serial as usize),
+                            Animation::new(std::time::Duration::from_millis(ms)),
+                            move |el, t| {
+                                let shown = rail_peek_shown(from, opening, t);
+                                from_rail_edge(el, -rail_peek_overlap(full_w, shown), rtl)
+                            },
+                        );
+                        from_rail_edge(clip_box, 0., rtl)
+                            .child(inner_el)
+                            .with_animation(
+                                ("content-peek-clip", serial as usize),
+                                Animation::new(std::time::Duration::from_millis(ms)),
+                                move |el, t| {
+                                    let shown = rail_peek_shown(from, opening, t);
+                                    from_rail_edge(el, rail_peek_overlap(full_w, shown), rtl)
+                                },
+                            )
+                            .into_any_element()
+                    } else {
+                        let overlap = rail_peek_overlap(full_w, 1.0);
+                        from_rail_edge(clip_box, overlap, rtl).child(from_rail_edge(inner_box, -overlap, rtl)).into_any_element()
+                    };
+                    div().flex_1().min_w_0().h_full().relative().child(clipped).into_any_element()
+                };
                 // as high as the window it stands beside the bars, else under them, beside the list (issue 3576)
                 let (tall_slot, low_slot) = if tall_sidebar { (sidebar_slot, None) } else { (None, sidebar_slot) };
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
@@ -17788,43 +17826,8 @@ impl Render for Workspace {
                                     }
                                 }))
                             });
-                        if glass_peek {
-                            let full_w = self.sidebar_w;
-                            let opening = peek_wanted;
-                            let (serial, from) = (self.rail_peek_serial, self.rail_peek_from);
-                            let rtl = gpui::layout_rtl();
-                            // (the far edge stays where it is, the one at the rail moves with the panel)
-                            let far_edge = move |d: Stateful<Div>| if rtl { d.left_0() } else { d.right_0() };
-                            let clip_box = far_edge(div().id("content-peek-clip").absolute().top_0().bottom_0()).overflow_hidden();
-                            let inner_box = far_edge(h_flex().id("content-peek-inner").absolute().top_0().bottom_0()).child(content_card);
-                            // Clip the overlapped strip of the content card so HyperGlass shows cleanly behind the translucent peek panel
-                            // instead of text/lenses bleeding through, without changing the content card's layout width.
-                            let clipped = if crate::settings::animations() {
-                                let ms = rail_peek_ms(opening);
-                                let inner_el = from_rail_edge(inner_box, 0., rtl).with_animation(
-                                    ("content-peek-inner", serial as usize),
-                                    Animation::new(std::time::Duration::from_millis(ms)),
-                                    move |el, t| {
-                                        let shown = rail_peek_shown(from, opening, t);
-                                        from_rail_edge(el, -rail_peek_overlap(full_w, shown), rtl)
-                                    },
-                                );
-                                from_rail_edge(clip_box, 0., rtl)
-                                    .child(inner_el)
-                                    .with_animation(
-                                        ("content-peek-clip", serial as usize),
-                                        Animation::new(std::time::Duration::from_millis(ms)),
-                                        move |el, t| {
-                                            let shown = rail_peek_shown(from, opening, t);
-                                            from_rail_edge(el, rail_peek_overlap(full_w, shown), rtl)
-                                        },
-                                    )
-                                    .into_any_element()
-                            } else {
-                                let overlap = rail_peek_overlap(full_w, 1.0);
-                                from_rail_edge(clip_box, overlap, rtl).child(from_rail_edge(inner_box, -overlap, rtl)).into_any_element()
-                            };
-                            div().flex_1().min_w_0().h_full().relative().child(clipped).into_any_element()
+                        if glass_peek && !tall_sidebar {
+                            wrap_glass_peek(content_card)
                         } else {
                             content_card.into_any_element()
                         }
@@ -17841,6 +17844,7 @@ impl Render for Workspace {
                     .children(top_commandbar)
                     .child(content_area)
                     .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))));
+                let right = if glass_peek && tall_sidebar { wrap_glass_peek(right) } else { right.into_any_element() };
                 let right = match tall_slot {
                     Some(slot) => h_flex()
                         .flex_1()
@@ -17851,7 +17855,7 @@ impl Render for Workspace {
                         .child(slot)
                         .child(right)
                         .into_any_element(),
-                    None => right.into_any_element(),
+                    None => right,
                 };
                 match vertical_rail {
                     Some(rail) => h_flex()
@@ -17915,13 +17919,14 @@ mod tests {
     use rf_core::Location;
     use std::path::{Path, PathBuf};
 
-    /// Issue 3576: the bars are shorter only beside a sidebar that is as high as the window.
+    /// Issue 3576: the bars are shorter beside a sidebar that is as high as the window, wide or narrow.
     #[test]
     fn a_full_height_sidebar_takes_its_width_from_the_bars_beside_it() {
-        assert_eq!(super::tall_sidebar_width(true, true, false, 232.), 232.);
-        assert_eq!(super::tall_sidebar_width(false, true, false, 232.), 0., "off, it stands under them");
-        assert_eq!(super::tall_sidebar_width(true, false, false, 232.), 0., "hidden, or no room for it");
-        assert_eq!(super::tall_sidebar_width(true, true, true, super::RAIL_W), 0., "the strip of icons");
+        assert_eq!(super::tall_sidebar_width(true, true, 232.), 232.);
+        assert_eq!(super::tall_sidebar_width(true, true, super::RAIL_W), super::RAIL_W, "narrow rail takes full height too");
+        assert_eq!(super::tall_sidebar_width(false, true, 232.), 0., "off, it stands under them");
+        assert_eq!(super::tall_sidebar_width(false, true, super::RAIL_W), 0., "off, the rail stands under them");
+        assert_eq!(super::tall_sidebar_width(true, false, 232.), 0., "hidden, or no room for it");
         assert!(!crate::settings::Settings::default().sidebar_full_height, "off by default");
     }
 
