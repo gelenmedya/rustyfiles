@@ -11116,6 +11116,70 @@ impl FolderView {
         self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect()
     }
 
+    /// The first of [`Self::selection_paths`], without building the rest: Open With and
+    /// paste-into-selected only ever take the first, however much is selected.
+    pub(crate) fn first_selection_path(&self) -> Option<PathBuf> {
+        if matches!(self.location(), Location::Home) && !self.recent_selected.is_empty() {
+            return self.recent_selected.iter().min().cloned();
+        }
+        if let Some(p) = self.home_target() {
+            return Some(p);
+        }
+        let first = if self.selected.is_empty() {
+            if self.tc_on { self.cursor.and_then(|c| self.visible.get(c)).copied() } else { None }
+        } else if self.selected.len() == 1 {
+            self.selected.iter().copied().next()
+        } else {
+            self.visible.iter().copied().find(|i| self.selected.contains(i)).or_else(|| self.selected.iter().copied().min())
+        };
+        match first.and_then(|i| self.path_of(i)) {
+            Some(p) => Some(p),
+            // the first acted-on item has no path: the next one that has, in acted-on order
+            None => self.acted_on().into_iter().find_map(|i| self.path_of(i)),
+        }
+    }
+
+    /// Whether any of [`Self::selection_paths`] is a drive or share root
+    /// (`status_center::has_root`), answered from the rows without joining every path:
+    /// a plain name in a folder is never a root, so only a root-shaped name, a shell
+    /// item or the renamed row needs its path built.
+    pub(crate) fn selection_has_root(&self) -> bool {
+        let root = |p: &Path| p.parent().is_none() || crate::network_menu::is_server_root(p);
+        if matches!(self.location(), Location::Home) && !self.recent_selected.is_empty() {
+            return self.recent_selected.iter().any(|p| root(p));
+        }
+        if let Some(p) = self.home_target() {
+            return root(&p);
+        }
+        let acted: Vec<u32> = if self.selected.is_empty() {
+            if self.tc_on { self.cursor.and_then(|c| self.visible.get(c)).copied().into_iter().collect() } else { Vec::new() }
+        } else {
+            self.selected.iter().copied().collect()
+        };
+        acted.into_iter().any(|ei| {
+            if matches!(self.location(), Location::Shell { .. }) {
+                return self.shell_items.get(ei as usize).and_then(|c| c.fs_path.as_deref()).is_some_and(root);
+            }
+            #[cfg(target_os = "linux")]
+            if self.location().path().is_some_and(|p| rf_win::network::server_root(p).is_some()) {
+                return false;
+            }
+            let (Some(entry), Some(dir)) = (self.entries.get(ei as usize), self.parent_of(ei)) else { return false };
+            let name: &str = entry.real_name.as_deref().unwrap_or(&entry.name);
+            let plain = !dir.as_os_str().is_empty()
+                && !name.is_empty()
+                && name != "."
+                && name != ".."
+                && !name.contains(['/', '\\', ':'])
+                && self.renamed.as_ref().is_none_or(|(old, _)| old != &entry.name);
+            if plain {
+                false
+            } else {
+                self.path_of(ei).is_some_and(|p| root(&p))
+            }
+        })
+    }
+
     #[cfg(windows)]
     pub(crate) fn cloud_target(&self) -> Option<(u64, rf_core::hyperdrive::CloudPath)> {
         let generation = self.cloud_generation?;

@@ -642,7 +642,7 @@ impl FolderView {
             ];
         }
         // (the shares of a server, as a drive in the sidebar's menu: Windows offers none of these for them either)
-        let root = crate::status_center::has_root(&self.selection_paths());
+        let root = self.selection_has_root();
         let mut quick = vec![
             Quick::new(L::Scissors, t!("Kes  (Ctrl+X)"), !root, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Move, w, cx))).keys("Ctrl+X").key('t'),
             Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))).keys("Ctrl+C").key('c'),
@@ -1379,8 +1379,9 @@ impl FolderView {
     /// F2 from the menu: bulk rename for several items, inline for one.
     pub(crate) fn rename_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (Home's recent item has no row to rename in: the rename dialog)
-        if self.selection_paths().len() > 1 || self.home_target().is_some() {
-            cx.emit(FolderEvent::BulkRename(self.selection_paths()));
+        let paths = self.selection_paths();
+        if paths.len() > 1 || self.home_target().is_some() {
+            cx.emit(FolderEvent::BulkRename(paths));
         } else {
             self.begin_rename(window, cx);
         }
