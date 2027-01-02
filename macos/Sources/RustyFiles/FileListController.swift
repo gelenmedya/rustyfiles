@@ -282,6 +282,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             for (col, w) in updates { ColumnWidths.set(col, w) }
             self?.applyColumnWidths()
         }
+        header.onMove = { [weak self] in self?.columnsMoved() }
+        header.onMoveEnd = { [weak self] order in
+            self?.columnsMoved()
+            AppSettings.saveColumnOrder(order)
+        }
         header.onResetWidth = { [weak self] col in
             ColumnWidths.set(col, nil)
             self?.applyColumnWidths()
@@ -950,6 +955,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             if let url { loadColumnData(url) }
             applyColumnWidths()
             reloadItems()
+        case "columnOrder":
+            applyColumnOrder()
         case "columnViewStartAtFolder":
             updateMillerColumns()
         case "groupBy":
@@ -996,6 +1003,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func show(_ folder: Folder, at url: URL, selecting names: [String], scrollTo y: CGFloat? = nil, archive: ArchiveView? = nil) {
         setLoadingHold(false)
         let same = self.url == url
+        // another folder under a column in the hand: its picture is of the old one
+        if !same { header.cancelDrag() }
         // another folder: a rename left open here is over (its cell is reset when reused)
         if !same { renaming = nil }
         // the same folder with other rows (a copy into it ended, say): the name typed so far goes to its own file,
@@ -2718,6 +2727,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return c
         }()
         cell.trailPad = 8 + (isLast ? geometry.trail : 0)
+        // the column being dragged by its header is drawn by the header's ghost instead
+        cell.isHidden = col == header.draggedColumn
         cell.topInset = groupTitles[row] == nil ? 0 : GroupMetrics.header
         cell.alignRight = col == .size
         cell.isLink = false
@@ -3454,7 +3465,7 @@ extension FileListController {
         for c in table.tableColumns { table.removeTableColumn(c) }
         columnsGathered = isGathered
         columnsCloud = isCloudFolder
-        let cols = [ListColumn.name] + (isGathered ? [.folder] : []) + AppSettings.columns + (columnsCloud ? [.status] : [])
+        let cols = [ListColumn.name] + AppSettings.arranged((isGathered ? [.folder] : []) + AppSettings.columns + (columnsCloud ? [.status] : []))
         for (i, col) in cols.enumerated() {
             let c = NSTableColumn(identifier: .init(col.rawValue))
             c.width = col.defaultWidth + (col == .name ? ListGeometry.lead : 0) + (i == cols.count - 1 ? geometry.trail : 0)
@@ -3464,6 +3475,27 @@ extension FileListController {
             table.addTableColumn(c)
         }
         header.needsDisplay = true
+    }
+
+    /// The columns' order was changed (here, in the other pane or in another window): the
+    /// table's columns move to it, and the cells are made again, as the last one keeps the
+    /// list's edge room.
+    func applyColumnOrder() {
+        let now = table.tableColumns.dropFirst().compactMap { ListColumn(rawValue: $0.identifier.rawValue) }
+        for (i, col) in AppSettings.arranged(now).enumerated() {
+            let from = table.column(withIdentifier: .init(col.rawValue))
+            if from >= 0, from != i + 1 { table.moveColumn(from, toColumn: i + 1) }
+        }
+        columnsMoved()
+    }
+
+    /// After a column moved: widths, the cells and the header's cursors follow.
+    func columnsMoved() {
+        applyColumnWidths()
+        if table.tableColumns.count > 1 {
+            table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: IndexSet(integersIn: 1..<table.tableColumns.count))
+        }
+        header.window?.invalidateCursorRects(for: header)
     }
 
     /// Sorts the folder; a grouping sorts by what it groups by (folders stay first only where
