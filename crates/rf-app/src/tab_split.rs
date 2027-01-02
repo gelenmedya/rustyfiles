@@ -324,7 +324,7 @@ impl Workspace {
     /// growing the tab from nothing would make the strip jump.
     pub(super) fn tab_landed(&mut self) {
         if std::mem::take(&mut self.landing_shown).what.is_some() {
-            self.tab_anim = None;
+            self.tab_motion.settle();
         }
     }
 

@@ -47,6 +47,9 @@ pub(crate) mod network_pin;
 // a tab dragged onto the edge of the folder splits the view (discussion 3230)
 #[path = "tab_split.rs"]
 mod tab_split;
+// tabs that open and close smoothly in the strip at the top
+#[path = "tab_motion.rs"]
+mod tab_motion;
 // the sidebar's folder groups under the pins (setting `sidebar_groups_on`): their headings, rows and New group button
 #[path = "sidebar_groups_view.rs"]
 mod sidebar_groups_view;
@@ -635,8 +638,8 @@ fn show_tab_drag_popup(
                                             None => tab_snap_slot_from_widths(rel_x - ws.tall_side_w, &ws.tab_widths, None, pinned_cnt, f32::from(scroll.x)),
                                         };
                                         ws.open_tab(loc_clone, w, cx);
-                                        // Snap in at full size: the new-tab grow-from-28px animation looks choppy while dragging across slots.
-                                        ws.tab_anim = None;
+                                        // Snap in at full size: a tab that widens looks choppy while dragging across slots.
+                                        ws.tab_motion.settle();
                                         let added = ws.tabs.len() > before;
                                         if added {
                                             // (in the place held open for it: that one closing beside it showed the tab twice)
@@ -947,6 +950,11 @@ struct Tab {
     tree: sidebar_tree::TabTree,
 }
 
+/// What tells a tab from the others as long as it is open: its left pane.
+fn tab_key(tab: &Tab) -> u64 {
+    tab.left.entity_id().as_u64()
+}
+
 /// When a tab was last used (issue 5967). Kept in the tab, so that moving, closing or splitting tabs cannot mix the order up.
 #[derive(Clone, Copy, Default)]
 struct TabUse {
@@ -1180,6 +1188,8 @@ pub struct Workspace {
     tabs_vertical: bool,
     /// Last rendered width (logical px) of each tab in `self.tabs`, used for accurate cross-window tab-bar snapping.
     tab_widths: Vec<f32>,
+    /// The names on the tabs, the paddings around what is in them, and the widths of those that have their own, as they were drawn last.
+    tab_drawn: Vec<(SharedString, (f32, f32), Option<f32>)>,
     /// True while a tab dragged from another RustyFiles window is hovering over this window's body.
     ext_tab_drag_over: bool,
     /// The split a tab dragged over the folder's edge would make (discussion 3230).
@@ -1195,9 +1205,9 @@ pub struct Workspace {
     /// Where the folder was last drawn in the window, for a tab dragged from another window: its moves do not reach this one.
     list_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     tab_strip_w: f32,
-    /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
-    tab_anim: Option<(Entity<FolderView>, u64)>,
-    tab_anim_serial: u64,
+    /// The tabs on their way in and out of the strip.
+    tab_motion: tab_motion::TabMotion,
+    drag_hover_serial: u64,
     /// The tab being opened is a NEW tab the user asked for (Ctrl+T, "+"): it is opened even when another tab already shows its folder.
     asked_new_tab: bool,
     /// Settings → "dual_pane_tab_card": the card under a dual-pane tab that names its other pane's folder (see `tab_hovered`), the
@@ -4049,6 +4059,7 @@ impl Workspace {
             tab_wheel_acc: 0.,
             tabs_vertical: false,
             tab_widths: Vec::new(),
+            tab_drawn: Vec::new(),
             ext_tab_drag_over: false,
             tab_split: None,
             tab_drag_here: false,
@@ -4058,8 +4069,8 @@ impl Workspace {
             landing_shown: Default::default(),
             list_area: Default::default(),
             tab_strip_w: 0.,
-            tab_anim: None,
-            tab_anim_serial: 0,
+            tab_motion: tab_motion::TabMotion::default(),
+            drag_hover_serial: 0,
             asked_new_tab: false,
             tab_pane_card: None,
             tab_card_since: std::time::Instant::now(),
@@ -4208,7 +4219,7 @@ impl Workspace {
         // at. WHY: `open_tab` started it for the first tab too, so every new window spent its first third of a second growing its
         // tab and sliding the "+" in (seen frame by frame, 2026-11-16: the folder is listed in the first picture, the tab strip moves
         // for 280 ms more), and the speed test, which waits for the picture to stand still, counted that as "not open yet".
-        this.tab_anim = None;
+        this.tab_motion.settle();
         // (nor has anyone looked at them, but for the one in front: the startup pages were each in front for a moment as they opened)
         let front = this.active;
         for (_, t) in this.tabs.iter_mut().enumerate().filter(|(i, _)| *i != front) {
@@ -5173,26 +5184,11 @@ impl Workspace {
             return;
         }
         let view = self.new_view(loc, window, cx);
-        self.tabs.push(Tab::new(view.clone()));
+        self.tabs.push(Tab::new(view));
         let ix = self.tabs.len() - 1;
-        // Settings → Appearance → Animations: a new tab grows into the strip. Purely visual:
-        // the tab is already open and usable.
-        let animate = crate::settings::animations();
-        cx.set_reduce_motion(!animate);
-        if animate {
-            self.tab_anim_serial += 1;
-            let serial = self.tab_anim_serial;
-            self.tab_anim = Some((view, serial));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(TAB_ANIM_MS + PLUS_ANIM_MS + 100)).await;
-                let _ = this.update(cx, |ws, cx| {
-                    if ws.tab_anim.as_ref().is_some_and(|(_, s)| *s == serial) {
-                        ws.tab_anim = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+        cx.set_reduce_motion(!crate::settings::animations());
+        if self.tabs_move(cx) {
+            self.tab_motion.opened(tab_key(&self.tabs[ix]));
         }
         self.activate(ix, window, cx);
         // Settings → "Open new tabs in dual pane" (pickers stay single-pane): a folder's tab, and Home's too (discussion 1233: the window's first tab, at Home,
@@ -5219,8 +5215,8 @@ impl Workspace {
         if i == self.active || current == Some(i) {
             return;
         }
-        self.tab_anim_serial += 1;
-        let serial = self.tab_anim_serial;
+        self.drag_hover_serial += 1;
+        let serial = self.drag_hover_serial;
         self.drag_hover_tab = Some((i, serial));
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(DRAG_HOVER_MS)).await;
@@ -5742,7 +5738,11 @@ impl Workspace {
             window.remove_window();
             return;
         }
+        let face = self.tabs_move(cx).then(|| self.tab_face(ix, cx));
         let tab = self.tabs.remove(ix);
+        if let Some(face) = face {
+            self.tab_motion.closed(tab_key(&tab), self.tabs.get(ix).map(tab_key), face);
+        }
         self.closed.push(tab.view().read(cx).location().clone());
         // a Settings or Recycle Bin tab of its own, closed while it is in front and still shows that page: the tab it was opened from
         let back = tab
@@ -5750,6 +5750,37 @@ impl Workspace {
             .filter(|_| ix == self.active && matches!(tab.left.read(cx).location(), Location::Settings | Location::RecycleBin))
             .and_then(|id| self.tabs.iter().position(|t| t.left.entity_id() == id));
         self.activate(tab_after_close(self.active, ix, self.tabs.len(), back), window, cx);
+    }
+
+    /// Tab `ix` of the strip is closed with the mouse at `at`: by its x, or with the middle button.
+    fn close_tab_at(&mut self, ix: usize, button: MouseButton, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // (the next tab comes to the same place while both are as wide as a tab gets; in a full strip the tabs get wider)
+        let full = |i: usize| self.tab_widths.get(i).is_some_and(|w| *w >= TAB_MAX_W);
+        let next = self.tabs.get(ix + 1).filter(|_| full(ix) && full(ix + 1)).map(tab_key);
+        self.close_tab(ix, window, cx);
+        self.tab_motion.closed_at(button, at, next);
+    }
+
+    /// Whether tabs open and close smoothly: in the strip at the top. (The column of tabs has its "+" above them, and a row just appears.)
+    fn tabs_move(&self, cx: &App) -> bool {
+        crate::settings::animations() && !(cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none())
+    }
+
+    /// How tab `ix` was drawn last, for its way out.
+    fn tab_face(&self, ix: usize, cx: &mut Context<Self>) -> tab_motion::Face {
+        let s = cx.global::<crate::settings::Settings>();
+        let windows_icons = s.windows_file_explorer_theme || s.sidebar_windows_icons;
+        let view = self.tabs[ix].view().read(cx);
+        let (icon, location, title) = (view.tab_icon(), view.location().clone(), view.title(cx));
+        let (name, pads, width) = self.tab_drawn.get(ix).cloned().unwrap_or_else(|| (title.into(), (12., 4.), None));
+        tab_motion::Face {
+            name,
+            pads,
+            icon,
+            picture: self.tab_folder_icon(&location, windows_icons, cx),
+            width,
+            active: ix == self.active,
+        }
     }
 
     /// A press on tab `ix`: it comes to the front, and with Settings › "Double click closes a tab" on, a second press at once closes
@@ -7942,9 +7973,27 @@ impl Workspace {
             // Keep TitleBar's WindowControlArea::Drag from making tabs HTCAPTION on Windows (which skips SetCapture and breaks tab drag-out).
             .occlude();
         let landing = self.landing_tab(window, cx);
+        // (the list of tabs of a very narrow window shows one tab: nothing to move there)
+        let keys: Vec<u64> = self.tabs.iter().map(tab_key).collect();
+        let moving = self.tab_motion.step(&keys, std::time::Instant::now(), crate::settings::animations() && !compact_dropdown);
+        if moving {
+            window.request_animation_frame();
+            tabs = tabs.capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                let next = this.tab_motion.pressed_again(ev.button, ev.position);
+                if let Some(ix) = next.and_then(|tab| this.tabs.iter().position(|t| tab_key(t) == tab)) {
+                    cx.stop_propagation();
+                    this.close_tab_at(ix, ev.button, ev.position, window, cx);
+                }
+            }));
+        }
         if landing.is_some() {
             // (the place for it is after the last tab; the tab in front is scrolled back to once the dragged one is gone)
-            self.tab_scroll.scroll_to_item(self.tabs.len());
+            self.tab_scroll.scroll_to_item(self.tabs.len() + self.tab_motion.all_leaving().count());
+            self.tab_scrolled_to = None;
+        } else if moving {
+            // (the tab in front stays in sight as it widens; the closed tabs still drawn before it count as items of the strip)
+            let before = keys[..=self.active].iter().map(|k| self.tab_motion.leaving(Some(*k)).count()).sum::<usize>();
+            self.tab_scroll.scroll_to_item(self.active + before);
             self.tab_scrolled_to = None;
         } else if should_scroll_active_tab(self.tab_scrolled_to, self.active, self.tab_strip_w, tab_strip_w) {
             self.tab_scrolled_to = Some(self.active);
@@ -7954,7 +8003,6 @@ impl Workspace {
         // Equal-width tabs that share the strip (like Files / WinUI TabView "Equal"): wide
         // while there are few, shrinking as more open, scrolling only below the minimum.
         // (pinned tabs are narrow and take their own width off the strip first)
-        let pinned_n = self.tabs.iter().filter(|t| t.pinned).count();
         // A pinned tab the user named shows that name beside its icon (issue 1724: the name was set and then never seen), as wide as
         // the name within a limit; an unnamed pinned tab stays the icon alone, as in browsers.
         let (name_px, name_style) = (rems(0.875).to_pixels(window.rem_size()), window.text_style());
@@ -7969,10 +8017,13 @@ impl Workspace {
                 None => TAB_PINNED_W,
             })
             .collect();
-        let pinned_total: f32 = self.tabs.iter().zip(&pinned_ws).filter(|(t, _)| t.pinned).map(|(_, w)| w + control_margin).sum();
-        let tab_w_of = |more: usize| equal_tab_width((tab_strip_w - pinned_total).max(0.), self.tabs.len().saturating_sub(pinned_n) + more, control_margin);
-        // (as the place for a dragged tab opens, the others make room for it)
-        let tab_w = landing.as_ref().map_or_else(|| tab_w_of(0), |(_, t)| tab_w_of(0) + (tab_w_of(1) - tab_w_of(0)) * t);
+        let shares: Vec<f32> = keys.iter().map(|k| self.tab_motion.share(*k)).collect();
+        let pinned_total: f32 = self.tabs.iter().zip(&pinned_ws).zip(&shares).filter(|((t, _), _)| t.pinned).map(|((_, w), share)| (w + control_margin) * share).sum();
+        // (as a tab opens or closes, or the place for a dragged one, the others make room for it or take it)
+        let sharing = self.tabs.iter().zip(&shares).filter(|(t, _)| !t.pinned).map(|(_, share)| share).sum::<f32>()
+            + self.tab_motion.all_leaving().filter(|(face, _)| face.width.is_none()).map(|(_, share)| share).sum::<f32>()
+            + landing.as_ref().map_or(0., |(_, t)| *t);
+        let tab_w = equal_tab_width((tab_strip_w - pinned_total).max(0.), sharing, control_margin);
         // Settings > Appearance > "Tabs as wide as their names" (issue 119): each tab its measured name plus its icon and buttons, within
         // the same limits; the buttons are in that width, so they always show
         let fit_names = cx.global::<crate::settings::Settings>().tabs_fit_names;
@@ -8001,15 +8052,27 @@ impl Workspace {
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
         let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
         let mut rendered_tab_widths = Vec::with_capacity(self.tabs.len());
+        let mut tabs_drawn = Vec::with_capacity(self.tabs.len());
         let inactive_tab_style = cx.global::<crate::settings::Settings>().inactive_tab_style;
         let tab_count = self.tabs.len();
         if !compact_dropdown {
             self.tab_dropdown_open = false;
         }
+        // (as the tabs below: a closed one that was in front keeps its fill on its way out)
+        let radius = if self.tab_lens { crate::glass::row_radius(28.) } else { theme::RADIUS };
+        let leaving_look = tab_motion::Look { height: 28., radius, roomy, close_buttons };
+        let leaving_bg = inactive_tab_paint(p, inactive_tab_style, crate::settings::theme_override() == crate::settings::ThemePref::Black, false).bg;
+        let mut even = tab_motion::Even::new(window.scale_factor(), control_margin);
+        let leaving_tab = |even: &mut tab_motion::Even, (face, share): (&tab_motion::Face, f32)| {
+            let bg = if face.active { Some(p.tab_active) } else { leaving_bg };
+            tab_motion::leaving_tab(face, share, even.next(face.width.unwrap_or(tab_w), share, face.width.is_some()), bg, leaving_look, p)
+        };
         for (i, tab) in self.tabs.iter().enumerate() {
             if compact_dropdown && i != self.active {
                 continue;
             }
+            tabs = tabs.children(self.tab_motion.leaving(Some(keys[i])).map(|l| leaving_tab(&mut even, l)));
+            let share = shares[i];
             let (title, icon, location) = {
                 let view = tab.view().read(cx);
                 (view.title(cx), view.tab_icon(), view.location().clone())
@@ -8095,6 +8158,8 @@ impl Workspace {
             } else {
                 0.
             };
+            let pads = (12. * rem_k + center_pad, 4. + end_room);
+            tabs_drawn.push((shown.clone(), pads, (pinned || fit_names).then_some(tab_w)));
             let active = i == self.active;
             let show_divider = !active && i + 1 < tab_count && i + 1 != self.active;
             let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
@@ -8121,7 +8186,6 @@ impl Workspace {
             let tab_lens = (active && self.tab_lens && !tab_claimed).then(|| crate::glass::key_of(&tab.left.entity_id().as_u64()));
             tab_claimed |= tab_lens.is_some();
             let lens_tab = tab_lens.is_some();
-            let anim = self.tab_anim.as_ref().filter(|(v, _)| *v == tab.left).map(|(_, s)| *s);
             let el = h_flex()
                     .id(("tab", i))
                     .role(Role::Tab)
@@ -8284,9 +8348,9 @@ impl Workspace {
                             // the press stays with the x: the tab's own press would bring the tab forward first, so closing a tab in the
                             // back showed it for a moment (#145)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.close_tab(i, window, cx);
+                                this.close_tab_at(i, MouseButton::Left, ev.position(), window, cx);
                             })),
                     ))
                     .on_mouse_down(
@@ -8299,9 +8363,9 @@ impl Workspace {
                     )
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.close_tab(i, window, cx);
+                            this.close_tab_at(i, MouseButton::Middle, ev.position, window, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -8334,18 +8398,9 @@ impl Workspace {
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
                             .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
                     });
-            let item: AnyElement = match anim {
-                // grows from a compact width to its full size, contents fading in
-                Some(serial) => el
-                    .overflow_hidden()
-                    .with_animation(
-                        ("tab-open", serial),
-                        Animation::new(std::time::Duration::from_millis(TAB_ANIM_MS)).with_easing(ease_out_quint()),
-                        move |el, d| el.w(px(28. + (tab_w - 28.) * d)).h(px(28. + (tab_h - 28.) * d)).opacity(0.25 + 0.75 * d),
-                    )
-                    .into_any_element(),
-                None => el.into_any_element(),
-            };
+            // a tab that opens: its paddings widen with it, or it could not begin at nothing
+            let (opening, width) = even.next(tab_w, share, pinned || fit_names || compact_dropdown);
+            let item = el.w(width).when(share < 1., |el| el.overflow_hidden().pl(px(pads.0 * share)).pr(px(pads.1 * share)).opacity(share));
             // (the strip above the tab: a press there is a press on the tab; the tab's own presses never reach it, it stops them or
             // they are below the strip's line)
             let strip_bottom = px((row_h - (tab_h + 2.)).max(0.));
@@ -8355,6 +8410,7 @@ impl Workspace {
                         .id(("tab-reach", i))
                         .group("tab")
                         .flex_shrink_0()
+                        .ml(opening)
                         .h_full()
                         .justify_end()
                         .on_mouse_down(
@@ -8378,14 +8434,16 @@ impl Workspace {
                         .child(item),
                 )
             } else {
-                tabs.child(item)
+                tabs.child(item.ml(opening))
             };
         }
+        tabs = tabs.children(self.tab_motion.leaving(None).map(|l| leaving_tab(&mut even, l)));
         if let Some((title, t)) = landing.filter(|_| !compact_dropdown) {
             // (the gap before it opens with it, so nothing jumps by its width)
             tabs = tabs.child(tab_split::landing_slot(title, false, p).w(px(tab_w * t)).h(px(28.)).mb(px(2.)).ml(px(control_margin * (t - 1.))).opacity(t));
         }
         self.tab_widths = rendered_tab_widths;
+        self.tab_drawn = tabs_drawn;
         self.tab_lens_claimed = tab_claimed;
         // over glass the "+" sits in a round lens (a constant key: it never slides)
         let plus_lens = self.tab_lens;
@@ -8489,27 +8547,7 @@ impl Workspace {
                     }),
                 )
         };
-        // after the new tab has grown, the next "+" slides out from behind it
-        let new_tab: AnyElement = match self.tab_anim.as_ref().map(|(_, s)| *s) {
-            Some(serial) => {
-                let total = (TAB_ANIM_MS + PLUS_ANIM_MS) as f32;
-                let start = TAB_ANIM_MS as f32 / total;
-                new_tab
-                    .relative()
-                    .with_animation(
-                        ("plus-in", serial),
-                        Animation::new(std::time::Duration::from_millis(TAB_ANIM_MS + PLUS_ANIM_MS)),
-                        move |el, d| {
-                            let t = ((d - start) / (1. - start)).clamp(0., 1.);
-                            let e = ease_out_quint()(t);
-                            el.left(px(-26. * (1. - e))).opacity(e)
-                        },
-                    )
-                    .into_any_element()
-            }
-            None => new_tab.into_any_element(),
-        };
-        (tabs.into_any_element(), new_tab)
+        (tabs.into_any_element(), new_tab.into_any_element())
     }
 
     fn render_titlebar(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -13785,9 +13823,6 @@ const TITLEBAR_DRAG_W: f32 = 40.;
 const TITLEBAR_DRAG_FROM_W: f32 = 400.;
 const SESSION_LABEL_MAX_W: f32 = 180.;
 const SESSION_ICON_SIZE: f32 = 13.;
-/// New tab: the "+" box grows to a tab, then the next "+" slides out from behind it.
-const TAB_ANIM_MS: u64 = 200;
-const PLUS_ANIM_MS: u64 = 160;
 /// Dragged files held over a tab this long open it (Explorer uses about the same).
 const DRAG_HOVER_MS: u64 = 500;
 const TAB_MIN_W: f32 = 72.;
@@ -14520,8 +14555,9 @@ fn wheel_tab_step(acc: &mut f32, active: usize, count: usize, dy: f32) -> Option
     (next != active).then_some(next)
 }
 
-fn equal_tab_width(strip_width: f32, tabs: usize, gap: f32) -> f32 {
-    (strip_width / tabs.max(1) as f32 - gap).clamp(TAB_MIN_W, TAB_MAX_W)
+/// `tabs`: how many share the strip; one that is opening or closing counts for the part of it that is there.
+fn equal_tab_width(strip_width: f32, tabs: f32, gap: f32) -> f32 {
+    (strip_width / tabs.max(1.) - gap).clamp(TAB_MIN_W, TAB_MAX_W)
 }
 
 /// Clamps a name-fitted tab to the available strip width so a long tab never extends under the "+" button in narrow windows.
@@ -19117,7 +19153,7 @@ mod responsive_chrome_tests {
             let label = super::session_label_natural_width(80., padding, gap);
             assert_eq!(label, expected_label);
             let strip = titlebar_tabs_width(600., Some(label), margin);
-            let tabs = 2. * (super::equal_tab_width(strip, 2, margin) + margin);
+            let tabs = 2. * (super::equal_tab_width(strip, 2., margin) + margin);
             assert_eq!(tabs + margin + label + TITLEBAR_LEAD + margin + TITLEBAR_NEW_TAB_SIZE + TITLEBAR_DRAG_W + TITLEBAR_WINDOW_BUTTONS_W, 600.);
         }
     }
