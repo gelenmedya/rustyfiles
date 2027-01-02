@@ -56,11 +56,15 @@ APPDIR="$OUT_DIR/RustyFiles.AppDir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/share/applications" \
+         "$APPDIR/usr/share/dbus-1/services" \
+         "$APPDIR/usr/share/xdg-desktop-portal/portals" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
          "$APPDIR/usr/share/doc/rustyfiles"
 
 install -m 755 target/release/rustyfiles "$APPDIR/usr/bin/rustyfiles"
+install -m 644 packaging/linux/rustyfiles.portal "$APPDIR/usr/share/xdg-desktop-portal/portals/rustyfiles.portal"
+install -m 644 packaging/linux/org.freedesktop.impl.portal.desktop.rustyfiles.service "$APPDIR/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rustyfiles.service"
 install -m 644 crates/rf-app/assets/rustyfiles.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
 install -m 644 crates/rf-app/assets/rustyfiles.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustyfiles.svg"
 install -m 644 packaging/linux/copyright "$APPDIR/usr/share/doc/rustyfiles/copyright"

@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-const MSG_METHOD_CALL: u8 = 1;
-const MSG_METHOD_RETURN: u8 = 2;
-const MSG_ERROR: u8 = 3;
-const MSG_SIGNAL: u8 = 4;
+pub(crate) const MSG_METHOD_CALL: u8 = 1;
+pub(crate) const MSG_METHOD_RETURN: u8 = 2;
+pub(crate) const MSG_ERROR: u8 = 3;
+pub(crate) const MSG_SIGNAL: u8 = 4;
 
 const HDR_PATH: u8 = 1;
 const HDR_INTERFACE: u8 = 2;
@@ -28,7 +28,7 @@ const HDR_DESTINATION: u8 = 6;
 const HDR_SENDER: u8 = 7;
 const HDR_SIGNATURE: u8 = 8;
 
-const FLAG_NO_REPLY_EXPECTED: u8 = 0x01;
+pub(crate) const FLAG_NO_REPLY_EXPECTED: u8 = 0x01;
 
 const MAX_HEADER_BYTES: usize = 1 << 20;
 const MAX_BODY_BYTES: usize = 16 << 20;
@@ -137,6 +137,16 @@ impl Writer {
     pub(crate) fn u32(&mut self, v: u32) {
         self.pad(4);
         self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub(crate) fn bool(&mut self, v: bool) {
+        self.u32(u32::from(v));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.buf.extend_from_slice(b);
     }
 
     pub(crate) fn f64(&mut self, v: f64) {
@@ -266,10 +276,25 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+
     pub(crate) fn u8(&mut self) -> Option<u8> {
         let v = *self.buf.get(self.pos)?;
         self.pos += 1;
         Some(v)
+    }
+
+    pub(crate) fn u16(&mut self) -> Option<u16> {
+        self.pad(2)?;
+        let bytes: [u8; 2] = self.buf.get(self.pos..self.pos + 2)?.try_into().ok()?;
+        self.pos += 2;
+        Some(if self.le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
     }
 
     pub(crate) fn u32(&mut self) -> Option<u32> {
@@ -277,6 +302,94 @@ impl<'a> Reader<'a> {
         let bytes: [u8; 4] = self.buf.get(self.pos..self.pos + 4)?.try_into().ok()?;
         self.pos += 4;
         Some(if self.le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
+    }
+
+    pub(crate) fn u64(&mut self) -> Option<u64> {
+        self.pad(8)?;
+        let bytes: [u8; 8] = self.buf.get(self.pos..self.pos + 8)?.try_into().ok()?;
+        self.pos += 8;
+        Some(if self.le { u64::from_le_bytes(bytes) } else { u64::from_be_bytes(bytes) })
+    }
+
+    pub(crate) fn bool(&mut self) -> Option<bool> {
+        match self.u32()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
+        let len = self.u32()? as usize;
+        let end = self.pos.checked_add(len)?;
+        let slice = self.buf.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    /// Skips one complete D-Bus value matching `sig`, bounded in nesting depth so malformed
+    /// peer messages cannot overflow the stack (issue 4566).
+    pub(crate) fn skip_value(&mut self, sig: &str) -> Option<()> {
+        self.skip_value_depth(sig, 0)
+    }
+
+    fn skip_value_depth(&mut self, sig: &str, depth: usize) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        let first = sig.as_bytes().first().copied()?;
+        match first {
+            b'y' => { self.u8()?; }
+            b'b' => { self.u32()?; }
+            b'n' | b'q' => { self.u16()?; }
+            b'i' | b'u' | b'h' => { self.u32()?; }
+            b'x' | b't' | b'd' => { self.u64()?; }
+            b's' | b'o' => { self.string()?; }
+            b'g' => { self.signature()?; }
+            b'v' => {
+                let inner = self.signature()?;
+                let (one, rest) = split_complete_type(inner)?;
+                if !rest.is_empty() {
+                    return None;
+                }
+                self.skip_value_depth(one, depth + 1)?;
+            }
+            b'a' => {
+                let elem_sig = &sig[1..];
+                let elem_align = type_alignment(elem_sig)?;
+                let byte_len = self.u32()? as usize;
+                self.pad(elem_align)?;
+                let end = self.pos.checked_add(byte_len)?;
+                if end > self.buf.len() {
+                    return None;
+                }
+                if elem_sig == "y" {
+                    self.pos = end;
+                } else {
+                    while self.pos < end {
+                        self.skip_value_depth(elem_sig, depth + 1)?;
+                    }
+                    if self.pos != end {
+                        return None;
+                    }
+                }
+            }
+            b'(' | b'{' => {
+                let close = if first == b'(' { b')' } else { b'}' };
+                if sig.as_bytes().last().copied() != Some(close) {
+                    return None;
+                }
+                self.pad(8)?;
+                let mut inner = &sig[1..sig.len() - 1];
+                while !inner.is_empty() {
+                    let (field, rest) = split_complete_type(inner)?;
+                    self.skip_value_depth(field, depth + 1)?;
+                    inner = rest;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     pub(crate) fn string(&mut self) -> Option<&'a str> {
@@ -314,6 +427,48 @@ impl<'a> Reader<'a> {
             out.push(self.string()?.to_string());
         }
         (self.pos == end).then_some(out)
+    }
+}
+
+/// Splits the first complete D-Bus type off `sig`, returning `(first, remainder)`.
+pub(crate) fn split_complete_type(sig: &str) -> Option<(&str, &str)> {
+    let bytes = sig.as_bytes();
+    let first = *bytes.first()?;
+    match first {
+        b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b's' | b'o' | b'g' | b'v' | b'h' => {
+            Some((&sig[..1], &sig[1..]))
+        }
+        b'a' => {
+            let (elem, rest) = split_complete_type(&sig[1..])?;
+            Some((&sig[..1 + elem.len()], rest))
+        }
+        b'(' | b'{' => {
+            let close = if first == b'(' { b')' } else { b'}' };
+            let mut depth = 0usize;
+            for (i, &b) in bytes.iter().enumerate() {
+                if b == first {
+                    depth += 1;
+                } else if b == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((&sig[..=i], &sig[i + 1..]));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Wire alignment in bytes for a complete D-Bus type signature.
+pub(crate) fn type_alignment(sig: &str) -> Option<usize> {
+    match sig.as_bytes().first().copied()? {
+        b'y' | b'g' | b'v' => Some(1),
+        b'n' | b'q' => Some(2),
+        b'b' | b'i' | b'u' | b's' | b'o' | b'a' | b'h' => Some(4),
+        b'x' | b't' | b'd' | b'(' | b'{' => Some(8),
+        _ => None,
     }
 }
 

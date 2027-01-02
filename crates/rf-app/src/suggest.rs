@@ -525,6 +525,9 @@ fn slow_facts() -> (bool, bool) {
 /// Reads them now (off the interface's thread): also right after a switch changed one, so the row shows the new state at once.
 fn read_slow_facts() {
     // (only looks, as Settings does: the copy is made when the switch is turned on)
+    #[cfg(target_os = "linux")]
+    let dll = rf_win::dialog_reg::is_available();
+    #[cfg(not(target_os = "linux"))]
     let dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     let start = rf_win::dialogs::starts_with_windows();
     *SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dll, start));

@@ -6565,6 +6565,7 @@ pub mod shell {
     /// A file opened from here goes to the desktop's recent items (Home's Recent reads them).
     pub fn note_recent(path: &Path) { crate::recent::note(path) }
     pub fn records_recent(_path: &Path) -> bool { false }
+    pub fn is_known_ext(ext: &str) -> bool { crate::portal::is_known_ext(ext) }
     /// The terminal chosen in Settings: a program's path or name (empty for automatic), and optional custom arguments.
     static TERMINAL: std::sync::Mutex<(String, Vec<String>)> = std::sync::Mutex::new((String::new(), Vec::new()));
 
@@ -7644,6 +7645,52 @@ pub mod window {
     pub fn set_small_corners(_hwnd: isize) {}
     pub fn set_round_corners(_hwnd: isize) {}
     pub fn set_owner(_hwnd: isize, _owner: isize) {}
+    /// Associates an X11 picker window with its calling app window (`WM_TRANSIENT_FOR`, issue 4566).
+    pub fn set_x11_transient_for(xcb_connection: *mut std::ffi::c_void, child_xid: u32, parent_xid: u32) {
+        if xcb_connection.is_null() || child_xid == 0 || parent_xid == 0 {
+            return;
+        }
+        // X11 predefined atoms: WM_TRANSIENT_FOR = 68, WINDOW = 33, XCB_PROP_MODE_REPLACE = 0.
+        const XCB_PROP_MODE_REPLACE: u8 = 0;
+        const XCB_ATOM_WINDOW: u32 = 33;
+        const XCB_ATOM_WM_TRANSIENT_FOR: u32 = 68;
+        type ChangePropFn = unsafe extern "C" fn(
+            *mut std::ffi::c_void,
+            u8,
+            u32,
+            u32,
+            u32,
+            u8,
+            u32,
+            *const std::ffi::c_void,
+        ) -> u32;
+        type FlushFn = unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_int;
+        unsafe {
+            let lib = libc::dlopen(c"libxcb.so.1".as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
+            if lib.is_null() {
+                return;
+            }
+            let change_sym = libc::dlsym(lib, c"xcb_change_property".as_ptr());
+            let flush_sym = libc::dlsym(lib, c"xcb_flush".as_ptr());
+            if !change_sym.is_null() && !flush_sym.is_null() {
+                let change: ChangePropFn = std::mem::transmute(change_sym);
+                let flush: FlushFn = std::mem::transmute(flush_sym);
+                let parent = parent_xid;
+                change(
+                    xcb_connection,
+                    XCB_PROP_MODE_REPLACE,
+                    child_xid,
+                    XCB_ATOM_WM_TRANSIENT_FOR,
+                    XCB_ATOM_WINDOW,
+                    32,
+                    1,
+                    (&parent as *const u32).cast(),
+                );
+                flush(xcb_connection);
+            }
+            libc::dlclose(lib);
+        }
+    }
     pub fn show_without_cloaked_owner(_hwnd: isize) -> bool { false }
     pub fn raise_above_owner(_hwnd: isize) {}
     pub fn owner_chain_topmost(_hwnd: isize) -> bool { false }

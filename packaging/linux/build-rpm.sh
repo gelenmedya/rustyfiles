@@ -20,6 +20,8 @@ rm -rf "$TOP"
 mkdir -p "$TOP"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 install -m 755 target/release/rustyfiles "$TOP/SOURCES/rustyfiles"
 install -m 644 packaging/linux/rustyfiles.desktop "$TOP/SOURCES/rustyfiles.desktop"
+install -m 644 packaging/linux/rustyfiles.portal "$TOP/SOURCES/rustyfiles.portal"
+install -m 644 packaging/linux/org.freedesktop.impl.portal.desktop.rustyfiles.service "$TOP/SOURCES/org.freedesktop.impl.portal.desktop.rustyfiles.service"
 install -m 644 crates/rf-app/assets/rustyfiles.png "$TOP/SOURCES/rustyfiles.png"
 install -m 644 crates/rf-app/assets/rustyfiles.svg "$TOP/SOURCES/rustyfiles.svg"
 install -m 644 packaging/linux/copyright "$TOP/SOURCES/copyright"

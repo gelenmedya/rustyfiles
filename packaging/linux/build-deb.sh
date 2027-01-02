@@ -21,12 +21,16 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/bin" \
          "$STAGE/usr/share/applications" \
+         "$STAGE/usr/share/dbus-1/services" \
+         "$STAGE/usr/share/xdg-desktop-portal/portals" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps" \
          "$STAGE/usr/share/icons/hicolor/scalable/apps" \
          "$STAGE/usr/share/doc/rustyfiles"
 
 install -m 755 target/release/rustyfiles "$STAGE/usr/bin/rustyfiles"
 install -m 644 packaging/linux/rustyfiles.desktop "$STAGE/usr/share/applications/rustyfiles.desktop"
+install -m 644 packaging/linux/org.freedesktop.impl.portal.desktop.rustyfiles.service "$STAGE/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rustyfiles.service"
+install -m 644 packaging/linux/rustyfiles.portal "$STAGE/usr/share/xdg-desktop-portal/portals/rustyfiles.portal"
 install -m 644 crates/rf-app/assets/rustyfiles.png "$STAGE/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
 install -m 644 crates/rf-app/assets/rustyfiles.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/rustyfiles.svg"
 install -m 644 packaging/linux/copyright "$STAGE/usr/share/doc/rustyfiles/copyright"

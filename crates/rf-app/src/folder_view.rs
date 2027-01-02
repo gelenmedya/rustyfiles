@@ -11279,7 +11279,6 @@ impl FolderView {
 
     /// Selection as the Open/Attach picker sees it: on Home, checked recent items (with their
     /// cached kind) take precedence when present so users can attach them directly.
-    #[cfg(windows)]
     pub fn picker_selection_with_kind(&self, cx: &App) -> Vec<(PathBuf, bool)> {
         if matches!(self.location(), Location::Home) && !self.recent_selected.is_empty() {
             return recent_items_with_kind(&self.places.read(cx).recent, &self.recent_selected, &self.filter);
@@ -11289,7 +11288,6 @@ impl FolderView {
 
     /// The folder a Save window saves in: the one shown, but in the columns the folder that was picked in it, whose items stand in the
     /// next column (as in Finder; discussion 7342: the file landed in the folder above the one that was clicked).
-    #[cfg(windows)]
     pub(crate) fn save_dir(&self) -> Option<PathBuf> {
         let dir = self.current_dir();
         let columns = self.view_mode == ViewMode::Columns && dir.is_some();
@@ -16169,7 +16167,6 @@ fn recent_matches_type(r: &places::Recent, filter: &Filter) -> bool {
 }
 
 /// Checked recent items in list order. The picker can read them before Home redraws after a type change.
-#[cfg(any(windows, test))]
 fn recent_items_with_kind(recent: &[places::Recent], selected: &HashSet<PathBuf>, filter: &Filter) -> Vec<(PathBuf, bool)> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -19295,7 +19292,6 @@ fn row_press_band(mode: ViewMode, on_item: bool, was_selected: bool, boxes_from_
 }
 
 /// The folder picked in the columns: the one selected item, when it is a folder and the user selected it. Pure.
-#[cfg(any(windows, test))]
 fn picked_column(columns: bool, auto: bool, sel: &[(PathBuf, bool)]) -> Option<PathBuf> {
     match sel {
         [(folder, true)] if columns && !auto => Some(folder.clone()),

@@ -59,7 +59,6 @@ impl FolderView {
     }
 
     /// The name box may still suggest a shortcut which the chosen type has just hidden.
-    #[cfg(windows)]
     pub(crate) fn hides_picker_link(&self, path: &Path) -> bool {
         if !super::is_lnk(path) || !restricted(&self.filter) {
             return false;

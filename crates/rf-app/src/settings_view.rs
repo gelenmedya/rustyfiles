@@ -9729,6 +9729,9 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let dfm_on = crate::DEFAULT_FM.load(std::sync::atomic::Ordering::Relaxed);
     let dialogs_on = crate::FILE_DIALOGS.load(std::sync::atomic::Ordering::Relaxed);
     // (only looks: the copy is made when the switch is turned on)
+    #[cfg(target_os = "linux")]
+    let has_dll = rf_win::dialog_reg::is_available();
+    #[cfg(not(target_os = "linux"))]
     let has_dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     // while rustyfiles is the default file manager: archives can be given to it too (only the
     // user can pick the default app, in Windows' own page). Otherwise the row is dimmed and says what it needs: it used to vanish,
@@ -10125,7 +10128,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
     // (issue 4165: Smart App Control blocks the unsigned dialog DLL inside browsers, so the card says so while it is on)
     let dialogs_desc: String = {
-        let base = if has_dll {
+        let base = if cfg!(target_os = "linux") {
+            if has_dll {
+                t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri xdg-desktop-portal üzerinden rustyfiles ile açılır. Açık uygulamalarda, oturumu ya da portalı yeniden başlatınca geçerli olur.")
+            } else {
+                t!("rustyfiles.portal bulunamadı: Linux paketini kurun ya da dosyayı /usr/share/xdg-desktop-portal/portals klasörüne kopyalayın.")
+            }
+        } else if has_dll {
             t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
         } else {
             t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
@@ -10162,7 +10171,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let folders: Vec<(String, String)> = s.dialog_folders.iter().map(|(a, d)| (a.clone(), d.clone())).collect();
     // Without the DLL no "Turn on" can do anything (`set_dialogs` returns): the rows say why, with no button, instead of a line whose
     // button does nothing (review of M14).
-    let no_dll = t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.");
+    let no_dll = if cfg!(target_os = "linux") {
+        t!("rustyfiles.portal bulunamadı: Linux paketini kurun ya da dosyayı /usr/share/xdg-desktop-portal/portals klasörüne kopyalayın.")
+    } else {
+        t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
+    };
     out.push(need_expander(
         "dialogs",
         p,

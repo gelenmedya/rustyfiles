@@ -21,6 +21,18 @@ pub struct Filter {
     pub spec: String,
 }
 
+/// An extra choice offered by a Linux xdg-desktop-portal caller (`choices` option, issue 4566).
+/// Empty `options` means a boolean checkbox (`"true"` / `"false"`); non-empty means a dropdown of `(id, label)`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub options: Vec<(String, String)>,
+    #[serde(default)]
+    pub initial: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub mode: Mode,
@@ -54,6 +66,15 @@ pub struct Request {
     /// The app asked that its files stay out of the recent items (FOS_DONTADDTORECENT). (A DLL older than this field does not send it.)
     #[serde(default)]
     pub not_recent: bool,
+    /// Extra portal choices (checkboxes or dropdowns) shown in the picker footer (Linux portal, issue 4566).
+    #[serde(default)]
+    pub choices: Vec<Choice>,
+    /// Portal `SaveFiles`: file names to save into the chosen directory (issue 4566).
+    #[serde(default)]
+    pub save_files: Vec<String>,
+    /// Portal `parent_window` identifier (`wayland:<handle>` or `x11:<xid>`, issue 4566).
+    #[serde(default)]
+    pub parent_window: String,
 }
 
 /// Whether an app that showed an Open dialog also takes a folder from it, from what its OK button says for each kind of selection.
@@ -78,6 +99,9 @@ pub struct Response {
     /// up as the app asked. (A rustyfiles older than this field does not send it.)
     #[serde(default)]
     pub windows: bool,
+    /// Selected `(id, value)` pairs for `Request::choices` (Linux portal, issue 4566).
+    #[serde(default)]
+    pub choices: Vec<(String, String)>,
 }
 
 /// The programs whose Open / Save windows stay Windows' own (issue 371: "a per-app blacklist ... One incompatible app wouldn't
@@ -150,17 +174,65 @@ pub fn matches(spec: &str, name: &str) -> bool {
     spec.split(';').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).any(|p| glob(&p, &name))
 }
 
+fn match_char_class(p: &[char], start: usize, c: char) -> Option<(bool, usize)> {
+    let mut i = start;
+    let first = *p.get(i)?;
+    let negate = if first == '!' || first == '^' {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    let mut matched = false;
+    let mut first_in_class = true;
+    while i < p.len() {
+        let cur = p[i];
+        if cur == ']' && !first_in_class {
+            return Some((if negate { !matched } else { matched }, i + 1));
+        }
+        first_in_class = false;
+        if p.get(i + 1) == Some(&'-') && i + 2 < p.len() && p[i + 2] != ']' {
+            let end = p[i + 2];
+            if cur <= end && c >= cur && c <= end {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if c == cur {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 fn glob(p: &str, s: &str) -> bool {
     if p == "*" || p == "*.*" {
         return true;
     }
-    // '*' any run, '?' one char
+    // '*' any run, '?' one char, '[...]' character class (issue 4566)
     let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
     let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
     while si < s.len() {
         if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
             pi += 1;
             si += 1;
+        } else if pi < p.len() && p[pi] == '[' {
+            let (hit, next_pi) = match match_char_class(&p, pi + 1, s[si]) {
+                Some(res) => res,
+                None => (s[si] == '[', pi + 1),
+            };
+            if hit {
+                pi = next_pi;
+                si += 1;
+            } else if let Some(st) = star {
+                pi = st + 1;
+                mark += 1;
+                si = mark;
+            } else {
+                return false;
+            }
         } else if pi < p.len() && p[pi] == '*' {
             star = Some(pi);
             mark = si;
@@ -181,7 +253,7 @@ fn glob(p: &str, s: &str) -> bool {
 
 /// The first concrete extension of a spec ("*.txt;*.md" -> "txt"), for adding to saved names.
 pub fn first_ext(spec: &str) -> Option<String> {
-    spec.split(';').map(str::trim).find_map(|p| p.strip_prefix("*.").filter(|e| !e.is_empty() && !e.contains(['*', '?'])).map(str::to_string))
+    spec.split(';').map(str::trim).find_map(|p| p.strip_prefix("*.").filter(|e| !e.is_empty() && !e.contains(['*', '?', '['])).map(str::to_string))
 }
 
 /// How one pick ends, as the dialog's `Show` sees it.
@@ -316,12 +388,12 @@ mod tests {
     /// all, never a cancel that drops the selection.
     #[test]
     fn a_cancel_is_only_the_users_dismissal() {
-        let picked = Response { ok: true, paths: vec![r"C:\Users\me\a.txt".into()], filter_index: 1, windows: false };
+        let picked = Response { ok: true, paths: vec![r"C:\Users\me\a.txt".into()], filter_index: 1, windows: false, ..Default::default() };
         assert_eq!(pick_end(Some(&picked), false), PickEnd::Taken);
         assert_eq!(pick_end(Some(&picked), true), PickEnd::Refused, "OnFileOk refused it: asked again, not cancelled");
         let empty = Response { paths: Vec::new(), ..picked.clone() };
         assert_eq!(pick_end(Some(&empty), false), PickEnd::Windows, "a success with no path is no answer, not a cancel");
-        let cancelled = Response { ok: false, paths: Vec::new(), filter_index: 1, windows: false };
+        let cancelled = Response { ok: false, paths: Vec::new(), filter_index: 1, windows: false, ..Default::default() };
         assert_eq!(pick_end(Some(&cancelled), false), PickEnd::Cancelled);
         assert_eq!(pick_end(None, false), PickEnd::Windows, "no answer: Windows' dialog");
         assert_eq!(pick_end(Some(&Response { windows: true, ..Default::default() }), false), PickEnd::Windows, "the user chose Windows' dialog");
@@ -334,7 +406,12 @@ mod tests {
         assert!(matches("*.*", "README"));
         assert!(matches("rapor-??.pdf", "rapor-01.pdf"));
         assert!(!matches("rapor-??.pdf", "rapor-1.pdf"));
+        assert!(matches("*.[zZ][iI][pP]", "archive.ZIP"));
+        assert!(!matches("*.[zZ][iI][pP]", "archive.tar"));
+        assert!(matches("part-[0-9].txt", "part-3.txt"));
+        assert!(!matches("part-[!0-9].txt", "part-3.txt"));
         assert_eq!(first_ext("*.jpg;*.jpeg"), Some("jpg".into()));
+        assert_eq!(first_ext("*.[zZ][iI][pP]"), None);
         assert_eq!(first_ext("*.*"), None);
     }
 

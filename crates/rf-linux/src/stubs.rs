@@ -441,11 +441,12 @@ pub mod desktop_colour {
 
 pub mod dialog_reg {
     pub const CLASSES: &str = "";
-    pub const DLL_NAME: &str = "rustyfiles_dialog.so";
-    pub fn is_enabled(_classes: &str) -> bool { false }
-    pub fn any_ours(_classes: &str) -> bool { false }
-    pub fn enable(_dll: &str, _classes: &str) -> anyhow::Result<()> { Ok(()) }
-    pub fn disable(_classes: &str) -> anyhow::Result<()> { Ok(()) }
+    pub const DLL_NAME: &str = "rustyfiles.portal";
+    pub fn is_available() -> bool { crate::portal::reg::is_portal_installed() }
+    pub fn is_enabled(_classes: &str) -> bool { crate::portal::reg::is_enabled() }
+    pub fn any_ours(_classes: &str) -> bool { crate::portal::reg::is_enabled() }
+    pub fn enable(exe: &str, _classes: &str) -> anyhow::Result<()> { crate::portal::reg::enable(exe) }
+    pub fn disable(_classes: &str) -> anyhow::Result<()> { crate::portal::reg::disable() }
     pub fn point_to(_dll: &str, _classes: &str) -> bool { false }
     pub fn drop_dangling(_classes: &str) -> bool { false }
     pub fn registered_paths(_classes: &str) -> Vec<String> { Vec::new() }
