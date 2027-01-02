@@ -4011,7 +4011,7 @@ impl Workspace {
             list.retain(|(_, w)| w.upgrade().is_some());
             list.push(entry);
         }
-        let shelf = cx.new(crate::shelf_view::ShelfView::new);
+        let shelf = cx.new(|_| crate::shelf_view::ShelfView::new(images.clone()));
         let shelf_sub = cx.subscribe_in(&shelf, window, |this, _, ev, window, cx| this.on_shelf_event(ev, window, cx));
 
         let mut this = Self {

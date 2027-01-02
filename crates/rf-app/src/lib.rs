@@ -101,6 +101,7 @@ mod text_menu;
 mod hover_tip;
 mod prop_chooser;
 mod hash_panel;
+mod held_item;
 mod i18n;
 // the English table is compiled in rf-i18n; rf-app's tests read it here
 #[cfg(test)]

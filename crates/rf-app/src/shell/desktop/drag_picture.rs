@@ -63,15 +63,132 @@ impl Name {
     }
 }
 
-/// `color` laid over the straight BGRA pixel at `i`, `cover` of 255 thick.
-fn lay_over(data: &mut [u8], i: usize, color: u8, cover: u32) {
+/// How big the picture of an item dragged out of a list may be, in the interface's pixels: as big as Windows' own. A tile of 768 px would
+/// hide the place it is dragged to.
+pub const HELD_MOST: f32 = 96.;
+
+/// How big an item is in the hand that a list shows small, in the interface's pixels: the 16 px of a row can hardly be seen at the pointer.
+pub const HELD_ROW: u32 = 48;
+
+/// An item dragged out of a list, as the list has its picture at hand. WHY: without one Windows makes its own, on a white ground.
+pub struct Held {
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// Whose icon Windows is asked for when no picture has come yet ([`icon_source`]).
+    icon_of: std::path::PathBuf,
+    /// The screen's pixels to one of the interface's.
+    scale: f32,
+    /// How many items are dragged: from two on their number stands on the picture.
+    count: usize,
+    /// The number's ground and its letters.
+    colors: (gpui::Hsla, gpui::Hsla),
+    family: gpui::SharedString,
+}
+
+/// The file whose icon stands for the item at `path`: its own, but of an item in an archive or on a server a stand-in of its type.
+/// Asked for its own icon, Windows would read the archive or the server. By the names alone.
+fn icon_source(path: std::path::PathBuf, is_dir: Option<bool>) -> std::path::PathBuf {
+    let far = rf_win::ftp::is_remote(&path) || path.parent().is_some_and(crate::archive_view::is_browsable_path_by_name);
+    if !far {
+        return path;
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    rf_win::thumbs::stand_in(is_dir.unwrap_or(ext.is_empty()), &ext)
+}
+
+impl Held {
+    /// `image`: the picture at hand of the grabbed item, which is at `path` (`is_dir`: `None` when that is not known).
+    pub fn new(image: Option<std::sync::Arc<gpui::RenderImage>>, path: std::path::PathBuf, is_dir: Option<bool>, count: usize, window: &gpui::Window, cx: &gpui::App) -> Self {
+        let p = crate::theme::Palette::for_window(window);
+        let family = cx.global::<crate::settings::InterfaceFont>().0.clone();
+        Self { image, icon_of: icon_source(path, is_dir), scale: window.scale_factor(), count, colors: (p.accent, p.accent_text), family }
+    }
+
+    /// The picture, and where in it the pointer is: right under the item, which so hides neither the place under the pointer nor what
+    /// Windows writes beside it. Only the grabbed item is drawn, however many go with it. With no picture at hand
+    /// its icon is made here, as Windows would make it for a picture of its own. Not on the interface thread.
+    pub fn draw(&self) -> Option<(Bgra, (i32, i32))> {
+        let count = (self.count > 1).then(|| {
+            crate::ui_font::for_gdi(&self.family);
+            Count::new(self.count, self.scale, |text, font, size| rf_win::text_mask::line(text, &self.family, font, size, false, true), self.colors)
+        });
+        let most = (HELD_MOST * self.scale).round() as u32;
+        if let Some(image) = &self.image {
+            let size = image.size(0);
+            return held(image.as_bytes(0)?, (size.width.0 as u32, size.height.0 as u32), most, count.as_ref());
+        }
+        let icon = rf_win::thumbs::get_image(&self.icon_of, (HELD_ROW as f32 * self.scale).round() as u32, rf_win::thumbs::Kind::Icon).ok()?;
+        held(&icon.data, (icon.width, icon.height), most, count.as_ref())
+    }
+}
+
+/// The number of the dragged items on its round ground.
+struct Count {
+    size: (u32, u32),
+    /// The letters' cover, one byte a pixel of `size`.
+    letters: Vec<u8>,
+    ground: [u8; 3],
+    ink: [u8; 3],
+}
+
+impl Count {
+    fn new(n: usize, scale: f32, line: impl FnOnce(&str, u32, (u32, u32)) -> Option<Vec<u8>>, (ground, ink): (gpui::Hsla, gpui::Hsla)) -> Self {
+        let text = if n > 9999 { "9999+".to_string() } else { n.to_string() };
+        let h = (20. * scale).round().max(1.) as u32;
+        let size = (h.max(((text.len() as f32 * 7.5 + 11.) * scale).round() as u32), h);
+        let bgr = |c: gpui::Hsla| {
+            let c = gpui::Rgba::from(c);
+            [c.b, c.g, c.r].map(|v| (v * 255.).round() as u8)
+        };
+        let letters = line(&text, (12. * scale).round().max(1.) as u32, size).unwrap_or_default();
+        Self { size, letters, ground: bgr(ground), ink: bgr(ink) }
+    }
+
+    /// How much of the pixel at (`x`, `y`) the ground covers: a bar with round ends.
+    fn cover(&self, x: u32, y: u32) -> u32 {
+        let r = self.size.1 as f32 / 2.;
+        let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+        let from_middle = (cx - cx.clamp(r, self.size.0 as f32 - r)).hypot(cy - r);
+        ((r - from_middle + 0.5).clamp(0., 1.) * 255.) as u32
+    }
+}
+
+/// `data` (straight BGRA) at its own size, made smaller where it is over `most`, with `count` over its right upper corner.
+fn held(data: &[u8], size: (u32, u32), most: u32, count: Option<&Count>) -> Option<(Bgra, (i32, i32))> {
+    if size.0 == 0 || size.1 == 0 || data.len() != size.0 as usize * size.1 as usize * 4 {
+        return None;
+    }
+    let (pw, ph, px) = fitted(&Piece { data, size, at: (0, 0), side: size.0.max(size.1).min(most), name: Vec::new() })?;
+    // (the number stands out over the corner by a third of its height, and to the left where it is wider than the picture)
+    let (cw, ch) = count.map_or((0, 0), |c| (c.size.0 as usize, c.size.1 as usize));
+    let out = ch / 3;
+    let left = cw.saturating_sub(pw + out);
+    let (w, h) = (left + pw + out, (out + ph).max(ch));
+    let mut all = vec![0u8; w * h * 4];
+    for (y, row) in px.chunks_exact(pw * 4).enumerate() {
+        let i = ((out + y) * w + left) * 4;
+        all[i..i + pw * 4].copy_from_slice(row);
+    }
+    if let Some(c) = count {
+        for (y, x) in (0..ch).flat_map(|y| (0..cw).map(move |x| (y, x))) {
+            let i = (y * w + w - cw + x) * 4;
+            lay_over(&mut all, i, c.ground, c.cover(x as u32, y as u32));
+            if let Some(&letter) = c.letters.get(y * cw + x).filter(|a| **a > 0) {
+                lay_over(&mut all, i, c.ink, letter as u32);
+            }
+        }
+    }
+    Some((Bgra { width: w as u32, height: h as u32, data: all }, ((left + pw / 2) as i32, (out + ph) as i32)))
+}
+
+/// `color` (BGR) laid over the straight BGRA pixel at `i`, `cover` of 255 thick.
+fn lay_over(data: &mut [u8], i: usize, color: [u8; 3], cover: u32) {
     let below = data[i + 3] as u32;
     let kept = below * (255 - cover) / 255;
     let alpha = cover + kept;
     if alpha == 0 {
         return;
     }
-    for c in &mut data[i..i + 3] {
+    for (c, color) in data[i..i + 3].iter_mut().zip(color) {
         *c = ((color as u32 * cover + *c as u32 * kept) / alpha) as u8;
     }
     data[i + 3] = alpha.min(255) as u8;
@@ -118,7 +235,7 @@ pub fn compose(pieces: &[Piece], pointer: (i32, i32)) -> Option<(Bgra, (i32, i32
             let (x0, y0) = ((l.at.0 - left) as usize, (l.at.1 - top) as usize + down);
             for (n, &a) in l.mask.iter().enumerate().filter(|(_, a)| **a > 0) {
                 let (x, y) = (n % l.size.0 as usize, n / l.size.0 as usize);
-                lay_over(&mut data, ((y0 + y) * w + x0 + x) * 4, color, a as u32 * thick / 255);
+                lay_over(&mut data, ((y0 + y) * w + x0 + x) * 4, [color; 3], a as u32 * thick / 255);
             }
         }
     }
@@ -141,7 +258,7 @@ fn fitted(p: &Piece) -> Option<(usize, usize, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, Piece, compose};
+    use super::{Count, Line, Piece, compose, held};
 
     fn solid(w: u32, h: u32) -> Vec<u8> {
         [10, 20, 30, 255].repeat((w * h) as usize)
@@ -187,6 +304,72 @@ mod tests {
         assert_eq!(at(40, 59), [0, 0, 0, 160]);
         assert_eq!(at(39, 58), [0, 0, 0, 0]);
         assert_eq!(at(16, 0), [10, 20, 30, 255], "the icon keeps its place over the middle of the name");
+    }
+
+    fn number(n: usize, scale: f32) -> Count {
+        // (letters that cover the middle pixel alone)
+        let line = |_: &str, _: u32, (w, h): (u32, u32)| {
+            let mut mask = vec![0u8; (w * h) as usize];
+            mask[(h / 2 * w + w / 2) as usize] = 255;
+            Some(mask)
+        };
+        Count::new(n, scale, line, (gpui::red(), gpui::white()))
+    }
+
+    #[test]
+    fn an_item_of_a_list_is_held_right_above_the_pointer_with_nothing_white_behind_it() {
+        let mut px = solid(48, 48);
+        px[..4].copy_from_slice(&[0, 0, 0, 0]);
+        let (pic, grab) = held(&px, (48, 48), 96, None).unwrap();
+        assert_eq!((pic.width, pic.height, grab), (48, 48, (24, 48)));
+        assert_eq!(pic.data, px, "its own pixels, see-through ones too");
+        // a wide thumbnail: made to fit, and the pointer is right under it, not under the square around it
+        let (pic, grab) = held(&solid(256, 128), (256, 128), 96, None).unwrap();
+        assert_eq!((pic.width, pic.height, grab), (96, 48, (48, 48)));
+        assert!(held(&px[..8], (48, 48), 96, None).is_none());
+        assert!(held(&[], (0, 0), 96, None).is_none());
+    }
+
+    #[test]
+    fn the_number_of_the_items_stands_over_the_corner() {
+        for scale in [1., 1.5] {
+            let side = (48. * scale) as u32;
+            let c = number(5, scale);
+            let h = (20. * scale) as u32;
+            assert_eq!(c.size, (h, h), "one digit: a circle");
+            let (pic, grab) = held(&solid(side, side), (side, side), 144, Some(&c)).unwrap();
+            let out = h / 3;
+            assert_eq!((pic.width, pic.height), (side + out, side + out));
+            assert_eq!(grab, (side as i32 / 2, (side + out) as i32), "the pointer keeps its place under the item");
+            let at = |x: u32, y: u32| pic.data[((y * pic.width + x) * 4) as usize..][..4].to_vec();
+            assert_eq!(at(pic.width - h / 2, h / 2), [255, 255, 255, 255], "a letter");
+            assert_eq!(at(pic.width - h / 2, 2), [0, 0, 255, 255], "its ground");
+            assert_eq!(at(pic.width - 1, 0), [0, 0, 0, 0], "round");
+            assert_eq!(at(0, pic.height - 1), [10, 20, 30, 255], "the item");
+        }
+    }
+
+    #[test]
+    fn an_archive_and_a_server_are_not_asked_for_an_icon() {
+        use rf_win::thumbs::stand_in;
+        use std::path::PathBuf;
+        let of = |path: &str, is_dir| super::icon_source(PathBuf::from(path), is_dir);
+        assert_eq!(of(r"C:\Demo\plan.TXT", None), PathBuf::from(r"C:\Demo\plan.TXT"));
+        assert_eq!(of(r"C:\Demo\trip.zip", Some(false)), PathBuf::from(r"C:\Demo\trip.zip"), "the archive itself");
+        assert_eq!(of(r"C:\Demo\trip.zip\day 1\plan.TXT", None), stand_in(false, "txt"));
+        assert_eq!(of(r"C:\Demo\trip.zip\day 1", Some(true)), stand_in(true, ""));
+        assert_eq!(of("sftp://example.com/trip/a.jpg", Some(false)), stand_in(false, "jpg"));
+        assert_eq!(of("ftp://example.com/trip/day 1", None), stand_in(true, ""), "with no extension a folder, as the Shelf shows it");
+    }
+
+    #[test]
+    fn thousands_of_items_are_one_picture_with_a_number_that_fits() {
+        let c = number(250_000, 1.);
+        assert!(c.size.0 > number(12, 1.).size.0);
+        // wider than the small icon of a row: room is made on the left, and the pointer stays under the icon
+        let (pic, grab) = held(&solid(16, 16), (16, 16), 96, Some(&c)).unwrap();
+        assert_eq!(pic.width, c.size.0);
+        assert_eq!(grab, (pic.width as i32 - 6 - 8, 6 + 16));
     }
 
     #[test]

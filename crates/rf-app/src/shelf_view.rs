@@ -43,11 +43,13 @@ pub struct ShelfView {
     /// A drag of this Shelf's own rows is going on: let go over the Shelf it does nothing.
     dragging: bool,
     _prune: Option<Task<()>>,
+    /// For the picture of a dragged row (the rows themselves have plain icons).
+    images: Entity<crate::image_cache::ImageCache>,
 }
 
 impl ShelfView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { shelf: Shelf::default(), press: None, dragging: false, _prune: None }
+    pub fn new(images: Entity<crate::image_cache::ImageCache>) -> Self {
+        Self { shelf: Shelf::default(), press: None, dragging: false, _prune: None, images }
     }
 
     pub fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
@@ -88,6 +90,7 @@ impl ShelfView {
         } else if ev.button == MouseButton::Left {
             on_release = Some(Pick::Only);
         }
+        crate::held_item::ask_ahead(&self.images, &path, None, cx);
         self.press = Some(RowPress { origin: ev.position, button: ev.button, path, on_release });
         cx.notify();
     }
@@ -100,7 +103,7 @@ impl ShelfView {
         }
     }
 
-    fn pointer_moved(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn pointer_moved(&mut self, ev: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(press) = &self.press else { return };
         if ev.pressed_button != Some(press.button) {
             self.press = None;
@@ -110,12 +113,15 @@ impl ShelfView {
         if d.x.abs() + d.y.abs() > px(8.) {
             let grabbed = press.path.clone();
             self.press = None;
-            self.drag_out(self.shelf.dragged_with(&grabbed), cx);
+            self.drag_out(&grabbed, window, cx);
         }
     }
 
-    /// Drags `items` out like the file list drags its selection, so every drop target copies or moves them by its usual rules.
-    fn drag_out(&mut self, items: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Drags `grabbed` and what is marked with it out like the file list drags its selection, so every drop target copies or moves them
+    /// by its usual rules.
+    fn drag_out(&mut self, grabbed: &std::path::Path, window: &Window, cx: &mut Context<Self>) {
+        let items = self.shelf.dragged_with(grabbed);
+        let held = crate::held_item::of_path(&self.images, grabbed, None, items.len(), window, cx);
         // (an archive's entries and a server's files are at no place on a disk: they never "left" it)
         let on_disk = {
             let items = items.clone();
@@ -128,9 +134,9 @@ impl ShelfView {
         self.dragging = true;
         // (the names are looked at first: `needs_extract` asks the disk, and this is the interface thread)
         if items.iter().any(|p| p.parent().is_some_and(crate::archive_view::is_browsable_path_by_name)) && crate::archive_view::needs_extract(&items) {
-            crate::ops::drag_archive_items_out_then(items, done);
+            crate::ops::drag_archive_items_out(items, move || held.draw(), done);
         } else {
-            crate::ops::drag_paths_out_then(items, done);
+            crate::ops::drag_paths_out_with(items, move || held.draw(), done);
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -371,9 +377,9 @@ impl Render for ShelfView {
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, _| {
-                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
-                                let _ = me.update(cx, |v, cx| v.pointer_moved(ev, cx));
+                                let _ = me.update(cx, |v, cx| v.pointer_moved(ev, window, cx));
                             }
                         });
                     },

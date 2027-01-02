@@ -3016,11 +3016,12 @@ pub struct FolderView {
     pub(crate) choices: crate::workspace::filter_strip::Choices,
     /// What `filter.picks` was made from; `None` when it is to be made again, as after a change of the tags.
     pub(crate) picks_made_for: Option<(crate::workspace::filter_strip::Choices, Location)>,
-    /// A recent item of the Home page pressed with the left button, and where: moved far enough, it is dragged out (`drag_paths_out`).
-    home_press: Option<(PathBuf, Point<Pixels>)>,
+    /// A recent item of the Home page pressed with the left button, whether it is a folder, and where: moved far enough, it is dragged
+    /// out (`drag_paths_out_with`).
+    home_press: Option<(PathBuf, bool, Point<Pixels>)>,
     /// An item of a column beside the list's own pressed with the left button, and where (Columns): moved far enough, it is dragged out
     /// with no click first (issue 2670).
-    side_press: Option<(PathBuf, Point<Pixels>)>,
+    side_press: Option<(PathBuf, bool, Point<Pixels>)>,
     /// Where the right button went down on an item of the details or grid list: a move from there starts a drag with the right button
     /// (dropped on Explorer or the desktop, Windows asks Copy here / Move here), a release without one opens the menu (issue 557: the
     /// menu opened on the press, so a right-button drag never started). The columns layout still opens it on the press.
@@ -8544,6 +8545,15 @@ impl FolderView {
         }
     }
 
+    /// The square a tile's picture is drawn in.
+    fn grid_visual_px(&self) -> Pixels {
+        match self.grid_style {
+            GridStyle::Tiles | GridStyle::Photos => px(self.grid_thumb_px() as f32 * TILE_VISUAL),
+            GridStyle::Cards => px(60.),
+            GridStyle::List => px(20.),
+        }
+    }
+
     /// The details list's empty strip on its right, for this list's width (see [`details_gutter`]).
     pub(crate) fn gutter(&self) -> f32 {
         details_gutter(f32::from(self.content_width))
@@ -9131,11 +9141,7 @@ impl FolderView {
         let cols = self.grid_cols.max(1);
         let (tile_w, row_h, thumb_px) = (self.grid_cell_w(cx), self.grid_row_h(), self.grid_thumb_px());
         let style = self.grid_style;
-        let visual_px = match style {
-            GridStyle::Tiles | GridStyle::Photos => px(thumb_px as f32 * TILE_VISUAL),
-            GridStyle::Cards => px(60.),
-            GridStyle::List => px(20.),
-        };
+        let visual_px = self.grid_visual_px();
         // the picture is asked for at the screen's pixels: at 150 % and more the tile shows more pixels than the size step's own,
         // and a folder (Windows' own picture of it) came out blurred (issue 253)
         let thumb_px = picture_px(thumb_px, visual_px, window.scale_factor());
@@ -10033,6 +10039,21 @@ impl FolderView {
             self.own_drag = None;
         }
         self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
+        // A row's bigger picture is asked for before the drag begins, so that it is there by then: at the press's first move, or here
+        // once the button has been down for longer than a quick click. Such a click asks for nothing.
+        #[cfg(windows)]
+        if band.is_none() {
+            let origin = ev.position;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(crate::held_item::HELD_AFTER).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.drag_origin.as_ref().is_some_and(|p| p.item == ei && p.origin == origin) {
+                        let _ = this.held_picture(ei, 1, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
         if plain && !single && ev.click_count == 1 && on_name && was_only && had_focus && !was_renaming {
@@ -10587,7 +10608,47 @@ impl FolderView {
                 self.own_drag = Some((grabbed, ExternalPaths(paths.into_iter().collect())));
                 cx.notify();
             }
+        } else if press.band.is_none() && d != Point::default() {
+            // (see the press; a move that goes nowhere is one Windows sends by itself, with a click too)
+            #[cfg(windows)]
+            {
+                let item = press.item;
+                let _ = self.held_picture(item, 1, window, cx);
+            }
         }
+    }
+
+    /// What the drag of entry `ei` and `count - 1` more shows at the pointer: the item's picture as the list has it, a row's at a size
+    /// that can be seen there (a photo's is the photo). Only what has come already: nothing is waited for.
+    #[cfg(windows)]
+    pub(crate) fn held_picture(&mut self, ei: u32, count: usize, window: &Window, cx: &mut Context<Self>) -> Option<crate::held_item::Held> {
+        use crate::shell::desktop::drag_picture::{HELD_MOST, HELD_ROW};
+        let scale = window.scale_factor();
+        let e = self.entries.get(ei as usize)?.clone();
+        let (folders, thumbs) = {
+            let s = cx.global::<crate::settings::Settings>();
+            let list = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::List;
+            (s.thumbnails_for(true), s.thumbnails_for(e.is_dir()) && (!list || s.list_thumbnails))
+        };
+        let row = f32::from(if self.view_mode == ViewMode::Columns { icons::row_icon_side(px(COL_ROW_H)) } else { icons::row_icon_side(self.row_h()) }) as u32;
+        // (the List layout is a list of rows as well)
+        let tile = (self.view_mode == ViewMode::Grid && self.grid_style != GridStyle::List).then(|| {
+            let visual = self.grid_visual_px();
+            (picture_px(self.grid_thumb_px(), visual, scale), (f32::from(visual) * scale).ceil() as u32)
+        });
+        let image = match (self.drive_root(ei).map(|root| root.to_string_lossy().into_owned()), self.parent_of(ei).map(Path::to_path_buf)) {
+            (Some(root), _) => self.images.update(cx, |c, cx| c.shell_icon_ui(&root, HELD_ROW, cx)),
+            (None, Some(dir)) => self.images.update(cx, |c, cx| match tile {
+                Some((size, fit)) if thumbs => c.thumbnail_fit(&dir, &e, size, fit, cx).or_else(|| c.icon_sized(&dir, &e, size, cx)),
+                Some((size, _)) => c.icon_sized(&dir, &e, size, cx),
+                None if thumbs && let Some(photo) = c.own_thumbnail(&dir, &e, crate::image_cache::ui_px(HELD_MOST as u32), cx) => Some(photo),
+                None => c.row_picture(&dir, &e, HELD_ROW, folders, cx).or_else(|| c.row_picture(&dir, &e, row, folders, cx)),
+            }),
+            _ => None,
+        };
+        // (a cloud service's file has no path here: its type's icon)
+        let path = self.path_of(ei).unwrap_or_else(|| rf_win::thumbs::stand_in(e.is_dir(), &e.ext));
+        Some(crate::held_item::Held::new(image, path, Some(e.is_dir()), count, window, cx))
     }
 
     /// Window position → coordinates inside the scrolled list content.
@@ -14631,12 +14692,13 @@ impl FolderView {
                                             }
                                             return;
                                         }
-                                        if let Some((path, at)) = v.side_press.take() {
+                                        if let Some((path, is_dir, at)) = v.side_press.take() {
                                             if ev.pressed_button == Some(MouseButton::Left) {
                                                 if (ev.position - at).x.abs() + (ev.position - at).y.abs() > px(8.) {
-                                                    crate::ops::drag_paths_out(vec![path]);
+                                                    let held = crate::held_item::of_path(&v.images, &path, Some(is_dir), 1, window, cx);
+                                                    crate::ops::drag_paths_out_with(vec![path], move || held.draw(), || {});
                                                 } else {
-                                                    v.side_press = Some((path, at));
+                                                    v.side_press = Some((path, is_dir, at));
                                                 }
                                             }
                                             return;
@@ -15776,20 +15838,25 @@ impl FolderView {
                     // dragged out like a row of the list
                     .on_mouse_down(MouseButton::Left, {
                         let target = target.clone();
-                        cx.listener(move |this, ev: &MouseDownEvent, _, _| this.home_press = Some((target.clone(), ev.position)))
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.home_press = Some((target.clone(), is_dir, ev.position));
+                            crate::held_item::ask_ahead(&this.images, &target, Some(is_dir), cx);
+                        })
                     })
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                        let Some((path, at)) = this.home_press.as_ref() else { return };
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                        let Some((path, is_dir, at)) = this.home_press.as_ref() else { return };
                         if ev.pressed_button != Some(MouseButton::Left) {
                             this.home_press = None;
                             return;
                         }
                         let (dx, dy) = (f32::from(ev.position.x - at.x), f32::from(ev.position.y - at.y));
                         if dx * dx + dy * dy > 36.0 {
-                            let path = path.clone();
+                            let (path, is_dir) = (path.clone(), *is_dir);
                             this.home_press = None;
                             let shown = this.home_groups.iter().find(|g| g.kind == 5).map(|g| g.items.as_slice()).unwrap_or(&[]);
-                            crate::ops::drag_paths_out(recent_drag_paths(&path, &this.recent_selected, shown));
+                            let items = recent_drag_paths(&path, &this.recent_selected, shown);
+                            let held = crate::held_item::of_path(&this.images, &path, Some(is_dir), items.len(), window, cx);
+                            crate::ops::drag_paths_out_with(items, move || held.draw(), || {});
                         }
                     }))
                     // a right click: the item selected and Windows' menu for it (copy, delete, Open with, Properties…), issue 440
@@ -17856,7 +17923,12 @@ fn static_column(
                                 let (view, target) = (view.clone(), target.clone());
                                 move |ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    view.update(cx, |v, _| v.side_press = drags_as_it_is(&target).then(|| (target.clone(), ev.position)));
+                                    view.update(cx, |v, cx| {
+                                        v.side_press = drags_as_it_is(&target).then(|| (target.clone(), is_dir, ev.position));
+                                        if v.side_press.is_some() {
+                                            crate::held_item::ask_ahead(&v.images, &target, Some(is_dir), cx);
+                                        }
+                                    });
                                 }
                             })
                             .on_mouse_down(MouseButton::Right, {

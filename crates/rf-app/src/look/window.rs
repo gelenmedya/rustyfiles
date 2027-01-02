@@ -685,21 +685,10 @@ impl LookWindow {
         });
     }
 
-    fn drag_out(&self) {
-        let items = vec![self.path.clone()];
-        #[cfg(windows)]
-        let ui_thread = unsafe {
-            let tid = windows::Win32::System::Threading::GetCurrentThreadId();
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-            tid
-        };
-        #[cfg(not(windows))]
-        let ui_thread = 0u32;
-        rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
-                log::warn!("look drag: {e:#}");
-            }
-        });
+    fn drag_out(&self, window: &Window, cx: &mut Context<Self>) {
+        let images = super::LookManager::images(cx);
+        let held = crate::held_item::of_path(&images, &self.path, None, 1, window, cx);
+        crate::ops::drag_paths_out_with(vec![self.path.clone()], move || held.draw(), || {});
     }
 
     fn is_executable(&self) -> bool {
@@ -893,17 +882,21 @@ impl LookWindow {
             .id("look-content")
             .size_full()
             // dosyayı pencereden sürükleyip bırakma (Explorer'a, masaüstüne…)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, _| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                 // a press on text that can be selected (Markdown, an e-mail) selects it: the drag is not the file's
                 let on_text = selection.is_selectable_at(ev.position, window);
                 v.drag_from = (v.drag_by_body && ev.click_count == 1 && !on_text).then_some(ev.position);
+                if v.drag_from.is_some() {
+                    let images = super::LookManager::images(cx);
+                    crate::held_item::ask_ahead(&images, &v.path, None, cx);
+                }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag_from = None))
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, window, cx| {
                 if let Some(from) = v.drag_from {
                     if ev.pressed_button == Some(MouseButton::Left) && (ev.position - from).magnitude() > 6.0 {
                         v.drag_from = None;
-                        v.drag_out();
+                        v.drag_out(window, cx);
                     }
                 }
             }))

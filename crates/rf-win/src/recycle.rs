@@ -284,9 +284,10 @@ fn data_object(keys: &[String]) -> anyhow::Result<windows::Win32::System::Com::I
 
 /// Drags items of the bin out of the app, as File Explorer drags them out of its bin (issue 1817: "Cannot drag files from Recycle
 /// Bin to another folder"): let go over a folder, they are restored there under their own names. A move only, as Explorer's bin
-/// allows. Runs the modal drag on the calling thread, the drag thread (`sta::run_drag`), like `dnd::drag_out`.
-pub fn drag_out(owner: HWND, ui_thread: u32, keys: &[String]) -> anyhow::Result<windows::Win32::System::Ole::DROPEFFECT> {
+/// allows, with the picture `dnd::drag_out_with_picture` takes. Runs the modal drag on the calling thread, the drag thread (`sta::run_drag`), like `dnd::drag_out`.
+pub fn drag_out(owner: HWND, ui_thread: u32, keys: &[String], picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<windows::Win32::System::Ole::DROPEFFECT> {
     let data = data_object(keys)?;
+    crate::dnd::give_picture(&data, picture);
     crate::dnd::drag_data(owner, ui_thread, data, windows::Win32::System::Ole::DROPEFFECT_MOVE)
 }
 

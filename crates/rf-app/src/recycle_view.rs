@@ -817,7 +817,7 @@ impl RecycleView {
     /// Drags the selected rows out of the bin, as File Explorer does (issue 1817): let go over a folder (ours or Explorer's), they are
     /// restored there under their own names. The bin is read again when the drag is over, and once more a moment later (a drop on one
     /// of our windows restores on the shell's thread after the drag has ended).
-    fn drag_rows_out(&mut self, cx: &mut Context<Self>) {
+    fn drag_rows_out(&mut self, grabbed: usize, window: &Window, cx: &mut Context<Self>) {
         if self.activity.blocked() {
             return;
         }
@@ -829,6 +829,8 @@ impl RecycleView {
         if keys.is_empty() {
             return;
         }
+        let Some((path, is_dir)) = self.items.get(grabbed).map(|it| (std::path::PathBuf::from(&it.parsing_path), it.is_dir)) else { return };
+        let held = crate::held_item::of_path(&self.images, &path, Some(is_dir), keys.len(), window, cx);
         #[cfg(windows)]
         let ui_thread = unsafe {
             let tid = windows::Win32::System::Threading::GetCurrentThreadId();
@@ -842,7 +844,7 @@ impl RecycleView {
         rf_win::dnd::drag_asked();
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::recycle::drag_out(owner, ui_thread, &keys) {
+            if let Err(e) = rf_win::recycle::drag_out(owner, ui_thread, &keys, held.draw()) {
                 log::warn!("recycle bin: drag: {e:#}");
             }
             let _ = tx.send(());
@@ -1605,6 +1607,9 @@ impl Render for RecycleView {
                                         let plain = !ev.modifiers.control && !ev.modifiers.shift;
                                         if plain && this.selected.contains(&i) {
                                             this.drag_from = Some((i, ev.position));
+                                            if let Some(it) = this.items.get(i) {
+                                                crate::held_item::ask_ahead(&this.images, std::path::Path::new(&it.parsing_path), Some(it.is_dir), cx);
+                                            }
                                             this.sweep = None;
                                             return;
                                         }
@@ -1616,13 +1621,13 @@ impl Render for RecycleView {
                                         cx.notify();
                                     }),
                                 )
-                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                    if let Some((_, at)) = this.drag_from {
+                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                                    if let Some((grabbed, at)) = this.drag_from {
                                         if ev.pressed_button != Some(MouseButton::Left) {
                                             this.drag_from = None;
                                         } else if (ev.position.x - at.x).abs() > px(4.) || (ev.position.y - at.y).abs() > px(4.) {
                                             this.drag_from = None;
-                                            this.drag_rows_out(cx);
+                                            this.drag_rows_out(grabbed, window, cx);
                                         }
                                         return;
                                     }

@@ -6154,7 +6154,7 @@ pub mod recycle {
         Ok(t.list()?.into_iter().map(|i| i.trashed_path).filter(|p| wanted.contains(parsing_key(p).as_str())).collect())
     }
 
-    pub fn drag_out(_owner: isize, _ui_thread: u32, _keys: &[String]) -> anyhow::Result<crate::dnd::DropEffect> {
+    pub fn drag_out(_owner: isize, _ui_thread: u32, _keys: &[String], _picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<crate::dnd::DropEffect> {
         Ok(crate::dnd::DropEffect(0))
     }
     /// Restores items of the trash, given by where it keeps them, into `dir` under the names they had. A name that is taken there

@@ -16,8 +16,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, 
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
-use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper, IDragSourceHelper2, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
+use windows::core::{Interface, PCWSTR};
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -122,18 +122,26 @@ pub fn drag_out(owner: HWND, ui_thread: u32, items: &[PathBuf]) -> anyhow::Resul
 /// take it, the drag has Windows' own picture (issue 6418). `copy_only`: the target may not move the files (see [`drag_out_copy_only`]).
 pub fn drag_out_with_picture(owner: HWND, ui_thread: u32, items: &[PathBuf], picture: Option<(crate::thumbs::Bgra, (i32, i32))>, copy_only: bool) -> anyhow::Result<DROPEFFECT> {
     let data = data_object(items)?;
-    if let Some((bgra, grab)) = picture
-        && let Err(e) = set_picture(&data, &bgra, grab)
-    {
-        log::warn!("drag: our own picture was not taken: {e:#}");
-    }
+    give_picture(&data, picture);
     if !copy_only {
         return drag_data(owner, ui_thread, data, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
     }
+    // The allowed-effects mask binds the OLE targets of other programs, but our own windows take a drop as a plain list of paths and ask
+    // `default_transfer`, which moves on the same drive. So the paths are also remembered here, and `default_transfer` copies them.
     mark_copy_only(items, DRAG_LIMIT);
     let r = drag_data(owner, ui_thread, data, DROPEFFECT_COPY | DROPEFFECT_LINK);
+    // (the drop is handled a moment after the loop ends: the paths stay marked for that, then they are let go)
     mark_copy_only(items, AFTER_DRAG);
     r
+}
+
+/// Puts `picture` into the data of a drag that is about to begin. Not taken, the drag goes on with what Windows shows.
+pub(crate) fn give_picture(data: &IDataObject, picture: Option<(crate::thumbs::Bgra, (i32, i32))>) {
+    if let Some((bgra, grab)) = picture
+        && let Err(e) = set_picture(data, &bgra, grab)
+    {
+        log::warn!("drag: our own picture was not taken: {e:#}");
+    }
 }
 
 /// Puts `bgra` into `data` as the picture of its drag. The pixels go in as they are: Windows multiplies them by their alpha itself.
@@ -143,8 +151,18 @@ fn set_picture(data: &IDataObject, bgra: &crate::thumbs::Bgra, grab: (i32, i32))
     let header = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
     let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // WHY: Windows' helper is one object for the whole process, not one per thread, and it is not made for two threads: used by two at
+    // once it lost the flags, refused the picture or took the process down (seen in the tests, 33 runs of 150). The program starts its
+    // drags on one thread (`sta::run_drag`), so nothing waits here.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let source: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        // Beside a picture of its own Windows writes what a drop would do ("Move to Photos") by itself, beside ours only when it is told
+        // to, and before the picture is set. Without that only its small arrow was left.
+        if let Err(e) = source.cast::<IDragSourceHelper2>().and_then(|s| s.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32)) {
+            log::warn!("drag: Windows will not write what the drop does: {e:#}");
+        }
         let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
         // SAFETY: a 32-bit section of w x h holds exactly the bytes checked above
         std::ptr::copy_nonoverlapping(bgra.data.as_ptr(), bits.cast::<u8>(), bgra.data.len());
@@ -161,13 +179,7 @@ fn set_picture(data: &IDataObject, bgra: &crate::thumbs::Bgra, grab: (i32, i32))
 /// [`drag_out`] for files that must not be MOVED by the target: a copy or a link only (the Start panel's recommended files and the
 /// copies of its apps' shortcuts). The target still decides between the two by its own rules.
 pub fn drag_out_copy_only(owner: HWND, ui_thread: u32, items: &[PathBuf]) -> anyhow::Result<DROPEFFECT> {
-    // The allowed-effects mask binds the OLE targets of other programs, but our own windows take a drop as a plain list of paths and ask
-    // `default_transfer`, which moves on the same drive. So the paths are also remembered here, and `default_transfer` copies them.
-    mark_copy_only(items, DRAG_LIMIT);
-    let r = drag_out_allowing(owner, ui_thread, items, DROPEFFECT_COPY | DROPEFFECT_LINK);
-    // (the drop is handled a moment after the loop ends: the paths stay marked for that, then they are let go)
-    mark_copy_only(items, AFTER_DRAG);
-    r
+    drag_out_with_picture(owner, ui_thread, items, None, true)
 }
 
 /// Capture the physical button so a later press on the other button cannot start a delayed drag.
@@ -180,9 +192,10 @@ pub fn drag_button_down(key: u16) -> bool {
 }
 
 /// A shortcut to a temporary download would break when the copy expires.
-pub fn drag_downloads(owner: HWND, ui_thread: u32, items: &[PathBuf], button: u16) -> anyhow::Result<DROPEFFECT> {
+pub fn drag_downloads(owner: HWND, ui_thread: u32, items: &[PathBuf], button: u16, picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<DROPEFFECT> {
     let data = data_object(items)?;
     if !drag_button_down(button) { return Ok(DROPEFFECT(0)); }
+    give_picture(&data, picture);
     mark_copy_only(items, DRAG_LIMIT);
     let result = drag_data(owner, ui_thread, data, DROPEFFECT_COPY);
     mark_copy_only(items, AFTER_DRAG);
@@ -207,11 +220,13 @@ pub fn drag_out_deferred(
     members: Vec<PathBuf>,
     ready: std::thread::JoinHandle<anyhow::Result<Vec<PathBuf>>>,
     cancel: Arc<AtomicBool>,
+    picture: Option<(crate::thumbs::Bgra, (i32, i32))>,
 ) -> anyhow::Result<DROPEFFECT> {
     let resolved = Arc::new(std::sync::OnceLock::new());
     let gave_members = Arc::new(AtomicBool::new(false));
     let own = OwnWindow { thread: ui_thread, members: members.clone(), gave_members: gave_members.clone() };
     let data = deferred_data_object(ready, resolved.clone(), own);
+    give_picture(&data, picture);
     let r = drag_data(owner, ui_thread, data, DROPEFFECT_COPY | DROPEFFECT_LINK);
     if let Some(Ok(paths)) = resolved.get() {
         mark_copy_only(paths, AFTER_DRAG);
@@ -227,15 +242,45 @@ pub fn drag_out_deferred(
 /// Our own windows get `members` and extract them after the drop. Other programs get what Windows' own folder for the archive hands
 /// out, as before. WHY (issue 5153): our windows were given that object too and can read no files from it, and for an archive Windows
 /// cannot open (a RAR in parts) there was no object and so no drag at all.
-pub fn drag_out_large(owner: HWND, ui_thread: u32, members: Vec<PathBuf>) -> anyhow::Result<DROPEFFECT> {
+pub fn drag_out_large(owner: HWND, ui_thread: u32, members: Vec<PathBuf>, picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<DROPEFFECT> {
     let windows = data_object(&members).inspect_err(|e| log::info!("drag: Windows cannot read this archive, only our own windows take the drop: {e:#}")).ok();
     let gave_members = Arc::new(AtomicBool::new(false));
     let own = OwnWindow { thread: ui_thread, members: members.clone(), gave_members: gave_members.clone() };
-    let r = drag_data(owner, ui_thread, LargeDrop { own, windows }.into(), DROPEFFECT_COPY | DROPEFFECT_LINK);
+    let data = LargeDrop { own, windows, kept: Kept::new() }.into();
+    give_picture(&data, picture);
+    let r = drag_data(owner, ui_thread, data, DROPEFFECT_COPY | DROPEFFECT_LINK);
     if gave_members.load(Ordering::Relaxed) {
         mark_copy_only(&members, AFTER_DRAG);
     }
     r
+}
+
+/// What others put into a data object of ours: the drag's picture and what Windows notes about it, in formats of its own. Kept in an
+/// empty data object of the shell's. Our own windows call these objects straight from their thread, so one call at a time.
+struct Kept(Mutex<Option<IDataObject>>);
+
+impl Kept {
+    fn new() -> Self {
+        // SAFETY: no folder, no items and no inner object: an empty data object
+        let empty = unsafe { windows::Win32::UI::Shell::SHCreateDataObject::<_, IDataObject>(None, None, None) };
+        Self(Mutex::new(empty.inspect_err(|e| log::warn!("drag: nothing can be put into the data: {e:#}")).ok()))
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&IDataObject) -> R) -> Option<R> {
+        self.0.lock().ok()?.as_ref().map(f)
+    }
+
+    fn get(&self, f: *const windows::Win32::System::Com::FORMATETC) -> windows::core::Result<windows::Win32::System::Com::STGMEDIUM> {
+        self.with(|d| unsafe { d.GetData(f) }).unwrap_or(Err(windows::Win32::Foundation::DV_E_FORMATETC.into()))
+    }
+
+    fn query(&self, f: *const windows::Win32::System::Com::FORMATETC) -> windows::core::HRESULT {
+        self.with(|d| unsafe { d.QueryGetData(f) }).unwrap_or(windows::Win32::Foundation::DV_E_FORMATETC)
+    }
+
+    fn set(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *const windows::Win32::System::Com::STGMEDIUM, release: BOOL) -> windows::core::Result<()> {
+        self.with(|d| unsafe { d.SetData(f, m, release.as_bool()) }).unwrap_or(Err(windows::Win32::Foundation::E_NOTIMPL.into()))
+    }
 }
 
 /// What our own windows, all of them on `thread`, are told while the extraction runs.
@@ -273,6 +318,7 @@ fn deferred_data_object(
         resolved,
         preferred_fmt,
         own,
+        kept: Kept::new(),
     }
     .into()
 }
@@ -283,6 +329,7 @@ struct DeferredDrop {
     resolved: Arc<std::sync::OnceLock<Result<Vec<PathBuf>, String>>>,
     preferred_fmt: u16,
     own: OwnWindow,
+    kept: Kept,
 }
 
 impl DeferredDrop {
@@ -364,7 +411,11 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
         use windows::Win32::Foundation::{DV_E_FORMATETC, E_FAIL};
         use windows::Win32::System::Com::TYMED_HGLOBAL;
         use windows::Win32::System::Ole::CF_HDROP;
+        let asked = f;
         let f = unsafe { &*f };
+        if f.cfFormat != self.preferred_fmt && f.cfFormat != CF_HDROP.0 {
+            return self.kept.get(asked);
+        }
         if f.tymed & (TYMED_HGLOBAL.0 as u32) == 0 {
             return Err(DV_E_FORMATETC.into());
         }
@@ -387,8 +438,12 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
         use windows::Win32::Foundation::{DV_E_FORMATETC, S_OK};
         use windows::Win32::System::Com::TYMED_HGLOBAL;
         use windows::Win32::System::Ole::CF_HDROP;
+        let asked = f;
         let f = unsafe { &*f };
-        if f.tymed & (TYMED_HGLOBAL.0 as u32) != 0 && (f.cfFormat == CF_HDROP.0 || f.cfFormat == self.preferred_fmt) {
+        if f.cfFormat != CF_HDROP.0 && f.cfFormat != self.preferred_fmt {
+            return self.kept.query(asked);
+        }
+        if f.tymed & (TYMED_HGLOBAL.0 as u32) != 0 {
             S_OK
         } else {
             DV_E_FORMATETC
@@ -397,8 +452,8 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
     fn GetCanonicalFormatEtc(&self, _: *const windows::Win32::System::Com::FORMATETC, _: *mut windows::Win32::System::Com::FORMATETC) -> windows::core::HRESULT {
         windows::Win32::Foundation::E_NOTIMPL
     }
-    fn SetData(&self, _: *const windows::Win32::System::Com::FORMATETC, _: *const windows::Win32::System::Com::STGMEDIUM, _: BOOL) -> windows::core::Result<()> {
-        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    fn SetData(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *const windows::Win32::System::Com::STGMEDIUM, release: BOOL) -> windows::core::Result<()> {
+        self.kept.set(f, m, release)
     }
     /// Lists what `GetData` serves (issue 2365): a program that lists a drag's formats before it takes a drop (browsers, mail, Office)
     /// saw none and refused it. The paths are not asked for here: listing must not wait for the extraction.
@@ -427,6 +482,8 @@ impl windows::Win32::System::Com::IDataObject_Impl for DeferredDrop_Impl {
 struct LargeDrop {
     own: OwnWindow,
     windows: Option<IDataObject>,
+    /// What `windows` does not take, or all of it where there is none.
+    kept: Kept,
 }
 
 impl LargeDrop {
@@ -444,8 +501,10 @@ impl windows::Win32::System::Com::IDataObject_Impl for LargeDrop_Impl {
         if self.for_own_window(f) {
             return hglobal_medium(&hdrop_bytes(self.own.give()));
         }
-        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::DV_E_FORMATETC)?;
-        unsafe { windows.GetData(f) }
+        match self.windows.as_ref().map(|w| unsafe { w.GetData(f) }) {
+            Some(Ok(medium)) => Ok(medium),
+            _ => self.kept.get(f),
+        }
     }
     fn GetDataHere(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *mut windows::Win32::System::Com::STGMEDIUM) -> windows::core::Result<()> {
         let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::DV_E_FORMATETC)?;
@@ -455,14 +514,19 @@ impl windows::Win32::System::Com::IDataObject_Impl for LargeDrop_Impl {
         if self.for_own_window(f) {
             return windows::Win32::Foundation::S_OK;
         }
-        self.windows.as_ref().map_or(windows::Win32::Foundation::DV_E_FORMATETC, |w| unsafe { w.QueryGetData(f) })
+        match self.windows.as_ref().map(|w| unsafe { w.QueryGetData(f) }) {
+            Some(windows::Win32::Foundation::S_OK) => windows::Win32::Foundation::S_OK,
+            _ => self.kept.query(f),
+        }
     }
     fn GetCanonicalFormatEtc(&self, f: *const windows::Win32::System::Com::FORMATETC, out: *mut windows::Win32::System::Com::FORMATETC) -> windows::core::HRESULT {
         self.windows.as_ref().map_or(windows::Win32::Foundation::E_NOTIMPL, |w| unsafe { w.GetCanonicalFormatEtc(f, out) })
     }
     fn SetData(&self, f: *const windows::Win32::System::Com::FORMATETC, m: *const windows::Win32::System::Com::STGMEDIUM, release: BOOL) -> windows::core::Result<()> {
-        let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::E_NOTIMPL)?;
-        unsafe { windows.SetData(f, m, release.as_bool()) }
+        match self.windows.as_ref().map(|w| unsafe { w.SetData(f, m, release.as_bool()) }) {
+            Some(Ok(())) => Ok(()),
+            _ => self.kept.set(f, m, release),
+        }
     }
     fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<windows::Win32::System::Com::IEnumFORMATETC> {
         let windows = self.windows.as_ref().ok_or(windows::Win32::Foundation::E_NOTIMPL)?;
@@ -1018,9 +1082,47 @@ mod tests {
             assert_eq!(std::slice::from_raw_parts(p as *const i32, 4), &[40, 48, 7, 9]);
             let _ = GlobalUnlock(got.u.hGlobal);
             windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
+            // (what the drop would do is written beside it: the flag goes with the data to whoever draws the drag)
+            let flags = FORMATETC { cfFormat: RegisterClipboardFormatW(windows::core::w!("DragSourceHelperFlags")) as u16, ..format };
+            let mut got = data.GetData(&flags).expect("the flags are in the data");
+            assert_eq!(*(GlobalLock(got.u.hGlobal) as *const i32), DSH_ALLOWDROPDESCRIPTIONTEXT.0);
+            let _ = GlobalUnlock(got.u.hGlobal);
+            windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
         }
         assert!(set_picture(&data, &crate::thumbs::Bgra { width: 4, height: 4, data: vec![0; 8] }, (0, 0)).is_err(), "too few pixels");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The data made here for archive members takes a drag's picture and gives it back, and answers for its files as before.
+    #[test]
+    fn a_drag_out_of_an_archive_carries_our_own_picture() {
+        use windows::Win32::Foundation::S_OK;
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL, TYMED_ISTREAM};
+        use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+        crate::shell::ensure_com();
+        let own = || OwnWindow { thread: u32::MAX, members: Vec::new(), gave_members: Default::default() };
+        let deferred = deferred_data_object(std::thread::spawn(|| Ok(vec![PathBuf::from(r"C:\made.txt")])), Default::default(), own());
+        let large: IDataObject = LargeDrop { own: own(), windows: None, kept: Kept::new() }.into();
+        let format = |cf: u16, tymed: i32| FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: tymed as u32 };
+        let named = |name: PCWSTR| unsafe { RegisterClipboardFormatW(name) } as u16;
+        let bits = format(named(windows::core::w!("DragImageBits")), TYMED_HGLOBAL.0);
+        let context = format(named(windows::core::w!("DragContext")), TYMED_ISTREAM.0);
+        for (data, has_files) in [(deferred, true), (large, false)] {
+            assert!(unsafe { data.GetData(&bits) }.is_err(), "nothing was put in yet");
+            set_picture(&data, &crate::thumbs::Bgra { width: 8, height: 6, data: vec![200; 8 * 6 * 4] }, (4, 5)).unwrap();
+            unsafe {
+                let mut got = data.GetData(&bits).unwrap();
+                assert_eq!(std::slice::from_raw_parts(GlobalLock(got.u.hGlobal) as *const i32, 4), &[8, 6, 4, 5]);
+                let _ = GlobalUnlock(got.u.hGlobal);
+                ReleaseStgMedium(&mut got);
+                // (what the window under the pointer draws it from)
+                let mut got = data.GetData(&context).unwrap();
+                ReleaseStgMedium(&mut got);
+                assert_eq!(data.QueryGetData(&format(CF_HDROP.0, TYMED_HGLOBAL.0)) == S_OK, has_files);
+            }
+        }
     }
 
     #[test]
@@ -1320,7 +1422,7 @@ mod tests {
         let me = unsafe { GetCurrentThreadId() };
         let drop_of = |thread: u32, windows: Option<IDataObject>| -> (IDataObject, Arc<AtomicBool>) {
             let gave = Arc::new(AtomicBool::new(false));
-            (LargeDrop { own: OwnWindow { thread, members: vec![member.clone()], gave_members: gave.clone() }, windows }.into(), gave)
+            (LargeDrop { own: OwnWindow { thread, members: vec![member.clone()], gave_members: gave.clone() }, windows, kept: Kept::new() }.into(), gave)
         };
 
         for windows in [None, Some(data_object(std::slice::from_ref(&file)).unwrap())] {

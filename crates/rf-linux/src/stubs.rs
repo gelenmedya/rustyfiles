@@ -480,10 +480,11 @@ pub mod dnd {
         _members: Vec<PathBuf>,
         _ready: std::thread::JoinHandle<anyhow::Result<Vec<PathBuf>>>,
         _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        _picture: Option<(crate::thumbs::Bgra, (i32, i32))>,
     ) -> anyhow::Result<DropEffect> {
         Ok(DropEffect(0))
     }
-    pub fn drag_out_large(_owner: isize, _ui_thread: u32, _members: Vec<PathBuf>) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
+    pub fn drag_out_large(_owner: isize, _ui_thread: u32, _members: Vec<PathBuf>, _picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<DropEffect> { Ok(DropEffect(0)) }
     pub fn is_invalid_drop(sources: &[PathBuf], dest: &Path) -> bool {
         if sources.is_empty() {
             return true;
