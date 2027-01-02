@@ -3150,14 +3150,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
     let body: AnyElement = if o.ops.is_empty() && update.is_some() {
         div().into_any_element()
     } else if o.ops.is_empty() {
-        div()
-            .py_6()
-            .flex()
-            .justify_center()
-            .text_sm()
-            .text_color(p.text_secondary)
-            .child(t!("Devam eden dosya işlemleri yok"))
-            .into_any_element()
+        crate::folder_view::empty_note(p, L::ListChecks, t!("Devam eden dosya işlemleri yok")).into_any_element()
     } else {
         div().id("sc-list").max_h(px(460.)).overflow_y_scroll().child(list).into_any_element()
     };
@@ -4420,7 +4413,7 @@ fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
     let body: AnyElement = if o.ops.is_empty() && update.is_some() {
         div().into_any_element()
     } else if o.ops.is_empty() {
-        div().py_6().flex().justify_center().text_sm().text_color(p.text_secondary).child(t!("Devam eden dosya işlemleri yok")).into_any_element()
+        crate::folder_view::empty_note(p, L::ListChecks, t!("Devam eden dosya işlemleri yok")).into_any_element()
     } else {
         div().id("sc-list").max_h(px(460.)).overflow_y_scroll().child(list).into_any_element()
     };

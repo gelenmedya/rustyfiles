@@ -728,7 +728,7 @@ impl Render for DiskUsageView {
             list = list.child(div().px_2().py_1().text_xs().text_color(p.text_tertiary).child(format!("+{} {}", count(hidden as u64), t!("öğe daha"))));
         }
         if self.kids.is_empty() {
-            list = list.child(div().p_4().text_sm().text_color(p.text_tertiary).child(t!("Bu klasör boş")));
+            list = list.child(crate::folder_view::empty_note(&p, L::FolderOpen, t!("Bu klasör boş")));
         }
 
         // ---- the bar above the list: every row at once, and what is picked

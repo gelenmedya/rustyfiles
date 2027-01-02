@@ -76,7 +76,7 @@ Keep focus inside the question. Check Tab, Shift+Tab, arrows, Enter, Space and E
 | State | Do | Avoid |
 |---|---|---|
 | Loading | Keep the frame usable. For slow shell commands, `Sub::Pending` can show a fallback while the items arrive. | Showing “empty” while a request is in flight |
-| Empty | Distinguish an empty folder from a filter with no matches. Offer to clear the filter where possible. | Leaving an unexplained blank panel |
+| Empty | Distinguish an empty folder from a filter with no matches. Offer to clear the filter where possible. In a small panel use `folder_view::empty_note`: a small grey icon over the text. | Leaving an unexplained blank panel |
 | Failed | Name the failed action and keep a way to retry or go back. Preserve input. | Replacing a failed read with an empty successful result |
 | Ready | Apply the result to the request that still owns the view. | Letting a late result replace the next folder |
 

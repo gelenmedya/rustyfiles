@@ -18160,6 +18160,21 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }
 
+/// [`empty_state`] for a small panel or a list beside something: a small grey icon over the text, together as high as
+/// the text alone with the room a panel gives it (24 above and below).
+pub(crate) fn empty_note(p: &Palette, symbol: L, text: &'static str) -> Div {
+    v_flex()
+        .py_3()
+        .px_4()
+        .gap_1()
+        .items_center()
+        .text_sm()
+        .text_center()
+        .text_color(p.text_secondary)
+        .child(Icon::new(symbol).size(icon::XL).text_color(p.text_tertiary))
+        .child(text)
+}
+
 /// The keyboard cursor of a Ctrl+arrow walk: a 2 px ring in the accent, 2 px inside the item's edge, so after Ctrl+A it reads apart
 /// from the selection's own thin outline (and from a Photos picture's 2 px selection ring at the edge), and it follows the user's
 /// accent and the light and dark themes. Absolutely placed: the item's content does not move.
