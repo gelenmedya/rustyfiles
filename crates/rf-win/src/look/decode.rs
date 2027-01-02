@@ -1184,6 +1184,103 @@ pub fn decode_svg_whole(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     svg_sized(&bytes, max_side, true)
 }
 
+/// The largest file read as a texture: an 8K Targa that is not packed.
+pub const TEXTURE_FILE: usize = (256 << 20) + 4096;
+
+/// A picture that a 3D model brings with it or names, of the formats that models use and no others: neither Windows' decoders nor
+/// the shell are asked. Of an animation the first frame.
+///
+/// WHY its own way in: such a picture comes with somebody else's file and is opened without being asked for, so what it may cost is
+/// known before it is read.
+pub fn decode_texture(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
+    use image::ImageFormat as F;
+    /// Pictures from 32 million pixels or 128 MB up are read one at a time, and those in linear light always: a set of them would
+    /// take gigabytes together.
+    static LARGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    anyhow::ensure!(bytes.len() <= TEXTURE_FILE, "too large");
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    // (a Targa file is the only one of them without a signature)
+    let format = reader.format().unwrap_or(F::Tga);
+    let light = matches!(format, F::Hdr | F::OpenExr);
+    anyhow::ensure!(light || matches!(format, F::Png | F::Jpeg | F::Tga | F::Dds | F::Bmp | F::WebP), "no format of a texture");
+    anyhow::ensure!(format != F::OpenExr || exr_window_fits(bytes), "too large");
+    reader.set_format(format);
+    reader.limits(decode_limits());
+    let (w, h, unpacked) = {
+        let decoder = reader.into_decoder()?;
+        let (w, h) = decoder.dimensions();
+        (w, h, decoder.total_bytes())
+    };
+    let pixels = u64::from(w) * u64::from(h);
+    // 8K, or 4K where a pixel takes 16 bytes
+    anyhow::ensure!(pixels > 0 && pixels <= if light { 1 << 24 } else { 1 << 26 }, "too large");
+    let _turn = (light || pixels >= 1 << 25 || unpacked >= 1 << 27).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut decoded = if format == F::Tga {
+        let whole = DynamicImage::from_decoder(image::codecs::tga::TgaDecoder::new(Cursor::new(bytes))?)?;
+        let frames = vec![(to_bgra(shrink(whole.into_rgba8(), max_side)), 0)];
+        Decoded { source: DecodedSource::Image, frames, orientation: 1, exif: Vec::new(), width: w, height: h }
+    } else {
+        with_image_crate_frames(bytes, max_side, 1, shrink, false, true)?
+    };
+    // Some programs leave the fourth byte at 0: a texture that nobody could see is not what they meant.
+    for (frame, _) in &mut decoded.frames {
+        if frame.data.chunks_exact(4).all(|p| p[3] == 0) {
+            frame.data.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        }
+    }
+    Ok(decoded)
+}
+
+/// Whether what an EXR file stores is of a size a texture has. The size its picture is shown at says nothing about that: what is
+/// stored has a window of its own. Only the plain kind is taken, one picture and no depth in it.
+fn exr_window_fits(b: &[u8]) -> bool {
+    fn text<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let n = b.iter().take(256).position(|&c| c == 0)?;
+        let (text, rest) = b.split_at(n);
+        *b = &rest[1..];
+        Some(text)
+    }
+    fn int(b: &[u8], i: usize) -> Option<i64> {
+        Some(i32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?).into())
+    }
+    let read = || -> Option<bool> {
+        let flags = int(b, 1)?;
+        // (the version, and the bits for deep pictures and for files of many)
+        if flags & 0xff != 2 || flags & 0x1800 != 0 {
+            return None;
+        }
+        let mut rest = b.get(8..)?;
+        let (mut channels, mut areas) = (0, Vec::new());
+        loop {
+            let name = text(&mut rest)?;
+            if name.is_empty() {
+                break;
+            }
+            text(&mut rest)?;
+            let size = usize::try_from(int(rest, 0)?).ok()?;
+            let mut value = rest.get(4..)?.get(..size)?;
+            rest = &rest[4 + size..];
+            match name {
+                b"channels" => {
+                    let mut n = 0;
+                    while !text(&mut value)?.is_empty() {
+                        value = value.get(16..)?;
+                        n += 1;
+                    }
+                    channels = channels.max(n);
+                }
+                b"dataWindow" => areas.push((int(value, 2)? - int(value, 0)? + 1, int(value, 3)? - int(value, 1)? + 1)),
+                b"tiles" => areas.push((int(value, 0)?, int(value, 1)?)),
+                _ => {}
+            }
+        }
+        const SIDE: i64 = 16384;
+        // (four bytes a sample, 256 MB together)
+        Some(!areas.is_empty() && channels > 0 && areas.iter().all(|&(w, h)| (1..=SIDE).contains(&w) && (1..=SIDE).contains(&h) && w * h * channels <= 1 << 26))
+    };
+    read().unwrap_or(false)
+}
+
 pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly))
 }
@@ -1593,6 +1690,69 @@ mod tests {
             let d = decode_full(&data(f), 4096).unwrap();
             assert!(d.frames[0].0.width > 0, "{f}");
         }
+    }
+
+    /// What a 3D model may name as its texture, by content and never by name.
+    #[test]
+    fn a_texture_is_one_of_a_few_formats() {
+        use image::ImageFormat as F;
+        let picture = DynamicImage::ImageRgba8(RgbaImage::from_fn(6, 4, |x, y| image::Rgba([x as u8 * 40, y as u8 * 60, 7, 255])));
+        let written = |picture: &DynamicImage, format| {
+            let mut out = Cursor::new(Vec::new());
+            picture.write_to(&mut out, format).unwrap();
+            out.into_inner()
+        };
+        let light = DynamicImage::ImageRgba32F(picture.to_rgba32f());
+        for (picture, format) in [(&picture, F::Png), (&picture, F::Bmp), (&picture, F::WebP), (&picture, F::Tga), (&light, F::OpenExr)] {
+            let d = decode_texture(&written(picture, format), 64).unwrap();
+            assert_eq!((d.frames[0].0.width, d.frames[0].0.height), (6, 4), "{format:?}");
+            assert_eq!(d.frames[0].0.data[3], 255);
+        }
+        for format in [F::Gif, F::Tiff, F::Ico] {
+            assert!(decode_texture(&written(&picture, format), 64).is_err(), "{format:?}");
+        }
+        assert!(decode_texture(&std::fs::read(data("look/a.svg")).unwrap(), 64).is_err());
+        assert!(decode_texture(b"a shortcut, or anything else", 64).is_err() && decode_texture(b"", 64).is_err());
+        // a DDS of 4 x 4 pixels, and one that is 0 wide
+        let dds = |w: u32| {
+            let mut b = b"DDS ".to_vec();
+            for v in [124, 0x1007, 4, w, 8, 0, 0].into_iter().chain([0; 11]).chain([32, 4, u32::from_le_bytes(*b"DXT1"), 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0]) {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([255; 8]);
+            b
+        };
+        assert_eq!(decode_texture(&dds(4), 64).unwrap().width, 4);
+        assert!(decode_texture(&dds(0), 64).is_err());
+        // four bytes for each pixel and the last one never used
+        let mut tga = [[0, 0, 2].as_slice(), &[0; 9], &[1, 0, 1, 0, 32, 0x28]].concat();
+        tga.extend([7, 0, 80, 0]);
+        assert_eq!(decode_texture(&tga, 64).unwrap().frames[0].0.data, [7, 0, 80, 255]);
+    }
+
+    /// The window an EXR stores is looked at, not only the one it is shown in.
+    #[test]
+    fn an_exr_texture_says_how_much_it_stores() {
+        let header = |window: [i32; 4], channels: &[&str], flags: i32| {
+            let mut b = [20000630i32.to_le_bytes(), (2 | flags).to_le_bytes()].concat();
+            let mut attribute = |name: &str, kind: &str, value: &[u8]| {
+                b.extend([name.as_bytes(), &[0], kind.as_bytes(), &[0], &(value.len() as i32).to_le_bytes(), value].concat());
+            };
+            let mut list: Vec<u8> = channels.iter().flat_map(|c| [c.as_bytes(), &[0; 17]].concat()).collect();
+            list.push(0);
+            attribute("channels", "chlist", &list);
+            attribute("dataWindow", "box2i", &window.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+            b.push(0);
+            b
+        };
+        let rgb = ["B", "G", "R"];
+        assert!(exr_window_fits(&header([0, 0, 4095, 4095], &rgb, 0)));
+        assert!(exr_window_fits(&header([-10, -10, 9, 9], &rgb, 0)));
+        for wrong in [header([0, 0, 40_000, 3], &rgb, 0), header([0, 0, 9000, 9000], &rgb, 0), header([5, 5, 0, 0], &rgb, 0), header([0, 0, 9, 9], &[], 0), header([0, 0, 9, 9], &rgb, 0x1000)] {
+            assert!(!exr_window_fits(&wrong));
+        }
+        let whole = header([0, 0, 9, 9], &rgb, 0);
+        assert!((0..whole.len()).all(|n| !exr_window_fits(&whole[..n])));
     }
 
     #[test]

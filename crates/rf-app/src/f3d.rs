@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The types left to F3D: models and nothing else (it reads some pictures and medical scans too), and not those of the built-in preview
-/// (PR 3131: obj, stl, ply, fbx, gltf, glb, usda, abc). A usd is most often the binary kind, which that one does not read.
-pub const EXTENSIONS: &[&str] = &["step", "stp", "iges", "igs", "brep", "dae", "3ds", "3mf", "off", "usd", "usdc", "usdz", "wrl", "vrml", "drc", "splat", "spz"];
+/// (PR 3131: obj, stl, ply, fbx, gltf, glb, usda, abc, splat, spz). A usd is most often the binary kind, which that one does not read.
+pub const EXTENSIONS: &[&str] = &["step", "stp", "iges", "igs", "brep", "dae", "3ds", "3mf", "off", "usd", "usdc", "usdz", "wrl", "vrml", "drc"];
 
 /// Whether a file with this extension (lower case) is a model F3D opens.
 pub fn is_model(ext: &str) -> bool {
@@ -50,7 +50,7 @@ mod tests {
     #[test]
     fn models_are_told_from_what_f3d_also_reads() {
         assert!(is_model("step") && is_model("usdz"));
-        assert!(!is_model("glb") && !is_model("obj"), "the built-in preview's own");
+        assert!(!is_model("glb") && !is_model("obj") && !is_model("splat"), "the built-in preview's own");
         assert!(!is_model("png") && !is_model("dcm"), "a picture and a scan keep their own viewers");
     }
 }
