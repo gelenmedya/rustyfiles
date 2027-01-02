@@ -277,15 +277,14 @@ fn tab_snap_slot_from_widths(rel_x_logical: f32, widths: &[f32], current_ix: Opt
 
 /// [`tab_snap_slot_from_widths`] for a window that draws its tabs in the column at its left (issues 1790, 4285), from the pointer's height
 /// in that window. `tab_widths` is only written by the strip at the top, so it is empty or stale there, and every row of the column
-/// is `VTAB_ROW_H` high anyway: the rows are counted down from under the column's header and its "+" row, with the line that
+/// is `VTAB_ROW_H` high anyway: the rows are counted down from `list_top` ([`Workspace::vtab_list_top`]), with the line that
 /// stands between the pinned tabs and the others (`render_vertical_tabs`). `scroll_y` is the list's scroll offset (zero or less).
-fn vtab_snap_slot(rel_y_logical: f32, header_h: f32, tab_count: usize, current_ix: Option<usize>, pinned_count: usize, scroll_y: f32) -> usize {
+fn vtab_snap_slot(rel_y_logical: f32, list_top: f32, tab_count: usize, current_ix: Option<usize>, pinned_count: usize, scroll_y: f32) -> usize {
     const GAP: f32 = 4.0;
     if tab_count == 0 {
         return pinned_count;
     }
-    // the header, then the "+" row and its bottom margin, then the list
-    let list_top = header_h + VTAB_ROW_H + GAP + scroll_y;
+    let list_top = list_top + scroll_y;
     // the line is 1 px with a 4 px margin above and below it, and takes one more gap in the list
     let line = if pinned_count > 0 && pinned_count < tab_count { 1.0 + 4.0 + 4.0 + GAP } else { 0.0 };
     let middle = |i: usize| list_top + i as f32 * (VTAB_ROW_H + GAP) + if i >= pinned_count { line } else { 0.0 } + VTAB_ROW_H * 0.5;
@@ -314,7 +313,7 @@ fn reorder_snapped_tab(snap: &mut SnappedTab, cursor: (i32, i32), cx: &mut App) 
             let pinned = ws.tabs.iter().take_while(|t| t.pinned).count();
             let scroll = ws.tab_scroll.offset();
             let slot = match ws.tab_column_w(cx) {
-                Some(_) => vtab_snap_slot(rel_y, f32::from(theme::titlebar_h()), ws.tabs.len(), Some(snap.tab_ix), pinned, f32::from(scroll.y)),
+                Some(_) => vtab_snap_slot(rel_y, ws.vtab_list_top(cx), ws.tabs.len(), Some(snap.tab_ix), pinned, f32::from(scroll.y)),
                 None => tab_snap_slot_from_widths(rel_x - ws.tall_side_w, &ws.tab_widths, Some(snap.tab_ix), pinned, f32::from(scroll.x)),
             };
             if slot != snap.tab_ix && snap.tab_ix < ws.tabs.len() && slot < ws.tabs.len() {
@@ -631,7 +630,7 @@ fn show_tab_drag_popup(
                                         let pinned_cnt = ws.tabs.iter().take_while(|t| t.pinned).count();
                                         let scroll = ws.tab_scroll.offset();
                                         let want_slot = match column_w {
-                                            Some(_) => vtab_snap_slot(rel_y, f32::from(theme::titlebar_h()), before, None, pinned_cnt, f32::from(scroll.y)),
+                                            Some(_) => vtab_snap_slot(rel_y, ws.vtab_list_top(cx), before, None, pinned_cnt, f32::from(scroll.y)),
                                             None => tab_snap_slot_from_widths(rel_x - ws.tall_side_w, &ws.tab_widths, None, pinned_cnt, f32::from(scroll.x)),
                                         };
                                         ws.open_tab(loc_clone, w, cx);
@@ -8722,14 +8721,22 @@ impl Workspace {
         })
     }
 
+    /// Where the column's list of tabs begins: under its header, and under the "+" row with its bottom margin unless that stands
+    /// below the tabs.
+    fn vtab_list_top(&self, cx: &App) -> f32 {
+        let new_above = !cx.global::<crate::settings::Settings>().vertical_tabs_new_below;
+        f32::from(theme::titlebar_h()) + if new_above { VTAB_ROW_H + 4. } else { 0. }
+    }
+
     /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
-    /// the tab search and the collapse button, the "+" that opens a tab, then the tabs, each a row of the column's width. Its
-    /// edge is dragged to widen it; collapsed, it is a narrow strip of icons.
+    /// the tab search and the collapse button, the "+" that opens a tab, then the tabs, each a row of the column's width. The "+"
+    /// is under the last tab when the user wants it there. The column's edge is dragged to widen it; collapsed, it is a narrow
+    /// strip of icons.
     fn render_vertical_tabs(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let popups_open = self.popups_open(cx);
-        let (setting_w, setting_collapsed) = {
+        let (setting_w, setting_collapsed, new_below) = {
             let s = cx.global::<crate::settings::Settings>();
-            (s.vertical_tabs_width, s.vertical_tabs_collapsed)
+            (s.vertical_tabs_width, s.vertical_tabs_collapsed, s.vertical_tabs_new_below)
         };
         let (width, collapsed, room_for_full) = vertical_tabs_layout(setting_w, setting_collapsed, self.viewport_w);
         self.tab_lens = false;
@@ -8748,7 +8755,8 @@ impl Workspace {
         let pinned_n = self.tabs.iter().filter(|t| t.pinned).count();
         let mut list = v_flex()
             .id("vtab-list")
-            .flex_1()
+            // (with the "+" below it, only as tall as its tabs, and scrolling once they do not fit: the "+" never leaves the column)
+            .map(|d| if new_below { d.flex_initial() } else { d.flex_1() })
             .min_h_0()
             .px_1()
             .pb_1()
@@ -8863,8 +8871,7 @@ impl Workspace {
             .border_r_1()
             .border_color(p.divider)
             .child(header)
-            .child(new_tab)
-            .child(list)
+            .map(|d| if new_below { d.child(list).child(new_tab) } else { d.child(new_tab).child(list) })
             .when(self.viewport_w >= VTAB_MIN_W + rf_core::previewpane::LIST_MIN_W, |d| {
                 d.child(resize_handle("vtab-resize", ResizeVtabs, false, gpui::layout_rtl()))
             })
@@ -20158,23 +20165,26 @@ mod picker_single_pane_tests {
         assert!(tab_column_snap_hit((390, 100), r, 1.5, 200.0, false));
 
         // A 40 px header and the "+" row (32 and a 4 px margin): the first row's middle is at 92, the next ones 36 px apart.
-        let mid = |i: f32| 40.0 + VTAB_ROW_H + 4.0 + i * (VTAB_ROW_H + 4.0) + VTAB_ROW_H / 2.0;
-        assert_eq!(vtab_snap_slot(80.0, 40.0, 4, None, 0, 0.0), 0);
-        assert_eq!(vtab_snap_slot(mid(1.0) + 1.0, 40.0, 4, None, 0, 0.0), 2);
-        assert_eq!(vtab_snap_slot(600.0, 40.0, 4, None, 0, 0.0), 4);
+        let top = 40.0 + VTAB_ROW_H + 4.0;
+        let mid = |i: f32| top + i * (VTAB_ROW_H + 4.0) + VTAB_ROW_H / 2.0;
+        assert_eq!(vtab_snap_slot(80.0, top, 4, None, 0, 0.0), 0);
+        assert_eq!(vtab_snap_slot(mid(1.0) + 1.0, top, 4, None, 0, 0.0), 2);
+        assert_eq!(vtab_snap_slot(600.0, top, 4, None, 0, 0.0), 4);
         // Two pinned tabs: never before them, and the line after them moves the other rows 13 px down.
-        assert_eq!(vtab_snap_slot(80.0, 40.0, 4, None, 2, 0.0), 2);
-        assert_eq!(vtab_snap_slot(mid(2.0) + 12.0, 40.0, 4, None, 2, 0.0), 2);
-        assert_eq!(vtab_snap_slot(mid(2.0) + 14.0, 40.0, 4, None, 2, 0.0), 3);
+        assert_eq!(vtab_snap_slot(80.0, top, 4, None, 2, 0.0), 2);
+        assert_eq!(vtab_snap_slot(mid(2.0) + 12.0, top, 4, None, 2, 0.0), 2);
+        assert_eq!(vtab_snap_slot(mid(2.0) + 14.0, top, 4, None, 2, 0.0), 3);
         // The list scrolled one row down: the same height is one row further.
-        assert_eq!(vtab_snap_slot(mid(1.0) + 1.0, 40.0, 4, None, 0, -36.0), 3);
+        assert_eq!(vtab_snap_slot(mid(1.0) + 1.0, top, 4, None, 0, -36.0), 3);
         // Snapped in at 1: it swaps only once the pointer passes a neighbour's middle, and never above the pinned tabs.
-        assert_eq!(vtab_snap_slot(mid(2.0) - 1.0, 40.0, 5, Some(1), 0, 0.0), 1);
-        assert_eq!(vtab_snap_slot(mid(2.0) + 1.0, 40.0, 5, Some(1), 0, 0.0), 2);
-        assert_eq!(vtab_snap_slot(mid(0.0) - 1.0, 40.0, 5, Some(1), 0, 0.0), 0);
-        assert_eq!(vtab_snap_slot(80.0, 40.0, 5, Some(2), 2, 0.0), 2);
+        assert_eq!(vtab_snap_slot(mid(2.0) - 1.0, top, 5, Some(1), 0, 0.0), 1);
+        assert_eq!(vtab_snap_slot(mid(2.0) + 1.0, top, 5, Some(1), 0, 0.0), 2);
+        assert_eq!(vtab_snap_slot(mid(0.0) - 1.0, top, 5, Some(1), 0, 0.0), 0);
+        assert_eq!(vtab_snap_slot(80.0, top, 5, Some(2), 2, 0.0), 2);
+        // The "+" row below the tabs: they begin right under the header, and the same height is one row further.
+        assert_eq!(vtab_snap_slot(mid(1.0) + 1.0, 40.0, 4, None, 0, 0.0), 3);
         // A window with no tabs yet takes it first.
-        assert_eq!(vtab_snap_slot(80.0, 40.0, 0, None, 0, 0.0), 0);
+        assert_eq!(vtab_snap_slot(80.0, top, 0, None, 0, 0.0), 0);
     }
 
     #[test]

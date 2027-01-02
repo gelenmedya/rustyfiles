@@ -5429,7 +5429,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )),
         // (the collapsed column's row was left out, at the end of the group, while vertical tabs were off)
         (ag(AppearanceGroup::Tabs), {
-            let (pp, collapsed) = (*p, s.vertical_tabs_collapsed);
+            let (pp, collapsed, new_below) = (*p, s.vertical_tabs_collapsed, s.vertical_tabs_new_below);
             toggle_expander(
                 "vertical-tabs",
                 p,
@@ -5439,12 +5439,20 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 s.vertical_tabs,
                 |s, v| s.vertical_tabs = v,
                 move || {
-                    vec![Kid::of(sub(
-                        &pp,
-                        t!("Daraltılmış sekme sütunu"),
-                        Some(t!("Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.")),
-                        switch("vertical-tabs-collapsed", &pp, collapsed, move |_, cx| settings::update(cx, |s| s.vertical_tabs_collapsed = !collapsed)),
-                    ))]
+                    vec![
+                        Kid::of(sub(
+                            &pp,
+                            t!("Daraltılmış sekme sütunu"),
+                            Some(t!("Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.")),
+                            switch("vertical-tabs-collapsed", &pp, collapsed, move |_, cx| settings::update(cx, |s| s.vertical_tabs_collapsed = !collapsed)),
+                        )),
+                        Kid::of(sub(
+                            &pp,
+                            t!("“Yeni sekme” sekmelerin altında"),
+                            Some(t!("Düğme sütunun en üstünde değil, son sekmenin hemen altında durur; sekmeler sütunu doldurunca en altta görünür kalır.")),
+                            switch("vertical-tabs-new-below", &pp, new_below, move |_, cx| settings::update(cx, |s| s.vertical_tabs_new_below = !new_below)),
+                        )),
+                    ]
                 },
                 cx,
             )

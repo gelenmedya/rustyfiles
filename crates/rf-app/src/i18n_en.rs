@@ -752,6 +752,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Sekmelerde terminal düğmesi", "Terminal button on tabs"),
     ("Dikey sekmeler", "Vertical tabs"),
     ("Daraltılmış sekme sütunu", "Collapsed tabs column"),
+    ("“Yeni sekme” sekmelerin altında", "“New tab” below the tabs"),
+    ("Düğme sütunun en üstünde değil, son sekmenin hemen altında durur; sekmeler sütunu doldurunca en altta görünür kalır.", "The button stands right below the last tab instead of at the top of the column, and stays in view at the bottom once the tabs fill the column."),
     ("Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.", "The tabs column at the left is a narrow strip of icons; the button at its top opens it again."),
     ("Sekme sütununu daralt", "Collapse the tabs column"),
     ("Sekme sütununu aç", "Open the tabs column"),

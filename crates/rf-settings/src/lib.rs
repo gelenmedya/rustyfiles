@@ -2154,6 +2154,8 @@ pub struct Settings {
     pub vertical_tabs_width: f32,
     /// The column at the left is collapsed to a narrow strip of icons, as a browser's vertical tabs (issue 1790). Off by default.
     pub vertical_tabs_collapsed: bool,
+    /// The column's "New tab" stands under the last tab instead of above the first one (issue 1790). Off by default.
+    pub vertical_tabs_new_below: bool,
     /// The List layout fills each column from top to bottom and scrolls sideways, as Explorer's List does (issue 170).
     pub list_columns_first: bool,
     /// The Columns view starts at the folder that was opened (in the sidebar, the address bar, the bookmarks or on Home), with no
@@ -3553,6 +3555,7 @@ impl Default for Settings {
             vertical_tabs: false,
             vertical_tabs_width: 200.0,
             vertical_tabs_collapsed: false,
+            vertical_tabs_new_below: false,
             list_columns_first: false,
             column_view_start_at_folder: false,
             column_view_keep_open: false,
