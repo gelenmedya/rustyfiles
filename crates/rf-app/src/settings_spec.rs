@@ -981,7 +981,7 @@ pub(crate) enum Needs {
     AsShell,
     /// The same, and our clipboard history (which takes Win+V while it is on) off.
     AsShellNoHistory,
-    /// The dock runs in separate-islands layout (not One island or Always one bar).
+    /// The dock's islands are not one already (not One island).
     SeparateIslands,
     /// The normal battery icon is shown (not the filled block look, which always shows the number).
     NormalBatteryIcon,
@@ -1016,7 +1016,7 @@ impl Needs {
             Needs::StartBeside => s.dock_enabled && (s.dock_apps_left || s.dock_left_centre),
             Needs::AsShell => as_shell(),
             Needs::AsShellNoHistory => as_shell() && !s.shell_clip_panel,
-            Needs::SeparateIslands => s.dock_enabled && !s.dock_unified && !s.dock_backdrop_always,
+            Needs::SeparateIslands => s.dock_enabled && !s.dock_unified,
             Needs::NormalBatteryIcon => s.dock_enabled && !s.dock_battery_block,
         }
     }
@@ -1054,7 +1054,7 @@ impl Needs {
             Needs::WinKey => t!("Windows tuşu rustyfiles Başlat'ını açmıyor: bu ayar yalnızca “rustyfiles Başlat menüsünü kullan” ve “Windows tuşu rustyfiles Başlat'ını açsın” açıkken işe yarar."),
             Needs::Switcher => t!("Alt+Tab Windows'unkini açıyor: bu ayar yalnızca “Alt+Tab rustyfiles'ın pencere değiştiricisini açsın” açıkken işe yarar."),
             Needs::TrayHost => t!("Programların tepsi simgeleri Dock'ta değil: bu ayar yalnızca “Programların tepsi simgeleri Dock'ta” açıkken işe yarar."),
-            Needs::SeparateIslands => t!("Bu ayar yalnızca ayrı adalar düzeninde geçerlidir; Tek ada veya Her zaman tek çubuk seçiliyken kullanılamaz."),
+            Needs::SeparateIslands => t!("Bu ayar Tek ada seçiliyken kullanılamaz; sol ada orada zaten orta adayla birleşiktir."),
             Needs::NormalBatteryIcon => t!("Bu ayar yalnızca normal pil simgesini değiştirir; dolu blok görünümü sayıyı her zaman gösterir."),
         }
     }

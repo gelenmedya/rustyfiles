@@ -216,9 +216,10 @@ impl Prefs {
             left_centre: (s.dock_left_centre || s.dock_apps_left).then_some(s.dock_left_centre_space),
             low: s.dock_middle_low && !super::thin::titles_wanted(s),
             unified: s.dock_unified,
-            // One island merges Start/search into the main island automatically so icons share magnification;
-            // Always one bar keeps its existing layout (issue 1939).
-            merge_left: (s.dock_merge_left || s.dock_unified) && !(s.dock_backdrop_always && !s.dock_unified),
+            // One island merges Start/search into the main island automatically so icons share magnification. The switch counts on
+            // a bar that is always there too (issue 1939), as it does on the one behind a maximised window: with Start apart, the
+            // padding of both islands at their seam stayed as a gap that "Touching" cannot close on a solid bar.
+            merge_left: s.dock_merge_left || s.dock_unified,
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
@@ -5438,7 +5439,8 @@ mod tests {
         assert!(!Prefs::of(&Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap()).merge_left);
         assert!(Prefs::of(&Settings::parse_lenient_pub("dock_merge_left = true\n").unwrap()).merge_left);
         let one_bar = Settings { dock_merge_left: true, dock_backdrop_always: true, ..Default::default() };
-        assert!(!Prefs::of(&one_bar).merge_left);
+        assert!(Prefs::of(&one_bar).merge_left, "the switch counts on a bar that is always there");
+        assert!(!Prefs::of(&Settings { dock_merge_left: false, ..one_bar }).merge_left, "and the bar alone merges nothing");
     }
 
     /// A low dock's icons stand close together: the chosen space is between Start and the row as it is drawn, not as wide as it could be.

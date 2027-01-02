@@ -226,7 +226,7 @@ fn dock_rows() -> Vec<Entry> {
             Needs::SeparateIslands,
             L::Layers,
             t!("Sol adayı orta adayla birleştir"),
-            Some(t!("Başlat, arama ve diğer sol ada öğelerini uygulamaların önüne taşır. Sağ ada ayrı kalır. Başlat menüsü bu görünümde adadan büyümeden açılır. Tek çubuk tarzında etkisi yoktur.")),
+            Some(t!("Başlat, arama ve diğer sol ada öğelerini uygulamaların önüne taşır. Sağ ada ayrı kalır. Başlat menüsü bu görünümde adadan büyümeden açılır.")),
             Control::Switch(|s| s.dock_merge_left, |s, v| s.dock_merge_left = v),
         ),
         e(

@@ -95,9 +95,17 @@ pub fn left_width_with(search: Option<rf_win::dock::monitors::Search>, temp: Opt
     SIDE_PAD + LOGO + search_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
 }
 
-/// The space at the far end of the leading controls. In a shared island the app row already has its own inset (issue 1939).
+/// The space at the far end of the leading controls. In a shared island the app row brings its own inset (issue 1939), so this is what
+/// is missing to the space between two icons, mostly less than nothing: Start is an icon of the row there, and with the whole inset
+/// before the first app it stood further from it than the apps from each other.
 pub(super) fn left_trailing_pad(merged: bool) -> f32 {
-    if merged { 0.0 } else { SIDE_PAD }
+    if merged { merged_gap() - rf_win::dock::layout::DOCK_PADDING } else { SIDE_PAD }
+}
+
+/// How far the shared row's controls reach into the app row's inset: its box is this much longer than its share of the island, so that
+/// none of them is squeezed.
+pub(super) fn left_overhang() -> f32 {
+    (-left_trailing_pad(true)).max(0.0)
 }
 
 /// Size, leading padding, and gap for Start / Search icon when merged into the app island (matching app icons).
@@ -127,7 +135,7 @@ pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, ve
         } else {
             0.0
         };
-        return MERGED_PAD + logo_part + search_part + weather_part;
+        return MERGED_PAD + logo_part + search_part + weather_part + left_trailing_pad(merged);
     }
     let full = if vertical {
         2.0 * SIDE_PAD + LOGO
@@ -852,14 +860,14 @@ mod tests {
     }
 
     #[test]
-    fn shared_start_and_apps_have_only_the_app_inset_between_them_on_both_edges() {
-        use rf_win::dock::{layout::DOCK_PADDING, monitors::Search};
+    fn shared_start_and_apps_have_the_icons_space_between_them_on_both_edges() {
+        use rf_win::dock::monitors::Search;
         let first_app = rest_layout(&[Slot::Icon], middle_width_at_rest(1, 0))[0].0;
         for (vertical, search_width) in [(false, SEARCH_W), (true, MERGED_ICON)] {
             let search_end = MERGED_PAD + MERGED_ICON + merged_gap() + search_width;
             let shared = left_length(true, Search::Field, vertical, true, None, None);
-            assert_eq!(shared, search_end, "no space reserved beyond the rendered controls");
-            assert_eq!(shared + first_app - search_end, DOCK_PADDING);
+            assert_eq!(shared + left_overhang(), search_end, "the row's box ends with the rendered controls");
+            assert_eq!(shared + first_app - search_end, merged_gap(), "as far as one app from the next");
         }
     }
 

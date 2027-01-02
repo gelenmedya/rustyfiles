@@ -1,4 +1,4 @@
-﻿//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
+//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
 //! a thin separator, the Recycle Bin and the Downloads folder. Icons are 44 px at rest. With the pointer over the dock they grow like
 //! the Mac's dock (`rf_win::dock::magnify`): by a smooth bell of the distance from the pointer to each icon's rest centre, up to 1.55
 //! times for the one under it (a setting: off / subtle 1.25 / full 1.55), standing on one baseline so they grow UP, over the glass's top
@@ -2535,7 +2535,7 @@ impl Render for MiddleIsland {
                     v.set_shared_magnify(pointer.map(|x| x + prefix_base), height * lead_ratio, strength, sq.icon, compact, baseline);
                 });
                 // (from the window's side facing the desktop to the glass's foot; the row stands its icons at the foot, `left.rs`)
-                let [x, y, w, h] = physical([pic.glass[0] * scale, 0.0, prefix_now * scale, end_px * env.scale]).map(|v| px(v / env.scale));
+                let [x, y, w, h] = physical([pic.glass[0] * scale, 0.0, (prefix_now + plan::left_overhang()) * scale, end_px * env.scale]).map(|v| px(v / env.scale));
                 div().absolute().left(x).top(y).w(w).h(h).child(row)
             })
         } else { None };
@@ -2546,7 +2546,7 @@ impl Render for MiddleIsland {
         if lead_grow > 0.0 {
             let pop = (ICON_REST * (strength.peak() - 1.0) * height * lead_ratio + 4.0) * scale;
             let lead_y = (glass_px[1] - pop).max(0.0);
-            boxes.push(physical([glass_px[0], lead_y, prefix_now * scale, glass_px[3] + (glass_px[1] - lead_y)]));
+            boxes.push(physical([glass_px[0], lead_y, (prefix_now + plan::left_overhang()) * scale, glass_px[3] + (glass_px[1] - lead_y)]));
         }
         // In One island solid mode, square off the trailing Win32 hit-region corners so the seam against RightIsland never pinches.
         if unified_solid {

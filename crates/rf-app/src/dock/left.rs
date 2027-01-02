@@ -1381,8 +1381,8 @@ impl Render for LeftIsland {
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
                 .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx))))
             .child(h_flex().size_full()
-                .when(!vertical, |d| d.pl(px(lead_pad * k)).pr(px(plan::left_trailing_pad(merged) * k)))
-                .when(vertical, |d| d.flex_col().pt(px(lead_pad * k)).pb(px(plan::left_trailing_pad(merged) * k)))
+                .when(!vertical, |d| d.pl(px(lead_pad * k)).pr(px(plan::left_trailing_pad(merged).max(0.0) * k)))
+                .when(vertical, |d| d.flex_col().pt(px(lead_pad * k)).pb(px(plan::left_trailing_pad(merged).max(0.0) * k)))
                 .when(!merged, |d| d.items_center())
                 .when(merged, |d| {
                     // (the shared island's icons stand at the dock's edge, as the apps' beside them do)
