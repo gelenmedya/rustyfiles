@@ -56,8 +56,8 @@ impl<F: Form> Dialog<F> {
         let first = self.form.focus_handle(cx);
         // Wrap at the two ends without visiting the tab stops behind the veil.
         if back && (first.is_focused(window) || self.scope.is_focused(window)) {
-            self.ok_focus.focus(window, cx);
-        } else if !back && (self.ok_focus.is_focused(window) || self.scope.is_focused(window)) {
+            self.cancel_focus.focus(window, cx);
+        } else if !back && (self.cancel_focus.is_focused(window) || self.scope.is_focused(window)) {
             first.focus(window, cx);
         } else if back {
             window.focus_prev(cx);
@@ -166,8 +166,8 @@ impl<F: Form> Render for Dialog<F> {
                 .when(window.is_a11y_active(), |d| d.a11y_synthetic_children(|builder| builder.parent_node().set_live(accesskit::Live::Assertive)))
                 .flex_none().px(space::LG).text_color(colors.danger).child(message)))
             .child(h_flex().justify_end().flex_none().gap(space::SM).pt(space::SM).px(space::LG)
-                .child(self.button(Answer::Cancel, &colors, cx))
-                .child(self.button(Answer::Submit, &colors, cx)));
+                .child(self.button(Answer::Submit, &colors, cx))
+                .child(self.button(Answer::Cancel, &colors, cx)));
 
         div().id("form-dialog").absolute().inset_0().occlude().bg(dialog::VEIL).opacity(opacity)
             .role(Role::AlertDialog).aria_label(self.title)

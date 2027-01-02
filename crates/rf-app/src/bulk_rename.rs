@@ -948,11 +948,11 @@ impl Render for BulkRename {
                     .text_color(if conflicts > 0 || has_errors { p.danger } else { p.text_secondary })
                     .child(status),
             )
+            .child(button("br-apply", t!("Uygula"), true, can_apply, &p).on_click(cx.listener(|this, _, _, cx| this.apply(cx))))
             .child(
                 button("br-cancel", if has_errors { t!("Kapat") } else { t!("İptal") }, false, true, &p)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(BulkRenameEvent::Close))),
-            )
-            .child(button("br-apply", t!("Uygula"), true, can_apply, &p).on_click(cx.listener(|this, _, _, cx| this.apply(cx))));
+            );
 
         let errors_box = has_errors.then(|| {
             v_flex()

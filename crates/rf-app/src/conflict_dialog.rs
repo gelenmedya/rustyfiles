@@ -590,11 +590,11 @@ impl Render for ConflictView {
                     })),
                 )
                 .child(div().flex_1())
-                .child(button(&p, "cf-cancel", t!("İptal"), false).on_click(cx.listener(|v, _, window, cx| v.answer(None, window, cx))))
                 .child(button(&p, "cf-go", t!("Devam"), true).on_click(cx.listener(|v, _, window, cx| {
                     let c = v.choice.clone();
                     v.answer(Some(c), window, cx);
                 })))
+                .child(button(&p, "cf-cancel", t!("İptal"), false).on_click(cx.listener(|v, _, window, cx| v.answer(None, window, cx))))
         } else {
             h_flex()
                 .gap_2()

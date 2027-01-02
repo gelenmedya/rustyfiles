@@ -898,8 +898,8 @@ impl Render for EditorView {
             .border_t_1()
             .border_color(p.divider)
             .child(div().flex_1().min_w_0().text_sm().text_color(p.danger).child(self.error.clone().unwrap_or_default()))
-            .child(button("ed-cancel", t!("İptal"), false, &p).on_click(cx.listener(|_, _, window, cx| super::close(window, cx))))
-            .child(button("ed-save", t!("Kaydet"), true, &p).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))));
+            .child(button("ed-save", t!("Kaydet"), true, &p).on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
+            .child(button("ed-cancel", t!("İptal"), false, &p).on_click(cx.listener(|_, _, window, cx| super::close(window, cx))));
 
         div()
             .id("organizer-editor")

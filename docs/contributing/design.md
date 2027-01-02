@@ -69,7 +69,7 @@ let answer = crate::prompt::ask(title, message, window, cx);
 let confirmed = answer.await.unwrap_or(false);
 ```
 
-Keep focus inside the question. Check Tab, Shift+Tab, arrows, Enter, Space and Escape. On close, return focus to the caller. Never wait synchronously for an answer.
+The button that does the work comes first and Cancel last, also in a window that draws its own footer. Keep focus inside the question. Check Tab, Shift+Tab, arrows, Enter, Space and Escape. On close, return focus to the caller. Never wait synchronously for an answer.
 
 ## Show what is happening
 

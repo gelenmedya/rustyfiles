@@ -395,8 +395,8 @@ impl Render for PreviewView {
                 )
             })
             .child(div().flex_1())
-            .child(button("pv-cancel", if nothing_to_do { t!("Kapat") } else { t!("İptal") }, false, true, &p).on_click(cx.listener(|_, _, window, cx| super::close(window, cx))))
-            .child(button("pv-apply", t!("Uygula"), true, selected > 0, &p).on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))));
+            .child(button("pv-apply", t!("Uygula"), true, selected > 0, &p).on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))))
+            .child(button("pv-cancel", if nothing_to_do { t!("Kapat") } else { t!("İptal") }, false, true, &p).on_click(cx.listener(|_, _, window, cx| super::close(window, cx))));
 
         let _ = home;
         div()

@@ -420,11 +420,11 @@ impl Render for ChoiceView {
                             .items_center()
                             .children(self.error.clone().map(|e| div().flex_1().text_sm().text_color(p.danger).child(e)))
                             .when(self.error.is_none(), |d| d.child(div().flex_1()))
+                            .child(button("tc-download", t!("İndir").into(), true).on_click(cx.listener(|v, _, window, cx| v.download(window, cx))))
                             .child(button("tc-cancel", t!("İptal").into(), false).on_click(cx.listener(|v, _, window, cx| {
                                 v.answer(None);
                                 close(window, cx);
-                            })))
-                            .child(button("tc-download", t!("İndir").into(), true).on_click(cx.listener(|v, _, window, cx| v.download(window, cx)))),
+                            }))),
                     ),
             )
     }
