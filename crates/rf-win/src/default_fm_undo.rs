@@ -12,10 +12,14 @@ pub const RECYCLE_BIN_CLSID: &str = r"CLSID\{645FF040-5081-101B-9F08-00AA002F954
 pub const THIS_PC_CLSID: &str = r"CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// Shell classes whose open verb points at rustyfiles with a fixed shell name. The app maps
 /// each name to its own view.
-pub const SHELL_CLASS_VERBS: [(&str, &str); 2] = [
+pub const SHELL_CLASS_VERBS: [(&str, &str); 4] = [
     (RECYCLE_BIN_CLSID, "shell:RecycleBinFolder"),
     (THIS_PC_CLSID, "shell:MyComputerFolder"),
+    (r"CLSID\{031E4825-7B94-4DC3-B131-E946B44C8DD5}", "shell:Libraries"),
+    (r"CLSID\{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "shell:NetworkPlacesFolder"),
 ];
+pub const SHELL_PATH_CLASSES: [&str; 1] = ["LibraryFolder"];
+pub const FOLDER_VERBS: [&str; 4] = [r"Directory\shell\open", r"Drive\shell\open", r"Folder\shell\open", r"Folder\shell\explore"];
 /// zip (CompressedFolder) and 7z, rar, tar, gz… (ArchiveFolder): their `open` verbs. Earlier
 /// versions pointed these at rustyfiles; no more: "Open with" then merged Windows' own handler
 /// ("File Explorer") with ours into one entry with Explorer's name. Ours are removed.
@@ -44,9 +48,20 @@ pub fn unregister_app(classes_root: &str) {
         }
     }
     let root = software_root(classes_root);
-    let _ = CURRENT_USER.remove_tree(format!(r"{root}\rustyfiles"));
+    // Another edition may still need its folder-handler backup (issue 2273).
+    let _ = CURRENT_USER.remove_tree(format!(r"{root}\rustyfiles\Capabilities"));
+    remove_empty_key(&format!(r"{root}\rustyfiles"));
     if let Ok(k) = CURRENT_USER.options().read().write().open(format!(r"{root}\RegisteredApplications")) {
         let _ = k.remove_value(APP_NAME);
+    }
+}
+
+fn remove_empty_key(path: &str) {
+    let empty = CURRENT_USER.open(path).is_ok_and(|key| {
+        key.keys().is_ok_and(|mut keys| keys.next().is_none()) && key.values().is_ok_and(|mut values| values.next().is_none())
+    });
+    if empty {
+        let _ = CURRENT_USER.remove_tree(path);
     }
 }
 
@@ -139,28 +154,37 @@ pub fn command_still_works(command: &str) -> bool {
     }
 }
 
-/// Puts back what [`take_over_folders`] replaced (nothing when it never ran).
+/// Restores the saved folder handlers, or removes our entries when the backup is missing (issue 2273).
 ///
 /// Only a handler whose program is still on the disk is put back. The other file manager is often uninstalled while ours stands in
 /// its place, and its values put back then made Windows start a program that is gone for every folder: Explorer's windows failed
 /// and the user had to edit the registry (issue 4454). With the program gone, our values go and Windows' own folder handling takes
 /// over, as when there was nothing to give back.
 pub fn give_back_folders(classes_root: &str) {
-    let Ok(backup) = CURRENT_USER.open(backup_key(classes_root)) else { return };
+    give_back_folders_matching(classes_root, &|command| command.to_lowercase().contains("rustyfiles"));
+}
+
+fn give_back_folders_matching(classes_root: &str, belongs_to: &impl Fn(&str) -> bool) {
+    let backup = CURRENT_USER.options().read().write().open(backup_key(classes_root)).ok();
     // (each class that was taken over, `Directory` and `Drive`: see `HANDLER_CLASSES`)
     for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
-        if backup.get_string(saved_name).is_err() {
+        let verb = format!(r"{class}\shell\open");
+        let current = verb_command(classes_root, &verb);
+        if !current.as_deref().is_some_and(belongs_to) {
             continue;
         }
-        let (mut default, mut open) = (backup.get_string(default_name).unwrap_or_default(), backup.get_string(open_name).unwrap_or_default());
+        let saved = backup.as_ref().filter(|key| key.get_string(saved_name).is_ok());
+        let auto_name = format!("Auto{class}");
+        let auto = saved.and_then(|key| key.get_string(&auto_name).ok());
+        if auto.as_ref().is_some_and(|command| current.as_ref() != Some(command)) {
+            continue;
+        }
+        let (mut default, mut open) = saved.map_or_else(|| (String::new(), String::new()), |key| {
+            (key.get_string(default_name).unwrap_or_default(), key.get_string(open_name).unwrap_or_default())
+        });
         if !open.is_empty() && !command_still_works(&open) {
             // (the default verb was that program's choice too: Windows' own takes over with it)
             (default, open) = (String::new(), String::new());
-        }
-        // A later choice of file manager must survive turning ours off (issue 5543).
-        let auto = if class == "Directory" { backup.get_string("AutoDirectory").ok() } else { None };
-        if auto.as_ref().is_some_and(|saved| verb_command(classes_root, r"Directory\shell\open").as_ref() != Some(saved)) {
-            continue;
         }
         if let Ok(base) = CURRENT_USER.create(classes_root) {
             if open.is_empty() {
@@ -170,40 +194,55 @@ pub fn give_back_folders(classes_root: &str) {
                 let _ = k.remove_value("DelegateExecute");
             }
             if let Ok(shell) = base.create(format!(r"{class}\shell")) {
-                if auto.is_some() && !shell.get_string("").is_ok_and(|v| v == "open") {
-                    continue;
+                // A later default verb survives automatic and explicit takeovers alike (issue 5543).
+                if shell.get_string("").is_ok_and(|v| v.eq_ignore_ascii_case("open")) {
+                    let _ = if default.is_empty() { shell.remove_value("") } else { shell.set_string("", &default) };
                 }
-                let _ = if default.is_empty() { shell.remove_value("") } else { shell.set_string("", &default) };
+            }
+        }
+        if let Some(backup) = &backup {
+            for name in [default_name, open_name, saved_name, auto_name.as_str()] {
+                let _ = backup.remove_value(name);
             }
         }
     }
-    let _ = CURRENT_USER.remove_tree(backup_key(classes_root));
+    remove_empty_key(&backup_key(classes_root));
 }
 
 /// Removes our overrides (the system defaults under HKLM take over again), and gives another program's folder handler back when we
 /// had taken its place.
 pub fn disable(classes_root: &str) -> anyhow::Result<()> {
+    disable_matching(classes_root, |command| command.to_lowercase().contains("rustyfiles"))
+}
+
+/// The Store launcher removes only its edition's commands when another copy has taken over (issue 2273).
+pub fn disable_matching(classes_root: &str, belongs_to: impl Fn(&str) -> bool) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
-    for sub in [r"Folder\shell\open", r"Folder\shell\explore", WIN_E_CLSID] {
-        // missing keys are fine
-        let _ = base.remove_tree(sub);
+    let remove_verb = |verb: &str| {
+        if verb_command(classes_root, verb).as_deref().is_some_and(&belongs_to) {
+            let _ = base.remove_tree(verb);
+        }
+    };
+    for sub in [r"Folder\shell\open".to_string(), r"Folder\shell\explore".to_string(), format!(r"{WIN_E_CLSID}\shell\opennewwindow")] {
+        remove_verb(&sub);
     }
     // Only our open verbs go. The rest of each class may hold a choice of the user.
     for (clsid, _) in SHELL_CLASS_VERBS {
-        if ours(classes_root, &format!(r"{clsid}\shell\open")) {
-            let _ = base.remove_tree(format!(r"{clsid}\shell\open"));
-        }
+        remove_verb(&format!(r"{clsid}\shell\open"));
     }
-    give_back_folders(classes_root);
-    remove_archive_verbs(classes_root);
-    unregister_app(classes_root);
+    for class in SHELL_PATH_CLASSES {
+        remove_verb(&format!(r"{class}\shell\open"));
+    }
+    give_back_folders_matching(classes_root, &belongs_to);
+    for verb in ARCHIVE_VERBS {
+        remove_verb(verb);
+    }
+    if verb_command(classes_root, &format!(r"{PROGID}\shell\open")).as_deref().is_some_and(&belongs_to) {
+        unregister_app(classes_root);
+    }
     Ok(())
 }
 
 pub fn is_enabled(classes_root: &str) -> bool {
-    CURRENT_USER
-        .open(format!(r"{classes_root}\Folder\shell\open\command"))
-        .and_then(|k| k.get_string(""))
-        .map(|v| v.to_lowercase().contains("rustyfiles"))
-        .unwrap_or(false)
+    FOLDER_VERBS.iter().any(|verb| ours(classes_root, verb)) || ours(classes_root, &format!(r"{WIN_E_CLSID}\shell\opennewwindow"))
 }
