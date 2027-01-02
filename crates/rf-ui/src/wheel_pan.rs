@@ -9,9 +9,12 @@
 //! empty space starts the auto-scroll or goes up. All of these act on the press, when nobody can tell yet whether the wheel will be
 //! held and moved. So the press is kept back here, and a release without a move hands the window the same press and release again:
 //! what is under the pointer then does what it always did.
+//!
+//! At the edge of the screen the pointer stays, and the list goes on with the hand ([`PAST_EDGE`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
@@ -21,6 +24,13 @@ use gpui::{
 
 /// The setting. Off, the window has no layer that could keep a press back.
 pub static ON: AtomicBool = AtomicBool::new(false);
+
+/// How far the hand has gone past the edges of the screen (device px), where the pointer stands still, and whether nothing more will
+/// come. Counts until it is dropped.
+pub type PastEdge = Box<dyn Fn() -> ((i32, i32), bool)>;
+
+/// Begins to count. The program hands it in; without it the list stops at the edge with the pointer.
+pub static PAST_EDGE: OnceLock<fn() -> PastEdge> = OnceLock::new();
 
 /// How far the pointer goes before the press is a move and not a click: as far as for the file list's selection box.
 const THRESHOLD: f32 = 4.;
@@ -53,11 +63,14 @@ enum Stage {
 
 struct Held {
     press: MouseDownEvent,
-    /// Where the pointer was when the list was last moved.
+    /// Where the hand was when the list was last moved: the pointer's place, and past the edge of the screen beyond it.
     last: Point<Pixels>,
     stage: Stage,
-    /// The newest move the list has not followed yet. A mouse reports many in a frame, and one step a frame is all that is seen.
+    /// The newest move.
     next: Option<MouseMoveEvent>,
+    /// The next frame will look where the hand is. A mouse reports many moves in a frame, and one step a frame is all that is seen.
+    waiting: bool,
+    past: Option<PastEdge>,
     /// The window was in front at the press: it ends when that is no longer so.
     in_front: bool,
     keys: Option<Subscription>,
@@ -65,7 +78,7 @@ struct Held {
 
 impl Held {
     fn new(press: MouseDownEvent, in_front: bool) -> Self {
-        Self { last: press.position, press, stage: Stage::Pressed, next: None, in_front, keys: None }
+        Self { last: press.position, press, stage: Stage::Pressed, next: None, waiting: false, past: None, in_front, keys: None }
     }
 
     fn still_a_click(&self, at: Point<Pixels>) -> bool {
@@ -83,9 +96,18 @@ impl Held {
         by
     }
 
+    /// Where the hand is with the pointer at `at`, and whether it may go on without a move of the pointer. Nothing is taken back when
+    /// the hand turns: the pointer leaves the edge with it, and the list goes back from where it is.
+    fn hand(&self, at: Point<Pixels>, scale: f32) -> (Point<Pixels>, bool) {
+        let Some(past) = &self.past else { return (at, false) };
+        let ((x, y), ended) = past();
+        (at + point(px(x as f32 / scale), px(y as f32 / scale)), !ended)
+    }
+
     fn end(&mut self) {
         self.stage = Stage::Ended;
         self.next = None;
+        self.past = None;
     }
 }
 
@@ -169,24 +191,44 @@ impl Hand {
         }
         if held.stage == Stage::Pressed {
             held.stage = Stage::Moving;
+            held.past = PAST_EDGE.get().map(|watch| watch());
             held.keys = Some(self.listen_to_keys(root, cx));
             cx.notify(root);
         }
         cx.stop_propagation();
-        if held.next.replace(ev.clone()).is_none() {
+        held.next = Some(ev.clone());
+        self.follow_next_frame(held, root, window);
+    }
+
+    fn follow_next_frame(&self, held: &mut Held, root: EntityId, window: &Window) {
+        if !std::mem::replace(&mut held.waiting, true) {
             let hand = self.clone();
-            window.on_next_frame(move |window, cx| hand.follow(window, cx));
+            window.on_next_frame(move |window, cx| hand.follow(root, window, cx));
         }
     }
 
     /// The list goes where the hand is. Not from inside a mouse event: the window hands out one at a time.
-    fn follow(&self, window: &mut Window, cx: &mut App) {
+    fn follow(&self, root: EntityId, window: &mut Window, cx: &mut App) {
         let (at, by, to) = {
             let mut slot = self.0.held.borrow_mut();
             let Some(held) = slot.as_mut().filter(|h| h.stage == Stage::Moving) else { return };
-            let Some(to) = held.next.take() else { return };
-            (held.press.position, held.step(to.position), to)
+            held.waiting = false;
+            if held.in_front && !window.is_window_active() {
+                // (at the edge no move would tell)
+                held.end();
+                cx.notify(root);
+                return;
+            }
+            let Some(to) = held.next.clone() else { return };
+            let (hand, goes_on) = held.hand(to.position, window.scale_factor());
+            if goes_on {
+                self.follow_next_frame(held, root, window);
+            }
+            (held.press.position, held.step(hand), to)
         };
+        if by == Point::default() {
+            return;
+        }
         Self::scroll(at, by, to, window, cx);
     }
 
@@ -219,7 +261,7 @@ impl Hand {
                 Self::pass(false, [PlatformInput::MouseDown(held.press), PlatformInput::MouseUp(release)], window, cx);
             }),
             Stage::Moving => window.defer(cx, move |window, cx| {
-                let by = held.step(release.position);
+                let by = held.step(held.hand(release.position, window.scale_factor()).0);
                 let to = MouseMoveEvent { position: release.position, pressed_button: None, modifiers: release.modifiers };
                 Self::scroll(held.press.position, by, to, window, cx);
             }),
@@ -285,6 +327,8 @@ mod tests {
     // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
     use super::{Hand, Held, ON, Stage, needed};
     use gpui::{MouseButton, MouseDownEvent, Pixels, Point, point, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::atomic::Ordering;
 
     fn at(x: f32, y: f32) -> Point<Pixels> {
@@ -331,6 +375,31 @@ mod tests {
         assert_eq!(steps, [0., 0., 0., 1., 0., 0., 0., 1.]);
         let back: f32 = (1..=8).map(|i| f32::from(held.step(at(2. - i as f32 * 0.25, 0.)).x)).sum();
         assert_eq!(back, -2., "and the same way back");
+    }
+
+    #[test]
+    fn past_the_edge_the_list_goes_on_with_the_hand() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let mut held = pressed_at(100., 10.);
+            held.stage = Stage::Moving;
+            let way = Rc::new(Cell::new(((0, 0), false)));
+            held.past = Some(Box::new({
+                let way = way.clone();
+                move || way.get()
+            }));
+            let to = |held: &mut Held, y: f32, past: i32, ended: bool| {
+                way.set(((0, past), ended));
+                let (hand, goes_on) = held.hand(at(100., y), scale);
+                assert_eq!(goes_on, !ended);
+                f32::from(held.step(hand).y) * scale
+            };
+            assert_eq!(to(&mut held, 0., 0, false), -10. * scale, "to the edge with the pointer");
+            assert_eq!(to(&mut held, 0., -300, false), -300.);
+            assert_eq!(to(&mut held, 0., -300, false), 0., "the hand rests");
+            assert_eq!(to(&mut held, 0., -4000, false), -3700.);
+            assert_eq!(to(&mut held, 5., -4000, false), 5. * scale, "back with the pointer at once");
+            assert_eq!(to(&mut held, 5., -4000, true), 0.);
+        }
     }
 
     /// Off, there is nothing in the window that could keep a press back.

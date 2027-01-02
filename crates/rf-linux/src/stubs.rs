@@ -1532,6 +1532,15 @@ pub mod sysparams {
     pub fn put_pointer_in(_hwnd: isize, _x: i32, _y: i32) -> bool { false }
 }
 
+pub mod past_edge {
+    pub struct PastEdge;
+    impl PastEdge {
+        pub fn watch() -> Self { Self }
+        pub fn way(&self) -> (i32, i32) { (0, 0) }
+        pub fn ended(&self) -> bool { true }
+    }
+}
+
 pub mod sysstatus {}
 pub mod taskbar_autohide {
     pub const NOTE_FILE: &str = "taskbar-autohide-before";

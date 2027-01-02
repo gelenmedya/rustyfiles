@@ -108,6 +108,14 @@ impl SettingsExt for Settings {
         // (not in the Dock: nothing to move there, and its middle clicks act on the press)
         let hand = self.middle_drag_scroll && !crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
         rf_ui::wheel_pan::ON.store(hand, Ordering::Relaxed);
+        rf_ui::wheel_pan::PAST_EDGE.get_or_init(|| || {
+            let past = rf_win::past_edge::PastEdge::watch();
+            // (`ended` first: a way that grows in between is then seen in the next frame)
+            Box::new(move || {
+                let ended = past.ended();
+                (past.way(), ended)
+            })
+        });
         WINDOWS_FILE_EXPLORER_THEME.store(self.windows_file_explorer_theme, Ordering::Relaxed);
         SHORTCUT_ARROWS_HIDDEN.store(self.hide_shortcut_arrows, Ordering::Relaxed);
         SHORT_SHORTCUT_NAMES.store(self.short_shortcut_names, Ordering::Relaxed);

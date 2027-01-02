@@ -62,6 +62,7 @@ pub mod fileops;
 pub mod foldersize;
 pub mod everything;
 pub mod sysparams;
+pub mod past_edge;
 pub mod overlays;
 pub mod press_activate;
 pub mod syncroots;
