@@ -15,7 +15,7 @@ use rf_ui::{Icon, IconName as L, h_flex};
 #[path = "filter_panel.rs"]
 mod filter_panel;
 
-use super::Workspace;
+use super::{Tab, Workspace};
 use crate::fluent_menu::{Item, Menu, MenuIcon};
 use crate::icons::{Category, KNOWN_EXTS, category_for_ext};
 use crate::t;
@@ -261,7 +261,7 @@ impl Workspace {
 
     /// The strip closed: every tab shows all its files again.
     pub(super) fn clear_choices(&mut self, cx: &mut Context<Self>) {
-        let views: Vec<_> = self.tabs.iter().flat_map(|t| [Some(t.left.clone()), t.right.clone()]).flatten().collect();
+        let views: Vec<_> = self.tabs.iter().flat_map(Tab::views).cloned().collect();
         for view in views {
             view.update(cx, |v, cx| v.clear_choices(cx));
         }

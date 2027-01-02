@@ -3721,6 +3721,27 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.dual_pane_own_toolbar = v,
         ),
     ));
+    v.push(card(
+        p,
+        L::Columns2,
+        t!("Çift bölmede sekmeler"),
+        Some(t!("Sekmeler: bir sekme iki klasörü birlikte tutar ya da her bölmenin üstünde kendi sekmeleri durur; yeni sekme, kapatma ve sekme kısayolları o zaman bulunduğunuz bölmede çalışır.")),
+        dropdown(
+            "dual-tabs",
+            p,
+            s.dual_pane_own_tabs,
+            vec![(false, t!("İki bölme için ortak").into()), (true, t!("Her bölmenin kendi sekmeleri").into())],
+            |s, v| s.dual_pane_own_tabs = v,
+        ),
+    ));
+    let place = card(
+        p,
+        L::Columns2,
+        t!("Bölme sekmelerinin yeri"),
+        Some(t!("Her bölmenin kendi sekmeleri üstte ya da bölmenin listesinin altında durur.")),
+        dropdown("dual-tabs-place", p, s.dual_pane_tabs_bottom, vec![(false, t!("Üstte").into()), (true, t!("Altta").into())], |s, v| s.dual_pane_tabs_bottom = v),
+    );
+    v.push(if s.dual_pane_own_tabs { place } else { inert_with_line(p, 50., t!("Her bölmenin kendi sekmeleri varken kullanılır."), place) });
     // The own address bar of each pane stands where these two draw their line: with it on they do nothing, and say so.
     let own_bar = |row: AnyElement| {
         if s.dual_pane_own_address {

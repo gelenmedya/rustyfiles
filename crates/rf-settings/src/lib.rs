@@ -228,6 +228,9 @@ pub struct NamedSession {
     pub active: usize,
     /// Which of the tabs were pinned or had a name of their own (see [`SessionTabMark`]).
     pub marks: Vec<SessionTabMark>,
+    /// The tabs behind the panes of the split ones (see [`SessionPaneTabs`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pane_tabs: Vec<SessionPaneTabs>,
 }
 
 /// A tab of the saved session that is pinned or has a name of its own. Kept apart from `session_tabs` (a list of places) so a settings
@@ -277,6 +280,28 @@ pub struct SessionPane {
     pub location: String,
     /// It was the pane with the focus (the toolbar, the sidebar and the status bar acted on it).
     pub active: bool,
+}
+
+/// The tabs a pane had behind the one it showed (Settings → `dual_pane_own_tabs`). Kept apart from `session_tabs` and `session_panes`,
+/// which name the shown folders as they always did, so a program from before panes had tabs still opens the rest of the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionPaneTabs {
+    /// The tab the pane belongs to: an index into `session_tabs`.
+    pub tab: usize,
+    /// It is the second pane.
+    pub second: bool,
+    /// The place of the shown tab among them.
+    pub at: usize,
+    /// Where they were, written the way a tab of `session_tabs` is, without the shown one.
+    pub places: Vec<String>,
+    /// When each was last in front, as `session_tab_used`.
+    pub used: Vec<u64>,
+    /// The second pane's shown tab is pinned or has a name (the first pane's is in `session_tab_marks`).
+    pub pinned: bool,
+    pub name: String,
+    /// Which of `places` were pinned or had a name.
+    pub marks: Vec<SessionTabMark>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1552,6 +1577,9 @@ pub struct Settings {
     /// When each of `session_tabs` was last in front, in seconds since 1970, so that a restart does not start
     /// `close_unused_tabs_hours` over (issue 4045). Empty while that is off.
     pub session_tab_used: Vec<u64>,
+    /// The tabs behind the panes of the last session's split tabs (see [`SessionPaneTabs`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_pane_tabs: Vec<SessionPaneTabs>,
     /// Sessions saved by name (the tab strip's menu: "Save session…", "Open session").
     pub saved_sessions: Vec<NamedSession>,
     /// User pins. `None` = the default known folders.
@@ -1821,6 +1849,10 @@ pub struct Settings {
     /// A split tab has no shared command bar: each pane has one over its list that works on that pane, so Copy in one and Paste in the
     /// other need no click between them (issue 909, discussion 7178). Off.
     pub dual_pane_own_toolbar: bool,
+    /// Each pane of a split tab has tabs of its own, in a strip over it (discussion 5550). Off: a tab holds the two folders.
+    pub dual_pane_own_tabs: bool,
+    /// Those strips stand under the panes' lists instead of over them (discussion 5550). Off, and nothing without the setting above.
+    pub dual_pane_tabs_bottom: bool,
     /// The share of the tab the first pane takes (the left one, or the upper one when stacked): the divider between the two panes is
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
@@ -3307,6 +3339,7 @@ impl Default for Settings {
             session_panes: Vec::new(),
             session_tab_marks: Vec::new(),
             session_tab_used: Vec::new(),
+            session_pane_tabs: Vec::new(),
             session_active: 0,
             saved_sessions: Vec::new(),
             pinned: None,
@@ -3415,6 +3448,8 @@ impl Default for Settings {
             dual_pane_status: false,
             dual_pane_own_address: false,
             dual_pane_own_toolbar: false,
+            dual_pane_own_tabs: false,
+            dual_pane_tabs_bottom: false,
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             convert_defaults: Default::default(),

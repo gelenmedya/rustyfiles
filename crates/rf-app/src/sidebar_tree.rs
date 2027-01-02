@@ -313,7 +313,8 @@ pub(super) enum TabTree {
     New,
     /// The sidebar's trees are this tab's now.
     Shown,
-    Kept(Box<KeptTrees>),
+    /// (shared: the tabs of a pane are copied at every frame, and two panes can have left the same trees)
+    Kept(Rc<KeptTrees>),
 }
 
 /// Where a scroll area `most` pixels longer than its view ends up when it is sent to `y` (offsets run from 0 down).
@@ -1807,17 +1808,27 @@ impl KeptTrees {
 }
 
 impl TabTree {
+    /// The sidebar's trees are about to be another tab's: those they were keep them as they are now. More than one when a split tab has
+    /// just got tabs of its own in its panes, and none when the tab that was in front has been closed.
+    fn leave_front<'a>(trees: impl Iterator<Item = &'a mut TabTree>, keep: impl FnOnce() -> KeptTrees) {
+        let shown: Vec<_> = trees.filter(|t| matches!(t, TabTree::Shown)).collect();
+        if !shown.is_empty() {
+            let kept = Rc::new(keep());
+            shown.into_iter().for_each(|t| *t = TabTree::Kept(kept.clone()));
+        }
+    }
+
     /// See `NavTree::collapse_under`: a tab that is not in front must not open these folders again when it comes back.
     pub(super) fn release_paths(&mut self, paths: &[PathBuf]) {
         if let TabTree::Kept(k) = self {
-            k.each(|open| open.close_under(paths));
+            Rc::make_mut(k).each(|open| open.close_under(paths));
         }
     }
 
     /// See `NavTree::collapse_drive`.
     pub(super) fn release_drive(&mut self, letter: char) {
         if let TabTree::Kept(k) = self {
-            k.each(|open| open.close_drive(letter));
+            Rc::make_mut(k).each(|open| open.close_drive(letter));
         }
     }
 }
@@ -1837,26 +1848,28 @@ impl Workspace {
             // switched on, the tree that is there is the front tab's; switched off, it stays for all of them
             self.side_tree.scroll_back = None;
             for (ix, tab) in self.tabs.iter_mut().enumerate() {
-                tab.tree = if on && ix == self.active { TabTree::Shown } else { TabTree::New };
+                tab.trees_mut().for_each(|t| *t = TabTree::New);
+                if on && ix == self.active {
+                    *tab.front_tree() = TabTree::Shown;
+                }
             }
             return;
         }
         if !on {
             return;
         }
-        if matches!(self.tabs[self.active].tree, TabTree::Shown) {
+        // (two can have them: a split tab had one tree until its panes got tabs of their own. Each goes on with a copy, below)
+        let shown = self.tabs.iter_mut().flat_map(super::Tab::trees_mut).filter(|t| matches!(t, TabTree::Shown)).count();
+        if shown == 1 && matches!(self.tabs[self.active].front_tree(), TabTree::Shown) {
             if self.sidebar_rail {
                 self.side_tree.scroll_back = None;
             }
             self.side_tree.scroll_on(cx);
             return;
         }
-        // (none when the tab that was in front has been closed)
-        if let Some(ix) = self.tabs.iter().position(|t| matches!(t.tree, TabTree::Shown)) {
-            self.tabs[ix].tree = TabTree::Kept(Box::new(self.side_tree.keep(self.sidebar_rail, cx)));
-        }
-        let (kept, new) = match std::mem::replace(&mut self.tabs[self.active].tree, TabTree::Shown) {
-            TabTree::Kept(k) => (*k, false),
+        TabTree::leave_front(self.tabs.iter_mut().flat_map(super::Tab::trees_mut), || self.side_tree.keep(self.sidebar_rail, cx));
+        let (kept, new) = match std::mem::replace(self.tabs[self.active].front_tree(), TabTree::Shown) {
+            TabTree::Kept(k) => (Rc::unwrap_or_clone(k), false),
             TabTree::New | TabTree::Shown => (KeptTrees::default(), true),
         };
         self.side_tree.bring_back(kept, self.sidebar_rail, cx);
@@ -2400,6 +2413,22 @@ mod tests {
         assert!(!scroll_to_top_for_home(true, true, true), "Home stays open: the user's scrolling is left alone");
         assert!(!scroll_to_top_for_home(false, false, true), "another folder or place: the follow step decides");
         assert!(!scroll_to_top_for_home(false, true, false), "with the follow setting off the sidebar is never moved");
+    }
+
+    /// Two panes that had one tree until now each go on with it, and only what was in front is kept.
+    #[test]
+    fn every_tab_the_trees_were_of_keeps_them() {
+        use super::{KeptTrees, TabTree};
+        let kept = || KeptTrees { clicked: Some("c:".into()), ..Default::default() };
+        let mut tabs = [TabTree::Shown, TabTree::New, TabTree::Shown, TabTree::Kept(Default::default())];
+        TabTree::leave_front(tabs.iter_mut(), kept);
+        let clicked = |t: &TabTree| match t {
+            TabTree::Kept(k) => k.clicked.clone(),
+            _ => None,
+        };
+        assert_eq!(tabs.each_ref().map(clicked), [Some("c:".to_string()), None, Some("c:".to_string()), None]);
+        assert!(matches!(tabs[1], TabTree::New));
+        TabTree::leave_front(tabs.iter_mut(), || panic!("no tab had the trees, nothing to keep"));
     }
 
     /// Discussion 8743: a tab's place in the sidebar is out of reach while its folders are still being listed.

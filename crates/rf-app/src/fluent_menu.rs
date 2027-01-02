@@ -586,6 +586,12 @@ pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -
     show_ex(menu, pos, None, false, false, None, 0., false, None, window, cx)
 }
 
+/// The height a menu of these rows opens at with [`show`], for one that is to stand over what it was opened from.
+pub fn height_of(items: &[Item], window: &Window, cx: &App) -> f32 {
+    let surface = theme::popup(cx, Palette::for_window(window).liquid, false);
+    popup_height(&without_stray_separators(items.to_vec()), false, false, &liquid::metrics(surface.glass()), surface == Popup::Card && !in_window_menus())
+}
+
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;

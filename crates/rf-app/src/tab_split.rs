@@ -154,7 +154,11 @@ pub(super) fn landing_slot(title: SharedString, narrow: bool, p: &Palette) -> Di
 impl Workspace {
     /// A tab dragged over the folder: finds the edge it is over, so that the half it would take is shown.
     pub(super) fn tab_split_over(&mut self, ev: &DragMoveEvent<TabDrag>, cx: &mut Context<Self>) {
-        let ix = ev.drag(cx).ix;
+        let &TabDrag { ix, pane, .. } = ev.drag(cx);
+        // (a pane's own tab is moved in its strip or out of the window)
+        if pane.is_some() {
+            return;
+        }
         let (at, b) = (ev.event.position, ev.bounds);
         // (the window the drag began in hears every move, also over another window that lies on top of it)
         let here = b.contains(&at) && !over_other_window(cx);
@@ -235,6 +239,15 @@ impl Workspace {
     /// side, which goes on as a tab of its own right after this one, with its history and selection: nothing that was open is closed.
     fn add_pane(&mut self, view: Entity<FolderView>, to: TabSplit, window: &mut Window, cx: &mut Context<Self>) {
         let TabSplit { partner, first } = to;
+        // (a pane that has tabs of its own gets one more, nothing has to leave it)
+        if cx.global::<crate::settings::Settings>().dual_pane_own_tabs && self.tabs[partner].right.is_some() {
+            view.update(cx, |v, _| v.leave_split());
+            self.activate(partner, window, cx);
+            return self.in_strip(Some(!first), window, cx, |ws, window, cx| {
+                ws.tabs.push(Tab::new(view));
+                ws.activate(ws.tabs.len() - 1, window, cx);
+            });
+        }
         let tab = &mut self.tabs[partner];
         let second = tab.right.take();
         let (stays, leaves) = match second {
@@ -244,7 +257,7 @@ impl Workspace {
         (tab.left, tab.right) = if first { (view, Some(stays)) } else { (stays, Some(view)) };
         tab.right_active = !first;
         // (a comparison of the two panes ends with the pair)
-        for v in [Some(&tab.left), tab.right.as_ref()].into_iter().flatten() {
+        for v in tab.panes() {
             v.update(cx, |v, _| {
                 v.leave_split();
                 v.dual = true;
@@ -257,6 +270,7 @@ impl Workspace {
         }
         self.tab_scrolled_to = None;
         self.activate(partner, window, cx);
+        self.fold_into_pane(partner, cx);
         cx.notify();
     }
 
