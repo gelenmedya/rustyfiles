@@ -332,10 +332,14 @@ pub struct MiddleIsland {
     ghost: Option<rf_win::dock::ghost::Ghost>,
     /// The apps (keys) that have a window asking for attention: their icon carries a dot (`rf_win::dock::attention`).
     wanting: Vec<String>,
+    /// `wanting` as a set, remade only when it changes: the draw asks per item, per frame.
+    wanting_set: std::collections::HashSet<String>,
     /// `iconwatch::generation` of each lone window when its app's icon was last asked for.
     icon_seen: std::collections::HashMap<isize, u64>,
     /// The apps with a badge on one of their windows (`rf_win::dock::badges`), each with its pictures.
     badges: Vec<BadgePics>,
+    /// Where each badge stands in `badges`, by app key, remade when the badges are taken anew.
+    badge_at: std::collections::HashMap<String, usize>,
     /// With the pinned apps that are not running in the left island (`Settings::dock_pins_left`): those apps, with their icon's key and
     /// sources. This dock's middle island holds them and loads their pictures; its left island draws them (`left.rs`).
     left_pins: Vec<(rf_win::dock::DockApp, String, Vec<IconSource>)>,
@@ -452,8 +456,10 @@ impl MiddleIsland {
             leave_watch: None,
             ghost: None,
             wanting: Vec::new(),
+            wanting_set: std::collections::HashSet::new(),
             icon_seen: std::collections::HashMap::new(),
             badges: Vec::new(),
+            badge_at: std::collections::HashMap::new(),
             left_pins: Vec::new(),
         };
         // (the app menu tells it when the dock's own pin list changed)
@@ -641,6 +647,9 @@ impl MiddleIsland {
             let before = wanting_feel_keys(&self.items, &self.wanting);
             let after = wanting_feel_keys(&items, &wanting);
             self.feedback.attention(&before, &after, self.now_ms(), bounce);
+        }
+        if attention_changed {
+            self.wanting_set = wanting.iter().cloned().collect();
         }
         self.wanting = wanting;
         let badges_changed = self.take_badges(&items, cx);
@@ -1175,6 +1184,25 @@ impl MiddleIsland {
 
     /// The icon of item `ix` for a picture `logical_px` wide in a window at the monitor's scale (the preview and the menu draw it at
     /// their own sizes), if it has been loaded: the kept picture nearest above that size, so it is not reduced by much.
+    /// Whether the app's icon carries the attention dot. A short list is scanned as it is;
+    /// hashing a key costs more than scanning a few.
+    fn wants(&self, key: &str) -> bool {
+        if self.wanting.len() <= 8 {
+            self.wanting.iter().any(|k| k == key)
+        } else {
+            self.wanting_set.contains(key)
+        }
+    }
+
+    /// The app's badge pictures, if it has a badge.
+    fn badge(&self, key: &str) -> Option<&BadgePics> {
+        if self.badges.len() <= 8 {
+            self.badges.iter().find(|p| p.key == key)
+        } else {
+            self.badge_at.get(key).and_then(|i| self.badges.get(*i))
+        }
+    }
+
     /// Reads the badges of the apps' windows and makes a picture of each new one; `true` when a badge came, changed or went. The
     /// pictures no longer drawn go back to the toolkit after this update (as the tray strip's do).
     fn take_badges(&mut self, items: &[DockItem], cx: &mut Context<Self>) -> bool {
@@ -1189,6 +1217,7 @@ impl MiddleIsland {
         }
         let same = next.len() == self.badges.len() && next.iter().zip(&self.badges).all(|(n, o)| n.key == o.key && n.generation == o.generation);
         let old = std::mem::replace(&mut self.badges, next);
+        self.badge_at = self.badges.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
         let retired: Vec<_> = old
             .into_iter()
             .flat_map(|p| p.images)
@@ -2612,9 +2641,9 @@ impl Render for MiddleIsland {
                             .child(plan::initial(&item_name(item)))
                             .into_any_element(),
                     };
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let wants = matches!(item, DockItem::App(a) if self.wants(&a.key));
                     let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
+                        DockItem::App(a) => self.badge(&a.key).and_then(|p| {
                             let (k, side) = rf_win::dock::badges::drawn(p.src, icon_side * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
                         }),
@@ -2787,13 +2816,13 @@ impl Render for MiddleIsland {
                     // with the icon under the pointer; on the resting box they stayed behind while the icon rose over them.
                     let posed = w + 2.0 * grow * w;
                     // an app whose window asks for attention (Discord on a message): a dot at the icon's bottom right, inside its box
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let wants = matches!(item, DockItem::App(a) if self.wants(&a.key));
                     let dot = wants.then(|| (w * 0.26).clamp(7.0, 14.0) * posed / w);
                     // the badge the app put on its taskbar button (a chat's unread count), at the icon's top right: the outer side of the
                     // icon on a dock at the bottom and on one at the right, as macOS draws it (issue 3215). The attention dot took the
                     // bottom right in its place, so an app with both (Discord with an unread count, flashing) shows both
                     let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
+                        DockItem::App(a) => self.badge(&a.key).and_then(|p| {
                             let (k, side) = rf_win::dock::badges::drawn(p.src, posed * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
                         }),
