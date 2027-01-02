@@ -299,7 +299,7 @@ impl LookWindow {
                 window.focus(&this.focus, cx);
                 return;
             }
-            if !this.pinned && cx.global::<LookSettings>().look_close_on_lost_focus {
+            if !this.pinned && cx.global::<LookSettings>().look_close_on_lost_focus && !super::app::save_dialog_open(cx) {
                 window.remove_window();
                 return;
             }
@@ -356,7 +356,7 @@ impl LookWindow {
                             opener,
                             this.was_active,
                             this.pinned,
-                            cx.global::<LookSettings>().look_close_on_lost_focus,
+                            cx.global::<LookSettings>().look_close_on_lost_focus && !super::app::save_dialog_open(cx),
                         )
                     });
                     match step {

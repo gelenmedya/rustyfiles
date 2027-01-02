@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog,
-    IFileSaveDialog, SIGDN_FILESYSPATH,
+    IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -23,8 +24,76 @@ pub enum Pick<'a> {
     Save { filters: &'a [(&'a str, &'a str)], default_name: &'a str },
 }
 
+/// Result of [`pick_save_async`]: the chosen file path and the 0-based index of the selected file type filter.
+pub struct SavedPath {
+    pub path: PathBuf,
+    pub filter: Option<usize>,
+}
+
+/// Converts the 1-based index returned by `IFileDialog::GetFileTypeIndex` into a 0-based index into `filters`.
+fn filter_index(raw: u32, count: usize) -> Option<usize> {
+    raw.checked_sub(1).map(|i| i as usize).filter(|&i| i < count)
+}
+
+/// Normalizes a folder path before handing it to `SHCreateItemFromParsingName`, which rejects `\\?\` prefixes
+/// and forward slashes.
+fn normalize_folder_path(dir: &Path) -> PathBuf {
+    let raw = dir.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    PathBuf::from(stripped.replace('/', r"\"))
+}
+
+fn save_folder_wide(dir: &Path) -> Option<Vec<u16>> {
+    let normalized = normalize_folder_path(dir);
+    let openable = crate::wide::openable_path(&normalized).ok()?;
+    Some(wide(&openable))
+}
+
+struct OleGuard(bool);
+
+impl Drop for OleGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { OleUninitialize() };
+        }
+    }
+}
+
 /// Shows the dialog; `None` when cancelled.
 pub fn pick(owner: HWND, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
+    pick_inner(owner, title, None, kind).map(|(path, _)| path)
+}
+
+/// Shows a Save dialog on its own short-lived STA thread so a modal dialog never blocks the shared shell
+/// STA thread or trips its stuck-thread watchdog. Pass the caller's HWND as `owner` (`0` for none).
+pub fn pick_save_async(
+    owner: isize,
+    title: String,
+    dir: Option<PathBuf>,
+    filters: Vec<(String, &'static str)>,
+    default_name: String,
+    done: impl FnOnce(Option<SavedPath>) + Send + 'static,
+) {
+    let run = move || {
+        let _ole = OleGuard(unsafe { OleInitialize(None) }.is_ok());
+        let refs: Vec<(&str, &str)> = filters.iter().map(|(l, p)| (l.as_str(), *p)).collect();
+        let owner = HWND(owner as *mut _);
+        let result = pick_inner(owner, &title, dir.as_deref(), Pick::Save { filters: &refs, default_name: &default_name })
+            .map(|(path, filter)| SavedPath { path, filter });
+        done(result);
+    };
+    if let Err(e) = std::thread::Builder::new().name("rf-save-dialog".into()).spawn(run) {
+        log::warn!("pick_save_async: could not start dialog thread: {e}");
+    }
+}
+
+fn pick_inner(owner: HWND, title: &str, dir: Option<&Path>, kind: Pick<'_>) -> Option<(PathBuf, Option<usize>)> {
     unsafe {
         let dialog: IFileDialog = match kind {
             Pick::Save { .. } => CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?,
@@ -48,6 +117,12 @@ pub fn pick(owner: HWND, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
         if !specs.is_empty() {
             let _ = dialog.SetFileTypes(&specs);
         }
+        if let Some(dir) = dir.filter(|d| !d.as_os_str().is_empty())
+            && let Some(w) = save_folder_wide(dir)
+            && let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None)
+        {
+            let _ = dialog.SetFolder(&folder);
+        }
         match &kind {
             Pick::Folder => opts |= FOS_PICKFOLDERS,
             Pick::Save { default_name, filters } => {
@@ -65,12 +140,16 @@ pub fn pick(owner: HWND, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
         let _ = dialog.SetOptions(opts);
         let t = wide(title);
         let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
-        dialog.Show(Some(owner)).ok()?;
+        dialog.Show((!owner.0.is_null()).then_some(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
-        s.map(PathBuf::from)
+        let filter = match &kind {
+            Pick::Save { filters, .. } if !filters.is_empty() => dialog.GetFileTypeIndex().ok().and_then(|i| filter_index(i, filters.len())),
+            _ => None,
+        };
+        s.map(|s| (PathBuf::from(s), filter))
     }
 }
 
@@ -241,5 +320,21 @@ mod tests {
         assert!(!starts_exe(r#""D:\portable\rustyfiles.exe" --background"#, me), "another copy of the app");
         assert!(!starts_exe("", me), "the switch is off");
         assert!(!starts_exe(r"C:\Users\a b\AppData\Local\rustyfiles\current\rustyfiles.exe", me));
+    }
+
+    #[test]
+    fn file_type_index_maps_one_based_values_within_bounds() {
+        assert_eq!(filter_index(0, 3), None, "zero means no filter was reported");
+        assert_eq!(filter_index(1, 3), Some(0), "first filter maps to index zero");
+        assert_eq!(filter_index(3, 3), Some(2), "last filter stays in bounds");
+        assert_eq!(filter_index(4, 3), None, "out-of-range filter index is ignored");
+        assert_eq!(filter_index(1, 0), None, "empty filter list never matches");
+    }
+
+    #[test]
+    fn normalize_folder_path_strips_verbatim_prefixes_and_slashes() {
+        assert_eq!(normalize_folder_path(Path::new(r"\\?\C:\Photos\Trips")), PathBuf::from(r"C:\Photos\Trips"));
+        assert_eq!(normalize_folder_path(Path::new(r"\\?\UNC\nas\photos")), PathBuf::from(r"\\nas\photos"));
+        assert_eq!(normalize_folder_path(Path::new("C:/Photos/Trips")), PathBuf::from(r"C:\Photos\Trips"));
     }
 }
