@@ -147,13 +147,13 @@ impl LookManager {
     }
 
     /// `other`: a second file, compared with `path` (see [`LookManager::compare`]).
-    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
+    fn open(path: PathBuf, opts: ShowOpts, other: Option<window::CompareOther>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
         let work = rect(rf_win::look::win::work_area_at_cursor());
         // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
         let slow = other.is_none() && viewer::opens_slowly(&path);
         let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
-            Some(o) => viewers::compare::open(&path, o, cx),
+            Some(o) => viewers::compare::open(&path, &o.path, o.session, cx),
             None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
             None => window::prepare_viewer(&path, cx),
         };
@@ -189,8 +189,7 @@ impl LookManager {
                 rf_win::look::win::set_topmost(hwnd, true);
             }
             cx.new(|cx| {
-                let mut w = LookWindow::new(path, topmost, viewer, prepared, window, cx);
-                w.other = other;
+                let w = LookWindow::new(path, other, topmost, viewer, prepared, window, cx);
                 w
             })
         }) {
@@ -224,27 +223,33 @@ impl LookManager {
 
     /// Space on a two-file comparison: close when that same pair is already visible on screen,
     /// otherwise open or switch the preview to compare them (and raise it if covered or minimized).
-    pub fn toggle_compare(left: PathBuf, right: PathBuf, cx: &mut App) {
+    pub fn toggle_compare(left: PathBuf, right: PathBuf, session: Option<u64>, cx: &mut App) {
         let (left, right) = (native(left), native(right));
-        let same_pair = Self::with_active(cx, |v, _, _| v.path == left && v.other.as_ref() == Some(&right)).unwrap_or(false);
+        let same_pair = Self::with_active(cx, |v, _, _| v.path == left && v.other.as_ref().is_some_and(|other| other.path == right)).unwrap_or(false);
         match compare_toggle_action(Self::toggle_action_for(cx), same_pair) {
             ToggleAction::Close => Self::close(cx),
             ToggleAction::Open | ToggleAction::Raise => {
                 system::app_source(cx);
-                Self::compare(left, right, cx);
+                Self::compare(left, right, session, cx);
             }
         }
     }
 
     /// Two files side by side (Space on two selected files in rustyfiles): in the open window,
     /// else in a new one.
-    pub fn compare(left: PathBuf, right: PathBuf, cx: &mut App) {
+    pub fn compare(left: PathBuf, right: PathBuf, session: Option<u64>, cx: &mut App) {
         trace::start();
         let (left, right) = (native(left), native(right));
+        let other = window::CompareOther {
+            path: right,
+            session,
+            #[cfg(windows)]
+            _session_event: session.and_then(|id| ipc::photo_event::create(id, None)).map(std::sync::Arc::new),
+        };
         let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
         if Self::with_active(cx, |v, w, cx| {
-            if v.path != left || v.other.as_ref() != Some(&right) {
-                v.set_pair(left.clone(), right.clone(), w, cx);
+            if v.path != left || !v.other.as_ref().is_some_and(|current| current.path == other.path) {
+                v.set_pair(left.clone(), other.clone(), w, cx);
             }
             if focus_on_open {
                 w.activate_window();
@@ -260,7 +265,7 @@ impl LookManager {
         {
             return;
         }
-        Self::open(left, ShowOpts::default(), Some(right), cx);
+        Self::open(left, ShowOpts::default(), Some(other), cx);
     }
 
     pub fn close(cx: &mut App) {

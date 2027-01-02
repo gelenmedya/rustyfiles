@@ -190,7 +190,14 @@ fn handle(msg: Msg, cx: &mut App) {
         }
         Msg::Compare(a, b) => {
             // (the type filter is not asked: two files were chosen to be compared, whatever they are)
-            LookManager::toggle_compare(a, b, cx);
+            LookManager::toggle_compare(a, b, None, cx);
+        }
+        Msg::ComparePhotos(reference, candidate, session) => {
+            LookManager::toggle_compare(reference, candidate, Some(session), cx);
+        }
+        Msg::PhotoCandidate(session, request, candidate) => {
+            let candidate = candidate.map(|(path, revision, event)| (super::native(path), revision, event));
+            super::viewers::compare::receive_candidate(session, request, candidate, cx);
         }
         Msg::Close => LookManager::close(cx),
         Msg::AfterDelete(Some(p)) if super::system::allowed(&p, cx) => LookManager::show_after_delete(p, cx),

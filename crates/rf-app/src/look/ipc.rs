@@ -1,6 +1,6 @@
 //! rustyfiles ↔ DirectLook iletileri (tek örnek borusu üzerinden, satır başına bir ileti).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -25,6 +25,86 @@ const TO_APP_PREFIX: &str = "\u{1}directlook:";
 /// Between the two paths of [`Msg::Compare`].
 const PAIR: char = '\u{1F}';
 
+pub(crate) type PhotoSequenceRevision = (u64, u64);
+pub(crate) type PhotoRevisionEvent = (u64, u64);
+
+#[cfg(windows)]
+pub(crate) mod photo_event {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject};
+    use windows::core::PCWSTR;
+
+    fn name(session: u64, request: Option<u64>) -> Vec<u16> {
+        let name = match request {
+            Some(request) => format!("Local\\RustyFiles.Look.PhotoRevision.{session:x}.{request:x}"),
+            None => format!("Local\\RustyFiles.Look.PhotoSession.{session:x}"),
+        };
+        name.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub(crate) fn create(session: u64, request: Option<u64>) -> Option<OwnedHandle> {
+        let name = name(session, request);
+        // SAFETY: The string is NUL-terminated and a successful call returns an owned handle.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            let event = CreateEventW(None, true, false, PCWSTR(name.as_ptr())).ok()?;
+            let new = GetLastError() != ERROR_ALREADY_EXISTS;
+            let handle = OwnedHandle::from_raw_handle(event.0);
+            new.then_some(handle)
+        }
+    }
+
+    pub(crate) fn open(session: u64, request: Option<u64>) -> Option<OwnedHandle> {
+        let name = name(session, request);
+        // SAFETY: The string is NUL-terminated and a successful call returns an owned handle.
+        unsafe {
+            let event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())).ok()?;
+            Some(OwnedHandle::from_raw_handle(event.0))
+        }
+    }
+
+    pub(crate) fn current(handle: &OwnedHandle) -> bool {
+        // SAFETY: The handle remains live for the call. A zero timeout does not block the UI.
+        unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) == WAIT_TIMEOUT }
+    }
+
+    pub(crate) struct Revision(pub(crate) super::PhotoRevisionEvent, pub(crate) OwnedHandle);
+
+    impl Drop for Revision {
+        fn drop(&mut self) {
+            // SAFETY: This side owns the event's signalling handle until the end of Drop.
+            let _ = unsafe { SetEvent(HANDLE(self.1.as_raw_handle())) };
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn listener_sees_revision_invalidated_after_reply() {
+        let session = u64::from(std::process::id());
+        let id = (session, 0);
+        let source = Revision(id, create(session, Some(0)).unwrap());
+        let listener = open(session, Some(0)).unwrap();
+        assert!(current(&listener));
+        drop(source);
+        assert!(!current(&listener));
+    }
+}
+
+/// A decoded candidate still belongs to the order in which it was requested.
+pub(crate) fn candidate_is_current(revision: PhotoSequenceRevision, current: Option<PhotoSequenceRevision>) -> bool {
+    current == Some(revision)
+}
+
+/// A pending or failed candidate is a stepping cursor only while it still belongs to the same order.
+pub(crate) fn photo_cursor<'a>(
+    shown: &'a Path,
+    cursor: Option<&'a (PathBuf, PhotoSequenceRevision)>,
+    revision: PhotoSequenceRevision,
+) -> &'a Path {
+    cursor.filter(|(_, at)| *at == revision).map_or(shown, |(path, _)| path.as_path())
+}
+
 /// DirectLook'a giden ileti.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
@@ -36,6 +116,10 @@ pub enum Msg {
     Follow(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
     Compare(PathBuf, PathBuf),
+    /// Start a photo comparison whose candidate order is owned by the file list.
+    ComparePhotos(PathBuf, PathBuf, u64),
+    /// Answer to a candidate request (comparison session, request, nearest path and list revision).
+    PhotoCandidate(u64, u64, Option<(PathBuf, PhotoSequenceRevision, PhotoRevisionEvent)>),
     Close,
     /// Ayar dosyası değişti.
     Reload,
@@ -57,12 +141,12 @@ impl Msg {
     /// Messages that may open or raise a preview window in the DirectLook process and need Windows
     /// foreground permission when "Focus the window when it opens" is on (issue 4445).
     pub fn grants_foreground(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..))
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..) | Msg::ComparePhotos(..))
     }
 
     /// Messages that say what the preview shows now: the newest of them makes the ones before it void.
     fn says_what_shows(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::Close | Msg::AfterDelete(_))
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::ComparePhotos(..) | Msg::Close | Msg::AfterDelete(_))
     }
 
     pub fn encode(&self) -> String {
@@ -73,6 +157,11 @@ impl Msg {
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
+            Msg::ComparePhotos(a, b, session) => format!("{PREFIX}compare-photos|{}", serde_json::json!([a.to_string_lossy(), b.to_string_lossy(), session])),
+            Msg::PhotoCandidate(session, request, candidate) => {
+                let candidate = candidate.as_ref().map(|(path, revision, event)| (path.to_string_lossy(), revision, event));
+                format!("{PREFIX}photo-candidate|{}", serde_json::json!([session, request, candidate]))
+            }
             Msg::Close => format!("{PREFIX}close"),
             Msg::Reload => format!("{PREFIX}reload"),
             Msg::Quit => format!("{PREFIX}quit"),
@@ -109,6 +198,14 @@ impl Msg {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
+            "compare-photos" => {
+                let (a, b, session) = serde_json::from_str(arg).ok()?;
+                Msg::ComparePhotos(a, b, session)
+            }
+            "photo-candidate" => {
+                let (session, request, path) = serde_json::from_str(arg).ok()?;
+                Msg::PhotoCandidate(session, request, path)
+            }
             "close" => Msg::Close,
             "reload" => Msg::Reload,
             "quit" => Msg::Quit,
@@ -130,6 +227,10 @@ pub enum ToApp {
     OpenSettings,
     /// An arrow key in DirectLook: the list's selection moves to the next (true) or the previous item, and DirectLook shows that.
     Step(bool),
+    /// Find a photo beside the candidate without changing the file list's selection.
+    PhotoStep(u64, u64, PathBuf, Option<(PathBuf, PhotoSequenceRevision)>, bool),
+    /// The comparison that was using the list is gone.
+    PhotoEnd(u64),
     /// The preview was pressed with the pointer: letting go of the Space that opened it does not close it (issue 404).
     Used,
     /// Delete in DirectLook (Shift+Delete: `true`, for good): the shown file is deleted from the list it was opened from, the way
@@ -146,6 +247,11 @@ impl ToApp {
             ToApp::OpenSettings => format!("{TO_APP_PREFIX}settings"),
             ToApp::Step(true) => format!("{TO_APP_PREFIX}next"),
             ToApp::Step(false) => format!("{TO_APP_PREFIX}prev"),
+            ToApp::PhotoStep(session, request, shown, cursor, forward) => {
+                let cursor = cursor.as_ref().map(|(path, revision)| (path.to_string_lossy(), revision));
+                format!("{TO_APP_PREFIX}photo-step|{}", serde_json::json!([session, request, shown.to_string_lossy(), cursor, forward]))
+            }
+            ToApp::PhotoEnd(session) => format!("{TO_APP_PREFIX}photo-end|{session}"),
             ToApp::Used => format!("{TO_APP_PREFIX}used"),
             ToApp::Delete(p, false) => format!("{TO_APP_PREFIX}delete|{}", p.display()),
             ToApp::Delete(p, true) => format!("{TO_APP_PREFIX}delete-permanently|{}", p.display()),
@@ -160,6 +266,11 @@ impl ToApp {
             // (a message without a path deletes nothing)
             return match verb {
                 _ if path.is_empty() => None,
+                "photo-step" => {
+                    let (session, request, shown, cursor, forward) = serde_json::from_str(path).ok()?;
+                    Some(ToApp::PhotoStep(session, request, shown, cursor, forward))
+                }
+                "photo-end" => Some(ToApp::PhotoEnd(path.parse().ok()?)),
                 "delete" => Some(ToApp::Delete(PathBuf::from(path), false)),
                 "delete-permanently" => Some(ToApp::Delete(PathBuf::from(path), true)),
                 "keys" => Some(ToApp::Keys(path.split(',').map(str::to_string).collect())),
@@ -316,6 +427,43 @@ mod tests {
         // a pair without its second path is no message
         assert_eq!(Msg::decode("\u{1}dl:compare|C:\\a.txt"), None);
         assert_eq!(Msg::decode(""), Some(Msg::Wake));
+    }
+
+    #[test]
+    fn photo_steps_round_trip_with_their_session_and_request() {
+        let path = PathBuf::from("img/看线井|edit\n1.png");
+        let replies = [
+            Msg::ComparePhotos(path.clone(), "img/ref.nef".into(), 8),
+            Msg::PhotoCandidate(8, 13, Some((path.clone(), (4, 57), (8, 13)))),
+            Msg::PhotoCandidate(8, 14, None),
+        ];
+        for reply in replies {
+            let encoded = reply.encode();
+            assert!(!encoded.contains('\n'));
+            assert_eq!(Msg::decode(&encoded), Some(reply));
+        }
+        for request in [ToApp::PhotoStep(8, 13, path.clone(), Some((path, (4, 57))), true), ToApp::PhotoEnd(8)] {
+            let encoded = request.encode();
+            assert!(!encoded.contains('\n'));
+            assert_eq!(ToApp::decode(&encoded), Some(request));
+        }
+    }
+
+    #[test]
+    fn opening_a_photo_pair_supersedes_pending_preview_messages() {
+        let pair = Msg::ComparePhotos("left.jpg".into(), "right.jpg".into(), 8);
+        assert!(pair.says_what_shows());
+        assert!(pair.grants_foreground());
+        assert!(!Msg::PhotoCandidate(8, 13, None).says_what_shows());
+    }
+
+    #[test]
+    fn a_new_order_restarts_at_the_photo_still_on_screen() {
+        let shown = PathBuf::from("shown.nef");
+        let pending = (PathBuf::from("pending.tif"), (4, 57));
+        assert_eq!(super::photo_cursor(&shown, Some(&pending), (4, 57)), pending.0.as_path());
+        assert_eq!(super::photo_cursor(&shown, Some(&pending), (4, 58)), shown.as_path());
+        assert_eq!(super::photo_cursor(&shown, Some(&pending), (5, 57)), shown.as_path());
     }
 
     #[test]
