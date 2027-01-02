@@ -175,6 +175,29 @@ pub fn plan_seek(pts: &[i64], keys: &[usize], target: i64) -> SeekPlan {
     SeekPlan { start_sample, landing_pts: pts[l] }
 }
 
+/// The same plan from an index of `(pts, sample)` sorted by both. The landing sample is the
+/// earliest in decode order among those at the largest time not above the target, or among
+/// the smallest time when the target is before it: exactly what the scan picks.
+pub fn plan_seek_indexed(index: &[(i64, usize)], keys: &[usize], target: i64) -> SeekPlan {
+    if index.is_empty() {
+        return SeekPlan { start_sample: 0, landing_pts: 0 };
+    }
+    let at = index.partition_point(|&(p, _)| p <= target);
+    let (landing_pts, l) = if at == 0 {
+        index[0]
+    } else {
+        let landing_pts = index[at - 1].0;
+        index[index.partition_point(|&(p, _)| p < landing_pts)]
+    };
+    let at = keys.partition_point(|&k| k <= l);
+    let start_sample = match at {
+        0 => keys.first().copied().unwrap_or(0),
+        1 => keys[0],
+        n => keys[n - 2],
+    };
+    SeekPlan { start_sample, landing_pts }
+}
+
 // ---------------------------------------------------------------------------------------------
 // the worker
 
@@ -412,6 +435,10 @@ pub struct Player {
     timescale: f64,
     pts: Vec<i64>,
     keys: Vec<usize>,
+    /// Presentation-sorted `(pts, sample)` index, built on the second seek so opening and
+    /// a single seek pay nothing for it; scrubbing then plans each seek by binary search.
+    seek_index: Option<Vec<(i64, usize)>>,
+    seeks: u32,
     start_time: f64,
     end_time: f64,
     frame_duration: f64,
@@ -492,6 +519,8 @@ impl Player {
             timescale,
             pts,
             keys,
+            seek_index: None,
+            seeks: 0,
             start_time: first as f64 / timescale,
             end_time: last as f64 / timescale + frame_duration,
             frame_duration,
@@ -650,7 +679,17 @@ impl Player {
     /// whose time is the largest not after `t` becomes the first one in the queue.
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(self.start_time, self.end_time);
-        let plan = plan_seek(&self.pts, &self.keys, (t * self.timescale + 1e-6).floor() as i64);
+        self.seeks += 1;
+        if self.seeks == 2 && self.seek_index.is_none() {
+            let mut index: Vec<(i64, usize)> = self.pts.iter().copied().enumerate().map(|(i, p)| (p, i)).collect();
+            index.sort_unstable();
+            self.seek_index = Some(index);
+        }
+        let target = (t * self.timescale + 1e-6).floor() as i64;
+        let plan = match &self.seek_index {
+            Some(index) => plan_seek_indexed(index, &self.keys, target),
+            None => plan_seek(&self.pts, &self.keys, target),
+        };
         self.epoch += 1;
         self.ended = false;
         self.failed = None;
