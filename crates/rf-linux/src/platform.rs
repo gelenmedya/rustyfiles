@@ -5689,8 +5689,23 @@ pub mod organize {
         pub deferred_by_cap: usize,
         pub cancelled: bool,
     }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct RunOutcome {
+        pub cancelled: bool,
+        pub completed_count: usize,
+        pub deferred_by_cap: usize,
+    }
+
     impl Report {
         pub fn retry_later(&self) -> Vec<PathBuf> { Vec::new() }
+        pub fn outcome(&self) -> RunOutcome {
+            RunOutcome {
+                cancelled: self.cancelled,
+                completed_count: self.record.count(),
+                deferred_by_cap: self.deferred_by_cap,
+            }
+        }
     }
 
     #[derive(Debug, Clone)]
