@@ -4798,14 +4798,14 @@ impl Settings {
         self.save_as(next_save());
     }
 
-    /// [`Settings::save`] on a thread of its own, then `then` on that thread, once the file holds these settings or newer ones.
+    /// Calls `then` on the worker only when this save wrote the settings and is still current.
     /// The place of this save is taken here, by the caller. Two threads started one after the other may come to the file the other way
     /// round, and the older settings then undid the newer change in the file.
     pub fn save_in_background(self, then: impl FnOnce(&Settings) + Send + 'static) {
         let order = next_save();
         std::thread::spawn(move || {
-            self.save_as(order);
-            then(&self);
+            let saved = self.save_as(order);
+            merge::after_save(&NEWEST, order, saved, || then(&self));
         });
     }
 
@@ -4821,21 +4821,18 @@ impl Settings {
         Ok(mine)
     }
 
-    fn save_as(&self, order: u64) {
-        // One writer at a time inside this process (saves come from several threads), and never an older one after a newer; other
-        // processes are kept apart by the file lock.
-        static NEWEST: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
-        let Some(p) = path() else { return };
+    fn save_as(&self, order: u64) -> merge::Saved {
+        let Some(p) = path() else { return merge::Saved::Failed };
         let mine = match self.save_table() {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("settings save: {e}");
-                return;
+                return merge::Saved::Failed;
             }
         };
         // (the baseline moves to what we hold once the save went through or needed no write; a save that did not happen keeps it, so the
         // next one carries the same changes again)
-        crate::merge::save_in_order(&NEWEST, order, &BASELINE, &p, mine, || default_table_clone());
+        crate::merge::save_in_order(&NEWEST, order, &BASELINE, &p, mine, || default_table_clone())
     }
 }
 
@@ -4854,6 +4851,9 @@ fn keep_recent<T>(rows: &mut Vec<T>, same: impl Fn(&T, &T) -> bool) {
     }
     rows.truncate(kept);
 }
+
+/// The last save this process accepted, including one that needed no write.
+static NEWEST: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
 
 /// The next place in the order of this process's saves (see [`Settings::save_in_background`]).
 fn next_save() -> u64 {
