@@ -57,10 +57,17 @@ fn kind_word(word: &str) -> Option<Vec<&'static str>> {
 
 /// The text with each kind word turned into its `ext:` list.
 pub(crate) fn expand(text: &str) -> String {
-    if !text.contains(':') || !text.split_whitespace().any(|w| kind_word(w).is_some()) {
+    if !text.contains(':') {
         return text.to_string();
     }
-    text.split_whitespace().map(|w| kind_word(w).map_or_else(|| w.to_string(), |e| format!("ext:{}", e.join(",")))).collect::<Vec<_>>().join(" ")
+    let words: Vec<std::borrow::Cow<'_, str>> = text
+        .split_whitespace()
+        .map(|w| kind_word(w).map_or(std::borrow::Cow::Borrowed(w), |e| std::borrow::Cow::Owned(format!("ext:{}", e.join(",")))))
+        .collect();
+    if words.iter().all(|w| matches!(w, std::borrow::Cow::Borrowed(_))) {
+        return text.to_string();
+    }
+    words.join(" ")
 }
 
 #[derive(Clone, Debug)]
