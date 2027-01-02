@@ -615,7 +615,15 @@ impl Render {
         s.picture = self.shown.as_ref().map(|f| f.pts - self.start);
         s.audio_position = self.pb.audio_position().map(|p| p - self.start);
         s.has_audio = self.pb.has_audio();
-        s.audio_note = self.pb.audio_note().to_string();
+        let note = self.pb.audio_note();
+        if note.is_empty() {
+            if !s.audio_note.is_empty() {
+                s.audio_note.clear();
+            }
+        } else if s.audio_note != note {
+            s.audio_note.clear();
+            s.audio_note.push_str(note);
+        }
         s.presented = self.presented;
         (s.shown, s.dropped, s.late) = (st.shown, st.dropped, st.late);
         s.size = self.swap.size;
