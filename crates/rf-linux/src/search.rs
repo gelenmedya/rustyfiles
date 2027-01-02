@@ -130,6 +130,38 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
     }
 }
 
+/// The pool a finished search gave back, kept for the next search. Starting four to eight
+/// threads was fixed cost before the first result of each search. A search that is stuck
+/// keeps its own pool, and the next search builds a new one, so only the stuck search waits.
+static IDLE_POOL: std::sync::Mutex<Option<rayon::ThreadPool>> = std::sync::Mutex::new(None);
+
+fn take_pool() -> anyhow::Result<rayon::ThreadPool> {
+    if let Some(pool) = IDLE_POOL.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        return Ok(pool);
+    }
+    // as many threads as the Windows walk takes
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
+    Ok(rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("rf-search-{i}"))
+        .start_handler(|_| {
+            // a little below the interface's priority, as on Windows (THREAD_PRIORITY_BELOW_NORMAL): on Linux the nice value
+            // is the calling thread's own
+            // SAFETY: plain system call on the current thread, no pointers
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+            }
+        })
+        .build()?)
+}
+
+fn return_pool(pool: rayon::ThreadPool) {
+    let mut idle = IDLE_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if idle.is_none() {
+        *idle = Some(pool);
+    }
+}
+
 /// Searches `q.root` recursively. `on_batch` receives ~200 hits at a time on the calling thread; `cancelled` is polled there
 /// too (every few milliseconds). Hidden entries (names starting with a dot) are skipped, and hidden directories not entered,
 /// unless `include_hidden`; symbolic links are listed but never followed.
@@ -146,20 +178,7 @@ pub fn search(
     let (dirs, entries, skipped) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
     let (tx, rx) = channel::<Vec<SearchHit>>();
 
-    // as many threads as the Windows walk takes
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("rf-search-{i}"))
-        .start_handler(|_| {
-            // a little below the interface's priority, as on Windows (THREAD_PRIORITY_BELOW_NORMAL): on Linux the nice value
-            // is the calling thread's own
-            // SAFETY: plain system call on the current thread, no pointers
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
-            }
-        })
-        .build()?;
+    let pool = take_pool()?;
 
     let shared = Shared {
         matcher: &matcher,
@@ -189,6 +208,7 @@ pub fn search(
                 let sh = &shared;
                 pool.scope(|sc| walk(sc, sh, q.root.clone()));
             }
+            pool
         });
         loop {
             if !was_cancelled && cancelled() {
@@ -201,7 +221,9 @@ pub fn search(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        let _ = walker.join();
+        if let Ok(pool) = walker.join() {
+            return_pool(pool);
+        }
     });
 
     Ok(SearchStats {
@@ -312,6 +334,23 @@ mod tests {
         assert_eq!(sizes.iter().sum::<usize>(), 450);
         assert!(sizes.iter().all(|&s| s <= BATCH) && sizes.len() >= 3);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn two_searches_at_once_and_one_after_them_all_find_their_files() {
+        let one = tree("together one");
+        let two = tree("together two");
+        let (first, second) = std::thread::scope(|ts| {
+            let first = ts.spawn(|| run(&one, "REPORT", 100, false).0);
+            let second = ts.spawn(|| run(&two, "REPORT", 100, false).0);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let want = vec!["Report.TXT", "deep_report.md", "report2.txt"];
+        assert_eq!(first, want);
+        assert_eq!(second, want);
+        assert_eq!(run(&one, "REPORT", 100, false).0, want, "the next search after them");
+        std::fs::remove_dir_all(&one).unwrap();
+        std::fs::remove_dir_all(&two).unwrap();
     }
 
     #[test]
