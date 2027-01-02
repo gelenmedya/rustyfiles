@@ -1166,6 +1166,11 @@ pub struct Workspace {
     bulk_window: Option<AnyWindowHandle>,
     /// Last window title / session snapshot we pushed (avoid redundant work every frame).
     last_title: String,
+    /// Stable owner id and last published list/focus stamps for the registered `IFolderView` (issue #5660).
+    shell_view_owner: isize,
+    last_shell_list: (Option<PathBuf>, u64, u64),
+    last_shell_focus: Option<usize>,
+    last_shell_active: bool,
     /// Tab strip scrolling (many tabs): keeps the active tab in view.
     tab_scroll: ScrollHandle,
     sidebar_scroll_hovered: bool,
@@ -4041,6 +4046,10 @@ impl Workspace {
             bulk: None,
             bulk_window: None,
             last_title: String::new(),
+            shell_view_owner: cx.entity_id().as_u64() as isize,
+            last_shell_list: (None, 0, 0),
+            last_shell_focus: None,
+            last_shell_active: false,
             tab_scroll: ScrollHandle::new(),
             sidebar_scroll_hovered: false,
             sidebar_edge: 0,
@@ -16312,6 +16321,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        rf_win::shell_window::clear_active_folder(self.shell_view_owner);
         // the window closed
         if self.glass_hwnd != 0 {
             rf_win::glass::set_opening(self.glass_hwnd, false);
@@ -16914,6 +16924,36 @@ impl Render for Workspace {
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;
+        }
+        // Keep the shell's window list showing this active tab's displayed order for classic photo viewers (issue #5660).
+        // Moving the cursor only updates `focused` without copying the file-name list.
+        static SINGLE_INSTANCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let single = *SINGLE_INSTANCE.get_or_init(|| {
+            std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && std::env::var_os("RUSTYFILES_INSTANCE").is_none()
+        });
+        let win_active = window.is_window_active();
+        let regained = win_active && !self.last_shell_active;
+        self.last_shell_active = win_active;
+        if self.picker.is_none() && single && (win_active || self.last_shell_list.0.is_none()) {
+            let active_view = self.active_view();
+            let view = active_view.read(cx);
+            let (dir, view_gen, entries_gen, focused) = view.shell_view_state();
+            let list_changed = regained || self.last_shell_list.0.as_deref() != dir || self.last_shell_list.1 != view_gen || self.last_shell_list.2 != entries_gen;
+            if list_changed {
+                let owner = self.shell_view_owner;
+                if let Some((dir, names, focused)) = view.shell_view_snapshot() {
+                    self.last_shell_list = (Some(dir.clone()), view_gen, entries_gen);
+                    self.last_shell_focus = focused;
+                    rf_win::shell_window::set_active_folder(owner, &dir, names, focused);
+                } else {
+                    self.last_shell_list = (None, view_gen, entries_gen);
+                    self.last_shell_focus = None;
+                    rf_win::shell_window::clear_active_folder(owner);
+                }
+            } else if focused != self.last_shell_focus {
+                self.last_shell_focus = focused;
+                rf_win::shell_window::set_active_focus(self.shell_view_owner, focused);
+            }
         }
         // Keep the saved session current (so it survives a crash or forced shutdown).
         let (session, panes, marks) = self.session_now(cx);
