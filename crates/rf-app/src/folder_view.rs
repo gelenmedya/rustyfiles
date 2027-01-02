@@ -10722,7 +10722,7 @@ impl FolderView {
                     .map(|s| f32::from(s.contents.height) / (rows + self.tail).max(1) as f32)
                     .filter(|h| *h > 1.0)
                     .unwrap_or_else(|| f32::from(self.row_h()));
-                if y1 < pad || rows == 0 {
+                if y1 < pad || rows == 0 || x0 > self.details_cols_right(cx) {
                     return BandKey::Empty;
                 }
                 let first = ((y0 - pad).max(0.0) / h) as usize;
@@ -10758,7 +10758,10 @@ impl FolderView {
                     let rows = self.list_rows;
                     let rh = marquee_pitch(contents_h, rows, rh);
                     let (pt, pl) = (LIST_PAD_TOP, LIST_PAD_LEFT);
-                    if y1 < pt || x1 < pl {
+                    let Some(&(last_x, last_w)) = self.list_cols.last() else {
+                        return BandKey::Empty;
+                    };
+                    if y1 < pt || x1 < pl || x0 > last_x + last_w {
                         return BandKey::Empty;
                     }
                     let r0 = ((y0 - pt).max(0.0) / rh) as usize;
@@ -13195,10 +13198,25 @@ impl FolderView {
 
     /// Width the visible Details columns leave unused (what [`Self::visible_cols`] still had free).
     fn spare_width(&self, cx: &App) -> f32 {
+        let used = self.other_cols_width(cx);
+        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(180.) - 24. - self.gutter() - used).max(0.)
+    }
+
+    /// Total width of all visible columns in Details view (excluding Name).
+    fn other_cols_width(&self, cx: &App) -> f32 {
         let vis = self.visible_cols(cx);
         let w = self.col_widths(cx);
         let mut used = 0.;
-        for (on, width) in [(vis.modified, w[0]), (vis.modified_age, w[AGE_COL]), (vis.created, w[1]), (vis.size, w[3]), (vis.duration, w[DURATION_COL]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
+        for (on, width) in [
+            (vis.modified, w[0]),
+            (vis.modified_age, w[AGE_COL]),
+            (vis.created, w[1]),
+            (vis.size, w[3]),
+            (vis.duration, w[DURATION_COL]),
+            (vis.tags, w[4]),
+            (vis.git, w[5]),
+            (vis.sync, w[6]),
+        ] {
             if on {
                 used += width;
             }
@@ -13212,7 +13230,12 @@ impl FolderView {
                 used += w[7 + i];
             }
         }
-        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(180.) - 24. - self.gutter() - used).max(0.)
+        used
+    }
+
+    /// Right edge (in content coordinates) of the last visible Details column.
+    fn details_cols_right(&self, cx: &App) -> f32 {
+        10. + self.gutter() + self.name_now(cx) + self.other_cols_width(cx)
     }
 
     /// A press on the edge between two columns, on the line or just beside it: a drag from here sizes column `ix`, a double click fits it.
