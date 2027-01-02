@@ -1015,7 +1015,19 @@ impl<'a> Gen<'a> {
             // (the extra width goes to the columns by their size)
             maxw.iter().map(|m| m + (w - sum_max) * m / sum_max.max(1.0)).collect()
         } else if sum_min >= w {
-            minw.iter().map(|m| m * w / sum_min).collect()
+            // (the columns with the longest words give the width up, all to the same one. When each gave its share, a word of three
+            // letters was cut in two in every other column as well: issue #8736)
+            let mut narrow_first = minw.clone();
+            narrow_first.sort_by(f32::total_cmp);
+            let (mut left, mut most) = (w, 0.0);
+            for (i, m) in narrow_first.iter().enumerate() {
+                most = left / (cols - i) as f32;
+                if *m > most {
+                    break;
+                }
+                left -= m;
+            }
+            minw.iter().map(|m| m.min(most)).collect()
         } else {
             let extra = w - sum_min;
             let room = (sum_max - sum_min).max(0.001);
@@ -1524,6 +1536,23 @@ mod tests {
         let mut notes = Vec::new();
         document_pdf(&doc, &f, &mut notes).unwrap();
         assert!(notes.iter().any(|n| n.contains("right-to-left")), "{notes:?}");
+    }
+
+    /// Issue #8736: a long address in one column cut the words of the others in two, `bas` and `e`.
+    #[test]
+    fn a_long_word_in_a_table_leaves_the_words_of_the_other_columns_whole() {
+        let Some(f) = fonts() else { return };
+        let mut g = Gen::new(&f, false).unwrap();
+        let row = ["base", "0.0657", &"address".repeat(15), &"address".repeat(12)];
+        g.table(&[row.iter().map(|t| vec![Span::plain(*t)]).collect()], false, ML, 400.0, &[]);
+        // where each piece of text begins, from the left
+        let xs: Vec<f32> = g.pages[0].ops.lines().filter_map(|l| l.split(" rg 1 0 0 1 ").nth(1)?.split(' ').next()?.parse().ok()).collect();
+        let mut columns: BTreeMap<i32, usize> = BTreeMap::new();
+        xs.iter().for_each(|x| *columns.entry(*x as i32).or_default() += 1);
+        let lines: Vec<usize> = columns.into_values().collect();
+        assert!(matches!(lines[..], [1, 1, a, b] if a > 1 && b > 1), "{lines:?} lines in the columns");
+        // (and the long ones share what is left)
+        assert!((lines[2] as i32 - lines[3] as i32).abs() <= 2, "{lines:?}");
     }
 
     #[test]

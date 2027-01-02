@@ -140,13 +140,13 @@ pub fn convert_text(text: &str, from: TextFormat, to: TextFormat, title: &str) -
             options.parse.constructs.frontmatter = true;
             // (the page itself forbids scripts: see `page`)
             options.compile.allow_dangerous_html = true;
-            let body = markdown::to_html_with_options(&text, &options).map_err(|m| anyhow::anyhow!("{m}"))?;
+            let body = markdown::to_html_with_options(&heading_signs(&text), &options).map_err(|m| anyhow::anyhow!("{m}"))?;
             page(title, &body)
         }
         (TextFormat::Md, TextFormat::Txt) => {
             let mut options = markdown::ParseOptions::gfm();
             options.constructs.frontmatter = true;
-            let mut tree = markdown::to_mdast(&text, &options).map_err(|m| anyhow::anyhow!("{m}"))?;
+            let mut tree = markdown::to_mdast(&heading_signs(&text), &options).map_err(|m| anyhow::anyhow!("{m}"))?;
             let mut addresses = std::collections::HashMap::new();
             link_addresses(&tree, &mut addresses);
             resolve_links(&mut tree, &addresses);
@@ -157,6 +157,56 @@ pub fn convert_text(text: &str, from: TextFormat, to: TextFormat, title: &str) -
         (TextFormat::Html, TextFormat::Txt) => html_to_plain(&text),
         (a, b) => anyhow::bail!("{} cannot be turned into {}", a.label(), b.label()),
     })
+}
+
+/// Markdown whose headings keep a `#` at the start of their text (`## #1 rule`).
+///
+/// WHY: the parser drops it, so the heading reads "1 rule" (markdown-rs #276). With a backslash before it, it stays.
+pub fn heading_signs(md: &str) -> std::borrow::Cow<'_, str> {
+    // (`#`, a space and another `#`: hardly any file has that, and the others are not parsed twice)
+    let signs = md.match_indices('#').any(|(i, _)| {
+        let rest = md[i + 1..].trim_start_matches([' ', '\t']);
+        rest.starts_with('#') && rest.len() < md.len() - i - 1
+    });
+    if !signs {
+        return md.into();
+    }
+    // (the parser can panic on a file, markdown-rs #275: who reads the text deals with that)
+    let tree = std::panic::catch_unwind(|| {
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.frontmatter = true;
+        markdown::to_mdast(md, &options)
+    });
+    let Ok(Ok(tree)) = tree else { return md.into() };
+    let mut at = Vec::new();
+    signs_in_headings(&tree, md, &mut at);
+    let mut out = String::with_capacity(md.len() + at.len());
+    let mut from = 0;
+    for i in at {
+        out.push_str(&md[from..i]);
+        out.push('\\');
+        from = i;
+    }
+    out.push_str(&md[from..]);
+    out.into()
+}
+
+/// Where the text of each heading begins that starts with a `#`, in the order of the text.
+fn signs_in_headings(node: &markdown::mdast::Node, md: &str, out: &mut Vec<usize>) {
+    if let markdown::mdast::Node::Heading(h) = node {
+        let Some(line) = h.position.as_ref().and_then(|p| md.get(p.start.offset..p.end.offset)) else { return };
+        let marked = line.trim_start_matches('#');
+        let text = marked.trim_start_matches([' ', '\t']);
+        // (`# #` is an empty heading with its end marked)
+        let only_end = text.trim_start_matches('#').trim().is_empty();
+        if marked.len() < line.len() && text.len() < marked.len() && text.starts_with('#') && !only_end {
+            out.extend(h.position.as_ref().map(|p| p.end.offset - text.len()));
+        }
+        return;
+    }
+    for c in node.children().into_iter().flatten() {
+        signs_in_headings(c, md, out);
+    }
 }
 
 /// One text file converted: `source` read, turned into `to`, written next to it under a free name. Gives the new file.
@@ -171,10 +221,40 @@ pub fn convert_text_file(source: &Path, to: TextFormat) -> anyhow::Result<PathBu
     Ok(crate::write_new(dir, &crate::target_name(source, to.ext()), out.as_bytes())?)
 }
 
-/// Whether a web address that Markdown makes a link by itself begins at `rest`; `before` is the character in front of it.
+/// Whether a web address that Markdown makes a link by itself begins at `rest`; `before` is the character in front of it. `https://`
+/// can follow anything but a Latin letter (Chinese has no space there), `www.` only a space or one of a few signs.
 fn begins_address(rest: &str, before: Option<char>) -> bool {
     let starts = |with: &str| rest.get(..with.len()).is_some_and(|s| s.eq_ignore_ascii_case(with));
-    !before.is_some_and(char::is_alphanumeric) && (starts("http://") || starts("https://") || starts("www."))
+    // (`https://*.example.com` is none)
+    let site = |with: &str| starts(with) && rest[with.len()..].starts_with(char::is_alphanumeric);
+    if site("http://") || site("https://") {
+        return !before.is_some_and(|c| c.is_ascii_alphabetic());
+    }
+    starts("www.") && before.is_none_or(|c| c.is_whitespace() || "(*_~[]".contains(c))
+}
+
+/// The web address at the start of `text`. It ends before a space, a sign that no address has, or a bracket that was opened in front of
+/// the address. Punctuation at its end is no part of it, nor of Markdown's link.
+fn address(text: &str) -> &str {
+    let (mut round, mut square) = (0, 0);
+    let end = text.find(|c: char| {
+        round += i32::from(c == '(') - i32::from(c == ')');
+        square += i32::from(c == '[') - i32::from(c == ']');
+        round < 0 || square < 0 || c.is_whitespace() || "\\`<>|\"".contains(c)
+    });
+    let mut address = &text[..end.unwrap_or(text.len())];
+    loop {
+        let shorter = address.trim_end_matches(|c| "?!.,:*_~'".contains(c));
+        let shorter = match shorter.strip_suffix(';') {
+            // (`&copy;` at the end is the sign, not a part of the link)
+            Some(s) => s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).strip_suffix('&').unwrap_or(s),
+            None => shorter,
+        };
+        if shorter.len() == address.len() {
+            return address;
+        }
+        address = shorter;
+    }
 }
 
 /// Whether the last word of `text` holds a web address.
@@ -184,32 +264,42 @@ pub(crate) fn ends_in_address(text: &str) -> bool {
     word.char_indices().any(|(i, c)| begins_address(&word[i..], before.replace(c)))
 }
 
+/// The signs Markdown acts on, wherever they are in a line.
+const SIGNS: [char; 11] = ['\\', '`', '*', '_', '[', ']', '<', '>', '|', '~', '&'];
+
+/// `text` with each of these signs escaped, in a web address too. For the words of a link: an address in them is no link of its own.
+pub(crate) fn escape_signs(text: &str) -> String {
+    text.chars().flat_map(|c| SIGNS.contains(&c).then_some('\\').into_iter().chain([c])).collect()
+}
+
 /// `text` with the signs Markdown acts on escaped. Not those inside a web address: Markdown makes it a link by itself, and there a
-/// backslash is a part of the address, so the link led nowhere (issue #8591).
+/// backslash is a part of the address, so the link led nowhere (issue #8591). So is a backslash right after it, as for the bracket in
+/// `[https://example.com]`. There the address is written as `<https://example.com>`, which ends the link in the right place.
 pub(crate) fn escape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
-    let mut before = None;
-    let mut address = false;
-    for (i, c) in text.char_indices() {
-        let rest = &text[i..];
-        if !address {
-            address = begins_address(rest, before);
-        } else if c == '>' {
-            // (`<https://…>` in a text: this way it is no part of the address either)
-            out.push_str("&gt;");
-            (address, before) = (false, Some(c));
+    let (mut rest, mut before) = (text, None);
+    while let Some(c) = rest.chars().next() {
+        if !begins_address(rest, before) {
+            if SIGNS.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+            (rest, before) = (&rest[c.len_utf8()..], Some(c));
             continue;
-        } else if c.is_whitespace() || matches!(c, '\\' | '`' | '[' | ']' | '<' | '|') {
-            address = false;
         }
-        // (`&copy;` would be read as its sign in an address too)
-        let reference = || rest[1..].split_once(';').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'));
-        let kept = address && (matches!(c, '*' | '_' | '~') || c == '&' && !reference());
-        if !kept && matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&') {
-            out.push('\\');
+        let address = address(rest);
+        (rest, before) = (&rest[address.len()..], address.chars().last());
+        // (Markdown's link goes on to the next space, without the punctuation before that)
+        let ends_there = rest.chars().take_while(|c| !c.is_ascii_whitespace()).all(|c| "?!.,:;'\")".contains(c));
+        let reference = |part: &str| part.split_once(';').is_some_and(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'));
+        if ends_there {
+            out.push_str(address);
+        } else if c.eq_ignore_ascii_case(&'h') && !address.split('&').skip(1).any(reference) {
+            let _ = write!(out, "<{address}>");
+        } else {
+            // `www.` can't be written that way, nor can an address with `&amp;` in it. A backslash near its start keeps it a plain text
+            out.push_str(&escape_signs(address).replace("://", "\\://").replacen('.', "\\.", 1));
         }
-        out.push(c);
-        before = Some(c);
     }
     out
 }
@@ -320,7 +410,7 @@ const MAX_INDENT: usize = 32;
 
 /// Reads the tag `name` when it is `<sup>` or `<sub>`: what stands between it and its end becomes raised or lowered signs in `out`.
 /// `open` is the level and the place of the one that is open.
-fn level_tag(name: &str, closing: bool, out: &mut String, open: &mut Option<(Level, usize)>) {
+pub fn level_tag(name: &str, closing: bool, out: &mut String, open: &mut Option<(Level, usize)>) {
     let level = match name {
         "sup" => Level::Above,
         "sub" => Level::Below,
@@ -801,7 +891,7 @@ fn numbered(code: u32) -> Option<char> {
 
 /// The character references of HTML that pages use: the five of XML, the ones HTML 4 has a name for, the other Turkish letters, and
 /// every one by number. An unknown one stays as written.
-pub(crate) fn decode_entities(s: &str) -> String {
+pub fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -810,7 +900,8 @@ pub(crate) fn decode_entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        let end = rest[1..].find(';').map(|e| e + 1).filter(|&e| e <= 12);
+        // (only as far as a name can go: a long file can have many a & and no ;)
+        let end = rest.bytes().take(13).position(|b| b == b';');
         let Some(end) = end else {
             out.push('&');
             rest = &rest[1..];
@@ -886,6 +977,29 @@ mod tests {
         let sheet = crate::table::Sheet { name: String::new(), rows: vec![vec![crate::table::Cell::Text("site".into())], vec![crate::table::Cell::Text(want[0].into())]] };
         assert_eq!(links(&html(&String::from_utf8(crate::table_out::markdown(&sheet)).unwrap())), want[..1]);
         assert_eq!(links(&html(&crate::doc_write::markdown(&crate::doc_read::plain(text), &mut Vec::new()))), want);
+    }
+
+    /// `[https://example.com/docs]` led to `https://example.com/docs\`, and the backslash was in the text too.
+    #[test]
+    fn a_web_address_in_brackets_works_when_a_text_becomes_markdown() {
+        for (text, want) in [
+            ("[https://example.com/docs]", &["https://example.com/docs"] as &[_]),
+            ("Run `https://example.com/install.sh`, then", &["https://example.com/install.sh"]),
+            ("https://example.com/a_b|www.example.com|ok", &["https://example.com/a_b"]),
+            ("*https://example.com* (https://example.com/a_(b)) https://example.com/?a=1&copy;", &["https://example.com", "https://example.com/a_(b)", "https://example.com/?a=1"]),
+            ("{\"https://example.com/a_b\":[\"https://example.com/c*d*e\"]}", &["https://example.com/a_b", "https://example.com/c*d*e"]),
+            ("https://example.com/?id[]=1&id[]=2 and", &["https://example.com/?id[]=1&id[]=2"]),
+            ("<a href=\"https://example.com/?a=1&amp;b=2\">", &[]),
+            ("https://*.example.com/* and [www.example.com/*a*]", &[]),
+            // (Chinese has no spaces beside an address)
+            ("访问https://example.com/a_b_c 或<https://example.com/docs>查看", &["https://example.com/a_b_c", "https://example.com/docs"]),
+        ] {
+            let md = convert_text(text, TextFormat::Txt, TextFormat::Md, "").unwrap();
+            let page = convert_text(&md, TextFormat::Md, TextFormat::Html, "").unwrap();
+            let links: Vec<String> = page.split("href=\"").skip(1).map(|h| decode_entities(h.split('"').next().unwrap()).replace("%5B", "[").replace("%5D", "]")).collect();
+            assert_eq!(links, want, "{md}");
+            assert_eq!(convert_text(&md, TextFormat::Md, TextFormat::Txt, "").unwrap(), format!("{text}\n"), "the text stays as it was: {md}");
+        }
     }
 
     #[test]
@@ -1203,5 +1317,20 @@ mod tests {
         assert!(std::fs::read_to_string(&made).unwrap().contains("<h1>Hi</h1>"));
         assert_eq!(std::fs::read_to_string(dir.join("notes.html")).unwrap(), "taken");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A heading such as "#1 rule" lost its `#` in every conversion.
+    #[test]
+    fn a_heading_that_begins_with_a_number_sign_keeps_it() {
+        let md = "## #1 rule\n\n> # ##tag **b** #\n\n- #\t# a\n\nText # # b\n\n# #\n\n## a #\n\n```\n# # code\n```\n";
+        assert_eq!(heading_signs(md), "## \\#1 rule\n\n> # \\##tag **b** #\n\n- #\t\\# a\n\nText # # b\n\n# #\n\n## a #\n\n```\n# # code\n```\n");
+        assert!(matches!(heading_signs("# One\n\n## Two ##\n"), std::borrow::Cow::Borrowed(_)));
+        let html = convert_text(md, TextFormat::Md, TextFormat::Html, "t").unwrap();
+        for part in ["<h2>#1 rule</h2>", "<h1>##tag <strong>b</strong></h1>", "<h1># a</h1>", "<p>Text # # b</p>", "<h2>a</h2>", "# # code"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert!(convert_text(md, TextFormat::Md, TextFormat::Txt, "t").unwrap().starts_with("#1 rule\n"));
+        let doc = crate::doc_read::markdown(md, None);
+        assert!(matches!(&doc.blocks[0], crate::doc::Block::Heading(2, s) if crate::doc::spans_text(s) == "#1 rule"));
     }
 }
