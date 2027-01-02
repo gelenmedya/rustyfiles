@@ -917,7 +917,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "packageExtensions":
             if folder != nil { reloadItems() }
             for column in millerLeft + [millerNext] { column.documentView?.needsDisplay = true }
-        case "hoverDetails", "detailsThumbnails", "autoFolderSizes", "folderSizesAtDriveTop", "folderSizesOnNetwork":
+        case "hoverDetails", "hoverPreview", "detailsThumbnails", "autoFolderSizes", "folderSizesAtDriveTop", "folderSizesOnNetwork":
             if folder != nil { reloadItems() }
             placeListLens(animated: false)
         case "alternatingRows":
@@ -1049,6 +1049,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             scrollToTop()
         }
         selectionChanged()
+        if !same, AppSettings.hoverPreview > 0 { HoverPreview.shared.dismiss() }
     }
 
     /// Under the message when the folder couldn't be read for want of permission.
@@ -3126,6 +3127,28 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return Int((abs(item.view.frame.minY - first.minY) / pitch).rounded()) % 2 == 1
     }
 
+    /// A picture or a video, by its name.
+    static func media(_ item: FileItem) -> UTType? {
+        guard !item.isDir, let type = UTType(filenameExtension: (item.name as NSString).pathExtension) else { return nil }
+        return type.conforms(to: .movie) ? .movie : type.conforms(to: .image) ? .image : nil
+    }
+
+    /// Settings › Files › Large preview on hover: the pointer is on the tile at `at` (nil: on none).
+    func hoverPreview(_ at: IndexPath?) {
+        let delay = AppSettings.hoverPreview
+        guard delay > 0 else { return }
+        var media: HoverPreview.Media?
+        // (Gallery shows the picked one large by itself)
+        if let at, viewMode != .gallery, archive == nil, let folder {
+            let row = UInt32(gridRow(at))
+            if let item = folder.item(row: row), let type = Self.media(item), let path = folder.childPath(row: row) {
+                let tile = (tiles.item(at: at) as? TileItem)?.tile
+                media = .init(path: path, name: display.name(item), isVideo: type == .movie, picture: tile?.picture.image)
+            }
+        }
+        HoverPreview.shared.point(at: media, delay: delay)
+    }
+
     /// The details box for a row (Settings › Files › Show details on hover).
     func hoverDetails(row: Int) -> String? {
         guard let folder, archive == nil, let item = folder.item(row: UInt32(row)), let p = folder.childPath(row: UInt32(row)) else { return nil }
@@ -3170,10 +3193,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             tile.facts.textColor = Palette.of(collectionView).textSecondary
         }
         tile.label.textColor = Palette.of(collectionView).text
-        tile.isVideo = !entry.isDir && (UTType(filenameExtension: (entry.name as NSString).pathExtension)?.conforms(to: .movie) ?? false)
+        tile.isVideo = Self.media(entry) == .movie
         tile.alphaValue = entry.hidden || Clipboard.isCut(path) ? 0.6 : 1
         tile.isSelected = item.isSelected
-        tile.detailTip = AppSettings.hoverDetails ? { [weak self] in self?.hoverDetails(row: row) } : nil
+        // (the large preview takes the place of the details box)
+        tile.detailTip = AppSettings.hoverDetails && (AppSettings.hoverPreview == 0 || Self.media(entry) == nil) ? { [weak self] in self?.hoverDetails(row: row) } : nil
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
         let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
         item.thumbKey = thumbKey

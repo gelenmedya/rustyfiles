@@ -286,7 +286,7 @@ enum SettingsContent {
         case .view:
             return pick(filesPool(), [
                 "Show hidden items", "Show macOS system files", "Show file extensions", "Show thumbnails", "Mark videos",
-                "Name lines in the grid", "Show selection check boxes", "Show details on hover", "Thumbnails in the Details list",
+                "Name lines in the grid", "Show selection check boxes", "Show details on hover", "Large preview on hover", "Thumbnails in the Details list",
             ])
         case .layout:
             return layoutRows()
@@ -416,6 +416,12 @@ enum SettingsContent {
                 .card(
                     title: String(localized: "Show details on hover"), detail: String(localized: "The box with the size, the dates and a picture's dimensions when the pointer rests on an item."), icon: "info",
                     control: .toggle(get: { AppSettings.hoverDetails }, set: { AppSettings.hoverDetails = $0 })),
+                .card(
+                    title: String(localized: "Large preview on hover"), detail: String(localized: "Resting the pointer on a picture or video in the grid shows it large beside the pointer; videos (without sound) and animated GIF and WebP files play."), icon: "image",
+                    control: .choice(
+                        options: [("0.0", String(localized: "Off")), ("0.5", String(localized: "After half a second")), ("1.0", String(localized: "After 1 second")),
+                                  ("2.0", String(localized: "After 2 seconds")), ("3.0", String(localized: "After 3 seconds"))],
+                        get: { String(AppSettings.hoverPreview) }, set: { AppSettings.hoverPreview = Double($0) ?? 0 })),
                 .card(
                     title: String(localized: "Show thumbnails"), detail: String(localized: "Pictures of the files themselves in the Tiles layout."), icon: "image",
                     control: .toggle(get: { AppSettings.showThumbnails }, set: { AppSettings.showThumbnails = $0 })),

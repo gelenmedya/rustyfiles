@@ -835,7 +835,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { largePreview(root) { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2737,6 +2737,84 @@ enum SelfTest {
                     if let was { d.set(was, forKey: "performanceInfo") } else { d.removeObject(forKey: "performanceInfo") }
                     wc.close()
                     done()
+                }
+            }
+        }
+    }
+
+    /// 27. the large preview a pointer resting on a picture opens (the pointer is made up, no mouse is moved).
+    private static func largePreview(_ root: URL, then done: @escaping () -> Void) {
+        let screen = NSRect(x: 0, y: 0, width: 1000, height: 800), size = NSSize(width: 480, height: 300)
+        let left = HoverPreview.frame(size: size, beside: NSPoint(x: 100, y: 10), in: screen), right = HoverPreview.frame(size: size, beside: NSPoint(x: 900, y: 790), in: screen)
+        check(left.minX == 114 && right.maxX == 886 && screen.contains(left) && screen.contains(right), "the large preview is beside the pointer and on the screen")
+
+        let dir = root.appendingPathComponent("hover")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in ["0.png", "1.png", "2.png", "3.png", "4.txt"] { FileManager.default.createFile(atPath: dir.appendingPathComponent(f).path, contents: Data("1".utf8)) }
+        // red, then blue, a tenth of a second each, over and over
+        let moving = ["5.gif": "R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==",
+                      "6.webp": "UklGRoQAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAcAAAcAAGQAAAJWUDhMDwAAAC8HwAEABxDlj/4HIqL/AQBBTk1GKAAAAAAAAAAAAAcAAAcAAGQAAABWUDhMDwAAAC8HwAEABxDR/v4HIqL/AQA="]
+        for (f, data) in moving { FileManager.default.createFile(atPath: dir.appendingPathComponent(f).path, contents: Data(base64Encoded: data)) }
+        let d = UserDefaults.standard, was = d.object(forKey: "hoverPreview"), groups = withoutGroups()
+        let (list, window) = dropList(dir, .tiles), hover = HoverPreview.shared, onlineOnly = hover.onlineOnly
+        func rest(on i: Int, _ seconds: Double, _ then: @escaping @MainActor () -> Void) {
+            list.hoverPreview(IndexPath(item: i, section: 0))
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated(then) }
+        }
+        /// Whether the picture shown is red, now and at each of the next `times` looks.
+        func looks(_ times: Int, _ seen: [Bool?] = [], _ then: @escaping @MainActor ([Bool?]) -> Void) {
+            let shown = hover.picture.image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.colorAt(x: 0, y: 0)
+            let seen = seen + [shown.map { $0.redComponent > $0.blueComponent }]
+            guard times > 0 else { return then(seen) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { MainActor.assumeIsolated { looks(times - 1, seen, then) } }
+        }
+        hover.onlineOnly = { $0.hasSuffix("3.png") }
+        d.set(0, forKey: "hoverPreview")
+        list.hoverPreview(IndexPath(item: 0, section: 0))
+        check(hover.path == nil, "no large preview with the setting off")
+        d.set(0.5, forKey: "hoverPreview")
+        rest(on: 0, 0.3) {
+            let early = hover.isOpen
+            rest(on: 0, 0.7) {
+                check(!early && hover.isOpen, "resting on a picture opens it large after the time set")
+                rest(on: 1, 0.3) {
+                    check(hover.isOpen && hover.caption.stringValue.hasPrefix("1"), "with it open the next picture shows at once")
+                    hover.dismiss()
+                    rest(on: 1, 1) {
+                        check(!hover.isOpen, "closed by a click, it stays closed on that tile")
+                        rest(on: 2, 1) {
+                            let again = hover.isOpen
+                            rest(on: 3, 0.3) {
+                                check(again && !hover.isOpen, "it closes on a file that is only in the cloud, which it would download")
+                                rest(on: 2, 1) {
+                                    let again = hover.isOpen
+                                    rest(on: 4, 0.5) {
+                                        check(again && !hover.isOpen, "it closes on a file that is no picture")
+                                        rest(on: 5, 1.5) {
+                                            looks(12) { gif in
+                                                rest(on: 6, 1) {
+                                                    looks(12) { webp in
+                                                        check(gif.contains(true) && gif.contains(false) && webp.contains(true) && webp.contains(false),
+                                                              "an animated GIF and an animated WebP play in it")
+                                                        hover.dismiss()
+                                                        looks(12) { after in
+                                                            check(Set(after).count == 1, "closed, it plays on no more")
+                                                            hover.close()
+                                                            hover.onlineOnly = onlineOnly
+                                                            if let was { d.set(was, forKey: "hoverPreview") } else { d.removeObject(forKey: "hoverPreview") }
+                                                            groups()
+                                                            window.orderOut(nil)
+                                                            done()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -204,6 +204,12 @@ extension AppSettings {
         set { store(newValue, "hoverDetails") }
     }
 
+    /// Seconds the pointer rests on a picture or video in the grid before it shows large; 0: never.
+    static var hoverPreview: Double {
+        get { UserDefaults.standard.double(forKey: "hoverPreview") }
+        set { store(newValue, "hoverPreview") }
+    }
+
     static var selectOnHover: Bool {
         get { flag("selectOnHover", false) }
         set { store(newValue, "selectOnHover") }
