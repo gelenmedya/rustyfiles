@@ -1,0 +1,432 @@
+use super::{Mesh, Camera, raster, thumbnail, Path};
+
+fn read(path: &Path, ext: &str, bytes: &[u8]) -> anyhow::Result<Mesh> { Mesh::read(path,ext,bytes,Default::default()) }
+/// Triangles as they are, in a picture as wide as the model is.
+fn of(triangles: Vec<super::mesh::Triangle>) -> Mesh { Mesh { triangles, reach: [0.877,0.657], ..Default::default() } }
+fn draw(mesh: &Mesh, cam: Camera) -> rf_win::thumbs::Bgra { raster::draw(mesh,cam,800,600,false).image }
+
+#[test]
+fn model_obj_negative_indices_and_depth() {
+    let input = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf -4 -3 -2 -1";
+    let mesh = read(Path::new("test.obj"),"obj",input).unwrap();
+    assert_eq!(mesh.triangles.len(),2);
+    let pixels = draw(&mesh, Camera::default());
+    assert!(pixels.data.chunks_exact(4).filter(|p| p[3]!=0).count() > 50000);
+}
+
+#[test]
+fn model_blend_thumbnail_flips_rows_and_swaps_channels() {
+    let mut b = b"BLENDER-v400TEST".to_vec();
+    b.resize(12+24,0);
+    b.extend_from_slice(&[1,0,0,0,2,0,0,0,1,2,3,255,4,5,6,255]);
+    assert_eq!(thumbnail(&b).unwrap().data,[6,5,4,255,3,2,1,255]);
+    b.pop();
+    assert!(thumbnail(&b).is_none());
+}
+
+#[test]
+fn model_usd_is_ours_only_as_text() {
+    use super::{ModelViewer, Probe, Viewer};
+    let ours = |head: &[u8]| ModelViewer::default().can_handle(&Probe { path: "m.usd".into(), ext: "usd".into(), head: head.to_vec(), is_dir: false, exists: true });
+    assert!(ours(b"#usda 1.0\n") && !ours(b"PXR-USDC\0\x08\0"));
+}
+
+#[test]
+fn model_leaves_other_files_with_the_same_ending() {
+    use super::{ModelViewer, Probe, Viewer};
+    let ours = |ext: &str, head: &[u8]| ModelViewer::default().can_handle(&Probe { path: format!("m.{ext}").into(), ext: ext.into(), head: head.to_vec(), is_dir: false, exists: true });
+    // what a C or C++ compiler writes
+    assert!(ours("obj",b"# a cube\nv 0 0 0\n") && !ours("obj",b"\x64\x86\x04\0\xb9\x95\x40\xe3\xa6\x01\0\0\x0c\0\0\0"));
+    // sheet music
+    assert!(ours("abc",b"Ogawa\xff\0\x01\x30\0\0\0\0\0\0\0") && !ours("abc",b"X:1\nT:A tune\nM:4/4\nK:G\n"));
+}
+
+#[test]
+fn model_fbx_and_usd_geometry() {
+    let fbx = b"Objects: {\nGeometry: 1, \"Geometry::m\", \"Mesh\" {\nVertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\nPolygonVertexIndex: *3 { a: 0,1,-3 }\n}\n}";
+    let usd = b"def Mesh \"m\" { point3f[] points = [(0,0,0),(1,0,0),(0,1,0)]\nint[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0,1,2] }";
+    let ply = b"ply\nformat ascii 1.0\nelement vertex 3\nelement face 1\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2";
+    for (ext, bytes) in [("fbx",&fbx[..]),("usda",&usd[..]),("ply",&ply[..])] {
+        assert_eq!(read(Path::new("mesh"),ext,bytes).unwrap().triangles.len(),1);
+    }
+}
+
+#[test]
+fn model_bad_data_is_rejected() {
+    for ext in ["abc","stl","glb","obj","fbx","usda"] {
+        for bytes in [&b"Ogawa\xff\x00\x01"[..],b"glTF",b"v 1 2 3\nf 1 2 3",b"Kaydara FBX Binary\x08Vertices"] {
+            assert!(read(Path::new("mesh"),ext,bytes).is_err());
+        }
+    }
+}
+
+#[test]
+fn model_glb_checks_buffer_bounds() {
+    let mut json = br#"{"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#.to_vec();
+    while json.len()%4 != 0 { json.push(b' '); }
+    let mut glb = b"glTF".to_vec();
+    for n in [2, 28+json.len() as u32+36, json.len() as u32, 0x4e4f534a] { glb.extend(n.to_le_bytes()); }
+    glb.extend(json);
+    glb.extend(36u32.to_le_bytes());
+    glb.extend(b"BIN\0");
+    for n in [0f32,0.,0.,1.,0.,0.,0.,1.,0.] { glb.extend(n.to_le_bytes()); }
+    let glb_of = |b: &[u8]| read(Path::new("test.glb"),"glb",b);
+    assert_eq!(glb_of(&glb).unwrap().triangles.len(),1);
+    assert!(glb_of(&glb[..glb.len()-1]).is_err());
+}
+
+#[test]
+fn model_ogawa_reads_first_mesh_sample() {
+    fn block(b: &mut Vec<u8>, bytes: &[u8], data: bool) -> u64 {
+        let offset = b.len() as u64;
+        let size = if data { bytes.len() } else { bytes.len()/8 };
+        b.extend((size as u64).to_le_bytes());
+        b.extend(bytes);
+        offset | if data { 1<<63 } else { 0 }
+    }
+    let mut file = b"Ogawa\xff\0\x01".to_vec();
+    file.resize(16,0);
+    let mut children = Vec::new();
+    let mut names = Vec::new();
+    for (name, values) in [("P",vec![0u32,0,0,1f32.to_bits(),0,0,0,1f32.to_bits(),0]),
+                           (".faceIndices",vec![0,1,2]),(".faceCounts",vec![3])] {
+        let mut sample = vec![0;16];
+        for n in values { sample.extend(n.to_le_bytes()); }
+        let addr = block(&mut file,&sample,true);
+        children.extend(block(&mut file,&addr.to_le_bytes(),false).to_le_bytes());
+        names.extend([2,0,0,0,1,name.len() as u8]);
+        names.extend(name.as_bytes());
+    }
+    children.extend(block(&mut file,&names,true).to_le_bytes());
+    let root = block(&mut file,&children,false);
+    file[8..16].copy_from_slice(&root.to_le_bytes());
+    assert_eq!(read(Path::new("test.abc"),"abc",&file).unwrap().triangles.len(),1);
+}
+
+#[test]
+fn model_gltf_finds_its_file_in_its_folder_and_nowhere_else() {
+    let dir = std::env::temp_dir().join(format!("rf-model-side-{}",std::process::id()));
+    std::fs::create_dir_all(dir.join("in/data/more")).unwrap();
+    std::fs::create_dir_all(dir.join("in/folder.bin")).unwrap();
+    let bytes: Vec<u8> = [0f32,0.,0.,1.,0.,0.,0.,1.,0.].iter().flat_map(|n| n.to_le_bytes()).collect();
+    std::fs::write(dir.join("in").join("a part.bin"),&bytes).unwrap();
+    for name in ["in/data/chair.bin","in/data/more/a part.bin","other.bin"] { std::fs::write(dir.join(name),&bytes).unwrap(); }
+    // a folder in the model's folder that is somewhere else in truth
+    #[cfg(windows)]
+    {
+        rf_win::junction::point(&dir.join("in/link"),&dir).unwrap();
+        assert!(dir.join("in/link/other.bin").is_file());
+    }
+    let read = |uri: &str| {
+        let doc = format!(r#"{{"buffers":[{{"byteLength":36,"uri":"{uri}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}]}}"#);
+        read(&dir.join("in").join("m.gltf"),"gltf",doc.as_bytes()).is_ok()
+    };
+    let full = dir.join("other.bin").display().to_string().replace('\\',"/");
+    let found = ["a part.bin","a%20part.bin","./a part.bin","data/chair.bin","./data/./chair.bin","data%2Fmore/a%20part.bin"].map(read);
+    let outside = ["../other.bin","..%2Fother.bin","%2e%2e/other.bin","%2E%2E%2Fother.bin","data/../../other.bin","data/%2e%2e/%2e%2e/other.bin",
+        ".. /other.bin",".../other.bin","..%5cother.bin","..\\\\other.bin","data\\\\chair.bin","C%3Aother.bin","C:other.bin",&full,"/other.bin",
+        "//localhost/other.bin","%5c%5clocalhost%5cother.bin","link/other.bin","link/in/a part.bin","folder.bin","data//chair.bin","a part.bin/","data/chair.bin%00"].map(|uri| (uri,read(uri)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found,[true; 6]);
+    assert!(outside.iter().all(|(_, found)| !found), "{outside:?}");
+}
+
+#[test]
+fn model_gltf_text_has_a_limit() {
+    // a triangle, and empty lists that nothing asks for
+    let read = |n: usize| read(Path::new("m"),"gltf",format!(r#"{{"extras":[{}[]],"buffers":[{{"byteLength":36,"uri":"data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}]}}"#,"[],".repeat(n)).as_bytes()).is_ok();
+    assert_eq!([read(1000),read(2_000_000)],[true,false]);
+}
+
+#[test]
+fn model_stl_stands_upright() {
+    // 1 wide along x, 2 high along z
+    let m = read(Path::new("m"),"stl",b"solid a\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 0 2\nendsolid").unwrap();
+    assert_eq!(m.triangles[0].map(|p| p[1]),[-0.5,-0.5,0.5]);
+}
+
+#[test]
+fn model_usd_says_which_axis_is_up() {
+    let read = |head: &str| read(Path::new("m"),"usda",format!("#usda 1.0\n({head})\ndef Mesh \"m\" {{ point3f[] points = [(0,0,0),(1,0,0),(0,0,2)]\n\
+        int[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0,1,2] }}").as_bytes()).unwrap().triangles;
+    let tall = |t: &[[[f32; 3]; 3]], k: usize| t.iter().flatten().map(|p| p[k]).fold(f32::MIN,f32::max) - t.iter().flatten().map(|p| p[k]).fold(f32::MAX,f32::min);
+    assert_eq!(tall(&read("upAxis = \"Z\""),1),1.);
+    assert_eq!(tall(&read("upAxis = \"Y\""),1),0.);
+}
+
+const CUBE: [[f64; 3]; 8] = [[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[0.,0.,1.],[1.,0.,1.],[1.,1.,1.],[0.,1.,1.]];
+const SIDES: [[usize; 4]; 6] = [[3,2,1,0],[4,5,6,7],[0,1,5,4],[2,3,7,6],[1,2,6,5],[3,0,4,7]];
+
+fn obj(points: &[[f64; 3]], sides: &[[usize; 4]], turned: bool) -> String {
+    let mut out: String = points.iter().map(|[x,y,z]| format!("v {x} {y} {z}\n")).collect();
+    for s in sides {
+        let mut s = s.map(|i| i+1);
+        if turned { s.reverse(); }
+        out += &format!("f {} {} {} {}\n", s[0], s[1], s[2], s[3]);
+    }
+    out
+}
+
+fn mesh(ext: &str, text: &str) -> Mesh { read(Path::new("test"),ext,text.as_bytes()).unwrap() }
+
+/// A cube as FBX 7 text. `parts`: number, parent (0: the scene), properties. Every part shows the same cube.
+fn fbx(parts: &[(i64, i64, &str)]) -> String {
+    let list = |v: Vec<String>| format!("*{} {{ a: {} }}", v.len(), v.join(","));
+    let points = list(CUBE.iter().flatten().map(|v| v.to_string()).collect());
+    let sides = list(SIDES.iter().flat_map(|s| [s[0] as i64, s[1] as i64, s[2] as i64, !(s[3] as i64)]).map(|v| v.to_string()).collect());
+    let mut objects = format!("Geometry: 1, \"Geometry::cube\", \"Mesh\" {{\nVertices: {points}\nPolygonVertexIndex: {sides}\n}}\n");
+    let mut links = String::new();
+    for (id, parent, properties) in parts {
+        objects += &format!("Model: {id}, \"Model::part\", \"Mesh\" {{\nProperties70: {{\n{properties}\n}}\n}}\n");
+        links += &format!("C: \"OO\",{id},{parent}\nC: \"OO\",1,{id}\n");
+    }
+    format!("; a comment\nObjects: {{\n{objects}}}\nConnections: {{\n{links}}}\n")
+}
+
+fn box_of(m: &Mesh) -> [[f32; 2]; 3] {
+    std::array::from_fn(|k| m.triangles.iter().flatten().fold([f32::MAX,f32::MIN],|[lo,hi],p| [lo.min(p[k]),hi.max(p[k])]))
+}
+
+fn close(a: [[f32; 2]; 3], b: [[f32; 2]; 3]) -> bool { a.as_flattened().iter().zip(b.as_flattened()).all(|(a,b)| (a-b).abs() < 1e-3) }
+
+fn same_picture(a: &Mesh, b: &Mesh) -> bool {
+    let (a, b) = (draw(a,Camera::default()).data, draw(b,Camera::default()).data);
+    // (a pixel on an edge may fall to the neighbour)
+    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)| a.iter().zip(*b).any(|(a,b)| a.abs_diff(*b) > 2)).count() < 800
+}
+
+#[test]
+fn model_faces_are_lit_from_both_sides() {
+    assert!(same_picture(&mesh("obj",&obj(&CUBE,&SIDES,false)), &mesh("obj",&obj(&CUBE,&SIDES,true))));
+    let plane = mesh("obj",&obj(&CUBE,&SIDES[..1],false));
+    for yaw in [0.4, 0.4+std::f32::consts::PI] {
+        let picture = draw(&plane,Camera { yaw, ..Default::default() }).data;
+        let seen: Vec<_> = picture.chunks_exact(4).filter(|p| p[3] != 0).collect();
+        assert!(seen.len() > 50_000 && seen.iter().all(|p| p[0] > 60));
+    }
+}
+
+#[test]
+fn model_parts_stand_where_their_parents_put_them() {
+    // a cube at the origin, and one twice as big, 10 along x of a parent that is turned a quarter around z: 10 along y
+    let turned = r#"P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,90"#;
+    let moved = "P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",10,0,0\nP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",2,2,2";
+    let m = mesh("fbx",&fbx(&[(2,0,turned),(3,2,moved)]));
+    assert_eq!(m.triangles.len(),24);
+    // x from -2 to 0, y from 0 to 12, z from 0 to 2: 12 is the size of the picture
+    let want = [[-1./12.,1./12.],[-0.5,0.5],[-1./12.,1./12.]];
+    assert!(close(box_of(&m),want),"{:?}",box_of(&m));
+
+    let gltf = |nodes: &str| format!(r#"{{"scenes":[{{"nodes":[0]}}],"nodes":[{nodes}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],
+        "buffers":[{{"byteLength":36,"uri":"data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}]}}"#);
+    // the same as above with a triangle (0,0,0) (1,0,0) (0,1,0); the turn as a quaternion, then as a matrix
+    let child = r#"{"mesh":0,"translation":[10,0,0],"scale":[2,2,2]}"#;
+    for turn in [r#""rotation":[0,0,0.70710678,0.70710678]"#, r#""matrix":[0,1,0,0,-1,0,0,0,0,0,1,0,0,0,0,1]"#] {
+        let m = mesh("gltf",&gltf(&format!(r#"{{"mesh":0,"children":[1],{turn}}},{child}"#)));
+        assert_eq!(m.triangles.len(),2);
+        assert!(close(box_of(&m),[[-1./12.,1./12.],[-0.5,0.5],[0.,0.]]),"{:?}",box_of(&m));
+    }
+    // round in a circle
+    let circle = gltf(r#"{"mesh":0,"children":[1]},{"children":[0]}"#);
+    assert!(read(Path::new("x"),"gltf",circle.as_bytes()).is_err());
+    assert!(read(Path::new("x"),"fbx",fbx(&[(2,3,""),(3,2,"")]).as_bytes()).is_err());
+}
+
+#[test]
+fn model_fbx_from_blender_stands_upright() {
+    // Blender's usual FBX names y as up, but keeps z up in the points and turns the object that shows them
+    let list = |points: &[[f64; 3]]| points.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let head = "GlobalSettings: {\nProperties70: {\nP: \"UpAxis\", \"int\", \"Integer\", \"\",1\n}\n}\n";
+    let turned = fbx(&[(2,0,r#"P: "Lcl Rotation", "Lcl Rotation", "", "A",-90,0,0"#)]).replace(&list(&CUBE),&list(&CUBE.map(|[x,y,z]| [x,y,z*2.])));
+    let m = mesh("fbx",&format!("{head}{turned}"));
+    assert!(close(box_of(&m),[[-0.25,0.25],[-0.5,0.5],[-0.25,0.25]]),"{:?}",box_of(&m));
+}
+
+#[test]
+fn model_mirrored_part_looks_like_its_mirror_image() {
+    let points = [[0.,0.,0.],[3.,0.,0.],[3.,1.,0.],[0.,2.,0.],[0.,0.,1.],[3.,0.,1.],[3.,1.,1.],[0.,2.,1.]];
+    let mirrored = points.map(|[x,y,z]: [f64; 3]| [-x,y,z]);
+    let plain = mesh("obj",&obj(&mirrored,&SIDES,false));
+    let cube = CUBE.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let own = points.iter().flatten().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let scaled = fbx(&[(2,0,r#"P: "Lcl Scaling", "Lcl Scaling", "", "A",-1,1,1"#)]).replace(&cube,&own);
+    assert!(same_picture(&mesh("fbx",&scaled),&plain));
+}
+
+#[test]
+fn model_hidden_parts_are_left_out() {
+    let far = r#"P: "Lcl Translation", "Lcl Translation", "", "A",5,0,0"#;
+    let hidden = r#"P: "Visibility", "Visibility", "", "A",0"#;
+    assert_eq!(mesh("fbx",&fbx(&[(2,0,""),(3,0,&format!("{far}\n{hidden}"))])).triangles.len(),12);
+    // with nothing else to show, it is shown
+    assert_eq!(mesh("fbx",&fbx(&[(2,0,hidden)])).triangles.len(),12);
+}
+
+#[test]
+fn model_stray_point_does_not_shrink_the_rest() {
+    let cube = obj(&CUBE,&SIDES,false);
+    for stray in ["v 9000 0 0\nv 9000 1 0\nv 9001 0 0\nf 9 10 11","v 9000 5000 0\nf 1 2 9","v nan 0 0\nf 1 2 9"] {
+        let m = mesh("obj",&format!("{cube}{stray}\n"));
+        assert!(close(box_of(&of(m.triangles[..12].to_vec())),[[-0.5,0.5]; 3]),"{stray}");
+    }
+    // two things of a scene are no stray points
+    let two = mesh("fbx",&fbx(&[(2,0,""),(3,0,r#"P: "Lcl Translation", "Lcl Translation", "", "A",99,0,0"#)]));
+    assert!(close(box_of(&two),[[-0.5,0.5],[-0.005,0.005],[-0.005,0.005]]));
+}
+
+#[test]
+fn model_repeated_parts_have_a_limit() {
+    let read = |nodes: &str, primitives: &str| read(Path::new("x"),"gltf",format!(r#"{{"scenes":[{{"nodes":[0]}}],"nodes":[{nodes}],
+        "meshes":[{{"primitives":[{primitives}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}}],
+        "bufferViews":[{{"buffer":0,"byteLength":36}}],"buffers":[{{"byteLength":36,"uri":"data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}}]}}"#).as_bytes());
+    let one = r#"{"attributes":{"POSITION":0}}"#;
+    assert_eq!(read(r#"{"children":[1,2]},{"mesh":0},{"mesh":0}"#,one).unwrap().triangles.len(),2);
+    // the same child named three times, and more parts (of lines, which are not drawn) than any model has
+    assert!(read(r#"{"children":[1,1,1]},{"mesh":0},{"mesh":0}"#,one).is_err());
+    assert!(read(r#"{"mesh":0}"#,&format!("{one}{}",r#",{"mode":1}"#.repeat(super::mesh::PARTS))).is_err());
+}
+
+#[test]
+fn model_fbx_text_may_stand_in_one_line() {
+    // (this took minutes when every node looked for the end of its line)
+    assert_eq!(mesh("fbx",&format!("{}{}","a:{}".repeat(400_000),fbx(&[(2,0,"")]))).triangles.len(),12);
+}
+
+#[test]
+fn model_lists_share_one_limit() {
+    use super::room::Room;
+    let mut room = Room::of(100);
+    assert!(room.list::<u32>(20).is_ok() && room.list::<u32>(6).is_err() && room.list::<u32>(5).is_ok() && room.take(1).is_err());
+    assert!(Room::default().list::<u32>(usize::MAX/2).is_err());
+    // one cube fits, and any number of them after each other; not its lists all at once
+    let cube = |parts: &[(i64, i64, &str)], bytes| { let mut m = Mesh { room: Room::of(bytes), ..Mesh::default() }; super::fbx::read(fbx(parts).as_bytes(), &mut m).map(|_| m.triangles.len()) };
+    assert_eq!(cube(&[(2,0,"")],768).unwrap(),12);
+    assert!(cube(&[(2,0,"")],767).is_err());
+    let many: Vec<_> = (2..100).map(|i| (i,0,"")).collect();
+    assert_eq!(cube(&many,98*384+384).unwrap(),98*12);
+}
+
+#[test]
+fn model_fbx_objects_count_and_not_their_names() {
+    let read = |text: &str| Mesh::read(Path::new("x"),"fbx",text.as_bytes(),Default::default()).map(|m| m.triangles.len());
+    let one = |more: &str| fbx(&[(2,0,"")]).replacen("Objects: {",&format!("Objects: {{{more}"),1);
+    assert_eq!(read(&one(&"Model: 9 {}\n".repeat(100))).unwrap(),12);
+    assert!(read(&one(&"Model: 9 {}\n".repeat(super::mesh::PARTS))).is_err());
+    // a thousand geometries of one name, each named by a thousand links
+    let links = "C: \"OO\",1,2\n".repeat(1000);
+    let same = one(&"Geometry: 1 {}\n".repeat(1000)).replacen("Connections: {",&format!("Connections: {{{links}"),1);
+    assert!(read(&same).is_err());
+}
+
+#[test]
+fn model_dense_mesh_has_no_holes() {
+    // a wall of 180 000 triangles, each smaller than a pixel, and the same wall of two: the same pixels are covered
+    let n = 300;
+    let mut wall = of(vec![]);
+    let at = |i: usize, j: usize| [i as f32/n as f32-0.5, j as f32/n as f32-0.5, 0.];
+    for i in 0..n { for j in 0..n {
+        wall.triangles.push([at(i,j),at(i+1,j),at(i+1,j+1)]);
+        wall.triangles.push([at(i,j),at(i+1,j+1),at(i,j+1)]);
+    } }
+    let plain = of(vec![[at(0,0),at(n,0),at(n,n)],[at(0,0),at(n,n),at(0,n)]]);
+    for cam in [Camera::default(), Camera { zoom: 0.4, ..Default::default() }] {
+        let (a, b) = (draw(&wall,cam).data, draw(&plain,cam).data);
+        let covered = |d: &[u8]| d.chunks_exact(4).filter(|p| p[3] != 0).count();
+        assert!(a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)| a[3] != b[3]).count() < covered(&b)/500);
+    }
+}
+
+#[test]
+fn model_wireframe_has_no_broken_lines() {
+    // squares of about ten pixels, cut in two and turned a little, so that no line runs along the pixels
+    let n = 40;
+    let (s, c) = 0.3f32.sin_cos();
+    let at = |i: f32, j: f32| { let (x, y) = (i/n as f32-0.5, j/n as f32-0.5); [x*c-y*s, x*s+y*c, 0.] };
+    let mut wall = of(vec![]);
+    for i in 0..n { for j in 0..n {
+        let (i, j) = (i as f32, j as f32);
+        wall.triangles.push([at(i,j),at(i+1.,j),at(i+1.,j+1.)]);
+        wall.triangles.push([at(i,j),at(i+1.,j+1.),at(i,j+1.)]);
+    } }
+    let d = draw(&wall,Camera { yaw: 0., pitch: 0., zoom: 1., wire: true }).data;
+    let scale = 0.46*(800f32/wall.reach[0]).min(600./wall.reach[1]);
+    let painted = |p: [f32; 3]| {
+        let (x, y) = ((400.+p[0]*scale) as usize, (300.-p[1]*scale) as usize);
+        [(x,y),(x-1,y),(x+1,y),(x,y-1),(x,y+1)].iter().any(|(x,y)| d[(y*800+x)*4+3] != 0)
+    };
+    // (from two pixels inside the wall: at its very edge a line has nothing on its other side)
+    for step in 5..=995 {
+        let q = step as f32*n as f32/1000.;
+        assert!(painted(at(q,q)), "across, {q}");
+        for i in 1..n { assert!(painted(at(i as f32,q)) && painted(at(q,i as f32)), "line {i}, {q}"); }
+    }
+    // and between the lines one sees through
+    let shown = d.chunks_exact(4).filter(|p| p[3] != 0).count() as f32;
+    assert!(shown < scale*scale*0.5, "{shown}");
+}
+
+#[test]
+fn model_first_view_keeps_the_wireframe() {
+    for wire in [true, false] {
+        assert!(Camera { yaw: 2., pitch: 1., zoom: 3., wire }.first_view() == Camera { wire, ..Default::default() });
+    }
+}
+
+#[test]
+fn model_nearer_triangle_wins_in_any_order() {
+    let at = |z: f32, s: f32| [[-s,-s,z],[s,-s,z],[0.,s,z]];
+    let straight = Camera { yaw: 0., pitch: 0., ..Default::default() };
+    let middle = |m: Mesh| { let d = draw(&m,straight).data; d[(300*800+400)*4..][..4].to_vec() };
+    let slanted = |z: f32| [[-0.3,-0.3,z],[0.3,-0.3,z-0.4],[0.,0.3,z]];
+    let near = middle(of(vec![slanted(0.4)]));
+    assert_ne!(near, middle(of(vec![at(-0.2,0.3)])));
+    for tris in [vec![slanted(0.4),at(-0.2,0.3)], vec![at(-0.2,0.3),slanted(0.4)]] {
+        assert_eq!(middle(of(tris)), near);
+    }
+}
+
+#[test]
+fn model_too_much_work_is_said() {
+    let full = of(vec![[[-9.,-9.,0.],[9.,-9.,0.],[0.,9.,0.]]; 60_000]);
+    assert!(raster::draw(&full,Camera::default(),800,600,false).incomplete);
+    assert!(!raster::draw(&of(full.triangles[..100].to_vec()),Camera::default(),800,600,true).incomplete);
+}
+
+#[test]
+fn model_that_is_too_large_says_so() {
+    let too_large = |ext: &str, text: String| read(Path::new("m"),ext,text.as_bytes()).err().unwrap().is::<super::mesh::TooLarge>();
+    // (the header says enough)
+    assert!(too_large("ply","ply\nformat ascii 1.0\nelement vertex 20000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n".into()));
+    assert!(too_large("gltf",format!(r#"{{"extras":"{}"}}"#,"A".repeat(33<<20))));
+}
+
+#[test]
+fn model_reading_stops_when_the_preview_is_closed() {
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(super::read_all(&[1u8; 9][..],0,9,&closed).is_err());
+    // (before the first triangle too: a file can hold a lot that comes before it, or no triangle at all)
+    for (ext, text) in [("obj",obj(&CUBE,&SIDES,false)),("fbx","Objects: {}".into()),("gltf",r#"{"meshes":[{"primitives":[{"mode":1}]}]}"#.into())] {
+        let e = Mesh::read(Path::new("x"),ext,text.as_bytes(),closed.clone()).err().unwrap();
+        assert_eq!(e.to_string(),"closed","{ext}");
+    }
+    assert_eq!(super::read_all(&[1u8; 9][..],0,7,&Default::default()).unwrap(),[1; 7]);
+}
+
+#[test]
+fn model_fills_the_picture_and_stays_inside_while_it_turns() {
+    // a long low building: it filled less than half of the picture
+    let points = CUBE.map(|[x,y,z]| [x*10.,y*2.,z*4.]);
+    let m = mesh("obj",&obj(&points,&SIDES,false));
+    let mut widest = 0;
+    for i in 0..24 {
+        let d = draw(&m,Camera { yaw: i as f32*0.262, ..Default::default() }).data;
+        let shown: Vec<_> = (0..800).filter(|x| (0..600).any(|y| d[(y*800+x)*4+3] != 0)).collect();
+        assert!(shown[0] > 10 && *shown.last().unwrap() < 789);
+        widest = widest.max(shown.len());
+    }
+    assert!((720..=745).contains(&widest), "{widest}");
+}
