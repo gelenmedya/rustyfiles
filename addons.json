@@ -1749,6 +1749,39 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "rustysafe",
+      "name": "Rusty Safe",
+      "version": "0.2.3",
+      "license": "MIT",
+      "source": "https://github.com/Robx86/rustysafe",
+      "by": "community",
+      "author": "Robx86",
+      "experimental": true,
+      "uninstall": "--uninstall",
+      "files": {
+        "x64": {
+          "url": "https://github.com/Robx86/rustysafe/releases/download/v0.2.3/rustysafe-0.2.3-x64.zip",
+          "sha256": "23e4bbe2a93be2d2f6e4cadfc6d3e13f90336f8f62a77910ac5264b0e8af4b37",
+          "size": 73249
+        }
+      },
+      "icon": "https://github.com/Robx86/rustysafe/releases/download/v0.2.3/rustysafe-256.png",
+      "summary": "A password-protected drive for private files, encrypted by Windows' own BitLocker.",
+      "description": "Creates an encrypted virtual disk (.vhdx) with the maximum size you choose, from 128 MB, and opens it as a normal drive when you type the password. The encryption is BitLocker, XTS-AES 256. It can lock by itself when the PC is idle, when the screen locks and before sleep. If you lose both the password and the recovery key, nobody can recover the files. Requires Windows 11 Pro to create a vault. Windows asks for administrator permission when you first create or open a vault in each session, and only a helper process gets it. The window follows the theme, accent colour, font, text size and language of rustyfiles until you choose others. No network requests: nothing leaves the PC. Vaults are saved in the Vaults folder of your user folder unless you choose another, and settings in %APPDATA%\\rustysafe.",
+      "usage": "Press Open, choose Create vault, then pick a name, a size and a password. Save the recovery key outside the vault. Choose Lock now when you finish. The gear opens the settings: language (English, Portuguese, Spanish, German or Japanese), Mac or Windows style, theme and locking. Close any file from the vault before removing Rusty Safe. Remove locks the open vault and keeps your vaults and settings. To open a vault without the program, double-click its .vhdx file and type the password.",
+      "locales": {
+        "pt-BR": {
+          "summary": "Uma unidade protegida por senha para arquivos pessoais, com a criptografia BitLocker do próprio Windows.",
+          "description": "Cria um disco virtual criptografado (.vhdx) com o tamanho máximo que você escolher, a partir de 128 MB, e o abre como uma unidade comum quando você digita a senha. A criptografia é o BitLocker, XTS-AES 256. Pode trancar sozinho com o PC sem uso, ao bloquear a tela e antes de suspender. Se você perder a senha e a chave de recuperação, ninguém recupera os arquivos. Precisa do Windows 11 Pro para criar cofres. O Windows pede permissão de administrador quando você cria ou abre o primeiro cofre de cada sessão, e só um processo auxiliar a recebe. A janela segue o tema, a cor de destaque, a fonte, o tamanho do texto e o idioma do rustyfiles até você escolher outros. Não usa a internet: nada sai do PC. Os cofres ficam na pasta Vaults do seu usuário, se você não escolher outra, e os ajustes em %APPDATA%\\rustysafe.",
+          "usage": "Clique em Abrir, escolha Criar cofre e defina nome, tamanho e senha. Guarde a chave de recuperação fora do cofre. Clique em Trancar agora ao terminar. A engrenagem abre as configurações: idioma, estilo Mac ou Windows, tema e quando trancar. Feche os arquivos do cofre antes de remover o add-on. A remoção tranca o cofre aberto e mantém seus cofres e ajustes. Para abrir um cofre sem o programa, dê dois cliques no arquivo .vhdx e digite a senha."
+        }
+      },
+      "screenshots": [
+        "https://raw.githubusercontent.com/Robx86/rustysafe/v0.2.3/screenshots/readme-dark.png",
+        "https://raw.githubusercontent.com/Robx86/rustysafe/v0.2.3/screenshots/readme-light.png"
+      ]
     }
   ]
 }
