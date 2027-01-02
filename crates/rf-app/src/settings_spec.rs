@@ -2243,7 +2243,7 @@ pub(crate) mod tests {
         "dialog_windows_off", "accent_active_tab", "accent_address_bar", "accent_commandbar", "icon_theme", "icon_theme_pack", "app_icon",
         "theme_folder", "backdrop", "selection_fade_ms", "toolbar_hidden", "toolbar_extra", "toolbar_order", "toolbar_right_order",
         "toolbar_look", "toolbar_commands", "history_excluded", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
-        "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",
+        "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts",
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",

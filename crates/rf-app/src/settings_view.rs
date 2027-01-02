@@ -4134,12 +4134,32 @@ impl SnowKnob {
     }
 }
 
-/// "Snow falling on the desktop": the switch, and its four sliders under it, shown whether the switch is on or not, so
-/// the snow can be set up before it is turned on. A step applies at once (`update_live`): the desktop reads the file
-/// again once the steps settle, as the pointer blur's sliders do.
+/// "Snow falling on the desktop": the switch, and its four sliders in a card that opens with it (discussion 7890: they
+/// took half the page while no snow fell). They work while the switch is off too, so the snow can be set up before it is
+/// turned on. A step applies at once (`update_live`): the desktop reads the file again once the steps settle, as the pointer
+/// blur's sliders do.
 fn seasonal_snow_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
-    let toggle = sw("seasonal-desktop-snow", p, s.seasonal_desktop_snow, |s, v| s.seasonal_desktop_snow = v);
-    let mut rows: Vec<AnyElement> = Vec::new();
+    const KEY: &str = "seasonal-desktop-snow";
+    if s.seasonal_desktop_snow {
+        open_once(KEY, cx);
+    }
+    // (made here, as they need `cx`; noted for the search as inside this card)
+    let rows = expander_kids(KEY, || seasonal_snow_rows(p, s, cx));
+    toggle_expander(
+        KEY,
+        p,
+        L::Snowflake,
+        t!("Masaüstüne kar yağsın"),
+        Some(t!("Mevsim sürdükçe duvar kâğıdının üzerine, simgelerin arkasına kar yağar. Tam ekran bir program masaüstünü kapladığında durur.")),
+        s.seasonal_desktop_snow,
+        |s, v| s.seasonal_desktop_snow = v,
+        || rows,
+        cx,
+    )
+}
+
+fn seasonal_snow_rows(p: &Palette, s: &Settings, cx: &mut App) -> Vec<Kid> {
+    let mut rows: Vec<Kid> = Vec::new();
     let defaults = Settings::default();
     for knob in SnowKnob::ALL {
         let (lo, hi, step) = knob.range();
@@ -4164,22 +4184,12 @@ fn seasonal_snow_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             .child(slider_with_default(spec, Some(default), p, ((value - lo) / step) as u8, hg_focus(cx, knob.id()), slider_dragged(cx, knob.id())))
             .child(div().w(px(40.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(knob.shown(value)))
             .into_any_element();
-        rows.push(sub(p, knob.title(), Some(knob.desc()), control));
+        rows.push(Kid::free(sub(p, knob.title(), Some(knob.desc()), control)));
     }
     let smooth = sw("seasonal-snow-smooth", p, s.seasonal_snow_smooth, |s, v| s.seasonal_snow_smooth = v);
     let smooth_desc = t!("Kar, ekranın yenileme hızında çizilir. Kapalıyken saniyede yaklaşık 30 kez çizilir ve daha az güç harcar.");
-    rows.push(sub(p, t!("Akıcı kar"), Some(smooth_desc), smooth));
-    shell(p)
-        .child(card_body(
-            p,
-            L::Snowflake,
-            t!("Masaüstüne kar yağsın").into(),
-            Some(t!("Mevsim sürdükçe duvar kâğıdının üzerine, simgelerin arkasına kar yağar. Tam ekran bir program masaüstünü kapladığında durur.").into()),
-            Some(toggle),
-        ))
-        .child(div().h(px(1.)).bg(p.divider))
-        .child(v_flex().py_1().children(rows))
-        .into_any_element()
+    rows.push(Kid::free(sub(p, t!("Akıcı kar"), Some(smooth_desc), smooth)));
+    rows
 }
 
 /// Background tint presets (Files' "Background color").
@@ -12605,6 +12615,9 @@ mod no_value_hides_tests {
             assert!(files.contains(&format!("toggle_expander(\n        {key}")), "{key} is an expander with its switch");
         }
         assert!(fn_body(VIEW, "appearance").contains("toggle_expander(\n                \"heatmap\""));
+        // the desktop snow's rows fold away with it, and work while it is off (discussion 7890)
+        assert!(fn_body(VIEW, "seasonal_snow_card").contains("toggle_expander("));
+        assert!(!fn_body(VIEW, "seasonal_snow_rows").contains("Kid::of("));
     }
 
     /// Every part of a page function marked for `sub` (a sub-page may get several parts of one function).
