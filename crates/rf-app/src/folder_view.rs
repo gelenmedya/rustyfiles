@@ -12470,14 +12470,19 @@ impl FolderView {
             return false;
         }
         let Some(p) = self.cloud_child(ei).or_else(|| self.path_of(ei)) else { return false };
-        match opens_as_folder(self.entries[ei as usize].is_dir(), cx.global::<crate::settings::Settings>().browse_archives, p) {
-            AsFolder::Place(loc) => cx.emit(FolderEvent::OpenInOtherPane(loc)),
+        self.open_item_as_folder(self.entries[ei as usize].is_dir(), p, FolderEvent::OpenInOtherPane, cx)
+    }
+
+    /// Opens the item `p` in the place `event` names when it opens as a folder does, see [`opens_as_folder`]. False: it is a file.
+    fn open_item_as_folder(&mut self, dir: bool, p: PathBuf, event: fn(Location) -> FolderEvent, cx: &mut Context<Self>) -> bool {
+        match opens_as_folder(dir, cx.global::<crate::settings::Settings>().browse_archives, p) {
+            AsFolder::Place(loc) => cx.emit(event(loc)),
             // (the link is read off the UI thread; one to a file opens nothing here)
             AsFolder::Link(p) => cx
                 .spawn(async move |this, cx| {
                     let place = cx.background_executor().spawn(async move { shortcut_navigation(&p) }).await;
                     if let Some(loc) = place {
-                        let _ = this.update(cx, |_, cx| cx.emit(FolderEvent::OpenInOtherPane(loc)));
+                        let _ = this.update(cx, |_, cx| cx.emit(event(loc)));
                     }
                 })
                 .detach(),
@@ -18257,7 +18262,7 @@ fn shortcut_navigation(link: &Path) -> Option<Location> {
     }
 }
 
-/// What `OpenSelectedInOtherPane` makes of an item, see [`opens_as_folder`].
+/// What `OpenSelectedInOtherPane` and `OpenSelectedInNewTab` make of an item, see [`opens_as_folder`].
 enum AsFolder {
     Place(Location),
     /// A shortcut: only reading it tells where it leads.
@@ -18284,7 +18289,7 @@ mod opens_as_folder_tests {
     use super::{AsFolder, Location, PathBuf, opens_as_folder};
 
     #[test]
-    fn folders_browsed_archives_and_links_open_in_the_other_pane_and_files_do_not() {
+    fn folders_browsed_archives_and_links_open_as_a_folder_and_files_do_not() {
         let to = |dir, browse, name: &str| opens_as_folder(dir, browse, PathBuf::from(name));
         assert!(matches!(to(true, false, "Letters"), AsFolder::Place(Location::Path(p)) if p.as_os_str() == "Letters"));
         assert!(matches!(to(true, true, "old.lnk"), AsFolder::Place(_)), "a folder is one whatever its name");
@@ -18741,12 +18746,13 @@ impl Render for FolderView {
                     cx.emit(FolderEvent::ConnectNetwork(uri, Some(FolderEvent::OpenInNewTab)));
                     return;
                 }
-                // Shift+Enter (issue 5113): the same folders the context menu's "Open in new tab" row takes, a browsable
-                // archive among them, or this folder with none selected, as Ctrl+Alt+Enter does for a new window
+                // Shift+Enter (issue 5113): the same folders the context menu's "Open in new tab" row takes, or this folder with none
+                // selected, as Ctrl+Alt+Enter does for a new window. One item alone may be a browsable archive, a saved search or a
+                // shortcut to a folder too (discussion 5759: the key did nothing on a shortcut).
                 let sel = this.selection_with_kind();
-                let mut dirs: Vec<PathBuf> = sel.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).take(8).collect();
-                if dirs.is_empty() && sel.len() == 1 && cx.global::<crate::settings::Settings>().browse_archives && crate::archive_view::is_browsable(&sel[0].0) {
-                    dirs.push(sel[0].0.clone());
+                let dirs: Vec<PathBuf> = sel.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).take(8).collect();
+                if let ([], [(p, _)]) = (dirs.as_slice(), sel.as_slice()) {
+                    this.open_item_as_folder(false, p.clone(), FolderEvent::OpenInNewTab, cx);
                 }
                 if dirs.is_empty() && this.selected.is_empty() {
                     cx.emit(FolderEvent::OpenInNewTab(this.location().clone()));
