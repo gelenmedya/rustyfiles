@@ -76,7 +76,7 @@ pub fn notify_skipped_links(n: u64, cx: &mut App) {
     };
     let title = t!("Arşivdeki bağlantılar");
     let body = t!("Windows bu arşivdeki sembolik bağlantıları yeniden oluşturamıyor; atlanan bağlantı: {n}.").replace("{n}", &n.to_string());
-    let _ = w.update(cx, move |_, window, cx| crate::prompt::notice(title, body, window, cx));
+    let _ = w.update(cx, move |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Warning, title, body, window, cx));
 }
 
 #[cfg(test)]

@@ -1389,7 +1389,7 @@ fn rename_batch(title: &str, dir: PathBuf, pairs: Vec<(String, String)>, cx: &mu
     let mut replay = RenameReplay::default();
     start_rename(cx, format!("{title} {}", crate::i18n::items(pairs.len())), move |_| {
         let (done, errors) = crate::bulk_rename::rename_all(&dir, &pairs);
-        let r = if errors.is_empty() { Ok(true) } else { Err(anyhow::anyhow!(errors.join("\n"))) };
+        let r = if errors.is_empty() { Ok(true) } else { Err(anyhow::anyhow!(errors.iter().map(|(names, why)| format!("{names}: {why}")).collect::<Vec<_>>().join("\n"))) };
         let paths = crate::bulk_rename::in_folder(&dir, &done);
         if !done.is_empty() {
             replay.renamed(UndoOp::RenamedAll { dir, pairs: done });

@@ -429,10 +429,10 @@ impl DesktopView {
         };
         let msg = format!("{what}: {how}");
         let this = cx.entity().downgrade();
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            rf_ui::IconName::Trash,
             t!("Herkes için silinsin mi?"),
             Some(msg),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Herkes için sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     if !own.is_empty() {
@@ -504,10 +504,10 @@ impl DesktopView {
         } else {
             (t!("Geri dönüşüm kutusuna taşınsın mı?"), format!("{what} {}", t!("geri dönüşüm kutusuna taşınacak.")))
         };
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            rf_ui::IconName::Trash,
             title,
             Some(msg),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), if permanent { crate::prompt::Kind::Danger } else { crate::prompt::Kind::Primary }, move |_, _, cx| {
                     crate::status_center::delete(cx, paths.clone(), permanent);
@@ -622,7 +622,7 @@ impl DesktopView {
                     Problem::Reserved => t!("Bu ad Windows tarafından ayrılmıştır; başka bir ad deneyin."),
                     Problem::TooLong => t!("Ad çok uzun (en çok 255 karakter)."),
                 };
-                crate::prompt::notice(t!("Yeniden adlandır"), format!("{}\n\n{why}", typed.trim()), window, cx);
+                crate::prompt::notice(crate::prompt::Tone::Warning, t!("Yeniden adlandır"), format!("{}\n\n{why}", typed.trim()), window, cx);
             }
             Check::Rename(new_name) => self.do_rename(r, new_name, window, cx),
         }

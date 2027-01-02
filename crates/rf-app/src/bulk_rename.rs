@@ -123,7 +123,7 @@ pub struct BulkRename {
     results: Vec<Result<String, RenameError>>,
     meta_ready: bool,
     applying: bool,
-    errors: Vec<String>,
+    errors: Vec<(String, String)>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// The popup material it stands on when it is a window of its own (`None`: the card inside the caller's window).
@@ -458,7 +458,7 @@ impl BulkRename {
 
 /// Renames the batch and records it for Ctrl+Z; returns the (old, new) paths of what was renamed, for the tags and pins to follow, and one
 /// message per failure.
-pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(String, String)>) {
     let (done, errors) = rename_all(dir, pairs);
     let paths = in_folder(dir, &done);
     if !done.is_empty() {
@@ -473,8 +473,8 @@ pub(crate) fn in_folder(dir: &std::path::Path, pairs: &[(String, String)]) -> Ve
 }
 
 /// Executes the swap-safe plan without recording it (undo and redo of a batch run it too); returns the (old, new) pairs that were
-/// renamed and one message per failure.
-pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(String, String)>, Vec<String>) {
+/// renamed and, for each failure, the names and the reason.
+pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(String, String)>, Vec<(String, String)>) {
     let pid = std::process::id();
     let tmp = |i: usize| {
         let mut n = 0;
@@ -501,13 +501,13 @@ pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (
     let mut run = |s: rename::Step, dead: &mut HashSet<String>| {
         if let Err(e) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(&s.to)) {
             let shown = orig_of_tmp.get(&s.from).unwrap_or(&s.from);
-            errors.push(format!("{shown} → {}: {e}", s.to));
+            errors.push((format!("{shown} → {}", s.to), e.to_string()));
             if orig_of_tmp.contains_key(&s.to) {
                 dead.insert(s.to.clone());
             } else if let Some(orig) = orig_of_tmp.get(&s.from) {
                 // moving back in failed: put the file back under its original name without replacing anything
                 if let Err(re) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(orig)) {
-                    errors.push(format!("{orig} (kept as {}): {re}", s.from));
+                    errors.push((format!("{orig} (kept as {})", s.from), re.to_string()));
                 }
             }
         } else if !temp_names.contains(&s.to) {
@@ -951,7 +951,7 @@ impl Render for BulkRename {
                 .bg(p.danger.opacity(0.10))
                 .text_xs()
                 .text_color(p.danger)
-                .children(self.errors.iter().take(6).map(|e| div().child(crate::i18n::td(e))))
+                .children(self.errors.iter().take(6).map(|(names, why)| div().child(crate::i18n::td(&format!("{names}: {why}")))))
         });
 
         rf_ui::a11y::dialog(v_flex().id("bulk-rename"), t!("Toplu yeniden adlandır"), Some(about.into()))

@@ -11776,7 +11776,9 @@ impl Workspace {
                     (crate::i18n::t("Zorla durdur").into(), crate::prompt::Kind::Danger),
                     (crate::i18n::t("İptal").into(), crate::prompt::Kind::Normal),
                 ];
-                let rx = crate::prompt::pick_rich_with_default(crate::i18n::t("Güvenle çıkar"), message, None, labels, 1, window, cx);
+                // (which drive: with several plugged in, the question did not say. A long name is cut, so the title stays one line)
+                let title = format!("{}: {} ({}:)", crate::i18n::t("Güvenle çıkar"), crate::status_center::short_name(&label, 24), letter.to_ascii_uppercase());
+                let rx = crate::prompt::pick_with_default(rf_ui::IconName::Usb, title, message, labels, 1, window, cx);
                 Some((rx, label))
             });
             let Ok(Some((rx, label))) = asked else { return };
@@ -11800,7 +11802,7 @@ impl Workspace {
                     cx.defer(move |cx| restore_drive(letter, cx));
                     log::warn!("sidebar: {letter}: force stop failed: {e}");
                     if !e.is_empty() {
-                        crate::prompt::notice(crate::i18n::t("Güvenle çıkar"), e, window, cx);
+                        crate::prompt::notice(crate::prompt::Tone::Error, crate::i18n::t("Güvenle çıkar"), e, window, cx);
                     }
                 }
             });
@@ -11830,7 +11832,7 @@ impl Workspace {
                     Err(e) => {
                         log::warn!("sidebar: {letter}: reconnect failed: {e}");
                         if !e.is_empty() {
-                        crate::prompt::notice(crate::i18n::t("Bağlantı kesildi"), e, window, cx);
+                        crate::prompt::notice(crate::prompt::Tone::Error, crate::i18n::t("Bağlantı kesildi"), e, window, cx);
                     }
                     }
                 }
@@ -15127,7 +15129,7 @@ fn tell_editor_failed(failed: futures::channel::oneshot::Receiver<(String, Strin
         // (the sender is dropped when the editor started)
         let Ok((program, why)) = failed.await else { return };
         let (title, text) = editor_failed_text(&program, &why);
-        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(title, text, window, cx));
+        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, title, text, window, cx));
     })
     .detach();
 }
@@ -15518,7 +15520,7 @@ fn hand_to_teracopy(
             if let Err(e) = done {
                 log::warn!("drop: TeraCopy did not start: {e:#}");
                 let text = format!("{}: {e}", t!("TeraCopy başlatılamadı"));
-                let _ = handle.update(cx, |_, window, cx| crate::prompt::notice("TeraCopy", text, window, cx));
+                let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, "TeraCopy", text, window, cx));
             }
             after(Vec::new(), cx);
         });
@@ -16351,6 +16353,7 @@ impl Render for Workspace {
         }
         self.end_tab_drag_hints(cx);
         let dialogs = self.dialogs(window, cx);
+        let leaving = crate::dialog_motion::leaving(window, cx);
         let dialog_closed = self.dialog_keyboard.open && dialogs.is_empty();
         let list = self.tabs.get(self.active).map(|t| t.view().read(cx).focus.downgrade());
         let now = window.focused(cx).map(|f| f.downgrade());
@@ -17941,7 +17944,11 @@ impl Render for Workspace {
         // The menus and drop-down lists drawn inside the window. With a dialog open they lie above it: they can be its own.
         let lists = [crate::fluent_menu::current(window, cx).map(IntoElement::into_any_element), crate::select_box::overlay(window, cx)];
         if dialogs.is_empty() {
-            return workspace.children(lists.into_iter().flatten()).into_any_element();
+            let workspace = workspace.children(lists.into_iter().flatten());
+            return match leaving {
+                Some(leaving) => div().relative().size_full().child(workspace).child(deferred(leaving).with_priority(3)).into_any_element(),
+                None => workspace.into_any_element(),
+            };
         }
         // Above the sidebar peek and the suggestions.
         let layer = div()
