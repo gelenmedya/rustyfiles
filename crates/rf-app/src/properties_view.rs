@@ -603,9 +603,11 @@ fn signable(p: &Path) -> bool {
     is_pe(p) || matches!(ext_of(p).as_str(), "msi" | "msp" | "cab" | "cat" | "ps1" | "psm1" | "psd1" | "vbs" | "js" | "appx" | "msix" | "appxbundle" | "msixbundle")
 }
 
-/// A drive's root ("C:\").
+/// A drive's root ("C:\" or "/").
 fn is_root(p: &Path) -> bool {
-    p.parent().is_none() && p.to_string_lossy().contains(':')
+    p == Path::new("/")
+        || (p.parent().is_none() && p.to_string_lossy().contains(':'))
+        || matches!(p.to_str().map(str::as_bytes), Some([b'A'..=b'Z' | b'a'..=b'z', b':', b'\\' | b'/']))
 }
 
 /// Text with a breaking point after each backslash (long paths wrap at folders).
@@ -1562,12 +1564,12 @@ impl PropsView {
         if self.signatures.is_some() {
             pages.push((Page::Signatures, t!("Dijital imzalar")));
         }
-        if info.is_dir {
+        if info.is_dir && !cfg!(target_os = "linux") {
             pages.push((Page::Sharing, t!("Paylaşım")));
             if self.drive.is_none() && !is_root(path) {
                 pages.push((Page::Customize, t!("Özelleştir")));
             }
-        } else {
+        } else if !info.is_dir {
             pages.push((Page::Hashes, t!("Karmalar")));
         }
         pages
@@ -1707,41 +1709,43 @@ impl PropsView {
         let mut rows = vec![
             section(p, t!("Öznitelikler")),
             flag("ro", if dir { t!("Salt okunur (yalnızca klasördeki dosyalar için geçerlidir)") } else { t!("Salt okunur") }, a.readonly, |a| &mut a.readonly, cx),
-            flag("hid", t!("Gizli"), a.hidden, |a| &mut a.hidden, cx),
-            flag("sys", t!("Sistem özniteliği"), a.system, |a| &mut a.system, cx),
         ];
-        let open = self.advanced_open;
-        rows.push(
-            rf_ui::a11y::toggle_button(h_flex().id("adv"), t!("Gelişmiş öznitelikler"), open)
-                .gap_1p5()
-                .py(px(6.))
-                .items_center()
-                .text_sm()
-                .text_color(p.accent)
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.8))
-                .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(icon::SM))
-                .child(t!("Gelişmiş öznitelikler"))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.advanced_open = !open;
-                    cx.notify();
-                }))
-                .into_any_element(),
-        );
-        if open {
-            rows.push(flag("arch", if dir { t!("Klasör arşivlenmeye hazır") } else { t!("Dosya arşivlenmeye hazır") }, a.archive, |a| &mut a.archive, cx));
-            rows.push(flag(
-                "idx",
-                if dir { t!("Bu klasördeki dosyaların içeriğinin dizinlenmesine izin ver") } else { t!("Bu dosyanın içeriğinin dizinlenmesine izin ver") },
-                a.indexed,
-                |a| &mut a.indexed,
-                cx,
-            ));
-            if self.caps.0 {
-                rows.push(flag("comp", t!("Disk alanından tasarruf etmek için içeriği sıkıştır"), a.compressed, |a| &mut a.compressed, cx));
-            }
-            if self.caps.1 {
-                rows.push(flag("enc", t!("Verileri korumak için içeriği şifrele"), a.encrypted, |a| &mut a.encrypted, cx));
+        if !cfg!(target_os = "linux") {
+            rows.push(flag("hid", t!("Gizli"), a.hidden, |a| &mut a.hidden, cx));
+            rows.push(flag("sys", t!("Sistem özniteliği"), a.system, |a| &mut a.system, cx));
+            let open = self.advanced_open;
+            rows.push(
+                rf_ui::a11y::toggle_button(h_flex().id("adv"), t!("Gelişmiş öznitelikler"), open)
+                    .gap_1p5()
+                    .py(px(6.))
+                    .items_center()
+                    .text_sm()
+                    .text_color(p.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.8))
+                    .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(icon::SM))
+                    .child(t!("Gelişmiş öznitelikler"))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.advanced_open = !open;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            if open {
+                rows.push(flag("arch", if dir { t!("Klasör arşivlenmeye hazır") } else { t!("Dosya arşivlenmeye hazır") }, a.archive, |a| &mut a.archive, cx));
+                rows.push(flag(
+                    "idx",
+                    if dir { t!("Bu klasördeki dosyaların içeriğinin dizinlenmesine izin ver") } else { t!("Bu dosyanın içeriğinin dizinlenmesine izin ver") },
+                    a.indexed,
+                    |a| &mut a.indexed,
+                    cx,
+                ));
+                if self.caps.0 {
+                    rows.push(flag("comp", t!("Disk alanından tasarruf etmek için içeriği sıkıştır"), a.compressed, |a| &mut a.compressed, cx));
+                }
+                if self.caps.1 {
+                    rows.push(flag("enc", t!("Verileri korumak için içeriği şifrele"), a.encrypted, |a| &mut a.encrypted, cx));
+                }
             }
         }
         if dir && self.attrs.changed() {
@@ -1824,7 +1828,7 @@ impl PropsView {
                     .into_any_element(),
             ],
         ) });
-        if !d.no_media && !cloud_mount && d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
+        if !cfg!(target_os = "linux") && !d.no_media && !cloud_mount && d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
             let letter = d.letter;
             out.push(
                 link_button(p, "cleanup", L::Eraser, t!("Disk Temizleme…"))

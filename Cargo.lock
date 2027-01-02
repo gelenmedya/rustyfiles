@@ -6806,6 +6806,8 @@ dependencies = [
  "filmcraft-frame",
  "filmcraft-media",
  "filmcraft-time",
+ "libc",
+ "png",
  "rayon",
  "rf-convert",
  "ureq",

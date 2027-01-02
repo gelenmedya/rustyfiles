@@ -214,7 +214,7 @@ fn start(w: Started, cx: &mut App) {
     let Some(dir) = settings::app_dir().map(|d| d.join("ferry")) else { return };
     let config = Config {
         name: w.name.clone(),
-        os: "windows".into(),
+        os: if cfg!(target_os = "linux") { "linux" } else { "windows" }.into(),
         state_dir: dir.to_string_lossy().into_owned(),
         inbox: w.inbox.clone(),
         auto_accept_trusted: w.auto_accept_trusted,
@@ -290,7 +290,24 @@ fn name_of(s: &Settings) -> String {
     if !name.is_empty() {
         return name.to_string();
     }
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(h) = std::env::var("HOSTNAME")
+            && !h.trim().is_empty()
+        {
+            return h.trim().to_string();
+        }
+        if let Ok(h) = std::fs::read_to_string("/etc/hostname")
+            && !h.trim().is_empty()
+        {
+            return h.trim().to_string();
+        }
+        "Linux PC".into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
+    }
 }
 
 fn inbox_of(s: &Settings) -> PathBuf {

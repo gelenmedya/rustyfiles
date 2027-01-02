@@ -675,63 +675,7 @@ pub mod emoji {
     }
 }
 
-pub mod clipboard {
-    use std::path::PathBuf;
-    use crate::fileops::Transfer;
-
-    pub enum Content {
-        Png(Vec<u8>),
-        Rgba { w: u32, h: u32, rgba: Vec<u8> },
-        Text(String),
-    }
-
-    // The files copied or cut are kept in this process, so Copy, Cut and Paste work between rustyfiles' own folders, tabs and
-    // windows. They are not on the desktop's clipboard yet: rf-gpui's Linux clipboard holds text and pictures only (no
-    // text/uri-list), so another program does not see them, nor do they see its files.
-    static FILES: std::sync::Mutex<Option<(Vec<PathBuf>, Transfer)>> = std::sync::Mutex::new(None);
-    static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
-    fn files() -> std::sync::MutexGuard<'static, Option<(Vec<PathBuf>, Transfer)>> {
-        FILES.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub fn clear(_owner: isize) -> anyhow::Result<()> {
-        *files() = None;
-        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
-    }
-    pub fn sequence() -> u32 { SEQUENCE.load(std::sync::atomic::Ordering::Relaxed) }
-    pub fn set_files(_owner: isize, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
-        *files() = (!paths.is_empty()).then(|| (paths.to_vec(), kind));
-        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
-    }
-    /// Nothing to hand to the desktop's clipboard on exit: the copied files stay in this process.
-    pub fn flush_on_exit() {}
-    pub fn has_files() -> bool { files().is_some() }
-    pub fn can_paste() -> bool { has_files() }
-    pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(files().clone()) }
-    pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
-    pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn files_put_on_the_clipboard_come_back_with_how_they_go() {
-            let before = sequence();
-            set_files(0, &[PathBuf::from("/a"), PathBuf::from("/b c")], Transfer::Move).unwrap();
-            assert!(sequence() != before && has_files() && can_paste());
-            assert_eq!(get_files(0).unwrap(), Some((vec![PathBuf::from("/a"), PathBuf::from("/b c")], Transfer::Move)));
-            set_files(0, &[], Transfer::Copy).unwrap();
-            assert!(!has_files(), "nothing copied is an empty clipboard");
-            set_files(0, &[PathBuf::from("/a")], Transfer::Copy).unwrap();
-            clear(0).unwrap();
-            assert_eq!(get_files(0).unwrap(), None);
-        }
-    }
-}
+pub mod clipboard;
 
 pub mod complete {
     use std::path::PathBuf;
@@ -1814,8 +1758,39 @@ pub mod fileactions {
         p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("iso"))
     }
     pub fn has_verb(_p: &Path, _verb: &str) -> bool { false }
-    pub fn can_print(_p: &Path) -> bool { false }
-    pub fn print(_owner: isize, _files: Vec<PathBuf>, _screen: (i32, i32)) -> anyhow::Result<()> { Ok(()) }
+    pub fn is_printable_ext(p: &Path) -> bool {
+        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "pdf" | "ps" | "txt" | "md" | "log" | "csv" | "json" | "toml" | "yaml" | "yml"
+                    | "xml" | "rs" | "py" | "sh" | "c" | "h" | "cpp" | "png" | "jpg" | "jpeg" | "svg"
+            )
+        })
+    }
+    pub fn can_print(p: &Path) -> bool {
+        is_printable_ext(p) && (crate::on_path("lp") || crate::on_path("lpr"))
+    }
+    pub fn print(_owner: isize, files: Vec<PathBuf>, _screen: (i32, i32)) -> anyhow::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let spooler = if crate::on_path("lp") {
+            "lp"
+        } else if crate::on_path("lpr") {
+            "lpr"
+        } else {
+            anyhow::bail!("no CUPS print command (lp or lpr) found on PATH");
+        };
+        let out = std::process::Command::new(spooler).arg("--").args(&files).output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            anyhow::bail!(
+                "{spooler} failed{}",
+                if err.is_empty() { String::new() } else { format!(": {err}") }
+            );
+        }
+        Ok(())
+    }
     pub fn has_drop_handler(_p: &Path) -> bool { false }
 
     /// One program that puts a picture on the background, with its arguments.
@@ -2147,6 +2122,7 @@ pub mod fileinfo {
     pub const NOT_INDEXED: u32 = 0x2000;
     pub const COMPRESSED: u32 = 0x800;
     pub const ENCRYPTED: u32 = 0x4000;
+    const READONLY: u32 = rf_core::entry::attrs::READONLY;
 
     #[derive(Debug, Clone, Default)]
     pub struct Info {
@@ -2163,7 +2139,6 @@ pub mod fileinfo {
 
     pub fn info(path: &Path) -> std::io::Result<Info> {
         use std::os::unix::fs::MetadataExt;
-        // Follow symlinks so a symlink to a folder reports `is_dir: true`, falling back to `symlink_metadata` for broken links.
         let meta = std::fs::metadata(path).or_else(|_| std::fs::symlink_metadata(path))?;
         let is_dir = meta.is_dir();
         Ok(Info {
@@ -2204,7 +2179,13 @@ pub mod fileinfo {
     pub fn streams(_path: &Path) -> Vec<(String, u64)> { Vec::new() }
     pub fn mark_downloaded(_path: &Path, _from: &str) -> std::io::Result<()> { Ok(()) }
     pub fn unblock(_path: &Path) -> std::io::Result<()> { Ok(()) }
-    pub fn set_flags(_path: &Path, _readonly: Option<bool>, _hidden: Option<bool>) -> std::io::Result<()> { Ok(()) }
+    pub fn set_flags(path: &Path, readonly: Option<bool>, _hidden: Option<bool>) -> std::io::Result<()> {
+        match readonly {
+            Some(true) => crate::fileattrs::set(path, READONLY, 0),
+            Some(false) => crate::fileattrs::set(path, 0, READONLY),
+            None => Ok(()),
+        }
+    }
     /// Read-only is the write permission of a file; Hidden, System and Archive cannot be kept here (see `fileattrs`).
     pub fn set_attrs(path: &Path, set: u32, clear: u32) -> std::io::Result<()> { crate::fileattrs::set(path, set, clear) }
     pub fn set_attrs_tree(dir: &Path, set: u32, clear: u32, cancel: &dyn Fn() -> bool) -> std::io::Result<usize> { crate::fileattrs::set_tree(dir, set, clear, cancel) }

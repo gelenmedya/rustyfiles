@@ -1593,7 +1593,7 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
             // the same setting beside the Dock page's; on Windows only, where the Dock and its table are)
             #[cfg(windows)]
             out.extend(crate::dock_page::rows_of(p, cx.global::<crate::settings::Settings>(), crate::dock_page::Section::HyperTask));
-            #[cfg(not(windows))]
+            #[cfg(all(not(windows), not(target_os = "linux")))]
             {
                 let on = cx.global::<crate::settings::Settings>().dock_hypertask;
                 out.push(card(

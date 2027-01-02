@@ -1626,12 +1626,25 @@ pub fn show_whats_new(cx: &mut App) -> bool {
     crate::open_main_window_made(Some(Location::WhatsNew), None, None, cx)
 }
 
-/// Whether `path` lives on drive `letter` (`E:\…`, `\\?\E:\…`).
+/// Whether `path` lives on drive `letter` (`E:\…`, `\\?\E:\…`, or a Linux volume's mount point).
 pub fn on_drive(path: &std::path::Path, letter: char) -> bool {
     let s = path.to_string_lossy();
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     let mut c = s.chars();
-    matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter))
+    if matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter)) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if path.is_absolute() {
+            let best = rf_win::drives::list_drives()
+                .into_iter()
+                .filter(|d| !d.no_media && path.starts_with(&d.root))
+                .max_by_key(|d| d.root.as_os_str().len());
+            return best.is_some_and(|d| d.letter.eq_ignore_ascii_case(&letter));
+        }
+    }
+    false
 }
 
 /// Windows asks to eject `letter` ("Safely remove", eject from our sidebar or Explorer): every
@@ -11785,12 +11798,23 @@ impl Workspace {
                     let r = rf_win::sta::call(std::time::Duration::from_secs(30), move || rf_win::volume::eject(letter).map_err(|e| e.to_string()));
                     // Windows takes the drive away a moment after it says yes: looked at at once, an eject that worked was reported as
                     // "in use" (issue 622's log: "could not be removed safely: Some(Ok(())) (still there: true)")
-                    let root = format!("{letter}:\\");
-                    let mut still = std::path::Path::new(&root).exists();
+                    let is_still_mounted = || -> bool {
+                        #[cfg(target_os = "linux")]
+                        {
+                            rf_win::drives::list_drives()
+                                .into_iter()
+                                .any(|d| d.letter.eq_ignore_ascii_case(&letter) && !d.no_media)
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            std::path::Path::new(&format!("{letter}:\\")).exists()
+                        }
+                    };
+                    let mut still = is_still_mounted();
                     let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
                     while still && matches!(r, Some(Ok(()))) && std::time::Instant::now() < until {
                         std::thread::sleep(std::time::Duration::from_millis(250));
-                        still = std::path::Path::new(&root).exists();
+                        still = is_still_mounted();
                     }
                     (r, still)
                 })

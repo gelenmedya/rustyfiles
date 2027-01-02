@@ -5,12 +5,7 @@ mod clock;
 mod convert;
 mod peaks;
 mod player;
-#[cfg(windows)]
 mod png;
-#[cfg(not(windows))]
-mod png {
-    pub(crate) fn register() {}
-}
 #[cfg(windows)]
 mod present;
 #[cfg(not(windows))]

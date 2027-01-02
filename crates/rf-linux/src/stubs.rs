@@ -1244,6 +1244,7 @@ pub mod security {
             let p = std::env::temp_dir().join(format!("rf-exec-mode-{}", std::process::id()));
             let _ = std::fs::remove_file(&p);
             std::fs::write(&p, b"x").unwrap();
+            set_mode(&p, 0o644).unwrap();
             set_mode(&p, executable_mode(read(&p).unwrap().mode, true)).unwrap();
             assert_eq!(read(&p).unwrap().mode & 0o777, 0o755);
             assert_eq!(format_mode(read(&p).unwrap().mode), "rwxr-xr-x (0755)");
