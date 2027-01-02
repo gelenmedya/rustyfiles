@@ -68,17 +68,19 @@ jobs:
           save-if: false
       - name: Release build (ARM64)
         run: cargo build --release --locked --target aarch64-pc-windows-msvc -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+      - name: Include the x64 dialog for emulated apps on Arm
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p rf-dialog
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force publish-arm64 | Out-Null
+          $a = 'target/aarch64-pc-windows-msvc/release'
+          Copy-Item "$a/rustyfiles.exe", "$a/directlook.exe", "$a/rustyfiles-shellguard.exe", "$a/rustyfiles-elevated.exe", "$a/rustyfiles-launcher.exe", "$a/rustyfiles_dialog.dll", LICENSE publish-arm64
+          ./scripts/build-dialog-arm64x.ps1 publish-arm64 target/release
       - uses: actions/upload-artifact@v4
         with:
           name: rustyfiles-arm64
-          path: |
-            target/aarch64-pc-windows-msvc/release/rustyfiles.exe
-            target/aarch64-pc-windows-msvc/release/directlook.exe
-            target/aarch64-pc-windows-msvc/release/rustyfiles-shellguard.exe
-            target/aarch64-pc-windows-msvc/release/rustyfiles-elevated.exe
-            target/aarch64-pc-windows-msvc/release/rustyfiles-launcher.exe
-            target/aarch64-pc-windows-msvc/release/rustyfiles_dialog.dll
-            LICENSE
+          path: publish-arm64
           if-no-files-found: error
 
   check-linux:

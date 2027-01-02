@@ -107,6 +107,9 @@ jobs:
         with:
           name: publish-arm64
           path: publish-arm64
+      - name: Build the Open and Save dialog for both kinds of 64-bit app on Arm
+        shell: pwsh
+        run: ./scripts/build-dialog-arm64x.ps1 publish-arm64 publish
       - name: Version
         id: v
         shell: pwsh
