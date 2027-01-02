@@ -1043,6 +1043,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             self.closeTabs([i])
             AppDelegate.shared.openWindow(at: url)
         }
+        // (Home, Settings and a search have no folder to give)
+        let folder = tabs[i].url
+        b.add(String(localized: "Copy path"), "clipboard-copy", enabled: folder.isFileURL) { MenuActions.copyPaths([folder]) }
         b.separator()
         b.add(String(localized: "Save session…"), "save") { [weak self] in self?.saveNamedSession() }
         let saved = NamedSessions.all
