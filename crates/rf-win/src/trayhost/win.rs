@@ -600,13 +600,20 @@ impl TrayWindow for Win32Window {
         };
         let ex = hwnd_of(t);
         unsafe {
-            let mut r = RECT::default();
-            if GetWindowRect(ex, &mut r).is_ok() {
+            let mut er = RECT::default();
+            let has_ex = GetWindowRect(ex, &mut er).is_ok();
+            // When the Dock reserves a band of the work area while Explorer's taskbar is hidden/auto-hidden off-screen,
+            // give our Shell_TrayWnd the Dock's reserved band so apps reading GetWindowRect(Shell_TrayWnd) (e.g. G HUB)
+            // anchor their flyout above the Dock rather than behind it at the bottom 2 px strip.
+            let r = super::appbar_server::AppBarServer::band(&Win32AppBar)
+                .map(|(_, b)| RECT { left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+                .or_else(|| has_ex.then_some(er));
+            if let Some(r) = r {
                 let _ = SetWindowPos(me, None, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
-                if let (Some(child), Ok(ec)) = (self.child, FindWindowExW(Some(ex), None, w!("TrayNotifyWnd"), PCWSTR::null())) {
+                if has_ex && let (Some(child), Ok(ec)) = (self.child, FindWindowExW(Some(ex), None, w!("TrayNotifyWnd"), PCWSTR::null())) {
                     let mut cr = RECT::default();
                     if GetWindowRect(ec, &mut cr).is_ok() {
-                        let _ = SetWindowPos(child, None, cr.left - r.left, cr.top - r.top, (cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+                        let _ = SetWindowPos(child, None, cr.left - er.left, cr.top - er.top, (cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                     }
                 }
             }

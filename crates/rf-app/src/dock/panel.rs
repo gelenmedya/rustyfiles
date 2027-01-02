@@ -1117,6 +1117,12 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
                 cx.global_mut::<PanelHost>().menu_hold = None;
             }
             geo::HoldStep::Held(w) => {
+                // A visible custom flyout without WS_EX_TOPMOST (e.g. WinUI/G HUB) would be hidden behind our topmost
+                // overflow panel while held; close the overflow panel so the flyout is uncovered.
+                if !h.seen_menu && !in_menu && geo::is_menu_like(w) && !geo::is_topmost(w) {
+                    close(CloseCause::ForegroundLost, cx);
+                    return false;
+                }
                 // (a left click's menu may be a window with no title that the style test does not take for one: Steam's)
                 let menu_window = if h.menus_only { geo::is_left_click_menu(w) } else { geo::is_menu_like(w) };
                 let own_menu = h.own_menu || menu_window;
