@@ -2489,6 +2489,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Daha yuvarlak Başlat logosu", "Rounder Start logo"),
     ("Başlat düğmesindeki logonun dış köşeleri belirgin biçimde yuvarlatılır.", "The outer corners of the Start button's logo are clearly rounded."),
     ("Prize takılı", "Plugged in"),
+    ("CPU ve GPU kullanımını göster", "Show CPU and GPU usage"),
+    ("Yatay Dock’larda saatin yanında CPU kullanımını gösterir. Desteklenen ilk NVIDIA ekran kartının kullanımını ve sıcaklığını da gösterir.", "Shows CPU usage beside the clock on each horizontal Dock. Also shows usage and temperature for the first NVIDIA graphics card if supported."),
     ("Ağ hızını göster", "Show the network speed"),
     ("Sesi tekerlekle ayarlarken sağ adayı çubuğa çevir", "Turn the right island into a bar while the wheel changes the volume"),
     ("Dock'ta tekerlekle sistemin sesi değişirken sağ adanın tamamı kısa süre ses çubuğu olur ve HyperIsland açılmaz. Dock ekranın yan kenarındayken düzey simgenin ipucunda görünür.", "While the wheel changes the overall volume on the Dock, the whole right island is a volume bar for a moment and HyperIsland stays closed. With the Dock at the side of the screen, the level is in the symbol's tooltip."),

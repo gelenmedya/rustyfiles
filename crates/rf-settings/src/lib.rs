@@ -2700,6 +2700,7 @@ pub struct Settings {
     /// The download and upload speed beside the Dock's network symbol, read once a second while the Dock is on screen (off). Asked for
     /// in issue 3720.
     pub dock_network_speed: bool,
+    pub dock_hardware_load: bool,
     /// The right island becomes one bar with the level while the wheel turns the system's volume on the Dock (on). Off: the level is in
     /// the volume symbol's tip, and HyperIsland shows it.
     pub dock_volume_bar: bool,
@@ -3708,6 +3709,7 @@ impl Default for Settings {
             dock_battery_level: false,
             dock_battery_block: false,
             dock_network_speed: false,
+            dock_hardware_load: false,
             dock_volume_bar: true,
             dock_network_brightness: false,
             dock_clock_clips: false,

@@ -41,6 +41,7 @@ use rf_win::dock::layout::{self, DockEdge, Islands, Placement, Placements, radiu
 use rf_win::dock::monitors::{self, Change, Content, Search, Wants};
 use rf_win::dock::size_live::{self, Act, File as SizeFile, Live as SizeLive, Msg as SizeMsg, Redo, Step};
 use rf_win::dock::thin::Squeeze;
+use rf_win::sysstatus::hardware::{Readings, Sampler};
 use rf_win::dock::{DockSystem, MonitorInfo, SystemEvent};
 
 use super::backdrop::{self, IslandGlass};
@@ -583,6 +584,8 @@ pub struct Host {
     wake_gen: u64,
     /// Polls backdrop brightness for adaptive tone; runs only while `Settings::dock_adaptive_tone` is on.
     tone_watch: Option<Task<()>>,
+    hardware_watch: Option<Task<()>>,
+    hardware: Readings,
     /// True while an active incoming remote-desktop host session forces the Dock off capture-excluded HyperGlass (#1046).
     remote_plain: bool,
     /// True while the graphics card does not keep up with HyperGlass (`glass::watch_slow_card`): the Dock has its solid fill meanwhile.
@@ -666,7 +669,7 @@ impl Host {
         let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon, false)).max(0.01);
         // (on a side edge the side islands stand, and are measured along it: issue 2192)
         let vertical = self.prefs.position.is_vertical();
-        let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width, true);
+        let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width + super::right::hardware_width(self.hardware), true);
         let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, self.clock_width, true);
         // (the launchers at the left island's right end are part of what it wants, so the search field gives way before the middle
         // island is squeezed: issue 3072)
@@ -786,6 +789,74 @@ pub fn start_in_middle(cx: &App) -> bool {
 
 pub fn vertical(cx: &App) -> bool {
     dock_edge(cx).is_vertical()
+}
+
+pub(super) fn hardware(cx: &App) -> Readings {
+    cx.try_global::<Host>().map(|h| h.hardware).unwrap_or_default()
+}
+
+fn set_hardware(readings: Readings, cx: &mut App) {
+    let Some(h) = host_mut(cx) else { return };
+    if h.hardware != readings {
+        h.hardware = readings;
+        for right in right_islands(cx) {
+            right.update(cx, |v, cx| v.drives_changed(cx));
+        }
+    }
+}
+
+fn sync_hardware(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let on = !host.prefs.desktop_only && !host.prefs.position.is_vertical()
+        && cx.try_global::<Settings>().is_some_and(|s| s.dock_hardware_load);
+    if on == host.hardware_watch.is_some() {
+        return;
+    }
+    let task = on.then(|| cx.spawn(async move |cx| {
+        let mut worker = None;
+        loop {
+            let visible = cx.update(|cx| cx.try_global::<Host>().is_some_and(|h| {
+                h.docks.iter().any(|d| d.right.is_some() && !d.tucked && !d.fullscreen)
+            }));
+            if visible {
+                if worker.is_none() {
+                    worker = hardware_worker();
+                }
+                if let Some(tx) = &worker {
+                    let (reply, result) = futures::channel::oneshot::channel();
+                    if tx.send(reply).is_err() {
+                        worker = None;
+                    } else if let Ok(readings) = result.await {
+                        cx.update(|cx| set_hardware(readings, cx));
+                    }
+                }
+            } else {
+                worker = None;
+            }
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+        }
+    }));
+    if let Some(h) = host_mut(cx) {
+        h.hardware_watch = task;
+    }
+    if !on {
+        set_hardware(Readings::default(), cx);
+    }
+}
+
+type HardwareReply = futures::channel::oneshot::Sender<Readings>;
+
+fn hardware_worker() -> Option<std::sync::mpsc::Sender<HardwareReply>> {
+    let (tx, requests) = std::sync::mpsc::channel::<HardwareReply>();
+    std::thread::Builder::new().name("dock-hardware".into()).spawn(move || {
+        let mut sampler = Sampler::start();
+        while let Ok(reply) = requests.recv() {
+            if reply.send(sampler.read()).is_err() {
+                break;
+            }
+        }
+    }).ok()?;
+    Some(tx)
 }
 
 /// A screen point in the dock's logical axes (along the edge, inward): the point form of [`layout::edge_axes`], for the pointer
@@ -3982,6 +4053,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         }
     }
     // the clock's seconds, the network's speed, and the input-language poller (each island looks at the setting itself)
+    sync_hardware(cx);
     for right in right_islands(cx) {
         right.update(cx, |v, cx| {
             v.clock_setting_changed(cx);
@@ -4150,6 +4222,7 @@ pub fn shutdown(cx: &mut App) {
     rf_win::dock::system::watch_all_monitors(false);
     host.secondary_watch = None;
     host.tone_watch = None;
+    host.hardware_watch = None;
     for dock in &mut host.docks {
         close_windows(dock, cx);
     }
@@ -4337,6 +4410,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         last_primary: rf_win::dock::primary_monitor(),
         wake_gen: 0,
         tone_watch: None,
+        hardware_watch: None,
+        hardware: Readings::default(),
         remote_plain: false,
         slow_plain: crate::settings::glass_card_slow(),
         remote_watch: None,
@@ -4376,6 +4451,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         super::notif_state::init(right.clone(), cx);
         super::sysstate::start(right, cx);
     }
+    sync_hardware(cx);
     let dark = env.dark;
     on_message_loop(cx, move || start_windows(setup, dark));
     wake_glass_poll(cx);

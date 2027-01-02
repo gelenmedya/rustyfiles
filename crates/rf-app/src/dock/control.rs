@@ -260,6 +260,7 @@ pub struct Keys {
     pub battery_block: bool,
     /// The speed beside the network symbol: the right island starts or stops reading it.
     pub network_speed: bool,
+    pub hardware_load: bool,
     pub volume_bar: bool,
     pub network_brightness: bool,
     pub clock_clips: bool,
@@ -470,6 +471,7 @@ impl Keys {
             battery_level: s.dock_battery_level,
             battery_block: s.dock_battery_block,
             network_speed: s.dock_network_speed,
+            hardware_load: s.dock_hardware_load,
             volume_bar: s.dock_volume_bar,
             network_brightness: s.dock_network_brightness,
             clock_clips: s.dock_clock_clips,
@@ -1010,6 +1012,7 @@ mod tests {
             |s| s.dock_status_order = vec!["volume".into(), "network".into()],
             |s| s.dock_status_hidden = vec!["security".into()],
             |s| s.dock_network_speed = true,
+            |s| s.dock_hardware_load = true,
             |s| s.dock_volume_bar = false,
             |s| s.dock_network_brightness = true,
             |s| s.dock_clock_clips = true,
