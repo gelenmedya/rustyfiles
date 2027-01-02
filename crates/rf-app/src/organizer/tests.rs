@@ -1,5 +1,5 @@
 // (not `use super::*`: gpui's own `test` attribute would come with it)
-use super::{Problem, Rule, Source, blank_rule, classify, editor, from_outcome, kind_labels, make_plan, mark_undone, plural, refusal, result_title, rules_of_folder, starter_rule, was_undone};
+use super::{Problem, Rule, Source, blank_rule, classify, editor, from_outcome, kind_labels, make_plan, mark_undone, plural, refusal, result_title, any_rules_for, rules_of_folder, starter_rule, was_undone};
 use rf_core::organize::store::RulesFile;
 use rf_core::organize::{Action, Condition, FileKind, ProtectedPaths};
 use std::path::{Path, PathBuf};
@@ -85,6 +85,15 @@ fn rules_are_grouped_by_folder_whatever_the_spelling() {
     let names: Vec<String> = rules_of_folder(&f, Path::new(r"C:\USERS\ali\downloads")).into_iter().map(|r| r.name).collect();
     assert_eq!(names, ["a", "b"], "same place spelled differently, switched-off rules left out");
     assert!(rules_of_folder(&f, Path::new(r"C:\Users\Ali\Documents")).is_empty());
+    assert!(any_rules_for(&f, Path::new(r"C:\USERS\ali\downloads")));
+    assert!(!any_rules_for(&f, Path::new(r"C:\Users\Ali\Documents")));
+    // a folder whose only rule is switched off has no rules for the menu
+    let mut off = RulesFile::default();
+    let mut r = blank_rule(PathBuf::from(r"C:\Users\Ali\Desktop"));
+    r.enabled = false;
+    off.add(r);
+    assert!(!any_rules_for(&off, Path::new(r"C:\Users\Ali\Desktop")));
+    assert!(!any_rules_for(&RulesFile::default(), Path::new(r"C:\Users\Ali\Desktop")));
 }
 
 #[test]
@@ -198,14 +207,19 @@ fn a_run_is_undone_once_whoever_asks() {
 
 #[test]
 fn a_run_comes_off_the_ctrl_z_stack_by_its_token_only_once() {
-    use crate::undo::{UndoOp, forget_organized, push};
+    use crate::undo::{OrganizerReplay, UndoOp, push};
     let rec = |token| rf_win::organize::Record { token, moves: vec![(PathBuf::from("a"), PathBuf::from("b"))], ..Default::default() };
     push(UndoOp::Organized { rec: rec(0xfeed_0002) });
     push(UndoOp::Organized { rec: rec(0xfeed_0003) });
-    assert!(forget_organized(0xfeed_0002), "found in the middle of the stack");
-    assert!(!forget_organized(0xfeed_0002), "only once");
-    assert!(!forget_organized(0xfeed_0099), "a run that ran by itself was never on it");
-    assert!(forget_organized(0xfeed_0003));
+    let take = |token| {
+        let mut row = rf_win::organize::Record { token, ..Default::default() };
+        let _job = OrganizerReplay::row(&mut row).unwrap();
+        row.count() == 1
+    };
+    assert!(take(0xfeed_0002), "found in the middle of the stack");
+    assert!(!take(0xfeed_0002), "only once");
+    assert!(!take(0xfeed_0099), "a run that ran by itself was never on it");
+    assert!(take(0xfeed_0003));
 }
 
 #[test]

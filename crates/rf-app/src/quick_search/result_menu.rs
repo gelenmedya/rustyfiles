@@ -194,9 +194,16 @@ impl QuickSearch {
             }
             (More, Target::Path { path, .. }) => {
                 let p = path.clone();
-                shell_command(move |owner| ctxmenu::show_for_one(owner, &p, screen, false, &[]), cx);
+                let hidden = crate::ctx_menu::native_hidden_filter(
+                    &cx.global::<crate::settings::Settings>().menu, std::slice::from_ref(&p), p.parent().unwrap_or(&p),
+                );
+                shell_command(move |owner| ctxmenu::show_for_one(owner, &p, screen, false, &[], hidden.as_deref()), cx);
             }
             _ => return,
+        }
+        // (these open the result too, as Enter does)
+        if matches!(action, Admin | OpenWith | Terminal) {
+            return self.close_or_keep(cx);
         }
         close_later(cx);
     }

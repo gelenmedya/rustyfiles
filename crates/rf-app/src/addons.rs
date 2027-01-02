@@ -75,6 +75,20 @@ pub struct AddonInfo {
     /// Without it nothing is started: an add-on that does not know the argument would only open.
     #[serde(default)]
     pub uninstall: Option<String>,
+    /// The first version of it that knows [`AddonInfo::uninstall`]. An older installed one is removed without the argument, which it would
+    /// not understand (issue 7867). Without the field every version is taken to know it.
+    #[serde(default)]
+    pub uninstall_from: Option<String>,
+}
+
+impl AddonInfo {
+    /// The argument the installed version `have` is started with before Remove, when there is one and that version knows it. One word that
+    /// begins with `--`, never a command line.
+    pub fn undo_argument(&self, have: &str) -> Option<String> {
+        let arg = self.uninstall.as_deref().filter(|a| a.starts_with("--") && !a.contains(char::is_whitespace))?;
+        let knows = self.uninstall_from.as_deref().is_none_or(|from| !newer(from, have));
+        knows.then(|| arg.to_string())
+    }
 }
 
 /// Translated card texts for one locale in `addons.json` (issue 6538).
@@ -726,11 +740,18 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// again for the rest when it runs out ([`download`]).
 const BODY_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long a server may take to begin its answer. There was no such limit, and an update stood at 0 % for good (Discord, 2026-12-30).
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often a running download looks at its cancel switch.
+const CANCEL_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The agent for a request to `url`. One that begins with https stays with it: a redirect to plain http is refused.
 fn agent_with(body_limit: std::time::Duration, url: &str) -> ureq::Agent {
     let mut config = ureq::Agent::config_builder()
         .https_only(url.starts_with("https://"))
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_recv_response(Some(ANSWER_LIMIT))
         .timeout_recv_body(Some(body_limit))
         .http_status_as_error(false)
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
@@ -1024,42 +1045,86 @@ fn starts_at(range: &str, from: u64) -> bool {
     range.trim().strip_prefix("bytes ").and_then(|r| r.trim_start().split('-').next()?.parse::<u64>().ok()) == Some(from)
 }
 
+/// What the thread of a request tells the download ([`fetch`]).
+enum Part {
+    /// The answer's status, and where the body begins (`Content-Range`).
+    Head(u16, Option<String>),
+    Bytes(Vec<u8>),
+    End,
+    Broke(String),
+}
+
 /// One request for `url` from the byte the sink stands at. A transfer that breaks off is not an error here: the caller asks again
 /// from where it stopped.
+///
+/// The request runs on a thread of its own, because a wait for the network cannot be broken off: the cancel switch was looked at
+/// between two pieces only, so while a server sent nothing the Cancel button did nothing (Discord, 2026-12-30). A cancelled request's
+/// thread ends by itself, at its next piece or at the request's time limit.
 fn fetch(url: &str, sink: &mut Sink, body_limit: std::time::Duration, cancelled: &dyn Fn() -> bool) -> Result<Got, String> {
+    use std::sync::mpsc::RecvTimeoutError;
     let from = sink.done;
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let address = url.to_string();
+    std::thread::Builder::new().name("rf-addon-download".into()).spawn(move || request(&address, from, body_limit, &tx)).map_err(|e| e.to_string())?;
+    loop {
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let part = match rx.recv_timeout(CANCEL_LOOK) {
+            Ok(part) => part,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Ok(Got::Cut("the request ended without an answer".into())),
+        };
+        match part {
+            Part::Head(200, _) if from == 0 => {}
+            Part::Head(206, range) if range.as_deref().is_some_and(|v| starts_at(v, from)) => {}
+            // (another part than the one asked for, or missing Content-Range: all of it again)
+            Part::Head(206, _) => {
+                sink.restart()?;
+                return Ok(Got::Cut("the server sent another part of the file".into()));
+            }
+            Part::Head(200, _) => sink.restart()?,
+            Part::Head(status, _) => return Err(format!("HTTP {status}")),
+            Part::Bytes(bytes) => sink.take(&bytes)?,
+            Part::End => return Ok(Got::All),
+            Part::Broke(why) => return Ok(Got::Cut(why)),
+        }
+    }
+}
+
+/// The request of [`fetch`], told piece by piece to `tx`. Ends when nobody listens any more.
+fn request(url: &str, from: u64, body_limit: std::time::Duration, tx: &std::sync::mpsc::SyncSender<Part>) {
     let mut req = agent_with(body_limit, url).get(url);
     if from > 0 {
         req = req.header("Range", format!("bytes={from}-"));
     }
     let resp = match req.call() {
         Ok(r) => r,
-        Err(e) => return Ok(Got::Cut(e.to_string())),
-    };
-    match (resp.status().as_u16(), from) {
-        (200, 0) => {}
-        (206, _) if resp.headers().get("Content-Range").and_then(|v| v.to_str().ok()).is_some_and(|v| starts_at(v, from)) => {}
-        // (another part than the one asked for, or missing Content-Range: all of it again)
-        (206, _) => {
-            sink.restart()?;
-            return Ok(Got::Cut("the server sent another part of the file".into()));
+        Err(e) => {
+            let _ = tx.send(Part::Broke(e.to_string()));
+            return;
         }
-        (200, _) => sink.restart()?,
-        (status, _) => return Err(format!("HTTP {status}")),
+    };
+    let range = resp.headers().get("Content-Range").and_then(|v| v.to_str().ok()).map(str::to_string);
+    if tx.send(Part::Head(resp.status().as_u16(), range)).is_err() {
+        return;
     }
     let mut reader = resp.into_body().into_reader();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        if cancelled() {
-            return Err("cancelled".into());
-        }
-        match reader.read(&mut buf) {
-            Ok(0) => return Ok(Got::All),
-            Ok(n) => sink.take(&buf[..n])?,
-            Err(e) => return Ok(Got::Cut(e.to_string())),
+        let (part, last) = match reader.read(&mut buf) {
+            Ok(0) => (Part::End, true),
+            Ok(n) => (Part::Bytes(buf[..n].to_vec()), false),
+            Err(e) => (Part::Broke(e.to_string()), true),
+        };
+        if tx.send(part).is_err() || last {
+            return;
         }
     }
 }
+
+/// The error of an install the user cancelled.
+pub(crate) const CANCELLED: &str = "cancelled";
 
 /// How many requests in a row may bring nothing new before a download is given up.
 const DRY_TRIES: u32 = 3;
@@ -1085,7 +1150,7 @@ fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total:
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             if cancelled() {
-                return Err("cancelled".into());
+                return Err(CANCELLED.into());
             }
             let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -1870,6 +1935,29 @@ mod tests {
         let _ = std::fs::remove_file(&to);
     }
 
+    /// Discord, 2026-12-30: an update stood at 0 % and its Cancel button did nothing. The server takes the request and never answers.
+    #[test]
+    fn a_download_that_gets_no_answer_can_be_cancelled() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/addon.zip", listener.local_addr().unwrap());
+        // (the connection is kept, unanswered, until the test is over)
+        let (over, wait) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let stream = listener.accept();
+            let _ = wait.recv();
+            drop(stream);
+        });
+        let to = scratch_file("no-answer.zip");
+        let begun = std::time::Instant::now();
+        let cancelled = || begun.elapsed() > std::time::Duration::from_millis(300);
+        let res = download(&url, &to, 50_000, &|_| {}, &cancelled);
+        assert_eq!(res, Err(CANCELLED.to_string()));
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5), "it took {:?}", begun.elapsed());
+        drop(over);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&to);
+    }
+
     /// A server that brings nothing is given up after a few requests, with an error.
     #[test]
     fn a_download_that_brings_nothing_is_given_up() {
@@ -1944,6 +2032,15 @@ mod tests {
         assert_eq!(a.uninstall, None);
         let undo: Manifest = serde_json::from_str(r#"{"addons":[{"id":"x","name":"X","version":"1","license":"MIT","source":"s","uninstall":"--uninstall"}]}"#).unwrap();
         assert_eq!(undo.addons[0].uninstall.as_deref(), Some("--uninstall"));
+        // (an installed version from before the argument is not started with it, issue 7867)
+        let mut u = undo.addons[0].clone();
+        assert_eq!(u.undo_argument("0.1.0").as_deref(), Some("--uninstall"));
+        u.uninstall_from = Some("0.1.2".into());
+        assert_eq!(u.undo_argument("0.1.1"), None);
+        assert_eq!(u.undo_argument("0.1.2").as_deref(), Some("--uninstall"));
+        assert_eq!(u.undo_argument("0.2.0").as_deref(), Some("--uninstall"));
+        u.uninstall = Some("--uninstall now".into());
+        assert_eq!(u.undo_argument("0.2.0"), None);
     }
 
     #[test]
@@ -1960,7 +2057,7 @@ mod tests {
         let zip = tmp.join("demo.zip");
         rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, locales: Default::default(), screenshots: Vec::new(), uninstall: None };
+        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, locales: Default::default(), screenshots: Vec::new(), uninstall: None, uninstall_from: None };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
         let err = install(&info, &|_, _| {}, &|| false).unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");

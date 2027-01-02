@@ -5,8 +5,8 @@
 //! that calls [`convert_file`] and tells the file manager what happens. This is the Linux `convert_file`. No library is linked and no
 //! dependency is added: `ffmpeg` and `ffprobe` are started as programs, and a PC without them gets a plain "install ffmpeg" error.
 //!
-//! The new file is made here with a name that is free (`reserve_new` takes it with create-new, so no file of anyone is replaced);
-//! ffmpeg writes into it. The tags (title, artist, album, cover) are carried over by the same code the Windows build uses
+//! ffmpeg writes into a temporary file beside the source. The finished file takes the first free name.
+//! The tags (title, artist, album, cover) are carried over by the same code the Windows build uses
 //! (`rf_convert::audio::copy_tags`), so both systems treat them alike. The ffmpeg process is killed by the kernel when its parent
 //! ends (`PR_SET_PDEATHSIG`): the file manager ends the helper to cancel, and the encoder must not go on writing after that.
 
@@ -83,17 +83,17 @@ fn probe(source: &Path) -> Probe {
     let value = |text: &str, key: &str| -> Option<String> {
         text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().to_string()))
     };
-    let format = ask("format=duration", None);
-    let stream = ask("stream=channels,bits_per_raw_sample,bits_per_sample", Some("a:0"));
-    let number = |key: &str| value(&stream, key).and_then(|v| v.parse::<u32>().ok());
+    // one ffprobe for both: selecting the audio stream does not suppress the format duration
+    let text = ask("format=duration:stream=channels,bits_per_raw_sample,bits_per_sample", Some("a:0"));
+    let number = |key: &str| value(&text, key).and_then(|v| v.parse::<u32>().ok());
     Probe {
-        duration: value(&format, "duration").and_then(|v| v.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0),
+        duration: value(&text, "duration").and_then(|v| v.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0),
         channels: number("channels"),
         bits: number("bits_per_raw_sample").filter(|b| *b > 0).or_else(|| number("bits_per_sample")).unwrap_or(0),
     }
 }
 
-/// Converts `source` to `format` next to it. `on_dest` is told the new file as soon as it exists. `progress(0..=1)`; `cancel()` is
+/// Converts `source` to `format` next to it. `on_dest` is told the temporary file as soon as it exists. `progress(0..=1)`; `cancel()` is
 /// asked while it works. Gives the new file, or `None` when it was cancelled (nothing is left). A file that fails is removed too: no
 /// half-written file stays.
 pub fn convert_file(
@@ -105,29 +105,22 @@ pub fn convert_file(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<PathBuf>> {
     ensure!(crate::on_path("ffmpeg"), "{NO_FFMPEG}");
-    let dir = source.parent().with_context(|| format!("{} has no folder", source.display()))?;
     let info = probe(source);
-    let dest = rf_convert::video::reserve_new(dir, &rf_convert::target_name(source, format.ext()))?;
-    on_dest(&dest);
-    match run(source, &dest, format, options, info, progress, cancel) {
-        Ok(true) => {
-            if options.keep_tags {
-                // (a source with odd tags is still converted: the sound is what was asked for)
-                if let Err(e) = rf_convert::audio::copy_tags(source, &dest, format) {
-                    log::warn!("convert audio: {}: {e:#}", source.display());
-                }
+    let file_id = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    };
+    rf_convert::audio::encode_new(source, format, on_dest, file_id, crate::fileops::rename_no_replace, |file, dest| {
+        drop(file);
+        run(source, dest, format, options, info, progress, cancel)
+    }, |dest| {
+        if options.keep_tags {
+            // (a source with odd tags is still converted: the sound is what was asked for)
+            if let Err(e) = rf_convert::audio::copy_tags(source, dest, format) {
+                log::warn!("convert audio: {}: {e:#}", source.display());
             }
-            Ok(Some(dest))
         }
-        Ok(false) => {
-            let _ = std::fs::remove_file(&dest);
-            Ok(None)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&dest);
-            Err(e)
-        }
-    }
+    })
 }
 
 /// Runs ffmpeg. `Ok(false)`: it was cancelled.
@@ -313,7 +306,10 @@ mod tests {
         let (r, seen, dests) = convert(&mp3, AudioFormat::Wav, &o);
         let wav = r.unwrap().unwrap();
         assert_eq!(wav, s.0.join("song.wav"));
-        assert_eq!(dests, vec![wav.clone()], "the caller is told the new file");
+        assert_eq!(dests.len(), 1);
+        assert_eq!(dests[0].parent(), wav.parent());
+        assert_eq!(dests[0].extension(), wav.extension());
+        assert!(!dests[0].exists(), "the name sent for cancellation is gone");
         assert_eq!(ff(&wav, "stream=codec_name"), "pcm_s16le");
         assert_eq!(seen.last(), Some(&1.0));
         assert!(seen.windows(2).all(|w| w[0] <= w[1]), "the progress only grows: {seen:?}");
