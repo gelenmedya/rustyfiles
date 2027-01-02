@@ -6,8 +6,9 @@
 
 use std::io::Cursor;
 
-use anyhow::{Context, ensure};
-use exr::block::chunk::TileCoordinates;
+use anyhow::{Context, bail, ensure};
+use exr::block::UncompressedBlock;
+use exr::block::chunk::{Chunk, CompressedBlock, TileCoordinates};
 use exr::math::Vec2;
 use exr::meta::header::Header;
 use exr::meta::{BlockDescription, MetaData};
@@ -51,6 +52,22 @@ pub(super) fn unpacked(part: &Header, size: (usize, usize), packed: &[u8]) -> Op
     let blocks = size.0.div_ceil(8) * size.1.div_ceil(8) * part.channels.list.len();
     // what is kept as it is; alphas as tokens, and unpacked; of the cosines one number for every 8x8 pixels of a channel, and the others
     [(1, whole), (6, whole * 2), (7, whole), (9, blocks), (8, blocks * 64)].iter().all(|&(i, most)| number(i) <= most as u64).then_some(whole)
+}
+
+/// Unpacks a strip for the reader of the layers (look/exr.rs), which goes to the crate by itself: what [`check`] refuses is an error here.
+pub(super) fn unpack(chunk: Chunk, meta: &MetaData) -> anyhow::Result<UncompressedBlock> {
+    let part = meta.headers.get(chunk.layer_index).context("a strip of no part")?;
+    let packed = match &chunk.compressed_block {
+        CompressedBlock::ScanLine(strip) => &strip.compressed_pixels_le,
+        CompressedBlock::Tile(tile) => &tile.compressed_pixels_le,
+        _ => bail!("deep data"),
+    };
+    let place = part.get_block_data_indices(&chunk.compressed_block)?;
+    // (a panic in the crate, see `strip`)
+    ensure!(place.level_index.0.max(place.level_index.1) <= 31, "a tile of an impossible size");
+    let size = part.get_absolute_block_pixel_coordinates(place)?.size;
+    unpacked(part, (size.0, size.1), packed).context("a strip with impossible sizes")?;
+    Ok(UncompressedBlock::decompress_chunk(chunk, meta, false)?)
 }
 
 /// Where the strips of a part's full-size picture begin. `rest`: the file behind the header.
@@ -126,6 +143,12 @@ mod tests {
         table.iter().map(find).collect()
     }
 
+    /// Whether the reader of the layers gives the first layer of a file.
+    fn layer_opens(path: &std::path::Path) -> bool {
+        use crate::look::exr::{Request, read};
+        read(path, &Request { layer: None, max_side: 64, threads: 2, range: None, cancel: None }).is_ok()
+    }
+
     const TILES: Blocks = Blocks::Tiles(Vec2(32, 16));
 
     #[test]
@@ -134,7 +157,7 @@ mod tests {
         for (compression, blocks, parts) in [(Compression::DWAA(None), Blocks::ScanLines, 1), (Compression::DWAB(None), Blocks::ScanLines, 2), (Compression::DWAA(None), TILES, 1)] {
             let good = file((70, 50), compression, blocks, parts);
             std::fs::write(&path, &good).unwrap();
-            assert!(own_picture_thumbnail(&path, 32).is_some());
+            assert!(own_picture_thumbnail(&path, 32).is_some() && layer_opens(&path));
             let (last, _) = strips(&good).into_iter().rfind(|s| s.1).unwrap();
             // the unpacked sizes, one after another (before, every one of these files ended the program)
             for size in [1, 6, 7, 8, 9] {
@@ -143,6 +166,7 @@ mod tests {
                 std::fs::write(&path, &bad).unwrap();
                 assert!(check(&bad).is_err(), "{compression:?} {size}");
                 assert!(own_picture_thumbnail(&path, 32).is_none(), "{compression:?} {size}");
+                assert!(!layer_opens(&path), "{compression:?} {size}");
             }
         }
         // the header alone: a picture half a billion pixels wide
@@ -152,7 +176,7 @@ mod tests {
         bad[window + 8..][..4].copy_from_slice(&(1i32 << 29).to_le_bytes());
         std::fs::write(&path, &bad).unwrap();
         assert!(check(&bad).is_err());
-        assert!(own_picture_thumbnail(&path, 32).is_none());
+        assert!(own_picture_thumbnail(&path, 32).is_none() && !layer_opens(&path));
         std::fs::remove_file(path).unwrap();
     }
 

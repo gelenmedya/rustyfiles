@@ -26,6 +26,14 @@ pub fn fit(preferred: (f32, f32), work: Rect, ratio: f32) -> (f32, f32) {
     (round1(w * s).max(MIN_SIZE.0.min(work.w)), round1(h * s).max(MIN_SIZE.1.min(work.h)))
 }
 
+/// [`fit`] for content with something `below` high under it: the content gets the size it would have alone, and the window is higher by
+/// that much. Only where the screen has no room for both is the content smaller.
+pub fn fit_above(preferred: (f32, f32), below: f32, work: Rect, ratio: f32) -> (f32, f32) {
+    let left = Rect { h: work.h.min((work.h - below) / ratio.max(0.01)).max(1.0), ..work };
+    let (w, h) = fit(preferred, left, ratio);
+    (w, (h + below).min(work.h))
+}
+
 /// İlk açılış: çalışma alanında ortalanır.
 pub fn first_rect(size: (f32, f32), work: Rect) -> Rect {
     clamp(Rect { x: work.x + (work.w - size.0) / 2.0, y: work.y + (work.h - size.1) / 2.0, w: size.0, h: size.1 }, work)
@@ -69,6 +77,11 @@ pub fn relocate(old: Rect, new_size: (f32, f32), work: Rect) -> Rect {
     clamp(r, work)
 }
 
+/// The window with `more` added under its content (or taken away). What it shows stays where it is, unless the screen ends there.
+pub fn grow_down(old: Rect, more: f32, work: Rect) -> Rect {
+    clamp(Rect { h: (old.h + more).min(work.h.max(old.h)), ..old }, work)
+}
+
 fn clamp(mut r: Rect, work: Rect) -> Rect {
     r.x = r.x.min(work.x + work.w - r.w).max(work.x);
     r.y = r.y.min(work.y + work.h - r.h).max(work.y);
@@ -78,6 +91,21 @@ fn clamp(mut r: Rect, work: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_with_its_layers_under_it_is_as_large_as_without() {
+        let work = Rect { x: 0.0, y: 0.0, w: 2560.0, h: 1400.0 };
+        for picture in [(1920.0, 1080.0), (3840.0, 2160.0), (400.0, 300.0), (1000.0, 4000.0)] {
+            let alone = fit(picture, work, 0.8);
+            assert_eq!(fit_above(picture, 0.0, work, 0.8), alone);
+            assert_eq!(fit_above(picture, 102.0, work, 0.8), (alone.0, alone.1 + 102.0));
+        }
+        // a screen too low for both: the window stays on it, and the picture keeps its shape
+        let low = Rect { h: 400.0, ..work };
+        let (w, h) = fit_above((1920.0, 1080.0), 102.0, low, 0.8);
+        assert_eq!(h, 400.0);
+        assert!((w / (h - 102.0) - 1920.0 / 1080.0).abs() < 0.01);
+    }
 
     #[test]
     fn the_next_picture_gets_its_client_size_and_the_frame_stays() {
@@ -90,6 +118,17 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn room_under_the_picture_leaves_the_picture_where_it_is() {
+        let work = rect(0., 0., 1920., 1040.);
+        assert_eq!(grow_down(rect(220., 104., 1479., 832.), 40., work), rect(220., 104., 1479., 872.));
+        assert_eq!(grow_down(rect(0., 400., 800., 640.), 40., work), rect(0., 360., 800., 680.), "at the bottom edge it goes up");
+        assert_eq!(grow_down(rect(0., 0., 800., 1030.), 40., work), rect(0., 0., 800., 1040.), "and never beyond the screen");
+        // there and back again, any number of times: nothing moves
+        let (alone, with) = (rect(220., 104., 1479., 832.), rect(220., 104., 1479., 872.));
+        assert_eq!((grow_down(alone, 40., work), grow_down(with, -40., work)), (with, alone));
     }
 
     #[test] fn fits_to_80_percent() { assert_eq!(fit((3840., 2160.), rect(0.,0.,1920.,1040.), 0.8), (1479.1, 832.0)); }

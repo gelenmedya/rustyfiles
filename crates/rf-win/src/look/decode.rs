@@ -48,7 +48,7 @@ fn to_bgra(img: RgbaImage) -> Bgra {
 }
 
 /// En uzun kenarı `max_side`'ı aşmayacak boyut.
-fn fit(w: u32, h: u32, max_side: u32) -> (u32, u32) {
+pub(super) fn fit(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     let m = w.max(h);
     if m <= max_side || m == 0 {
         return (w, h);
@@ -149,7 +149,7 @@ pub(crate) fn tga_size(h: &[u8; 18], len: u64) -> Option<(u32, u32)> {
 ///
 /// WHY a table: a 4K frame has 25 million samples and `powf` takes several times as long as reading the file. The table is indexed by
 /// the number's own bits (exponent and 11 bits of the fraction) from 2^-13 up, where the curve's result is still under half a step.
-fn srgb_byte(v: f32) -> u8 {
+pub(super) fn srgb_byte(v: f32) -> u8 {
     const FIRST: u32 = 0x3900_0000; // 2^-13
     const ONE: u32 = 0x3f80_0000;
     const SHIFT: u32 = 12;
@@ -174,15 +174,23 @@ fn srgb_byte(v: f32) -> u8 {
 /// The byte of an alpha from 0 to 1, the same as `(a * 255.).round()` gives.
 ///
 /// WHY not `round`: in the C runtime we build in it is a slow call, and a 4K picture has 8 million alphas.
-fn alpha_byte(a: f32) -> u8 {
+pub(super) fn alpha_byte(a: f32) -> u8 {
     // (half itself would take the number just below a half up)
     const HALF: f32 = 0.5f32.next_down();
     (a.clamp(0., 1.) * 255. + HALF) as u8
 }
 
+/// How much of what is behind it a pixel of an EXR (red, green, blue, alpha) covers when it is shown.
+///
+/// A glow or a flame has colour where its alpha is little or nothing: it adds light and covers nothing. Our pictures can only cover, so
+/// it covers as much as it shines.
+pub(super) fn cover(p: [f32; 4]) -> f32 {
+    p[3].max(p[0]).max(p[1]).max(p[2]).clamp(0., 1.)
+}
+
 /// OpenEXR and Radiance pictures keep light as it is (linear), the screen wants sRGB: put on it unchanged, a render looks far too
 /// dark. An EXR's colours are also already multiplied by its alpha, which our pictures are not.
-fn linear_to_srgb(img: DynamicImage) -> RgbaImage {
+pub(super) fn linear_to_srgb(img: DynamicImage) -> RgbaImage {
     let (w, h) = (img.width(), img.height());
     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
     let mut put = |r: f32, g: f32, b: f32, a: u8| {
@@ -191,9 +199,7 @@ fn linear_to_srgb(img: DynamicImage) -> RgbaImage {
     match &img {
         DynamicImage::ImageRgb32F(img) => img.pixels().for_each(|p| put(p[0], p[1], p[2], 255)),
         DynamicImage::ImageRgba32F(img) => img.pixels().for_each(|p| {
-            // (a glow or a flame has colour where its alpha is little or nothing: it adds light and covers nothing. Our pictures can
-            // only cover, so it covers as much as it shines)
-            let a = p[3].max(p[0]).max(p[1]).max(p[2]).clamp(0., 1.);
+            let a = cover(p.0);
             let k = if a > 0. { 1. / a } else { 1. };
             put(p[0] * k, p[1] * k, p[2] * k, alpha_byte(a));
         }),
@@ -399,7 +405,7 @@ impl Animation {
     }
 }
 
-fn with_image_crate(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
+pub(super) fn with_image_crate(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
     with_image_crate_frames(bytes, max_side, 1, shrink, true, true)
 }
 
@@ -422,11 +428,14 @@ fn png16_resize_fits(w: u32, h: u32, nw: u32, nh: u32) -> bool {
         && limits.reserve(bytes(nw, nh, 6)).is_ok()
 }
 
+/// Whether [`tagged_png16`] has anything to do for a picture with this profile.
+pub(super) fn own_colours(profile: &[u8]) -> bool {
+    (128..=4 << 20).contains(&profile.len()) && &profile[16..20] == b"RGB " && !crate::pane_picture::is_windows_srgb_profile(profile)
+}
+
 // Keep an RGB PNG's 16-bit samples through the preview fit and ICC transform.
 fn tagged_png16(img: &DynamicImage, max_side: u32, profile: &[u8]) -> Option<RgbaImage> {
-    if !(128..=4 << 20).contains(&profile.len()) || &profile[16..20] != b"RGB "
-        || crate::pane_picture::is_windows_srgb_profile(profile)
-    {
+    if !own_colours(profile) {
         return None;
     }
     let src = img.as_rgb16()?;
@@ -472,6 +481,29 @@ fn with_image_crate_frames(
     if format == image::ImageFormat::OpenExr {
         super::exr_strips::check(bytes)?;
     }
+    still_of(reader, format, max_side, default_orientation, resize, manage_colour)
+}
+
+/// One picture of a format already known: a frame of a sequence (`super::frame`), an animation's first frame alone.
+pub(super) fn still(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> anyhow::Result<Decoded> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(decode_limits());
+    still_of(reader, format, max_side, 1, shrink, true)
+}
+
+/// Whether a picture of this many bytes is more than [`decode_limits`] lets a decoder take.
+pub(super) fn too_large(bytes: u64) -> bool {
+    decode_limits().reserve(bytes).is_err()
+}
+
+fn still_of(
+    reader: image::ImageReader<Cursor<&[u8]>>,
+    format: image::ImageFormat,
+    max_side: u32,
+    default_orientation: u8,
+    resize: fn(RgbaImage, u32) -> RgbaImage,
+    manage_colour: bool,
+) -> anyhow::Result<Decoded> {
     let mut dec = reader.into_decoder()?;
     let (orientation, exif, adobe) = dec.exif_metadata().ok().flatten().map(|r| exif_fields(&r, default_orientation)).unwrap_or((default_orientation, Vec::new(), false));
     // DirectLook decodes JPEGs and PNGs here, bypassing the pane's colour transform (#2171).
@@ -996,6 +1028,10 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
             return Some(d);
         }
     }
+    // (a file with nothing but named layers has a size too)
+    if ext == "exr" && let Ok(file) = super::exr::layers(path) {
+        return Some(file.size);
+    }
     if !is_raw(&ext) {
         if let Ok(r) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
             if let Ok(mut d) = r.into_decoder() {
@@ -1311,6 +1347,25 @@ pub(crate) fn tiff_upright(path: &Path, picture: Bgra) -> Bgra {
 /// keeps its icon).
 const OWN_THUMBNAIL_MAX_FILE: u64 = 256 << 20;
 
+/// A layer of an EXR file; `None` is the one it begins with. It is read at its own size and made smaller like every other picture; only
+/// one too large for that is made smaller while it is read.
+pub fn exr_picture(path: &Path, layer: Option<&str>, max_side: u32, cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<Decoded> {
+    let (w, h) = super::exr::layers(path)?.size;
+    let whole = u64::from(w) * u64::from(h) * 4 <= 512 << 20;
+    let ask = super::exr::Request { layer, max_side: if whole { u32::MAX } else { max_side }, threads: super::exr::threads(), range: None, cancel };
+    let (mut d, _) = super::exr::read(path, &ask)?;
+    if fit(w, h, max_side) != (w, h) && whole {
+        d.frames = d.frames.into_iter().filter_map(|(b, ms)| Some((bgra_shrunk(b, max_side)?, ms))).collect();
+    }
+    Ok(d)
+}
+
+/// (the resizer treats the four bytes alike but for the alpha, so their order does not matter to it)
+fn bgra_shrunk(b: Bgra, max_side: u32) -> Option<Bgra> {
+    let img = shrink(RgbaImage::from_raw(b.width, b.height, b.data)?, max_side);
+    Some(Bgra { width: img.width(), height: img.height(), data: img.into_raw() })
+}
+
 // Neither codec uses the image crate's byte buffer. Confirm the signature
 // before skipping that decoder so a renamed PNG still opens as a PNG.
 fn native_photo_header(ext: &str, mut input: impl Read) -> bool {
@@ -1342,6 +1397,14 @@ fn decode_full_with_orientation(
         if let Some(b) = crate::psd_thumb::thumbnail(path, max_side.min(2048)) {
             let (width, height) = (b.width, b.height);
             return Ok(Decoded { source: DecodedSource::Image, frames: vec![(b, 0)], orientation: 1, exif: Vec::new(), width, height });
+        }
+    }
+    // (before reading the file: a render with its layers is hundreds of MB, and one layer of it is shown; the converter keeps to files
+    // that hold a plain picture)
+    if ext == "exr" && shell_fallback.is_some() {
+        match exr_picture(path, None, max_side, None) {
+            Ok(d) => return Ok(d),
+            Err(e) => log::debug!("exr {}: {e:#}", path.display()),
         }
     }
     let raw = is_raw(&ext);
@@ -2248,6 +2311,44 @@ mod tests {
         image::codecs::hdr::HdrEncoder::new(&mut hdr).encode(&[image::Rgb([0.5f32, 0.5, 0.5]); 4], 2, 2).unwrap();
         let hdr = with_image_crate(&hdr, 64).unwrap();
         assert!(hdr.frames[0].0.data.chunks_exact(4).all(|p| p == [188, 188, 188, 255]));
+    }
+
+    #[test]
+    fn a_plain_exr_looks_the_same_as_the_image_crate_reads_it() {
+        use super::super::exr::tests::{ZIP, part, save};
+        use exr::prelude::*;
+        let (w, h) = (150usize, 70usize);
+        let value = |i: usize, seed: usize| ((i * 7919 + seed * 104_729) % 1009) as f32 / 700.;
+        let whole = IntegerBounds::from_dimensions((w, h));
+        let lines = |compression| Encoding { compression, ..ZIP };
+        let tiles = Encoding { blocks: Blocks::Tiles((32, 16).into()), ..ZIP };
+        // (larger than its picture on one side and smaller on another, as a crop or an overscan is)
+        let moved = IntegerBounds::new((20, -10), (w, h));
+        for (n, (encoding, shown)) in [Compression::Uncompressed, Compression::RLE, Compression::ZIP1, Compression::ZIP16, Compression::PIZ, Compression::PXR24]
+            .map(|c| (lines(c), whole))
+            .into_iter()
+            .chain([(tiles, whole), (ZIP, moved), (tiles, moved)])
+            .enumerate()
+        {
+            for (half, alpha) in [(true, true), (true, false), (false, true), (false, false)] {
+                let samples = |seed: usize| {
+                    let all = (0..w * h).map(|i| value(i, seed));
+                    if half { FlatSamples::F16(all.map(f16::from_f32).collect()) } else { FlatSamples::F32(all.collect()) }
+                };
+                let channels = ["R", "G", "B", "A"][..if alpha { 4 } else { 3 }].iter().zip(1..).map(|(c, i)| (*c, samples(i))).collect();
+                let path = save(&format!("plain-{n}-{half}-{alpha}"), shown, vec![part("", (w, h), encoding, channels)]);
+                let bytes = std::fs::read(&path).unwrap();
+                for max_side in [8192, 64] {
+                    let (new, old) = (exr_picture(&path, None, max_side, None).unwrap(), with_image_crate(&bytes, max_side).unwrap());
+                    assert_eq!((new.width, new.height, new.orientation), (old.width, old.height, old.orientation));
+                    let (new, old) = (&new.frames[0].0, &old.frames[0].0);
+                    assert_eq!((new.width, new.height), (old.width, old.height));
+                    assert!(new.data == old.data, "{encoding:?} {shown:?} half {half} alpha {alpha} {max_side}");
+                }
+                assert_eq!(dimensions(&path), Some((w as u32, h as u32)));
+                std::fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     #[test]
