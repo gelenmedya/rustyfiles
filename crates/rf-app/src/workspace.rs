@@ -1103,6 +1103,8 @@ pub struct Workspace {
     /// then the clear row last): the arrow keys move it and Enter takes it, as with the address
     /// completions above. It was mouse-only, so the list could not be walked from the keyboard.
     search_hist_sel: Option<usize>,
+    /// The list of what the search box understands is open under it (issue 7585).
+    search_help: bool,
     /// Files' "Filter by" strip under the command bar (name filter for this folder).
     filter_bar: bool,
     // Enter targets the arrow-selected result rather than the first result in this filter session.
@@ -3794,6 +3796,7 @@ impl Workspace {
             if ev.changes_search() {
                 // typing takes the list away, so its highlight goes with it
                 this.search_hist_sel = None;
+                this.search_help = false;
                 let q = input.read(cx).search_text().to_string();
                 if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
                     // (the box emptied because the tab's text is the filter strip's: that text stays)
@@ -3808,6 +3811,7 @@ impl Workspace {
                 if this.search_mode && !crate::fluent_menu::is_open(cx) && !this.dialog_keyboard.open {
                     this.search_mode = false;
                     this.search_hist_sel = None;
+                    this.search_help = false;
                     cx.notify();
                 }
             }
@@ -3999,6 +4003,7 @@ impl Workspace {
             _addr_task: None,
             search,
             search_hist_sel: None,
+            search_help: false,
             filter_bar: false,
             filter_arrow_used: false,
             filter_input,
@@ -7579,7 +7584,7 @@ impl Workspace {
     /// last row); Enter then takes the highlighted row. The list answered clicks only, so after
     /// opening search the arrows did nothing in it.
     fn search_history_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.search_mode || !self.search.read(cx).value().trim().is_empty() {
+        if !self.search_mode || self.search_help || !self.search.read(cx).value().trim().is_empty() {
             return;
         }
         let down = match ev.keystroke.key.as_str() {
@@ -7701,6 +7706,44 @@ impl Workspace {
                 ),
         );
         Some(deferred(list).with_priority(2).into_any_element())
+    }
+
+    /// Under the search box while its help is open: what it understands beside plain text. A click puts the example into the box, as if
+    /// it had been typed.
+    fn render_search_help(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = rf_ui::tokens::raised(v_flex()).absolute().top(px(38.)).left_0().right_0().py_1().bg(p.card_bg).border_color(p.border)
+            // (a press on a row is not one on the pane under the list, as in `render_search_history`)
+            .occlude();
+        for (i, (example, meaning)) in search_tips().into_iter().enumerate() {
+            list = list.child(
+                h_flex()
+                    .id(("search-tip", i))
+                    .mx_1()
+                    .px_2()
+                    .h(px(28.))
+                    .gap_2()
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    .text_sm()
+                    .hover(|s| s.bg(p.hover))
+                    .cursor_pointer()
+                    .child(div().w(px(96.)).flex_shrink_0().child(example))
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(p.text_secondary).child(meaning))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.search_help = false;
+                            this.search.update(cx, |s, cx| s.set_value(example, window, cx));
+                            this.active_tab().clone().update(cx, |v, cx| v.set_query(example.to_string(), cx));
+                            this.schedule_live_search(cx);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        list = list.child(div().mx_1().px_2().py_1().text_xs().text_color(p.text_secondary).child(t!("Enter alt klasörlerde de arar")));
+        deferred(list).with_priority(2).into_any_element()
     }
 
     fn render_suggestions(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -10345,6 +10388,8 @@ impl Workspace {
         let editing = self.editing_address && front;
         let suggestions = if !front {
             None
+        } else if self.search_mode && self.search_help {
+            Some(self.render_search_help(p, cx))
         } else if self.search_mode {
             self.render_search_history(p, cx)
         } else {
@@ -10459,6 +10504,13 @@ impl Workspace {
             .children(suggestions)
             .children(chip)
             .when(!chrome.compact, |d| d.child(div().w(px(1.)).h(px(18.)).mx_1().bg(p.divider)))
+            .when(searching && !chrome.compact, |d| {
+                d.child(mode_btn("omni-search-help", L::Info, self.search_help, t!("Arama ipuçları"), "", cx, |this, _, cx| {
+                    this.search_help = !this.search_help;
+                    this.search_hist_sel = None;
+                    cx.notify();
+                }))
+            })
             // (issue 736: while searching, the globe widens the scope to every indexed drive —
             // the scope a search on Home already has; the chip of a live everywhere-search is the same thing)
             .when(searching, |d| {
@@ -10561,6 +10613,7 @@ impl Workspace {
         }
         self.search_mode = true;
         self.search_hist_sel = None;
+        self.search_help = false;
         self.finish_address_edit();
         // an active search keeps its scope: a search that runs everywhere searches everywhere until it says otherwise
         self.search_everywhere = matches!(self.active_tab().read(cx).location(), Location::Search { root, .. } if root.as_os_str().is_empty())
@@ -10575,6 +10628,7 @@ impl Workspace {
     fn exit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_mode = false;
         self.search_hist_sel = None;
+        self.search_help = false;
         self.live_search = None;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
@@ -16368,6 +16422,7 @@ impl Render for Workspace {
         if dialog_closed && self.search_mode && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.search_mode = false;
             self.search_hist_sel = None;
+            self.search_help = false;
         }
         // Ctrl+F, F6, Alt+Home and more take the keyboard from the palette and Quick jump and left them open, so the typing went to what
         // lies behind them (issue 6437). WHY here: whatever moves the keyboard draws the window, so no command needs a case of its own.
@@ -19889,6 +19944,16 @@ fn search_key_is_for_settings(loc: &Location) -> bool {
     matches!(loc, Location::Settings)
 }
 
+/// What the search box understands beside a part of the name (`rf_core::namefilter`, `search_kinds`): an example and its meaning.
+fn search_tips() -> [(&'static str, &'static str); 4] {
+    [
+        ("*.pdf", t!("* her metnin, ? tek bir karakterin yerini tutar")),
+        ("ext:jpg,png", t!("Yalnız bu uzantılar")),
+        ("-ext:lnk", t!("Bu uzantılar olmadan")),
+        ("kind:video", t!("Yalnız bu tür; picture, music, document ve archive da olur")),
+    ]
+}
+
 /// The tip of the toolbar's search button and the built-in key it names. The button looks for files on every page, so it names no key
 /// in Settings, where the key goes to the other box.
 fn search_button_tip(loc: &Location) -> (&'static str, &'static str) {
@@ -19907,6 +19972,15 @@ fn should_probe_sidebar_path(path: &Path) -> bool {
 mod picker_single_pane_tests {
     use super::{Location, can_sort_or_filter, dual_pane_allowed, filter_button_enabled, organizer_can_run, search_button_tip, search_key_is_for_settings, should_probe_sidebar_path};
     use std::path::{Path, PathBuf};
+
+    /// Issue 7585: the help under the search box names only what the box understands.
+    #[test]
+    fn every_search_tip_is_understood() {
+        for (example, _) in super::search_tips() {
+            let f = rf_core::namefilter::parse(&crate::search_kinds::expand(example));
+            assert!(f.name.contains('*') || !f.exts.is_empty() || !f.not_exts.is_empty(), "{example}");
+        }
+    }
 
     #[test]
     fn dual_pane_is_disallowed_in_picker_and_settings() {
