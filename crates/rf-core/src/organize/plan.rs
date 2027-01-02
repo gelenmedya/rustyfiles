@@ -132,7 +132,8 @@ fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn truncate_units(s: &str, budget: usize) -> &str {
+/// The longest prefix that fits in this many UTF-16 units without splitting a character.
+pub fn truncate_units(s: &str, budget: usize) -> &str {
     let mut used = 0;
     for (i, c) in s.char_indices() {
         used += c.len_utf16();
