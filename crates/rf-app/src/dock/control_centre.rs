@@ -212,20 +212,37 @@ impl Render for Ghost {
     }
 }
 
-/// A row of the Wi-Fi list: a network, or the line that says they are being looked for.
+/// A row of the Wi-Fi list: a network, or the line that says they are being looked for; under the network whose password is asked
+/// for, the field and "Connect automatically". All of them are `cc_model::DETAIL_ROW_H` tall.
 #[derive(Clone)]
 enum WifiRow {
     Searching,
-    Network { ssid: String, icon: L, note: Option<&'static str>, mark: Option<L> },
+    /// `at`: its place among the networks alone, which the rows of the field do not change.
+    Network { at: usize, ssid: String, icon: L, note: Option<&'static str>, mark: Option<L> },
+    Password,
+    Auto,
 }
 
 impl WifiRow {
-    fn ssid(&self) -> Option<String> {
+    /// Which row it is. (The field is the same one under whatever network it stands: asked for another one's password, it goes there.)
+    fn key(&self) -> (u8, Option<String>) {
         match self {
-            WifiRow::Searching => None,
-            WifiRow::Network { ssid, .. } => Some(ssid.clone()),
+            WifiRow::Searching => (0, None),
+            WifiRow::Network { ssid, .. } => (1, Some(ssid.clone())),
+            WifiRow::Password => (2, None),
+            WifiRow::Auto => (3, None),
         }
     }
+}
+
+/// The networks with the field's two rows under `asking`, the one whose password is asked for.
+fn with_password_rows(networks: Vec<WifiRow>, asking: Option<&str>) -> Vec<WifiRow> {
+    let under = asking.and_then(|a| networks.iter().position(|r| matches!(r, WifiRow::Network { ssid, .. } if ssid == a)));
+    let mut rows = networks;
+    if let Some(i) = under {
+        rows.splice(i + 1..i + 1, [WifiRow::Password, WifiRow::Auto]);
+    }
+    rows
 }
 
 pub struct CcView {
@@ -2294,7 +2311,7 @@ impl CcView {
         }
         let sign_in = wants_sign_in(cx);
         let connected_icon = cc_model::wifi_icon(&w, cx.try_global::<SysState>().and_then(|s| s.network.as_ref()));
-        let row = |n: &wifi::Network| {
+        let row = |(at, n): (usize, &wifi::Network)| {
             let joining = self.joining.as_ref().is_some_and(|(s, at)| *s == n.ssid && at.elapsed() < JOIN_WAIT);
             let portal = n.connected && sign_in;
             let note = if portal {
@@ -2311,30 +2328,32 @@ impl CcView {
             // (the mark at the right: a way out to the browser for a network that wants a sign-in, else the lock of one with a password)
             let mark = if portal { Some(L::ExternalLink) } else { n.needs_password().then_some(L::Lock) };
             let icon = if n.connected { connected_icon } else { cc_model::signal_icon(n.bars) };
-            WifiRow::Network { ssid: n.ssid.clone(), icon, note, mark }
+            WifiRow::Network { at, ssid: n.ssid.clone(), icon, note, mark }
         };
-        Some(w.networks.iter().map(row).collect())
+        Some(with_password_rows(w.networks.iter().enumerate().map(row).collect(), self.wifi_asking.as_deref()))
     }
 
-    /// Gives the list's motion the rows of this frame. While a password is asked for the field stands between the rows: they
-    /// change at once then, as they do without animations.
+    /// Gives the list's motion the rows of this frame.
     fn sync_wifi_rows(&mut self, now: u64, cx: &App) {
         let seen = self.detail_now() == Some(Detail::Wifi) || self.list_shown.seen(now).is_some_and(|(d, _)| d == Detail::Wifi);
         let rows = if seen { self.wifi_rows_now(cx) } else { None };
         match rows {
-            Some(rows) => self.wifi_rows.set(rows, WifiRow::ssid, now, crate::settings::animations() && self.wifi_asking.is_none()),
+            Some(rows) => self.wifi_rows.set(rows, WifiRow::key, now, crate::settings::animations()),
             None => self.wifi_rows.clear(),
         }
     }
 
     /// One row of the Wi-Fi list, at place `i`; without a place it is gone and only fading, and a click does nothing.
     fn wifi_row(&self, row: &WifiRow, i: Option<usize>, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let WifiRow::Network { ssid, icon, note, mark } = row else {
-            return self.detail_line(t!("Ağlar aranıyor…"), look);
+        let (at, ssid, icon, note, mark) = match row {
+            WifiRow::Searching => return self.detail_line(t!("Ağlar aranıyor…"), look),
+            WifiRow::Password => return self.wifi_password_row(look, cx).unwrap_or_else(|| div().into_any_element()),
+            WifiRow::Auto => return self.wifi_auto_row(look, cx),
+            WifiRow::Network { at, ssid, icon, note, mark } => (*at, ssid, icon, note, mark),
         };
         let name = ssid.clone();
         let click = i.map(|_| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_network(&name, window, cx)) as RowClick);
-        let id = i.map_or(("cc-wifi-gone", 0), |i| ("cc-wifi-net", i));
+        let id = i.map_or(("cc-wifi-gone", at), |_| ("cc-wifi-net", at));
         self.detail_row(id, Some(*icon), ssid.clone(), note.map(str::to_string), *mark, look, click, cx)
     }
 
@@ -2360,18 +2379,15 @@ impl CcView {
                 if self.wifi_rows.settled(now) {
                     for d in self.wifi_rows.drawn(now) {
                         rows.push(self.wifi_row(d.row, d.index, look, cx));
-                        // the network whose password is asked for: the field, right under its row
-                        if self.wifi_asking.is_some() && self.wifi_asking == d.row.ssid() {
-                            rows.extend(self.wifi_password_row(look, cx));
-                            rows.push(self.wifi_auto_row(look, cx));
-                        }
                     }
                 } else {
                     // (every row at its own place, cut off where the list ends now: the rows under it stand there and never lie over one)
                     let mut list = div().relative().w_full().h(px(self.wifi_rows.height(now) * self.wifi_row_h)).flex_shrink_0().overflow_hidden();
                     for d in self.wifi_rows.drawn(now) {
                         let row = self.wifi_row(d.row, d.index, look, cx);
-                        list = list.child(div().absolute().left_0().right_0().top(px(d.y * self.wifi_row_h)).opacity(d.opacity).child(row));
+                        list = list.child(div().absolute().left_0().right_0().top(px(d.y * self.wifi_row_h)).opacity(d.opacity).child(row)
+                            // (a row that is gone takes no click any more: the password's field must not get the keyboard back)
+                            .children(d.index.is_none().then(|| div().absolute().inset_0().occlude())));
                     }
                     rows.push(list.into_any_element());
                 }
@@ -2860,7 +2876,31 @@ fn slider_label(fraction: f32, last: &mut Option<(i32, SharedString)>) -> Shared
 
 #[cfg(test)]
 mod tests {
-    use super::{MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, mixer_slider_width};
+    use super::{L, MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, RowGlide, WifiRow, cc_model, mixer_slider_width, with_password_rows};
+
+    fn networks(names: &[&str]) -> Vec<WifiRow> {
+        names.iter().enumerate().map(|(at, n)| WifiRow::Network { at, ssid: n.to_string(), icon: L::Wifi, note: None, mark: None }).collect()
+    }
+
+    #[test]
+    fn the_password_field_opens_under_its_network_and_the_rows_below_make_room() {
+        let mut g = RowGlide::new();
+        g.set(with_password_rows(networks(&["a", "b", "c"]), None), WifiRow::key, 0, true);
+        g.set(with_password_rows(networks(&["a", "b", "c"]), Some("b")), WifiRow::key, 1_000, true);
+        let at = |g: &RowGlide<WifiRow>, key: (u8, Option<String>), now| g.drawn(now).iter().find(|d| d.row.key() == key).map(|d| (d.y, d.opacity, d.index));
+        let c = (1, Some("c".to_string()));
+        // nothing jumps at the moment of the press
+        assert_eq!((at(&g, c.clone(), 1_000), at(&g, (2, None), 1_000), g.height(1_000)), (Some((2.0, 1.0, Some(4))), Some((2.0, 0.0, Some(2))), 3.0));
+        assert_eq!((at(&g, c.clone(), 2_000), at(&g, (3, None), 2_000), g.height(2_000)), (Some((4.0, 1.0, Some(4))), Some((3.0, 1.0, Some(3))), 5.0));
+        // the password of another network: the one field goes there
+        g.set(with_password_rows(networks(&["a", "b", "c"]), Some("a")), WifiRow::key, 3_000, true);
+        assert_eq!((at(&g, (2, None), 3_000), at(&g, (2, None), 4_000)), (Some((2.0, 1.0, Some(1))), Some((1.0, 1.0, Some(1)))));
+        // pressed again: it fades where it stood
+        g.set(with_password_rows(networks(&["a", "b", "c"]), None), WifiRow::key, 5_000, true);
+        assert_eq!((at(&g, (2, None), 5_000), at(&g, (2, None), 6_000), at(&g, c, 6_000)), (Some((1.0, 1.0, None)), None, Some((2.0, 1.0, Some(2)))));
+        // its network went out of range
+        assert_eq!(with_password_rows(networks(&["a"]), Some("b")).len(), 1);
+    }
 
     #[test]
     fn slider_hint_tracks_the_rounded_level_in_both_directions() {
