@@ -5004,6 +5004,10 @@ impl Workspace {
                 emitter.update(cx, |v, cx| v.set_filter_query(q, cx));
                 cx.notify();
             }
+            FolderEvent::StartHyperSearch(text) => {
+                let (text, folder, from) = (text.clone(), emitter.clone(), window.window_handle());
+                cx.defer(move |cx| crate::quick_search::type_into(text, folder, from, cx));
+            }
             FolderEvent::StartSearch(text) => {
                 // the first letter opens the search box with it; the next ones are typed into the box, which has the focus now (live
                 // filter of this folder; Enter searches the subfolders too)

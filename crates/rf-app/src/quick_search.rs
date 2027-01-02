@@ -29,6 +29,7 @@ use crate::theme::{self, Palette};
 
 mod bar_look;
 mod commands;
+mod corner_look;
 mod result_menu;
 
 pub(crate) use commands::list as command_list;
@@ -58,6 +59,8 @@ const FILE_NAME_MATCH: i32 = 60;
 const RUN_COMMAND: i32 = 990;
 /// Results per kind.
 const MAX_APPS: usize = 4;
+/// Rows of the open folder ([`Here`]): enough to walk through, and the other places still show under them.
+const MAX_HERE: usize = 6;
 // how many files are listed, and the most the index returns per drive (issue 1847): in rf-settings, the setting is read with them
 pub(crate) use rf_settings::{DEFAULT_FILE_RESULT_LIMIT, MAX_FILE_RESULT_LIMIT};
 const MAX_BOOKMARKS: usize = 3;
@@ -1109,7 +1112,8 @@ impl Target {
 pub enum Section {
     /// A command for the open folder (`commands.rs`): typed for exactly this.
     Command,
-    /// In the folder of the rustyfiles window the search was opened from (`Settings::quick_search_here`).
+    /// In the open folder: the one the search was opened in by typing ([`Here`]), or that of the rustyfiles window it was opened from
+    /// (`Settings::quick_search_here`).
     Here,
     Recent,
     /// The answer to a typed calculation: above everything else, without a header.
@@ -1377,8 +1381,111 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
     Found { items, index_building: files.index_building, index_off: files.index_off }
 }
 
-/// The most rows for the open folder: what else is found stays in sight below them.
-const MAX_HERE: usize = 6;
+/// What typing in a folder looks for: files and folders only, its own first ([`corner_look`]).
+/// `commands`: the same folder, when its commands are on (`Settings::quick_search_commands`).
+fn search_from_folder(query: &str, index_on: bool, here: &Here, commands: Option<&commands::Here>) -> Found {
+    if fold(query.trim()).is_empty() {
+        return Found { items: Vec::new(), index_building: false, index_off: false };
+    }
+    if let Some(item) = direct_file_path(query) {
+        return Found { items: vec![item], index_building: false, index_off: false };
+    }
+    let near = near_paths(query);
+    if !near.is_empty() {
+        return Found { items: near, index_building: false, index_off: false };
+    }
+    let commands = commands.map(|folder| commands::found(query, Some(folder))).unwrap_or_default();
+    if commands.alone {
+        return Found { items: commands.rows, index_building: false, index_off: false };
+    }
+    // (what the open folder has is listed there, and not once more among the files of every drive)
+    let mut items = search_from(query, here, index_on);
+    let mut files = search_files(query, index_on);
+    let near = if items.is_empty() { near_here(query, here) } else { Vec::new() };
+    files.items.retain(|f| !items.iter().chain(&near).any(|h| h.target.key() == f.target.key()));
+    items.extend(files.items);
+    let at = if files.exact { items.len() } else { 0 };
+    items.splice(at..at, near);
+    Found { items: commands::with(commands, items), index_building: files.index_building, index_off: files.index_off }
+}
+
+/// The folder QuickSearch was opened in by typing, as it was listed at the last letter.
+#[derive(Clone)]
+struct Here {
+    view: WeakEntity<crate::folder_view::FolderView>,
+    folder: PathBuf,
+    entries: Arc<Vec<rf_core::Entry>>,
+    visible: Arc<Vec<u32>>,
+    /// It was still being listed: what is above is a part of it, or nothing.
+    loading: bool,
+    /// What was selected there before the first letter.
+    before: Arc<crate::folder_view::KeptSelection>,
+}
+
+impl Here {
+    fn shown(&self) -> impl Iterator<Item = &rf_core::Entry> {
+        self.visible.iter().filter_map(|&i| self.entries.get(i as usize))
+    }
+
+    /// Takes what the folder shows by now (a large one, or one on a slow drive, may have been opened a moment before the search).
+    fn refresh(&mut self, cx: &App) {
+        let Some(view) = self.view.upgrade() else { return };
+        let v = view.read(cx);
+        if v.location().path() == Some(self.folder.as_path()) {
+            let (entries, visible) = v.shown_entries();
+            (self.entries, self.visible, self.loading) = (entries, Arc::new(visible), v.loading);
+        }
+    }
+
+    fn of(view: Entity<crate::folder_view::FolderView>, cx: &App) -> Option<Here> {
+        let v = view.read(cx);
+        let (entries, visible) = v.shown_entries();
+        Some(Here { view: view.downgrade(), folder: v.location().path()?.to_path_buf(), entries, visible: Arc::new(visible), loading: v.loading, before: Arc::new(v.keep_selection()) })
+    }
+
+    fn for_commands(&self) -> commands::Here {
+        commands::Here { view: self.view.clone(), folder: self.folder.clone(), entries: self.entries.clone(), visible: self.visible.clone(), outside: false }
+    }
+
+    /// Whether `item` is a row of the folder itself, not of a folder in it: only such a one can be selected there.
+    fn shows(&self, item: &Item) -> bool {
+        item.section == Section::Here && matches!(&item.target, Target::Path { path, .. } if path.parent() == Some(self.folder.as_path()))
+    }
+
+    /// The name to select in the folder for `row`, the one the search is on; None when it is no item of the folder, or there is no row.
+    fn name_of(&self, row: Option<&Item>) -> Option<String> {
+        match &row.filter(|item| self.shows(item))?.target {
+            Target::Path { path, .. } => Some(file_name(path)),
+            _ => None,
+        }
+    }
+}
+
+/// What the open folder has for `query`: its own items first (from its listing, so also where there is no index: a network folder, a
+/// folder the index leaves out), then what lies deeper, from the index. Both ranked like the files of every drive.
+fn search_from(query: &str, here: &Here, index_on: bool) -> Vec<Item> {
+    search_here(query, &here.for_commands(), index_on, &Ranking::for_query(query))
+}
+
+/// The rows the whole list will begin with, known from the open folder's listing alone. None when something else goes above them: an
+/// address, a path, the answer to a calculation.
+fn here_alone(query: &str, here: &Here, commands: Option<&commands::Here>) -> Vec<Item> {
+    if fold(query.trim()).is_empty() || direct_web_url(query).is_some() || direct_file_path(query).is_some() || crate::calc::answer(query).is_some() {
+        return Vec::new();
+    }
+    let commands = commands.map(|folder| commands::found(query, Some(folder))).unwrap_or_default();
+    let rows = if commands.alone { Vec::new() } else { search_from(query, here, false) };
+    commands::with(commands, rows)
+}
+
+/// `rows` of the open folder with what stood below the last ones until its own rows come: the list would shrink and grow at every
+/// letter. Not the web search: that row holds the text it is for.
+fn with_old_below(mut rows: Vec<Item>, old: &[Item]) -> Vec<Item> {
+    let below = old.iter().filter(|i| !matches!(i.section, Section::Here | Section::Command | Section::Calc | Section::Recent | Section::Web));
+    let below: Vec<Item> = below.filter(|i| !rows.iter().any(|r| r.target.key() == i.target.key())).cloned().collect();
+    rows.extend(below);
+    rows
+}
 
 /// What matches in the open folder, its own items before what lies in its folders (those need the file index).
 fn search_here(query: &str, here: &commands::Here, index_on: bool, ranking: &Ranking) -> Vec<Item> {
@@ -1398,7 +1505,7 @@ fn search_here(query: &str, here: &commands::Here, index_on: bool, ranking: &Ran
         rows.truncate(most);
         rows
     };
-    let mut own: Vec<(i32, &rf_core::Entry)> = here.shown().filter_map(|e| Some((rank(&e.name)?, e))).collect();
+    let mut own: Vec<(i32, &rf_core::Entry)> = here.shown().filter_map(|e| Some((rank(&e.name).or_else(|| rank(e.shown()))?, e))).collect();
     own.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
     // (cut before the paths are made: a letter is in most names of a large folder)
     own.truncate(MAX_FILE_RESULT_LIMIT);
@@ -1413,6 +1520,20 @@ fn search_here(query: &str, here: &commands::Here, index_on: bool, ranking: &Ran
         items.extend(best(below.collect(), MAX_HERE - items.len()));
     }
     items
+}
+
+/// The open folder's own items whose names are nearly what was typed: for when it has none that are exactly it. They stand after every
+/// name that is, on any drive, as the first row is the one Enter opens.
+fn near_here(query: &str, here: &Here) -> Vec<Item> {
+    let Some(near) = near_query(query, typos_wanted()) else { return Vec::new() };
+    let mut own: Vec<(i32, &rf_core::Entry)> = here.shown().filter_map(|e| Some((near.rank(&e.name).or_else(|| near.rank(e.shown()))?, e))).collect();
+    own.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    own.truncate(MAX_HERE);
+    let row = |(score, e): (i32, &rf_core::Entry)| {
+        let target = Target::Path { path: here.folder.join(&*e.name), dir: e.is_dir() };
+        Item { title: e.name.to_string(), detail: String::new(), target, section: Section::Here, score }
+    };
+    own.into_iter().map(row).collect()
 }
 
 /// Where `path`, found by the index under `folder`, lies from there on. None for what the folder shows itself, and for the folder: the
@@ -1871,6 +1992,12 @@ fn blocked_by_fullscreen(allow_over_fullscreen: bool, foreground_is_fullscreen: 
 
 /// The hotkey: opens the window, or closes it when it is open.
 pub fn toggle(cx: &mut App) {
+    toggle_as(None, cx);
+}
+
+/// `typed`: the folder it is opened from by typing there, and its window ([`type_into`]). Named, not asked for: just after the search
+/// has closed no window of ours is the active one yet, and a letter typed then opened the large window.
+fn toggle_as(typed: Option<(Entity<crate::folder_view::FolderView>, AnyWindowHandle)>, cx: &mut App) {
     if let Some(w) = host(cx).window {
         // (closed some other way, Alt+F4: the press opens a new one)
         if w.update(cx, |_, _, _| ()).is_ok() {
@@ -1888,8 +2015,18 @@ pub fn toggle(cx: &mut App) {
     }
     // (the file index is let go of while nobody searches: it is read again while the window comes up)
     rf_win::indexer::wake();
-    let here = commands::Here::of(cx);
-    let outside = if here.is_none() { commands::Here::window_outside(cx) } else { None };
+    let (folder, from) = typed.unzip();
+    let here = folder.and_then(|f| Here::of(f, cx));
+    // (of a folder it is typed in, `run_search` gives it to the commands)
+    let command_folder = if here.is_none() { commands::Here::of(cx) } else { None };
+    let outside = if here.is_none() && command_folder.is_none() { commands::Here::window_outside(cx) } else { None };
+    let corner = from.filter(|_| here.is_some()).and_then(|from| {
+        from.update(cx, |_, window, cx| {
+            let b = window.bounds();
+            (corner_look::place([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)), window.display(cx).map(|d| d.id()))
+        })
+        .ok()
+    });
     let images = match host(cx).images.clone() {
         Some(i) => i,
         None => {
@@ -1900,8 +2037,10 @@ pub fn toggle(cx: &mut App) {
     };
     // centered on the screen under the pointer, in its upper part (where the eyes are)
     let work = rf_win::look::win::work_area_at_cursor();
-    let bar = cx.try_global::<Settings>().is_some_and(|s| s.quick_search_bar);
-    let (origin, max_h) = if bar {
+    let bar = corner.is_none() && cx.try_global::<Settings>().is_some_and(|s| s.quick_search_bar);
+    let (origin, max_h) = if let Some(([x, y, _, h], _)) = corner {
+        (point(px(x - corner_look::MARGIN), px(y - corner_look::MARGIN)), h)
+    } else if bar {
         let moved = cx.global::<Settings>().quick_search_bar_moved.unwrap_or_default();
         let (x, y, max_h) = bar_look::place(work, moved);
         (point(px(x - bar_look::MARGIN), px(y - bar_look::MARGIN)), max_h)
@@ -1911,8 +2050,10 @@ pub fn toggle(cx: &mut App) {
     // The recent list is read before the window is made, and the window opens as tall as it: opened with the search box alone, it
     // showed an empty box of the full height for a frame or two while it grew. The bar opens with an animation of its own.
     let show_recent = cx.try_global::<Settings>().is_some_and(|s| s.quick_search_recent);
-    let ready = if bar || !show_recent { None } else { list_within(FIRST_LIST_WAIT, recent) };
-    let first = if bar {
+    let ready = if bar || corner.is_some() || !show_recent { None } else { list_within(FIRST_LIST_WAIT, recent) };
+    let first = if let Some(([_, _, w, h], _)) = corner {
+        size(px(w + 2. * corner_look::MARGIN), px(h + 2. * corner_look::MARGIN))
+    } else if bar {
         size(px(bar_look::WIDTH + 2. * bar_look::MARGIN), px(bar_look::FIELD_H + 2. * bar_look::MARGIN))
     } else {
         size(px(WIDTH), px(first_height(max_h, ready.as_ref().map_or(0, Vec::len))))
@@ -1925,14 +2066,17 @@ pub fn toggle(cx: &mut App) {
             (f32::from(b.origin.x) - work[0]).abs() < 2.0 && (f32::from(b.origin.y) - work[1]).abs() < 2.0
         })
         .map(|d| d.id());
+    let display_id = corner.map_or(display_id, |(_, d)| d);
+    // (both draw a card of their own in a transparent window)
+    let own_card = bar || corner.is_some();
     // automated UI tests: shown without taking the foreground from the user
     let test = std::env::var_os("RUSTYFILES_QUICK_SEARCH_NOACTIVATE").is_some();
     // Match the file manager's material and tint (issue 1796).
     let backdrop = cx.try_global::<Settings>().map_or(BackdropPref::Mica, Settings::backdrop_in_use);
     let black = theme::black_popups();
     // (the bar look is a card of its own in a transparent window: no material, no glass)
-    let glassy = backdrop == BackdropPref::Glass && crate::settings::glass_available() && !black && !bar;
-    let opaque = (black || theme::cleartype_solid()) && !bar;
+    let glassy = backdrop == BackdropPref::Glass && crate::settings::glass_available() && !black && !own_card;
+    let opaque = (black || theme::cleartype_solid()) && !own_card;
     // (the glass needs a window on the screen to start behind, and the bar is transparent until its card is drawn)
     let drawn_first = cfg!(windows) && !bar && !glassy && !test;
     let opts = WindowOptions {
@@ -1946,11 +2090,11 @@ pub fn toggle(cx: &mut App) {
         is_resizable: false,
         is_minimizable: false,
         // (opaque with "ClearType text" while the material is Solid; Windows rounds its corners)
-        window_background: if bar { WindowBackgroundAppearance::Transparent } else { theme::window_material(search_background(backdrop, glassy, opaque)) },
+        window_background: if own_card { WindowBackgroundAppearance::Transparent } else { theme::window_material(search_background(backdrop, glassy, opaque)) },
         ..Default::default()
     };
     match cx.open_window_sync(opts, move |window, cx| {
-        let hwnd = if bar {
+        let hwnd = if own_card {
             // the card draws its own corners and edge: the system's would be around the transparent margin
             let hwnd = crate::look::window::hwnd_of(window);
             #[cfg(windows)]
@@ -1987,11 +2131,21 @@ pub fn toggle(cx: &mut App) {
         } else if !test {
             rf_win::window::bring_to_front(hwnd);
         }
-        cx.new(|cx| QuickSearch::new(images, ready, max_h, glassy, bar, origin, here, outside, window, cx))
+        cx.new(|cx| QuickSearch::new(images, ready, max_h, glassy, bar, corner.is_some(), origin, here, command_folder, outside, window, cx))
     }) {
         Ok(w) => host(cx).window = Some(w),
         Err(e) => log::warn!("quick search window: {e:#}"),
     }
+}
+
+/// Letters typed in a folder: they go into the search box, which opens with the first of them. The next ones may still reach the
+/// folder while the window comes up, so an open one is added to.
+pub fn type_into(text: String, folder: Entity<crate::folder_view::FolderView>, window: AnyWindowHandle, cx: &mut App) {
+    if !window_open(cx) {
+        toggle_as(Some((folder, window)), cx);
+    }
+    let Some(w) = host(cx).window else { return };
+    let _ = w.update(cx, |this, window, cx| this.input.update(cx, |s, cx| s.insert(text, window, cx)));
 }
 
 /// Opens a rustyfiles tab that searches every drive for `query`.
@@ -2019,6 +2173,8 @@ pub struct QuickSearch {
     /// The search `items` came from: Enter pressed before the newest results arrive waits
     /// for them (it would open the previous query's result).
     items_generation: u64,
+    /// How many of `items`, from the top, that search found: the ones under them are the last text's ([`with_old_below`]).
+    fresh: usize,
     /// The text of the last search.
     searched: Option<SharedString>,
     pending: Option<How>,
@@ -2037,6 +2193,8 @@ pub struct QuickSearch {
     hwnd: isize,
     /// The "bar" look (`bar_look`), as the setting was when the window opened.
     bar: bool,
+    /// The small card of a search that typing in a folder opened (`corner_look`).
+    corner: bool,
     /// When the bar began to open; `None` at rest (or with the animations off).
     opening: Option<Instant>,
     /// Where the bar's window was put: it is elsewhere when the user has moved it.
@@ -2052,22 +2210,26 @@ pub struct QuickSearch {
     preview_held: Option<Instant>,
     /// They were pressed before the rows for the last letter came: the preview opens with them.
     preview_wanted: bool,
+    here: Option<Here>,
+    /// The folder has the row of this search selected, not what the user had selected there.
+    selected_there: bool,
     /// A result was opened and the window stays for the next one (`quick_search_stay_open`): what was opened takes the foreground,
     /// and that does not close it.
     kept: bool,
     _glass_watch: Option<Task<()>>,
     /// The open folder, for the commands.
-    here: Option<commands::Here>,
+    command_folder: Option<commands::Here>,
     /// The folder of the desktop or the Explorer window in front is being asked for; Enter waits, "mkdir name" would search the web.
     asking: Option<Task<()>>,
     _search: Option<Task<()>>,
+    _search_here: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl QuickSearch {
     #[allow(clippy::too_many_arguments)]
-    fn new(images: Entity<ImageCache>, ready: Option<Vec<Item>>, max_h: f32, glassy: bool, bar: bool, asked: Point<Pixels>, here: Option<commands::Here>, outside: Option<(TargetKind, isize)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Uygulama, dosya ya da web'de ara")));
+    fn new(images: Entity<ImageCache>, ready: Option<Vec<Item>>, max_h: f32, glassy: bool, bar: bool, corner: bool, asked: Point<Pixels>, here: Option<Here>, command_folder: Option<commands::Here>, outside: Option<(TargetKind, isize)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if corner { t!("Ara") } else { t!("Uygulama, dosya ya da web'de ara") }));
         let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, input, ev: &InputEvent, _, cx| {
             if ev.changes_search() {
                 // typed into while it still opens: the card is there at once, so that the letters are seen
@@ -2079,6 +2241,14 @@ impl QuickSearch {
                 }
             }
         })];
+        if let Some(view) = here.as_ref().and_then(|h| h.view.upgrade()) {
+            // the folder was still being listed when its items were looked at: once it is all there, they are looked at again
+            subs.push(cx.observe(&view, |this: &mut Self, view, cx| {
+                if this.here.as_ref().is_some_and(|h| h.loading) && !view.read(cx).loading {
+                    this.run_search(cx);
+                }
+            }));
+        }
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 if this.kept || this.dragging || rf_win::dnd::our_drag_running() {
@@ -2134,6 +2304,7 @@ impl QuickSearch {
             selected: 0,
             generation: 0,
             items_generation: 0,
+            fresh: 0,
             searched: None,
             pending: None,
             menu_requested: false,
@@ -2146,6 +2317,7 @@ impl QuickSearch {
             glass,
             hwnd: crate::look::window::hwnd_of(window),
             bar,
+            corner,
             opening: (bar && crate::settings::animations()).then(Instant::now),
             placed: asked,
             frame: None,
@@ -2154,17 +2326,20 @@ impl QuickSearch {
             preview_held: None,
             preview_wanted: false,
             kept: false,
-            _glass_watch: glass_watch,
             here,
+            selected_there: false,
+            _glass_watch: glass_watch,
+            command_folder,
             asking: None,
             _search: None,
+            _search_here: None,
             _subs: subs,
         };
         if let Some(window) = outside {
             this.ask_outside(window, cx);
         }
         match ready {
-            Some(items) => this.items = items,
+            Some(items) => (this.fresh, this.items) = (items.len(), items),
             None => this.run_search(cx),
         }
         this
@@ -2224,7 +2399,7 @@ impl QuickSearch {
                 futures::future::Either::Right(_) => None,
             };
             let _ = this.update(cx, |this, cx| {
-                (this.here, this.asking) = (found, None);
+                (this.command_folder, this.asking) = (found, None);
                 if commands::names_one(&this.input.read(cx).value()) {
                     this.run_search(cx);
                 }
@@ -2239,13 +2414,39 @@ impl QuickSearch {
         let generation = self.generation;
         let query = self.input.read(cx).search_text();
         self.searched = Some(query.clone());
+        if let Some(here) = &mut self.here {
+            here.refresh(cx);
+            // (typed in a folder, the commands are for that one: in a split tab, the pane it was typed in)
+            self.command_folder = cx.global::<Settings>().quick_search_commands.then(|| here.for_commands());
+        }
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
-        let (commands_on, here_first, here) = (s.quick_search_commands, s.quick_search_here, self.here.clone());
+        let (here, corner) = (self.here.clone(), self.corner);
+        let (commands_on, here_first, command_folder) = (s.quick_search_commands, s.quick_search_here, self.command_folder.clone());
+        // the open folder's own rows do not wait for the search of every drive: they change with each letter
+        self._search_here = here.clone().map(|here| {
+            let (query, command_folder) = (query.clone(), command_folder.clone());
+            let rows = cx.background_spawn(async move { here_alone(&query, &here, command_folder.as_ref()) });
+            cx.spawn(async move |this, cx| {
+                let rows = rows.await;
+                let _ = this.update(cx, |this, cx| {
+                    // (the whole list was faster, or the text has changed)
+                    if !rows.is_empty() && this.generation == generation && this.items_generation != generation {
+                        let fresh = rows.len();
+                        this.show_found(with_old_below(rows, &this.items), fresh, generation, cx);
+                    }
+                });
+            })
+        });
         let work = cx.background_spawn(async move {
-            // (outside rustyfiles only the names are known, for the commands)
-            let first = here.as_ref().filter(|h| here_first && !h.outside);
-            search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(here.as_ref()), first)
+            match &here {
+                Some(here) if corner => search_from_folder(&query, index_on, here, command_folder.as_ref()),
+                _ => {
+                    // (outside rustyfiles only the names are known, for the commands)
+                    let first = command_folder.as_ref().filter(|h| here_first && !h.outside);
+                    search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(command_folder.as_ref()), first)
+                }
+            }
         });
         self._search = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -2253,25 +2454,70 @@ impl QuickSearch {
                 if this.generation != generation {
                     return;
                 }
-                this.items = found.items;
                 this.index_building = found.index_building;
                 this.index_off = found.index_off;
-                this.items_generation = generation;
-                this.selected = 0;
-                this.reveal = true;
-                this.follow_preview(cx);
-                cx.notify();
-                if std::mem::take(&mut this.preview_wanted) && !this.previewing {
-                    let held = this.preview_held;
-                    this.toggle_preview(cx);
-                    this.preview_held = held;
-                }
-                if let Some(how) = this.pending.take() {
-                    // (kept once more while the folder of a command is not known yet)
-                    this.activate(how, cx);
-                }
+                let fresh = found.items.len();
+                this.show_found(found.items, fresh, generation, cx);
             });
         }));
+    }
+
+    /// Whether the selected row was found with the text as it is now, so that it can be opened.
+    fn settled(&self) -> bool {
+        self.items_generation == self.generation && (self.selected < self.fresh || self.items.is_empty())
+    }
+
+    fn show_found(&mut self, items: Vec<Item>, fresh: usize, generation: u64, cx: &mut Context<Self>) {
+        // (the open folder's rows were there first: the row the user is on by now stays the selected one)
+        let on = self.items.get(self.selected).filter(|_| self.items_generation == generation).map(|i| i.target.key());
+        let kept = on.as_ref().and_then(|key| items.iter().position(|i| i.target.key() == *key));
+        if on.is_some() && kept.is_none() {
+            // (Enter on a row of the last text that this one does not find: the first row is not what was meant)
+            self.pending = None;
+            self.preview_wanted = false;
+        }
+        self.items = items;
+        self.fresh = fresh;
+        self.items_generation = generation;
+        self.selected = kept.unwrap_or(0);
+        if kept.is_none() {
+            self.reveal = true;
+            self.show_in_folder(cx);
+            self.follow_preview(cx);
+        }
+        cx.notify();
+        if std::mem::take(&mut self.preview_wanted) && !self.previewing {
+            let held = self.preview_held;
+            self.toggle_preview(cx);
+            self.preview_held = held;
+        }
+        if let Some(how) = self.pending.take() {
+            self.activate(how, cx);
+        }
+    }
+
+    /// The selected row, when it is an item of the open folder, is selected and scrolled to there too. It stays selected when the
+    /// search closes: found with a few letters and Esc, the item is ready for the folder's own keys. On any other row, or none, the
+    /// folder has what was selected before the search. WHY: "agenda" left the file its first letter had found selected, which nobody
+    /// chose, and Delete after Esc was for that one.
+    fn show_in_folder(&mut self, cx: &mut Context<Self>) {
+        let name = self.here.as_ref().and_then(|h| h.name_of(self.items.get(self.selected)));
+        self.select_there(name, cx);
+    }
+
+    fn select_there(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let Some(here) = &self.here else { return };
+        if std::mem::replace(&mut self.selected_there, name.is_some()) || name.is_some() {
+            let _ = here.view.update(cx, |v, cx| {
+                // (the window behind may have gone to another folder meanwhile)
+                if v.location().path() == Some(here.folder.as_path()) && !v.waits_to_rename() {
+                    match name {
+                        Some(name) => v.select_now(name, cx),
+                        None => v.select_again(&here.before, cx),
+                    }
+                }
+            });
+        }
     }
 
     /// Enter (`how` = Open), Ctrl+Enter (ShowInFolder), Shift+Enter (Preview).
@@ -2301,7 +2547,7 @@ impl QuickSearch {
             self.previewing = false;
             rf_win::look::win::set_topmost(self.hwnd, true);
             crate::look::ipc::send(crate::look::ipc::Msg::Close, false);
-        } else if self.items_generation != self.generation {
+        } else if !self.settled() {
             // (the rows of the last letter are not there yet, and their first may be an app: looked at again when they come)
             self.preview_wanted = !self.preview_wanted;
             self.preview_held = self.preview_wanted.then(Instant::now);
@@ -2336,7 +2582,7 @@ impl QuickSearch {
     }
 
     fn activate(&mut self, how: How, cx: &mut Context<Self>) {
-        if self.items_generation != self.generation || (self.asking.is_some() && commands::names_one(&self.input.read(cx).value())) {
+        if !self.settled() || (self.asking.is_some() && commands::names_one(&self.input.read(cx).value())) {
             self.pending = Some(how);
             return;
         }
@@ -2386,9 +2632,20 @@ impl QuickSearch {
                 self.previewing = true;
                 crate::look::ipc::send(crate::look::ipc::Msg::Show(path.clone(), crate::look::ShowOpts::default()), true);
             }
-            (Target::Path { path, dir: true }, How::Open) if item.section == Section::Command && self.here.as_ref().is_some_and(|h| !h.outside) => {
-                // (".." and "~" go there in the tab they were typed for)
+            (Target::Path { path, dir: true }, How::Open) if self.here.is_some() && (item.section == Section::Here || self.corner) => {
+                // (in the tab it was looked for in, as Enter in the folder itself. ".." and "~" always there, as the button that goes up)
+                let command = item.section == Section::Command;
                 let (view, to) = (self.here.as_ref().map(|h| h.view.clone()), rf_core::Location::Path(path.clone()));
+                cx.defer(move |cx| {
+                    if let Some(view) = view.and_then(|v| v.upgrade()) {
+                        let new_tab = !command && cx.global::<Settings>().open_folders_in_new_tab;
+                        view.update(cx, |v, cx| if new_tab { cx.emit(crate::folder_view::FolderEvent::OpenInNewTab(to)) } else { v.navigate(to, cx) });
+                    }
+                });
+            }
+            (Target::Path { path, dir: true }, How::Open) if item.section == Section::Command && self.command_folder.as_ref().is_some_and(|h| !h.outside) => {
+                // (".." and "~" go there in the tab they were typed for)
+                let (view, to) = (self.command_folder.as_ref().map(|h| h.view.clone()), rf_core::Location::Path(path.clone()));
                 cx.defer(move |cx| {
                     if let Some(view) = view.and_then(|v| v.upgrade()) {
                         view.update(cx, |v, cx| v.navigate(to, cx));
@@ -2433,7 +2690,7 @@ impl QuickSearch {
                 return;
             }
             (Target::Command { does }, _) => {
-                let (does, here) = (does.clone(), self.here.clone());
+                let (does, here) = (does.clone(), self.command_folder.clone());
                 cx.defer(move |cx| commands::run(does, here.as_ref(), cx));
             }
             (Target::RecycleBin, _) => {
@@ -2445,7 +2702,9 @@ impl QuickSearch {
         if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. } | Target::Command { .. }) {
             let query = self.input.read(cx).value().to_string();
             remember_for(&query, &item);
-            if opens_something(&item) {
+            // (the card of a folder goes when the tab goes to another one, also when the window is to stay for the next result)
+            let left = self.corner && matches!((&item.target, how), (Target::Path { dir: true, .. }, How::Open));
+            if opens_something(&item) && !left {
                 self.close_or_keep(cx);
             } else {
                 close_later(cx);
@@ -2705,8 +2964,8 @@ fn close_later<T>(cx: &mut Context<T>) {
 
 pub(crate) fn section_title(s: Section) -> &'static str {
     match s {
-        Section::Command => t!("Komutlar"),
         Section::Here => t!("Bu klasörde"),
+        Section::Command => t!("Komutlar"),
         Section::Recent => t!("Son kullanılanlar"),
         Section::Best => t!("En iyi eşleşme"),
         Section::Apps => t!("Uygulamalar"),
@@ -2750,6 +3009,16 @@ impl QuickSearch {
             Target::Command { does } => does.icon(),
         };
         let bar = self.bar;
+        if self.corner {
+            return div()
+                .size(px(corner_look::ICON))
+                .flex_shrink_0()
+                .map(|d| match img {
+                    Some(i) => d.child(gpui::img(i).size(px(corner_look::ICON)).object_fit(ObjectFit::Contain)),
+                    None => d.child(Icon::new(fallback).size(px(corner_look::ICON)).text_color(p.text_secondary)),
+                })
+                .into_any_element();
+        }
         div()
             .size(px(if bar { 30. } else { 28. }))
             .flex_shrink_0()
@@ -2816,7 +3085,7 @@ fn hypersearch_logo() -> Option<AnyElement> {
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        let bar = self.bar;
+        let (bar, corner) = (self.bar, self.corner);
         let query = self.input.read(cx).value().to_string();
         let n = self.items.len();
         // (the bar: room above an answer, which has no title over it)
@@ -2865,7 +3134,9 @@ impl Render for QuickSearch {
                 Target::Web { query } => format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
                 _ => item.title.clone().into(),
             };
-            let hint = if sel && bar {
+            let hint = if corner {
+                ""
+            } else if sel && bar {
                 "\u{21b5}"
             } else if sel {
                 match &item.target {
@@ -2881,7 +3152,11 @@ impl Render for QuickSearch {
                 rf_ui::a11y::option(h_flex().id(("qs", ix)), title.clone(), sel)
                     .group("qs-row")
                     .relative()
-                    .h(px(ROW_H))
+                    .h(px(match corner {
+                        true if item.detail.is_empty() => corner_look::ROW_H,
+                        true => corner_look::TALL_ROW_H,
+                        false => ROW_H,
+                    }))
                     // the list has a max height and scrolls: a row that may shrink is pressed down to its icon instead when
                     // the results are taller than the list (a letter or two typed), and the rows touch (issue 4416)
                     .flex_shrink_0()
@@ -2908,8 +3183,8 @@ impl Render for QuickSearch {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .when(bar, |d| d.child(bar_look::title(title.clone(), &query, &p)))
-                            .when(!bar, |d| d.child(div().text_sm().truncate().child(title)))
+                            .when(bar || corner, |d| d.child(bar_look::title(title.clone(), &query, &p)))
+                            .when(!bar && !corner, |d| d.child(div().text_sm().truncate().child(title)))
                             .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
                     )
                     .when(!hint.is_empty(), |d| d.child(div().flex_shrink_0().map(|d| if bar { d.text_base() } else { d.text_xs() }).text_color(p.text_tertiary).child(hint)))
@@ -2999,7 +3274,9 @@ impl Render for QuickSearch {
         let notes = if self.index_building || self.index_off { 26. } else { 0. };
         // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
         // screen's height, issue 2287)
-        let list_max = if bar { list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX) } else { list_height(max_h, notes, titles) };
+        let list_max = if corner {
+            max_h - corner_look::FIELD_H - 3. - notes
+        } else if bar { list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX) } else { list_height(max_h, notes, titles) };
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }
@@ -3017,6 +3294,8 @@ impl Render for QuickSearch {
         } else {
             self.opening = None;
         }
+        // (the small card says so: the folder keeps the item it had selected, which could be taken for what was found)
+        let nothing = corner && n == 0 && !self.index_building && self.items_generation == self.generation && !query.trim().is_empty();
         let keys = cx.global::<Settings>().quick_search_keys.clone();
         let preview_keys = cx.global::<Settings>().quick_search_preview_keys.clone();
         let held_key = last_key(&preview_keys).to_string();
@@ -3030,7 +3309,9 @@ impl Render for QuickSearch {
         v_flex()
             .size_full()
             .children(rf_ui::wheel_pan::in_window(window, cx))
-            .when(!bar, |d| d.bg(fill))
+            .when(!bar && !corner, |d| d.bg(fill))
+            // (above the card and beside it: a click there closes the search, as one in the folder does)
+            .when(corner, |d| d.justify_end().p(px(corner_look::MARGIN)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.defer(close)))
             // the transparent margin around the card is not the search: a click there closes it, as a click beside it does
             .when(bar, |d| {
                 d.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -3088,6 +3369,7 @@ impl Render for QuickSearch {
                         this.selected = (this.selected + 1) % n;
                         this.reveal = true;
                         this.follow_preview(cx);
+                        this.show_in_folder(cx);
                         // the keyboard stays in the search box while it walks the list, so typing keeps working (issue 2287)
                         this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
@@ -3097,6 +3379,7 @@ impl Render for QuickSearch {
                         this.selected = (this.selected + n - 1) % n;
                         this.reveal = true;
                         this.follow_preview(cx);
+                        this.show_in_folder(cx);
                         this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
@@ -3106,6 +3389,7 @@ impl Render for QuickSearch {
                         this.selected = (this.selected + if m.shift { n - 1 } else { 1 }) % n;
                         this.reveal = true;
                         this.follow_preview(cx);
+                        this.show_in_folder(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -3134,18 +3418,30 @@ impl Render for QuickSearch {
                     }
                     "escape" => {
                         cx.stop_propagation();
+                        // (the rows are still those of fewer letters: what they selected in the folder is not what was typed)
+                        if !this.settled() {
+                            this.select_there(None, cx);
+                        }
                         close_later(cx);
                     }
                     _ => {}
                 }
             }))
             .child({
-                let content = div().relative().w_full().child(
+                let content = div().relative().w_full().when(corner, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())).child(
                     v_flex()
                         .w_full()
+                        // (what is typed stands at the bottom and stays where it is; the list grows up from it)
+                        .when(corner, |d| d.flex_col_reverse())
                         .child(
                             h_flex()
-                                .h(px(if bar { bar_look::FIELD_H } else { 60. }))
+                                .h(px(if corner {
+                                    corner_look::FIELD_H
+                                } else if bar {
+                                    bar_look::FIELD_H
+                                } else {
+                                    60.
+                                }))
                                 .px_4()
                                 .gap_3()
                                 .items_center()
@@ -3157,7 +3453,7 @@ impl Render for QuickSearch {
                                     } else if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
                                     d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
                                 })
-                                .when(!bar, |d| d.child(Icon::new(L::Search).size(icon::XL).text_color(p.text_secondary)))
+                                .when(!bar && !corner, |d| d.child(Icon::new(L::Search).size(icon::XL).text_color(p.text_secondary)))
                                 .when(bar, |d| {
                                     // the icon is the bar's handle: a drag moves the bar, a double click puts it back
                                     d.child(div().id("qs-handle").flex_shrink_0().cursor_grab().children(hypersearch_logo()).on_mouse_down(
@@ -3171,8 +3467,8 @@ impl Render for QuickSearch {
                                         }),
                                     ))
                                 })
-                                .child(div().flex_1().map(|d| if bar { d.ml(px(-10.)).text_size(px(16.)) } else { d.text_lg() }).child(crate::text_menu::input(&self.input).appearance(false)))
-                                .when(!bar, |d| d.children(hypersearch_logo()))
+                                .child(div().flex_1().map(|d| if bar { d.ml(px(-10.)).text_size(px(16.)) } else if corner { d.ml(px(-10.)).text_base() } else { d.text_lg() }).child(crate::text_menu::input(&self.input).appearance(false)))
+                                .when(!bar && !corner, |d| d.children(hypersearch_logo()))
                                 .when(bar && !query.is_empty(), |d| {
                                     d.child(
                                         rf_ui::a11y::button(div().id("qs-clear"), t!("Temizle"))
@@ -3191,7 +3487,8 @@ impl Render for QuickSearch {
                                     )
                                 }),
                         )
-                        .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(n > 0 || self.index_building || nothing, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(nothing, |d| d.child(div().px_4().py_2().text_sm().text_color(p.text_tertiary).child(t!("Eşleşen öğe yok"))))
                         .when(self.index_building, |d| {
                             d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir")))
                         })
@@ -3215,7 +3512,7 @@ impl Render for QuickSearch {
                             hints.push("\u{2191}\u{2193}  \u{21b5}  Esc".into());
                             d.child(bar_look::footer(crate::keymap_editor::pretty(&keys), hints, &p))
                         })
-                        .when(n > 0 && !bar, |d| {
+                        .when(n > 0 && !bar && !corner, |d| {
                             d.child(
                                 h_flex()
                                     .h(px(30.))
@@ -3241,6 +3538,10 @@ impl Render for QuickSearch {
                         move |b, window, _| {
                             // (the bar's card has an edge of 1 px above and below its content)
                             let edge = if bar { 2. } else { 0. };
+                            // (the window of the small card keeps its size: the card alone grows and shrinks)
+                            if corner {
+                                return;
+                            }
                             let h = (b.size.height + px(edge)).ceil().min(px(max_h)) + px(2. * margin);
                             if (f32::from(h) - f32::from(vh)).abs() > 1. {
                                 window.on_next_frame(move |w, _| w.resize(size(px(width), h)));
@@ -3270,7 +3571,13 @@ impl Render for QuickSearch {
                     .absolute()
                     .inset_0()
                 });
-                if bar { bar_look::card(shape, &p, content.into_any_element()) } else { content }
+                if corner {
+                    corner_look::card(&p, content.into_any_element())
+                } else if bar {
+                    bar_look::card(shape, &p, content.into_any_element())
+                } else {
+                    content
+                }
             })
             .children(crate::fluent_menu::current(window, cx))
     }
@@ -3539,6 +3846,65 @@ mod tests {
         assert!(comes("notpad", "Notepad", Some("not paid.pdf")) && comes("notpad", "Notepad", Some("Notepad")));
         assert!(comes("photshop", "Adobe Photoshop 2026", Some("Photoshop")));
         assert!(comes("raport", "Mixed Reality Portal", None), "nothing else was found");
+    }
+
+    #[test]
+    fn the_open_folder_is_searched_in_what_it_shows_and_each_row_is_selected_only_where_it_is() {
+        use super::{Arc, Here, Item, PathBuf, Section, Target, WeakEntity, search_from};
+        use rf_core::{Entry, EntryKind};
+        let folder = PathBuf::from(r"C:\rf-test-no-such-folder");
+        let entry = |name: &str, kind| Entry::new(name, kind, 0, 0, 0, 0);
+        let entries = vec![entry("old report.txt", EntryKind::File), entry("Reports", EntryKind::Dir), entry("report.md", EntryKind::File), entry("hidden report.txt", EntryKind::File), entry("photo.png", EntryKind::File)];
+        // (the fourth is in the listing but filtered out of the view)
+        let here = Here { view: WeakEntity::new_invalid(), folder: folder.clone(), entries: Arc::new(entries), visible: Arc::new(vec![0, 1, 2, 4]), loading: false, before: Default::default() };
+        let found = |q: &str| search_from(q, &here, false).into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(found("report"), ["Reports", "report.md", "old report.txt"], "ranked like every file (the shorter name first), not in the order of the folder");
+        assert_eq!(found("*.png"), ["photo.png"]);
+        assert!(found("nothing like it").is_empty());
+        let rows = search_from("reports", &here, false);
+        assert!(matches!(&rows[0].target, Target::Path { path, dir: true } if *path == folder.join("Reports")));
+        assert!(here.shows(&rows[0]));
+        // an item of a folder in it, and the same item found among every drive's files, are not in the view
+        let deeper = Item { target: Target::Path { path: folder.join("Reports").join("a.txt"), dir: false }, ..rows[0].clone() };
+        assert!(!here.shows(&deeper) && !here.shows(&Item { section: Section::Files, ..rows[0].clone() }));
+        // on one of those, or on no row at all, the folder gets back what was selected before
+        assert_eq!((here.name_of(rows.first()).as_deref(), here.name_of(Some(&deeper)), here.name_of(None)), (Some("Reports"), None, None));
+        // shown before the whole list is there: the same rows, and none when something else will stand above them
+        let alone = |q: &str| super::here_alone(q, &here, None).into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(alone("report"), found("report"));
+        assert!(alone(" ").is_empty() && alone("2+3").is_empty() && alone("https://example.com/report").is_empty());
+        // the commands, when they are on: the row is there at once, stands under a file that begins so, and leaves the files' rows alone
+        let commands = here.for_commands();
+        let alone = |q: &str| super::here_alone(q, &here, Some(&commands)).into_iter().map(|i| i.section).collect::<Vec<_>>();
+        let whole = |q: &str, on: bool| super::search_from_folder(q, false, &here, on.then_some(&commands)).items;
+        assert_eq!((alone("mkdir Photos"), alone("report"), alone("photo")), (vec![Section::Command], vec![Section::Here; 3], vec![Section::Here]));
+        let row = whole("mkdir Photos", true);
+        assert_eq!((row.len(), &row[0].target), (1, &Target::Command { does: super::commands::Does::NewFolder("Photos".into()) }));
+        assert_eq!(row[0].detail, folder.display().to_string(), "the place is said before Enter");
+        assert!(whole("mkdir Photos", false).iter().all(|i| i.section != Section::Command), "off, it is only looked for");
+        let tab = Here { entries: Arc::new(vec![entry("tab.png", EntryKind::File)]), visible: Arc::new(vec![0]), ..here.clone() };
+        let both = super::here_alone("tab", &tab, Some(&tab.for_commands()));
+        assert_eq!(both.iter().map(|i| i.section).collect::<Vec<_>>(), [Section::Here, Section::Command]);
+        // and it stays where that first list had it: what is found in the folders below and on every drive comes under it
+        let deep = Item { detail: "2026".into(), ..deeper.clone() };
+        let late = vec![both[0].clone(), deep, Item { section: Section::Files, ..deeper.clone() }];
+        let whole_list = super::commands::with(super::commands::found("tab", Some(&tab.for_commands())), late);
+        assert_eq!(whole_list[..2], both[..]);
+        assert_eq!(whole_list[2..].iter().map(|i| i.section).collect::<Vec<_>>(), [Section::Here, Section::Files]);
+        // what the index finds under the folder: not the folder itself, and not once more what it shows
+        let below = |p: &str| super::place_below(std::path::Path::new(r"c:\work\reports"), std::path::Path::new(p));
+        assert_eq!(below(r"C:\Work\Reports"), None);
+        assert_eq!(below(r"C:\Work\Reports\report.md"), None);
+        assert_eq!(below(r"C:\Work\Reports\2026\May\report.md").as_deref(), Some(r"2026\May"));
+        // the rows of the last text stay under them for a moment, but not its web search, and nothing twice
+        let old = [
+            Item { section: Section::Files, ..rows[0].clone() },
+            Item { target: Target::Path { path: PathBuf::from(r"C:\other\reports.txt"), dir: false }, section: Section::Files, ..rows[0].clone() },
+            Item { target: Target::Web { query: "report".into() }, section: Section::Web, ..rows[0].clone() },
+        ];
+        assert_eq!(super::with_old_below(rows.clone(), &old), [rows[0].clone(), old[1].clone()]);
+        // the open folder stands above everything else
+        assert!([Section::Recent, Section::Best, Section::Apps, Section::Files, Section::Web].iter().all(|s| Section::Here < *s));
     }
 
     #[test]
