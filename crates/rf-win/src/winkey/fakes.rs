@@ -41,10 +41,15 @@ impl MaskSender for FakeMask {
 pub struct FakeProbe {
     down: Mutex<HashSet<u32>>,
     out_of_reach: std::sync::atomic::AtomicBool,
+    shell_missing: bool,
     input: AtomicU32,
 }
 
 impl FakeProbe {
+    pub fn with_shell_missing(shell_missing: bool) -> Self {
+        Self { shell_missing, ..Self::default() }
+    }
+
     /// A key was struck or the mouse was moved somewhere in the session.
     pub fn input(&self) {
         self.input.fetch_add(1, Ordering::Relaxed);
@@ -65,6 +70,10 @@ impl FakeProbe {
 }
 
 impl KeyProbe for FakeProbe {
+    fn shell_missing(&self) -> bool {
+        self.shell_missing
+    }
+
     fn down(&self, vk: u32) -> bool {
         self.down.lock().contains(&vk)
     }

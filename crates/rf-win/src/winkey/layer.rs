@@ -483,6 +483,8 @@ impl KeyLayer {
                         if own_panel
                             || (shell_combos
                                 && !matches!(c, super::machine::Combo::Search | super::machine::Combo::ControlCentre | super::machine::Combo::Notifications))
+                            // The Dock can take two seconds to see Explorer exit. Check only on Win+I (issue 2279).
+                            || (c == super::machine::Combo::Settings && win_key && self.probe.as_ref().is_some_and(|p| p.shell_missing()))
                             || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
                             || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                             || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
@@ -2531,6 +2533,36 @@ mod tests {
         beside.win_up(VK_LWIN);
         assert_eq!(beside.posted(), vec![]);
         assert_eq!(beside.mask.sent(), 0);
+    }
+
+    #[test]
+    fn win_i_works_once_before_the_dock_notices_explorer_has_stopped() {
+        use crate::winkey::machine::Combo;
+        let probe = Arc::new(crate::winkey::fakes::FakeProbe::with_shell_missing(true));
+        let mut r = rig_probing(true, false, false, Some(probe.clone()));
+        probe.set(VK_LWIN, true);
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_I, 0x17, 0, true));
+        assert!(r.feed.push_raw(VK_I, 0x17, 0, true));
+        assert!(r.feed.push_raw(VK_I, 0x17, 0, false));
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Settings)]);
+        assert_eq!(r.mask.sent(), 1);
+    }
+
+    #[test]
+    fn a_missing_desktop_does_not_claim_other_keys_or_override_the_windows_key_switch() {
+        for (win, key, scan, missing) in [(true, VK_D, 0x20, true), (false, VK_I, 0x17, true), (true, VK_I, 0x17, false)] {
+            let probe = Arc::new(crate::winkey::fakes::FakeProbe::with_shell_missing(missing));
+            let mut r = rig_probing(win, false, false, Some(probe.clone()));
+            probe.set(VK_LWIN, true);
+            r.win_down(VK_LWIN);
+            assert!(!r.feed.push_raw(key, scan, 0, true));
+            assert!(!r.feed.push_raw(key, scan, 0, false));
+            r.win_up(VK_LWIN);
+            assert!(r.posted().is_empty());
+            assert_eq!(r.mask.sent(), 0);
+        }
     }
 
     #[test]

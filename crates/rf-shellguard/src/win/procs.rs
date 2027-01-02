@@ -121,7 +121,7 @@ fn end_process_running(pid: u32, image: &Path) -> bool {
 }
 
 /// The file name of the program that owns `GetShellWindow()`, visible or not; `None` when there is no shell window.
-fn shell_window_program() -> Option<String> {
+pub(super) fn shell_window_program() -> Option<String> {
     // SAFETY: plain queries.
     unsafe {
         let hwnd = GetShellWindow();
@@ -178,7 +178,7 @@ pub fn mark_startup_run() -> bool {
 ///
 /// WHY (issue 771): with rustyfiles as the shell, Settings, the Store and Calculator came up as white splash screens (TWinUI
 /// `0x80040900`): their process starts in its AppContainer, but the activation is finished by the shell side that ShellAppRuntime
-/// provides. It must come BEFORE the host: started after it, the frames stayed on the splash screen. `Ok(false)`: not needed
+/// provides. At sign-in it must come BEFORE the host. Recovery after Explorer exits is a separate case. `Ok(false)`: not needed
 /// (Explorer or ShellAppRuntime already own the shell window) or not there (Windows 10, older builds). It waits at most 5 s for
 /// the shell window, so a broken component never holds the sign-in up.
 pub fn start_shell_app_runtime() -> Result<bool, String> {
@@ -275,6 +275,31 @@ pub fn end_shell_app_runtime() -> bool {
         }
         let _ = CloseHandle(h);
         ended
+    }
+}
+
+pub(super) fn ticks(time: windows::Win32::Foundation::FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+/// Wait on the owner of the desktop. Its exit time rules out reopening an older Settings window.
+pub(super) fn wait_for_explorer_exit() -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    // SAFETY: the same handle identifies the owner and signals its exit. Close it on every path.
+    unsafe {
+        let hwnd = GetShellWindow();
+        let mut pid = 0;
+        if hwnd.0.is_null() || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid).ok()?;
+        let ours = image_path_of(h).is_some_and(|p| same_file(&p, &explorer_path())) && GetShellWindow() == hwnd;
+        let mut exit = FILETIME::default();
+        let exited = ours && WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0
+            && GetProcessTimes(h, &mut FILETIME::default(), &mut exit, &mut FILETIME::default(), &mut FILETIME::default()).is_ok();
+        let _ = CloseHandle(h);
+        (exited && ticks(exit) != 0).then(|| ticks(exit))
     }
 }
 
