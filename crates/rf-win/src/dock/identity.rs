@@ -53,7 +53,25 @@ unsafe extern "system" {
 /// AppUserModelID of the package it runs in. `None` for a program that sets neither (the caller groups it by its path, or reads the
 /// shortcut's id only when the program itself uses it - see [`with_implicit_ids`]).
 pub fn process_aumid(pid: u32) -> Option<String> {
-    explicit_aumid(pid).or_else(|| packaged_aumid(pid))
+    // kept per process for a minute: every dock refresh opened every window's process twice for an answer
+    // that does not change while the process lives. The whole cache is dropped each minute, which bounds
+    // both a reused pid and an id a program sets late to that minute.
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(Option<std::time::Instant>, HashMap<u32, Option<String>>)>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new((None, HashMap::new())));
+    if let Ok(mut kept) = cache.lock() {
+        if kept.0.is_none_or(|t| t.elapsed() >= IDS_FRESH) {
+            kept.1.clear();
+            kept.0 = Some(std::time::Instant::now());
+        }
+        if let Some(hit) = kept.1.get(&pid) {
+            return hit.clone();
+        }
+    }
+    let found = explicit_aumid(pid).or_else(|| packaged_aumid(pid));
+    if let Ok(mut kept) = cache.lock() {
+        kept.1.insert(pid, found.clone());
+    }
+    found
 }
 
 /// How long the Start Menu's ids are kept: a shortcut installed while the dock runs is picked up within this.
