@@ -1807,6 +1807,13 @@ impl FolderView {
         let Some(ei) = self.cursor_entry() else { return };
         let e = self.entry(ei);
         let is_dir = e.is_dir();
+        // F2 again in the open box: what was typed stays, and the selection goes on to the next part (discussion 8211)
+        if let Some(input) = self.renaming.as_ref().filter(|(at, _)| *at == ei).map(|(_, input)| input.clone()) {
+            let one_part = is_dir || self.hidden_extension(ei, cx).is_some();
+            let next = next_rename_part(&input.value(cx), one_part, input.selected_range(cx));
+            input.set_selected_range(next, cx);
+            return;
+        }
         let current = self.name_on_disk(ei);
         let stem_len = name_parts(&current, is_dir).0.len();
         // Extensions hidden: edit only the name and keep the extension (as Explorer does)
@@ -3606,6 +3613,50 @@ pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mu
 pub(crate) fn name_parts(name: &str, is_dir: bool) -> (&str, &str) {
     let (stem, ext) = rf_core::rename::split_ext(name, is_dir);
     if ext.len() > 1 { (stem, ext) } else { (name, "") }
+}
+
+/// What F2 selects next in an open rename box that holds `text` with `selected` marked: the name without its extension, the extension
+/// without its dot, the whole name, and round again; from any other selection, the first of them. `one_part`: the box holds a folder's
+/// name or a name whose extension the list hides, so it is always the whole.
+pub(crate) fn next_rename_part(text: &str, one_part: bool, selected: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let whole = crate::rtl::edit_name_range(text);
+    let stem = whole.start..whole.start + name_parts(&text[whole.clone()], one_part).0.len();
+    if stem == whole {
+        return whole;
+    }
+    let ext = stem.end + 1..whole.end;
+    if selected == stem {
+        ext
+    } else if selected == ext {
+        whole
+    } else {
+        stem
+    }
+}
+
+#[cfg(test)]
+mod rename_part_tests {
+    use super::next_rename_part;
+
+    /// Discussion 8211.
+    #[test]
+    fn f2_goes_from_the_name_to_the_extension_to_both() {
+        let t = "archive.tar.gz";
+        assert_eq!(next_rename_part(t, false, 0..11), 12..14);
+        assert_eq!(next_rename_part(t, false, 12..14), 0..14);
+        assert_eq!(next_rename_part(t, false, 0..14), 0..11);
+        assert_eq!(next_rename_part(t, false, 5..5), 0..11, "the cursor somewhere in the name");
+        // a folder, a hidden extension, no extension: one part
+        for (t, one_part) in [("v1.2", true), ("README", false), (".gitignore", false), ("", false)] {
+            assert_eq!(next_rename_part(t, one_part, 1..1), 0..t.len(), "{t}");
+        }
+        // the marks a right-to-left name has in the box stay out of the selection
+        let (t, at) = crate::rtl::edit_text("سلام.txt");
+        let (stem, end) = (at..at + "سلام".len(), t.len() - 3);
+        assert_eq!(next_rename_part(&t, false, stem.clone()), stem.end + 1..end);
+        assert_eq!(next_rename_part(&t, false, stem.end + 1..end), at..end);
+        assert_eq!(next_rename_part(&t, false, at..end), stem);
+    }
 }
 
 /// The extension (with its dot) that a list hides for the item named `name`, preserving its original casing for rename commit.

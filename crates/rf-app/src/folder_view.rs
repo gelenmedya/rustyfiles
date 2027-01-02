@@ -88,6 +88,10 @@ impl RenameInput {
         self.state().update(cx, |s, cx| s.insert(text, window, cx));
     }
 
+    pub(crate) fn selected_range(&self, cx: &App) -> std::ops::Range<usize> {
+        self.state().read(cx).selected_range()
+    }
+
     pub(crate) fn set_selected_range(&self, range: std::ops::Range<usize>, cx: &mut App) {
         self.state().update(cx, |s, cx| s.set_selected_range(range, cx));
     }

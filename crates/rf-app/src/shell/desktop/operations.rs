@@ -558,7 +558,13 @@ impl DesktopView {
     // ---------- rename ----------
 
     pub(super) fn begin_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_some() {
+        // F2 again in the open box: the next part of the name, as in the file list
+        if let Some(r) = &self.renaming {
+            let one_part = r.is_dir || r.hidden_ext.is_some();
+            r.input.update(cx, |s, cx| {
+                let next = crate::ops::next_rename_part(&s.value(), one_part, s.selected_range());
+                s.set_selected_range(next, cx);
+            });
             return;
         }
         let id = self.sel.cursor.clone().filter(|c| self.sel.is_selected(c)).or_else(|| self.sel.selected.iter().next().cloned());

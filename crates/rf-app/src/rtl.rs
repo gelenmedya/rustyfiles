@@ -96,6 +96,14 @@ pub fn strip_edit_marks(text: &str) -> String {
     name
 }
 
+/// Where the name stands in `text` of a rename box: without the isolate pair of [`edit_text`].
+pub fn edit_name_range(text: &str) -> std::ops::Range<usize> {
+    let marks = box_marks(text);
+    let start = if marks.first() == Some(&0) { '\u{2067}'.len_utf8() } else { 0 };
+    let end = marks.last().copied().filter(|at| *at >= start && text[*at..].starts_with('\u{2069}')).unwrap_or(text.len());
+    start..end
+}
+
 /// Byte offsets, in order, of the marks in `text` that are the box's own.
 fn box_marks(text: &str) -> Vec<usize> {
     let last = text.len().saturating_sub('\u{2069}'.len_utf8());
