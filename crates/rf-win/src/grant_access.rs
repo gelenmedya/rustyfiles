@@ -142,17 +142,29 @@ mod tests {
             let mut names = Vec::new();
             crate::list_dir(&link, 100, &|| false, &mut |b| names.extend(b.iter().map(|e| e.name.to_string()))).map(|_| names).map_err(|e| e.to_string())
         };
-        let before = names();
+        // The rights are read from the folder itself: an administrator with the backup privilege on, as on the build server, lists
+        // a closed folder too. (icacls saves them as text, one "(A;" for each account that is let in, the same in every language.)
+        let saved = dir.join("rights.txt");
+        let let_in = || {
+            Command::new("icacls").arg(&real).arg("/save").arg(&saved).output().unwrap();
+            let bytes = std::fs::read(&saved).unwrap();
+            let text: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let text = String::from_utf16_lossy(&text);
+            assert!(text.contains("D:"), "the rights were read: {text}");
+            text.matches("(A;").count()
+        };
+        let before = let_in();
         let args = grant_args(&link, &crate::dock::startuser::current_sid().unwrap()).unwrap();
         let granted = Command::new("icacls").raw_arg(&args).output().unwrap();
-        let after = names();
+        let (after, listed) = (let_in(), names());
         let _ = Command::new("icacls").arg(&real).args(["/reset", "/T"]).output();
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir(&near);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(locked.status.success() && granted.status.success(), "{locked:?} {granted:?}");
-        assert_eq!(before, Err(crate::ListError::AccessDenied.to_string()), "the folder is closed to begin with");
-        assert_eq!(after, Ok(vec!["inside.txt".to_string()]), "the junction lists its folder after {args}");
+        assert_eq!(before, 1, "only Windows itself is let in to begin with");
+        assert_eq!(after, 2, "the folder itself lets the account in after {args}");
+        assert_eq!(listed, Ok(vec!["inside.txt".to_string()]), "the junction lists its folder after {args}");
     }
 
     #[test]
