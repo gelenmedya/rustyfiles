@@ -43,14 +43,18 @@
 //! reads them (and is redrawn when they change). Media, Bluetooth, the battery and the brightness are followed only while the panel
 //! is open: each is a thread of `rf_win::sysstatus` that ends when the panel is hidden, and what they last said is kept so that the
 //! next opening starts with the same cards and corrects them within a moment. The panel's height follows what is shown; when a card
-//! appears or goes while it is open the window is placed again (`panel::relayout`), growing upwards.
+//! appears or goes while it is open the window is placed again (`panel::relayout`), growing upwards; the media card's line
+//! opening its slider grows the panel downwards for the moment (`panel::relayout_down`), so the cards above it stay put.
 //!
 //! THE KEYBOARD. Every control is a tab stop (Tab and Shift+Tab: the tiles, the speaker, the volume slider, the outputs button, the
-//! media buttons, the brightness slider, the gear), with a ring in the accent colour while it has the focus by key. Enter and Space
-//! press a button; a slider takes the arrows (one step), Shift or the page keys (ten steps), Home and End; Escape closes the panel.
+//! media buttons, the media card's line, the brightness slider, the gear), with a ring in the accent colour while it has the focus by
+//! key. Enter and Space press a button; a slider takes the arrows (one step), Shift or the page keys (ten steps), Home and End; the
+//! line takes the arrows 5 s, Shift or the page keys a tenth of the track, Home and End; Escape closes the panel.
 //!
 //! WRITES. The slider's drag, the speaker, the choice of an output device, a radio's button, the choice of a network, the transport
-//! buttons and the brightness slider are the user's own clicks and drags; each call is made from that event and nowhere else.
+//! buttons, the brightness slider and the media card's line are the user's own clicks and drags; each call is made from that event and
+//! nowhere else. The line shows the place it is dragged or turned to, and the player is asked for it when the pointer lets go: a jump
+//! at every step of a drag would make the track stutter.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -72,7 +76,7 @@ use rf_win::sysstatus::audio;
 use rf_win::sysstatus::bluetooth::{self, BluetoothSnapshot};
 use rf_win::sysstatus::btaudio;
 use rf_win::sysstatus::brightness::{self, BrightnessSnapshot};
-use rf_win::sysstatus::media::{self, Artwork, Media, MediaSnapshot, Transport};
+use rf_win::sysstatus::media::{self, Artwork, Media, MediaSnapshot, Timeline, Transport};
 use rf_win::sysstatus::inuse::{self, InUse};
 use rf_win::sysstatus::network::{self, Link};
 use rf_win::sysstatus::power::{self, BatterySnapshot};
@@ -97,9 +101,20 @@ use crate::glass_watch::{self, PopupGlass};
 use crate::t;
 use crate::theme::Palette as ThemePalette;
 
-/// The two sliders' ids (for the drag).
+/// The drag's ids: the two sliders, and the media card's line (below the ranges the others use).
 const SL_VOLUME: usize = 0;
 const SL_MIC: usize = 2;
+/// The media card's line: its drag asks the player for a place in the track, not for a level.
+const SL_SEEK: usize = 9;
+/// How long a keyboard or wheel step on the media card's line takes to slide to the place it asked for (the player is asked at
+/// once; only the drawn line takes the moment).
+const SEEK_GLIDE_MS: u64 = 140;
+/// How much taller the media card gets while its line is open: the room the app's slider and its held thumb need (`SL_BOX_H`).
+/// The card is the ordinary height again when the pointer leaves it, and the panel grows downwards for the difference.
+const SEEK_GROW: f32 = crate::liquid::SL_BOX_H;
+/// How long the pointer has to rest on the media card before it opens: a pointer only passing over it on its way somewhere else
+/// opens nothing.
+const SEEK_REST_MS: u64 = 180;
 /// The brightness sliders: this plus the display's place in the list (the primary one is 0).
 const SL_SCREEN: usize = 50;
 /// The mixer's sliders: this plus the slider's place in the detail (`cc_model::mixer_slot`).
@@ -312,6 +327,39 @@ pub struct CcView {
     bt_busy: Option<(String, bool, Instant)>,
     /// The slider being dragged right now.
     drag: Option<usize>,
+    /// The pointer is on the media card, so its line stands open as the slider it is (the app's own slider: a track and a thumb).
+    seek_hot: bool,
+    /// The media card's open share (0..=1) and its speed: a critically damped spring towards `seek_goal` (1 on the card, 0 off
+    /// it). A pointer that comes and goes mid-way carries the motion on instead of starting it again. The line opens with it and
+    /// the panel grows by the difference (`height`).
+    seek_open: f32,
+    seek_speed: f32,
+    /// The thumb's size between the resting one and the held lens (0..=1), eased, and where it is going.
+    held_k: f32,
+    held_target: f32,
+    /// A short glow after a jump was asked for: 1 at the jump, fading to 0.
+    seek_pulse: f32,
+    /// A keyboard or wheel step: where the line was when the step was asked for, and when (it slides to the place it asked for over
+    /// `SEEK_GLIDE_MS`).
+    seek_glide: Option<(f32, Instant)>,
+    /// When the spring last moved, and the task that notifies frames while it does.
+    seek_last: Instant,
+    seek_tick: Option<Task<()>>,
+    /// The panel's top edge (device px, `rf_win::window::rect`) while the media card is open: the panel grows downwards from it
+    /// for the moment (`panel::relayout_down`), then grows upwards as usual again.
+    seek_top: Option<i32>,
+    /// The media card's box on the screen, kept per frame (`media_bar`): the pointer is compared with it to know whether the card is
+    /// under it. (A hover listener on the card goes off while the pointer is over one of the buttons in it.)
+    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether the pointer is over the media card now (resting or not), and when it last moved there: the card opens only once the
+    /// pointer has rested on it for `SEEK_REST_MS` (a pointer passing over it or a wheel that moves the content under it opens
+    /// nothing).
+    seek_inside: bool,
+    seek_moved: Option<Instant>,
+    /// Notifies frames while the rest on the card runs.
+    seek_rest_task: Option<Task<()>>,
+    /// Where the line shows the track while it is dragged or turned to a place, 0.0 to 1.0, until the player is asked.
+    seek_scrub: Option<f32>,
     /// The volume the slider shows while the user drags it and until Windows has answered (the snapshot may lag a moment).
     vol_drag: Option<f32>,
     /// When the volume preview chime last played, and a trailing chime waiting for cooldown to end after rapid wheel/key steps.
@@ -422,6 +470,21 @@ impl CcView {
             wifi_auto: true,
             bt_busy: None,
             drag: None,
+            seek_hot: false,
+            seek_open: 0.0,
+            seek_speed: 0.0,
+            held_k: 0.0,
+            held_target: 0.0,
+            seek_pulse: 0.0,
+            seek_glide: None,
+            seek_last: Instant::now(),
+            seek_tick: None,
+            seek_top: None,
+            seek_inside: false,
+            seek_moved: None,
+            seek_rest_task: None,
+            seek_bounds: Rc::new(Cell::new(Bounds::<Pixels>::default())),
+            seek_scrub: None,
             vol_drag: None,
             last_volume_chime: None,
             _volume_chime: None,
@@ -637,6 +700,92 @@ impl CcView {
     /// Give the host one destination, even when a snapshot arrives halfway through the motion.
     pub fn height(&self, cx: &App) -> f32 {
         self.unfold.host_height(&self.shown_now(cx), super::grow_host::active_for(PanelId::CONTROL_CENTRE, cx), self.now_ms())
+            + self.seek_grow()
+    }
+
+    /// How much taller the panel is while the media card's line is open (0 when there is no track to seek in).
+    fn seek_grow(&self) -> f32 {
+        let can_seek = self.media.as_ref().is_some_and(|m| m.timeline.is_some() && m.session.as_ref().is_some_and(|s| s.can_seek));
+        if can_seek { SEEK_GROW * self.seek_k() } else { 0.0 }
+    }
+
+    /// How far the media card's open slider is out now (0..=1).
+    fn seek_k(&self) -> f32 {
+        self.seek_open
+    }
+
+    /// Where the opening is heading: out on the card or while its line is dragged, back otherwise.
+    fn seek_goal(&self) -> f32 {
+        if self.seek_hot || self.drag == Some(SL_SEEK) { 1.0 } else { 0.0 }
+    }
+
+    /// Jumps the opening to `to` with no animation (the panel opening, closing or hidden).
+    fn seek_jump(&mut self, to: f32) {
+        self.seek_open = to;
+        self.seek_speed = 0.0;
+        self.held_k = self.held_target;
+        self.seek_pulse = 0.0;
+        self.seek_glide = None;
+        self.seek_tick = None;
+    }
+
+    /// Starts the ticker that moves the opening spring, the thumb's size and a step's slide until all of them are at rest.
+    fn ensure_seek_tick(&mut self, cx: &mut Context<Self>) {
+        if self.seek_tick.is_some() {
+            return;
+        }
+        self.seek_last = Instant::now();
+        self.seek_tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(8)).await;
+                let done = this.update(cx, |me, cx| {
+                    let now = Instant::now();
+                    let dt = now.saturating_duration_since(me.seek_last).as_secs_f32().min(0.05);
+                    me.seek_last = now;
+                    if !crate::settings::animations() {
+                        me.seek_jump(me.seek_goal());
+                        me.refit(cx);
+                        cx.notify();
+                        return true;
+                    }
+                    let steps = ((dt / 0.004).ceil() as usize).max(1);
+                    let h = dt / steps as f32;
+                    let goal = me.seek_goal();
+                    for _ in 0..steps {
+                        // (a critically damped spring, so the card is never carried past its height)
+                        let w = 24.0f32;
+                        let a = -w * w * (me.seek_open - goal) - 2.0 * w * me.seek_speed;
+                        me.seek_speed += a * h;
+                        me.seek_open += me.seek_speed * h;
+                        // (the thumb eases between its resting and its held size in about 120 ms)
+                        let ease = 1.0 - (-h / 0.04).exp();
+                        me.held_k += (me.held_target - me.held_k) * ease;
+                        me.seek_pulse *= (-h / 0.07).exp();
+                    }
+                    me.seek_open = me.seek_open.clamp(0.0, 1.0);
+                    if me.seek_glide.is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(SEEK_GLIDE_MS)) {
+                        // (the line hands back to the player's own place, which was moved to the same spot)
+                        me.seek_glide = None;
+                        me.seek_scrub = None;
+                    }
+                    let done = (me.seek_open - goal).abs() < 0.001
+                        && me.seek_speed.abs() < 0.05
+                        && (me.held_k - me.held_target).abs() < 0.004
+                        && me.seek_pulse < 0.01
+                        && me.seek_glide.is_none();
+                    if done {
+                        me.seek_jump(goal);
+                    }
+                    me.refit(cx);
+                    cx.notify();
+                    done
+                });
+                match done {
+                    Ok(true) | Err(_) => break,
+                    Ok(false) => {}
+                }
+            }
+        }));
     }
 
     /// Tells the panel when what is shown wants another height.
@@ -647,7 +796,18 @@ impl CcView {
         let h = self.height(cx);
         if (h - self.reported).abs() > 0.5 {
             self.reported = h;
-            super::panel::relayout(PanelId::CONTROL_CENTRE, h, cx);
+            let k = self.seek_k();
+            if k > 0.001 && self.seek_top.is_some() {
+                // (the media card is open: the panel keeps its top and grows downwards, so the cards above stay put)
+                super::panel::relayout_down(PanelId::CONTROL_CENTRE, h, self.seek_top, cx);
+            } else {
+                if k <= 0.001 {
+                    self.seek_top = None;
+                }
+                super::panel::relayout(PanelId::CONTROL_CENTRE, h, cx);
+            }
+        } else if self.seek_k() <= 0.001 {
+            self.seek_top = None;
         }
     }
 
@@ -672,6 +832,13 @@ impl CcView {
         self.bt_busy = None;
         self.take_detail_ask(cx);
         self.drag = None;
+        self.seek_hot = false;
+        self.seek_jump(0.0);
+        self.seek_top = None;
+        self.seek_inside = false;
+        self.seek_moved = None;
+        self.seek_rest_task = None;
+        self.seek_scrub = None;
         self.vol_drag = None;
         self._volume_chime = None;
         self.mute_ask = None;
@@ -732,6 +899,13 @@ impl CcView {
         self.unfold = Unfold::folded();
         self._unfold = None;
         self.drag = None;
+        self.seek_hot = false;
+        self.seek_jump(0.0);
+        self.seek_top = None;
+        self.seek_inside = false;
+        self.seek_moved = None;
+        self.seek_rest_task = None;
+        self.seek_scrub = None;
         self._volume_chime = None;
         cx.notify();
     }
@@ -744,6 +918,13 @@ impl CcView {
         self._watch = None;
         self.live = None;
         self.media_gone = None;
+        self.seek_hot = false;
+        self.seek_jump(0.0);
+        self.seek_top = None;
+        self.seek_inside = false;
+        self.seek_moved = None;
+        self.seek_rest_task = None;
+        self.seek_scrub = None;
         self._volume_chime = None;
         self._tasks.clear();
         self.prune_mixer_icons(cx);
@@ -1130,14 +1311,18 @@ impl CcView {
                 }
             }
         });
-        // the track's time and its line move on while it plays: one look a second, and only then
+        // the track's time and its line move on while it plays: every frame of 30 a second, so the line runs on instead of stepping
+        // a second at a time (a panel with nothing playing looks only now and then)
         let tick = cx.spawn(async move |this, cx| {
+            let mut step_ms = 1_000u64;
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.background_executor().timer(Duration::from_millis(step_ms)).await;
                 let Ok(shown) = this.update(cx, |me, cx| {
-                    if me.shown && me.media.as_ref().is_some_and(|m| m.timeline.is_some() && m.session.as_ref().is_some_and(|s| s.playing)) {
+                    let playing = me.shown && me.media.as_ref().is_some_and(|m| m.timeline.is_some() && m.session.as_ref().is_some_and(|s| s.playing));
+                    if playing {
                         cx.notify();
                     }
+                    step_ms = if playing { 33 } else { 500 };
                     me.shown
                 }) else {
                     break;
@@ -1748,19 +1933,14 @@ impl CcView {
                 .tooltip(|_, cx| rf_ui::tooltip::label(t!("Sonraki kaynak"), cx))
                 .on_click(cx.listener(|this, _, _, _| this.next_source()))
         });
-        let time = media.timeline.map(|t| cc_model::media_time(&t, s.playing, now));
-        let progress = media.timeline.map(|t| {
-            let (track, fill) = (look.pal.hover_fill().hsla(), look.accent);
-            div()
-                .absolute()
-                .left(px(12.))
-                .right(px(12.))
-                .bottom(px(5.))
-                .h(px(3.))
-                .rounded_full()
-                .bg(track)
-                .child(div().h_full().w(relative(t.fraction_at(now, s.playing).clamp(0.0, 1.0))).rounded_full().bg(fill))
+        let time = media.timeline.map(|t| {
+            if self.seek_scrub.is_some() || self.seek_glide.is_some() {
+                cc_model::media_time_at(t.duration_ms, cc_model::seek_ms(t.duration_ms, self.seek_fraction(&t, s.playing)))
+            } else {
+                cc_model::media_time(&t, s.playing, now)
+            }
         });
+        let progress = media.timeline.map(|t| self.media_bar(t, s.playing, s.can_seek, look, cx));
         let art = match &self.art {
             Some((_, img)) => gpui::img(img.clone()).size(px(56.)).rounded(px(10.)).into_any_element(),
             None => div()
@@ -1794,12 +1974,23 @@ impl CcView {
         };
         Some(
             self.card(look)
+                .id("cc-media")
                 .relative()
-                .h(px(cc_model::MEDIA_H))
+                // (the card is the ordinary height at rest; while the pointer rests on it it grows by the slider's row, so the line
+                // opens under the text and touches no other card, and the panel grows downwards for it)
+                .h(px(cc_model::MEDIA_H + SEEK_GROW * if s.can_seek { self.seek_k() } else { 0.0 }))
                 .flex()
-                .items_center()
+                // (the cover, the lines and the buttons stand where they did in the card of 88: at its top, not centred, so they stay
+                // put while the card grows downwards under the line)
+                .items_start()
+                .pt(px(16.))
                 .px(px(12.))
                 .gap(px(12.))
+                .child({
+                    // (its box, for the pointer test in `seek_pointer`)
+                    let bounds = self.seek_bounds.clone();
+                    canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+                })
                 .children(progress)
                 .child(art)
                 .child(
@@ -1815,12 +2006,29 @@ impl CcView {
                                 .text_xs()
                                 .text_color(secondary)
                                 .child(div().flex_1().min_w_0().truncate().child(artist))
-                                .children(time.map(|t| div().flex_shrink_0().child(t))),
+                                // (while the line is dragged or slides, a new reading rolls up from below instead of appearing at once)
+                                .children(time.map(|t| {
+                                    let label = div().flex_shrink_0().child(t.clone());
+                                    if self.seek_scrub.is_some() || self.seek_glide.is_some() {
+                                        use std::hash::{Hash, Hasher};
+                                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                                        t.hash(&mut h);
+                                        label
+                                            .with_animation(("cc-seek-time", h.finish()), Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()), |el, p| {
+                                                el.mt(px(5.0 * (1.0 - p))).opacity(0.35 + 0.65 * p)
+                                            })
+                                            .into_any_element()
+                                    } else {
+                                        label.into_any_element()
+                                    }
+                                })),
                         ),
                 )
                 .child(
                     h_flex()
                         .flex_shrink_0()
+                        // (centred beside the 56 px cover: 16 px down from the card's top, plus 12)
+                        .mt(px(12.))
                         .child(button("cc-prev", L::SkipBack, s.can_previous, Transport::Previous, t!("Önceki"), cx))
                         .child(button("cc-play", if s.playing { L::Pause } else { L::Play }, s.can_toggle, Transport::PlayPause, if s.playing { t!("Duraklat") } else { t!("Oynat") }, cx))
                         .child(button("cc-next", L::SkipForward, s.can_next, Transport::Next, t!("Sonraki"), cx)),
@@ -1829,6 +2037,285 @@ impl CcView {
         )
     }
 
+
+    /// The media card's line. At rest it is the thin line the card had; the pointer on the card grows the card and opens the line
+    /// into the slider the app draws everywhere (the same track, the same white thumb, the glass one while it is held: `slider_of`,
+    /// `liquid::slider_*`), and folds it back when the pointer leaves. A player that takes no jump gets the line too, drawn but not
+    /// touched (`can_seek`).
+    fn media_bar(&self, t: Timeline, playing: bool, can_seek: bool, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let frac = self.seek_fraction(&t, playing);
+        let k = if can_seek { self.seek_k() } else { 0.0 };
+        let hk = self.held_k.clamp(0.0, 1.0);
+        let pulse = self.seek_pulse.clamp(0.0, 1.0);
+        let (track_fill, accent) = (crate::liquid::slider_track_fill(look.theme.dark), look.accent);
+        // (the probe records where the line is: the mouse events do not carry the element's box)
+        let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let (probe, b_down, b_drag) = (bounds.clone(), bounds.clone(), bounds);
+        let focus = can_seek.then(|| self.stop("cc-seek", 0, cx));
+        let ring = accent;
+        // (the line stands on the app's slider geometry in every state: half a resting thumb in from both ends, the thumb's centre
+        // travelling between them; the pointer mapping is the same `slider_fraction_at` as the volume slider's)
+        let inset = crate::liquid::SL_REST_W / 2.0;
+        // (the thumb eases between its resting capsule and the held glass lens, then a short grow while a jump lands)
+        let tw = (crate::liquid::SL_REST_W + (crate::liquid::SL_HELD_W - crate::liquid::SL_REST_W) * hk) * (0.6 + 0.4 * k) * (1.0 + 0.10 * pulse);
+        let th = (crate::liquid::SL_REST_H + (crate::liquid::SL_HELD_H - crate::liquid::SL_REST_H) * hk) * (0.6 + 0.4 * k) * (1.0 + 0.10 * pulse);
+        let mut thumb = div()
+            .absolute()
+            .left(relative(frac))
+            .ml(px(-tw / 2.0))
+            .bottom(px(7.0 + 13.0 * k - th / 2.0))
+            .w(px(tw))
+            .h(px(th))
+            .rounded_full()
+            .opacity(k)
+            .bg(hsla(0.0, 0.0, 1.0, 1.0 - 0.45 * hk))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, crate::liquid::LENS_RIM * hk));
+        thumb.style().box_shadow = Some(crate::liquid::shadow(1.0 + 2.0 * hk, 2.0 + 8.0 * hk, 0.18 + 0.10 * hk));
+        let strip = div()
+            .id("cc-seek")
+            .absolute()
+            .left(px(12.))
+            .right(px(12.))
+            .bottom_0()
+            .h(px(crate::liquid::SL_BOX_H + 4.0))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .when(can_seek, |d| {
+                d.cursor_pointer()
+                    .when_some(focus, |d, f| d.track_focus(&f).focus_visible(move |s| s.border_color(ring)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(SL_SEEK);
+                            this.seek_inside = true;
+                            this.seek_moved = None;
+                            this.seek_rest_task = None;
+                            this.held_target = 1.0;
+                            if crate::settings::animations() {
+                                this.ensure_seek_tick(cx);
+                            } else {
+                                this.held_k = 1.0;
+                            }
+                            this.set_seek_hot(true, cx);
+                            this.seek_to(e.position.x, b_down.get(), cx);
+                        }),
+                    )
+                    .on_drag(CcDrag(SL_SEEK), |_, _, _, cx| cx.new(|_| Ghost))
+                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<CcDrag>, _, cx| {
+                        if e.drag(cx).0 == SL_SEEK {
+                            this.drag = Some(SL_SEEK);
+                            this.seek_to(e.event.position.x, b_drag.get(), cx);
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drag_ended(cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.drag_ended(cx)))
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.seek_wheel(ev, cx)))
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.seek_keyed(ev, cx)))
+            })
+            .child(canvas(move |b, _, _| probe.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(
+                div()
+                    .absolute()
+                    .left(px(inset))
+                    .right(px(inset))
+                    .bottom(px(5.0 + 13.0 * k))
+                    .h(px(crate::liquid::SL_TRACK_H))
+                    .rounded_full()
+                    .bg(track_fill)
+                    .child(div().h_full().w(relative(frac)).rounded_full().bg(accent)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(inset))
+                    .right(px(inset))
+                    .top_0()
+                    .bottom_0()
+                    // (a soft accent ring where the jump landed, fading)
+                    .when(pulse > 0.01, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(relative(frac))
+                                .ml(px(-(tw + 10.0 * pulse) / 2.0))
+                                .bottom(px(7.0 + 13.0 * k - (th + 10.0 * pulse) / 2.0))
+                                .w(px(tw + 10.0 * pulse))
+                                .h(px(th + 10.0 * pulse))
+                                .rounded_full()
+                                .bg(accent.opacity(0.35 * pulse)),
+                        )
+                    })
+                    .child(thumb),
+            );
+        strip.into_any_element()
+    }
+
+    /// The pointer moved in the panel: it is on the media card (or the line is being dragged), so its line opens and the card grows,
+    /// or it left them and they fold back. Compared with the card's own box rather than a hover listener, which goes off while the
+    /// pointer is over one of the card's buttons.
+    fn seek_pointer(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag == Some(SL_SEEK) {
+            self.seek_inside = true;
+            self.set_seek_hot(true, cx);
+            return;
+        }
+        let inside = self.seek_bounds.get().contains(&at);
+        if !inside {
+            if self.seek_inside || self.seek_hot {
+                self.seek_inside = false;
+                self.seek_moved = None;
+                self.seek_rest_task = None;
+                self.set_seek_hot(false, cx);
+            }
+            return;
+        }
+        self.seek_inside = true;
+        if self.seek_hot {
+            return;
+        }
+        // (the pointer is on the card but still moving: it has to rest there for `SEEK_REST_MS` before the card opens, so a pointer
+        // only passing over it - or a wheel moving what stands under it - opens nothing)
+        self.seek_moved = Some(Instant::now());
+        if self.seek_rest_task.is_none() {
+            self.seek_rest_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(30)).await;
+                    let done = this.update(cx, |me, cx| {
+                        let Some(moved) = me.seek_moved else { return true };
+                        if !me.seek_inside || me.seek_hot {
+                            return true;
+                        }
+                        if moved.elapsed() >= Duration::from_millis(SEEK_REST_MS) {
+                            me.seek_rest_task = None;
+                            me.set_seek_hot(true, cx);
+                            return true;
+                        }
+                        false
+                    });
+                    match done {
+                        Ok(true) | Err(_) => break,
+                        Ok(false) => {}
+                    }
+                }
+            }));
+        }
+    }
+
+    fn set_seek_hot(&mut self, hot: bool, cx: &mut Context<Self>) {
+        if self.seek_hot == hot {
+            return;
+        }
+        self.seek_hot = hot;
+        if hot && self.seek_top.is_none() {
+            // (the top it has now, before any frame has grown it: the panel grows downwards from here)
+            self.seek_top = rf_win::window::rect(self.hwnd).map(|(r, _)| r[1]);
+        }
+        if !crate::settings::animations() {
+            self.seek_jump(self.seek_goal());
+            self.refit(cx);
+        } else {
+            self.ensure_seek_tick(cx);
+        }
+        cx.notify();
+    }
+
+    /// The share of the track the line shows now: where it is dragged to, or the place it is sliding to after a key or the wheel
+    /// (eased over `SEEK_GLIDE_MS` from where it was), or where the player is.
+    fn seek_fraction(&self, t: &Timeline, playing: bool) -> f32 {
+        if let Some((from, started)) = self.seek_glide {
+            let to = self.seek_scrub.unwrap_or(from);
+            let p = (started.elapsed().as_secs_f32() * 1000.0 / SEEK_GLIDE_MS as f32).clamp(0.0, 1.0);
+            return from + (to - from) * ease_out_quint()(p);
+        }
+        self.seek_scrub.unwrap_or_else(|| t.fraction_at(Instant::now(), playing))
+    }
+
+    /// A pointer on the line: the place it shows, until the player is asked when it is let go.
+    fn seek_to(&mut self, x: Pixels, b: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let fraction = cc_model::slider_fraction_at(f32::from(x), f32::from(b.left()), f32::from(b.size.width));
+        self.seek_scrub = Some(fraction);
+        cx.notify();
+    }
+
+    /// The player is asked for `ms`, and the line stands there at once: the snapshot holds the old place until the player answers, and
+    /// a line that jumped back first would look like a drag that did nothing.
+    fn seek_go(&mut self, ms: u64, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live {
+            live.media.seek(ms);
+        }
+        if let Some(t) = self.media.as_mut().and_then(|m| m.timeline.as_mut()) {
+            t.position_ms = ms.min(t.duration_ms);
+            t.at = Instant::now();
+        }
+        if crate::settings::animations() {
+            self.seek_pulse = 1.0;
+            self.ensure_seek_tick(cx);
+        }
+        cx.notify();
+    }
+
+    /// The line was let go: the place it shows is asked for.
+    fn seek_ended(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.seek_scrub.take() else { return };
+        match self.media.as_ref().and_then(|m| m.timeline).map(|t| t.duration_ms) {
+            Some(duration) => self.seek_go(cc_model::seek_ms(duration, at), cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// The wheel over the line: one notch is 5 s forward (up) or back (down), as the slider below turns the volume a step a notch;
+    /// with Shift a notch is a tenth of the track's length (a 30 s voice note moves 3 s, a 5 min song 30 s).
+    fn seek_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let lines = match ev.delta {
+            ScrollDelta::Lines(p) => if p.y != 0.0 { p.y } else { p.x },
+            ScrollDelta::Pixels(p) => f32::from(p.y) / 16.0,
+        };
+        let notches = rf_win::appvolume::take_notches(&mut self.wheel_rest, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
+        cx.stop_propagation();
+        if notches == 0 {
+            return;
+        }
+        let Some(t) = self.media.as_ref().and_then(|m| m.timeline) else { return };
+        let playing = self.media.as_ref().and_then(|m| m.session.as_ref()).is_some_and(|s| s.playing);
+        let from_frac = self.seek_fraction(&t, playing);
+        let at = self.seek_scrub.map_or_else(|| t.position_at(Instant::now(), playing), |f| cc_model::seek_ms(t.duration_ms, f));
+        let step = if ev.modifiers.shift { (t.duration_ms / 10).max(1) } else { 5_000 };
+        let to = (at as i64).saturating_add(step as i64 * i64::from(notches)).clamp(0, t.duration_ms as i64) as u64;
+        if crate::settings::animations() {
+            let to_frac = if t.duration_ms == 0 { 0.0 } else { to as f32 / t.duration_ms as f32 };
+            self.seek_scrub = Some(to_frac);
+            self.seek_glide = Some((from_frac, Instant::now()));
+            self.ensure_seek_tick(cx);
+        } else {
+            self.seek_scrub = None;
+            self.seek_glide = None;
+        }
+        self.seek_go(to, cx);
+    }
+
+    /// A key on the line: the arrows 5 s (Shift a tenth of the track), Page Up and Page Down a tenth of the track, Home and End
+    /// (`cc_model::seek_key`). The line slides to the place asked for (`SEEK_GLIDE_MS`); the player is asked at once.
+    fn seek_keyed(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(t) = self.media.as_ref().and_then(|m| m.timeline) else { return };
+        let playing = self.media.as_ref().and_then(|m| m.session.as_ref()).is_some_and(|s| s.playing);
+        let from_frac = self.seek_fraction(&t, playing);
+        let at = self.seek_scrub.map_or_else(|| t.position_at(Instant::now(), playing), |f| cc_model::seek_ms(t.duration_ms, f));
+        let Some(to) = cc_model::seek_key(ev.keystroke.key.as_str(), ev.keystroke.modifiers.shift, at, t.duration_ms) else { return };
+        if crate::settings::animations() {
+            let to_frac = if t.duration_ms == 0 { 0.0 } else { to as f32 / t.duration_ms as f32 };
+            self.seek_scrub = Some(to_frac);
+            self.seek_glide = Some((from_frac, Instant::now()));
+            self.ensure_seek_tick(cx);
+        } else {
+            self.seek_scrub = None;
+            self.seek_glide = None;
+        }
+        self.seek_go(to, cx);
+        cx.stop_propagation();
+    }
 
     /// The level a slider of the mixer shows: the default output's own is the sound card's; another is the one being dragged to,
     /// else what was read.
@@ -1929,6 +2416,16 @@ impl CcView {
 
     fn drag_ended(&mut self, cx: &mut Context<Self>) {
         if let Some(which) = self.drag.take() {
+            if which == SL_SEEK {
+                self.held_target = 0.0;
+                if crate::settings::animations() {
+                    self.ensure_seek_tick(cx);
+                } else {
+                    self.held_k = 0.0;
+                }
+                self.seek_ended(cx);
+                return;
+            }
             if which == SL_VOLUME && volume_preview_wanted(cx) {
                 self.play_volume_chime();
             }
@@ -2754,6 +3251,9 @@ impl Render for CcView {
             (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
         };
         let now = self.now_ms();
+        if self.seek_top.is_none() && self.seek_k() > 0.001 {
+            self.seek_top = rf_win::window::rect(self.hwnd).map(|(r, _)| r[1]);
+        }
         if grown.is_none() {
             self.refit(cx);
         }
@@ -2819,6 +3319,17 @@ impl Render for CcView {
             .text_color(look.pal.text().hsla())
             .text_size(px(13.))
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.seek_pointer(ev.position, cx)))
+            // (the pointer left the panel: nothing of it is under it any more, the media card folds back; while a drag is on the
+            // strip keeps its place until the button comes up)
+            .on_mouse_exit(cx.listener(|this, _, _, cx| {
+                if this.drag != Some(SL_SEEK) {
+                    this.seek_inside = false;
+                    this.seek_moved = None;
+                    this.seek_rest_task = None;
+                    this.set_seek_hot(false, cx);
+                }
+            }))
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| match ev.keystroke.key.as_str() {
                 "escape" => {
                     cx.stop_propagation();

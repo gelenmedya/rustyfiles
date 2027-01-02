@@ -48,7 +48,7 @@ fn black(a: f32) -> Hsla {
 }
 
 /// A shadow with an offset and a blur (the element's `shadow_*` helpers are too heavy for a thumb).
-fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
+pub(crate) fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(y), black(alpha)).blur_radius(px(blur))]
 }
 

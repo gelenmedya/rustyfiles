@@ -1064,7 +1064,13 @@ pub fn media_source_line(app: &str, source: usize, sources: usize) -> String {
 
 /// Where the track is, as a player writes it: "1:05 / 3:20".
 pub fn media_time(t: &Timeline, playing: bool, now: std::time::Instant) -> String {
-    format!("{} / {}", rf_win::sysstatus::media::clock(t.position_at(now, playing)), rf_win::sysstatus::media::clock(t.duration_ms))
+    media_time_at(t.duration_ms, t.position_at(now, playing))
+}
+
+/// The track's time when it stands at `position_ms`: "1:05 / 3:20", as the card writes it while its line is dragged or turned to a
+/// place the player has not gone to yet.
+pub fn media_time_at(duration_ms: u64, position_ms: u64) -> String {
+    format!("{} / {}", rf_win::sysstatus::media::clock(position_ms.min(duration_ms)), rf_win::sysstatus::media::clock(duration_ms))
 }
 
 // ------------------------------------------------------------------ symbols
@@ -1272,6 +1278,31 @@ pub fn slider_fraction_at(x: f32, left: f32, width: f32) -> f32 {
     let thumb = crate::liquid::SL_REST_W;
     let run = (width - thumb).max(1.0);
     ((x - left - thumb / 2.0) / run).clamp(0.0, 1.0)
+}
+
+/// The place `fraction` of the way through a `duration_ms` track, in ms (never past its end). Pure.
+pub fn seek_ms(duration_ms: u64, fraction: f32) -> u64 {
+    let share = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    ((duration_ms as f64 * f64::from(share)).round() as u64).min(duration_ms)
+}
+
+/// Where a key asks the track to go from `position_ms` in a `duration_ms` track: the arrows 5 s (with Shift 30 s), Page Up and
+/// Page Down 30 s, Home the start and End the end. `None` for any other key. Pure.
+pub fn seek_key(key: &str, shift: bool, position_ms: u64, duration_ms: u64) -> Option<u64> {
+    // (a tenth of the track: 3 s on a 30 s voice note, 30 s on a five minute song, so a short one is not crossed in one press)
+    let tenth = (duration_ms / 10).max(1);
+    let step: u64 = if shift { tenth } else { 5_000 };
+    let end = position_ms.min(duration_ms);
+    let at = match key {
+        "right" | "up" => end.saturating_add(step),
+        "left" | "down" => end.saturating_sub(step),
+        "pageup" => end.saturating_add(tenth),
+        "pagedown" => end.saturating_sub(tenth),
+        "home" => 0,
+        "end" => duration_ms,
+        _ => return None,
+    };
+    Some(at.min(duration_ms))
 }
 
 /// What a keyboard or wheel step on the volume slider should do about the preview chime, given how many ms ago the last one played:
@@ -2192,6 +2223,35 @@ mod tests {
         }
         // a box narrower than the thumb does not divide by zero
         assert!(slider_fraction_at(5.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn the_media_line_asks_the_player_for_the_place_it_shows() {
+        // a place in the track, never past either end
+        assert_eq!(seek_ms(200_000, 0.0), 0);
+        assert_eq!(seek_ms(200_000, 0.5), 100_000);
+        assert_eq!(seek_ms(200_000, 1.0), 200_000);
+        assert_eq!(seek_ms(200_000, 1.4), 200_000);
+        assert_eq!(seek_ms(200_000, -0.2), 0);
+        assert_eq!(seek_ms(200_000, f32::NAN), 0, "a broken reading asks for the start, not for the end");
+        assert_eq!(seek_ms(0, 0.5), 0, "a track of no length has nowhere to go");
+        // what the card writes while the line stands there
+        assert_eq!(media_time_at(200_000, 65_000), "1:05 / 3:20");
+        assert_eq!(media_time_at(200_000, 900_000), "3:20 / 3:20", "a jump past the end reads as the end");
+        // keys: arrows 5 s, Shift and the page keys a tenth of the track (20 s of 3:20), Home and End
+        assert_eq!(seek_key("right", false, 10_000, 200_000), Some(15_000));
+        assert_eq!(seek_key("left", false, 10_000, 200_000), Some(5_000));
+        assert_eq!(seek_key("right", true, 10_000, 200_000), Some(30_000));
+        assert_eq!(seek_key("down", false, 10_000, 200_000), Some(5_000));
+        assert_eq!(seek_key("pageup", false, 10_000, 200_000), Some(30_000));
+        assert_eq!(seek_key("pagedown", false, 10_000, 200_000), Some(0), "the start holds");
+        // a short voice note: a tenth is 3 s, not the 30 s a long song moves
+        assert_eq!(seek_key("right", true, 0, 30_000), Some(3_000));
+        assert_eq!(seek_key("pageup", false, 0, 30_000), Some(3_000));
+        assert_eq!(seek_key("home", false, 90_000, 200_000), Some(0));
+        assert_eq!(seek_key("end", false, 90_000, 200_000), Some(200_000));
+        assert_eq!(seek_key("right", false, 199_000, 200_000), Some(200_000), "the end holds");
+        assert_eq!(seek_key("tab", false, 10_000, 200_000), None);
     }
 
     #[test]

@@ -157,6 +157,9 @@ struct PanelHost {
     /// `open_panel` makes it the active monitor of the pop-ups (`host::force_active`) and everything the panel asks about the islands
     /// (their glass, the work area, the unit) is then about that monitor's dock.
     want_mon: MonId,
+    /// The top of an open panel that grows downwards for the moment (the control centre's media card opening its slider): while it is
+    /// set, `refit` keeps that top and lets the bottom move down, instead of the usual grow upwards above the island.
+    down_top: Option<i32>,
 }
 
 impl Global for PanelHost {}
@@ -194,6 +197,7 @@ fn host_global(cx: &mut App) -> &mut PanelHost {
             clicked_at: None,
             made_for_click: false,
             want_mon: MonId::HOME,
+            down_top: None,
         });
     }
     cx.global_mut::<PanelHost>()
@@ -785,6 +789,7 @@ fn open_panel(id: PanelId, cx: &mut App) {
             }
         }
         p.open = Some(id);
+        p.down_top = None;
         p.rect = rect;
         p.content = content;
         p.dark = dark;
@@ -866,6 +871,21 @@ fn open_panel(id: PanelId, cx: &mut App) {
 /// A panel that changed its mind about its height while open: placed again above its island (it grows upwards). `height` is the new
 /// one, logical px (the view's own height cannot be read from inside its own update).
 pub fn relayout(id: PanelId, height: f32, cx: &mut App) {
+    if cx.has_global::<PanelHost>() {
+        cx.global_mut::<PanelHost>().down_top = None;
+    }
+    relayout_sized(id, (super::cc_model::WIDTH, height), cx);
+}
+
+/// [`relayout`] for a panel that grows downwards for a moment (the control centre's media card opening its slider): the panel keeps
+/// the top edge `top` (device px, its top now) and the bottom moves down with `height`, so the cards above the media card stay where
+/// they are. An ordinary [`relayout`] lets the panel grow upwards above its island again.
+pub fn relayout_down(id: PanelId, height: f32, top: Option<i32>, cx: &mut App) {
+    if let Some(top) = top
+        && cx.has_global::<PanelHost>()
+    {
+        cx.global_mut::<PanelHost>().down_top = Some(top);
+    }
     relayout_sized(id, (super::cc_model::WIDTH, height), cx);
 }
 
@@ -950,7 +970,12 @@ fn refit(id: PanelId, size: Option<(f32, f32)>, cx: &mut App) {
         let dark = panel(cx).is_none_or(|p| p.dark);
         grow_host::prepare(grow_host::Prep { id, cfg, side, island_glass: glass, panel: panel_rect, hwnd, island, dark, scale }, cx)
     });
-    let rect = grown.unwrap_or(panel_rect);
+    let mut rect = grown.unwrap_or(panel_rect);
+    if let Some(top) = cx.try_global::<PanelHost>().and_then(|p| p.down_top) {
+        let height = rect.bottom - rect.top;
+        rect.top = top;
+        rect.bottom = top + height;
+    }
     let content = content_of(id, grown, panel_rect, side);
     let p = cx.global::<PanelHost>();
     if p.rect == rect && p.content == content {
