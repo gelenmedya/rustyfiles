@@ -90,6 +90,8 @@ enum SelfTest {
             tab.error = ("old error", false)
             let list = FileListController()
             list.show(folder, at: tab.url, selecting: ["big.bin"])
+            list.apply(settingKey: "mcpAccess")
+            check(list.selectedURLs.map(\.lastPathComponent) == ["big.bin"], "changing MCP access keeps the selected file")
             tab.url = b
             check(tab.folder == nil && tab.error == nil, "changing a tab's URL discards the previous listing and error")
             list.holdWhileLoading()

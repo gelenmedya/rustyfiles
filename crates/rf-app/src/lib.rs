@@ -904,6 +904,8 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     cursor_blur::take_over(&s);
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
+        #[cfg(windows)]
+        state_api::apply_mcp(s.mcp_access, cx);
     }
     dock::control::start_if_wanted(&s);
     // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)
@@ -2588,6 +2590,8 @@ pub fn main() {
         if !promotable_primary && pick.is_none() && !quick_search && std::env::var_os("RUSTYFILES_STATE_API").is_some() {
             let on = cx.global::<settings::Settings>().state_api;
             state_api::apply(on, cx);
+            #[cfg(windows)]
+            state_api::apply_mcp(cx.global::<settings::Settings>().mcp_access, cx);
         }
         // updates from GitHub Releases (installed copies only)
         installer::set_update_channel(cx.global::<settings::Settings>().beta_updates);

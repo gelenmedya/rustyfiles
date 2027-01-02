@@ -387,6 +387,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         crate::state_api::apply(s.state_api, cx);
     }
     #[cfg(windows)]
+    if s.mcp_access != old.mcp_access {
+        crate::state_api::apply_mcp(s.mcp_access, cx);
+    }
+    #[cfg(windows)]
     if s.hyperdrive_enabled != old.hyperdrive_enabled && !crate::background::side_process() && !crate::background::one_shot() {
         crate::hyperdrive::apply(s.hyperdrive_enabled, cx);
     }

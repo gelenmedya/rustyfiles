@@ -902,6 +902,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("git_path", Some(Tools), Child),
     p("docx_template", Some(Tools), Top),
     p("state_api", Some(Tools), Top),
+    p("mcp_access", Some(Tools), Top),
     // 1.12 Help and tips
     p("quick_setup_closed", Some(Help), Top),
     p("tips_off", Some(Help), Top),
@@ -1637,6 +1638,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("ide_button", "Durum çubuğunda \"Düzenleyicide aç\" düğmesi", Shown::Name),
     ("ide_path", "Kod düzenleyici (“Düzenleyicide aç”)", Shown::Name),
     ("state_api", "Betikler açık klasörleri okuyabilsin", Shown::Switch),
+    ("mcp_access", "MCP için salt okunur erişime izin ver", Shown::Switch),
     ("text_editor_path", "Metin düzenleyici (F4)", Shown::Name),
     ("terminal_arguments", "Windows Terminal bağımsız değişkenleri", Shown::Name),
     ("auto_update", "Güncellemeleri kendiliğinden denetle ve indir", Shown::Switch),

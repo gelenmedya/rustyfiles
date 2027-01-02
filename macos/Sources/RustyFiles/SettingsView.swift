@@ -327,7 +327,7 @@ enum SettingsContent {
         case .developer:
             return devRows()
         case .diagnostics:
-            return pick(advancedRows(), ["Settings file", "Log file", "Cache", "Let scripts read the open folders"])
+            return pick(advancedRows(), ["Settings file", "Log file", "Cache", "Let scripts read the open folders", "Allow read-only MCP access"])
         case .speed:
             return speedRows()
         case .about:

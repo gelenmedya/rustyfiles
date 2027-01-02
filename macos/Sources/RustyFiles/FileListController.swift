@@ -898,6 +898,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// A setting changed (`key` as in AppSettings).
     func apply(settingKey key: String) {
         switch key {
+        case "mcpAccess":
+            // Reloading the rows would clear the selection the user just shared (issue 2060).
+            return
         case "sortKey", "descending":
             sort(by: AppSettings.sortKey, ascending: !AppSettings.descending)
         case "rememberedSort":

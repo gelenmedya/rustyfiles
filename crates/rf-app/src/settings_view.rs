@@ -10417,6 +10417,14 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.")),
             sw("state-api", p, s.state_api, |s, v| s.state_api = v),
         ),
+        #[cfg(windows)]
+        card(
+            p,
+            L::SquareTerminal,
+            t!("MCP için salt okunur erişime izin ver"),
+            Some(t!("Sizin adınıza çalışan programlar rustyfiles-mcp ile açık sekmeleri ve seçimi okuyabilir, dizindeki dosya adlarını arayabilir.")),
+            sw("mcp-access", p, s.mcp_access, |s, v| s.mcp_access = v),
+        ),
     ]);
     part_at(out.len(), Sub::Diagnostics);
     out.extend([
@@ -10480,6 +10488,8 @@ fn privacy(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         }),
         (Sub::HyperSearch, Some("Chrome ve Edge yer imlerini de ara"), t!("Chrome ve Edge yer imlerini de ara"), format!("{} · {}", on(s.quick_search_bookmarks), t!("Yer imleri bu bilgisayarda okunur, hiçbir yere gönderilmez"))),
         (Sub::Developer, Some("Betikler açık klasörleri okuyabilsin"), t!("Betikler açık klasörleri okuyabilsin"), on(s.state_api).to_string()),
+        #[cfg(windows)]
+        (Sub::Developer, Some("MCP için salt okunur erişime izin ver"), t!("MCP için salt okunur erişime izin ver"), on(s.mcp_access).to_string()),
         (Sub::LookWindow, Some("Explorer ve masaüstünde de Boşluk ile önizle"), t!("Explorer ve masaüstünde de Boşluk ile önizle"), format!("{} · {}", on(wide), t!("Açıkken bir klavye kancası Boşluk tuşunu her yerde dinler"))),
     ];
     let mut out = vec![
