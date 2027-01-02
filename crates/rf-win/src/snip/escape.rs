@@ -11,6 +11,8 @@
 //! overlay appears (the key that started something else, still held) is not the snip's: it passes, with its repeats, until it has been
 //! seen up once.
 //!
+//! While words are being picked ([`watch_words`]) Ctrl+C, Ctrl+A and Enter are the snip's as well, taken in the same way ([`WordKeys`]).
+//!
 //! The decision is a small pure state machine ([`EscState`]), tested here; the hook only feeds it. NOT run against a real keyboard in
 //! this increment (no keystrokes may be sent): the lead's live test covers it.
 
@@ -20,7 +22,7 @@ use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_RWIN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_RWIN, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -74,6 +76,76 @@ impl EscState {
     }
 }
 
+/// A key of the picking of words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordKey {
+    /// Ctrl+C or Enter.
+    Copy,
+    /// Ctrl+A.
+    All,
+}
+
+/// Ctrl+C, Enter and Ctrl+A as the hook sees them, pure. A key counts when it comes UP: the picking ends with it and the hook goes, and
+/// the repeats of a key still held would then reach the program underneath, which would copy its own selection over the text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WordKeys {
+    /// The keys whose press was taken, so that their release is ours too: C, A, Enter.
+    taken: [bool; 3],
+}
+
+impl WordKeys {
+    /// One key event: whether it is taken, and what it asks for. `ctrl`: Ctrl is down; `other`: Alt, Shift or a Windows key is.
+    pub fn on_key(&mut self, vk: u32, down: bool, ctrl: bool, other: bool) -> (bool, Option<WordKey>) {
+        let (i, key, wants_ctrl) = match vk {
+            0x43 => (0, WordKey::Copy, true),
+            0x41 => (1, WordKey::All, true),
+            0x0D => (2, WordKey::Copy, false),
+            _ => return (false, None),
+        };
+        if down {
+            // (a repeat of a taken press stays taken, also when Ctrl has been let go meanwhile)
+            if !self.taken[i] && (other || ctrl != wants_ctrl) {
+                return (false, None);
+            }
+            self.taken[i] = true;
+            return (true, None);
+        }
+        let ours = std::mem::take(&mut self.taken[i]);
+        (ours, ours.then_some(key))
+    }
+}
+
+static WORDS: Mutex<Option<WordKeys>> = Mutex::new(None);
+static WORD_KEY: Mutex<Option<WordKey>> = Mutex::new(None);
+
+/// Words are being picked (or no longer): the keys of [`WordKey`] are taken as well.
+pub fn watch_words(on: bool) {
+    *WORDS.lock().unwrap_or_else(|p| p.into_inner()) = on.then(WordKeys::default);
+    *WORD_KEY.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// The key of the picking that came since the last call (and forgets it).
+pub fn take_word_key() -> Option<WordKey> {
+    WORD_KEY.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+/// What the hook does with a key while words are picked: `true` when it is taken.
+fn word_key_taken(vk: u32, msg: u32, mods: impl FnOnce() -> (bool, bool)) -> bool {
+    let down = match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_KEYUP | WM_SYSKEYUP => false,
+        _ => return false,
+    };
+    let mut g = WORDS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(keys) = g.as_mut() else { return false };
+    let (ctrl, other) = mods();
+    let (taken, key) = keys.on_key(vk, down, ctrl, other);
+    if key.is_some() {
+        *WORD_KEY.lock().unwrap_or_else(|p| p.into_inner()) = key;
+    }
+    taken
+}
+
 static STATE: Mutex<Option<EscState>> = Mutex::new(None);
 static PRESSED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -118,6 +190,10 @@ unsafe fn taken(code: i32, wp: WPARAM, lp: LPARAM, plain_mods: impl FnOnce() -> 
     }
     // SAFETY: by the contract above
     let kb = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+    if matches!(kb.vkCode, 0x41 | 0x43 | 0x0D) {
+        let other = || kb.flags.0 & LLKHF_ALTDOWN.0 != 0 || mod_down(VK_SHIFT.0) || mod_down(VK_LWIN.0) || mod_down(VK_RWIN.0);
+        return word_key_taken(kb.vkCode, wp.0 as u32, || (mod_down(VK_CONTROL.0), other()));
+    }
     if kb.vkCode != u32::from(VK_ESCAPE.0) {
         return false;
     }
@@ -209,6 +285,7 @@ impl EscapeGrab {
 impl Drop for EscapeGrab {
     fn drop(&mut self) {
         // the key stops being taken first, then the thread ends
+        watch_words(false);
         *STATE.lock().unwrap_or_else(|p| p.into_inner()) = None;
         unsafe {
             let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -224,6 +301,37 @@ impl Drop for EscapeGrab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_of_the_picking_count_when_they_come_up() {
+        let (c, a, enter): (u32, u32, u32) = (0x43, 0x41, 0x0D);
+        let mut k = WordKeys::default();
+        assert_eq!(k.on_key(c, true, true, false), (true, None));
+        assert_eq!(k.on_key(c, true, true, false), (true, None), "a repeat");
+        assert_eq!(k.on_key(c, false, false, false), (true, Some(WordKey::Copy)), "Ctrl may come up first");
+        assert_eq!(k.on_key(a, true, true, false), (true, None));
+        assert_eq!(k.on_key(a, false, true, false), (true, Some(WordKey::All)));
+        assert_eq!(k.on_key(enter, true, false, false), (true, None));
+        assert_eq!(k.on_key(enter, false, false, false), (true, Some(WordKey::Copy)));
+        // typing, other shortcuts and other keys are the program's
+        for (vk, ctrl, other) in [(c, false, false), (c, true, true), (a, false, true), (enter, true, false), (enter, false, true), (0x56, true, false)] {
+            assert_eq!(k.on_key(vk, true, ctrl, other), (false, None));
+            assert_eq!(k.on_key(vk, false, ctrl, other), (false, None), "a release whose press went through goes through");
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_picking_are_taken_only_while_words_are_picked() {
+        let ctrl = || (true, false);
+        watch_words(false);
+        assert!(!word_key_taken(0x43, WM_KEYDOWN, ctrl) && !word_key_taken(0x43, WM_KEYUP, ctrl) && take_word_key().is_none());
+        watch_words(true);
+        assert!(!word_key_taken(0x43, 0x0200, ctrl), "not a key message");
+        assert!(word_key_taken(0x43, WM_KEYDOWN, ctrl) && take_word_key().is_none());
+        assert!(word_key_taken(0x43, WM_KEYUP, ctrl));
+        assert_eq!((take_word_key(), take_word_key()), (Some(WordKey::Copy), None), "once");
+        watch_words(false);
+    }
 
     #[test]
     fn a_fresh_escape_is_reported_once_and_taken_with_its_repeats_and_its_release() {
