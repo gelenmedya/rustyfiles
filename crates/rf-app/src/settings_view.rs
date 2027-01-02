@@ -7540,6 +7540,18 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
         sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
     ));
+    #[cfg(windows)]
+    {
+        // (Windows' setting, not one of ours: the switch shows what is true)
+        let on = rf_win::recycle_settings::removable_bins_on();
+        v.push(card(
+            p,
+            L::Usb,
+            t!("Çıkarılabilir sürücülerde Geri Dönüşüm Kutusu"),
+            Some(t!("USB bellek ve hafıza kartlarından silinenler de kutuya gider; yer, kutu boşaltılınca açılır. Dosya Gezgini için de geçerlidir. Windows yönetici izni ister; rustyfiles yeniden başlatılınca etkili olur.")),
+            switch("removable-bins", p, on, move |window, cx| set_removable_bins(!on, window, cx)),
+        ));
+    }
     v.push(card(p, L::TriangleAlert, t!("Uzantı değişince uyar"), None, sw("ext-warn", p, s.warn_extension_change, |s, v| s.warn_extension_change = v)));
     v.push(card(
         p,
@@ -8665,6 +8677,28 @@ fn git_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
 }
 
 /// What "automatic" is in the text editor card: Notepad on Windows.
+/// The switch of the Recycle Bin on removable drives: Windows' question and the write off this thread, one at a time.
+#[cfg(windows)]
+fn set_removable_bins(on: bool, window: &mut Window, cx: &mut App) {
+    use rf_win::grant_access::Outcome;
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let outcome = cx.background_executor().spawn(async move { rf_win::recycle_settings::set_removable_bins(on) }).await;
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+        if outcome == Outcome::Failed {
+            let _ = window.update(cx, |_, window, cx| {
+                crate::prompt::notice(t!("Çıkarılabilir sürücülerde Geri Dönüşüm Kutusu"), t!("Windows bu ayarı değiştirmedi.").to_string(), window, cx)
+            });
+        }
+        let _ = cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
+}
+
 #[cfg(not(target_os = "linux"))]
 fn automatic_text_editor(_cx: &mut App) -> String {
     t!("Otomatik: Not Defteri").to_string()

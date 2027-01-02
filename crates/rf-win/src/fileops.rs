@@ -528,7 +528,7 @@ fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[Path
             let r = run(items, false);
             if std::mem::take(&mut *tracker.unrecyclable.lock().unwrap()).is_empty() { r.map(Pass::Done) } else { Ok(Pass::Refused) }
         },
-        &|p: &Path| !crate::organize::on_fixed_drive(p) || crate::organize::bin_settings(p).disabled,
+        &|p: &Path| !crate::organize::drive_has_bin(p) || crate::organize::bin_settings(p).disabled,
         &|p: &Path| exact(p).symlink_metadata().is_ok(),
         &mut spared,
     );
@@ -539,10 +539,10 @@ fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[Path
     run(&spared, true)
 }
 
-/// Whether `p` is on a fixed drive whose Recycle Bin is on but would not take an item of its size (see [`recycle_asking`]). A drive
+/// Whether `p` is on a drive whose Recycle Bin is on but would not take an item of its size (see [`recycle_asking`]). A drive
 /// without a bin is not this: [`recycle_what_fits`] sets those aside its own way.
 fn too_large_for_bin(p: &Path) -> bool {
-    if !crate::organize::on_fixed_drive(p) {
+    if !crate::organize::drive_has_bin(p) {
         return false;
     }
     let settings = crate::organize::bin_settings(p);

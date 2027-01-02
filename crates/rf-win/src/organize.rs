@@ -189,15 +189,26 @@ impl Recycler for ShellRecycler {
 }
 
 pub fn on_fixed_drive(path: &Path) -> bool {
+    // DRIVE_FIXED
+    drive_type(path).is_some_and(|(_, t)| t == 3)
+}
+
+/// Whether the drive of `path` has a Recycle Bin: a fixed one, or a removable one that was given one (`recycle_settings`).
+pub(crate) fn drive_has_bin(path: &Path) -> bool {
+    // DRIVE_FIXED, DRIVE_REMOVABLE
+    drive_type(path).is_some_and(|(letter, t)| t == 3 || t == 2 && crate::recycle_settings::removable_bin(letter))
+}
+
+/// The drive letter of a full path and what Windows says the drive is.
+fn drive_type(path: &Path) -> Option<(u8, u32)> {
     let s = path.to_string_lossy();
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     let b = s.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
-        return false;
+        return None;
     }
     let root = wide(format!("{}:\\", b[0] as char));
-    // DRIVE_FIXED
-    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 3 }
+    Some((b[0], unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }))
 }
 
 /// What a drive's Recycle Bin is set to take.

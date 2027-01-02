@@ -42,6 +42,14 @@ pub fn icacls_args(dir: &Path, sid: &str) -> Option<String> {
 /// Gives the signed-in account read and list rights on `dir`. Windows asks the user first (UAC); this waits for icacls to finish
 /// (blocks, up to half a minute).
 pub fn grant_read(dir: &Path) -> Outcome {
+    let Some(sid) = crate::dock::startuser::current_sid() else { return Outcome::Failed };
+    let Some(args) = icacls_args(dir, &sid) else { return Outcome::Failed };
+    run_system_tool("icacls.exe", &args)
+}
+
+/// Runs a program of the System folder (by its full path, see the top) as administrator and waits for it, up to half a minute.
+/// Windows asks the user first (UAC). Blocks: off the interface's thread.
+pub(crate) fn run_system_tool(name: &str, args: &str) -> Outcome {
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0};
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -49,15 +57,13 @@ pub fn grant_read(dir: &Path) -> Outcome {
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     use windows::core::{PCWSTR, w};
 
-    let Some(sid) = crate::dock::startuser::current_sid() else { return Outcome::Failed };
-    let Some(args) = icacls_args(dir, &sid) else { return Outcome::Failed };
     let mut sys = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut sys)) } as usize;
     if n == 0 || n >= sys.len() {
         return Outcome::Failed;
     }
-    let exe = crate::wide::wide(Path::new(&String::from_utf16_lossy(&sys[..n])).join("icacls.exe"));
-    let args = crate::wide::wide(&args);
+    let exe = crate::wide::wide(Path::new(&String::from_utf16_lossy(&sys[..n])).join(name));
+    let args = crate::wide::wide(args);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,

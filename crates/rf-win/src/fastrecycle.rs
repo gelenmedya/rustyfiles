@@ -431,8 +431,7 @@ pub fn bin_refuses(settings: crate::organize::BinSettings, fixed: bool, size: u6
 /// interface thread.
 pub fn bin_refuses_any(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| {
-        let fixed = crate::organize::on_fixed_drive(p);
-        if !fixed {
+        if !crate::organize::drive_has_bin(p) {
             return true;
         }
         let settings = crate::organize::bin_settings(p);

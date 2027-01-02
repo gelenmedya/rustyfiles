@@ -74,6 +74,53 @@ fn confirm_forced_by_policy() -> bool {
     CURRENT_USER.open(POLICY_KEY).and_then(|k| k.get_u32("ConfirmFileDelete")).is_ok_and(|v| v == 1)
 }
 
+/// Explorer's policy value for a Recycle Bin on drives that have none of their own, USB sticks and memory cards: one bit a drive
+/// letter, A the lowest. Not in Microsoft's documentation; tried on Windows 11 with a USB stick.
+const REMOVABLE_BINS: &str = "RecycleBinDrives";
+
+/// The drive letters, as bits, whose removable drives have a Recycle Bin: the user's policy and the machine's.
+fn removable_bins() -> u32 {
+    let read = |root: &windows_registry::Key| root.open(POLICY_KEY).and_then(|k| k.get_u32(REMOVABLE_BINS)).unwrap_or(0);
+    read(CURRENT_USER) | read(windows_registry::LOCAL_MACHINE)
+}
+
+/// Whether removable drives have a Recycle Bin (some letter's, at least).
+pub fn removable_bins_on() -> bool {
+    removable_bins() != 0
+}
+
+/// Whether the removable drive `letter` has a Recycle Bin.
+pub(crate) fn removable_bin(letter: u8) -> bool {
+    has_letter(removable_bins(), letter)
+}
+
+fn has_letter(bins: u32, letter: u8) -> bool {
+    letter.is_ascii_alphabetic() && bins & (1 << (letter.to_ascii_uppercase() - b'A')) != 0
+}
+
+/// What `reg.exe` is told to turn them on or off for the account `sid`. The account is named, not "the current user": the program
+/// runs as whoever answered Windows' question, which is another account for a user who is no administrator.
+fn removable_bins_args(on: bool, sid: &str) -> String {
+    let key = format!(r"HKU\{sid}\{POLICY_KEY}");
+    if on {
+        format!("add \"{key}\" /v {REMOVABLE_BINS} /t REG_DWORD /d 0xffffffff /f")
+    } else {
+        format!("delete \"{key}\" /v {REMOVABLE_BINS} /f")
+    }
+}
+
+/// Turns the Recycle Bin of removable drives on or off. Only an administrator may write Explorer's policies, so Windows asks (UAC).
+/// Blocks: off the interface's thread.
+pub fn set_removable_bins(on: bool) -> crate::grant_access::Outcome {
+    use crate::grant_access::{Outcome, run_system_tool};
+    let Some(sid) = crate::dock::startuser::current_sid() else { return Outcome::Failed };
+    match run_system_tool("reg.exe", &removable_bins_args(on, &sid)) {
+        // (still on: the machine's own policy says so, which is not ours to change)
+        Outcome::Done if removable_bins_on() != on => Outcome::Failed,
+        o => o,
+    }
+}
+
 /// What the registry holds for one drive, read only: (MaxCapacity, NukeOnDelete).
 fn read_volume(id: &str) -> (Option<u32>, bool) {
     match CURRENT_USER.open(format!(r"{VOLUME_KEYS}\{id}")) {
@@ -150,6 +197,21 @@ mod tests {
         }
         assert!(!is_guid_in_braces(r"{0D54CB8D-1F2A-4C3B-9A8E-0123456789AB}\..\x"));
         assert!(!is_guid_in_braces("{0D54CB8D1F2A-4C3B-9A8E-0123456789AB--}"));
+    }
+
+    #[test]
+    fn a_removable_drives_bin_goes_by_its_letter() {
+        assert!(has_letter(0x10, b'E') && has_letter(0x10, b'e') && has_letter(u32::MAX, b'Z'));
+        assert!(!has_letter(0x10, b'F') && !has_letter(0, b'E') && !has_letter(u32::MAX, b'\\'));
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            removable_bins_args(true, sid),
+            r#"add "HKU\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v RecycleBinDrives /t REG_DWORD /d 0xffffffff /f"#
+        );
+        assert_eq!(
+            removable_bins_args(false, sid),
+            r#"delete "HKU\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v RecycleBinDrives /f"#
+        );
     }
 
     /// Reads the real settings (a read-only registry and shell-setting read, nothing is written) and checks they are consistent.
