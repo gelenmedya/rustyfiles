@@ -234,14 +234,14 @@ fn constant_buffer_matches_the_shader() {
             }
         })
         .sum();
-    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 4, "float4 fields of the shader's cbuffer");
+    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 5, "float4 fields of the shader's cbuffer");
     assert_eq!(size_of::<Cb>() / 16, fields, "the Rust struct and the shader's cbuffer must have the same number of float4");
     // the lens count of the shader is the engine's
     assert!(src.contains(&format!("static const uint MAX_LENSES = {MAX_LENSES};")), "MAX_LENSES differs between glass.hlsl and mod.rs");
-    // the order of the fields, by name: the lens block comes after uOpt, followed by the rim / clip / effect / ear fields
+    // the order of the fields, by name: the lens block comes after uOpt, followed by the rim / clip / effect / ear / sweep fields
     let names: Vec<&str> = body.lines().filter_map(|l| l.trim_start().strip_prefix("float4 ")).filter_map(|l| l.split([';', '[']).next()).collect();
     assert_eq!(names[11], "uOpt");
-    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip", "uEffect", "uEar"]);
+    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip", "uEffect", "uEar", "uSweep"]);
 }
 
 #[test]
@@ -831,6 +831,22 @@ mod capture_backends {
         assert_eq!(sends(&ex, &mut seen), 0, "and the send carried the removal: nothing left to look at");
     }
 
+    /// A window that leaves the list and stays on the screen is shown again at once where that is asked for, and once.
+    #[test]
+    fn a_window_that_stays_is_shown_again_without_the_wait() {
+        let now = std::time::Instant::now();
+        let mut ex = Exclusion::default();
+        ex.attach(1);
+        ex.set_extras_at_for_test(BTreeSet::from([100]), now);
+        let v = ex.version();
+        ex.set_extras_at_for_test(BTreeSet::new(), now);
+        assert_eq!(ex.version(), v, "nothing is sent for a removal");
+        ex.show_removed();
+        assert_eq!((ex.version(), ex.list()), (v + 1, vec![1]));
+        ex.show_removed();
+        assert_eq!(ex.version(), v + 1, "nothing is left to send");
+    }
+
     /// `nudge` makes the sessions send the (unchanged) list again, which is what makes the capture service produce a whole new frame.
     #[test]
     fn a_nudge_is_one_more_send_of_the_same_list() {
@@ -1160,6 +1176,40 @@ fn glass_effects_sanitized_clamps_and_canonicalizes_blur_under() {
     for tone in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let s = GlassEffects { blur_under: 0.75, blur_under_dark: tone, ..GlassEffects::default() }.sanitized();
         assert_eq!((s.blur_under, s.blur_under_dark), (0.75, 0.0), "blur_under_dark={tone}");
+    }
+}
+
+/// A soft front over the glass: the shader draws what `Sweep::at` says, along either axis, and a front that has not set out or has
+/// passed leaves nothing or all of the glass.
+#[test]
+fn a_sweep_shows_the_glass_up_to_its_front() {
+    let s = Sweep { from: 0.0, clear: 200.0, full: 100.0, vertical: false };
+    assert_eq!([0.0, 100.0, 150.0, 200.0, 300.0].map(|x| s.at(x)), [1.0, 1.0, 0.5, 0.0, 0.0]);
+    let unusable = [Sweep { full: 200.0, ..s }, Sweep { from: f32::NAN, ..s }, Sweep { clear: f32::INFINITY, ..s }];
+    assert!(unusable.into_iter().all(|s| GlassEffects { sweep: Some(s), ..Default::default() }.sanitized() == GlassEffects::default()));
+
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (480u32, 360u32);
+    let rect = (60, 40, 360u32, 280u32);
+    let src = symmetric_stripes(sw, sh);
+    let look = Look::regular(true, &LookParams::DEFAULT);
+    for warp in drivers() {
+        let draw = |sweep| render_with_effects(&src, sw, sh, rect, 8.0, &look, GlassEffects { sweep, ..Default::default() }, warp).expect("render");
+        let whole = draw(None);
+        assert!(draw(Some(Sweep { clear: 500.0, full: 400.0, ..s })) == whole, "passed (warp {warp})");
+        assert!(draw(Some(Sweep { clear: 0.0, full: -100.0, ..s })).iter().all(|&b| b == 0), "not set out (warp {warp})");
+        for vertical in [false, true] {
+            let s = Sweep { vertical, ..s };
+            let part = draw(Some(s));
+            for at in [20u32, 90, 120, 150, 180, 210, 270] {
+                let (x, y) = if vertical { (180, at) } else { (at, 140) };
+                let (got, all) = (px(&part, rect.2, x, y), px(&whole, rect.2, x, y));
+                let share = s.at(at as f32 + 0.5);
+                assert!((0..4).all(|c| (got[c] as f32 - all[c] as f32 * share).abs() <= 1.5), "at {at}, vertical {vertical}: {got:?} of {all:?} (warp {warp})");
+            }
+        }
     }
 }
 

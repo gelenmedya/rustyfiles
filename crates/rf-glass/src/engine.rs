@@ -1505,6 +1505,7 @@ impl Engine {
                 }
             }
             Cmd::ExtrasChanged => self.excl.set_extras(super::extras_snapshot()),
+            Cmd::ShowRemoved => self.excl.show_removed(),
             Cmd::Freezable { hwnd, on } => {
                 if let Some(w) = self.wins.get_mut(&hwnd) {
                     w.freezable = on;

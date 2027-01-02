@@ -335,6 +335,13 @@ impl Exclusion {
         self.poll_extras_at(probe, now);
     }
 
+    /// The windows that left the lists are still on the screen and have to be seen again now: sent at once.
+    pub(super) fn show_removed(&mut self) {
+        if !self.gone.is_empty() {
+            self.bump();
+        }
+    }
+
     /// Looks at the handles that left the lists without a send, once a second: one that is a window again (`is_window`) is somebody
     /// else's now and the list is sent. Called once per turn of the engine.
     pub(super) fn settle(&mut self, now: Instant, mut is_window: impl FnMut(isize) -> bool) {

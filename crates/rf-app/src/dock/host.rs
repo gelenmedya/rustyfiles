@@ -96,6 +96,8 @@ pub struct Prefs {
     pub maximized_backdrop: crate::settings::DockMaximizedBackdrop,
     /// Keep the chosen backdrop strip active even without a maximised window (issue 984).
     pub backdrop_always: bool,
+    /// The blurred and the solid bar without the islands' shapes on them.
+    pub bar_no_islands: bool,
     /// Step the strip back while a window is maximised, and keep it up the rest of the time.
     pub hide_maximized: bool,
     pub position: DockEdge,
@@ -198,6 +200,7 @@ impl Prefs {
             reserve: s.dock_reserve,
             maximized_backdrop: if s.dock_unified { crate::settings::DockMaximizedBackdrop::Off } else { s.dock_maximized_backdrop },
             backdrop_always: s.dock_backdrop_always && !s.dock_unified,
+            bar_no_islands: s.dock_bar_no_islands,
             // (the solid bar while a window is maximised is a One bar setting: left on in One island it made the islands
             // plain with rounded ends over the glass pill, dark wedges at the joint, issue 8948)
             hide_maximized: s.dock_backdrop_hide_maximized && !s.dock_unified,
@@ -1842,6 +1845,27 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     super::thin::sync_poller(cx);
 }
 
+/// This dock's middle glass as tall as it is now, in the row or column of a dock at rest.
+fn middle_glass_of(host: &Host, d: &Dock, cx: &App) -> Option<Rect> {
+    let edge = host.prefs.position;
+    let (scale, size) = host.scale_size_of(d)?;
+    let unit = rf_win::dock::size::unit(scale, size);
+    let sq = super::thin::squeeze(d.id, cx);
+    let raw = layout::edge_axes(d.geo?.glass(Kind::Middle), edge);
+    let cur_h = if sq.is_full() {
+        raw.height()
+    } else {
+        rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
+    };
+    Some(lowered_on(layout::edge_axes_back(raw, edge), (raw.height() - cur_h).max(0), edge))
+}
+
+/// ... for a bar that goes after its setting was switched off, when there are no [`backdrop_inputs`] any more.
+pub(super) fn middle_glass_now(mon: MonId, cx: &App) -> Option<Rect> {
+    let host = cx.try_global::<Host>()?;
+    middle_glass_of(host, host.dock(mon)?, cx)
+}
+
 /// Per-monitor inputs for the maximised-dock backdrop animator (`band_backdrop.rs`).
 /// Returns `None` when the host is missing or the backdrop setting is `Off` so `refresh` can retract cleanly (issue 1065).
 pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonInput>> {
@@ -1911,16 +1935,17 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 Some(lowered_on(g, d.side_drop, edge))
             };
             let left_glass = d.placed_of(Kind::Left).and_then(|_| rest_side(Kind::Left));
-            let sq = super::thin::squeeze(d.id, cx);
-            let rest_middle = d.geo.map(|g| {
-                let raw = layout::edge_axes(g.glass(Kind::Middle), edge);
-                let cur_h = if sq.is_full() {
-                    raw.height()
-                } else {
-                    rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
-                };
-                let drop = (raw.height() - cur_h).max(0);
-                lowered_on(layout::edge_axes_back(raw, edge), drop, edge)
+            let rest_middle = middle_glass_of(host, d, cx);
+            // (how far the full middle glass stands out of the bar's strip: the bar grows out of it and goes back into it)
+            let reach = d.geo.filter(|_| !unified).map_or(0, |g| {
+                let full = g.glass(Kind::Middle);
+                match edge {
+                    layout::DockEdge::Bottom => band.top - full.top,
+                    layout::DockEdge::Top => full.bottom - band.bottom,
+                    layout::DockEdge::Right => band.left - full.left,
+                    layout::DockEdge::Left => full.right - band.right,
+                }
+                .max(0)
             });
             let middle_glass = if unified { d.live_middle_glass.or(rest_middle) } else { rest_middle };
             let right_glass = rest_side(Kind::Right).map(|r| if unified && d.right_shift != (0, 0) { shift_rect(r, d.right_shift) } else { r });
@@ -1959,6 +1984,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 use_glass,
                 edge,
                 band,
+                reach,
+                low_island: super::thin::island_stays_low(cx),
                 left_glass,
                 middle_glass,
                 right_glass,
@@ -1971,6 +1998,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 middle_hwnd,
                 unified,
                 pill,
+                no_islands: host.prefs.bar_no_islands,
             })
         })
         .collect();
@@ -4921,7 +4949,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, bar_no_islands: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

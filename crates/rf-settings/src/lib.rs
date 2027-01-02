@@ -2580,6 +2580,9 @@ pub struct Settings {
     /// In the One bar style the bar, its islands and the dock's panels take RustyFiles' theme (Light, Dark, OLED black, a theme folder,
     /// the accent and the material) instead of the system's glass tones. Off: the dock looks as it always did.
     pub dock_bar_app_theme: bool,
+    /// In the One bar styles Blurred and Solid the icons, the clock and the rest stand on the bar itself: the islands' own shapes are not
+    /// drawn on it (merged glass never shows them). Off: the islands stay on the bar.
+    pub dock_bar_no_islands: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -3718,6 +3721,7 @@ impl Default for Settings {
             dock_unified: false,
             dock_backdrop_hide_maximized: false,
             dock_bar_app_theme: false,
+            dock_bar_no_islands: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,

@@ -48,6 +48,8 @@ cbuffer CB : register(b0)
     float4 uEffect;  // x: overall opacity multiplier in 0..1 (default 1.0)  y: acrylic frosted-blur intensity in 0..1 (default 0.0)
                      // z: blur-bar underlay blend in 0..1 (default 0.0)  w: blur-bar underlay tone (1.0 = dark, 0.0 = light)
     float4 uEar;     // notch ears, CSS px, shape-centred: x = ear size (0 = none), y = y of the visible top edge the ears hang from
+    float4 uSweep;   // soft front the glass comes in or goes behind, device px: x = where it starts from, y = distance of opacity 0, z = distance
+                     // of opacity 1, w = 0 none, 1 along x, 2 along y
 };
 
 static const float IOR = 1.5;                                  // refraction index, constant in all three modes
@@ -341,6 +343,18 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
     return o;
 }
 
+// The whole glass's opacity at a pixel: the one number for all of it, times the soft front where there is one.
+float Overall(float2 pos)
+{
+    float op = saturate(uEffect.x);
+    if (uSweep.w > 0.0)
+    {
+        float t = saturate((abs((uSweep.w > 1.5 ? pos.y : pos.x) - uSweep.x) - uSweep.y) / (uSweep.z - uSweep.y));
+        op *= t * t * (3.0 - 2.0 * t);
+    }
+    return op;
+}
+
 float4 PSGlass(float4 pos : SV_Position) : SV_Target
 {
     const float s = uShape.w;
@@ -609,7 +623,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         col = c;
     }
 
-    float op = saturate(uEffect.x);
+    float op = Overall(pos.xy);
     float a = (cov + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
     if (uExt.x > 0.5 && (any(isnan(col)) || any(isinf(col)) || isnan(a))) return float4(1, 0, 1, 1);
     float4 o = float4(col * (cov * op), a);

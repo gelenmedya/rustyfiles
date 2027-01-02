@@ -2442,6 +2442,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Tek çubukta pencere başlıklarını göster", "Show window titles in the One bar"),
     ("Tek çubuk tarzında, Dock alttayken çalışan her uygulama simgesiyle ve penceresinin başlığıyla bir düğme olur; çubuk ince kalır ve simgeler büyümez.", "In the One bar style with the Dock at the bottom, each running app is a button with its icon and its window's title; the bar stays thin and the icons do not grow."),
     ("Tek çubuk uygulamanın temasını izlesin", "One bar follows the app's theme"),
+    ("Tek çubukta adaları gösterme", "No islands on the one bar"),
+    ("Bulanık ve düz çubukta simgeler, saat ve diğerleri doğrudan çubuğun üzerinde durur; adaların kendi şekilleri çizilmez. Birleşik cam zaten böyledir.", "On the blurred and the solid bar the icons, the clock and the rest stand on the bar itself; the islands' own shapes are not drawn. Merged glass is like this already."),
     ("Pencere başlıklarının yazı boyutu", "Size of the window titles"),
     ("Tek çubuktaki pencere başlıklarının yazı boyutu. Düğme aynı genişlikte kalır; büyük yazıda başlığın daha azı görünür.", "The text size of the window titles in the One bar. The button keeps its width, so a larger title shows fewer letters."),
     ("Tek çubuk tarzında çubuk, adaları ve Dock'un panelleri rustyfiles'ın temasının renklerini alır: Açık, Koyu, OLED siyah, tema klasörü, vurgu rengi ve malzeme.", "In the One bar style the bar, its islands and the Dock's panels take the colours of rustyfiles' theme: Light, Dark, OLED black, a theme folder, the accent colour and the material."),

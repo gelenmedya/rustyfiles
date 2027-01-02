@@ -226,6 +226,28 @@ impl GlassOptions {
     }
 }
 
+/// A soft front that passes over a glass: from `from` outwards (both ways) the glass is not there at the distance `clear`, whole at the
+/// distance `full`, and eases between the two. Window-local device px along one axis. `full < clear`: the glass is there up to the front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    pub from: f32,
+    pub clear: f32,
+    pub full: f32,
+    pub vertical: bool,
+}
+
+impl Sweep {
+    /// How much of the glass is there at `at`, as the shader has it.
+    pub fn at(self, at: f32) -> f32 {
+        let t = (((at - self.from).abs() - self.clear) / (self.full - self.clear)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn sanitized(self) -> Option<Self> {
+        ([self.from, self.clear, self.full].iter().all(|v| v.is_finite()) && (self.full - self.clear).abs() > 0.01).then_some(self)
+    }
+}
+
 /// Per-frame shader modifiers for a glass window that always run on the cheap path (no screen re-capture or blur pyramid rebuild):
 /// per-edge rim intensity (e.g. borderless full-width bar) and an optional progressive clip rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,11 +267,13 @@ pub struct GlassEffects {
     /// Tone of the underlying `Style::Blur` bar in `0.0..=1.0` (`1.0` = dark Acrylic, `0.0` = light Acrylic; default `0.0`).
     /// Canonicalized to `0.0` when `blur_under == 0.0` so `Presented` equality never triggers redundant redraws.
     pub blur_under_dark: f32,
+    /// A soft front the glass comes or goes with (`None`: the glass is whole).
+    pub sweep: Option<Sweep>,
 }
 
 impl Default for GlassEffects {
     fn default() -> Self {
-        Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0 }
+        Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0, sweep: None }
     }
 }
 
@@ -265,7 +289,7 @@ impl GlassEffects {
         } else {
             0.0
         };
-        Self { rim_edges, clip_rect, opacity, acrylic, blur_under, blur_under_dark }
+        Self { rim_edges, clip_rect, opacity, acrylic, blur_under, blur_under_dark, sweep: self.sweep.and_then(Sweep::sanitized) }
     }
 }
 
@@ -368,6 +392,8 @@ pub(crate) enum Cmd {
     Detach { hwnd: isize },
     /// The registry of extra windows changed (see [`exclude_from_capture`]).
     ExtrasChanged,
+    /// What left that registry is still on the screen: the sessions are told now (see [`back_into_capture`]).
+    ShowRemoved,
     SetLens { hwnd: isize, slot: u8, lens: Option<LensSpec>, animate: bool },
     /// The process-wide look changed (`set_look`): every window draws again.
     LookChanged,
@@ -400,6 +426,7 @@ impl Cmd {
             Cmd::SetDark { .. } => "set_dark",
             Cmd::Detach { .. } => "detach",
             Cmd::ExtrasChanged => "extras",
+            Cmd::ShowRemoved => "show_removed",
             Cmd::SetLens { .. } => "set_lens",
             Cmd::LookChanged => "look",
             Cmd::Shown { .. } => "shown",
@@ -1050,6 +1077,15 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
                 log::debug!("glass: display affinity of {hwnd:#x} not changed: {e}");
             }
         }
+    }
+}
+
+/// Lifts the exclusion of a window that stays on the screen, and shows it in the glass above it with the next picture.
+/// [`exclude_from_capture`] with `false` is for a window that is about to go: the sessions hear of that up to a second later.
+pub fn back_into_capture(hwnd: isize) {
+    exclude_from_capture(hwnd, false);
+    if hwnd != 0 && capture_mode() == CaptureMode::Session {
+        send_if_running(Cmd::ShowRemoved);
     }
 }
 

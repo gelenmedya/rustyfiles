@@ -117,13 +117,34 @@ struct MonThin {
     zone: Option<Zone>,
     /// 1: the full dock, 0: the thin one. Starts full and settled.
     grow: Presence,
+    /// The bar behind the Dock is coming or going and has the island's height until it has arrived; `grow` is where it goes.
+    led: Option<Led>,
     /// Last seen maximized state, to give maximized/restore transitions a smoother 200 ms ease-out.
     last_maximized: bool,
     waker: Option<Task<()>>,
     wake_gen: u64,
 }
 
+/// The island's height while the bar behind the Dock comes or goes (`band_backdrop`): it follows the bar, from the height it had.
+#[derive(Clone, Copy, Debug)]
+struct Led {
+    from: f32,
+}
+
+impl Led {
+    /// The height with the bar at `bar` of its way (0: gone, 1: whole), on the way to the full dock or to the thin one.
+    fn at(&self, bar: f32, grows: bool) -> f32 {
+        let room = rf_win::dock::band_backdrop::room_for_the_island(bar);
+        if grows { room.max(self.from) } else { room.min(self.from) }
+    }
+}
+
 impl MonThin {
+    /// The island's height now, 0 (thin) to 1 (full).
+    fn height(&self, now: u64, cx: &App) -> f32 {
+        self.led.map_or_else(|| self.grow.value(now), |l| l.at(super::band_backdrop::way_of_the_bar(self.mon, cx), self.grow.is_in()))
+    }
+
     fn new(mon: MonId, enabled: bool, keep_thin_on_hover: bool, thin_when_idle: bool) -> MonThin {
         let mut grow = Presence::new(plan::hover_duration(crate::settings::animations(), 100));
         grow.enter(0);
@@ -131,7 +152,7 @@ impl MonThin {
         model.inputs.enabled = enabled;
         model.inputs.keep_thin_on_hover = keep_thin_on_hover;
         model.inputs.thin_when_idle = thin_when_idle;
-        MonThin { mon, model, on_band: false, zone: None, grow, last_maximized: false, waker: None, wake_gen: 0 }
+        MonThin { mon, model, on_band: false, zone: None, grow, led: None, last_maximized: false, waker: None, wake_gen: 0 }
     }
 
     /// Takes a walk's answer. The first of the two: the real window came or went (the bar's business); the second: the thin dock's
@@ -200,7 +221,7 @@ fn me(cx: &mut App) -> Option<&mut ThinHost> {
 
 /// How thin the middle island of this dock is at this moment (the full dock when the feature never made it thin).
 pub fn squeeze(mon: MonId, cx: &App) -> Squeeze {
-    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| Squeeze::at(m.grow.value(h.now_ms())))).unwrap_or(Squeeze::FULL)
+    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| Squeeze::at(m.height(h.now_ms(), cx)))).unwrap_or(Squeeze::FULL)
 }
 
 /// Whether this maximised dock is set to stay thin under the pointer while its icon magnification remains active.
@@ -217,7 +238,7 @@ pub fn keep_thin_on_hover(mon: MonId, cx: &App) -> bool {
 
 /// The island is growing or shrinking: another frame is wanted.
 pub fn animating(mon: MonId, cx: &App) -> bool {
-    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| !m.grow.settled(h.now_ms()))).unwrap_or(false)
+    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.led.is_some() || !m.grow.settled(h.now_ms()))).unwrap_or(false)
 }
 
 /// Whether a maximised (or edge-docked) window is currently seen on this monitor.
@@ -228,6 +249,12 @@ pub fn is_maximized_on(mon: MonId, cx: &App) -> bool {
 /// Whether a window the user can see is maximised on this monitor (a window only docked to the band does not count).
 pub fn is_zoomed_on(mon: MonId, cx: &App) -> bool {
     cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.zoomed)).unwrap_or(false)
+}
+
+/// The middle island is low with the bar gone too (the bar is the Dock's style, or the island is kept low), so it does not grow as the
+/// bar goes back into it.
+pub fn island_stays_low(cx: &App) -> bool {
+    cx.try_global::<ThinHost>().is_some_and(|h| h.one_bar)
 }
 
 /// Whether the initial maximised-window walk after enabling tracking is still in flight (issue 1065).
@@ -752,11 +779,42 @@ fn reevaluate_all(cx: &mut App) {
     }
 }
 
+/// The bar has moved, arrived or gone (called with every refresh of it): an island it was leading goes on by itself.
+pub(super) fn bar_moved(cx: &mut App) {
+    let Some(h) = cx.try_global::<ThinHost>() else { return };
+    let now = h.now_ms();
+    let free: Vec<(MonId, f32)> =
+        h.mons.iter().filter(|m| m.led.is_some() && !super::band_backdrop::on_its_way(m.mon, cx)).map(|m| (m.mon, m.height(now, cx))).collect();
+    if free.is_empty() {
+        return;
+    }
+    let speed = plan::animation_speed(cx.try_global::<crate::settings::Settings>());
+    for (mon, at) in free {
+        if let Some(m) = me(cx).and_then(|h| h.mon_mut(mon)) {
+            m.led = None;
+            m.grow.set_duration(transition_duration(crate::settings::animations(), true, speed));
+            m.grow.go_on_from(at, now);
+        }
+        redraw_later(mon, cx);
+    }
+}
+
+/// (a view that is being updated right now must not be updated again: after the current effects)
+fn redraw_later(mon: MonId, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(m) = host::middle_island_on(mon, cx) {
+            m.update(cx, |_, cx| cx.notify());
+        }
+    });
+}
+
 /// Works out thin or full and the band for one dock from the facts as they are now, starts the motion if the answer changed, sets the band
 /// if its rule says so (the home dock's) and asks for a look at the next deadline.
 fn reevaluate(mon: MonId, cx: &mut App) {
     let open = open_anything(cx) && host::active(cx) == mon;
     let speed = plan::animation_speed(cx.try_global::<crate::settings::Settings>());
+    let bar_on_its_way = super::band_backdrop::on_its_way(mon, cx);
+    let at = cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.height(h.now_ms(), cx)));
     let Some(h) = me(cx) else { return };
     let now = h.now_ms();
     let Some(m) = h.mon_mut(mon) else { return };
@@ -772,6 +830,15 @@ fn reevaluate(mon: MonId, cx: &mut App) {
             m.grow.leave(now);
         } else {
             m.grow.enter(now);
+        }
+        // (with the bar coming or going the island goes along with it, in one motion; the pointer's own growth is as quick as ever)
+        let was_led = m.led.take().is_some();
+        if let Some(from) = at {
+            if maximized_transition && bar_on_its_way {
+                m.led = Some(Led { from });
+            } else if was_led {
+                m.grow.go_on_from(from, now);
+            }
         }
         motion = true;
     }
@@ -794,12 +861,7 @@ fn reevaluate(mon: MonId, cx: &mut App) {
         m.waker = waker;
     }
     if motion {
-        // (a view that is being updated right now must not be updated again: after the current effects)
-        cx.defer(move |cx| {
-            if let Some(m) = host::middle_island_on(mon, cx) {
-                m.update(cx, |_, cx| cx.notify());
-            }
-        });
+        redraw_later(mon, cx);
     }
     if band.changed {
         log::info!("dock: the reserved band{} is now the {} one", if mon.is_home() { "" } else { " of a second monitor" }, if band.thin { "thin" } else { "full" });
@@ -815,7 +877,20 @@ fn reevaluate(mon: MonId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
-    use super::{ENABLED, MAXIMIZED_TRANSITION_MS, MonId, MonThin, Model, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, popup_grows_thin, should_poll, task_changed, thin_wanted, titles_wanted, transition_duration};
+    use super::{ENABLED, Led, MAXIMIZED_TRANSITION_MS, MonId, MonThin, Model, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, popup_grows_thin, should_poll, task_changed, thin_wanted, titles_wanted, transition_duration};
+
+    /// The island goes from the height it has: also when the bar turns round half way, or the pointer had grown the dock.
+    #[test]
+    fn the_island_follows_the_bar_without_a_jump() {
+        let to_full = Led { from: 0.0 };
+        assert_eq!((to_full.at(1.0, true), to_full.at(0.0, true)), (0.0, 1.0));
+        let to_thin = Led { from: 1.0 };
+        assert_eq!((to_thin.at(0.0, false), to_thin.at(1.0, false)), (1.0, 0.0));
+        let half = to_full.at(0.25, true);
+        assert_eq!(half, 0.75);
+        assert_eq!(Led { from: half }.at(0.25, false), half);
+        assert_eq!(Led { from: 1.0 }.at(1.0, true), 1.0);
+    }
 
     #[test]
     fn a_dock_kept_thin_without_a_window_does_not_show_the_bar_one() {
