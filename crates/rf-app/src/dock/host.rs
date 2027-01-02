@@ -127,6 +127,7 @@ pub struct Prefs {
     /// The three islands are drawn as one Dock: the side islands stand against the middle one ("Tek ada", issues 1864 and 3385).
     pub unified: bool,
     pub merge_left: bool,
+    pub start_divider: bool,
     /// The side islands are as tall as the middle one.
     pub side_tall: bool,
     /// When true, side islands follow `size`; when false, they use `side_size`.
@@ -219,6 +220,7 @@ impl Prefs {
             // One island merges Start/search into the main island automatically so icons share magnification;
             // Always one bar keeps its existing layout (issue 1939).
             merge_left: (s.dock_merge_left || s.dock_unified) && !(s.dock_backdrop_always && !s.dock_unified),
+            start_divider: s.dock_start_divider,
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
@@ -369,7 +371,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.low != new.low || old.one_bar() != new.one_bar(),
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
-        search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
+        search: old.search != new.search || old.start_main_only != new.start_main_only || old.start_divider != new.start_divider || old.position != new.position,
         autohide: old.autohide != new.autohide || old.shown_on != new.shown_on,
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
@@ -3914,6 +3916,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         // every monitor's left island is drawn again and tells its new width
         super::plan::set_search_mode(new.search);
         super::plan::set_start_main_only(new.start_main_only);
+        super::plan::set_start_divider(new.start_divider);
         for island in left_islands(cx) {
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
@@ -4237,6 +4240,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // (before the islands are made: their widths depend on it)
     super::plan::set_search_mode(prefs.search);
     super::plan::set_start_main_only(prefs.start_main_only);
+    super::plan::set_start_divider(prefs.start_divider);
     let (tx, mut events) = futures::channel::mpsc::unbounded::<SystemEvent>();
     let system = match DockSystem::start(move |e| {
         let _ = tx.unbounded_send(e);
@@ -4912,7 +4916,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false, start_divider: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

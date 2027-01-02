@@ -2612,6 +2612,8 @@ pub struct Settings {
     pub dock_side_tall: bool,
     /// Draw Start, search and the other leading controls in the app island (issue 1939).
     pub dock_merge_left: bool,
+    /// Draw a thin separator between the merged leading controls (Start, search, left launchers) and the app icons (off; issue 7817).
+    pub dock_start_divider: bool,
     /// When on (default), the left and right islands follow `dock_size`; when off, they use `dock_side_size` independently.
     pub dock_side_same: bool,
     /// Independent scale for the left and right islands in percent (75..=150; used when `dock_side_same` is false).
@@ -3678,6 +3680,7 @@ impl Default for Settings {
             dock_language_hint: false,
             dock_side_tall: false,
             dock_merge_left: false,
+            dock_start_divider: false,
             dock_side_same: true,
             dock_side_size: 100,
             dock_other_same: true,

@@ -100,6 +100,11 @@ pub(super) fn left_trailing_pad(merged: bool) -> f32 {
     if merged { 0.0 } else { SIDE_PAD }
 }
 
+/// Extra length at the trailing end of the merged leading row for the Start/apps separator (`dock_start_divider`, issue 7817).
+pub(super) fn left_start_divider_extra(merged: bool, on: bool) -> f32 {
+    if merged && on { merged_gap() + SEPARATOR_WIDTH } else { 0.0 }
+}
+
 /// Size, leading padding, and gap for Start / Search icon when merged into the app island (matching app icons).
 pub const MERGED_ICON: f32 = ICON_REST;
 pub const MERGED_PAD: f32 = rf_win::dock::layout::DOCK_PADDING;
@@ -110,6 +115,18 @@ pub fn merged_gap() -> f32 {
 
 /// The leading row's length in dock units, both at startup and after its content changes (issue 1939).
 pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, vertical: bool, merged: bool, temp: Option<&str>, condition: Option<&str>) -> f32 {
+    left_length_with_divider(home, search, vertical, merged, temp, condition, start_divider())
+}
+
+pub(super) fn left_length_with_divider(
+    home: bool,
+    search: rf_win::dock::monitors::Search,
+    vertical: bool,
+    merged: bool,
+    temp: Option<&str>,
+    condition: Option<&str>,
+    start_divider: bool,
+) -> f32 {
     if merged {
         let shown = shown_search(search);
         let show_logo = vertical || home || secondary_logo(shown);
@@ -127,7 +144,7 @@ pub(super) fn left_length(home: bool, search: rf_win::dock::monitors::Search, ve
         } else {
             0.0
         };
-        return MERGED_PAD + logo_part + search_part + weather_part;
+        return MERGED_PAD + logo_part + search_part + weather_part + left_start_divider_extra(true, start_divider);
     }
     let full = if vertical {
         2.0 * SIDE_PAD + LOGO
@@ -216,6 +233,17 @@ pub fn set_start_main_only(on: bool) {
 
 pub fn start_main_only() -> bool {
     START_MAIN_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// "Divider between Start and apps" (`Settings::dock_start_divider`, issue 7817), as the dock process runs it.
+static START_DIVIDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_start_divider(on: bool) {
+    START_DIVIDER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn start_divider() -> bool {
+    START_DIVIDER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether a secondary monitor's left island shows the Start button: not with "Start only on the main screen", unless the island
@@ -1440,5 +1468,22 @@ mod search_setting_tests {
         assert_eq!(icon - none, LOGO_GAP + SEARCH_BUTTON);
         assert_eq!(left_width_with(None, None, None), SIDE_PAD + LOGO + SIDE_PAD, "the logo alone");
         assert_eq!(left_width_with(Some(Search::Field), Some("12°"), None), SEARCH_LEFT + SEARCH_W + WEATHER_GAP + weather_width_lines("12°", None) + SIDE_PAD);
+    }
+
+    #[test]
+    fn start_divider_only_adds_width_when_merged_and_enabled() {
+        let extra = merged_gap() + SEPARATOR_WIDTH;
+        assert_eq!(left_start_divider_extra(true, true), extra);
+        assert_eq!(left_start_divider_extra(true, false), 0.0);
+        assert_eq!(left_start_divider_extra(false, true), 0.0);
+        assert_eq!(left_start_divider_extra(false, false), 0.0);
+
+        let merged_off = left_length_with_divider(true, Search::Field, false, true, None, None, false);
+        let merged_on = left_length_with_divider(true, Search::Field, false, true, None, None, true);
+        assert!((merged_on - merged_off - extra).abs() < 0.001);
+
+        let sep_off = left_length_with_divider(true, Search::Field, false, false, None, None, false);
+        let sep_on = left_length_with_divider(true, Search::Field, false, false, None, None, true);
+        assert_eq!(sep_on, sep_off);
     }
 }

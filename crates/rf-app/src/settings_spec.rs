@@ -394,6 +394,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_enabled", Some(Dock), Hero),
     p("dock_size", Some(Dock), Top),
     p("dock_merge_left", Some(Dock), Top),
+    p("dock_start_divider", Some(Dock), Top),
     p("dock_side_same", Some(Dock), Child),
     p("dock_side_size", Some(Dock), Child),
     p("dock_other_same", Some(Dock), Child),

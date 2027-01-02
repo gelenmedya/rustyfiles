@@ -262,7 +262,7 @@ impl LeftIsland {
         }
         if self.pins_n > 0 {
             let removed = if compact { self.leading_compact_removed(sq_icon, cx) } else { 0.0 };
-            let mut pcur = self.wanted_length(cx) - removed - pins_extra(self.pins_n) - plan::left_trailing_pad(true) + PIN_START_GAP;
+            let mut pcur = self.wanted_length(cx) - removed - pins_extra(self.pins_n) - plan::left_trailing_pad(true) - plan::left_start_divider_extra(true, plan::start_divider()) + PIN_START_GAP;
             for i in 0..self.pins_n {
                 if i > 0 {
                     pcur += PIN_GAP;
@@ -1025,7 +1025,7 @@ impl Render for LeftIsland {
         let search_center = plan::MERGED_PAD + if show_logo { slot_w + plan::merged_gap() } else { 0.0 } + slot_w / 2.0;
         let search_mag = if shown.is_some() && button { mag_at(search_center) } else { 1.0 };
         let compact_removed = if compact_thin { self.leading_compact_removed(self.shared_sq_icon, cx) } else { 0.0 };
-        let pins_base = if self.pins_n > 0 { self.wanted_length(cx) - compact_removed - pins_extra(self.pins_n) - plan::left_trailing_pad(merged) + PIN_START_GAP } else { 0.0 };
+        let pins_base = if self.pins_n > 0 { self.wanted_length(cx) - compact_removed - pins_extra(self.pins_n) - plan::left_trailing_pad(merged) - plan::left_start_divider_extra(merged, plan::start_divider()) + PIN_START_GAP } else { 0.0 };
         let logo_size = logo_base * logo_mag;
         let logo_k = k * (logo_size / plan::LOGO);
         let start_icon_path = cx.try_global::<crate::settings::Settings>().map(|s| s.dock_start_icon.clone()).unwrap_or_default();
@@ -1351,6 +1351,25 @@ impl Render for LeftIsland {
                 }))
         });
 
+        let start_divider = (merged && plan::start_divider()).then(|| {
+            let sep_len = 36.0 * self.shared_sq_icon;
+            let sep_w = rf_win::dock::layout::SEPARATOR_WIDTH;
+            let pad_along = plan::merged_gap();
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!vertical, |d| d.ml(px(pad_along * k)).w(px(sep_w * k)).h(px(merged_base * k)))
+                .when(vertical, |d| d.mt(px(pad_along * k)).h(px(sep_w * k)).w(px(merged_base * k)))
+                .child(
+                    div()
+                        .when(!vertical, |d| d.w(px(sep_w * k)).h(px(sep_len * k)))
+                        .when(vertical, |d| d.h(px(sep_w * k)).w(px(sep_len * k)))
+                        .bg(pal.separator().hsla()),
+                )
+        });
+
         // The shared row is only content. The middle window paints the one glass and handles gestures on its empty parts.
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
         let snow = (!merged && grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
@@ -1396,7 +1415,8 @@ impl Render for LeftIsland {
                 }).when(show_logo, |d| d.child(logo)).children(search).children(weather)
                 // (the launchers stand at the right end, also when the island is wider than its content)
                 .when(launchers.is_some(), |d| d.child(div().flex_1().when(!vertical, |s| s.min_w(px(PIN_START_GAP * k))).when(vertical, |s| s.min_h(px(PIN_START_GAP * k)))))
-                .children(launchers))
+                .children(launchers)
+                .children(start_divider))
             .children(hint_badge)
             .children(resize_handle)
     }

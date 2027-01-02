@@ -3556,6 +3556,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ses", "Sound"),
     ("Yukarı taşı", "Move up"),
     ("Sol adayı orta adayla birleştir", "Merge the left island into the middle island"),
+    ("Başlat ile uygulamalar arasında ayırıcı", "Divider between Start and apps"),
+    ("Sol ada orta adayla birleştirildiğinde Başlat, arama ve sol başlatıcılarla uygulama simgeleri arasına bir çizgi konur.", "Draw a line between Start, search and left launchers and the app icons when the left island is merged into the middle island."),
     ("Dock Windows'un yazı tipini kullansın", "The Dock uses Windows' own font"),
     ("Dock, dosya yöneticisi için seçilen yazı tipini izlemez. Kapalıyken ikisi aynı yazı tipini kullanır.", "The Dock doesn't follow the font chosen for the file manager. Off: both use the same font."),
     ("Başlat, arama ve diğer sol ada öğelerini uygulamaların önüne taşır. Sağ ada ayrı kalır. Başlat menüsü bu görünümde adadan büyümeden açılır. Tek çubuk tarzında etkisi yoktur.", "Put Start, search and the other left island items before the apps. The right island stays separate. Start opens without growing out of the island in this layout. This has no effect in the One bar style."),
