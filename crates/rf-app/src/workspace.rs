@@ -1256,7 +1256,6 @@ pub struct Workspace {
     /// another arrow opens that one's menu, as in Explorer (Discord, 2026-12-13).
     crumb_open: Option<(Option<PathBuf>, Entity<crate::fluent_menu::MenuView>)>,
     /// Counts the dialog's size changes: only the last one is kept (`set_picker`).
-    #[cfg(windows)]
     picker_size_gen: u64,
     /// Window width from the last frame (breadcrumb collapsing).
     viewport_w: f32,
@@ -1846,7 +1845,6 @@ pub(crate) fn browser_windows(cx: &App) -> Vec<AnyWindowHandle> {
 
 /// The folder shown in the active tab/pane of the most recently active non-picker rustyfiles window (issue 5544).
 /// Returns `None` when no main window is open or its active tab is not a filesystem folder (e.g. Home, Recycle Bin, cloud).
-#[cfg(windows)]
 pub(crate) fn active_folder(cx: &App) -> Option<PathBuf> {
     let open = cx.windows();
     let live_main = |h: &AnyWindowHandle, ws: &WeakEntity<Workspace>| -> Option<Entity<Workspace>> {
@@ -1882,7 +1880,6 @@ pub(crate) fn folder_in_front(cx: &App) -> Option<Entity<FolderView>> {
 
 /// The folders open in the tabs of rustyfiles' windows (not an Open / Save dialog's), each once, in the order of the windows and their
 /// tabs. Issue 226: the dialog offers them as tabs of its own, one click away.
-#[cfg(windows)]
 pub(crate) fn open_folders(cx: &App) -> Vec<PathBuf> {
     let open = cx.windows();
     let mut out: Vec<PathBuf> = Vec::new();
@@ -4145,7 +4142,6 @@ impl Workspace {
             open_libraries: Default::default(),
             picker: None,
             crumb_open: None,
-            #[cfg(windows)]
             picker_size_gen: 0,
             viewport_w: 1300.,
             tall_side_w: 0.,
@@ -4297,7 +4293,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(windows)]
     pub(crate) fn set_picker(&mut self, session: std::rc::Rc<crate::picker::PickSession>, window: &mut Window, cx: &mut Context<Self>) {
         let (patterns, folders_only) = (session.patterns(), session.folders_only());
         for t in &mut self.tabs {
@@ -4470,7 +4465,6 @@ impl Workspace {
     }
 
     /// Open/Save dialog: another file type chosen (1-based).
-    #[cfg(windows)]
     pub(crate) fn set_pick_filter(&mut self, ix: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pk) = self.picker.clone() else { return };
         let before = pk.patterns();

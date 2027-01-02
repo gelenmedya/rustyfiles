@@ -357,6 +357,7 @@ mod com {
                 folder_label: String::new(),
                 folder_from_app: Some(folder_from_app),
                 not_recent: st.options.0 & FOS_DONTADDTORECENT.0 != 0,
+                ..Default::default()
             }
         }
     }
@@ -1253,7 +1254,7 @@ mod com {
             let temp = std::env::temp_dir();
             let temp = temp.canonicalize().map(|p| std::path::PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(temp);
             let picked = temp.join("rf-dialog-wpf-test.mp4").to_string_lossy().into_owned();
-            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, windows: false }));
+            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, windows: false, ..Default::default() }));
             // (no owner window: the "dialog window" is then the null window, as the app's own would be)
             unsafe { dialog.Show(None).unwrap() };
             let (_, path) = got.borrow().clone().expect("OnFileOk ran and read the result");
@@ -1297,7 +1298,7 @@ mod com {
                 if let Some(o) = options {
                     dialog.SetOptions(o).unwrap();
                 }
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![paths.to_string()], filter_index: 1, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![paths.to_string()], filter_index: 1, windows: false, ..Default::default() }));
                 dialog.Show(None).unwrap();
                 item_path(&dialog.GetResult().unwrap()).unwrap()
             };
@@ -1369,7 +1370,7 @@ mod com {
                     }
                 }
                 let picked = if folder_picker { dir_s.clone() } else { dir.join("a file.txt").to_string_lossy().into_owned() };
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked], filter_index: 1, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked], filter_index: 1, windows: false, ..Default::default() }));
                 unsafe { dialog.Show(None).unwrap() };
                 assert_eq!(at_ok.borrow().as_deref(), Some(dir_s.as_str()), "folder picker: {folder_picker}");
             }
@@ -1393,7 +1394,7 @@ mod com {
             }
             for count in [1, 2] {
                 let dialog: IFileOpenDialog = Dialog::new(false).unwrap().into();
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: paths[..count].to_vec(), filter_index: 1, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: paths[..count].to_vec(), filter_index: 1, windows: false, ..Default::default() }));
                 unsafe { dialog.Show(None).unwrap() };
                 let one = unsafe { dialog.cast::<IFileDialog>().unwrap().GetResult() };
                 assert_eq!(one.is_ok(), count == 1, "picked: {count}");
@@ -1454,7 +1455,7 @@ mod com {
             let picked = std::env::temp_dir().join("export.har").to_string_lossy().into_owned();
             for (types, answered, expected) in [(&types[..0], 1, 0), (&types[..], 0, 1), (&types[..], 2, 2)] {
                 let dialog: IFileSaveDialog = Dialog::new(true).unwrap().into();
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: answered, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: answered, windows: false, ..Default::default() }));
                 unsafe {
                     if !types.is_empty() {
                         dialog.SetFileTypes(types).unwrap();
@@ -1475,7 +1476,7 @@ mod com {
                 let folder_changes = std::rc::Rc::new(std::cell::Cell::new(0));
                 let sink: IFileDialogEvents = FolderTaker { folder_changes: folder_changes.clone(), takes_folder }.into();
                 unsafe { dialog.Advise(&sink).unwrap() };
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: false, paths: Vec::new(), filter_index: 1, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: false, paths: Vec::new(), filter_index: 1, windows: false, ..Default::default() }));
                 let shown = unsafe { dialog.Show(None) };
                 assert!(shown.is_err(), "a cancel stays a cancel");
                 assert_eq!(folder_changes.get(), told, "takes a folder: {takes_folder}");

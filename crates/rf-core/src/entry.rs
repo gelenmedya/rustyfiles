@@ -383,7 +383,7 @@ fn matches_folded(patterns: &[String], name: &str) -> bool {
         return true;
     }
     with_folded(name, |s| patterns.iter().any(|p| {
-        if let Some(suffix) = p.strip_prefix('*').filter(|tail| !tail.contains(['*', '?']) && !s.starts_with('*')) {
+        if let Some(suffix) = p.strip_prefix('*').filter(|tail| !tail.contains(['*', '?', '[']) && !s.starts_with('*')) {
             return s.ends_with(suffix);
         }
         glob(p.chars(), s.chars())
@@ -401,6 +401,49 @@ pub fn matches_patterns(spec: &str, name: &str) -> bool {
     with_folded(name, |s| folded_patterns(spec).any(|p| p == "*" || p == "*.*" || glob(p.chars(), s.chars())))
 }
 
+/// Matches a bracket character class (`[abc]`, `[a-z]`, `[!0-9]`, `[^0-9]`) after the opening `[`
+/// has been consumed (Linux portal filters use bracket globs such as `*.[zZ][iI][pP]`, issue 4566).
+/// Returns `None` if there is no closing `]`, leaving `pattern` untouched so `[` is matched literally.
+fn match_char_class(pattern: &mut (impl Iterator<Item = char> + Clone), c: char) -> Option<bool> {
+    let mut scan = pattern.clone();
+    let first = scan.next()?;
+    let (negate, mut cur) = if first == '!' || first == '^' {
+        (true, scan.next()?)
+    } else {
+        (false, first)
+    };
+    let mut matched = false;
+    let mut first_in_class = true;
+    loop {
+        if cur == ']' && !first_in_class {
+            *pattern = scan;
+            return Some(if negate { !matched } else { matched });
+        }
+        first_in_class = false;
+        let next = scan.next()?;
+        if next == '-' {
+            let after_dash = scan.next()?;
+            if after_dash == ']' {
+                // Trailing '-' before ']' is a literal '-'.
+                if c == cur || c == '-' {
+                    matched = true;
+                }
+                *pattern = scan;
+                return Some(if negate { !matched } else { matched });
+            }
+            if cur <= after_dash && c >= cur && c <= after_dash {
+                matched = true;
+            }
+            cur = scan.next()?;
+        } else {
+            if c == cur {
+                matched = true;
+            }
+            cur = next;
+        }
+    }
+}
+
 /// Keep cursors after the last star so a retry needs no copy of the name or pattern.
 fn glob(mut pattern: impl Iterator<Item = char> + Clone, mut name: impl Iterator<Item = char> + Clone) -> bool {
     let mut retry = None;
@@ -409,6 +452,20 @@ fn glob(mut pattern: impl Iterator<Item = char> + Clone, mut name: impl Iterator
         match pattern.next() {
             Some(p) if p == '?' || p == c => ch = name.next(),
             Some('*') => retry = Some((pattern.clone(), name.clone())),
+            Some('[') => {
+                let hit = match match_char_class(&mut pattern, c) {
+                    Some(m) => m,
+                    None => c == '[',
+                };
+                if hit {
+                    ch = name.next();
+                } else {
+                    let Some((p, mark)) = &mut retry else { return false };
+                    pattern = p.clone();
+                    ch = mark.next();
+                    name = mark.clone();
+                }
+            }
             _ => {
                 let Some((p, mark)) = &mut retry else { return false };
                 pattern = p.clone();
@@ -886,6 +943,16 @@ mod tests {
         assert!(f.accepts(&normal));
         assert!(matches_patterns("*.txt;*.MD", "Notlar.md") && !matches_patterns("*.txt", "a.rs") && matches_patterns("*.*", "README"));
         assert!(matches_patterns("rapor-??.pdf", "RAPOR-01.pdf") && !matches_patterns("rapor-??.pdf", "rapor-1.pdf"));
+        // Linux portal browsers send bracket globs like `*.[zZ][iI][pP]` (issue 4566).
+        assert!(matches_patterns("*.[zZ][iI][pP]", "archive.zip"));
+        assert!(matches_patterns("*.[zZ][iI][pP]", "ARCHIVE.ZIP"));
+        assert!(!matches_patterns("*.[zZ][iI][pP]", "archive.tar"));
+        assert!(matches_patterns("part-[0-9].txt", "part-7.txt") && !matches_patterns("part-[0-9].txt", "part-a.txt"));
+        assert!(matches_patterns("part-[!0-9].txt", "part-a.txt") && !matches_patterns("part-[!0-9].txt", "part-7.txt"));
+        assert!(matches_patterns("a[b.txt", "a[b.txt"), "unclosed bracket matches literally");
+        let zip_filter = Filter { patterns: "*.[zZ][iI][pP]".into(), show_hidden: true, ..Default::default() };
+        assert!(zip_filter.prepare().accepts(&Entry::new("pack.zip", EntryKind::File, 0, 0, 0, 0)));
+        assert!(!zip_filter.prepare().accepts(&Entry::new("pack.txt", EntryKind::File, 0, 0, 0, 0)));
         let f = Filter { query: "rap".into(), show_hidden: true, ..Default::default() };
         assert!(f.accepts(&normal));
         assert!(!f.accepts(&hidden));

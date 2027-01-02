@@ -37,6 +37,7 @@ pub mod mpegts;
 pub mod openwith;
 pub mod pe;
 pub mod platform;
+pub mod portal;
 pub mod propcols;
 pub mod recent;
 pub mod search;

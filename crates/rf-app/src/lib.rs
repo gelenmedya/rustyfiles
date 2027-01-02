@@ -16,7 +16,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
-    glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
+    glass_watch, gpui_platform_windows, installer, seer, shell_view, shellless, snip,
     taskbar_preview, update_splash, video_thumb_helper,
 };
 
@@ -131,7 +131,6 @@ mod open_rules_page;
 mod ops;
 mod multi_rename;
 mod organizer;
-#[cfg(windows)]
 mod picker;
 mod nav_touch;
 mod ui_stall;
@@ -421,6 +420,14 @@ pub(crate) enum DialogReg {
 /// (`installer::dialogs_on_by_default`, issue 3007). An uninstall takes the registration away without it, so installing again
 /// starts with the dialogs on.
 pub(crate) fn set_file_dialogs(on: bool) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    let r = if on {
+        let exe = std::env::current_exe()?.display().to_string();
+        rf_win::dialog_reg::enable(&exe, rf_win::dialog_reg::CLASSES)
+    } else {
+        rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES)
+    };
+    #[cfg(not(target_os = "linux"))]
     let r = if on { dialog_registration(DialogReg::Enable).map(|_| ()) } else { rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES) };
     if r.is_ok() {
         mark_file_dialogs_off(!on);
@@ -1811,6 +1818,12 @@ pub fn main() {
     if cursor_blur::is_arg(args().nth(1).as_deref()) {
         std::process::exit(cursor_blur::run());
     }
+    // `--portal`: Linux xdg-desktop-portal FileChooser backend (issue 4566): lightweight D-Bus
+    // service with no GPU/window overhead while idle, spawning `--pick <socket>` on demand.
+    #[cfg(target_os = "linux")]
+    if args().nth(1).as_deref() == Some(rf_win::portal::ARG) {
+        std::process::exit(rf_win::portal::run());
+    }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
@@ -2324,8 +2337,9 @@ pub fn main() {
             }
         }
     };
-    // (the hand-over reached no one although another copy holds the mutex: this process is not the main one either)
-    let one_shot = elevated_one_shot || _instance.as_ref().is_some_and(|g| !g.is_owner());
+    // (the hand-over reached no one although another copy holds the mutex: this process is not the main one either;
+    // a multi-instance `--pick` holds no single-instance socket either, so it exits when its picker closes)
+    let one_shot = elevated_one_shot || (multi && pick.is_some()) || _instance.as_ref().is_some_and(|g| !g.is_owner());
     if one_shot && (background_start || no_window) {
         // nothing to show, and the services are the other copy's: staying would leave a process with no window and no tray icon
         log::warn!("main: the running rustyfiles does not answer; this background start ends");
@@ -2485,14 +2499,7 @@ pub fn main() {
         }
         match pick.clone() {
             // started only to answer a dialog: no main window
-            Some(pipe) => {
-                picker::begin(pipe, cx);
-                // On Linux the picker is a stub that only logs the request (issue 5411), so this
-                // process has nothing to show and ends here instead of lingering with no window.
-                // A forwarded `--pick` never reaches this site, so the running instance stays.
-                #[cfg(target_os = "linux")]
-                cx.quit();
-            }
+            Some(pipe) => picker::begin(pipe, cx),
             None if desktop_preview => {
                 let args: Vec<String> = args().skip(1).collect();
                 shell::desktop::open_preview(shell::desktop::args::parse(&args, std::env::var(shell::desktop::args::ENV_DIR).ok().as_deref()), cx)

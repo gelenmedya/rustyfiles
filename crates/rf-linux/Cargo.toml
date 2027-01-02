@@ -9,6 +9,7 @@ publish.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 rf-core.workspace = true
 rf-convert.workspace = true
+rf-dialog = { path = "../rf-dialog" }
 anyhow.workspace = true
 log.workspace = true
 dirs.workspace = true

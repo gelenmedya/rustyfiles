@@ -4,10 +4,14 @@
 //! answer back. Opening a file in that window (double click, Enter) picks it.
 
 use std::cell::{Cell, RefCell};
+#[cfg(windows)]
 use std::fs::File;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[cfg(windows)]
 use futures::StreamExt;
 use rf_ui::{Icon, tokens::icon};
 use rf_ui::input::{InputEvent, InputState};
@@ -15,6 +19,11 @@ use gpui::*;
 use rf_core::Location;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rustyfiles_dialog::proto::{Mode, Request, Response, first_ext, read_msg, write_msg};
+
+#[cfg(windows)]
+type PickStream = File;
+#[cfg(unix)]
+type PickStream = UnixStream;
 
 use crate::folder_view::FolderView;
 use crate::settings::DialogPlacement;
@@ -31,10 +40,12 @@ const MORE_TABS: usize = 12;
 pub struct PickSession {
     pub req: Request,
     /// Taken by the answer: each request is answered exactly once.
-    pipe: RefCell<Option<File>>,
+    pipe: RefCell<Option<PickStream>>,
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    /// Selected `(id, value)` for portal `choices` (Linux xdg-desktop-portal, issue 4566).
+    choices: RefCell<Vec<(String, String)>>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -46,6 +57,7 @@ pub struct PickSession {
     suggest: RefCell<Suggest>,
     /// Where the Open / Save button was last drawn, for Windows' "Snap To" (issue 148).
     pub ok_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(windows)]
     uia: Option<Rc<rf_win::picker_uia::PickerUiaHandle>>,
 }
 
@@ -72,11 +84,23 @@ impl PickSession {
         self.req.mode == Mode::Folder
     }
 
+    fn selected_choices(&self) -> Vec<(String, String)> {
+        self.choices.borrow().clone()
+    }
+
+    fn set_choice(&self, id: &str, value: String) {
+        let mut choices = self.choices.borrow_mut();
+        if let Some((_, v)) = choices.iter_mut().find(|(k, _)| k == id) {
+            *v = value;
+        }
+    }
+
     /// Written right here, before the window closes: when rustyfiles was started only for this
     /// dialog it quits with its last window, and an answer left to another thread could be lost.
     /// The app is already waiting to read, so the write doesn't block.
     fn answer(&self, resp: Response) {
         if let Some(mut f) = self.pipe.borrow_mut().take() {
+            #[cfg(windows)]
             if self.req.owner != 0 {
                 let (top, taken) = rf_win::window::hand_foreground(self.req.owner);
                 dialog_log(&format!("app picker: the foreground goes back to {top:#x} (owner {:#x}), taken: {taken}", self.req.owner));
@@ -86,6 +110,7 @@ impl PickSession {
                 // the app that asked is gone (crashed, ended): it disabled its window for the
                 // dialog and can no longer enable it again; left so, that window ignored every
                 // click (a Chrome window whose print to PDF ended mid-way)
+                #[cfg(windows)]
                 if self.req.owner != 0 {
                     rf_win::window::enable(self.req.owner);
                 }
@@ -98,7 +123,7 @@ impl Drop for PickSession {
     /// Whatever closed the window, the app must not wait forever: an unanswered request is
     /// cancelled.
     fn drop(&mut self) {
-        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.filter_ix.get(), windows: false });
+        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.filter_ix.get(), windows: false, choices: Vec::new() });
     }
 }
 
@@ -106,6 +131,18 @@ impl Drop for PickSession {
 /// Anything else is not opened (a private security report: `--pick \\host\share\x` opened a file on another PC, sending it this user's
 /// credentials, and any local path could be opened).
 fn is_pick_pipe(pipe: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return rf_win::portal::is_pick_socket(pipe);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        is_windows_pick_pipe(pipe)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_pick_pipe(pipe: &str) -> bool {
     const PREFIX: &str = r"\\.\pipe\rustyfiles-pick-";
     // A multi-byte character across byte 25 is rejected instead of panicking on the slice (issue 9028).
     let Some((prefix, rest)) = pipe.split_at_checked(PREFIX.len()) else { return false };
@@ -113,6 +150,17 @@ fn is_pick_pipe(pipe: &str) -> bool {
         && pipe.len() < 200
         && prefix.eq_ignore_ascii_case(PREFIX)
         && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn open_pick_stream(pipe: &str) -> std::io::Result<PickStream> {
+    #[cfg(windows)]
+    {
+        std::fs::OpenOptions::new().read(true).write(true).open(pipe)
+    }
+    #[cfg(unix)]
+    {
+        UnixStream::connect(pipe)
+    }
 }
 
 /// `--pick <pipe>` (or the same message from a second launch): read the request, open the window.
@@ -125,7 +173,7 @@ pub fn begin(pipe: String, cx: &mut App) {
         return;
     }
     let task = cx.background_spawn(async move {
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe)?;
+        let mut f = open_pick_stream(&pipe)?;
         let req: Request = read_msg(&mut f)?;
         Ok::<_, std::io::Error>((f, req))
     });
@@ -200,6 +248,7 @@ pub(crate) fn mirror_windows_apps(apps: Vec<String>, off: Vec<String>) {
     });
 }
 
+#[cfg(windows)]
 /// "Use Windows' dialog for this app" (issue 371): the app is remembered, and this dialog is handed to Windows' own at once, set
 /// up as the app asked.
 fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -215,13 +264,14 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             }
         });
     }
-    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
+    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true, choices: Vec::new() });
     Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
 
 /// The button for it, beside the pin; only when the dialog named its app.
+#[cfg(windows)]
 fn windows_dialog_button(s: &PickSession, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     use rf_ui::IconName as L;
     if app_key(&s.req).is_empty() {
@@ -247,6 +297,11 @@ fn windows_dialog_button(s: &PickSession, p: &Palette, cx: &mut Context<Workspac
             .on_click(cx.listener(|ws, _, window, cx| use_windows_dialog(ws, window, cx)))
             .into_any_element(),
     )
+}
+
+#[cfg(not(windows))]
+fn windows_dialog_button(_s: &PickSession, _p: &Palette, _cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    None
 }
 
 /// The app's key in `Settings::dialog_folders`: its program name in lower case (empty when the dialog did not say).
@@ -301,8 +356,11 @@ fn start_pin(ws: &Workspace, s: &PickSession, p: &Palette, cx: &mut Context<Work
     )
 }
 
-fn mode_title(mode: Mode) -> &'static str {
-    match mode {
+fn mode_title(req: &Request) -> &'static str {
+    if !req.save_files.is_empty() {
+        return t!("Farklı kaydet");
+    }
+    match req.mode {
         Mode::Open => t!("Aç"),
         Mode::Save => t!("Farklı kaydet"),
         Mode::Folder => t!("Klasör seç"),
@@ -311,7 +369,13 @@ fn mode_title(mode: Mode) -> &'static str {
 
 fn ok_label(req: &Request) -> SharedString {
     if !req.ok_label.trim().is_empty() {
+        #[cfg(target_os = "linux")]
+        return req.ok_label.replace(['&', '_'], "").into();
+        #[cfg(not(target_os = "linux"))]
         return req.ok_label.replace('&', "").into();
+    }
+    if !req.save_files.is_empty() {
+        return t!("Kaydet").into();
     }
     match req.mode {
         // (not "Open": the button picks the file for the app, and Open in the right-click menu opens it in its program, issue 1267)
@@ -387,6 +451,7 @@ fn left_bounds(at: Point<Pixels>, area: Bounds<Pixels>, want: Size<Pixels>) -> B
     Bounds::new(point(at.x.min(last.x).max(area.origin.x), at.y.min(last.y).max(area.origin.y)), sz)
 }
 
+#[cfg(windows)]
 /// An empty layer over a part of the picker that tells the UI Automation provider where the part was drawn, in the window's client
 /// pixels, so a screen reader outlines the real name box and buttons instead of an estimate (PR 877). Nothing without a provider.
 fn uia_place(s: &PickSession, part: rf_win::picker_uia::PickerPart) -> impl IntoElement {
@@ -407,6 +472,19 @@ fn uia_place(s: &PickSession, part: rf_win::picker_uia::PickerPart) -> impl Into
     .size_full()
 }
 
+#[cfg(not(windows))]
+#[derive(Clone, Copy)]
+enum PickerPart {
+    Name,
+    Accept,
+    Cancel,
+}
+
+#[cfg(not(windows))]
+fn uia_place(_s: &PickSession, _part: PickerPart) -> impl IntoElement {
+    div()
+}
+
 /// What pasted text puts into the file name box: its first line that says something, without the quotes "Copy as path" puts
 /// around a path. Pure.
 pub(crate) fn name_from_pasted(text: &str) -> String {
@@ -421,6 +499,7 @@ pub(crate) fn pasted_text(ws: &mut Workspace, text: &str, window: &mut Window, c
     if name.is_empty() {
         return;
     }
+    #[cfg(windows)]
     if let Some(u) = &s.uia {
         u.set_name(&name);
     }
@@ -463,37 +542,37 @@ mod size_tests {
 
     #[test]
     fn only_a_dialogs_pipe_is_opened() {
-        assert!(super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-1234-0-0123456789abcdef0123456789abcdef"));
-        assert!(!super::is_pick_pipe(r"\\host\share\x"));
-        assert!(!super::is_pick_pipe(r"C:\Users\me\secret.txt"));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-..\x"));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\other"));
+        assert!(super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick-1234-0-0123456789abcdef0123456789abcdef"));
+        assert!(!super::is_windows_pick_pipe(r"\\host\share\x"));
+        assert!(!super::is_windows_pick_pipe(r"C:\Users\me\secret.txt"));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick-..\x"));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\other"));
     }
 
     /// Issue 9028: a multi-byte UTF-8 character across byte 25 is rejected instead of panicking.
     #[test]
     fn a_multibyte_character_at_the_pipe_prefix_boundary_is_rejected() {
-        assert!(!super::is_pick_pipe(concat!(r"\\.\pipe\rustyfiles-pick", "é")));
-        assert!(!super::is_pick_pipe(&"é".repeat(15)));
-        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(23))));
-        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(24))));
-        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(22))));
-        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(24))));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-é"));
+        assert!(!super::is_windows_pick_pipe(concat!(r"\\.\pipe\rustyfiles-pick", "é")));
+        assert!(!super::is_windows_pick_pipe(&"é".repeat(15)));
+        assert!(!super::is_windows_pick_pipe(&format!("{}€", "a".repeat(23))));
+        assert!(!super::is_windows_pick_pipe(&format!("{}€", "a".repeat(24))));
+        assert!(!super::is_windows_pick_pipe(&format!("{}😀", "a".repeat(22))));
+        assert!(!super::is_windows_pick_pipe(&format!("{}😀", "a".repeat(24))));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick-é"));
     }
 
     #[test]
     fn the_pipe_check_handles_case_lengths_and_other_prefixes() {
-        assert!(super::is_pick_pipe(r"\\.\PIPE\RUSTYFILES-PICK-1234-0-abcd"));
-        assert!(super::is_pick_pipe(r"\\.\Pipe\RustyFiles-Pick-A-9"));
-        assert!(super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-a"));
-        assert!(super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(174))));
-        assert!(!super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(175))));
-        assert!(!super::is_pick_pipe(""));
-        assert!(!super::is_pick_pipe("é"));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick"));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-"));
-        assert!(!super::is_pick_pipe(r"\\.\pipe\other-long-pipe-name-1234"));
+        assert!(super::is_windows_pick_pipe(r"\\.\PIPE\RUSTYFILES-PICK-1234-0-abcd"));
+        assert!(super::is_windows_pick_pipe(r"\\.\Pipe\RustyFiles-Pick-A-9"));
+        assert!(super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick-a"));
+        assert!(super::is_windows_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(174))));
+        assert!(!super::is_windows_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(175))));
+        assert!(!super::is_windows_pick_pipe(""));
+        assert!(!super::is_windows_pick_pipe("é"));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick"));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\rustyfiles-pick-"));
+        assert!(!super::is_windows_pick_pipe(r"\\.\pipe\other-long-pipe-name-1234"));
     }
 
     // (not `super::*`: GPUI's own `test` attribute would come with it)
@@ -676,10 +755,50 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool {
+#[cfg(target_os = "linux")]
+fn parse_x11_parent(parent_window: &str) -> Option<u32> {
+    let raw = parent_window.strip_prefix("x11:")?.trim();
+    if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok().filter(|&id| id != 0)
+    } else {
+        raw.parse::<u32>().ok().filter(|&id| id != 0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_parent(window: &Window, parent_window: &str) {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    let Some(parent_xid) = parse_x11_parent(parent_window) else { return };
+    let Ok(win) = HasWindowHandle::window_handle(window) else { return };
+    let Ok(disp) = HasDisplayHandle::display_handle(window) else { return };
+    if let (RawWindowHandle::Xcb(wh), RawDisplayHandle::Xcb(dh)) = (win.as_raw(), disp.as_raw())
+        && let Some(conn) = dh.connection
+    {
+        rf_win::window::set_x11_transient_for(conn.as_ptr(), wh.window.get(), parent_xid);
+    }
+}
+
+fn initial_choices(req: &Request) -> Vec<(String, String)> {
+    req.choices
+        .iter()
+        .map(|c| {
+            let val = if !c.initial.is_empty() {
+                c.initial.clone()
+            } else if let Some((first_id, _)) = c.options.first() {
+                first_id.clone()
+            } else {
+                "false".to_string()
+            };
+            (c.id.clone(), val)
+        })
+        .collect()
+}
+
+fn open_window(pipe: PickStream, req: Request, start: Location, cx: &mut App) -> bool {
+    #[cfg(windows)]
     crate::preview_trace::process_facts("picker: window requested");
     let title = {
-        let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { req.title.clone() };
+        let base = if req.title.trim().is_empty() { mode_title(&req).to_string() } else { req.title.clone() };
         if req.app.is_empty() { base } else { format!("{base} — {}", req.app.trim_end_matches(".exe")) }
     };
     let owner = req.owner;
@@ -700,6 +819,8 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
         display_id: display,
         window_min_size: Some(size(px(640.), px(400.))),
         window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
+        #[cfg(target_os = "linux")]
+        app_id: Some(crate::installer::window_app_id().into()),
         ..rf_ui::title_bar::window_options()
     };
     // the folders open in rustyfiles' own windows come along as tabs (issue 226), after the one the dialog starts in, unless that is
@@ -711,30 +832,44 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
         .filter(|p| start_path.as_ref().is_none_or(|s| !s.as_os_str().eq_ignore_ascii_case(p.as_os_str())))
         .take(MORE_TABS)
         .collect();
+    #[cfg(unix)]
+    let cancel_watch = pipe.try_clone().ok();
     let pipe = RefCell::new(Some(pipe));
+    #[cfg(windows)]
     let shown_hwnd = Rc::new(Cell::new(0isize));
+    #[cfg(windows)]
     let sh = shown_hwnd.clone();
     let opened = rf_ui::root::open(options, cx, move |window, cx| {
         window.set_window_title(&title);
-        let hwnd = crate::look::window::hwnd_of(window);
-        sh.set(hwnd);
-        if owner != 0 {
-            // stays above the app that asked, like its own dialog would
-            rf_win::window::set_owner(hwnd, owner);
-        }
-        if owner != 0 && rf_win::window::owner_chain_topmost(owner) {
-            // the app's window is "always on top" (Prism's Download File dialog): a normal window, however far forward, stays under
-            // it. Windows' own dialog would be topmost with its owner, so ours is too (it goes away with the picker).
-            let _ = rf_win::window::set_topmost(hwnd, true);
-            dialog_log("app picker: owner is always on top, picker made topmost");
-        }
-        rf_win::window::bring_to_front(hwnd);
-        if owner != 0 {
-            // setting the owner did not move us above it (see raise_above_owner)
-            dialog_log(&format!("app picker: shown, above its owner: {:?}", rf_win::window::is_above(hwnd, owner)));
-            raise_off_thread(hwnd);
+        #[cfg(windows)]
+        let hwnd = {
+            let hwnd = crate::look::window::hwnd_of(window);
+            sh.set(hwnd);
+            if owner != 0 {
+                // stays above the app that asked, like its own dialog would
+                rf_win::window::set_owner(hwnd, owner);
+            }
+            if owner != 0 && rf_win::window::owner_chain_topmost(owner) {
+                // the app's window is "always on top" (Prism's Download File dialog): a normal window, however far forward, stays under
+                // it. Windows' own dialog would be topmost with its owner, so ours is too (it goes away with the picker).
+                let _ = rf_win::window::set_topmost(hwnd, true);
+                dialog_log("app picker: owner is always on top, picker made topmost");
+            }
+            rf_win::window::bring_to_front(hwnd);
+            if owner != 0 {
+                // setting the owner did not move us above it (see raise_above_owner)
+                dialog_log(&format!("app picker: shown, above its owner: {:?}", rf_win::window::is_above(hwnd, owner)));
+                raise_off_thread(hwnd);
+            }
+            hwnd
+        };
+        #[cfg(target_os = "linux")]
+        {
+            apply_linux_parent(window, &req.parent_window);
+            window.activate_window();
         }
         let pipe = pipe.borrow_mut().take();
+        #[cfg(windows)]
         let uia_title = title.clone();
         cx.new(|cx| {
             let mut ws = Workspace::new(crate::workspace::WindowStart::At(start), None, window, cx);
@@ -744,48 +879,58 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
             // (the box's own words, shown while it is empty: the strip has no label beside it any more)
             let edit_label = if req.mode == Mode::Folder { t!("Klasör:") } else { t!("Dosya adı:") };
             let hint = edit_label.trim_end_matches(':').to_string();
-            let ok_text = ok_label(&req).to_string();
-            let (uia_tx, mut uia_rx) = futures::channel::mpsc::unbounded();
-            let uia = rf_win::picker_uia::attach(
-                hwnd,
-                rf_win::picker_uia::PickerUiaConfig {
-                    title: uia_title,
-                    edit_label: edit_label.to_string(),
-                    ok_label: ok_text,
-                    cancel_label: t!("İptal").to_string(),
-                    initial_name: req.file_name.clone(),
-                },
-                move |cmd| {
-                    let _ = uia_tx.unbounded_send(cmd);
-                },
-            )
-            .map(Rc::new);
+            #[cfg(windows)]
+            let (uia, mut uia_rx) = {
+                let ok_text = ok_label(&req).to_string();
+                let (uia_tx, uia_rx) = futures::channel::mpsc::unbounded();
+                let uia = rf_win::picker_uia::attach(
+                    hwnd,
+                    rf_win::picker_uia::PickerUiaConfig {
+                        title: uia_title,
+                        edit_label: edit_label.to_string(),
+                        ok_label: ok_text,
+                        cancel_label: t!("İptal").to_string(),
+                        initial_name: req.file_name.clone(),
+                    },
+                    move |cmd| {
+                        let _ = uia_tx.unbounded_send(cmd);
+                    },
+                )
+                .map(Rc::new);
+                (uia, uia_rx)
+            };
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
+            let choices = RefCell::new(initial_choices(&req));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
+                choices,
                 last_selection: RefCell::new(Vec::new()),
                 touched: Cell::new(false),
                 _sub: RefCell::new(None),
                 suggest: RefCell::default(),
                 ok_at: Rc::new(Cell::new(None)),
+                #[cfg(windows)]
                 uia: uia.clone(),
             });
             let sub = cx.subscribe_in(&name, window, |ws: &mut Workspace, input, ev: &InputEvent, window, cx| {
                 match ev {
                     InputEvent::PressEnter { .. } => accept(ws, window, cx),
                     InputEvent::Change => {
+                        #[cfg(windows)]
                         if let Some(u) = ws.picker().and_then(|s| s.uia.clone()) {
                             u.set_name(&input.read(cx).value());
                         }
+                        let _ = input;
                         suggest(ws, cx);
                     }
                     _ => {}
                 }
             });
             *session._sub.borrow_mut() = Some(sub);
+            #[cfg(windows)]
             if uia.is_some() {
                 let ws_weak = cx.entity().downgrade();
                 window
@@ -862,10 +1007,44 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
             return false;
         }
     };
+    // On Linux, watch the portal Unix socket so `org.freedesktop.impl.portal.Request.Close` closes
+    // the picker window immediately without leaving an orphaned dialog (issue 4566).
+    #[cfg(unix)]
+    if let Some(mut watch_stream) = cancel_watch {
+        let (handle, workspace) = picker.clone();
+        let closed = cx.background_spawn(async move {
+            use std::io::Read;
+            let mut b = [0u8; 1];
+            loop {
+                match watch_stream.read(&mut b) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        cx.spawn(async move |cx| {
+            closed.await;
+            let _ = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |ws, _| {
+                    // The portal already closed its end (Request.Close): drop the socket silently so cancel does not log BrokenPipe.
+                    if let Some(s) = ws.picker() {
+                        s.pipe.borrow_mut().take();
+                    }
+                    cancel(ws, window);
+                })
+            });
+        })
+        .detach();
+    }
+    #[cfg(not(windows))]
+    let _ = &picker;
     // The app that asked can go away while its dialog is up (it crashed, or was ended): its window goes with it, and the dialog
     // stayed on the screen with nobody left to answer (seen on 2026-12-04, with a test program closed under its Open dialog: two
     // such windows were still there minutes later). Windows closes a dialog with its owner; ours belongs to another process, so
     // it looks for the owner itself and leaves with it.
+    #[cfg(windows)]
     if owner != 0 {
         let shown = shown_hwnd.clone();
         cx.spawn(async move |cx| {
@@ -887,6 +1066,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
     }
     // Asked from a background process (Chrome's file dialog helper), Windows may refuse the
     // switch while the window is still being shown: try again once it is on screen.
+    #[cfg(windows)]
     cx.spawn(async move |cx| {
         let mut waited = 0;
         let mut retries = 0;
@@ -950,6 +1130,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) -> bool 
     true
 }
 
+#[cfg(any(windows, test))]
 /// Whether the picker's startup retry loop should keep pulling the dialog back to the front.
 /// Stops once the picker itself or another window of our own process (such as a newly opened
 /// RustyFiles window from "Open in New Window", issue 658) already holds the foreground.
@@ -971,6 +1152,7 @@ mod front_retry_tests {
     }
 }
 
+#[cfg(windows)]
 /// Raises the picker above its owner on a short-lived thread: the owner moves with it, and a
 /// hung owner would block the caller (measured: 7.7 s), here the whole file manager.
 fn raise_off_thread(hwnd: isize) {
@@ -1239,7 +1421,13 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
                 st.dialog_last_folders.insert(key, dir.display().to_string());
             });
         }
-        s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response {
+            ok: true,
+            paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            filter_index: s.filter_ix.get(),
+            windows: false,
+            choices: s.selected_choices(),
+        });
     }
     Workspace::hide_window(window);
     Workspace::release_preview_host(window);
@@ -1271,7 +1459,7 @@ pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
 /// The window is closing anyway (X, Alt+F4): just tell the app.
 pub(crate) fn answer_cancel(ws: &mut Workspace) {
     if let Some(s) = ws.picker() {
-        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: false, choices: Vec::new() });
     }
 }
 
@@ -1300,9 +1488,25 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
 }
 
 /// OK button / Enter in the name box.
-/// Whether every part of `target` after its drive or share is a name Windows allows: none of `: * ? " < > |`, and not ending in a dot
-/// or a space (File Explorer's and Windows' own dialog's rule).
+/// Whether every part of `target` after its drive or share is a name the OS allows: on Windows none
+/// of `: * ? " < > |` and not ending in a dot or a space (File Explorer's rule); on Unix only NUL is
+/// forbidden in a path component.
 fn valid_save_target(target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        valid_windows_save_target(target)
+    }
+    #[cfg(not(windows))]
+    {
+        target.components().all(|c| match c {
+            std::path::Component::Normal(n) => !n.to_string_lossy().contains('\0'),
+            _ => true,
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+fn valid_windows_save_target(target: &Path) -> bool {
     target.components().all(|c| match c {
         std::path::Component::Normal(n) => {
             let n = n.to_string_lossy();
@@ -1383,6 +1587,30 @@ fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let sel = selection(ws, cx);
     match s.req.mode {
         Mode::Folder => {
+            if !s.req.save_files.is_empty() {
+                let chosen = match sel.as_slice() {
+                    [(p, true)] => Some(p.clone()),
+                    _ => resolve(dir.as_deref(), &text).filter(|p| !text.is_empty() && p.is_dir()).or(dir),
+                };
+                match chosen {
+                    Some(dest_dir) => {
+                        let targets: Vec<PathBuf> = s.req.save_files.iter().map(|f| dest_dir.join(f)).collect();
+                        if s.req.overwrite_prompt && targets.iter().any(|t| t.exists()) {
+                            confirm_overwrite_many(targets, window, cx);
+                            return;
+                        }
+                        finish(ws, targets, window, cx);
+                    }
+                    None => tell(t!("Bir klasöre girin ya da bir klasör seçin."), window, cx),
+                }
+                return;
+            }
+            if s.req.multi {
+                let folders: Vec<PathBuf> = sel.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+                if folders.len() > 1 {
+                    return finish(ws, folders, window, cx);
+                }
+            }
             let chosen = match sel.as_slice() {
                 [(p, true)] => Some(p.clone()),
                 _ => resolve(dir.as_deref(), &text).filter(|p| !text.is_empty() && p.is_dir()).or(dir),
@@ -1527,6 +1755,36 @@ fn confirm_overwrite(target: PathBuf, window: &mut Window, cx: &mut Context<Work
     );
 }
 
+fn confirm_overwrite_many(targets: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
+    let existing: Vec<String> = targets
+        .iter()
+        .filter(|t| t.exists())
+        .filter_map(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let headline = match existing.as_slice() {
+        [one] => format!("{one} {}", t!("zaten var.")),
+        many => format!("{} {}", many.join(", "), t!("zaten var.")),
+    };
+    let ws_handle = cx.entity().downgrade();
+    crate::prompt::show(
+        headline,
+        Some(t!("Değiştirmek istiyor musunuz?").to_string()),
+        None,
+        vec![
+            crate::prompt::Button::new(t!("Değiştir"), crate::prompt::Kind::Primary, move |_, window, cx| {
+                if let Some(ws) = ws_handle.upgrade() {
+                    let paths = targets.clone();
+                    ws.update(cx, |ws, cx| finish(ws, paths, window, cx));
+                }
+                Ok(())
+            }),
+            crate::prompt::Button::cancel(),
+        ],
+        window,
+        cx,
+    );
+}
+
 fn tell(msg: &str, window: &mut Window, cx: &mut App) {
     crate::prompt::show(msg.to_string(), None, None, vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))], window, cx);
 }
@@ -1609,6 +1867,14 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
     use rf_ui::IconName as L;
     let icon = if s.req.mode == Mode::Folder { L::Folder } else { L::File };
     let prefix = div().pl_1().pr_1().text_color(p.text_secondary).child(Icon::new(icon).size(px(15.)));
+    #[cfg(windows)]
+    let (part_name, part_accept, part_cancel) = (
+        rf_win::picker_uia::PickerPart::Name,
+        rf_win::picker_uia::PickerPart::Accept,
+        rf_win::picker_uia::PickerPart::Cancel,
+    );
+    #[cfg(not(windows))]
+    let (part_name, part_accept, part_cancel) = (PickerPart::Name, PickerPart::Accept, PickerPart::Cancel);
     let name_row = h_flex()
         .w_full()
         .h(px(36.))
@@ -1624,8 +1890,92 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
         ))
         .relative()
         .key_context(crate::actions::PICK_NAME_CTX)
-        .child(uia_place(s, rf_win::picker_uia::PickerPart::Name))
+        .child(uia_place(s, part_name))
         .children(suggestions(s, p));
+    let choices_row = (!s.req.choices.is_empty()).then(|| {
+        let current_values = s.choices.borrow().clone();
+        let items = s.req.choices.iter().enumerate().map(|(i, choice)| {
+            let cur_val = current_values
+                .iter()
+                .find(|(k, _)| k == &choice.id)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            if choice.options.is_empty() {
+                let checked = cur_val.eq_ignore_ascii_case("true");
+                let id = choice.id.clone();
+                let s_ref = Rc::clone(s);
+                let label: SharedString = choice.label.clone().into();
+                rf_ui::a11y::toggle_button(div().id(("pick-choice-chk", i)), label.clone(), checked)
+                    .h(px(32.))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(if checked { p.accent } else { p.border })
+                    .bg(p.card_bg)
+                    .hover(|d| d.bg(p.hover))
+                    .cursor_pointer()
+                    .text_sm()
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if checked { p.accent } else { p.border })
+                            .when(checked, |d| d.bg(p.accent).text_color(p.accent_text))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(checked, |d| d.child(Icon::new(L::Check).size(px(11.)))),
+                    )
+                    .child(label)
+                    .on_click(move |_, window, _| {
+                        s_ref.set_choice(&id, if checked { "false" } else { "true" }.to_string());
+                        window.refresh();
+                    })
+                    .into_any_element()
+            } else {
+                let cur_label: SharedString = choice
+                    .options
+                    .iter()
+                    .find(|(oid, _)| oid == &cur_val)
+                    .map(|(_, ol)| ol.clone())
+                    .unwrap_or_else(|| cur_val.clone())
+                    .into();
+                let opts = choice.options.clone();
+                let id = choice.id.clone();
+                let s_ref = Rc::clone(s);
+                let box_id: SharedString = format!("pick-choice-{i}").into();
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().text_color(p.text_secondary).child(choice.label.clone()))
+                    .child(div().min_w(px(140.)).child(crate::select_box::select_box_fill(
+                        box_id,
+                        p,
+                        cur_label,
+                        32.,
+                        move |_| {
+                            opts.iter()
+                                .map(|(oid, olabel)| {
+                                    let oid_c = oid.clone();
+                                    let id_c = id.clone();
+                                    let s_c = Rc::clone(&s_ref);
+                                    crate::select_box::Choice::new(olabel.clone(), *oid == cur_val, move |window, _| {
+                                        s_c.set_choice(&id_c, oid_c.clone());
+                                        window.refresh();
+                                    })
+                                })
+                                .collect()
+                        },
+                    )))
+                    .into_any_element()
+            }
+        });
+        h_flex().w_full().flex_wrap().gap_3().items_center().children(items)
+    });
     let quick_jump_btn = rf_ui::a11y::button(div().id("pick-quick-jump"), t!("Quick jump (Ctrl+G)"))
         .size(px(36.))
         .flex()
@@ -1656,13 +2006,13 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
             button("pick-ok", ok, true)
                 .relative()
                 .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                .child(uia_place(s, rf_win::picker_uia::PickerPart::Accept))
+                .child(uia_place(s, part_accept))
                 .on_click(cx.listener(|ws, _, window, cx| accept(ws, window, cx)))
         })
         .child(
             button("pick-cancel", t!("İptal").into(), false)
                 .relative()
-                .child(uia_place(s, rf_win::picker_uia::PickerPart::Cancel))
+                .child(uia_place(s, part_cancel))
                 .on_click(cx.listener(|ws, _, window, _| cancel(ws, window))),
         );
     v_flex()
@@ -1676,6 +2026,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
         // over glass this strip (name field, file type, buttons) has a wash of its own, as the window's layers are thin there
         .bg(p.bar_bg)
         .child(name_row)
+        .children(choices_row)
         .child(action_row)
         .into_any_element()
 }
@@ -1683,7 +2034,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's `test` macro would shadow the built-in one
-    use super::{SUGGESTED, adds_type_ext, folder_choice, name_after_folder, names_text, parse_names, renamed_for_type, resolve, save_ext, suggested, typed_shortcut, valid_save_target};
+    use super::{SUGGESTED, adds_type_ext, folder_choice, name_after_folder, names_text, parse_names, renamed_for_type, resolve, save_ext, suggested, typed_shortcut, valid_windows_save_target};
 
     /// A name typed into the file name box may be a shortcut's (a folder of shortcuts to get around with, as in Windows' own
     /// dialog): "Projects" names "Projects.lnk" when there is one, and "Projects.lnk" itself; a path too.
@@ -1718,11 +2069,11 @@ mod tests {
     #[test]
     fn a_save_name_with_a_character_windows_refuses_is_not_taken() {
         use std::path::Path;
-        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\Paper title: subtitle.pdf")));
-        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\a?.pdf")));
-        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\rapor.")));
-        assert!(valid_save_target(Path::new(r"C:\Users\me\Downloads\Paper title - subtitle.pdf")));
-        assert!(valid_save_target(Path::new(r"\\server\share\a b.pdf")));
+        assert!(!valid_windows_save_target(Path::new(r"C:\Users\me\Downloads\Paper title: subtitle.pdf")));
+        assert!(!valid_windows_save_target(Path::new(r"C:\Users\me\Downloads\a?.pdf")));
+        assert!(!valid_windows_save_target(Path::new(r"C:\Users\me\Downloads\rapor.")));
+        assert!(valid_windows_save_target(Path::new(r"C:\Users\me\Downloads\Paper title - subtitle.pdf")));
+        assert!(valid_windows_save_target(Path::new(r"\\server\share\a b.pdf")));
     }
 
     /// Issue 2567: a last part that is no file type is part of the name, and the type's extension goes after it.
@@ -1837,6 +2188,7 @@ mod tests {
     }
 }
 
+#[cfg(windows)]
 /// Appends a line to `%LOCALAPPDATA%/rustyfiles/dialog.log` (where the dialog DLL logs).
 fn dialog_log(line: &str) {
     use std::io::Write;

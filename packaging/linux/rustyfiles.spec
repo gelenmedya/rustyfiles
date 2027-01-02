@@ -12,6 +12,8 @@ Source2:        rustyfiles.desktop
 Source3:        rustyfiles.png
 Source4:        rustyfiles.svg
 Source5:        copyright
+Source6:        rustyfiles.portal
+Source7:        org.freedesktop.impl.portal.desktop.rustyfiles.service
 
 # The binaries are built beforehand for the machine that runs rpmbuild, so the package takes its architecture (issue 3943)
 ExclusiveArch:  x86_64 aarch64
@@ -41,6 +43,10 @@ install -d %{buildroot}%{_bindir}
 install -m 0755 %{SOURCE0} %{buildroot}%{_bindir}/rustyfiles
 install -d %{buildroot}%{_datadir}/applications
 install -m 0644 %{SOURCE2} %{buildroot}%{_datadir}/applications/rustyfiles.desktop
+install -d %{buildroot}%{_datadir}/xdg-desktop-portal/portals
+install -m 0644 %{SOURCE6} %{buildroot}%{_datadir}/xdg-desktop-portal/portals/rustyfiles.portal
+install -d %{buildroot}%{_datadir}/dbus-1/services
+install -m 0644 %{SOURCE7} %{buildroot}%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.rustyfiles.service
 install -d %{buildroot}%{_datadir}/icons/hicolor/256x256/apps
 install -m 0644 %{SOURCE3} %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/rustyfiles.png
 install -d %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
@@ -51,6 +57,8 @@ install -m 0644 %{SOURCE5} %{buildroot}%{_datadir}/doc/rustyfiles/copyright
 %files
 %{_bindir}/rustyfiles
 %{_datadir}/applications/rustyfiles.desktop
+%{_datadir}/xdg-desktop-portal/portals/rustyfiles.portal
+%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.rustyfiles.service
 %{_datadir}/icons/hicolor/256x256/apps/rustyfiles.png
 %{_datadir}/icons/hicolor/scalable/apps/rustyfiles.svg
 %{_datadir}/doc/rustyfiles/copyright

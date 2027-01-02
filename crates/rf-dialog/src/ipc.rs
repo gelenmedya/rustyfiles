@@ -253,7 +253,7 @@ mod tests {
             })
             .expect("the pipe takes the picker");
         let _: Request = crate::proto::read_msg(&mut f).unwrap();
-        crate::proto::write_msg(&mut f, &Response { ok: true, paths: vec![r"C:\a.txt".into()], filter_index: 1, windows: false }).unwrap();
+        crate::proto::write_msg(&mut f, &Response { ok: true, paths: vec![r"C:\a.txt".into()], filter_index: 1, windows: false, ..Default::default() }).unwrap();
         f.flush().unwrap();
     }
 

@@ -348,52 +348,6 @@ pub mod glass_watch {
     }
 }
 
-pub mod picker {
-    use std::cell::Cell;
-    use std::path::PathBuf;
-    use std::rc::Rc;
-    use rf_ui::input::InputState;
-    use gpui::*;
-    use rustyfiles_dialog::proto::{Mode, Request};
-    use crate::folder_view::FolderView;
-    use crate::theme::Palette;
-    use crate::workspace::Workspace;
-
-    pub const PICK_PREFIX: &str = "\u{1}pick:";
-
-    pub struct PickSession {
-        pub req: Request,
-        pub name: Entity<InputState>,
-        pub filter_ix: Cell<u32>,
-        pub touched: Cell<bool>,
-        pub ok_at: Rc<Cell<Option<Bounds<Pixels>>>>,
-    }
-    impl PickSession {
-        pub fn patterns(&self) -> String { String::new() }
-        pub fn folders_only(&self) -> bool { self.req.mode == Mode::Folder }
-    }
-
-    // The picker does not run on Linux yet, so the request is only logged: a forwarded `--pick` must
-    // never quit the instance that is already running (issue 5411). A lone `--pick` process ends at
-    // its start-up site instead, where there is no window to keep.
-    pub fn begin(pipe: String, _cx: &mut App) {
-        log::warn!("picker request: the picker does not run on Linux yet, ignored: {pipe:?}");
-    }
-    pub(crate) fn mirror_windows_apps(_apps: Vec<String>, _off: Vec<String>) {}
-    pub(crate) fn renamed_for_type(_name: &str, _old: &str, _new: &str) -> Option<String> { None }
-    pub(crate) fn cancel(_ws: &mut Workspace, _window: &mut Window) {}
-    pub(crate) fn answer_cancel(_ws: &mut Workspace) {}
-    pub(crate) fn pasted_text(_ws: &mut Workspace, _text: &str, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn picked(_ws: &mut Workspace, _paths: Vec<PathBuf>, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn accept(_ws: &mut Workspace, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn pick_address_file(_ws: &mut Workspace, _tab: Entity<FolderView>, _path: PathBuf, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn suggest_tab(_s: &PickSession, _window: &mut Window, _cx: &mut App) -> bool { false }
-    pub(crate) fn suggest_key(_s: &PickSession, _ev: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Workspace>) -> bool { false }
-    pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _strip_w: f32, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
-        div().into_any_element()
-    }
-}
-
 pub mod update_splash {
     pub const ARG: &str = "--update-splash";
     pub fn run() {}

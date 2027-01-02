@@ -6764,6 +6764,7 @@ dependencies = [
  "rayon",
  "rf-convert",
  "rf-core",
+ "rf-dialog",
  "roxmltree 0.20.0",
  "russh",
  "russh-sftp",
