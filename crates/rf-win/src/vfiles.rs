@@ -174,15 +174,25 @@ pub struct Planned {
     pub replace: bool,
 }
 
-fn free_name(name: &str, folder: bool, free: impl Fn(&str) -> bool) -> String {
+/// As in #9442, keep counting within one paste. Two folders can each have a report.txt,
+/// so remember the file's full relative path. Folders already get one name per paste.
+fn free_name<'a>(name: &str, file: Option<&'a Path>, next: &mut HashMap<&'a Path, u32>, free: impl Fn(&str) -> bool) -> String {
     if free(name) {
         return name.to_string();
     }
-    (2u32..10_000)
+    let start = file.and_then(|p| next.get(p)).copied().unwrap_or(2);
+    // At the limit, try earlier numbers too in case a file has gone away since the last check.
+    for i in (start..10_000).chain(2..start) {
         // (a folder's name has no extension to keep: "v1.2" becomes "v1.2 (2)")
-        .map(|i| if folder { format!("{name} ({i})") } else { rf_core::organize::plan::numbered_name(name, i) })
-        .find(|n| free(n))
-        .unwrap_or_else(|| name.to_string())
+        let candidate = if file.is_none() { format!("{name} ({i})") } else { rf_core::organize::plan::numbered_name(name, i) };
+        if free(&candidate) {
+            if let Some(path) = file {
+                next.insert(path, i + 1);
+            }
+            return candidate;
+        }
+    }
+    name.to_string()
 }
 
 /// Where every item goes under `dest`, and the top-level paths that will be new there. `taken` says whether a path is in use on
@@ -205,13 +215,15 @@ pub fn plan_with(items: &[Item], dest: &Path, taken: &dyn Fn(&Path) -> bool, cla
     let mut written = HashSet::new();
     // each name is made safe once and kept for the loop below, not worked out again per item
     let rels: Vec<Option<PathBuf>> = items.iter().map(|i| safe_rel(&i.name)).collect();
+    let mut next_number = HashMap::new();
     let mut parents: HashSet<String> = HashSet::new();
     for rel in rels.iter().flatten() {
         parents.extend(rel.ancestors().skip(1).map(|p| p.to_string_lossy().to_lowercase()));
     }
     for (index, item) in items.iter().enumerate() {
         let Some(rel) = &rels[index] else { continue };
-        let mut rel = std::borrow::Cow::Borrowed(rel.as_path());
+        let original = rel.as_path();
+        let mut rel = std::borrow::Cow::Borrowed(original);
         let key = rel.to_string_lossy().to_lowercase();
         let is_dir = item.is_dir || parents.contains(&key);
         let nested = rel.iter().nth(1).is_some();
@@ -230,7 +242,7 @@ pub fn plan_with(items: &[Item], dest: &Path, taken: &dyn Fn(&Path) -> bool, cla
                 reserved.extend(rels.iter().flatten().map(|p| p.to_string_lossy().to_lowercase()));
             }
             let leaf = rel.file_name().expect("safe_rel returned a name").to_string_lossy();
-            let name = free_name(&leaf, false, |name| {
+            let name = free_name(&leaf, Some(original), &mut next_number, |name| {
                 let candidate = rel.with_file_name(name);
                 let key = candidate.to_string_lossy().to_lowercase();
                 // Only Replace merges into the original folder. Its files do not take names in a new copy.
@@ -250,7 +262,7 @@ pub fn plan_with(items: &[Item], dest: &Path, taken: &dyn Fn(&Path) -> bool, cla
             let name = match clash {
                 Clash::Skip if there => None,
                 Clash::Replace => Some(first.clone()),
-                _ => Some(free_name(&first, folder, |n| !used.contains(&n.to_lowercase()) && !taken(&dest.join(n)))),
+                _ => Some(free_name(&first, (!folder).then_some(original), &mut next_number, |n| !used.contains(&n.to_lowercase()) && !taken(&dest.join(n)))),
             };
             if folder {
                 folders.insert(first_lower.clone(), name.clone());
@@ -1781,6 +1793,48 @@ mod tests {
         assert!(plan_with(&items, dest, &on_disk, Clash::Replace).0.iter().all(|p| p.replace));
         let (_, tops) = plan_with(&items, dest, &on_disk, Clash::Replace);
         assert_eq!(tops.len(), 3, "each top once");
+    }
+
+    #[test]
+    fn repeated_attachments_check_an_occupied_number_only_once_per_paste() {
+        let dest = Path::new("out");
+        for (clash, folder) in [(Clash::KeepBoth, ""), (Clash::Replace, "Notes")] {
+            let dir = dest.join(folder);
+            let item = Item { name: Path::new(folder).join("report.txt").to_string_lossy().into_owned(), is_dir: false, size: None, modified: None };
+            let items = vec![item; 32];
+            let checks = std::cell::Cell::new(0);
+            let taken = |p: &Path| {
+                if p == dir.join("report (2).txt") {
+                    checks.set(checks.get() + 1);
+                    return true;
+                }
+                p == dir.join("report (5).txt")
+            };
+            let (plan, _) = plan_with(&items, dest, &taken, clash);
+            assert_eq!(plan.len(), items.len());
+            assert_eq!(plan[0].path, dir.join("report.txt"));
+            assert_eq!(plan[1].path, dir.join("report (3).txt"));
+            assert_eq!(plan[3].path, dir.join("report (6).txt"));
+            assert_eq!(plan[31].path, dir.join("report (34).txt"));
+            assert_eq!(checks.get(), 1, "{clash:?}");
+        }
+    }
+
+    #[test]
+    fn at_the_last_number_a_paste_can_still_use_a_number_freed_meanwhile() {
+        let path = Path::new("report.txt");
+        let mut next = HashMap::from([(path, 9999)]);
+        let name = free_name("report.txt", Some(path), &mut next, |n| n == "report (2).txt");
+        assert_eq!(name, "report (2).txt");
+    }
+
+    #[test]
+    fn attachments_in_different_folders_each_start_at_two() {
+        let items = [r"A\a.txt", r"B\a.txt", r"A\a.txt", r"A\a.txt", r"B\a.txt"].map(|name| Item { name: name.into(), is_dir: false, size: None, modified: None });
+        let dest = Path::new("out");
+        let (planned, _) = plan(&items, dest, &|_| false);
+        let paths: Vec<_> = planned.into_iter().map(|p| p.path).collect();
+        assert_eq!(paths, [r"A\a.txt", r"B\a.txt", r"A\a (2).txt", r"A\a (3).txt", r"B\a (2).txt"].map(|p| dest.join(p)));
     }
 
     #[test]
