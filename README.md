@@ -264,6 +264,10 @@ On a spinning disk (also in a USB enclosure) rustyfiles copies one file at a tim
 The Recycle Bin race is [Arke's own](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md): 20 folders of 1,000 files,
 timed from the Delete key until the folder is gone. Arke 0.12 took 22 ms on the same files (median of three; rustyfiles 19 ms).
 
+For regular files, add `--verify quick` to check size and date or `--verify full` to compare contents.
+The default is `--verify off`. Skipped files are left as they are. If a check fails or a copy needs the
+Windows shell while verification is on, the command exits with code 1. A failed command can leave unverified files in place.
+
 The copy engine handles name conflicts itself
 (replace, skip or keep both), pauses and resumes, can verify every copy byte by byte and can cap its
 speed. `rustyfiles copy <items> --to <folder>` runs it from a terminal. The copy test script is

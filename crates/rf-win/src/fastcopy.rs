@@ -1499,6 +1499,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
     // system path: the shell's way
     let same_dir = sources.iter().all(|s| s.parent() == Some(dest_dir));
     if same_dir || !local_fs(dest_dir) || !sources.iter().all(|s| local_fs(s)) {
+        anyhow::ensure!(kind != Transfer::Copy || !tracker.require_verified_copy, "cannot verify a copy made by the Windows shell. Choose a separate folder on a drive or share");
         return crate::fileops::transfer_tracked(kind, sources, dest_dir, tracker);
     }
     let (here, there) = if kind == Transfer::Move { by_volume(sources, dest_dir) } else { (Vec::new(), sources.to_vec()) };
@@ -1650,6 +1651,12 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
     tracker.results.lock().unwrap().extend(out.undo.iter().cloned());
     if out.cancelled || tracker.cancel.load(Ordering::Relaxed) {
         return Ok(false);
+    }
+    // Only the files our engine copied are checked below. A script that asked for verification must hear about every exception.
+    if kind == Transfer::Copy && tracker.require_verified_copy
+        && let Some(path) = out.whole.first().or_else(|| out.failed_dirs.first().map(|d| &d.src)).or_else(|| out.failed.first().map(|f| &f.0))
+    {
+        anyhow::bail!("cannot verify a copy of {} with the Windows shell. Files already copied may be unverified", path.display());
     }
     // our byte counting is over: what follows (the shell's leftovers, the check, the removal of
     // a move's sources) reports other units on this tracker, and a byte count left standing at
@@ -4245,6 +4252,33 @@ mod tests {
             assert_eq!(src.exists(), cancel);
             assert_eq!(std::fs::read(dst.join(src.file_name().unwrap())).unwrap(), b"original");
         }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_requires_verification_refuses_shell_retries() {
+        let base = base("verify-retry");
+        let (src, dst) = (base.join("report.txt"), base.join("out"));
+        std::fs::write(&src, "original").unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        let target = dst.join("report.txt");
+        let mut t = tracker();
+        assert!(!t.require_verified_copy);
+        t.set_verify(Verify::Quick);
+        t.require_verified_copy = true;
+        let tracker = Arc::new(t);
+        let error = transfer(Transfer::Copy, std::slice::from_ref(&src), &base, tracker.clone()).unwrap_err();
+        assert!(error.to_string().contains("Windows shell"), "{error}");
+        for out in [
+            Outcome { whole: vec![src.clone()], ..Default::default() },
+            Outcome { failed: vec![(src.clone(), target.clone())], ..Default::default() },
+            Outcome { failed_dirs: vec![DirFallback { src: src.clone(), parent: dst.clone(), dst: target.clone() }], ..Default::default() },
+        ] {
+            let e = finish(Transfer::Copy, std::slice::from_ref(&src), &dst, &tracker, out).unwrap_err().to_string();
+            assert!(e.contains("Windows shell") && e.contains("report.txt"), "{e}");
+            assert!(!target.exists(), "Windows must not copy the file without checking it");
+        }
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "original");
         std::fs::remove_dir_all(base).unwrap();
     }
 

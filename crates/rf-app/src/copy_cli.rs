@@ -1,4 +1,4 @@
-//! `rustyfiles copy <items...> --to <folder> [--exists keep|skip|replace]`: files and folders copied from a terminal or a script by the
+//! `rustyfiles copy <items...> --to <folder> [--exists keep|skip|replace] [--verify off|quick|full]`: files and folders copied by the
 //! app's own copy engine (`rf_win::fastcopy`), as a paste does it. No window of ours and no settings: it prints one line where the
 //! caller reads (`state_api::write_out`), and exits 0 when everything was copied (or skipped as asked), 1 when something was not (a path
 //! that is not there, or a copy cut short: the line names what is missing), 2 for a command it cannot read (with the usage).
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rf_win::fastcopy::Resolve;
+use rf_win::fastcopy::{Resolve, Verify};
 #[cfg(windows)]
 use rf_win::fastcopy::Junctions;
 use rf_win::fileops::{NoRoom, Tracker, Transfer};
@@ -18,6 +18,7 @@ pub const ARG: &str = "copy";
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
 pub struct Job {
+    pub verify: Verify,
     pub items: Vec<PathBuf>,
     pub to: PathBuf,
     /// What happens to a file whose name is taken at the destination (folders merge).
@@ -26,12 +27,14 @@ pub struct Job {
     pub junctions: Option<Junctions>,
 }
 
-const USAGE: &str = "usage: rustyfiles copy <files or folders...> --to <folder> [--exists keep|skip|replace]
+const USAGE: &str = "usage: rustyfiles copy <files or folders...> --to <folder> [--exists keep|skip|replace] [--verify off|quick|full]
    each item arrives in <folder> under its own name; <folder> is made when it is not there, and folders of one name merge
+   --verify checks new copies of regular files only. Use off (default), quick (size and date) or full (contents). A copy that needs the Windows shell fails with quick or full.
    --exists: a file whose name is taken is kept beside the one there under a new name (keep, the default), left out (skip), or replaces it (replace)";
 
 /// Reads the words after `copy`.
 pub fn parse(args: &[String]) -> Result<Job, String> {
+    let mut verify = None;
     let (mut items, mut to, mut exists) = (Vec::new(), None, Resolve::KeepBoth);
     #[cfg(windows)]
     let mut junctions = None;
@@ -39,9 +42,20 @@ pub fn parse(args: &[String]) -> Result<Job, String> {
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
+            "--verify" => {
+                if verify.is_some() {
+                    return Err("give --verify only once".into());
+                }
+                verify = Some(match value("--verify")?.as_str() {
+                    "off" => Verify::Off,
+                    "quick" => Verify::Quick,
+                    "full" => Verify::Full,
+                    v => return Err(format!("--verify is off, quick or full, not {v}")),
+                });
+            }
             "--to" => {
                 let v = value("--to")?;
-                if v.is_empty() || to.replace(PathBuf::from(v)).is_some() {
+                if v.is_empty() || v == "--verify" || to.replace(PathBuf::from(v)).is_some() {
                     return Err("--to takes one folder, once".into());
                 }
             }
@@ -76,7 +90,7 @@ pub fn parse(args: &[String]) -> Result<Job, String> {
         return Err("no files or folders given".into());
     }
     Ok(Job {
-        items, to, exists,
+        verify: verify.unwrap_or(Verify::Off), items, to, exists,
         #[cfg(windows)]
         junctions: junctions.flatten(),
     })
@@ -126,18 +140,25 @@ fn copy(job: &Job) -> anyhow::Result<String> {
     let skipped = Arc::new(AtomicUsize::new(0));
     // An item that lies in that folder already is its own name's owner: the engine would put a copy beside it, whatever `--exists` says
     let mut in_place = 0;
-    if use_shell && job.exists != Resolve::KeepBoth {
+    if use_shell && (job.exists != Resolve::KeepBoth || (cfg!(windows) && job.verify != Verify::Off)) {
         let all = items.len();
         // (asked of the disk: "D:\Foo" and "d:\foo" are one folder)
         let there = to.canonicalize().ok();
         items.retain(|p| there.is_none() || p.parent().and_then(|d| d.canonicalize().ok()) != there);
         in_place = all - items.len();
+        // With a mix of source folders, an item already here would silently go without a second copy.
+        anyhow::ensure!(in_place == 0 || job.exists != Resolve::KeepBoth, "the Windows shell handles copies in the same folder. Choose another folder for verification");
         if items.is_empty() {
             return Ok(format!("{}: everything is there already", to.display()));
         }
     }
     let full = Arc::new(AtomicBool::new(false));
     let mut tracker = Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false)));
+    tracker.set_verify(job.verify);
+    #[cfg(windows)]
+    {
+        tracker.require_verified_copy = job.verify != Verify::Off;
+    }
     let (exists, count) = (job.exists.clone(), skipped.clone());
     tracker.ask = Some(Box::new(move |clashes| {
         if exists == Resolve::Skip {
@@ -166,17 +187,19 @@ fn copy(job: &Job) -> anyhow::Result<String> {
     #[cfg(not(windows))]
     let (done, omitted) = (ordinary(), BTreeSet::new());
     anyhow::ensure!(!full.load(Ordering::Relaxed), "{}: not enough free space, nothing was copied", to.display());
-    // What arrived is looked at, not only what the engine says: a file it hands to Windows' engine can fail there without a word
-    // Two folders can have the same name (#2212). Keep both can also choose a new name inside a merged folder.
-    let mut renamed = HashMap::<PathBuf, Vec<PathBuf>>::new();
-    for (from, made) in std::mem::take(&mut *tracker.results.lock().unwrap()) {
-        if from.file_name() != made.file_name() {
-            renamed.entry(from).or_default().push(made);
-        }
-    }
+    // Windows can silently skip a file (#6771). With quick or full verification the engine checks the copies itself.
     let mut lost = Vec::new();
-    for from in &items {
-        missing(from, &to.join(from.file_name().unwrap_or_default()), &omitted, &mut renamed, &mut lost);
+    if job.verify == Verify::Off {
+        // Two folders can have the same name (#2212). Keep both can also choose a new name inside a merged folder.
+        let mut renamed = HashMap::<PathBuf, Vec<PathBuf>>::new();
+        for (from, made) in std::mem::take(&mut *tracker.results.lock().unwrap()) {
+            if from.file_name() != made.file_name() {
+                renamed.entry(from).or_default().push(made);
+            }
+        }
+        for from in &items {
+            missing(from, &to.join(from.file_name().unwrap_or_default()), &omitted, &mut renamed, &mut lost);
+        }
     }
     let names = if lost.is_empty() { String::new() } else { format!(", not copied: {}", listed(&lost)) };
     match done {
@@ -247,7 +270,7 @@ fn listed(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Job, copy, listed, missing, parse};
-    use rf_win::fastcopy::Resolve;
+    use rf_win::fastcopy::{Resolve, Verify};
     use std::path::PathBuf;
 
     fn words(list: &[&str]) -> Vec<String> {
@@ -255,10 +278,102 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_command_accepts_one_verification_mode() {
+        for (word, mode) in [("off", Verify::Off), ("quick", Verify::Quick), ("full", Verify::Full)] {
+            let job = parse(&words(&["--verify", word, "a", "--to", "d", "--exists", "skip"])).unwrap();
+            assert_eq!(job.verify, mode);
+            assert_eq!(job.exists, Resolve::Skip);
+        }
+        for bad in [&["a", "--to", "d", "--verify"][..], &["a", "--to", "d", "--verify", "yes"],
+            &["a", "--to", "d", "--verify", "off", "--verify", "full"], &["a", "--to", "--verify", "quick"]] {
+            assert!(parse(&words(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn verification_checks_the_new_copy_and_leaves_skipped_files_alone() {
+        let root = std::env::temp_dir().join(format!("rf-copy-cli-verify-{}", std::process::id()));
+        let (src, to) = (root.join("report.txt"), root.join("out"));
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(&src, "incoming").unwrap();
+        let old = to.join("report.txt");
+        std::fs::write(&old, "original").unwrap();
+        let request = |mode: &str, extra: &[&str]| {
+            let mut args = words(&[src.to_str().unwrap(), "--to", to.to_str().unwrap(), "--verify", mode]);
+            args.extend(words(extra));
+            copy(&parse(&args).unwrap())
+        };
+        assert!(request("full", &["--exists", "skip"]).unwrap().contains("1 already there"));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
+        request("full", &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "original");
+        let others: Vec<_> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &old).collect();
+        assert_eq!(others.len(), 1);
+        assert_eq!(std::fs::read_to_string(&others[0]).unwrap(), "incoming");
+        request("quick", &["--exists", "replace"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "incoming");
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "incoming");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_copy_command_reports_an_unverified_folder_in_a_mixed_batch() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("rf-copy-verify-mixed-{}", std::process::id()));
+        let (first, folder, shared, to) = (root.join("one.txt"), root.join("input"), root.join("shared"), root.join("out"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir(&shared).unwrap();
+        fs::write(&first, "first").unwrap();
+        fs::write(shared.join("marker"), "original").unwrap();
+        let link = folder.join("link");
+        rf_win::junction::point(&link, &shared).unwrap();
+        let args = words(&[first.to_str().unwrap(), folder.to_str().unwrap(), "--to", to.to_str().unwrap(), "--verify", "full"]);
+        let error = copy(&parse(&args).unwrap()).unwrap_err().to_string();
+        assert!(error.contains("Windows shell") && error.contains("input"), "{error}");
+        assert!(!to.join("input").exists(), "no unchecked copy through Windows");
+        assert_eq!(fs::read_to_string(shared.join("marker")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&first).unwrap(), "first");
+
+        // An explicit skip lets the engine check the regular files without following the junction.
+        fs::write(folder.join("note.txt"), "check me").unwrap();
+        let args = words(&[folder.to_str().unwrap(), "--to", to.to_str().unwrap(), "--verify", "full", "--junctions", "skip"]);
+        let line = copy(&parse(&args).unwrap()).unwrap();
+        assert!(line.contains("Skipped junctions (1)"), "{line}");
+        assert_eq!(fs::read_to_string(to.join("input/note.txt")).unwrap(), "check me");
+        assert!(fs::symlink_metadata(to.join("input/link")).is_err());
+        fs::remove_dir(link).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_copies_require_a_separate_destination_unless_skipped() {
+        let root = std::env::temp_dir().join(format!("rf-copy-verify-here-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let src = root.join("report.txt");
+        std::fs::write(&src, "original").unwrap();
+        let mut job = parse(&words(&[src.to_str().unwrap(), "--to", root.to_str().unwrap(), "--verify", "full"])).unwrap();
+        assert!(copy(&job).unwrap_err().to_string().contains("Windows shell"));
+        job.exists = Resolve::Skip;
+        assert!(copy(&job).unwrap().contains("everything is there already"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "original");
+        let other = root.join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("new.txt"), "more").unwrap();
+        job.items.push(other.join("new.txt"));
+        job.exists = Resolve::KeepBoth;
+        assert!(copy(&job).unwrap_err().to_string().contains("Windows shell"));
+        assert!(!root.join("new.txt").exists(), "check all the sources before copying");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_command_line_is_read() {
         let job = parse(&words(&["a b.txt", "docs", "--to", "new place"])).unwrap();
         assert_eq!(job, Job {
-            items: vec![PathBuf::from("a b.txt"), PathBuf::from("docs")], to: PathBuf::from("new place"), exists: Resolve::KeepBoth,
+            verify: Verify::Off, items: vec![PathBuf::from("a b.txt"), PathBuf::from("docs")], to: PathBuf::from("new place"), exists: Resolve::KeepBoth,
             #[cfg(windows)]
             junctions: None,
         });
@@ -359,7 +474,7 @@ mod tests {
         }
         let mut job = Job {
             items: vec![root.join("first"), src.clone(), root.join("broken")], to: to.clone(),
-            exists: Resolve::KeepBoth, junctions: Some(Junctions::Fail),
+            verify: Verify::Off, exists: Resolve::KeepBoth, junctions: Some(Junctions::Fail),
         };
         assert!(copy(&job).unwrap_err().to_string().contains("junction"));
         assert!(!to.exists(), "even the first item must wait for the check of the last one");
@@ -403,7 +518,7 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
         }
         for how in [Junctions::Skip, Junctions::Keep, Junctions::Fail] {
-            let job = Job { items: items.clone(), to: root.join("out"), exists: Resolve::KeepBoth, junctions: Some(how) };
+            let job = Job { verify: Verify::Off, items: items.clone(), to: root.join("out"), exists: Resolve::KeepBoth, junctions: Some(how) };
             assert!(copy(&job).unwrap_err().to_string().contains("same name"));
             assert!(!job.to.exists());
         }
@@ -428,7 +543,7 @@ mod tests {
         junction::point(&link, &shared).unwrap();
         for rule in [Junctions::Skip, Junctions::Keep, Junctions::Fail] {
             for dest in [&to, &link.join("child")] {
-                let job = Job { items: vec![src.clone()], to: dest.clone(), exists: Resolve::Replace, junctions: Some(rule) };
+                let job = Job { verify: Verify::Off, items: vec![src.clone()], to: dest.clone(), exists: Resolve::Replace, junctions: Some(rule) };
                 assert!(copy(&job).is_err());
             }
         }
@@ -448,7 +563,7 @@ mod tests {
         std::fs::write(src.join("sub").join("a.txt"), "one").unwrap();
         let landed = to.join("src").join("sub");
         let job = |exists| Job {
-            items: vec![src.clone()], to: to.clone(), exists,
+            verify: Verify::Off, items: vec![src.clone()], to: to.clone(), exists,
             #[cfg(windows)]
             junctions: None,
         };

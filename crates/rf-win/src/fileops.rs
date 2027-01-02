@@ -953,6 +953,8 @@ pub struct Tracker {
     pub limit: std::sync::atomic::AtomicU64,
     /// Check copies after writing them (our engine only); see [`Tracker::set_verify`].
     pub verify: std::sync::atomic::AtomicU8,
+    /// A script can require a check for every copy. The Windows shell cannot provide that check.
+    pub require_verified_copy: bool,
     /// Asked (on the worker thread, blocking) what to do with names that already exist at the
     /// destination; `None` cancels the operation. Without it, both are kept.
     #[allow(clippy::type_complexity)]
@@ -1042,6 +1044,7 @@ impl Tracker {
             paused: Default::default(),
             limit: Default::default(),
             verify: Default::default(),
+            require_verified_copy: false,
             ask: None,
             failures: Default::default(),
             in_use: None,
