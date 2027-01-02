@@ -281,6 +281,26 @@ pub fn lookup_handler(path: &Path) -> HandlerLookup {
     let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).filter(|e| !e.is_empty()) else {
         return HandlerLookup::None;
     };
+    // Arrowing through files of one type asked the registry the same question at every show, though the pane
+    // already keeps the answer per extension for the session. The answer is kept here too, for a few minutes:
+    // a handler installed mid-session is picked up when it expires, and a type that stopped answering is
+    // still refused above, before the kept answer is read.
+    static KEPT: std::sync::Mutex<Option<std::collections::HashMap<String, (std::time::Instant, HandlerLookup)>>> = std::sync::Mutex::new(None);
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(300);
+    if let Ok(mut kept) = KEPT.lock() {
+        let kept = kept.get_or_insert_with(std::collections::HashMap::new);
+        if let Some((at, found)) = kept.get(&ext) {
+            if at.elapsed() < KEEP {
+                return found.clone();
+            }
+        }
+        let found = page_not_source(&ext, lookup_handler_with(&ext, &WinReg), &WinReg);
+        if kept.len() >= 256 {
+            kept.clear();
+        }
+        kept.insert(ext, (std::time::Instant::now(), found.clone()));
+        return found;
+    }
     page_not_source(&ext, lookup_handler_with(&ext, &WinReg), &WinReg)
 }
 
