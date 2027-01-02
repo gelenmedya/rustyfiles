@@ -7940,6 +7940,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.duplicates_min_mb = v,
         ),
     ));
+    v.push(card(
+        p,
+        L::ChartPie,
+        t!("Disk kullanımı haritasında daha çok ayrıntı"),
+        Some(t!("Büyük klasörlerin içindeki klasörleri de kat kat gösterir ve küçük öğeleri tek bir kutuda toplar.")),
+        sw("disk-usage-detail", p, s.disk_usage_more_detail, |s, v| s.disk_usage_more_detail = v),
+    ));
 
     // Files' folder aliases: "@name" in the address box
     part_at(v.len(), Sub::AppearanceSidebar);

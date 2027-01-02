@@ -2276,6 +2276,9 @@ pub struct Settings {
     /// Disk usage's Duplicates tab leaves out files under this many MB (0: every file that is not empty). 1 MB by default, as agreed
     /// in issue 1378: small files are many, take long to compare and free little.
     pub duplicates_min_mb: u32,
+    /// Disk usage's map opens the big folders level under level and draws small items as one tile. Off: one level, every item its
+    /// own tile.
+    pub disk_usage_more_detail: bool,
     /// Folders show their size on disk (files rounded up to whole clusters) instead of the sum
     /// of their file sizes.
     pub folder_size_on_disk: bool,
@@ -3603,6 +3606,7 @@ impl Default for Settings {
             folder_sizes_on_network: true,
             folder_sizes_everything: false,
             duplicates_min_mb: 1,
+            disk_usage_more_detail: false,
             folder_size_on_disk: false,
             folder_size_on_hover: false,
             folder_contents_on_hover: false,

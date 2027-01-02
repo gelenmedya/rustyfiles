@@ -697,6 +697,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("preview_folder_size_on_request", Some(FilesSizes), Top),
     p("folder_sizes_everything", Some(FilesSizes), Top),
     p("duplicates_min_mb", Some(FilesSizes), Top),
+    p("disk_usage_more_detail", Some(FilesSizes), Top),
     p("folder_sizes_button", Some(FilesSizes), Top),
     p("disk_list_width", None, Bookkeeping),
     // 1.4 files/aliases
@@ -1558,6 +1559,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("folder_size_on_hover", "Üzerine gelince klasör boyutlarını hesapla", Shown::Switch),
     ("folder_contents_on_hover", "Üzerine gelince klasör içeriğini göster", Shown::Switch),
     ("duplicates_min_mb", "En küçük kopya dosya", Shown::Name),
+    ("disk_usage_more_detail", "Disk kullanımı haritasında daha çok ayrıntı", Shown::Switch),
     ("folder_size_on_disk", "Klasörlerde disk üzerindeki boyutu göster", Shown::Switch),
     ("folder_sizes_everything", "Klasör boyutlarını Everything'den al", Shown::Switch),
     ("folder_sizes_on_network", "Ağ sürücülerinde de hesapla", Shown::Switch),

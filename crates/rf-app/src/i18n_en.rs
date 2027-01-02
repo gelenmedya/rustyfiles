@@ -4062,6 +4062,8 @@ pub const EN: &[(&str, &str)] = &[
     ("En küçük kopya dosya", "Smallest duplicate file"),
     ("Disk kullanımının Kopyalar sekmesi bundan küçük dosyaları karşılaştırmaz", "Disk usage's Duplicates tab does not compare files smaller than this"),
     ("Her boyut", "Any size"),
+    ("Disk kullanımı haritasında daha çok ayrıntı", "More detail in the Disk usage map"),
+    ("Büyük klasörlerin içindeki klasörleri de kat kat gösterir ve küçük öğeleri tek bir kutuda toplar.", "Shows the folders inside big folders, level by level, and groups small items into one tile."),
     ("Arama durduruldu.", "The search was stopped."),
     ("Her dosyanın bir kopyası kalır: sonuncusu işaretlenemez.", "One copy of each file stays: the last one can't be ticked."),
     ("{n} dosya aramadan sonra değişti, onlara dokunulmadı.", "{n} files changed since the search and were left alone."),
