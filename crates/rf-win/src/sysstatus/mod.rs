@@ -11,6 +11,7 @@
 //! | module | source | events | runs |
 //! |---|---|---|---|
 //! | `audio` | Core Audio: the default output's volume, mute, name and the list of outputs | `IAudioEndpointVolumeCallback`, `IMMNotificationClient` | a thread of its own (COM MTA), from the first `subscribe`, until the process ends: the island shows it all the time |
+//! | `appmute` | Core Audio: which programs are muted in the volume mixer | `IAudioSessionEvents`, `IAudioSessionNotification`, `IMMNotificationClient` | a thread of its own (COM MTA), from the first `subscribe`, until the process ends |
 //! | `network` | WinRT `NetworkInformation`: Ethernet / Wi-Fi (name, bars) / not connected | `NetworkStatusChanged` (no event for a Wi-Fi signal that only gets stronger or weaker: the panel asks again every 5 s while open) | a thread of its own (MTA), for the life of the process: the island shows it all the time |
 //! | `netspeed` | IP Helper `GetIfTable2`: the bytes received and sent by the network cards | none: read every second while the island shows the speed | nothing of its own |
 //! | `media` | WinRT `GlobalSystemMediaTransportControlsSessionManager` | sessions, current session, playback info, media properties | a thread of its own while the panel is open |
@@ -32,6 +33,7 @@
 //! COM: the audio, WinRT and brightness threads are initialised as MTA (what these APIs and their callbacks want). None of them is
 //! the shell thread (`crate::sta`), and none is a single-threaded apartment that does not pump messages.
 
+pub mod appmute;
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;

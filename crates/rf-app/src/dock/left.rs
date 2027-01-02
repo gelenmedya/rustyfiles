@@ -1225,6 +1225,8 @@ impl Render for LeftIsland {
                     let for_wheel = app.clone();
                     // (the size of the launcher's box, so that the number can be read: the picture in it is 24)
                     let level = super::host::middle_island_on(self.mon, cx).and_then(|m| m.read(cx).level_of(&app.key, PIN * k * mag_at(pins_base + i as f32 * (PIN + PIN_GAP) + PIN / 2.0)));
+                    // (at the bottom left of the 24 px picture, as on the middle island; not while the level stands there)
+                    let muted = level.is_none() && super::host::middle_island_on(self.mon, cx).is_some_and(|m| m.read(cx).is_muted(&app.key));
                     let mon = self.mon;
                     let (running, in_front) = (app.running(), app.active);
                     let (dw, dh) = super::look::running_dot_size(in_front);
@@ -1248,6 +1250,7 @@ impl Render for LeftIsland {
                             .active(move |s| s.bg(plate))
                             .relative()
                             .child(face)
+                            .when(muted, |d| d.child(super::middle::muted_mark(super::middle::MUTED_SMALL * pk).bottom(px((PIN - 24.) / 2. * pk)).left(px((PIN - 24.) / 2. * pk))))
                             .children(level)
                             .when(running, |d| {
                                 d.child(
@@ -1283,8 +1286,17 @@ impl Render for LeftIsland {
                                 // (the app comes forward: its preview goes, as on the middle island)
                                 super::hover_preview::clicked(cx);
                                 // (Shift: another instance, as on the middle island, issue 7126)
-                                if ev.modifiers().shift {
+                                let kind = super::middle::ClickKind::of(&ev.modifiers());
+                                if kind == super::middle::ClickKind::Another {
                                     super::actions::middle_click_app(&for_click, super::open_here::wish(me.mon, &for_click, cx));
+                                    return;
+                                }
+                                // (Ctrl: a running app is muted or heard again, as on the middle island, issue 8622)
+                                if kind == super::middle::ClickKind::Mute
+                                    && for_click.running()
+                                    && let Some(mid) = super::host::middle_island_on(me.mon, cx)
+                                {
+                                    mid.update(cx, |m, cx| m.toggle_mute(&for_click, cx));
                                     return;
                                 }
                                 let mut app = for_click.clone();
