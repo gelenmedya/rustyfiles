@@ -1988,6 +1988,8 @@ pub struct Settings {
     pub cursor_shake: bool,
     /// How many times its size it grows to, in tenths (issue 7057: "make it larger").
     pub cursor_shake_size: u8,
+    /// How many fast direction turns on one axis it takes before it grows.
+    pub cursor_shake_turns: u8,
     /// UI font family; `None` = Segoe UI Variable / system.
     pub font: Option<String>,
     /// The text size of the file manager's windows, percent of the usual (87, 93, 100, 112 or 125). Issue 89: "For lower resolution screens,
@@ -3476,6 +3478,7 @@ impl Default for Settings {
             cursor_blur_hide: rf_win::cursor_blur::Params::default().hide,
             cursor_shake: false,
             cursor_shake_size: rf_win::cursor_blur::SHAKE_SIZE,
+            cursor_shake_turns: rf_win::cursor_blur::SHAKE_TURNS,
             font: None,
             text_percent: 100,
             seasonal_decor: false,

@@ -383,7 +383,7 @@ pub struct Keys {
     /// Pointer motion blur: its switch and three sliders. While the Dock is on, its process owns the helper (`cursor_blur::owner`), so
     /// a change made in the file manager's Settings reaches the helper only through this reload, not 5 s later at the dock's look at
     /// the file's date.
-    pub cursor_blur: (bool, u8, u8, u8, bool, bool, u8),
+    pub cursor_blur: (bool, u8, u8, u8, bool, bool, u8, u8),
     /// The shadow under the icons: read when the islands are drawn.
     pub icon_shadow: bool,
     /// The task buttons' title size: read when the middle island is drawn.
@@ -558,7 +558,7 @@ impl Keys {
             desktop_live_wallpaper: s.desktop_live_wallpaper,
             keep_room: s.dock_autohide_keep_room,
             shown_on: s.dock_autohide_shown_on.clone(),
-            cursor_blur: (s.cursor_blur, s.cursor_blur_opacity, s.cursor_blur_length, s.cursor_blur_speed, s.cursor_blur_hide, s.cursor_shake, s.cursor_shake_size),
+            cursor_blur: (s.cursor_blur, s.cursor_blur_opacity, s.cursor_blur_length, s.cursor_blur_speed, s.cursor_blur_hide, s.cursor_shake, s.cursor_shake_size, s.cursor_shake_turns),
             icon_shadow: s.dock_icon_shadow,
             window_title_size: s.dock_window_title_size,
             app_icon: s.app_icon.clone(),
@@ -1070,6 +1070,7 @@ mod tests {
             |s| s.cursor_blur_hide = false,
             |s| s.cursor_shake = true,
             |s| s.cursor_shake_size = 80,
+            |s| s.cursor_shake_turns = 14,
             |s| s.app_icon = Some(r"C:\icons\rf.ico".into()),
             |s| s.dock_hypertask = !s.dock_hypertask,
             |s| s.dock_task_manager_program = r"C:\Argus\argus.exe".into(),

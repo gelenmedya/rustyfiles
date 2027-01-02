@@ -53,6 +53,8 @@ pub struct Params {
     pub shake: bool,
     /// How many times its size the shaken pointer grows to, in tenths ([`MIN_SHAKE_SIZE`]-[`MAX_SHAKE_SIZE`]; issue 7057).
     pub shake_size: u8,
+    /// How many fast direction turns on one axis it takes before the pointer grows ([`MIN_SHAKE_TURNS`]-[`MAX_SHAKE_TURNS`]).
+    pub shake_turns: u8,
 }
 
 impl Default for Params {
@@ -60,7 +62,7 @@ impl Default for Params {
     /// A short trail of dense copies reads as blur, a long one of fading copies as other pointers following. (35 % was tried, at the
     /// user's word; with the pointer hidden they wanted it "as visible as the mod's", 2026-12-13.)
     fn default() -> Self {
-        Params { opacity: 50, length: 25, min_speed: 29, hide: true, hide_speed: 30, blur: true, shake: false, shake_size: SHAKE_SIZE }
+        Params { opacity: 50, length: 25, min_speed: 29, hide: true, hide_speed: 30, blur: true, shake: false, shake_size: SHAKE_SIZE, shake_turns: SHAKE_TURNS }
     }
 }
 
@@ -68,7 +70,7 @@ impl Params {
     /// The line the parent writes on the helper's stdin (without the newline).
     pub fn line(&self) -> String {
         format!(
-            "opacity={} length={} minspeed={} hide={} hidespeed={} blur={} shake={} shakesize={}",
+            "opacity={} length={} minspeed={} hide={} hidespeed={} blur={} shake={} shakesize={} shaketurns={}",
             self.opacity,
             self.length,
             self.min_speed,
@@ -76,7 +78,8 @@ impl Params {
             self.hide_speed,
             u8::from(self.blur),
             u8::from(self.shake),
-            self.shake_size
+            self.shake_size,
+            self.shake_turns
         )
     }
 
@@ -102,6 +105,7 @@ impl Params {
                 "blur" => p.blur = n != 0,
                 "shake" => p.shake = n != 0,
                 "shakesize" => p.shake_size = n.clamp(MIN_SHAKE_SIZE, MAX_SHAKE_SIZE),
+                "shaketurns" => p.shake_turns = n.clamp(MIN_SHAKE_TURNS, MAX_SHAKE_TURNS),
                 _ => {}
             }
         }
@@ -117,6 +121,7 @@ impl Params {
             | (u64::from(self.blur) << 40)
             | (u64::from(self.shake) << 41)
             | (u64::from(self.shake_size) << 48)
+            | (u64::from(self.shake_turns) << 56)
     }
 
     fn unpack(v: u64) -> Params {
@@ -129,6 +134,7 @@ impl Params {
             blur: (v >> 40) & 1 != 0,
             shake: (v >> 41) & 1 != 0,
             shake_size: (v >> 48) as u8,
+            shake_turns: (v >> 56) as u8,
         }
     }
 }
@@ -405,9 +411,9 @@ impl Default for Shake {
 }
 
 impl Shake {
+    /// Seconds allowed for [`SHAKE_TURNS`] turns; scales with `min_turns` so the required pace stays the same.
     const WINDOW: f32 = 1.2;
     const LEG_TIME: f32 = 0.3;
-    const TURNS: usize = 6;
 
     pub fn reset(&mut self) {
         self.last = None;
@@ -416,8 +422,11 @@ impl Shake {
         self.turns.iter_mut().for_each(Vec::clear);
     }
 
-    /// One frame: the pointer is at `pos`, `dt` seconds after the last, on a monitor of `dpi`. Whether it is being shaken.
-    pub fn step(&mut self, pos: (i32, i32), dt: f32, dpi: u32) -> bool {
+    /// One frame: the pointer is at `pos`, `dt` seconds after the last, on a monitor of `dpi`. Whether it has turned back and forth at
+    /// least `min_turns` times within the matching time window.
+    pub fn step(&mut self, pos: (i32, i32), dt: f32, dpi: u32, min_turns: u8) -> bool {
+        let need = usize::from(min_turns.clamp(MIN_SHAKE_TURNS, MAX_SHAKE_TURNS));
+        let window = Self::WINDOW * (need as f32 / f32::from(SHAKE_TURNS));
         self.clock += dt.max(0.0);
         let p = (pos.0 as f32, pos.1 as f32);
         let min_leg = 80.0 * dpi.max(1) as f32 / 96.0;
@@ -441,11 +450,11 @@ impl Shake {
             }
         }
         self.last = Some(p);
-        let since = self.clock - Self::WINDOW;
+        let since = self.clock - window;
         for t in &mut self.turns {
             t.retain(|&at| at >= since);
         }
-        self.turns.iter().any(|t| t.len() >= Self::TURNS)
+        self.turns.iter().any(|t| t.len() >= need)
     }
 }
 
@@ -532,6 +541,12 @@ pub const SHAKE_SIZE: u8 = 35;
 /// and the shaken pointer then moves at fewer frames than the screen shows.
 pub const MIN_SHAKE_SIZE: u8 = 20;
 pub const MAX_SHAKE_SIZE: u8 = 80;
+
+/// How many fast direction turns on one axis trigger the grown pointer, unless Settings says otherwise.
+pub const SHAKE_TURNS: u8 = 6;
+/// The least and the most turns allowed; higher counts take proportionally longer shaking at the same pace.
+pub const MIN_SHAKE_TURNS: u8 = 4;
+pub const MAX_SHAKE_TURNS: u8 = 20;
 
 /// The pointer's size while it is shaken, on a spring (the user asked for one, 2026-12-13): it springs up past the size asked for and settles
 /// there while the shaking goes on and for `HOLD` after, then springs back, dipping a little under its size before it settles.
@@ -1159,7 +1174,7 @@ mod win {
                         self.shown_at = shown_at;
                     }
                     let fast = self.trail.step(pos, dt, threshold_px_per_s(f32::from(p.min_speed), dpi), p.length);
-                    let shaking = p.shake && self.shake.step(pos, dt, dpi);
+                    let shaking = p.shake && self.shake.step(pos, dt, dpi, p.shake_turns);
                     let scale = self.grow.step(dt, shaking, p.shake_scale());
                     if self.grow.active() {
                         // Shaken: the real pointer hidden and drawn big in its place, until it has shrunk back. The big picture is taken
@@ -1613,8 +1628,8 @@ mod tests {
 
     #[test]
     fn params_line_round_trips() {
-        let p = Params { opacity: 70, length: 140, min_speed: 40, hide: false, hide_speed: 50, blur: true, shake: true, shake_size: 80 };
-        assert_eq!(p.line(), "opacity=70 length=140 minspeed=40 hide=0 hidespeed=50 blur=1 shake=1 shakesize=80");
+        let p = Params { opacity: 70, length: 140, min_speed: 40, hide: false, hide_speed: 50, blur: true, shake: true, shake_size: 80, shake_turns: 14 };
+        assert_eq!(p.line(), "opacity=70 length=140 minspeed=40 hide=0 hidespeed=50 blur=1 shake=1 shakesize=80 shaketurns=14");
         assert_eq!(Params::parse(&p.line(), Params::default()), p);
     }
 
@@ -1629,11 +1644,13 @@ mod tests {
         assert_eq!(Params::parse("opacity=0", base).opacity, 0);
         assert_eq!(Params::parse("shakesize=1", base).shake_size, MIN_SHAKE_SIZE);
         assert_eq!(Params::parse("shakesize=255", base).shake_size, MAX_SHAKE_SIZE);
+        assert_eq!(Params::parse("shaketurns=1", base).shake_turns, MIN_SHAKE_TURNS);
+        assert_eq!(Params::parse("shaketurns=255", base).shake_turns, MAX_SHAKE_TURNS);
     }
 
     #[test]
     fn params_pack_round_trips() {
-        let p = Params { opacity: 100, length: 32, min_speed: 200, hide: true, hide_speed: 120, blur: false, shake: true, shake_size: 50 };
+        let p = Params { opacity: 100, length: 32, min_speed: 200, hide: true, hide_speed: 120, blur: false, shake: true, shake_size: 50, shake_turns: 18 };
         assert_eq!(Params::unpack(p.pack()), p);
     }
 
@@ -1850,7 +1867,7 @@ mod tests {
             let leg = (f / 5) as i32;
             let into = (f % 5) as i32 * 20;
             let x = if leg % 2 == 0 { into } else { 100 - into };
-            if s.step((x, 0), 0.01, 96) && found.is_none() {
+            if s.step((x, 0), 0.01, 96, SHAKE_TURNS) && found.is_none() {
                 found = Some(f);
             }
         }
@@ -1859,27 +1876,46 @@ mod tests {
         let mut s = Shake::default();
         assert!((0..25).all(|f| {
             let (leg, into) = ((f / 5) as i32, (f % 5) as i32 * 20);
-            !s.step((if leg % 2 == 0 { into } else { 100 - into }, 0), 0.01, 96)
+            !s.step((if leg % 2 == 0 { into } else { 100 - into }, 0), 0.01, 96, SHAKE_TURNS)
         }));
         // the same with 45 px legs, which set it off before: not a shake now
         let mut s = Shake::default();
         assert!((0..40).all(|f| {
             let (leg, into) = ((f / 5) as i32, (f % 5) as i32 * 9);
-            !s.step((if leg % 2 == 0 { into } else { 45 - into }, 0), 0.01, 96)
+            !s.step((if leg % 2 == 0 { into } else { 45 - into }, 0), 0.01, 96, SHAKE_TURNS)
         }));
         // one long fling: no turns
         let mut s = Shake::default();
-        assert!((0..60).all(|f| !s.step((f * 30, 0), 0.01, 96)));
+        assert!((0..60).all(|f| !s.step((f * 30, 0), 0.01, 96, SHAKE_TURNS)));
         // to and fro slowly (60 px legs of 0.5 s): turns, but slow legs
         let mut s = Shake::default();
         assert!((0..400).all(|f| {
             let leg = f / 50;
             let into = (f % 50) * 60 / 50;
-            !s.step((if leg % 2 == 0 { into } else { 60 - into }, 0), 0.01, 96)
+            !s.step((if leg % 2 == 0 { into } else { 60 - into }, 0), 0.01, 96, SHAKE_TURNS)
         }));
         // short wiggles (10 px): not a shake
         let mut s = Shake::default();
-        assert!((0..100).all(|f| !s.step((if (f / 2) % 2 == 0 { (f % 2) * 5 } else { 10 - (f % 2) * 5 }, 0), 0.01, 96)));
+        assert!((0..100).all(|f| !s.step((if (f / 2) % 2 == 0 { (f % 2) * 5 } else { 10 - (f % 2) * 5 }, 0), 0.01, 96, SHAKE_TURNS)));
+    }
+
+    #[test]
+    fn a_higher_turn_count_waits_for_a_longer_shake() {
+        let first_trigger = |turns: u8| {
+            let mut s = Shake::default();
+            for f in 0..160 {
+                let leg = (f / 5) as i32;
+                let into = (f % 5) as i32 * 20;
+                let x = if leg % 2 == 0 { into } else { 100 - into };
+                if s.step((x, 0), 0.01, 96, turns) {
+                    return Some(f);
+                }
+            }
+            None
+        };
+        let short = first_trigger(6).expect("default 6 turns triggers");
+        let long = first_trigger(14).expect("14 turns triggers when shaking continues");
+        assert!(long > short + 30, "expected 14 turns ({long}) to take noticeably longer than 6 ({short})");
     }
 
     #[test]
