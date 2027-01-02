@@ -13258,13 +13258,13 @@ impl Workspace {
                     // is the scrolling list's own height, not this column's: with the folder tree on, the pins stand still above the list and
                     // the thumb was drawn beside them
                     .when(sidebar_scrollable && !classic_bar, |d| {
-                        d.child(
-                            Scrollbar::vertical(bar_id, &sidebar_scroll, match crate::folder_view::scrollbar_mode() {
-                                ScrollbarMode::Always => ScrollbarMode::Always,
-                                // (under the pointer too, as in the file list: issue 8223)
-                                _ => ScrollbarMode::Hover,
-                            }),
-                        )
+                        let bar = Scrollbar::vertical(bar_id, &sidebar_scroll, match crate::folder_view::scrollbar_mode() {
+                            ScrollbarMode::Always => ScrollbarMode::Always,
+                            // (under the pointer too, as in the file list: issue 8223)
+                            _ => ScrollbarMode::Hover,
+                        });
+                        // The narrow rail uses a slimmer bar so it stays clear of icons and drive-letter badges.
+                        d.child(if rail { bar.slim() } else { bar })
                     })
                     .when(classic_bar, |d| d.child(
                         div()

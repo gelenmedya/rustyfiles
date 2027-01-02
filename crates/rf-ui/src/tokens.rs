@@ -196,6 +196,11 @@ pub mod scroll {
     pub const INDICATOR: Pixels = px(3.);
     pub const INDICATOR_OPACITY: f32 = 0.35;
     pub const ACTIVE: Pixels = px(8.);
+    // Narrow icon rail: keeps the thumb and hit track clear of drive-letter badges.
+    pub const SLIM_TRACK: Pixels = px(8.);
+    pub const SLIM_INSET: Pixels = px(2.);
+    pub const SLIM_THUMB: Pixels = px(3.);
+    pub const SLIM_ACTIVE: Pixels = px(4.);
     pub const MIN_LENGTH: Pixels = px(48.);
     pub const REST_OPACITY: f32 = 0.6;
     pub const CLASSIC_TRACK: Pixels = px(20.);

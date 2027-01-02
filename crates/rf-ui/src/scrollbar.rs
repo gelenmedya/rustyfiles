@@ -89,6 +89,7 @@ pub struct Scrollbar {
     mode: ScrollbarMode,
     viewport: Viewport,
     classic: Option<&'static scroll::Classic>,
+    slim: bool,
 }
 
 impl Scrollbar {
@@ -97,7 +98,7 @@ impl Scrollbar {
     }
 
     fn on(id: ElementId, handle: Handle, mode: ScrollbarMode) -> Self {
-        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None }
+        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None, slim: false }
     }
 
     pub fn horizontal(id: impl Into<ElementId>, handle: &ScrollHandle, mode: ScrollbarMode) -> Self {
@@ -124,6 +125,12 @@ impl Scrollbar {
         self
     }
 
+    /// Use a narrower track and thumb for tight strips like the narrow sidebar rail.
+    pub fn slim(mut self) -> Self {
+        self.slim = true;
+        self
+    }
+
     /// Follow the visible edge even when the rows extend beyond it (issue 1442).
     pub fn within_columns(mut self, columns: &ScrollHandle) -> Self {
         self.viewport = Viewport::Rows(columns.clone());
@@ -142,7 +149,7 @@ impl Scrollbar {
             Viewport::Rows(columns) => visible_rows(bounds, columns.bounds()),
         };
         let reserve = matches!(&self.viewport, Viewport::Columns(rows) if rows.max_offset().y > px(0.));
-        track_bounds(viewport, self.axis, self.classic.is_some(), reserve)
+        track_bounds(viewport, self.axis, self.classic.is_some(), self.slim, reserve)
     }
 }
 
@@ -154,8 +161,8 @@ fn visible_rows(mut rows: Bounds<Pixels>, columns: Bounds<Pixels>) -> Bounds<Pix
     rows
 }
 
-fn track_bounds(view: Bounds<Pixels>, axis: Axis, classic: bool, reserve: bool) -> Bounds<Pixels> {
-    let thickness = if classic { scroll::CLASSIC_TRACK } else { scroll::TRACK };
+fn track_bounds(view: Bounds<Pixels>, axis: Axis, classic: bool, slim: bool, reserve: bool) -> Bounds<Pixels> {
+    let thickness = if classic { scroll::CLASSIC_TRACK } else if slim { scroll::SLIM_TRACK } else { scroll::TRACK };
     let width = thickness.min(view.size.along(axis.invert()));
     match axis {
         Axis::Vertical => Bounds::new(point(view.right() - width, view.top()), size(width, view.size.height)),
@@ -207,7 +214,7 @@ impl Element for Scrollbar {
         })?;
         let bounds = self.handle.bounds();
         let track = self.track(bounds, layout);
-        let inset = if self.classic.is_some() { scroll::CLASSIC_INSET } else { scroll::INSET };
+        let inset = if self.classic.is_some() { scroll::CLASSIC_INSET } else if self.slim { scroll::SLIM_INSET } else { scroll::INSET };
         let Some(thumb) = Thumb::new(track, self.axis, bounds.size.along(self.axis), extent, offset, inset) else {
             // A resize can remove the track before the pointer is released.
             state.release(&self.handle);
@@ -233,6 +240,7 @@ pub(crate) struct Thumb {
     length: Pixels,
     travel: Pixels,
     extent: Pixels,
+    inset: Pixels,
 }
 
 impl Thumb {
@@ -250,16 +258,16 @@ impl Thumb {
         let travel = length - span;
         let start = track.origin.along(axis) + inset;
         let position = start + travel * (-offset / extent).clamp(0., 1.);
-        Some(Self { axis, start, position, length: span - inset * 2., travel, extent })
+        Some(Self { axis, start, position, length: span - inset * 2., travel, extent, inset })
     }
 
     pub(crate) fn bounds(self, track: Bounds<Pixels>, width: Pixels, classic: bool) -> Bounds<Pixels> {
         match self.axis {
             Axis::Vertical => {
-                let x = if classic { track.center().x - width / 2. } else { track.right() - scroll::INSET - width };
+                let x = if classic { track.center().x - width / 2. } else { track.right() - self.inset - width };
                 Bounds::new(point(x, self.position), size(width, self.length))
             }
-            Axis::Horizontal => Bounds::new(point(self.position, track.bottom() - scroll::INSET - width), size(self.length, width)),
+            Axis::Horizontal => Bounds::new(point(self.position, track.bottom() - self.inset - width), size(self.length, width)),
         }
     }
 
@@ -373,8 +381,13 @@ impl State {
             self.wake_at_idle(end, window, cx);
         }
         if alpha > 0. {
-            let available = hit.bounds.size.along(thumb.axis.invert()) - scroll::INSET;
-            let width = (scroll::THUMB + (scroll::ACTIVE - scroll::THUMB) * expansion).min(available);
+            let (inset, rest_w, active_w) = if bar.slim && bar.classic.is_none() {
+                (scroll::SLIM_INSET, scroll::SLIM_THUMB, scroll::SLIM_ACTIVE)
+            } else {
+                (scroll::INSET, scroll::THUMB, scroll::ACTIVE)
+            };
+            let available = hit.bounds.size.along(thumb.axis.invert()) - inset;
+            let width = (rest_w + (active_w - rest_w) * expansion).min(available);
             let bounds = thumb.bounds(hit.bounds, width, bar.classic.is_some());
             let ink = if let Some(colors) = bar.classic {
                 let mut ink = colors.thumb;
@@ -519,18 +532,18 @@ mod tests {
         let columns = Bounds::new(point(px(100.), px(40.)), size(px(340.), px(280.)));
         assert_eq!(visible_rows(rows, Bounds::default()), rows);
         let view = visible_rows(rows, columns);
-        let right = track_bounds(view, Axis::Vertical, false, false);
+        let right = track_bounds(view, Axis::Vertical, false, false, false);
         assert_eq!(right.top(), rows.top());
         assert_eq!(right.bottom(), rows.bottom());
         assert_eq!(right.right(), columns.right());
-        assert_eq!(track_bounds(columns, Axis::Horizontal, false, true).right(), right.left());
-        assert_eq!(track_bounds(columns, Axis::Horizontal, false, false).right(), columns.right());
+        assert_eq!(track_bounds(columns, Axis::Horizontal, false, false, true).right(), right.left());
+        assert_eq!(track_bounds(columns, Axis::Horizontal, false, false, false).right(), columns.right());
     }
 
     #[test]
     fn shorter_horizontal_track_still_scrolls_the_whole_width() {
         let view = Bounds::new(point(px(20.), px(40.)), size(px(240.), px(120.)));
-        let track = track_bounds(view, Axis::Horizontal, false, true);
+        let track = track_bounds(view, Axis::Horizontal, false, false, true);
         let thumb = Thumb::new(track, Axis::Horizontal, view.size.width, px(240.), px(-120.), scroll::INSET).unwrap();
         let center = thumb.bounds(track, scroll::THUMB, false).center();
         assert_eq!(center.x, track.center().x);
@@ -560,7 +573,7 @@ mod tests {
     #[test]
     fn classic_thumb_stays_centered_and_uses_the_tree_extent() {
         let view = Bounds::new(point(px(40.), px(60.)), size(px(200.), px(300.)));
-        let track = track_bounds(view, Axis::Vertical, true, false);
+        let track = track_bounds(view, Axis::Vertical, true, false, false);
         let thumb = Thumb::new(track, Axis::Vertical, px(200.), px(200.), px(-200.), scroll::CLASSIC_INSET).unwrap();
         assert_eq!(thumb.travel, px(150.));
         for width in [scroll::THUMB, scroll::ACTIVE] {
@@ -571,11 +584,33 @@ mod tests {
     }
 
     #[test]
+    fn slim_rail_scrollbar_stays_clear_of_drive_badges() {
+        // On a 56 px narrow sidebar rail, an 18 px centred icon with a 9 px right-side drive badge ends at x = 46.
+        let rail = Bounds::new(point(px(0.), px(0.)), size(px(56.), px(400.)));
+        let track = track_bounds(rail, Axis::Vertical, false, true, false);
+        assert_eq!(track.left(), px(48.));
+        assert_eq!(track.right(), px(56.));
+        assert!(track.left() > px(46.), "slim track should stay clear of 18 px rail drive badges");
+
+        let top = Thumb::new(track, Axis::Vertical, px(400.), px(400.), px(0.), scroll::SLIM_INSET).unwrap();
+        let rest = top.bounds(track, scroll::SLIM_THUMB, false);
+        assert_eq!(rest.top(), scroll::SLIM_INSET);
+        assert_eq!(rest.left(), px(51.));
+        assert_eq!(rest.right(), px(54.));
+
+        let bottom = Thumb::new(track, Axis::Vertical, px(400.), px(400.), px(-400.), scroll::SLIM_INSET).unwrap();
+        let active = bottom.bounds(track, scroll::SLIM_ACTIVE, false);
+        assert_eq!(active.bottom(), rail.bottom() - scroll::SLIM_INSET);
+        assert_eq!(active.left(), px(50.));
+        assert_eq!(active.right(), px(54.));
+    }
+
+    #[test]
     fn collapsed_panes_have_no_thumb_even_if_the_handle_still_has_an_offset() {
         for axis in [Axis::Vertical, Axis::Horizontal] {
             let mut view = Bounds::new(point(px(10.), px(20.)), size(px(300.), px(300.)));
             view.size = view.size.apply_along(axis.invert(), |_| px(0.));
-            let track = track_bounds(view, axis, false, false);
+            let track = track_bounds(view, axis, false, false, false);
             assert!(Thumb::new(track, axis, px(300.), px(500.), px(-70.), scroll::INSET).is_none());
         }
     }
