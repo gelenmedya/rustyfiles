@@ -378,7 +378,7 @@ extension SettingsContent {
             title: String(localized: "Bar position"),
             detail: String(localized: "Drag the bar by its icon. A double click on the icon puts it back in its own place."), icon: "layout-panel-top",
             control: .buttons([(String(localized: "Reset"), { AppSettings.hyperSearchBarMoved = .zero })]))
-        return [
+        let rows: [SettingsRow] = [
             .section(String(localized: "Starting and closing")),
             .card(
                 title: String(localized: "Open rustyfiles when you log in"), detail: nil, icon: "power",
@@ -505,7 +505,8 @@ extension SettingsContent {
                 })])),
             // Developer tools live here now, as on Windows (cc774b1)
             .section(String(localized: "Developer tools")),
-        ] + devRows()
+        ]
+        return rows + devRows()
     }
 }
 
