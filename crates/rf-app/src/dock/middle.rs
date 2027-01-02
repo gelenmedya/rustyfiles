@@ -43,6 +43,7 @@ use rf_win::tasklist::Task;
 
 use super::backdrop::IslandGlass;
 use super::host::{self, Kind, MonId};
+use super::item_flow::{self, Flow, Seen};
 use super::reorder::{self, Landing};
 use super::{app_menu, feedback, hover_preview};
 use super::icon_levels::{self, LevelStore};
@@ -314,6 +315,17 @@ pub struct MiddleIsland {
     drag: Option<reorder::Drag>,
     /// After a drop: the slides that carry the icons into their final slots (by the new item index), until when (ms), and over how long.
     settle: Option<(Vec<reorder::Slide>, u64, u32)>,
+    /// An app opened or closed: the icons and the glass on their way to their new places (`item_flow.rs`). None at rest.
+    flow: Option<Flow>,
+    /// The pictures of the icons that shrink away in it, by the item's key: the picture and its shadow, and the icon's own key.
+    flow_pics: Vec<(String, String, std::sync::Arc<RenderImage>, Option<std::sync::Arc<RenderImage>>)>,
+    /// Where the items and the glass's two ends were drawn last, along the screen in dock units, and the dock unit they were drawn with.
+    drawn: Vec<(f32, f32, f32)>,
+    drawn_glass: (f32, f32),
+    drawn_unit: f32,
+    /// The pins are read and the running apps have been listed once: what changes from then on is an app that came or went, and not
+    /// the dock being filled at its start.
+    filled: bool,
     /// The mouse-up that ends a drag also ends a "click" on the icon it was let go over: that click is not one.
     swallow_click: bool,
     /// The button that just came up (right, middle) was an icon's: the row's handler, which comes next, leaves it alone. The icon is
@@ -444,6 +456,12 @@ impl MiddleIsland {
             press_at: None,
             drag: None,
             settle: None,
+            flow: None,
+            flow_pics: Vec::new(),
+            drawn: Vec::new(),
+            drawn_glass: (0.0, 0.0),
+            drawn_unit: 0.0,
+            filled: false,
             swallow_click: false,
             icon_took: false,
             right: reorder::RightGuard::default(),
@@ -550,6 +568,7 @@ impl MiddleIsland {
                     me.running_everywhere = everywhere;
                     me.claims = claims;
                     me.apply(groups, foreground, cx);
+                    me.filled = me.pins_loaded;
                     let again = me.dirty;
                     me.dirty = false;
                     me.refreshing = again;
@@ -674,6 +693,9 @@ impl MiddleIsland {
         // the same apps in the same places (another window came to the front, a pin was read again from its own copy): an icon in the hand,
         // the slides after a drop and a press stay as they are; apps that came or went change the indices they go by
         let same_shape = items.len() == self.items.len() && items.iter().zip(&self.items).all(|(a, b)| item_name(a) == item_name(b));
+        if !same_shape {
+            self.start_flow(&items, cx);
+        }
         self.items = items;
         hover_preview::windows_changed(&self.glass, &self.items, cx);
         // (other windows, or the same ones under other icons)
@@ -715,9 +737,49 @@ impl MiddleIsland {
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
             let low = rf_win::dock::thin::Squeeze::at(0.0);
-            super::host::set_middle_width(self.mon, w, icon_count(&self.slots) as f32 * ICON_REST * (1.0 - low.icon), cx);
+            let stands = super::host::middle_window(self.mon, cx);
+            super::host::set_middle_width(self.mon, w, icon_count(&self.slots) as f32 * ICON_REST * (1.0 - low.icon), self.flow.is_some(), cx);
+            // (many came or went at once, and the window has to move: it does not in the frame its picture does)
+            if stands != super::host::middle_window(self.mon, cx) {
+                self.flow = None;
+                self.flow_pics.clear();
+            }
         }
         cx.notify();
+    }
+
+    /// Apps came or went (`items` are the new ones, `self.items` still the old): the icons slide to their new places from where they
+    /// are drawn now, which may be half way there. Not with an icon in the hand, not while the dock is away or being filled at its
+    /// start, not at another size than the last frame's, and not for the task buttons with window titles.
+    fn start_flow(&mut self, items: &[DockItem], cx: &App) {
+        let was = self.flow.take();
+        let before = std::mem::take(&mut self.flow_pics);
+        let unit = host::env_on(self.mon, cx).unit();
+        let shown = host::dock_frame_visible_on(self.mon, cx) && (self.drawn_unit - unit).abs() < 0.001;
+        if !self.filled || self.drag.is_some() || !shown || super::thin::window_titles() || self.drawn.len() < self.items.len() || !crate::settings::animations() {
+            return;
+        }
+        let settings = cx.try_global::<Settings>();
+        let (dur, bounce) = (plan::paced(item_flow::FLOW_MS, plan::animation_speed(settings)), plan::lively_bounce(settings));
+        let old = flow_keys(&self.items);
+        // (`drawn` has the items first and behind them the icons that were shrinking away)
+        let seen = |key: &String, &(x, w, shown): &(f32, f32, f32)| Seen { key: key.clone(), x, w, shown };
+        let stood: Vec<Seen> = old.iter().zip(&self.drawn).map(|(k, d)| seen(k, d)).collect();
+        let going: Vec<Seen> = was.iter().flat_map(|f| &f.leaving).zip(&self.drawn[self.items.len()..]).map(|(l, d)| seen(&l.seen.key, d)).collect();
+        self.flow = Flow::begin(stood, going, self.drawn_glass, &flow_keys(items), rf_win::dock::layout::icon_gap(), dur, bounce);
+        let Some(flow) = &self.flow else { return };
+        for l in &flow.leaving {
+            if let Some(p) = before.iter().find(|p| p.0 == l.seen.key) {
+                self.flow_pics.push(p.clone());
+                continue;
+            }
+            let Some((icon, _)) = old.iter().position(|k| *k == l.seen.key).and_then(|ix| self.icon_srcs.get(ix)?.as_ref()) else { continue };
+            let px = l.seen.w * unit;
+            let levels = self.levels.get(icon);
+            if let Some(img) = levels.map(|v| v.pick(px).clone()).or_else(|| self.icons.get(icon)) {
+                self.flow_pics.push((l.seen.key.clone(), icon.clone(), img, levels.and_then(|v| v.shadow(px))));
+            }
+        }
     }
 
     /// The dock unit (the display scale times the dock's size) is not the one the cached icons were asked for. Not while the Dock page's
@@ -750,7 +812,8 @@ impl MiddleIsland {
     /// Lets go of the icons of apps that are not in the dock any more once there are many (a long session sees many apps come and go):
     /// the sets are given back to the toolkit, the states forgotten. The icons of the items now in the dock are never touched.
     fn prune_icons(&mut self, cx: &mut Context<Self>) {
-        let live: std::collections::HashSet<String> = self.icon_srcs.iter().flatten().map(|(k, _)| k.clone()).collect();
+        // (and those of an icon that is still shrinking away)
+        let live: std::collections::HashSet<String> = self.icon_srcs.iter().flatten().map(|(k, _)| k).chain(self.flow_pics.iter().map(|(_, k, ..)| k)).cloned().collect();
         let dropped = self.levels.prune(&live, icon_levels::LIMIT);
         if !dropped.is_empty() {
             self.icons.retain(|k| live.contains(k));
@@ -1840,6 +1903,7 @@ impl MiddleIsland {
         // (the bell no longer stays where the button went down: it follows the icon in the hand)
         self.frozen = None;
         self.settle = None;
+        self.flow = None;
         self.swallow_click = true;
         self.pressed_ix = None;
         // (no preview, and none to come)
@@ -1918,7 +1982,8 @@ impl MiddleIsland {
             self.commit_drop(done.drop, cx);
         }
         // the icons play out their slides into the places they end in (arrive at once with animations off); after the drop, whose
-        // rebuild of the island clears any slides of the old indices
+        // rebuild of the island clears any slides of the old indices (and takes the new order for apps that came and went)
+        self.flow = None;
         if done.dur > 0 && done.slides.iter().any(|s| s.from != 0.0) {
             self.settle = Some((done.slides, now + u64::from(done.dur), done.dur));
         }
@@ -2157,6 +2222,15 @@ fn feel_keys(items: &[DockItem]) -> Vec<String> {
     items.iter().map(|i| if let DockItem::App(a) = i { feedback::key_of(a) } else { String::new() }).collect()
 }
 
+/// The identity an item keeps while others come and go around it (`item_flow.rs`).
+fn flow_keys(items: &[DockItem]) -> Vec<String> {
+    item_flow::unique(items.iter().map(|i| match i {
+        DockItem::App(a) => feedback::key_of(a),
+        DockItem::Place(p) => format!("place:{p:?}"),
+        DockItem::Separator => "line".to_string(),
+    }))
+}
+
 /// Whether two items are the same app or the same place, whatever has changed about it since (its windows, their titles).
 fn same_item(a: &DockItem, b: &DockItem) -> bool {
     match (a, b) {
@@ -2303,7 +2377,11 @@ impl Render for MiddleIsland {
         if self.settle.as_ref().is_some_and(|(_, until, _)| now >= *until) {
             self.settle = None;
         }
-        if self.settle.is_some() || self.drag.as_ref().is_some_and(|d| d.sliding(now)) {
+        if self.flow.as_ref().is_some_and(|f| f.done(now) || f.len() != self.items.len() || titles || (self.drawn_unit - env.unit()).abs() > 0.001) {
+            self.flow = None;
+            self.flow_pics.clear();
+        }
+        if self.flow.is_some() || self.settle.is_some() || self.drag.as_ref().is_some_and(|d| d.sliding(now)) {
             window.request_animation_frame();
         }
         // how thin the dock is at this moment (the full dock unless a maximised window made it thin: see thin.rs)
@@ -2438,6 +2516,26 @@ impl Render for MiddleIsland {
         self.tell_min_targets(rest_width, &sq, compact, cx);
         // (what a drag measures the pointer against)
         self.last_slots.clone_from(&pic.items);
+        // The icons on their way after an app opened or closed, the glass with them. The places are the screen's (`item_flow.rs`).
+        let at = window.bounds().origin;
+        let origin = f32::from(if vertical { at.y } else { at.x }) / k;
+        let ends = (pic.glass[0], pic.glass[0] + pic.glass[2]);
+        self.drawn.clear();
+        if let Some(flow) = &mut self.flow {
+            let left = flow.left(now);
+            let left = flow.fitted(left, (ends.0 + origin, ends.1 + origin), (origin + 1.0, origin + vw - 1.0));
+            let targets: Vec<(f32, f32)> = pic.items.iter().map(|&(x, w)| (x + origin, w)).collect();
+            let gap = rf_win::dock::layout::icon_gap();
+            self.drawn.extend(targets.iter().enumerate().map(|(ix, t)| flow.item(ix, *t, left)));
+            self.drawn.extend(flow.leaving.iter().map(|l| flow.gone(l, &targets, gap, left)));
+            let (a, b) = flow.glass((ends.0 + origin, ends.1 + origin), left);
+            pic.glass[0] = a - origin;
+            pic.glass[2] = b - a;
+        } else {
+            self.drawn.extend(pic.items.iter().map(|&(x, w)| (x + origin, w, 1.0)));
+        }
+        self.drawn_glass = (pic.glass[0] + origin, pic.glass[0] + pic.glass[2] + origin);
+        self.drawn_unit = env.unit();
         // what a right click is judged by: the glass and the icons as they are drawn in this frame
         self.last_glass = pic.glass;
         self.last_edge = vh;
@@ -2466,6 +2564,10 @@ impl Render for MiddleIsland {
                 Some(d) => {
                     let (slot_x, w) = pic.items[d.slot_of(ix)];
                     (slot_x, if held { d.held_x(&pic.items, now) } else { d.item_x(ix, &pic.items, now) }, w)
+                }
+                None if self.flow.is_some() => {
+                    let (x, w, _) = self.drawn[ix];
+                    (pic.items[ix].0, x - origin, w)
                 }
                 None => {
                     let (x, w) = pic.items[ix];
@@ -2946,6 +3048,8 @@ impl Render for MiddleIsland {
                     .h(u(height))
                     .cursor_pointer()
                     .on_hover(cx.listener(move |me, on: &bool, _, cx| me.item_hover(ix, *on, cx)))
+                    // (an app that has just opened: its icon comes in with its name and its mark)
+                    .when(self.flow.is_some(), |d| d.opacity(self.drawn[ix].2))
                     .child(cell)
                     .into_any_element()
             };
@@ -2956,6 +3060,23 @@ impl Render for MiddleIsland {
             }
         }
         cells.extend(held_cell);
+        // the icons of the apps that closed, while they shrink away (pictures only: there is nothing to click)
+        if let Some(flow) = &self.flow {
+            for (l, &(x, w, shown)) in flow.leaving.iter().zip(&self.drawn[self.items.len()..]) {
+                let Some((_, _, img, shadow)) = self.flow_pics.iter().find(|p| p.0 == l.seen.key) else { continue };
+                cells.push(
+                    div()
+                        .absolute()
+                        .map(|d| stand(d, edge, u(x - origin), u(mb + baseline)))
+                        .w(u(w))
+                        .h(u(w))
+                        .opacity(shown)
+                        .children(shadow.clone().zip(shadow_o).map(|(s, o)| super::icon_shadow::layer(s, o)))
+                        .child(gpui::img(img.clone()).size_full())
+                        .into_any_element(),
+                );
+            }
+        }
 
         // The glass paints its own fill only while the engine's glass is not running. The window is bigger than the glass, so the fill is
         // the glass's rectangle in it (`pic.glass`), not the whole view; its colours are the tone's, as on main.

@@ -71,6 +71,7 @@ mod island_menu;
 mod icon_levels;
 mod icon_shadow;
 mod icons;
+mod item_flow;
 mod jump_source;
 // the input language shown at the caret when it was switched (a setting, off by default)
 mod lang_hint;

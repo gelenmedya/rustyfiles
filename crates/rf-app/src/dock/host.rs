@@ -541,6 +541,9 @@ struct Dock {
     live_middle_glass: Option<Rect>,
     /// Live `(dx, dy)` pixel shift applied to `RightIsland` in One island compact mini mode so the whole pill stays centred.
     right_shift: (i32, i32),
+    /// The next layout comes with a middle island that goes to its new width over several frames (`item_flow.rs`): in One island the
+    /// shared glass and the right island stay where they are until its frames move them.
+    glass_follows: bool,
     /// How far (device px, along the edge) the middle island's glass begins after the layout's: a low dock sets its icons close
     /// together. Kept over a new layout, until the next frame says it anew.
     lead_shift: i32,
@@ -641,7 +644,8 @@ impl Host {
         let (mon, area) = self.area_of(dock)?;
         let size = fitted_factor(&self.prefs, &mon, dock.id.is_home());
         let side_size = fitted_side_factor(&self.prefs, &mon, dock.id.is_home());
-        Some(geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged))
+        let geo = geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged);
+        Some(with_spare(geo, dock.geo, mon.rect, self.prefs.position))
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -747,6 +751,25 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, low_saving: f32, size:
         merged,
         area_width: layout::edge_axes(area, edge).width(),
     }
+}
+
+/// How much longer than it needs to be the middle island's window is made at each end (dock units): room for four more apps.
+const MIDDLE_SPARE: f32 = 2.0 * (layout::ICON_REST + layout::ICON_GAP);
+
+/// The middle island's window with room to spare at both ends, and the one it has (`was`) for as long as that holds the island. A window
+/// and the picture in it do not move in the same frame: the icons stood half a slot off for a frame or two whenever an app opened or
+/// closed, which their slide to the new places (`item_flow.rs`) made plain to see. The clicks beside the glass go to what is under
+/// it as before (the window's region, `hit`).
+fn with_spare(mut geo: Geo, was: Option<Geo>, monitor: Rect, edge: DockEdge) -> Geo {
+    let along = |r: Rect| layout::edge_axes(r, edge);
+    let (need, screen) = (along(geo.placements.middle.window), along(monitor));
+    let wider = |by: i32| Rect { left: (need.left - by).max(screen.left.min(need.left)), right: (need.right + by).min(screen.right.max(need.right)), ..need };
+    let spare = layout::px(MIDDLE_SPARE, geo.unit);
+    let has = was.filter(|w| w.unit == geo.unit && w.scale == geo.scale).map(|w| along(w.placements.middle.window));
+    let most = wider(2 * spare);
+    let fits = |h: &Rect| (h.top, h.bottom) == (need.top, need.bottom) && h.left <= need.left && h.right >= need.right && h.left >= most.left && h.right <= most.right;
+    geo.placements.middle.window = layout::edge_axes_back(has.filter(fits).unwrap_or(wider(spare)), edge);
+    geo
 }
 
 /// The size factor the dock is drawn at on this monitor: the setting, cut to what the screen's width can hold (`size_live::fit_to_width`).
@@ -1291,10 +1314,17 @@ pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
     true
 }
 
-/// [`set_width`] for the middle island, with how much narrower a low dock draws it.
-pub fn set_middle_width(mon: MonId, width: f32, low_saving: f32, cx: &mut App) -> bool {
+/// Where the middle island's window is, by the last layout.
+pub(super) fn middle_window(mon: MonId, cx: &App) -> Option<Rect> {
+    cx.try_global::<Host>()?.dock(mon)?.geo.map(|g| g.placement(Kind::Middle).window)
+}
+
+/// [`set_width`] for the middle island, with how much narrower a low dock draws it. `follows`: its glass goes there over several frames.
+pub fn set_middle_width(mon: MonId, width: f32, low_saving: f32, follows: bool, cx: &mut App) -> bool {
     if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) {
         dock.low_saving = low_saving;
+        // (the same width asks for no layout: the next one would be somebody else's)
+        dock.glass_follows = follows && (dock.widths.middle - width).abs() >= 0.5;
     }
     set_width(mon, Kind::Middle, width, cx)
 }
@@ -1449,6 +1479,15 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     }
 }
 
+/// How far from its new place (`to`) a window has to be put to stand where it stood: at `from`, moved by `shift`. Nothing for a window of
+/// another size: it is not the same picture any more.
+fn held_shift(from: Rect, shift: (i32, i32), to: Rect) -> (i32, i32) {
+    if (from.width(), from.height()) != (to.width(), to.height()) {
+        return (0, 0);
+    }
+    (from.left + shift.0 - to.left, from.top + shift.1 - to.top)
+}
+
 /// Places the windows of every dock by the current work area, scale and widths. The rectangles are worked out now, the windows are moved
 /// from the message loop. Each side island's glass is told where it is in its window, and its window's region is set to its glass.
 /// The middle island is different: its region and its glass follow the icons that stand out of the glass, which only its view knows
@@ -1473,11 +1512,18 @@ pub fn request_layout(cx: &mut App) {
             if let Some(c) = content {
                 dock.content = c;
             }
-            dock.geo = Some(geo);
+            let was = dock.geo.replace(geo);
+            let follows = std::mem::take(&mut dock.glass_follows) && unified && was.is_some_and(|w| w.placement(Kind::Middle).window == geo.placement(Kind::Middle).window);
             let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Right), edge).height(), geo.unit, geo.side_unit, &sq);
             dock.side_drop = drop;
+            let shift_was = dock.right_shift;
             if !unified || sq.is_full() {
                 dock.right_shift = (0, 0);
+            }
+            // (placed at its new place at once it stood there for a frame, came back and then went there with the glass)
+            if let Some(was) = was.filter(|_| follows) {
+                dock.right_shift = held_shift(was.placement(Kind::Right).window, shift_was, geo.placement(Kind::Right).window);
+                dock.live_middle_glass = dock.live_middle_glass.or(Some(was.glass(Kind::Middle)));
             }
             let rshift = dock.right_shift;
             let place = !dock.sliding;
@@ -1501,7 +1547,7 @@ pub fn request_layout(cx: &mut App) {
                 dock.parked = homes;
             }
             dock.region = None;
-            if place {
+            if place && !follows {
                 dock.live_middle_glass = None;
             }
         }
@@ -2603,6 +2649,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
+        glass_follows: false,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,
@@ -4269,6 +4316,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None, None);
     let widths = Widths { left, middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
     let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left);
+    let geo = with_spare(geo, None, monitor.rect, prefs.position);
 
     let mut home = Dock {
         id: MonId::HOME,
@@ -4297,6 +4345,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
+        glass_follows: false,
         lead_shift: 0,
         slide_offset: (0, 0),
         region: None,
@@ -4824,6 +4873,41 @@ mod tests {
         }
         }
         assert_eq!(seen, 8 * 4 * 8 * (4 * 16 + 1));
+    }
+
+    #[test]
+    fn the_middle_islands_window_stays_while_a_few_apps_come_and_go() {
+        use super::layout::DockEdge;
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Left, DockEdge::Right] {
+            let rect = if edge.is_vertical() { Rect::new(0, 0, 1440, 2560) } else { Rect::new(0, 0, 2560, 1440) };
+            let mon = rf_win::dock::MonitorInfo { handle: 0, rect, work: rect, dpi: 120 };
+            let laid = |apps: usize, was: Option<super::Geo>| {
+                let widths = super::Widths { left: 60.0, middle: super::plan::middle_width_at_rest(apps, 1), right: 200.0 };
+                let geo = super::geo_for(&mon, rect, widths, 0.0, 1.0, 1.0, false, false, None, edge, false, false);
+                (super::with_spare(geo, was, rect, edge), geo)
+            };
+            let (first, bare) = laid(9, None);
+            let mut now = first;
+            for apps in [10, 11, 12, 9, 8, 7, 6, 9] {
+                let (next, bare) = laid(apps, Some(now));
+                assert_eq!(next.placement(super::Kind::Middle).window, first.placement(super::Kind::Middle).window, "{edge:?}: {apps} apps");
+                assert_eq!(next.glass(super::Kind::Middle), bare.glass(super::Kind::Middle), "the glass is where the layout puts it");
+                now = next;
+            }
+            let (more, need) = laid(20, Some(now));
+            let (w, n) = (super::layout::edge_axes(more.placement(super::Kind::Middle).window, edge), super::layout::edge_axes(need.placement(super::Kind::Middle).window, edge));
+            assert!(w.left < n.left && w.right > n.right, "{edge:?}: too many for it, a new one with room again");
+            assert!(laid(9, Some(more)).0.placement(super::Kind::Middle).window != more.placement(super::Kind::Middle).window, "and not too long a one");
+            assert!(bare.placement(super::Kind::Middle).window != first.placement(super::Kind::Middle).window);
+        }
+    }
+
+    #[test]
+    fn the_right_island_stays_until_the_glass_takes_it_along() {
+        let was = Rect::new(1500, 900, 1800, 960);
+        assert_eq!(super::held_shift(was, (0, 0), Rect::new(1532, 900, 1832, 960)), (-32, 0));
+        assert_eq!(super::held_shift(was, (-10, 0), Rect::new(1532, 900, 1832, 960)), (-42, 0), "half way in a motion before");
+        assert_eq!(super::held_shift(was, (0, 0), Rect::new(1532, 900, 1840, 960)), (0, 0), "another width: placed anew");
     }
 
     /// A full-screen program that comes in front while auto-hide slides the dock away lets the slide finish; a slide that brings the
