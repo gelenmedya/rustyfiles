@@ -2578,6 +2578,9 @@ pub struct Settings {
     pub dock_bar_app_theme: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
+    /// Mirror the horizontal Dock layout for RTL languages (issue 8758): Start and search on the right, the tray and its controls
+    /// reversed on the left. Off by default.
+    pub dock_rtl: bool,
     /// The city the dock's weather is for. Empty: no weather and no network request.
     pub dock_weather_city: String,
     /// The dock's weather is for the PC's approximate position from Windows' location service (off by default). The order: the position
@@ -3714,6 +3717,7 @@ impl Default for Settings {
             dock_backdrop_hide_maximized: false,
             dock_bar_app_theme: false,
             dock_position: DockPosition::Bottom,
+            dock_rtl: false,
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_weather_fahrenheit: false,

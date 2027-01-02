@@ -468,6 +468,7 @@ impl RightIsland {
     fn status_target(&self, cursor: (i32, i32), cx: &App) -> Option<usize> {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let (first, step, button, glass) = self.status_geo(cx)?;
+        let cursor = if super::host::mirrored(cx) { (glass.left + glass.right - cursor.0, cursor.1) } else { cursor };
         let near = cursor.1 >= glass.top - glass.height() && cursor.1 < glass.bottom + glass.height() && cursor.0 >= glass.left - step && cursor.0 < glass.right + step;
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let widths: Vec<i32> = self.status_widths(cx).iter().map(|w| rf_win::dock::layout::px(*w, unit)).collect();
@@ -478,6 +479,7 @@ impl RightIsland {
     fn status_hit(&self, which: Status, cursor: (i32, i32), cx: &App) -> bool {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
+        let cursor = if super::host::mirrored(cx) { (glass.left + glass.right - cursor.0, cursor.1) } else { cursor };
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
         // (a wider button moves the buttons after it and is wider itself: `status_widths`)
         let Some(unit) = super::host::side_unit_on(self.mon, cx) else { return false };
@@ -805,6 +807,7 @@ impl RightIsland {
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let point = if super::host::vertical(cx) { (point.1, point.0) } else { point };
         let (width, height) = (self.wanted_width(cx), super::host::side_height_on(self.mon, cx));
+        let point = if super::host::mirrored(cx) { rf_win::dock::layout::mirror_point(point, width) } else { point };
         let controls = self.controls(cx);
         if super::empty::side_is_empty(width, height, &controls, point) {
             return Some(Spot::Glass);
@@ -934,6 +937,7 @@ impl RightIsland {
         let glass = rf_win::dock::layout::edge_axes(logical, edge);
         let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
         let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
+        let rect = if super::host::mirrored(cx) { rf_win::dock::layout::mirror_rect_in(rect, glass) } else { rect };
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -1350,15 +1354,17 @@ pub(super) fn show_desktop_on(cx: &App) -> bool {
 
 /// The "Show desktop" strip: a thin bar with a hairline on its left, as at the end of Windows' taskbar. A click minimizes every window
 /// and shows the desktop, the next one brings them back (Win+D's own toggle, `shell::keylayer`).
-fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> Stateful<Div> {
+fn show_desktop_strip(pal: Palette, k: f32, vertical: bool, mirrored: bool) -> Stateful<Div> {
     rf_ui::a11y::button(div().id("dock-show-desktop"), crate::t!("Masaüstünü göster"))
-        .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mr(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
+        .when(!vertical && !mirrored, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mr(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
+        .when(!vertical && mirrored, |d| d.mr(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).ml(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
         .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mb(px(-plan::SIDE_PAD * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
-        // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its top on a vertical one (a
-        // Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
-        .when(!vertical, |d| d.border_l_1())
+        // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its right when mirrored,
+        // on its top on a vertical one (a Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
+        .when(!vertical && !mirrored, |d| d.border_l_1())
+        .when(!vertical && mirrored, |d| d.border_r_1())
         .when(vertical, |d| d.border_t_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
@@ -2108,6 +2114,7 @@ impl Render for RightIsland {
         }
         let (mon, home) = (self.mon, self.mon.is_home());
         let vertical = super::host::vertical(cx);
+        let mirrored = super::host::mirrored(cx);
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
         let badge = super::notif_state::badge(cx);
@@ -2151,11 +2158,14 @@ impl Render for RightIsland {
         let clock_label = if self.lines.date.is_empty() { self.lines.time.clone() } else { format!("{} {}", self.lines.time, self.lines.date) };
         let clock = rf_ui::a11y::toggle_button(v_flex().id("dock-clock"), clock_label, open == Some(super::panel::CALENDAR))
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
-            .when(!vertical, |d| d.ml(px((clock_rest + if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP }) * k)).w(px(clock_w * k)))
+            .when(!vertical && !mirrored, |d| d.ml(px((clock_rest + if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP }) * k)).w(px(clock_w * k)))
+            .when(!vertical && mirrored, |d| d.mr(px((clock_rest + if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP }) * k)).w(px(clock_w * k)))
             .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
             .h(px(clock_h * k))
             .px(px(if vertical { plan::CLOCK_PAD / 2.0 } else { plan::CLOCK_PAD } * k))
-            .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())
+            .when(!vertical && !mirrored, |d| d.items_end())
+            .when(!vertical && mirrored, |d| d.items_start())
+            .when(vertical, |d| d.items_center())
             .justify_center()
             .rounded(px(8. * k))
             .cursor_pointer()
@@ -2213,7 +2223,7 @@ impl Render for RightIsland {
         // colour stands where it would land (as in the tray strip beside them).
         let dragged = self.status_press.as_ref().filter(|p| p.press.dragging).map(|p| (p.which, p.target));
         let status_row = (!buttons.is_empty()).then(|| {
-            let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col());
+            let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col()).when(mirrored, |d| d.flex_row_reverse());
             for (i, which) in buttons.iter().copied().enumerate() {
                 let button = match which {
                     Status::Eject => icon_button("dock-eject", L::Eject, pal, k).into_any_element(),
@@ -2236,7 +2246,9 @@ impl Render for RightIsland {
                 };
                 row = row.child(
                     rf_ui::a11y::toggle_button(div().id(("dock-status", i)), status_label, lit == Some(which))
-                        .when(!vertical, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k))).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(!vertical && !mirrored, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(!vertical && mirrored, |d| d.mr(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
+                        .when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
                         .when(dragged.is_some_and(|(w, _)| w == which), |d| d.opacity(0.35))
                         .when(lit == Some(which), |d| d.rounded(px(8. * k)).bg(hover))
                         .on_hover(cx.listener(move |me, on: &bool, _, cx| me.own_hover(OwnTip::Status(which), *on, cx)))
@@ -2269,7 +2281,7 @@ impl Render for RightIsland {
             {
                 let x = self.status_widths(cx).iter().take(insert).map(|w| w + plan::RIGHT_GAP).sum::<f32>() - plan::RIGHT_GAP / 2.0;
                 let accent: Hsla = gpui::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
-                row = row.child(div().absolute().when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
+                row = row.child(div().absolute().when(!vertical && !mirrored, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(!vertical && mirrored, |d| d.right(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
             }
             row
         });
@@ -2291,7 +2303,8 @@ impl Render for RightIsland {
                 .text_color(pal.text().hsla())
                 .when(fallback, |d| {
                     d.bg(pal.fallback_fill().hsla())
-                        .when(!vertical, |d| d.rounded_r(r))
+                        .when(!vertical && !mirrored, |d| d.rounded_r(r))
+                        .when(!vertical && mirrored, |d| d.rounded_l(r))
                         .when(vertical, |d| d.rounded_b(r))
                 })
         } else {
@@ -2319,13 +2332,15 @@ impl Render for RightIsland {
                 .size_full()
                 .when(row_alpha < 1.0, |d| d.opacity(row_alpha))
                 .when_some(row_top, |d, top| d.relative().top(px(top)))
-                .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
+                .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k)))
+                .when(mirrored, |d| d.flex_row_reverse())
+                .when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
                 .items_center()
                 .children(tray)
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)
                 .when(!buttons.is_empty(), |d| {
-                    d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+                    d.child(div().when(!vertical && !mirrored, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(!vertical && mirrored, |d| d.mr(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
                 .child(clock)
                 .when(self.show_bell(cx), |d| {
@@ -2333,7 +2348,9 @@ impl Render for RightIsland {
                         div()
                             .id("dock-bell-tip")
                             .when(open == Some(super::panel::NOTIFICATIONS), |d| d.rounded(px(8. * k)).bg(hover))
-                            .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k))).when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
+                            .when(!vertical && !mirrored, |d| d.ml(px(plan::RIGHT_GAP * k)))
+                            .when(!vertical && mirrored, |d| d.mr(px(plan::RIGHT_GAP * k)))
+                            .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)))
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Bell, *on, cx)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
                             .child(bell_button(pal, badge, k, move |cx| open_notifications(mon, cx))),
@@ -2349,7 +2366,7 @@ impl Render for RightIsland {
                                 cx.stop_propagation();
                             })
                             // (on the strip, not on this box: the strip reaches past it to the island's end, where the pointer goes)
-                            .child(show_desktop_strip(pal, k, vertical).on_drag_move::<ExternalPaths>(cx.listener(|me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                            .child(show_desktop_strip(pal, k, vertical, mirrored).on_drag_move::<ExternalPaths>(cx.listener(|me, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                                 me.drag_over_strip(ev.bounds.contains(&ev.event.position), cx)
                             }))),
                     )

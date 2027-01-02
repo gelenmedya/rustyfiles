@@ -532,10 +532,13 @@ fn source_hit_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
     let edge = host::dock_edge(cx).upright();
+    let mirrored = host::mirrored(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let g = axes(glass);
+    let m = |r| if mirrored { rf_win::dock::layout::mirror_rect_in(r, g) } else { r };
     match src {
-        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::hit_cell_rect_for(axes(glass), unit, j, st.lay.chevron, ts::chevron_left()))),
-        Source::Chevron => st.lay.chevron.then(|| axes(ts::hit_chevron_rect(axes(glass), unit, st.lay.visible.len()))),
+        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(m(ts::hit_cell_rect_for(g, unit, j, st.lay.chevron, ts::chevron_left())))),
+        Source::Chevron => st.lay.chevron.then(|| axes(m(ts::hit_chevron_rect(g, unit, st.lay.visible.len())))),
         Source::Overflow(_) => source_rect(src, cx),
     }
 }
@@ -544,11 +547,13 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
     let edge = host::dock_edge(cx).upright();
+    let mirrored = host::mirrored(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
+    let m = |r| if mirrored { rf_win::dock::layout::mirror_rect_in(r, glass) } else { r };
     match src {
-        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect_for(glass, unit, j, st.lay.chevron, ts::chevron_left()))),
-        Source::Chevron => st.lay.chevron.then(|| axes(ts::chevron_rect(glass, unit, st.lay.visible.len()))),
+        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(m(ts::cell_rect_for(glass, unit, j, st.lay.chevron, ts::chevron_left())))),
+        Source::Chevron => st.lay.chevron.then(|| axes(m(ts::chevron_rect(glass, unit, st.lay.visible.len())))),
         Source::Overflow(k) => {
             // the overflow panel is a window of its own: its cells are in the monitor's scale, not the dock's size
             let scale = host::home_work(cx)?.0;
@@ -603,14 +608,16 @@ pub fn report_rects(cx: &App) {
     let Some(snap) = &st.snap else { return };
     let Some((glass, unit)) = glass_and_unit(cx) else { return };
     let edge = host::dock_edge(cx).upright();
+    let mirrored = host::mirrored(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
+    let m = |r| if mirrored { rf_win::dock::layout::mirror_rect_in(r, glass) } else { r };
     let mut rects: Vec<(IconKey, Rect)> = Vec::with_capacity(snap.icons.len());
     let left = ts::chevron_left();
     for (j, &i) in st.lay.visible.iter().enumerate() {
-        rects.push((snap.icons[i].key, axes(ts::cell_rect_for(glass, unit, j, st.lay.chevron, left))));
+        rects.push((snap.icons[i].key, axes(m(ts::cell_rect_for(glass, unit, j, st.lay.chevron, left)))));
     }
-    let chevron = axes(ts::chevron_rect(glass, unit, st.lay.visible.len()));
+    let chevron = axes(m(ts::chevron_rect(glass, unit, st.lay.visible.len())));
     for (k, &i) in st.lay.overflow.iter().enumerate() {
         let r = if overflow_rect(cx).is_some() { source_rect(Source::Overflow(k), cx).unwrap_or(chevron) } else { chevron };
         rects.push((snap.icons[i].key, r));
@@ -713,13 +720,18 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
     let dragging = st.drag.as_ref().map(|d| d.key);
     let target = st.drag.as_ref().map(|d| d.target);
     let vertical = host::vertical(cx);
+    let mirrored = host::mirrored(cx);
+    let block_w = st.lay.block_width();
     let shadow = super::icon_shadow::opacity(pal, cx);
-    let mut row = div().id("tray-strip").relative().flex_shrink_0().when(!vertical, |d| d.w(px(st.lay.block_width() * k)).h(px(rf_win::dock::layout::SIDE_HEIGHT * k))).when(vertical, |d| d.h(px(st.lay.block_width() * k)).w(px(rf_win::dock::layout::SIDE_HEIGHT * k)));
+    let mut row = div().id("tray-strip").relative().flex_shrink_0().when(!vertical, |d| d.w(px(block_w * k)).h(px(rf_win::dock::layout::SIDE_HEIGHT * k))).when(vertical, |d| d.h(px(block_w * k)).w(px(rf_win::dock::layout::SIDE_HEIGHT * k)));
     for (j, &i) in st.lay.visible.iter().enumerate() {
         let key = st.icons()[i].key;
         let hot = dragging.is_none() && st.hover == Some(Source::Strip(j));
         let on_cursor = st.kb.as_ref().is_some_and(|k| k.cursor == j);
-        let [bx, by, bw, bh] = ts::cell_box_with_chevron(j, st.lay.chevron);
+        let [mut bx, by, bw, bh] = ts::cell_box_with_chevron(j, st.lay.chevron);
+        if mirrored {
+            bx = block_w - bx - bw;
+        }
         let by = by + (rf_win::dock::layout::SIDE_HEIGHT - ts::strip_h()) / 2.0;
         let cell = div()
             .id(("tray-cell", j))
@@ -737,7 +749,10 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .when(pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
             .when(dragging == Some(key), |d| d.opacity(0.35))
             .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
-        let [hx, hy, hw, hh] = ts::hit_cell_box_with_chevron(j, st.lay.chevron);
+        let [mut hx, hy, hw, hh] = ts::hit_cell_box_with_chevron(j, st.lay.chevron);
+        if mirrored {
+            hx = block_w - hx - hw;
+        }
         let tip = rules::clean(&st.icons()[i].tip);
         let hit = div().id(("tray-hit", j));
         let hit = if tip.is_empty() { hit } else { rf_ui::a11y::button(hit, tip) };
@@ -753,7 +768,7 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
         _ => None,
     };
     if let Some(drop_at) = mark {
-        // (at the cell it goes before; after the last cell, at that cell's right edge)
+        // (at the cell it goes before; after the last cell, at that cell's trailing edge)
         let [bx, by, bw, bh] = if drop_at < n {
             ts::cell_box_with_chevron(drop_at, st.lay.chevron)
         } else {
@@ -761,6 +776,7 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
                 .map(|j| ts::cell_box_with_chevron(j, st.lay.chevron))
                 .map_or([ts::cells_x_for(st.lay.chevron, ts::chevron_left()), 0.0, 0.0, ts::CELL], |b| [b[0] + b[2], b[1], 0.0, b[3]])
         };
+        let bx = if mirrored { block_w - bx } else { bx };
         let by = by + (rf_win::dock::layout::SIDE_HEIGHT - ts::strip_h()) / 2.0;
         let _ = bw;
         row = row.child(div().absolute().when(!vertical, |d| d.left(px(bx * k - 1.0)).top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
@@ -770,11 +786,12 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
         let chevron_hot = (dragging.is_none() && st.hover == Some(Source::Chevron)) || target == Some(DropTarget::Chevron);
         let chevron_cursor = st.kb.as_ref().is_some_and(|k| k.cursor == n);
         let (chevron_icon, chevron_angle) = chevron_look(host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top, turn);
+        let cx_pos = if mirrored { block_w - ts::chevron_x(n) - ts::CHEVRON_W } else { ts::chevron_x(n) };
         let chevron = div()
             .id("tray-chevron")
             .absolute()
-            .when(!vertical, |d| d.left(px(ts::chevron_x(n) * k)).top(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
-            .when(vertical, |d| d.top(px(ts::chevron_x(n) * k)).left(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
+            .when(!vertical, |d| d.left(px(cx_pos * k)).top(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
+            .when(vertical, |d| d.top(px(cx_pos * k)).left(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
             .flex()
             .items_center()
             .justify_center()
@@ -786,7 +803,10 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .when(chevron_hot, |d| d.bg(if target == Some(DropTarget::Chevron) { drop_bg } else { hover_bg }))
             .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
             .child(Icon::new(chevron_icon).rotate(radians(chevron_angle)).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
-        let [hx, hy, hw, hh] = ts::hit_chevron_box(n);
+        let [mut hx, hy, hw, hh] = ts::hit_chevron_box(n);
+        if mirrored {
+            hx = block_w - hx - hw;
+        }
         let hit = rf_ui::a11y::toggle_button(div().id(("tray-chevron-hit", n)), if overflow_rect(cx).is_some() { crate::t!("Gizle") } else { crate::t!("Gizli simgeleri göster") }, overflow_rect(cx).is_some())
             .absolute().when(!vertical, |d| d.left(px(hx * k)).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
         row = row.child(chevron).child(wire(hit, Source::Chevron));
@@ -794,7 +814,9 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
     Some(
         div()
             .flex()
-            .when(!vertical, |d| d.flex_row()).when(vertical, |d| d.flex_col())
+            .when(!vertical && !mirrored, |d| d.flex_row())
+            .when(!vertical && mirrored, |d| d.flex_row_reverse())
+            .when(vertical, |d| d.flex_col())
             .items_center()
             .flex_shrink_0()
             .child(row)
@@ -1136,6 +1158,7 @@ fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     if edge.is_vertical() {
         return Some(ts::drop_target(&Geometry { glass: rf_win::dock::layout::edge_axes(glass, edge), scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, host::logical_point(cursor, edge)));
     }
+    let cursor = if host::mirrored(cx) { (glass.left + glass.right - cursor.0, cursor.1) } else { cursor };
     Some(ts::drop_target(&Geometry { glass, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, cursor))
 }
 
@@ -1319,6 +1342,15 @@ pub fn key_down(ev: &KeyDownEvent, cx: &mut App) -> bool {
     let Some(kb) = st.kb else { return false };
     let m = ev.keystroke.modifiers;
     let Some(key) = ts::nav_key(&ev.keystroke.key, m.shift, m.control, m.alt) else { return false };
+    let key = if host::mirrored(cx) {
+        match key {
+            ts::NavKey::Left => ts::NavKey::Right,
+            ts::NavKey::Right => ts::NavKey::Left,
+            other => other,
+        }
+    } else {
+        key
+    };
     let (visible, chevron) = (st.lay.visible.len(), st.lay.chevron);
     match ts::strip_nav(key, kb.cursor, visible, chevron) {
         StripOutcome::Stay => {}

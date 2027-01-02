@@ -60,13 +60,20 @@ pub fn wanted(taskbar_hidden: bool, fullscreen: bool) -> bool {
 /// The corners lie at the two ends of the Dock's edge. (A Dock on the right edge keeps the bottom two, as it had them before the
 /// Dock could stand on the left and the top, issue 1996.)
 pub fn zone(monitor: Rect, scale: f32, corner: Corner, edge: DockEdge) -> Rect {
+    zone_for(monitor, scale, corner, edge, false)
+}
+
+/// [`zone`] with horizontal mirroring for RTL Dock layouts (issue 8758): Start moves to the right corner and Show desktop to the left.
+pub fn zone_for(monitor: Rect, scale: f32, corner: Corner, edge: DockEdge, rtl: bool) -> Rect {
     let s = px(ZONE, scale).max(2);
+    let mirror = rtl && !edge.is_vertical();
     let edge = if edge == DockEdge::Right { DockEdge::Bottom } else { edge };
     let m = edge_axes(monitor, edge);
-    let x = match corner {
-        Corner::Start => m.left,
-        Corner::Desktop => m.right - s,
+    let right = match corner {
+        Corner::Start => mirror,
+        Corner::Desktop => !mirror,
     };
+    let x = if right { m.right - s } else { m.left };
     edge_axes_back(Rect::from_xywh(x, m.bottom - s, s, s), edge)
 }
 
@@ -74,8 +81,17 @@ pub fn zone(monitor: Rect, scale: f32, corner: Corner, edge: DockEdge) -> Rect {
 /// strip fills, to the monitor's edge, and from the glass's top to the edge the dock stands at. The strip is a few pixels wide and the
 /// island stops short of the screen's edge, so a pointer pushed to the side missed it. None when the glass reaches the edge. Pure.
 pub fn beside_strip(glass: Rect, monitor: Rect, edge: DockEdge) -> Option<Rect> {
+    beside_strip_for(glass, monitor, edge, false)
+}
+
+/// [`beside_strip`] with horizontal mirroring for RTL Dock layouts (issue 8758).
+pub fn beside_strip_for(glass: Rect, monitor: Rect, edge: DockEdge, rtl: bool) -> Option<Rect> {
     let (glass, monitor) = (edge_axes(glass, edge), edge_axes(monitor, edge));
-    let room = Rect::new(glass.right, glass.top, monitor.right, monitor.bottom);
+    let room = if rtl && !edge.is_vertical() {
+        Rect::new(monitor.left, glass.top, glass.left, monitor.bottom)
+    } else {
+        Rect::new(glass.right, glass.top, monitor.right, monitor.bottom)
+    };
     (room.width() > 0 && room.height() > 0).then(|| edge_axes_back(room, edge))
 }
 
@@ -89,6 +105,8 @@ pub struct Want {
     pub scale: f32,
     /// The edge the Dock stands at.
     pub edge: DockEdge,
+    /// Whether the horizontal Dock layout is mirrored (issue 8758).
+    pub rtl: bool,
     /// The room beside the "Show desktop" strip ([`beside_strip`]), which then is the bottom right corner in place of the small square.
     pub strip: Option<Rect>,
 }
@@ -137,7 +155,7 @@ pub fn sync(want: &[Want]) {
     let target: Vec<(u32, Corner, Rect)> = want
         .iter()
         .flat_map(|w| {
-            let square = |c| zone(w.monitor, w.scale, c, w.edge);
+            let square = |c| zone_for(w.monitor, w.scale, c, w.edge, w.rtl);
             [(w.mon, Corner::Start, square(Corner::Start)), (w.mon, Corner::Desktop, w.strip.unwrap_or_else(|| square(Corner::Desktop)))]
         })
         .collect();
@@ -371,6 +389,20 @@ mod tests {
         let down_the_side = Rect::new(1876, 700, 1916, 1068);
         assert_eq!(beside_strip(down_the_side, FULL_HD, DockEdge::Right), Some(Rect::new(1876, 1068, 1920, 1080)));
         assert_eq!(beside_strip(Rect::new(1600, 1036, 1920, 1080), FULL_HD, DockEdge::Bottom), None, "the glass is at the edge");
+    }
+
+    #[test]
+    fn mirrored_horizontal_corners_swap_start_and_show_desktop() {
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Start, DockEdge::Bottom, true), Rect::new(1914, 1074, 1920, 1080));
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Desktop, DockEdge::Bottom, true), Rect::new(0, 1074, 6, 1080));
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Start, DockEdge::Top, true), Rect::new(1914, 0, 1920, 6));
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Desktop, DockEdge::Top, true), Rect::new(0, 0, 6, 6));
+        // Vertical docks keep their usual ends.
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Start, DockEdge::Left, true), zone(FULL_HD, 1.0, Corner::Start, DockEdge::Left));
+        assert_eq!(zone_for(FULL_HD, 1.0, Corner::Start, DockEdge::Right, true), zone(FULL_HD, 1.0, Corner::Start, DockEdge::Right));
+
+        let glass = Rect::new(12, 1028, 292, 1076);
+        assert_eq!(beside_strip_for(glass, FULL_HD, DockEdge::Bottom, true), Some(Rect::new(0, 1028, 12, 1080)));
     }
 
     /// Whether these, in order, give a click at the end.

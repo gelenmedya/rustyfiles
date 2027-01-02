@@ -128,8 +128,8 @@ impl StartView {
     /// The placeholder keeps the island's colour and shares the caret's origin and text size as the glass widens.
     /// The input's own placeholder is empty in this row (see `sync_placeholder`).
     pub(super) fn render_row_field(&mut self, layout: Layout, alpha: f32, grow: f32, search_scale: f32, pal: Palette, cx: &App) -> Div {
-        let [x, y, _, h] = layout.field;
-        let w = layout.field_width(grow);
+        let [_, y, _, h] = layout.field;
+        let (x, w) = layout.field_rect(grow);
         let k = layout.field_k;
         let font = rf_ui::size::dock_text(k);
         let secondary = pal.text_secondary().hsla();
@@ -138,7 +138,7 @@ impl StartView {
         // pinned launchers.
         let word_text = placeholder_for(FieldAt::Bottom);
         let word = (self.input.read(cx).value().is_empty() && search_word_fits(w / k, word_text)).then(|| {
-            div().absolute().left_0().top_0().bottom_0().flex().items_center().text_size(font).text_color(secondary).child(word_text)
+            div().absolute().when(!layout.mirrored, |d| d.left_0()).when(layout.mirrored, |d| d.right_0()).top_0().bottom_0().flex().items_center().text_size(font).text_color(secondary).child(word_text)
         });
         h_flex()
             .absolute()
@@ -148,6 +148,7 @@ impl StartView {
             .h(px(h))
             .px(px(plan::FIELD_PAD_X * k))
             .gap(px(plan::FIELD_GAP * k))
+            .when(layout.mirrored, |d| d.flex_row_reverse())
             .items_center()
             .rounded(px(rf_win::dock::layout::field_radius(h / k) * k))
             .overflow_hidden()

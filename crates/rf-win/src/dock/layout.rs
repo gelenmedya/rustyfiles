@@ -446,6 +446,39 @@ pub fn joined_centred(islands: Islands, area: Rect, scale: f32, edge: DockEdge) 
     }
 }
 
+/// Mirrors `rect` horizontally inside `bounds` (screen coordinates, device px). Empty rectangles stay as they are.
+pub fn mirror_rect_in(rect: Rect, bounds: Rect) -> Rect {
+    if rect.width() == 0 && rect.height() == 0 {
+        return rect;
+    }
+    Rect {
+        left: bounds.left + bounds.right - rect.right,
+        right: bounds.left + bounds.right - rect.left,
+        top: rect.top,
+        bottom: rect.bottom,
+    }
+}
+
+/// Mirrors a box `[x, y, w, h]` horizontally inside a surface of `width`.
+pub fn mirror_box(b: [f32; 4], width: f32) -> [f32; 4] {
+    [width - b[0] - b[2], b[1], b[2], b[3]]
+}
+
+/// Mirrors a point `(x, y)` horizontally inside a surface of `width`.
+pub fn mirror_point(p: (f32, f32), width: f32) -> (f32, f32) {
+    (width - p.0, p.1)
+}
+
+/// Mirrors the three islands along a horizontal edge (`Bottom` or `Top`) for RTL layouts (issue 8758), leaving vertical edges as they are.
+pub fn mirror_islands(islands: Islands, area: Rect, edge: DockEdge) -> Islands {
+    if edge.is_vertical() {
+        return islands;
+    }
+    let a = edge_axes(area, edge);
+    let m = |r| edge_axes_back(mirror_rect_in(edge_axes(r, edge), a), edge);
+    Islands { left: m(islands.left), middle: m(islands.middle), right: m(islands.right) }
+}
+
 /// An island's window and the glass inside it, device px, screen coordinates. The window is bigger than the glass: the margin holds the
 /// shadow and, for the middle island, what grows out of the glass and the room for it to widen. The margin is transparent and lets
 /// the pointer through (see `hit`).
@@ -522,12 +555,24 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
 pub fn growth_room(islands: &Islands, scale: f32) -> i32 {
     let reserve = px(MIDDLE_RESERVE, scale);
     let gap = px(MIN_GAP, scale);
-    let to_right = islands.right.left - gap - islands.middle.right;
-    // A shared island widens only at the trailing end, so the Start row never moves under the pointer or its popup.
-    if islands.left.width() == 0 && islands.left.height() == 0 {
-        return reserve.min(to_right).max(0);
+    let has_left = !(islands.left.width() == 0 && islands.left.height() == 0);
+    // A shared island widens only at the trailing end (right in LTR, left in RTL), so the Start row never moves under the pointer or its popup.
+    if !has_left {
+        let trailing = if islands.right.left >= islands.middle.right {
+            islands.right.left - gap - islands.middle.right
+        } else {
+            islands.middle.left - (islands.right.right + gap)
+        };
+        return reserve.min(trailing).max(0);
     }
-    let to_left = islands.middle.left - (islands.left.right + gap);
+    // In a mirrored horizontal layout `left` (Start) stands on the right and `right` (tray) on the left (issue 8758).
+    let (lead, trail) = if islands.left.left <= islands.right.left {
+        (islands.left, islands.right)
+    } else {
+        (islands.right, islands.left)
+    };
+    let to_left = islands.middle.left - (lead.right + gap);
+    let to_right = trail.left - gap - islands.middle.right;
     reserve.min(to_left).min(to_right).max(0)
 }
 
@@ -596,6 +641,62 @@ mod tests {
             assert!(work.covers(&joined.middle));
             assert_eq!(growth_room_on_edge(&joined, 1.5, edge), 0);
         }
+    }
+
+    #[test]
+    fn mirrored_horizontal_islands_swap_edges_and_preserve_gaps_and_growth_room() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        let widths = Widths { left: 320.0, middle: 480.0, right: 240.0 };
+        for edge in [DockEdge::Bottom, DockEdge::Top] {
+            let ltr = islands_sized_on_edge(work, 1.0, 1.0, widths, false, edge, false, None);
+            let rtl = mirror_islands(ltr, work, edge);
+            assert_eq!(rtl.left.right, work.right - px(MARGIN_SIDE, 1.0), "{edge:?}: Start moves to right edge");
+            assert_eq!(rtl.right.left, work.left + px(MARGIN_SIDE, 1.0), "{edge:?}: tray moves to left edge");
+            assert_eq!(rtl.middle, ltr.middle, "{edge:?}: centred apps stay centred");
+            assert_eq!(growth_room_on_edge(&rtl, 1.0, edge), growth_room_on_edge(&ltr, 1.0, edge));
+            assert_eq!(placements_on_edge(&rtl, work, 1.0, false, edge).left.glass, rtl.left);
+
+            // Apps beside Start move beside the right edge (issue 8758).
+            let beside_ltr = islands_sized_on_edge(work, 1.0, 1.0, widths, false, edge, true, Some(20.0));
+            let beside_rtl = mirror_islands(beside_ltr, work, edge);
+            assert_eq!(beside_rtl.left.right, work.right - px(MARGIN_SIDE, 1.0));
+            assert_eq!(beside_rtl.left.left - beside_rtl.middle.right, beside_ltr.middle.left - beside_ltr.left.right);
+            assert_eq!(growth_room_on_edge(&beside_rtl, 1.0, edge), growth_room_on_edge(&beside_ltr, 1.0, edge));
+
+            // Start and apps centred together reverse order inside the centred group.
+            let group_ltr = islands_sized_on_edge(work, 1.0, 1.0, widths, false, edge, false, Some(20.0));
+            let group_rtl = mirror_islands(group_ltr, work, edge);
+            assert_eq!(group_rtl.left.left - group_rtl.middle.right, group_ltr.middle.left - group_ltr.left.right);
+            assert_eq!(group_rtl.middle.left + group_rtl.left.right, work.left + work.right);
+
+            // Shared leading/app island: centred when `apps_left` is false, and anchored at the right edge when true.
+            let merged_centre_ltr = two_islands_on_edge(work, 1.0, 1.0, widths, false, edge, false);
+            let merged_centre_rtl = mirror_islands(merged_centre_ltr, work, edge);
+            assert_eq!((merged_centre_rtl.left.width(), merged_centre_rtl.left.height()), (0, 0));
+            assert_eq!(merged_centre_rtl.middle, merged_centre_ltr.middle);
+            assert_eq!(merged_centre_rtl.right.left, work.left + px(MARGIN_SIDE, 1.0));
+            assert_eq!(growth_room_on_edge(&merged_centre_rtl, 1.0, edge), growth_room_on_edge(&merged_centre_ltr, 1.0, edge));
+
+            let merged_ltr = two_islands_on_edge(work, 1.0, 1.0, widths, false, edge, true);
+            let merged_rtl = mirror_islands(merged_ltr, work, edge);
+            assert_eq!((merged_rtl.left.width(), merged_rtl.left.height()), (0, 0));
+            assert_eq!(merged_rtl.middle.right, work.right - px(MARGIN_SIDE, 1.0));
+            assert_eq!(merged_rtl.right.left, work.left + px(MARGIN_SIDE, 1.0));
+            assert_eq!(growth_room_on_edge(&merged_rtl, 1.0, edge), growth_room_on_edge(&merged_ltr, 1.0, edge));
+
+            // Joined ("One island") reverses left and right while staying centred.
+            let one_ltr = joined_centred(ltr, work, 1.0, edge);
+            let one_rtl = mirror_islands(one_ltr, work, edge);
+            assert_eq!(one_rtl.left.left, one_rtl.middle.right);
+            assert_eq!(one_rtl.middle.left, one_rtl.right.right);
+        }
+        // Vertical edges stay unchanged.
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            let v = islands_sized_on_edge(work, 1.0, 1.0, widths, true, edge, false, None);
+            assert_eq!(mirror_islands(v, work, edge), v);
+        }
+        assert_eq!(mirror_box([8.0, 8.0, 32.0, 32.0], 300.0), [260.0, 8.0, 32.0, 32.0]);
+        assert_eq!(mirror_point((40.0, 12.0), 300.0), (260.0, 12.0));
     }
 
     #[test]

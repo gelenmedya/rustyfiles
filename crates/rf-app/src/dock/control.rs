@@ -223,6 +223,7 @@ pub struct Keys {
     pub snip_sound: bool,
     pub reserve: bool,
     pub position: crate::settings::DockPosition,
+    pub rtl: bool,
     pub city: String,
     /// The weather from the PC's position: the running dock must start (or stop) asking Windows for it.
     pub weather_location: bool,
@@ -462,6 +463,7 @@ impl Keys {
             snip_sound: s.snip_sound,
             reserve: s.dock_reserve,
             position: s.dock_position,
+            rtl: s.dock_rtl,
             city: s.dock_weather_city.trim().to_string(),
             weather_location: s.dock_weather_location,
             weather_fahrenheit: s.dock_weather_fahrenheit,

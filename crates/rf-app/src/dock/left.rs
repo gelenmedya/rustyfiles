@@ -408,9 +408,9 @@ impl LeftIsland {
         cx.notify();
     }
 
-    /// The launchers' boxes (dock units from the glass's top left corner), at the right end of the island: right after the rest of the
-    /// row, or further on when the user made the island wider.
-    fn pin_boxes(&self, cx: &App) -> Vec<[f32; 4]> {
+    /// The launchers' boxes (dock units from the glass's top left corner), at the right end of the island (or left when mirrored):
+    /// right after the rest of the row, or further on when the user made the island wider.
+    fn pin_boxes_unmirrored(&self, cx: &App) -> Vec<[f32; 4]> {
         pin_boxes_from(self.wanted_length(cx) - pins_extra(self.pins_n), self.pins_n)
     }
 
@@ -419,8 +419,11 @@ impl LeftIsland {
         if self.pins_n == 0 {
             return None;
         }
-        let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+        let vertical = super::host::vertical(cx);
+        let mirrored = super::host::mirrored(cx);
+        let cursor = if vertical { (cursor.1, cursor.0) } else { cursor };
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Left, cx)?, super::host::dock_edge(cx));
+        let cursor = if mirrored { (glass.left + glass.right - cursor.0, cursor.1) } else { cursor };
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let u = |v: f32| rf_win::dock::layout::px(v, unit);
         let (first, gap, button) = (glass.right - u(plan::SIDE_PAD) - u(pins_extra(self.pins_n) - PIN_START_GAP), u(PIN_GAP), u(PIN));
@@ -478,7 +481,7 @@ impl LeftIsland {
         let Some(r) = self.resize else { return false };
         let vertical = super::host::vertical(cx);
         let cursor = geo::cursor().map_or(r.start_cursor, |c| if vertical { c.1 } else { c.0 });
-        let delta = (cursor - r.start_cursor) as f32 / r.unit;
+        let delta = if super::host::mirrored(cx) { r.start_cursor - cursor } else { cursor - r.start_cursor } as f32 / r.unit;
         let (min_w, max_w) = self.width_bounds(cx);
         let next = (r.start_width + delta).clamp(min_w, max_w);
         let down = geo::any_button_down();
@@ -628,7 +631,7 @@ impl LeftIsland {
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
-        let point = if vertical { (point.1, point.0) } else { point };
+        let point = if vertical { (point.1, point.0) } else if super::host::mirrored(cx) { (self.wanted_length(cx) - point.0, point.1) } else { point };
         let controls = if vertical {
             let mut c = super::empty::left_controls_secondary(Search::Button);
             let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
@@ -636,7 +639,7 @@ impl LeftIsland {
             c
         } else {
             let mut c = if self.mon.is_home() { super::empty::left_controls() } else { super::empty::left_controls_secondary(self.search) };
-            c.extend(self.pin_boxes(cx));
+            c.extend(self.pin_boxes_unmirrored(cx));
             c
         };
         // (the Start button takes the whole end of the island, see `render`)
@@ -1003,6 +1006,7 @@ impl Render for LeftIsland {
         use rf_win::dock::layout::DockEdge;
         let edge = super::host::dock_edge(cx);
         let vertical = edge.is_vertical();
+        let mirrored = super::host::mirrored(cx);
         let shown = plan::shown_search(self.search);
         let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
         let button = vertical || shown == Some(Search::Button);
@@ -1059,7 +1063,8 @@ impl Render for LeftIsland {
             .relative()
             // the button takes a click on the island's whole end, not on the logo's square alone: up to the glass's edge and as high as
             // the glass (issue 5797); the logo stays where it was. In the shared island it is an icon of the row like the apps'.
-            .when(!merged && !vertical, |d| d.h_full().ml(px(-plan::SIDE_PAD * k)).pl(px(plan::SIDE_PAD * k)))
+            .when(!merged && !vertical && !mirrored, |d| d.h_full().ml(px(-plan::SIDE_PAD * k)).pl(px(plan::SIDE_PAD * k)))
+            .when(!merged && !vertical && mirrored, |d| d.h_full().mr(px(-plan::SIDE_PAD * k)).pr(px(plan::SIDE_PAD * k)))
             .when(!merged && vertical, |d| d.w_full().mt(px(-plan::SIDE_PAD * k)).pt(px(plan::SIDE_PAD * k)))
             .when(merged, |d| d.size(px(logo_size * k)))
             .flex_shrink_0()
@@ -1098,16 +1103,19 @@ impl Render for LeftIsland {
         let search = shown.is_some().then(|| h_flex()
             .id("dock-search")
             .flex_shrink_0()
-            .when(!vertical && show_logo, |d| d.ml(px((lead_gap + if button { non_compact_pad } else { 0.0 }) * k)))
+            .when(!vertical && !mirrored && show_logo, |d| d.ml(px((lead_gap + if button { non_compact_pad } else { 0.0 }) * k)))
+            .when(!vertical && mirrored && show_logo, |d| d.mr(px((lead_gap + if button { non_compact_pad } else { 0.0 }) * k)))
             .when(vertical && show_logo, |d| d.mt(px((lead_gap + if button { non_compact_pad } else { 0.0 }) * k)))
-            .when(button && !show_logo && non_compact_pad > 0.0 && !vertical, |d| d.ml(px(non_compact_pad * k)))
+            .when(button && !show_logo && non_compact_pad > 0.0 && !vertical && !mirrored, |d| d.ml(px(non_compact_pad * k)))
+            .when(button && !show_logo && non_compact_pad > 0.0 && !vertical && mirrored, |d| d.mr(px(non_compact_pad * k)))
             .when(button && !show_logo && non_compact_pad > 0.0 && vertical, |d| d.mt(px(non_compact_pad * k)))
-            .when(button && non_compact_pad > 0.0 && !vertical, |d| d.mr(px(non_compact_pad * k)))
+            .when(button && non_compact_pad > 0.0 && !vertical && !mirrored, |d| d.mr(px(non_compact_pad * k)))
+            .when(button && non_compact_pad > 0.0 && !vertical && mirrored, |d| d.ml(px(non_compact_pad * k)))
             .when(button && non_compact_pad > 0.0 && vertical, |d| d.mb(px(non_compact_pad * k)))
             .when(field_align != 0.0, |d| if edge == DockEdge::Top { d.mt(px(field_align * k)) } else { d.mb(px(field_align * k)) })
             .w(px(if button { search_btn_size } else { plan::SEARCH_W } * k))
             .h(px(if button { search_btn_size } else { plan::SEARCH_H } * k))
-            .when(!button, |d| d.px(px(plan::FIELD_PAD_X * k)).gap(px(plan::FIELD_GAP * k)))
+            .when(!button, |d| d.px(px(plan::FIELD_PAD_X * k)).gap(px(plan::FIELD_GAP * k)).when(mirrored, |d| d.flex_row_reverse()))
             .items_center()
             .when(button, |d| d.justify_center())
             .rounded(px(search_radius))
@@ -1181,7 +1189,8 @@ impl Render for LeftIsland {
                 None => text_14(div(), k).when_some(temp_color, |d, c| d.text_color(c)).child(temp).into_any_element(),
             };
             h_flex()
-                .when(!vertical, |d| d.ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
+                .when(!vertical && !mirrored, |d| d.ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
+                .when(!vertical && mirrored, |d| d.flex_row_reverse().mr(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
                 .when(vertical, |d| d.flex_col().mt(px(plan::WEATHER_GAP * k)).gap(px(2. * k)))
                 .items_center()
                 .opacity(weather_alpha)
@@ -1216,7 +1225,7 @@ impl Render for LeftIsland {
                 let count = pins.len();
                 // (the Start panel's field stops before the launchers, so they keep their place and take clicks while it is open:
                 // only the weather fades into the room the field takes)
-                let mut row = h_flex().relative().when(vertical, |d| d.flex_col()).gap(px(PIN_GAP * k)).items_center();
+                let mut row = h_flex().relative().when(vertical, |d| d.flex_col()).when(mirrored, |d| d.flex_row_reverse()).gap(px(PIN_GAP * k)).items_center();
                 for (i, (app, picture)) in pins.into_iter().enumerate() {
                     let glass = self.glass.clone();
                     let (for_click, for_menu, menu_pic) = (app.clone(), app.clone(), picture.clone());
@@ -1316,7 +1325,8 @@ impl Render for LeftIsland {
                     row = row.child(
                         div()
                             .absolute()
-                            .when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((PIN - 8.) * k)))
+                            .when(!vertical && !mirrored, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((PIN - 8.) * k)))
+                            .when(!vertical && mirrored, |d| d.right(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((PIN - 8.) * k)))
                             .when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((PIN - 8.) * k)))
                             .rounded_full()
                             .bg(accent),
@@ -1332,7 +1342,8 @@ impl Render for LeftIsland {
                 .id("dock-left-resize")
                 .group("dock-left-resize")
                 .absolute()
-                .when(!vertical, |d| d.right_0().top_0().bottom_0().w(px(plan::RESIZE_GRAB * k)).cursor_col_resize())
+                .when(!vertical && !mirrored, |d| d.right_0().top_0().bottom_0().w(px(plan::RESIZE_GRAB * k)).cursor_col_resize())
+                .when(!vertical && mirrored, |d| d.left_0().top_0().bottom_0().w(px(plan::RESIZE_GRAB * k)).cursor_col_resize())
                 .when(vertical, |d| d.left_0().right_0().bottom_0().h(px(plan::RESIZE_GRAB * k)).cursor_row_resize())
                 .flex()
                 .items_center()
@@ -1381,7 +1392,8 @@ impl Render for LeftIsland {
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
                 .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx))))
             .child(h_flex().size_full()
-                .when(!vertical, |d| d.pl(px(lead_pad * k)).pr(px(plan::left_trailing_pad(merged) * k)))
+                .when(!vertical && !mirrored, |d| d.pl(px(lead_pad * k)).pr(px(plan::left_trailing_pad(merged) * k)))
+                .when(!vertical && mirrored, |d| d.flex_row_reverse().pr(px(lead_pad * k)).pl(px(plan::left_trailing_pad(merged) * k)))
                 .when(vertical, |d| d.flex_col().pt(px(lead_pad * k)).pb(px(plan::left_trailing_pad(merged) * k)))
                 .when(!merged, |d| d.items_center())
                 .when(merged, |d| {

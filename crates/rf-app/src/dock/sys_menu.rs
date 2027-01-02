@@ -179,6 +179,7 @@ struct Basis {
     /// The left island's glass at rest (device px), as a panel is placed by it.
     glass: Rect,
     edge: DockEdge,
+    mirrored: bool,
 }
 
 struct Made {
@@ -246,7 +247,7 @@ fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
     // (with Start and the apps on one island there is no left glass: the logo is at the start of the middle one, and without this
     // the right click and Win+X did nothing there)
     let glass = host::visible_glass_rect_on(mon, Kind::Left, cx).or_else(|| host::visible_glass_rect_on(mon, Kind::Middle, cx))?;
-    Some(Basis { scale, work, glass, edge: host::dock_edge(cx) })
+    Some(Basis { scale, work, glass, edge: host::dock_edge(cx), mirrored: host::mirrored(cx) })
 }
 
 /// The height the menu may have (logical px): the room beside the island (inward from its edge), or beside a vertical dock the work
@@ -263,7 +264,8 @@ fn room_of(basis: Basis) -> f32 {
 /// left edge (beside a vertical dock, with its top edge). Centred on the logo, it was pushed against the monitor's edge: the logo is
 /// nearer to that edge than half the menu's width.
 fn place_rect(basis: Basis, size: (f32, f32)) -> Rect {
-    geo::place_on_edge(basis.glass, size, basis.scale, geo::Side::Left, basis.work, basis.edge)
+    let side = if basis.mirrored { geo::Side::Right } else { geo::Side::Left };
+    geo::place_on_edge(basis.glass, size, basis.scale, side, basis.work, basis.edge)
 }
 
 fn on_window_close(cx: &mut App) {

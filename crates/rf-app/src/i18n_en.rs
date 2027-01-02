@@ -3085,6 +3085,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Küçültülen pencereler Dock'a doğru uçsun", "Minimised windows fly toward the Dock"),
     ("Açıkken pencere küçülürken Dock'taki simgesine doğru uçar, geri gelirken oradan çıkar. Kapalıyken yalnızca solar.", "When on, a window flies to its icon on the Dock as it is minimized, and comes back from there. When off, it only fades."),
     ("Dock'un yeri", "Dock position"),
+    ("Dock düzenini ters çevir", "Mirror the Dock layout"),
+    ("Başlat ve aramayı sağa, sistem tepsisini ve kontrollerini sola alır. Yalnızca yatay Dock düzeninde uygulanır.", "Moves Start and search to the right, and the system tray and its controls to the left. Applies only to a horizontal Dock."),
     ("Dock'un hangi ekran kenarında duracağı. Yan kenarda adalar üstte, ortada ve altta durur.", "Which edge of the screen the Dock is on. On a side edge, the islands are at the top, in the middle and at the bottom."),
     ("Alt kenar", "Bottom edge"),
     ("Üst kenar", "Top edge"),

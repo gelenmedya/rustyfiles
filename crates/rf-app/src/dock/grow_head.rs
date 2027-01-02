@@ -84,6 +84,8 @@ pub struct Layout {
     /// away meanwhile, `grow_host::IslandFade::weather`), or to the pinned apps when the island holds them (`pins_room`, dock units):
     /// they stay where they are and keep taking clicks, so the field never covers them. Never less than the island's own field.
     pub field_wide: f32,
+    /// When true (RTL Dock, issue 8758), the field stays anchored by its right edge and widens to the left.
+    pub mirrored: bool,
 }
 
 impl Layout {
@@ -91,6 +93,13 @@ impl Layout {
     /// row at 1, so the field widens with the glass and narrows with it (when Start opens, the search field widens too).
     pub fn field_width(&self, u: f32) -> f32 {
         self.field[2] + (self.field_wide - self.field[2]) * u.clamp(0.0, 1.0)
+    }
+
+    /// The field's `(x, width)` at growth progress `u`, keeping its leading edge fixed in both LTR and RTL layouts.
+    pub fn field_rect(&self, u: f32) -> (f32, f32) {
+        let w = self.field_width(u);
+        let x = if self.mirrored { self.field[0] + self.field[2] - w } else { self.field[0] };
+        (x, w)
     }
 }
 
@@ -110,6 +119,20 @@ pub fn layout(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pin
 /// logo, and the panel's field starts at that size and widens over the weather alone (Discord 2026-12-13: with the search as a button
 /// and pinned apps on the left, the field took the full field's width and ran over the pinned apps).
 pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32) -> Layout {
+    layout_with_field_for(island, panel, grown, unit, scale, pins_room, field_units, false)
+}
+
+/// [`layout_with_field`] with horizontal mirroring for RTL Dock layouts (issue 8758).
+pub fn layout_with_field_for(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32, mirrored: bool) -> Layout {
+    if mirrored {
+        let m_island = rf_win::dock::layout::mirror_rect_in(island, grown);
+        let m_panel = rf_win::dock::layout::mirror_rect_in(panel, grown);
+        let mut lay = layout_with_field_for(m_island, m_panel, grown, unit, scale, pins_room, field_units, false);
+        let width = grown.width() as f32 / if scale > 0.0 { scale } else { 1.0 };
+        lay.field[0] = width - lay.field[0] - lay.field[2];
+        lay.mirrored = true;
+        return lay;
+    }
     let s = if scale > 0.0 { scale } else { 1.0 };
     let k = unit / s;
     let width = grown.width() as f32 / s;
@@ -162,6 +185,7 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
         field: [field_x, row_top + (row_height - field_h) / 2.0, field_w, field_h],
         field_k: k,
         field_wide,
+        mirrored: false,
     }
 }
 
@@ -409,5 +433,22 @@ mod tests {
     fn a_broken_scale_reads_as_100_percent() {
         let (island, panel_rect, grown, unit) = setup(1.0, 1.0, 330.0);
         assert_eq!(layout(island, panel_rect, grown, unit, 0.0, 0.0), layout(island, panel_rect, grown, unit, 1.0, 0.0));
+    }
+
+    #[test]
+    fn mirrored_start_field_stays_anchored_on_the_right_and_widens_left() {
+        let (ltr_island, ltr_panel, grown, unit) = setup(1.5, 1.0, 330.0);
+        let rtl_island = rf_win::dock::layout::mirror_rect_in(ltr_island, grown);
+        let rtl_panel = rf_win::dock::layout::mirror_rect_in(ltr_panel, grown);
+        let ltr = layout_with_field_for(ltr_island, ltr_panel, grown, unit, 1.5, 0.0, plan::SEARCH_W, false);
+        let rtl = layout_with_field_for(rtl_island, rtl_panel, grown, unit, 1.5, 0.0, plan::SEARCH_W, true);
+        let width = grown.width() as f32 / 1.5;
+        for u in [0.0, 0.5, 1.0] {
+            let (lx, lw) = ltr.field_rect(u);
+            let (rx, rw) = rtl.field_rect(u);
+            assert!((lw - rw).abs() < 0.01);
+            assert!((rx + rw + lx - width).abs() < 0.01, "u={u}: mirrored field matches LTR");
+        }
+        assert!((rtl.field_rect(1.0).0 - plan::SIDE_PAD * rtl.field_k).abs() < 0.01, "widens to the left padding");
     }
 }

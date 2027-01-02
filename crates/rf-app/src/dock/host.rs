@@ -99,6 +99,8 @@ pub struct Prefs {
     /// Step the strip back while a window is maximised, and keep it up the rest of the time.
     pub hide_maximized: bool,
     pub position: DockEdge,
+    /// Whether the horizontal Dock layout is mirrored for RTL languages (issue 8758).
+    pub rtl: bool,
     /// The weather city, trimmed. Empty: no weather from a city.
     pub city: String,
     /// The weather from the PC's position (Windows' location service); the city is the fallback.
@@ -202,6 +204,7 @@ impl Prefs {
             // plain with rounded ends over the glass pill, dark wedges at the joint, issue 8948)
             hide_maximized: s.dock_backdrop_hide_maximized && !s.dock_unified,
             position: s.dock_position.edge(),
+            rtl: s.dock_rtl,
             city: s.dock_weather_city.trim().to_string(),
             location: s.dock_weather_location,
             fahrenheit: s.dock_weather_fahrenheit,
@@ -354,6 +357,8 @@ pub struct Changes {
     pub app_icon: bool,
     /// The three islands are drawn as one Dock or back: their windows stand in other places.
     pub unified: bool,
+    /// Horizontal RTL mirroring toggled (issue 8758).
+    pub rtl: bool,
 }
 
 pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
@@ -378,6 +383,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         position: old.position != new.position,
         app_icon: old.app_icon != new.app_icon,
         unified: old.unified != new.unified,
+        rtl: old.rtl != new.rtl,
     }
 }
 
@@ -641,7 +647,7 @@ impl Host {
         let (mon, area) = self.area_of(dock)?;
         let size = fitted_factor(&self.prefs, &mon, dock.id.is_home());
         let side_size = fitted_side_factor(&self.prefs, &mon, dock.id.is_home());
-        Some(geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged))
+        Some(geo_for(&mon, area, dock.widths, if self.prefs.low { dock.low_saving } else { 0.0 }, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.start_space(rf_win::dock::size::unit(mon.scale(), size), rf_win::dock::size::unit(mon.scale(), side_size)), self.prefs.position, self.prefs.unified, merged, self.prefs.rtl))
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -709,7 +715,7 @@ fn secondary_area(monitor: MonitorInfo, edge: DockEdge, told: &[i32]) -> (Monito
 /// issue 971), or with `apps_left` only that space between the two ([`Prefs::start_space`], issue 3158).
 /// `low_saving`: how much narrower (dock units) a dock that stays low draws its middle island, around its centre. Start and the apps
 /// stand beside each other as they are DRAWN: placed by the full width, half of it stood between them on top of the chosen space.
-fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, low_saving: f32, size: f32, side_size: f32, side_tall: bool, apps_left: bool, left_centre: Option<f32>, edge: DockEdge, unified: bool, merged: bool) -> Geo {
+fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, low_saving: f32, size: f32, side_size: f32, side_tall: bool, apps_left: bool, left_centre: Option<f32>, edge: DockEdge, unified: bool, merged: bool, rtl: bool) -> Geo {
     let scale = mon.scale();
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
@@ -726,6 +732,8 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, low_saving: f32, size:
     let islands = low.unwrap_or_else(|| place(widths));
     // "Tek ada": join the islands edge-to-edge and centre the combined pill along the screen edge
     let islands = if unified { layout::joined_centred(islands, area, unit, edge) } else { islands };
+    // Mirror horizontal layouts for RTL Dock mode before measuring growth room and window placements (issue 8758).
+    let islands = if rtl { layout::mirror_islands(islands, area, edge) } else { islands };
     let growth_px = layout::growth_room_on_edge(&islands, unit, edge);
     // The island's window and the row in it keep the full width, which the view contracts around the centre.
     let islands = Islands { middle: Rect { left: islands.middle.left - slack_px, right: islands.middle.right + slack_px, ..islands.middle }, ..islands };
@@ -786,6 +794,15 @@ pub fn start_in_middle(cx: &App) -> bool {
 
 pub fn vertical(cx: &App) -> bool {
     dock_edge(cx).is_vertical()
+}
+
+/// True when the horizontal Dock layout is mirrored for RTL languages (issue 8758). Vertical edges are never mirrored.
+pub fn mirrored(cx: &App) -> bool {
+    let (rtl, edge) = cx.try_global::<Host>().map_or_else(
+        || cx.try_global::<Settings>().map_or((false, DockEdge::Bottom), |s| (s.dock_rtl, s.dock_position.edge())),
+        |h| (h.prefs.rtl, h.prefs.position),
+    );
+    rtl && !edge.is_vertical()
 }
 
 /// A screen point in the dock's logical axes (along the edge, inward): the point form of [`layout::edge_axes`], for the pointer
@@ -940,9 +957,11 @@ pub(super) fn start_anchor(cx: &App) -> Option<Rect> {
     if kind == Kind::Left { return Some(glass); }
     // A dock that stays low while Start is open is narrower than the layout's (`compact_wanted`): placed from the layout's glass, the
     // panel stood far to the left of the island. One that grows is as wide as the layout says by the time the panel is open.
+    let rtl = mirrored(cx);
+    let edge = dock_edge(cx);
     let shift = if super::thin::keep_thin_on_hover(mon, cx) { cx.try_global::<Host>()?.dock(mon)?.lead_shift } else { 0 };
-    let glass = plan::begun_later(glass, dock_edge(cx), shift);
-    Some(plan::leading_rect(glass, dock_edge(cx), leading_width_on(mon, cx), dock_unit_on(mon, cx)?))
+    let glass = if rtl { plan::ended_by(glass, edge, shift) } else { plan::begun_later(glass, edge, shift) };
+    Some(plan::leading_rect_for(glass, edge, leading_width_on(mon, cx), dock_unit_on(mon, cx)?, rtl))
 }
 
 /// The glass of this monitor's dock that is FULL height, as one rectangle: what a window docked to the band's edge is measured against
@@ -960,8 +979,14 @@ pub fn full_glass_span_on(mon: MonId, cx: &App) -> Option<Rect> {
 
 fn full_glass_span(islands: &Islands, side_tall: bool) -> Rect {
     if side_tall {
-        let left = if islands.left.width() == 0 && islands.left.height() == 0 { islands.middle.left } else { islands.left.left };
-        Rect { left, right: islands.right.right, ..islands.middle }
+        let (mut left, mut right) = (islands.middle.left, islands.middle.right);
+        for r in [islands.left, islands.right] {
+            if r.width() > 0 && r.height() > 0 {
+                left = left.min(r.left);
+                right = right.max(r.right);
+            }
+        }
+        Rect { left, right, ..islands.middle }
     } else { islands.middle }
 }
 
@@ -1546,6 +1571,7 @@ pub fn set_middle_frame(mon: MonId, glass: &Rc<RefCell<IslandGlass>>, shape: [f3
         let unified = host.prefs.unified;
         let use_glass_pill = unified && !host.effective_plain() && crate::settings::glass_available();
         let edge = host.prefs.position;
+        let rtl = host.prefs.rtl && !edge.is_vertical();
         let Some(dock) = host.dock_mut(mon) else { return };
         let live = dock.geo.map(|g| {
             let w = g.placement(Kind::Middle).window;
@@ -1556,14 +1582,17 @@ pub fn set_middle_frame(mon: MonId, glass: &Rc<RefCell<IslandGlass>>, shape: [f3
                 w.top + (shape[1] + shape[3]).round() as i32,
             )
         });
-        let lead_shift = dock.geo.zip(live).map_or(0, |(g, live)| layout::edge_axes(live, edge).left - layout::edge_axes(g.glass(Kind::Middle), edge).left);
+        let lead_shift = dock.geo.zip(live).map_or(0, |(g, live)| {
+            let (l, r) = (layout::edge_axes(live, edge), layout::edge_axes(g.glass(Kind::Middle), edge));
+            if rtl { l.right - r.right } else { l.left - r.left }
+        });
         let lead_moved = std::mem::replace(&mut dock.lead_shift, lead_shift) != lead_shift;
         let mut move_right: Option<(isize, Rect)> = None;
         if unified {
             if let (Some(g), Some(live_r)) = (dock.geo, live) {
                 let rest_m = layout::edge_axes(g.glass(Kind::Middle), edge);
                 let live_m = layout::edge_axes(live_r, edge);
-                let delta = live_m.right - rest_m.right;
+                let delta = if rtl { live_m.left - rest_m.left } else { live_m.right - rest_m.right };
                 let next_shift = if edge.is_vertical() { (0, delta) } else { (delta, 0) };
                 if next_shift != dock.right_shift {
                     dock.right_shift = next_shift;
@@ -2163,15 +2192,17 @@ pub(super) fn corner_monitors(cx: &App) -> Vec<rf_win::dock::corners::Want> {
         .map(|d| {
             let mon = host.area_of(d).map_or(d.monitor, |(m, _)| m);
             let beside = strip && d.id.is_home() && host.prefs.reserve && !d.tucked && !d.sliding;
+            let rtl = host.prefs.rtl && !host.prefs.position.is_vertical();
             rf_win::dock::corners::Want {
                 mon: d.id.0,
                 monitor: mon.rect,
                 scale: mon.scale(),
                 edge: host.prefs.position,
+                rtl,
                 strip: beside
                     .then(|| current_glass_rect_on(d.id, Kind::Right, cx))
                     .flatten()
-                    .and_then(|glass| rf_win::dock::corners::beside_strip(glass, mon.rect, host.prefs.position)),
+                    .and_then(|glass| rf_win::dock::corners::beside_strip_for(glass, mon.rect, host.prefs.position, rtl)),
             }
         })
         .collect()
@@ -3966,14 +3997,28 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
             resync_glass_of(id, cx);
         }
     }
-    if ch.unified {
-        // the three islands are drawn as one Dock or back: the side islands stand in other places (a panel above one would be
-        // left behind, as on every layout change)
-        super::panel::close(rf_win::dock::panel::CloseCause::LayoutChanged, cx);
+    if ch.unified || ch.rtl {
+        // the three islands are drawn as one Dock or back, or mirrored horizontally: close open popups so none stay behind
+        let cause = rf_win::dock::panel::CloseCause::LayoutChanged;
+        super::panel::close(cause, cx);
+        if ch.rtl {
+            super::app_menu::close(cause, cx);
+            super::island_menu::close(cause, cx);
+            super::sys_menu::close(cause, cx);
+            for island in left_islands(cx) {
+                island.update(cx, |_, cx| cx.notify());
+            }
+            for (_, middle) in middle_islands(cx) {
+                middle.update(cx, |_, cx| cx.notify());
+            }
+        }
         for right in right_islands(cx) {
             right.update(cx, |_, cx| cx.notify());
         }
         request_layout(cx);
+        if ch.rtl {
+            super::tray_strip::report_rects(cx);
+        }
     }
     if ch.status {
         // the right island's own buttons have another order, or one was hidden or shown: its width and its picture follow
@@ -4264,7 +4309,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     let lines = super::right::clock_lines(super::right::clock_seconds_on(cx), cx);
     let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None, None);
     let widths = Widths { left, middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
-    let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left);
+    let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left, prefs.rtl);
 
     let mut home = Dock {
         id: MonId::HOME,
@@ -4917,7 +4962,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
+        Prefs { desktop_only: false, reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, rtl: false, city: city.into(), location: false, fahrenheit: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, low: false, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, keep_room: false, shown_on: Vec::new(), opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, panel_corners: (8, 255), edge_gap: 4, icon_gap: 10, magnify: crate::settings::DockMagnify::Full, text_color: None, active_accent: false, weather_colors: false, font: None, pins_main_only: false, app_icon: None, all_desktops: false, unified: false, merge_left: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
@@ -5112,8 +5157,8 @@ mod tests {
     fn the_switch_for_the_position_changes_the_weather_source_like_the_city_does() {
         let base = prefs(true, "Ankara");
         let located = Prefs { location: true, ..base.clone() };
-        assert_eq!(changes(&base, &located), Changes { desktop_only: false, reserve: false, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
-        assert_eq!(changes(&located, &located), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &located), Changes { desktop_only: false, reserve: false, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
+        assert_eq!(changes(&located, &located), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         // off by default, and the settings carry it through
         assert!(!Prefs::of(&Settings::default()).location);
         assert!(Prefs::of(&Settings { dock_weather_location: true, ..Default::default() }).location);
@@ -5122,16 +5167,16 @@ mod tests {
     #[test]
     fn only_what_changed_is_applied() {
         let base = prefs(true, "Ankara");
-        assert_eq!(changes(&base, &base), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
-        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { desktop_only: false, reserve: true, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
-        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { desktop_only: false, reserve: false, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
-        assert_eq!(changes(&base, &prefs(false, "")), Changes { desktop_only: false, reserve: true, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &base), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
+        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { desktop_only: false, reserve: true, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
+        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { desktop_only: false, reserve: false, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
+        assert_eq!(changes(&base, &prefs(false, "")), Changes { desktop_only: false, reserve: true, city: true, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let still = Prefs { magnify: crate::settings::DockMagnify::Off, ..base.clone() };
         assert!(changes(&base, &still).magnify, "issue 2431: the running dock redraws the icons when magnification changes");
         let bigger = Prefs { size: crate::dock::size_pref::DockSizePref::from_permille(1200), ..base.clone() };
-        assert_eq!(changes(&base, &bigger), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &bigger), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let custom_icon = Prefs { app_icon: Some(r"C:\icons\rf.ico".into()), ..base.clone() };
-        assert_eq!(changes(&base, &custom_icon), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: true, unified: false });
+        assert_eq!(changes(&base, &custom_icon), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: true, unified: false, rtl: false });
         assert!(changes(&custom_icon, &base).app_icon, "clearing back to Default also reloads the dock icon");
         let custom_font = Prefs { font: Some("Consolas".into()), ..base.clone() };
         assert!(changes(&base, &custom_font).font);
@@ -5165,12 +5210,12 @@ mod tests {
     fn the_switch_and_the_apps_rule_are_changes_the_running_dock_acts_on() {
         let base = prefs(true, "Ankara");
         let off = Prefs { all_monitors: false, ..base.clone() };
-        assert_eq!(changes(&base, &off), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &off), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let by_window = Prefs { apps_where: crate::settings::DockAppsWhere::Window, ..base.clone() };
-        assert_eq!(changes(&base, &by_window), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &by_window), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let main_pins = Prefs { pins_main_only: true, ..base.clone() };
-        assert_eq!(changes(&base, &main_pins), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
-        assert_eq!(changes(&base, &base), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &main_pins), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
+        assert_eq!(changes(&base, &base), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         // the other desktops' windows (issue 5261): only when asked for, and then the apps are listed again
         assert!(!Prefs::of(&Settings::default()).all_desktops);
         assert_eq!(changes(&base, &Prefs { all_desktops: true, ..base.clone() }), changes(&base, &main_pins));
@@ -5181,14 +5226,14 @@ mod tests {
         let base = prefs(true, "Ankara");
         assert!(changes(&base, &Prefs { window_titles: true, ..base.clone() }).apps, "task buttons lay the middle island out again");
         let tall = Prefs { side_tall: true, ..base.clone() };
-        assert_eq!(changes(&base, &tall), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &tall), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         for other in [Prefs { other_same: false, ..base.clone() }, Prefs { other_size: 125, ..base.clone() }] {
             assert!(changes(&base, &other).size, "the other monitors' docks are laid out again");
         }
         let bigger_sides = Prefs { side_size: 125, ..base.clone() };
-        assert_eq!(changes(&base, &bigger_sides), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &bigger_sides), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let reordered = Prefs { status: [vec!["volume".into()], Vec::new()], ..base.clone() };
-        assert_eq!(changes(&base, &reordered), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false });
+        assert_eq!(changes(&base, &reordered), Changes { desktop_only: false, reserve: false, city: false, weather_unit: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false, unified: false, rtl: false });
         let hidden = Prefs { status: [Vec::new(), vec!["security".into()]], ..base.clone() };
         assert!(changes(&base, &hidden).status);
         // the joined Dock moves the side islands: the running one places them again
@@ -5448,7 +5493,7 @@ mod tests {
         let mon = rf_win::dock::MonitorInfo { handle: 1, rect: work, work, dpi: 96 };
         let widths = Widths { left: 280.0, middle: 1700.0, right: 280.0 };
         let geo = |saving: f32, apps_left: bool, centre: Option<f32>, middle: f32| {
-            super::geo_for(&mon, work, Widths { middle, ..widths }, saving, 1.5, 1.5, false, apps_left, centre, layout::DockEdge::Bottom, false, false)
+            super::geo_for(&mon, work, Widths { middle, ..widths }, saving, 1.5, 1.5, false, apps_left, centre, layout::DockEdge::Bottom, false, false, false)
         };
         for apps_left in [false, true] {
             for space in [8.0, 30.0] {
@@ -5465,7 +5510,7 @@ mod tests {
             }
         }
         // a short left island and a long row: the window stays on its monitor, and the row is where it should be
-        let g = super::geo_for(&mon, work, Widths { left: 60.0, ..widths }, 520.0, 1.5, 1.5, false, true, Some(8.0), layout::DockEdge::Bottom, false, false);
+        let g = super::geo_for(&mon, work, Widths { left: 60.0, ..widths }, 520.0, 1.5, 1.5, false, true, Some(8.0), layout::DockEdge::Bottom, false, false, false);
         assert!(g.glass(Kind::Middle).left < 0);
         assert_eq!(g.placement(Kind::Middle).window.left, 0);
         assert_eq!(g.glass(Kind::Middle).left + g.slack_px - g.glass(Kind::Left).right, 12);
@@ -5480,10 +5525,10 @@ mod tests {
         let mon = rf_win::dock::MonitorInfo { handle: 2, rect: work, work, dpi: 144 };
         let widths = Widths { left: 280.0, middle: 200.0, right: 130.0 };
         for edge in [layout::DockEdge::Bottom, layout::DockEdge::Right] {
-            let g = super::geo_for(&mon, work, widths, 0.0, 1.0, 0.9, false, false, None, edge, false, true);
+            let g = super::geo_for(&mon, work, widths, 0.0, 1.0, 0.9, false, false, None, edge, false, true, false);
             let glass = g.glass(Kind::Middle);
             let gap = layout::px(panel_geo::GAP, g.scale);
-            let row = crate::dock::plan::leading_rect(glass, edge, widths.left, g.unit);
+            let row = crate::dock::plan::leading_rect_for(glass, edge, widths.left, g.unit, false);
             // Both the keyboard and the row button use this same anchor, not the unused left placement or the app cells.
             let popup = panel_geo::place_on_edge(row, (320.0, 300.0), g.scale, Side::Left, work, edge);
             if edge == layout::DockEdge::Right {
@@ -5502,6 +5547,31 @@ mod tests {
             assert!(glass.covers(&row));
             assert_eq!((g.islands.left.width(), g.islands.left.height()), (0, 0));
         }
+    }
+
+    #[test]
+    fn mirrored_dock_swaps_islands_span_and_shared_start_anchor() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        let mon = rf_win::dock::MonitorInfo { handle: 1, rect: work, work, dpi: 96 };
+        let widths = Widths { left: 280.0, middle: 400.0, right: 240.0 };
+        let g = super::geo_for(&mon, work, widths, 0.0, 1.0, 1.0, true, false, None, layout::DockEdge::Bottom, false, false, true);
+        assert_eq!(g.glass(Kind::Left).right, work.right - layout::px(layout::MARGIN_SIDE, 1.0));
+        assert_eq!(g.glass(Kind::Right).left, work.left + layout::px(layout::MARGIN_SIDE, 1.0));
+        let span = super::full_glass_span(&g.islands, true);
+        assert_eq!(span.left, g.glass(Kind::Right).left);
+        assert_eq!(span.right, g.glass(Kind::Left).right);
+
+        let merged = super::geo_for(&mon, work, widths, 0.0, 1.0, 1.0, false, false, None, layout::DockEdge::Bottom, false, true, true);
+        let glass = merged.glass(Kind::Middle);
+        let row = crate::dock::plan::leading_rect_for(glass, layout::DockEdge::Bottom, widths.left, merged.unit, true);
+        assert_eq!(row.right, glass.right);
+        assert_eq!(row.width(), layout::px(widths.left, merged.unit));
+        let popup = panel_geo::place_on_edge(row, (320.0, 300.0), merged.scale, Side::Right, work, layout::DockEdge::Bottom);
+        assert_eq!(popup.right, glass.right);
+
+        let mut next = prefs(true, "");
+        next.rtl = true;
+        assert!(super::changes(&prefs(true, ""), &next).rtl);
     }
 
     /// The click on an island's own button is not "outside" the panel: the glass is what is kept, and the rest of the window (a margin that

@@ -494,10 +494,16 @@ pub(super) fn leading_width(wanted: f32, apps: f32, room: f32) -> f32 {
 }
 
 /// The leading row in screen coordinates, using the same length as drawing and hit testing.
-pub(super) fn leading_rect(glass: Rect, edge: rf_win::dock::layout::DockEdge, width: f32, unit: f32) -> Rect {
+pub(super) fn leading_rect_for(glass: Rect, edge: rf_win::dock::layout::DockEdge, width: f32, unit: f32, rtl: bool) -> Rect {
     use rf_win::dock::layout::{edge_axes, edge_axes_back, px};
     let r = edge_axes(glass, edge);
-    edge_axes_back(Rect::new(r.left, r.top, r.left + px(width, unit).clamp(0, r.width()), r.bottom), edge)
+    let w = px(width, unit).clamp(0, r.width());
+    let span = if rtl && !edge.is_vertical() {
+        Rect::new(r.right - w, r.top, r.right, r.bottom)
+    } else {
+        Rect::new(r.left, r.top, r.left + w, r.bottom)
+    };
+    edge_axes_back(span, edge)
 }
 
 /// `glass` (screen coordinates) with its beginning along the edge `by` device px later, and never past its end.
@@ -505,6 +511,13 @@ pub(super) fn begun_later(glass: Rect, edge: rf_win::dock::layout::DockEdge, by:
     use rf_win::dock::layout::{edge_axes, edge_axes_back};
     let r = edge_axes(glass, edge);
     edge_axes_back(Rect { left: (r.left + by).min(r.right), ..r }, edge)
+}
+
+/// `glass` (screen coordinates) with its ending along the edge shifted by `by` device px, and never before its beginning.
+pub(super) fn ended_by(glass: Rect, edge: rf_win::dock::layout::DockEdge, by: i32) -> Rect {
+    use rf_win::dock::layout::{edge_axes, edge_axes_back};
+    let r = edge_axes(glass, edge);
+    edge_axes_back(Rect { right: (r.right + by).max(r.left), ..r }, edge)
 }
 
 /// Keep the leading row fixed while the app icons magnify or compact (issue 1939).

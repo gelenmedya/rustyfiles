@@ -656,8 +656,18 @@ fn placed(kind: Kind, glass: Rect, size: (f32, f32), scale: f32, side: Side, wor
     geo::clear_of_islands(rect, &others, scale, work, edge)
 }
 
+pub(super) fn effective_side(side: Side, mirrored: bool) -> Side {
+    if !mirrored {
+        return side;
+    }
+    match side {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+    }
+}
+
 pub(super) fn grown_content(id: PanelId, window: Rect, panel: Rect, side: Side) -> Rect {
-    if side == Side::Right && id != OVERFLOW {
+    if id != PanelId::START && id != OVERFLOW {
         grow_panels::content_rect_full_width(window, panel)
     } else {
         grow_panels::content_rect_in(window, panel, Corner::from(side), id != OVERFLOW)
@@ -721,7 +731,8 @@ fn open_panel(id: PanelId, cx: &mut App) {
     let Some((scale, work)) = host::monitor_work(cx) else { return };
     let Some(p) = cx.try_global::<PanelHost>() else { return };
     let Some(slot) = p.slot(id) else { return };
-    let (kind, side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let (kind, raw_side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let side = effective_side(raw_side, host::mirrored(cx));
     let (kind, anchor) = panel_anchor(id, kind, cx);
     // the glass the panel grows out of is that of the island of the active monitor (the panel's own slot remembers the home dock's)
     let island = host::island_glass(kind, cx).unwrap_or_else(|| slot.island.clone());
@@ -929,7 +940,8 @@ fn refit(id: PanelId, size: Option<(f32, f32)>, cx: &mut App) {
         return;
     }
     let Some(slot) = p.slot(id) else { return };
-    let (kind, side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let (kind, raw_side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let side = effective_side(raw_side, host::mirrored(cx));
     let (kind, anchor) = panel_anchor(id, kind, cx);
     let island = host::island_glass(kind, cx).unwrap_or_else(|| slot.island.clone());
     let Some((scale, work)) = host::monitor_work(cx) else { return };
@@ -1338,6 +1350,13 @@ mod expanded_panel_tests {
             assert_eq!(grown_content(OVERFLOW, glass, overflow, Side::Right), overflow);
             let left_panel = Rect::from_xywh(left, 130, overflow_width, 180);
             assert_eq!(grown_content(PanelId::START, glass, left_panel, Side::Left), left_panel);
+            // Mirrored RTL: right-island panels still fill the glass, while Start aligns right and Overflow aligns left (issue 8758).
+            let mirrored_start = Rect::from_xywh(glass.right - overflow_width, 130, overflow_width, 180);
+            assert_eq!(grown_content(PanelId::START, glass, mirrored_start, Side::Right), mirrored_start);
+            let mirrored_ovf = Rect::from_xywh(left, 130, overflow_width, 180);
+            assert_eq!(grown_content(OVERFLOW, glass, mirrored_ovf, Side::Left), mirrored_ovf);
+            let mirrored_cal = Rect::from_xywh(left, 130, (340.0 * scale).round() as i32, 410);
+            assert_eq!(grown_content(CALENDAR, glass, mirrored_cal, Side::Left), Rect::from_xywh(left, 130, glass_width, 410));
         }
     }
 }
