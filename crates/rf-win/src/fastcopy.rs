@@ -2205,6 +2205,30 @@ fn items_gone(info: &Interrupted, p: &mut Plan, jobs: &[Job], finished: &HashSet
     Ok(out)
 }
 
+/// How much of a cut-off copy is compared with its source: all of most files, the beginning of a big one.
+const COMPARED: u64 = 8 << 20;
+
+/// Whether `dst` can be a copy of `src` cut off on its way: no longer than it, and each block the source's up to where it is still
+/// empty (CopyFile2 gives the file its size first and fills it afterwards). False too when one of them cannot be read: the user is asked.
+fn written_from(src: &Path, dst: &Path) -> bool {
+    use std::io::Read;
+    const STEP: usize = 4096;
+    let (Ok(s), Ok(d)) = (std::fs::File::open(exact(src)), std::fs::File::open(exact(dst))) else { return false };
+    let (Ok(sl), Ok(dl)) = (s.metadata().map(|m| m.len()), d.metadata().map(|m| m.len())) else { return false };
+    if dl > sl {
+        return false;
+    }
+    let n = dl.min(COMPARED);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    if s.take(n).read_to_end(&mut a).is_err() || d.take(n).read_to_end(&mut b).is_err() || a.len() != b.len() {
+        return false;
+    }
+    a.chunks(STEP).zip(b.chunks(STEP)).all(|(x, y)| {
+        let filled = y.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+        x[..filled] == y[..filled]
+    })
+}
+
 /// When an interrupted job wrote its files: from its start, which its journal's name tells, to the last record in it. A file is
 /// begun right after the record of the one before it, so what the cut left half done was made in this time too.
 struct Written {
@@ -2231,14 +2255,17 @@ impl Written {
             // (a folder that is only renamed: Windows refuses to put one over another, and the shell's engine merges the two)
             return None;
         }
-        let ours = if j.replace {
+        let in_time = if j.replace {
             // (written beside it, under a temporary name: the file itself still has the date it was asked about with)
             dst.modified().is_ok_and(|t| t <= self.to)
         } else {
             dst.created().is_ok_and(|t| self.from <= t && t <= self.to)
         };
         // (a finished copy whose record was lost, with dates of the source's)
-        if ours || (src.is_file() && same_meta(kind, &j.src, &j.dst)) {
+        let by_dates = in_time || (src.is_file() && same_meta(kind, &j.src, &j.dst));
+        // The dates alone took any file made there while the job ran for its own half copy, and it was written over unasked. What the
+        // job wrote is the source's own bytes. (A file the user chose to replace is somebody else's by nature: its date decides.)
+        if by_dates && (j.replace || !src.is_file() || written_from(&j.src, &j.dst)) {
             return None;
         }
         Some(Conflict {
@@ -3067,7 +3094,9 @@ mod tests {
             }
         }
         let partial = p.jobs[n / 3].clone();
-        std::fs::write(&partial.dst, b"yarim").unwrap();
+        // (the source's first bytes, as a cut leaves them: anything else there is somebody else's file, and is asked about)
+        let whole = std::fs::read(&partial.src).unwrap();
+        std::fs::write(&partial.dst, &whole[..whole.len() / 2]).unwrap();
         let rep = p.jobs.iter().find(|j| j.replace).expect("the replace job").dst.clone();
         let name = rep.file_name().unwrap().to_string_lossy().into_owned();
         std::fs::write(rep.with_file_name(format!(".{name}.{tag}.rfpart")), b"yarim").unwrap();
@@ -3425,6 +3454,53 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&b);
         }
+    }
+
+    /// A file another program made at the destination while the job ran has a date of the job's time, and can have the source's size
+    /// and date too: it is asked about, and is not taken for the job's own half copy.
+    #[test]
+    fn a_resumed_job_asks_about_a_file_made_while_it_ran() {
+        for (kind, same_date) in [(Transfer::Copy, false), (Transfer::Copy, true), (Transfer::Move, false), (Transfer::Move, true)] {
+            let b = base("resume-stranger-in-time");
+            let (src, to, journal) = cut_job(&b, kind);
+            std::fs::write(to.join("3.jpg"), [9; 4096]).unwrap();
+            if same_date {
+                let date = std::fs::metadata(src.join("3.jpg")).unwrap().modified().unwrap();
+                std::fs::File::options().write(true).open(to.join("3.jpg")).unwrap().set_modified(date).unwrap();
+            }
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let list = asked.clone();
+            let mut t = tracker();
+            t.ask = Some(Box::new(move |c| {
+                list.lock().unwrap().extend(c.iter().map(|c| c.dst.clone()));
+                Some(vec![Resolve::Skip; c.len()])
+            }));
+            resume(&journal, Arc::new(t)).unwrap();
+            assert_eq!(*asked.lock().unwrap(), [to.join("3.jpg")], "{same_date}");
+            assert_eq!(std::fs::read(to.join("3.jpg")).unwrap(), [9; 4096]);
+            assert_eq!(std::fs::read(src.join("3.jpg")).unwrap(), [3; 4096]);
+            assert_eq!(std::fs::read(to.join("2.jpg")).unwrap(), [2; 4096]);
+            let _ = std::fs::remove_dir_all(&b);
+        }
+    }
+
+    #[test]
+    fn a_half_copy_is_known_by_its_bytes() {
+        let b = base("half-copy");
+        let (s, d) = (b.join("s"), b.join("d"));
+        let whole: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8 + 1).collect();
+        std::fs::write(&s, &whole).unwrap();
+        let mut half = whole[..9_000].to_vec();
+        half.resize(whole.len(), 0);
+        let mut changed = whole.clone();
+        changed[5_000] ^= 1;
+        let longer = [&whole[..], b"x"].concat();
+        for (bytes, ours) in [(&whole[..9_000], true), (&half, true), (&whole, true), (&[], true), (&changed, false), (&longer, false)] {
+            std::fs::write(&d, bytes).unwrap();
+            assert_eq!(super::written_from(&s, &d), ours, "{} bytes", bytes.len());
+        }
+        assert!(!super::written_from(&s, &b.join("gone")));
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     /// A folder that was to be moved by a rename, and one of its name made at the destination since: neither loses anything.
