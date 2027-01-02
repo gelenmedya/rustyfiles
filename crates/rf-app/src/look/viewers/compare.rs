@@ -795,7 +795,11 @@ impl CompareView {
                     .text_size(px(font_size))
                     .line_height(row_h)
                     // Shift+wheel or a sideways swipe scrolls long lines on both sides together
-                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                        // (asked by the wheel held and moved, for its pointer: no scroll)
+                        if window.tell_scroll_room(|| gpui::ScrollRoom { horizontal: max_off >= 1., vertical: false }) {
+                            return;
+                        }
                         let d = ev.delta.pixel_delta(row_h);
                         let sideways = if ev.modifiers.shift { f32::from(d.y) } else { f32::from(d.x) };
                         // (the wheel held and moved down says a trace of sideways, see `rf_ui::wheel_pan`)

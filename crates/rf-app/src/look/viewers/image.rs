@@ -907,6 +907,14 @@ impl Render for ImageView {
             .overflow_hidden()
             .bg(bg)
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, window, cx| {
+                // (asked by the wheel held and moved, for its pointer: a picture that fits the window stays where it is)
+                let area = area_of(window);
+                if window.tell_scroll_room(|| {
+                    let shown = v.layout(area).map_or((0., 0.), |(_, _, shown)| shown);
+                    gpui::ScrollRoom { horizontal: shown.0 - area.0 >= 1., vertical: shown.1 - area.1 >= 1. }
+                }) {
+                    return;
+                }
                 // the wheel held and moved takes the picture along, as the left button does; it does not zoom
                 if rf_ui::wheel_pan::sending() {
                     let by = ev.delta.pixel_delta(window.line_height());
@@ -924,7 +932,6 @@ impl Render for ImageView {
                 if dy == 0.0 {
                     return;
                 }
-                let area = area_of(window);
                 let Some((z, fit, _)) = v.layout(area) else { return };
                 let nz = zoom::step(z, fit, dy);
                 let cursor = (f32::from(ev.position.x), f32::from(ev.position.y));

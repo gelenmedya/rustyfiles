@@ -14722,6 +14722,15 @@ impl FolderView {
                                     if phase != DispatchPhase::Capture || ev.modifiers.control || !list.should_handle_scroll(window) {
                                         return;
                                     }
+                                    // (asked by the wheel held and moved, for its pointer: no scroll)
+                                    if window.tell_scroll_room(|| gpui::ScrollRoom {
+                                        horizontal: side
+                                            .read_with(cx, |v, cx| v.view_mode == ViewMode::Details && v.sideways_most(cx) >= 1.)
+                                            .unwrap_or(false),
+                                        vertical: false,
+                                    }) {
+                                        return;
+                                    }
                                     let (x, y) = match ev.delta {
                                         ScrollDelta::Lines(p) => (p.x * 40., p.y * 40.),
                                         ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),

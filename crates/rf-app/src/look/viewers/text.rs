@@ -531,8 +531,9 @@ impl Render for TextView {
             .relative()
             .bg(p.content_bg)
             // Shift+wheel or a sideways swipe scrolls long lines (vertical scrolling is the list's)
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if wrap {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                // (asked by the wheel held and moved, for its pointer: no scroll)
+                if wrap || window.tell_scroll_room(|| gpui::ScrollRoom { horizontal: max_off >= 1., vertical: false }) {
                     return;
                 }
                 let d = ev.delta.pixel_delta(px(font_size * 1.45));

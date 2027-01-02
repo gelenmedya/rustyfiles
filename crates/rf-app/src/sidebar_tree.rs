@@ -1771,7 +1771,11 @@ impl Render for SidebarTree {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             // (a sideways turn only: the turn up and down is the sidebar's)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                // (asked by the wheel held and moved, for its pointer: no scroll)
+                if window.tell_scroll_room(|| gpui::ScrollRoom { horizontal: this.sideways_state().is_some(), vertical: false }) {
+                    return;
+                }
                 let dx = match ev.delta {
                     ScrollDelta::Pixels(d) => f32::from(d.x),
                     // (a line of the wheel is one level: a notch, three lines here, moved the tree 144 px at 48 a line, most of its way)

@@ -120,7 +120,12 @@ impl ShotStrip {
     /// Whether the strip moved since the last call. The turn of the wheel that moved it is not the page's as well; one that did not
     /// (the strip is at its end, or all its pictures fit) scrolls the page.
     fn moved(&self, now: Pixels) -> bool {
-        self.seen.replace(now) != now
+        // (the wheel held and moved down says a trace of sideways, see `rf_ui::wheel_pan`: that is the page's)
+        let moved = (now - self.seen.get()).abs() >= px(0.01);
+        if moved {
+            self.seen.set(now);
+        }
+        moved
     }
 }
 
@@ -2796,6 +2801,7 @@ mod tests {
         assert!(strip.moved(gpui::px(-90.)), "the last bit up to the end");
         assert!(!strip.moved(gpui::px(-90.)), "at the end: the page scrolls");
         assert!(strip.moved(gpui::px(-30.)), "and back");
+        assert!(!strip.moved(gpui::px(-29.999)), "the wheel held and moved down: the page scrolls");
     }
 
     #[test]

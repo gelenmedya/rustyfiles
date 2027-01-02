@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     AnyElement, App, CursorStyle, DispatchPhase, EntityId, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Styled, Subscription, TouchPhase, Window, canvas, point, px,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollRoom, Styled, Subscription, TouchPhase, Window, canvas,
+    point, px,
 };
 
 /// The setting. Off, the window has no layer that could keep a press back.
@@ -40,6 +41,16 @@ thread_local! {
 /// scroll (switches tabs, zooms a picture): those leave it alone.
 pub fn sending() -> bool {
     SENDING.get()
+}
+
+/// The pointer over what is moved: it shows the ways this can go. (Also up and down where nothing said it has room: a list that
+/// is not full, or one that scrolls by itself and does not answer the question.)
+fn pointer(room: ScrollRoom) -> CursorStyle {
+    match (room.horizontal, room.vertical) {
+        (true, true) => CursorStyle::AllScroll,
+        (true, false) => CursorStyle::ResizeLeftRight,
+        (false, _) => CursorStyle::ResizeUpDown,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,11 +107,29 @@ pub(crate) struct Hand(Rc<HandState>);
 #[derive(Default)]
 struct HandState {
     held: RefCell<Option<Held>>,
+    /// The ways the list can go, asked once in a hold, when the move begins.
+    room: Cell<ScrollRoom>,
 }
 
 impl Hand {
-    fn moving(&self) -> bool {
-        self.0.held.borrow().as_ref().is_some_and(|h| h.stage == Stage::Moving)
+    /// The pointer while the list is moved, `None` at any other time.
+    fn pointer(&self) -> Option<CursorStyle> {
+        self.0.held.borrow().as_ref().filter(|h| h.stage == Stage::Moving).map(|_| pointer(self.0.room.get()))
+    }
+
+    /// Asks what is under the press which ways it can go. Before the frame that first shows the pointer is painted, and before the
+    /// list first goes: its move then tells the window where the pointer is, which the question has set to the press.
+    fn ask_for_room(&self, window: &mut Window, cx: &mut App) {
+        let at = match self.0.held.borrow().as_ref() {
+            Some(held) if held.stage == Stage::Moving => held.press.position,
+            _ => return,
+        };
+        PASSING.set(true);
+        SENDING.set(true);
+        let room = window.scroll_room_at(at, cx);
+        SENDING.set(false);
+        PASSING.set(false);
+        self.0.room.set(room);
     }
 
     /// Sends events of our own through the window, past this layer.
@@ -171,6 +200,9 @@ impl Hand {
             held.stage = Stage::Moving;
             held.keys = Some(self.listen_to_keys(root, cx));
             cx.notify(root);
+            self.0.room.take();
+            let hand = self.clone();
+            window.on_next_frame(move |window, cx| hand.ask_for_room(window, cx));
         }
         cx.stop_propagation();
         if held.next.replace(ev.clone()).is_none() {
@@ -253,8 +285,8 @@ pub(crate) fn layer(hand: &Hand) -> Option<AnyElement> {
         |_, _, _| {},
         move |_, _, window, _| {
             let root = window.current_view();
-            if hand.moving() {
-                window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+            if let Some(pointer) = hand.pointer() {
+                window.set_window_cursor_style(pointer);
             }
             let on_press = hand.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
@@ -305,6 +337,30 @@ mod tests {
         for to in [at(100., 105.), at(95., 100.), at(103., 102.)] {
             assert!(!held.still_a_click(to), "{to:?}");
         }
+    }
+
+    #[test]
+    fn the_pointer_shows_the_ways_the_list_can_go() {
+        use super::pointer;
+        use gpui::{CursorStyle, ScrollRoom};
+        let room = |horizontal, vertical| ScrollRoom { horizontal, vertical };
+        assert_eq!(pointer(room(true, true)), CursorStyle::AllScroll);
+        assert_eq!(pointer(room(true, false)), CursorStyle::ResizeLeftRight);
+        assert_eq!(pointer(room(false, true)), CursorStyle::ResizeUpDown);
+        assert_eq!(pointer(room(false, false)), CursorStyle::ResizeUpDown, "nobody answered: as it always was");
+
+        let hand = Hand::default();
+        assert_eq!(hand.pointer(), None);
+        hand.0.held.replace(Some(pressed_at(0., 0.)));
+        assert_eq!(hand.pointer(), None, "a click keeps the pointer it had");
+        let mut held = pressed_at(0., 0.);
+        held.stage = Stage::Moving;
+        hand.0.held.replace(Some(held));
+        assert_eq!(hand.pointer(), Some(CursorStyle::ResizeUpDown));
+        hand.0.room.set(room(true, true));
+        assert_eq!(hand.pointer(), Some(CursorStyle::AllScroll));
+        hand.0.held.borrow_mut().as_mut().unwrap().end();
+        assert_eq!(hand.pointer(), None, "ended by a key, though the wheel is still down");
     }
 
     #[test]
