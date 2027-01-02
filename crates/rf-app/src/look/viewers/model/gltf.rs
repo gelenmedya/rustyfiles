@@ -1,0 +1,191 @@
+//! Uncompressed triangle primitives, each where its node stands in the scene. A sidecar buffer is in or below the model's folder, never at a URL.
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use super::mesh::{Mesh, MAX, PARTS, xyz, u32_at};
+use super::place::Place;
+
+fn base64(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut bits = 0;
+    let mut word = 0u32;
+    for b in s.bytes().take_while(|&b| b != b'=') {
+        let n = match b {
+            b'A'..=b'Z' => b-b'A', b'a'..=b'z' => b-b'a'+26,
+            b'0'..=b'9' => b-b'0'+52, b'+' => 62, b'/' => 63,
+            _ => anyhow::bail!("base64"),
+        };
+        word = (word << 6) | n as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((word >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// A name in an address: `%20` is a space.
+fn plain(uri: &str) -> String {
+    let b = uri.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let code = (b[i] == b'%').then(|| b.get(i+1..i+3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?,16).ok());
+        out.push(code.unwrap_or(b[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A file that the model names: in the model's own folder or in a folder inside it (`data/chair.bin`). None for everything else, as a
+/// model from somebody else must not open files in other places, or ask another computer for them.
+fn inside(model: &Path, name: &str) -> Option<PathBuf> {
+    // (for Windows `\` is a slash too, and `:` stands after a drive or before a hidden part of a file)
+    if name.contains(['\\', ':', '\0']) { return None; }
+    let mut at = model.parent()?.to_path_buf();
+    let mut steps = name.split('/').filter(|s| *s != ".").peekable();
+    while let Some(step) = steps.next() {
+        // nothing before the first slash is the root; `..` leads out, and Windows drops dots and spaces at the end of any name
+        if step.is_empty() || step.ends_with(['.', ' ']) { return None; }
+        at.push(step);
+        // a link is not followed: it can lead anywhere
+        let kind = at.symlink_metadata().ok()?.file_type();
+        if steps.peek().is_none() { return kind.is_file().then_some(at); }
+        if !kind.is_dir() { return None; }
+    }
+    None
+}
+
+/// About the most memory a JSON text takes once it is read: a list of a few letters takes hundreds of bytes. (Measured, for the shapes
+/// that take the most.)
+fn cost(json: &[u8]) -> usize { json.iter().map(|b| match b { b'{' => 250, b'[' | b':' => 340, b',' => 240, _ => 0 }).sum() }
+
+fn num(v: &Value) -> Result<usize> { Ok(v.as_u64().context("number")?.try_into()?) }
+
+fn accessor<'a>(doc: &Value, data: &'a [u8], id: &Value, pos: bool) -> Result<(usize, impl Iterator<Item=&'a [u8]>)> {
+    let a = &doc["accessors"][num(id)?];
+    let view = &doc["bufferViews"][num(&a["bufferView"])?];
+    ensure!(view["buffer"] == 0 && a["sparse"].is_null());
+    let size = match num(&a["componentType"])? {
+        5126 if pos && a["type"] == "VEC3" => 12,
+        5121 if !pos => 1, 5123 if !pos => 2, 5125 if !pos => 4,
+        _ => anyhow::bail!("type"),
+    };
+    let stride = num(&view["byteStride"]).unwrap_or(size);
+    let count = num(&a["count"])?;
+    ensure!(stride >= size && stride <= 252 && (1..=3*MAX).contains(&count));
+    let b = data.get(num(&view["byteOffset"]).unwrap_or(0)..).context("offset")?
+        .get(..num(&view["byteLength"])?).context("length")?
+        .get(num(&a["byteOffset"]).unwrap_or(0)..).context("accessor")?;
+    ensure!(b.len() >= (count-1)*stride+size);
+    Ok((size, b.chunks(stride).take(count)))
+}
+
+/// Where a node stands in its parent: a matrix, or a shift, a turn (a quaternion) and a scale.
+fn place(node: &Value) -> Result<Place> {
+    fn list<const N: usize>(v: &Value, or: [f64; N]) -> Result<[f64; N]> {
+        let Some(v) = v.as_array() else { return Ok(or) };
+        ensure!(v.len() == N);
+        let mut out = or;
+        for (to, v) in out.iter_mut().zip(v) { *to = v.as_f64().context("number")?; }
+        Ok(out)
+    }
+    if !node["matrix"].is_null() {
+        let m = list(&node["matrix"], [0.; 16])?;
+        return Ok(Place { m: std::array::from_fn(|r| [m[r], m[4+r], m[8+r]]), t: [m[12],m[13],m[14]] });
+    }
+    let [x,y,z,w] = list(&node["rotation"], [0.,0.,0.,1.])?;
+    let turn = Place { m: [
+        [1.-2.*(y*y+z*z), 2.*(x*y-z*w), 2.*(x*z+y*w)],
+        [2.*(x*y+z*w), 1.-2.*(x*x+z*z), 2.*(y*z-x*w)],
+        [2.*(x*z-y*w), 2.*(y*z+x*w), 1.-2.*(x*x+y*y)],
+    ], t: list(&node["translation"], [0.; 3])? };
+    Ok(turn.of(&Place::scale(list(&node["scale"], [1.; 3])?)))
+}
+
+/// The meshes of the scene and their places. A mesh can stand in many of them.
+fn scene(doc: &Value) -> Result<Vec<(usize, Place)>> {
+    let mut shown = Vec::new();
+    let none = Vec::new();
+    let nodes = doc["nodes"].as_array().unwrap_or(&none);
+    let mut open: Vec<(usize, Place)> = Vec::new();
+    let listed = &doc["scenes"][num(&doc["scene"]).unwrap_or(0)]["nodes"];
+    // A node has one parent at most, so each is met once; in a damaged file they can go round in a circle, or one can be named
+    // again and again. They count before they are put on the list, or the list itself could grow without an end.
+    let mut left = nodes.len();
+    let mut take = |list: &Value| -> Result<Vec<usize>> {
+        let list = list.as_array().unwrap_or(&none);
+        left = left.checked_sub(list.len()).context("a node inside itself")?;
+        list.iter().map(num).collect()
+    };
+    open.extend(take(listed)?.into_iter().map(|id| (id, Place::HERE)));
+    while let Some((id, parent)) = open.pop() {
+        let node = nodes.get(id).context("node")?;
+        if node["extensions"]["KHR_node_visibility"]["visible"] == false { continue; }
+        let here = parent.of(&place(node)?);
+        if !node["mesh"].is_null() { shown.push((num(&node["mesh"])?, here)); }
+        open.extend(take(&node["children"])?.into_iter().map(|id| (id, here)));
+    }
+    // a file of meshes only, without a scene
+    if shown.is_empty() {
+        let meshes = doc["meshes"].as_array().context("meshes")?.len();
+        shown.extend((0..meshes).map(|i| (i, Place::HERE)));
+    }
+    Ok(shown)
+}
+
+pub fn read(path: &Path, data: &[u8], mesh: &mut Mesh) -> Result<()> {
+    let (json, bin) = if data.starts_with(b"glTF") {
+        ensure!(u32_at(data,4)? == 2 && u32_at(data,16)? == 0x4e4f534a);
+        let end = 20+u32_at(data,12)? as usize;
+        let json = data.get(20..end).context("json")?;
+        ensure!(u32_at(data,end+4)? == 0x004e4942);
+        (json, data.get(end+8..).context("bin")?)
+    } else { (data, &[][..]) };
+    ensure!(json.len() <= 32<<20);
+    mesh.1.take(cost(json))?;
+    let doc: Value = serde_json::from_slice(json)?;
+    let owned;
+    let bytes = if let Some(uri) = doc["buffers"][0]["uri"].as_str() {
+        owned = if uri.starts_with("data:") {
+            base64(uri.split_once(";base64,").context("data uri")?.1)?
+        } else {
+            // (looked at as it will be opened: `%2F` is a slash too)
+            let name = plain(uri);
+            ensure!(name.to_ascii_lowercase().ends_with(".bin"));
+            let side = inside(path,&name).context("side file")?;
+            ensure!(side.symlink_metadata()?.len() <= 128 << 20);
+            use std::io::Read;
+            let mut buf = Vec::new();
+            std::fs::File::open(side)?.take(128 << 20).read_to_end(&mut buf)?;
+            buf
+        };
+        owned.as_slice()
+    } else { bin };
+    let (mut budget, mut parts) = (12*MAX, PARTS);
+    let room = mesh.1;
+    for (id, place) in scene(&doc)? {
+        for p in doc["meshes"][id]["primitives"].as_array().context("primitives")? {
+            parts = parts.checked_sub(1).context("too many parts")?;
+            if p["mode"].as_u64().unwrap_or(4) != 4 { continue; }
+            let (_, positions) = accessor(&doc, bytes, &p["attributes"]["POSITION"], true)?;
+            budget = budget.checked_sub(positions.size_hint().0).context("vertices")?;
+            // (the lists of the part before are gone)
+            mesh.1 = room;
+            let mut points = mesh.1.list(positions.size_hint().0)?;
+            for b in positions { points.push(place.point(xyz(b,0)?.map(f64::from)).map(|v| v as f32)); }
+            let mut ids: Vec<usize>;
+            if p["indices"].is_null() { ids = mesh.1.list(points.len())?; ids.extend(0..points.len()); } else {
+                let (size, indices) = accessor(&doc, bytes, &p["indices"], false)?;
+                budget = budget.checked_sub(indices.size_hint().0).context("indices")?;
+                ids = mesh.1.list(indices.size_hint().0)?;
+                ids.extend(indices.map(|b| match size {
+                    1 => b[0] as usize, 2 => u16::from_le_bytes([b[0],b[1]]) as usize,
+                    _ => u32::from_le_bytes([b[0],b[1],b[2],b[3]]) as usize,
+                }));
+            }
+            for tri in ids.chunks_exact(3) { mesh.face(&points,tri)?; }
+        }
+    }
+    Ok(())
+}
