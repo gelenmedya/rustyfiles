@@ -17777,6 +17777,10 @@ impl Render for Workspace {
                     crate::settings_view::focus_search(window, cx);
                 } else {
                     this.enter_search(window, cx);
+                    // (the key again: what was searched before is selected, so typing starts a new search, as in a browser)
+                    if this.search_mode {
+                        this.search.update(cx, |s, cx| s.select_all(window, cx));
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| {
