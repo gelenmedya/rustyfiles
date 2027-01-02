@@ -104,6 +104,7 @@ use rf_win::glass::GlassOptions;
 use super::backdrop::{self, IslandGlass};
 use super::grow_head::{self, Layout};
 use super::host::{self, Kind};
+use crate::glass_watch::DOCK_PANEL_REACH;
 use crate::settings::Settings;
 
 /// How a panel is grown: which island it grows out of and what of that island stays.
@@ -322,6 +323,7 @@ fn plain_window_later(hwnd: isize, cx: &mut App) {
         if !reopened {
             grow::clear_region(hwnd);
             grow::set_frameless(hwnd, false);
+            rf_win::glass::set_rim_reach(hwnd, None);
         }
     })
     .detach();
@@ -362,6 +364,8 @@ struct Push {
     parts: Vec<hit::Part>,
     shape: FRect,
     radius: f32,
+    /// How far the glass's edge may read the backdrop from, CSS px ([`Grow::reach`]).
+    reach: f32,
     /// The glass got bigger than the last one sent: the region goes first, so the system never clips a glass that has just grown; for
     /// a smaller one the glass goes first and the region follows.
     growing: bool,
@@ -370,6 +374,8 @@ struct Push {
 impl Push {
     fn run(self) {
         let glass = || {
+            // (first: a change of the reach alone asks for no redraw. It goes with the glass, and in `release`)
+            rf_win::glass::set_rim_reach(self.hwnd, Some(self.reach));
             rf_win::glass::set_options(
                 self.hwnd,
                 GlassOptions { dark: self.dark, radius_px: Some(self.radius), cut_corners: true, shape: Some(self.shape), shadow: None, notch_ear: None },
@@ -418,6 +424,12 @@ impl Grow {
         f
     }
 
+    /// How far the glass's edge may read the backdrop from at a frame, CSS px: without a limit at the start, where the glass is the
+    /// island's own, and down to the panels' [`DOCK_PANEL_REACH`] as it grows.
+    fn reach(&self, f: &Frame) -> f32 {
+        DOCK_PANEL_REACH / f.u.clamp(0.0, 1.0)
+    }
+
     /// A frame's glass in the panel window's own coordinates: x, y, w, h.
     fn in_window(&self, f: &Frame) -> FRect {
         [f.rect[0] - self.window.left as f32, f.rect[1] - self.window.top as f32, f.rect[2], f.rect[3]]
@@ -433,7 +445,7 @@ impl Grow {
         let growing = self.sent.is_none_or(|(old, _)| area(&shape) >= area(&old));
         self.sent = Some((shape, f.radius));
         let parts = hit::parts(shape, f.radius, &[], self.window.width(), self.window.height());
-        Some(Push { hwnd: self.hwnd, dark: self.dark, parts, shape, radius: f.radius, growing })
+        Some(Push { hwnd: self.hwnd, dark: self.dark, parts, shape, radius: f.radius, reach: self.reach(f), growing })
     }
 }
 
@@ -1193,6 +1205,7 @@ pub fn island_fade(mon: host::MonId, kind: Kind, cx: &App) -> Option<IslandFade>
 mod tests {
     // (not `super::*`: that would bring in gpui's own `test` attribute, which shadows the standard one)
     use super::{Cfg, Corner, Grow, IslandGlass, Instant, Kind, PanelId, Phase, Rc, RefCell, Rect, Run, Settings, Spec, Stays, cfg_corner, hit, panel_size, screen_rect};
+    use crate::glass_watch::DOCK_PANEL_REACH;
 
     /// Which panels grow: Start out of the left island, every panel of the right island out of it (the hidden tray icons' too).
     #[test]
@@ -1352,6 +1365,20 @@ mod tests {
         c.run.settle(1_000);
         assert_eq!(c.run.phase, Phase::Closed);
         assert_eq!(c.frame(10_000), c.spec.at(0.0));
+    }
+
+    /// The edge of the glass reads as far as the island's own at the start (no step when the panel takes over), and only comes closer on
+    /// the way to the standing panel.
+    #[test]
+    fn the_glass_edge_reads_nearer_as_the_panel_grows() {
+        let mut g = a_growth();
+        assert!(!g.reach(&g.spec.at(0.0)).is_finite(), "no limit on the island's own glass");
+        assert!((g.reach(&g.spec.at(1.0)) - DOCK_PANEL_REACH).abs() < 0.01);
+        let way: Vec<f32> = (0..=10).map(|i| g.reach(&g.spec.at(i as f32 / 10.0))).collect();
+        assert!(way.windows(2).all(|w| w[1] <= w[0]), "{way:?}");
+        // what goes to the glass thread carries it
+        let last = g.plan_send(&g.frame(220)).unwrap();
+        assert!((last.reach - DOCK_PANEL_REACH).abs() < 0.01);
     }
 
     #[test]

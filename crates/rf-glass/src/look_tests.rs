@@ -28,6 +28,7 @@ fn shipped(dark: bool) -> Look {
         shade: 0.03,
         light: -135.0,
         rim_frost: 0.12,
+        rim_hold: 0.0,
         lens: LensLook {
             frost: 4.0,
             rim_max: 10.0,
@@ -341,6 +342,26 @@ fn a_rim_cap_narrows_the_band_and_touches_nothing_else() {
         assert!((rim_width(&wide.rim_capped(Some(1.0)), 150.0) - 4.0).abs() < 1e-4);
         assert!(wide.rim_capped(Some(500.0)) == wide);
     }
+}
+
+/// A reach changes nothing of the look but how far the rim reads, and is remembered like the cap: for one window, until its glass goes.
+#[test]
+fn a_rim_reach_touches_nothing_else_and_goes_with_the_glass() {
+    let base = Look::regular(true, &LookParams::DEFAULT);
+    for none in [None, Some(f32::NAN), Some(f32::INFINITY), Some(0.0), Some(-4.0)] {
+        assert!(base.rim_held(none) == base, "{none:?}");
+    }
+    let held = base.rim_held(Some(40.0));
+    assert_eq!(held.rim_hold, 1.0 / 40.0);
+    assert!(held == Look { rim_hold: held.rim_hold, ..base });
+    let (a, b) = (0x7e57_0003isize, 0x7e57_0004isize);
+    super::set_rim_reach(a, Some(40.0));
+    assert_eq!((super::rim_reach(a), super::rim_reach(b)), (Some(40.0), None));
+    super::set_rim_reach(a, Some(f32::INFINITY));
+    assert_eq!(super::rim_reach(a), None, "no limit takes it back");
+    super::set_rim_reach(a, Some(40.0));
+    super::detach(a);
+    assert_eq!(super::rim_reach(a), None);
 }
 
 /// The cap a window asked for is remembered for it alone and goes with its glass.

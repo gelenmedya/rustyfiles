@@ -562,6 +562,35 @@ fn the_bent_band_follows_the_true_corner() {
     }
 }
 
+/// A dark bar 60 px inside the left edge of a light picture: the shipped rim squeezes it into a dark line along the edge. With a reach the
+/// line is gone, and the bending further in is still there.
+#[test]
+fn a_rim_reach_leaves_no_far_line_on_the_edge() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (640u32, 400u32);
+    let rect = (100, 60, 400u32, 280u32);
+    let shipped = Look::regular(true, &LookParams::DEFAULT);
+    let rim = Look { depth: shipped.depth, max_bezel: shipped.max_bezel, ..bare_optics() };
+    let bar = picture(sw, sh, |x, _| if (150..175).contains(&x) { [0, 0, 0] } else { [200, 200, 200] });
+    // (one level per pixel to the right: tells how far in a pixel reads)
+    let ramp = picture(sw, sh, |x, _| [x.saturating_sub(80).min(255) as u8, 0, 60]);
+    for warp in drivers() {
+        let row = rect.3 / 2;
+        let darkest = |look: &Look| {
+            let out = render_with(&bar, sw, sh, rect, 8.0, look, warp).expect("render");
+            (0..6).map(|x| px(&out, rect.2, x, row)[1]).min().unwrap()
+        };
+        assert!(darkest(&rim) < 60, "without a limit the bar shows on the edge (warp {warp})");
+        assert!(darkest(&rim.rim_held(Some(40.0))) > 180, "with one it does not (warp {warp})");
+        let read = |look: &Look, x: u32| px(&render_with(&ramp, sw, sh, rect, 8.0, look, warp).expect("render"), rect.2, x, row)[2] as i32;
+        let (free, held) = (read(&rim, 12), read(&rim.rim_held(Some(40.0)), 12));
+        assert!((free - held).abs() <= 2, "12 px in the bend is the same: {free} and {held} (warp {warp})");
+        assert!(held > read(&Look { depth: 0.0, ..rim }, 12) + 6, "and there is one (warp {warp})");
+    }
+}
+
 /// The choice of the radius a window's glass is drawn with: the app's own wins, kept inside the window; without one the system's stays.
 #[test]
 fn the_radius_is_the_apps_or_the_systems() {
