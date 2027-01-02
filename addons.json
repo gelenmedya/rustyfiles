@@ -1749,6 +1749,38 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "rustybar",
+      "name": "RustyBar",
+      "version": "0.1.2",
+      "license": "MIT",
+      "by": "community",
+      "author": "rabiscando",
+      "experimental": true,
+      "source": "https://github.com/rabiscando/rustybar",
+      "files": {
+        "x64": {
+          "url": "https://github.com/rabiscando/rustybar/releases/download/v0.1.2/rustybar-0.1.2-x64.zip",
+          "sha256": "f22e2697e3c13a56f3d7aab5aaf048829527092d5c98161fde4f6dcb1fb98295",
+          "size": 574284
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://github.com/rabiscando/rustybar/releases/download/v0.1.2/rustybar-256.png",
+      "summary": "Discreet weather, CPU, memory, and GPU capsule beside the Dock clock.",
+      "description": "A compact HyperGlass capsule beside the rustyfiles Dock clock (with automatic fallback to the Windows taskbar) showing configurable Weather, CPU, Memory (MEM), and GPU readings. Follows rustyfiles' live look.json (theme, accent, font, text scale, glass parameters, adaptive tone, shared dock backdrop, and language in English and Brazilian Portuguese) and automatically shifts left when DockPlay is visible.\n\nCPU, MEM, and GPU readings stay 100% local via standard Windows APIs (GetSystemTimes, GlobalMemoryStatusEx, and PDH). No network requests are made until you search for or save a city. City search sends only your query text to geocoding-api.open-meteo.com; with a saved city, current weather is fetched every 15 minutes from api.open-meteo.com using its coordinates. Starting at sign-in is off by default.",
+      "usage": "Install and press Open: the capsule appears beside the Dock clock. Left-click the weather slot to search and save your city. Right-click the capsule to toggle Weather, CPU, MEM, or GPU individually, switch between Compact (2 rows) and Single row layouts, choose °C or °F, pick Automatic / Dock / Taskbar anchoring, switch language, or enable Start with Windows. Settings are kept in %LOCALAPPDATA%\\rustybar\\config.json; Remove runs --uninstall to stop RustyBar, clear its Windows startup entry, and remove config.json.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/rabiscando/rustybar/v0.1.2/assets/preview.png"
+      ],
+      "locales": {
+        "pt-BR": {
+          "summary": "Cápsula discreta de clima, CPU, memória e GPU ao lado do relógio do Dock.",
+          "description": "Cápsula compacta em HyperGlass ao lado do relógio do Dock do rustyfiles (com fallback automático para a barra de tarefas do Windows) exibindo Clima, CPU, Memória (MEM) e GPU configuráveis. Segue o look.json do rustyfiles (tema, cor de destaque, fonte, escala, vidro, tom adaptativo, fundo compartilhado do Dock e idioma em Português do Brasil e Inglês) e desloca-se automaticamente para a esquerda quando o DockPlay estiver visível.\n\nAs leituras de CPU, MEM e GPU são 100% locais via APIs nativas do Windows (GetSystemTimes, GlobalMemoryStatusEx e PDH). Nenhuma conexão de rede ocorre até você buscar ou salvar uma cidade. A busca envia apenas o texto pesquisado para geocoding-api.open-meteo.com; com uma cidade salva, o clima atual é atualizado a cada 15 minutos em api.open-meteo.com usando suas coordenadas. Iniciar com o Windows vem desativado por padrão.",
+          "usage": "Instale e clique em Abrir: a cápsula aparece ao lado do relógio do Dock. Clique com o botão esquerdo no clima para buscar e salvar sua cidade. Clique com o botão direito na cápsula para ativar/desativar Clima, CPU, MEM ou GPU individualmente, alternar entre Compacto (2 linhas) e Linha única, escolher °C ou °F, definir ancoragem (Automático / Dock / Barra de tarefas), trocar idioma ou ativar Iniciar com o Windows. As preferências ficam em %LOCALAPPDATA%\\rustybar\\config.json; Remover executa --uninstall para encerrar o RustyBar, limpar a entrada de inicialização e apagar config.json."
+        }
+      }
     }
   ]
 }
