@@ -144,6 +144,10 @@ fn flat_panel_fill(dark: bool, fallback: bool, flat: bool) -> gpui::Hsla {
     c
 }
 
+/// How far the edge of a dock panel's glass may read the backdrop from, CSS px (`rf_win::glass::set_rim_reach`). Without a limit it is up
+/// to 77 px, and whatever dark stood there was squeezed into a black line along the panel's sides.
+pub const DOCK_PANEL_REACH: f32 = 40.0;
+
 /// The glass behind one popup window (menu level, dropdown list, flyout). Lives in the popup's view: dropping it, or [`release`],
 /// takes the glass off the window.
 ///
@@ -187,7 +191,11 @@ impl PopupGlass {
     /// solid fill ([`dock_panel_fill`]).
     pub fn start_dock_panel(hwnd: isize, dark: bool) -> PopupGlass {
         Self::round_first(hwnd);
-        Self::flat_or(hwnd, || Self::start_panel(hwnd, dark))
+        Self::flat_or(hwnd, || {
+            // (before the window is attached; it goes when the glass is released)
+            rf_win::glass::set_rim_reach(hwnd, Some(DOCK_PANEL_REACH));
+            Self::start_panel(hwnd, dark)
+        })
     }
 
     /// [`start_panel_thin_rim`](Self::start_panel_thin_rim) for a popup of the dock, see [`start_dock_panel`](Self::start_dock_panel).

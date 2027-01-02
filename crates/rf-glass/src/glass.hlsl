@@ -48,6 +48,8 @@ cbuffer CB : register(b0)
     float4 uEffect;  // x: overall opacity multiplier in 0..1 (default 1.0)  y: acrylic frosted-blur intensity in 0..1 (default 0.0)
                      // z: blur-bar underlay blend in 0..1 (default 0.0)  w: blur-bar underlay tone (1.0 = dark, 0.0 = light)
     float4 uEar;     // notch ears, CSS px, shape-centred: x = ear size (0 = none), y = y of the visible top edge the ears hang from
+                     // z: 1 / the farthest the rim may read the backdrop from, CSS px (0 = no limit, see HoldBack)
+    float4 uVeil;    // a plain colour over the finished glass: rgb, a (0 = none)
 };
 
 static const float IOR = 1.5;                                  // refraction index, constant in all three modes
@@ -192,6 +194,14 @@ float RimShift(float t, float B, float T)
     float inc = atan(slope);
     float refr = asin(sin(inc) / IOR);
     return T * tan(inc - refr);
+}
+
+// The shift of the rim, held back softly to uEar.z's reach. The last 3 px of the band read the backdrop from up to 1.75 x its width further
+// in and squeeze all of that into a line: a dark thing somewhere behind the panel stood along its edge as a black outline. Small shifts
+// pass nearly unchanged, so the bending itself stays.
+float HoldBack(float shift)
+{
+    return (uEar.z > 0.0) ? tanh(shift * uEar.z) / uEar.z : shift;
 }
 
 float SigmaToLod(float sigmaDevice)
@@ -451,7 +461,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
 
     // The read position without dispersion and its footprint (how far it moves per output pixel). Taken here, outside every branch,
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
-    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(Dc / B), B, B * uA.x) * edgeRim);
+    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : HoldBack(RimShift(saturate(Dc / B), B, B * uA.x)) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
     float2 q0 = pos.xy + uExt.z + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
@@ -489,7 +499,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float t = saturate(Dc / B);
 
         // STEP 2 + 3: rim shift (inward) and zoom term; dispersion scales the WHOLE vector per channel
-        float rim = (uExt.y == 2.0) ? 0.0 : RimShift(t, B, T) * edgeRim;
+        float rim = (uExt.y == 2.0) ? 0.0 : HoldBack(RimShift(t, B, T)) * edgeRim;
         float2 v = -n * rim;
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
@@ -611,6 +621,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
 
     float op = saturate(uEffect.x);
     float a = (cov + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
+    col = lerp(col, uVeil.rgb, uVeil.a);            // (here, on the finished colour, so that no part of the glass can miss it)
     if (uExt.x > 0.5 && (any(isnan(col)) || any(isinf(col)) || isnan(a))) return float4(1, 0, 1, 1);
     float4 o = float4(col * (cov * op), a);
     // the lenses, in slot order; with none (count 0) the picture is exactly the window's own

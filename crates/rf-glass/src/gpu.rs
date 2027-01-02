@@ -55,6 +55,8 @@ pub(super) struct Look {
     /// Share of the frost left at the very edge of the glass (it grows to the whole frost across the rim). The bending happens in the
     /// rim, and frost hides it: the smaller this is, the more of the bending is seen.
     pub rim_frost: f32,
+    /// 1 / the farthest the rim may read the backdrop from, CSS px; 0 = no limit ([`Look::rim_held`]).
+    pub rim_hold: f32,
     /// The look of the lenses (selection pills) drawn on top of this glass.
     pub lens: LensLook,
 }
@@ -156,6 +158,16 @@ impl Look {
         }
     }
 
+    /// This look with the rim reading the backdrop from at most about `reach` CSS px further in (`None`: as far as the optics go, up to
+    /// 77 px). The band keeps its width and its bending; only the last pixels along the edge, which squeezed far away things into a dark
+    /// or a pale outline, stay near. A reach that is not a number above zero leaves the look alone.
+    pub(super) fn rim_held(self, reach: Option<f32>) -> Look {
+        match reach {
+            Some(r) if r.is_finite() && r > 0.0 => Look { rim_hold: 1.0 / r, ..self },
+            _ => self,
+        }
+    }
+
     /// The one look the app ships. No outer shadow (DWM draws the window's own), no zoom, no colour fringe. `p` is what the user set; with
     /// the defaults every number below is the shipped one.
     ///
@@ -196,6 +208,7 @@ impl Look {
             shade: 0.03,
             light: -135.0,
             rim_frost: 0.12,
+            rim_hold: 0.0,
             lens: LensLook::regular(dark, tint_alpha),
         }
     }
@@ -240,6 +253,8 @@ pub(super) struct Cb {
     pub effect: [f32; 4],
     /// Notch ears in CSS px, shape-centred: x = ear size, y = y of the visible top edge the ears hang from.
     pub ear: [f32; 4],
+    /// A plain colour over the finished glass: rgb, a (0 = none).
+    pub veil: [f32; 4],
 }
 
 /// One lens as the shader draws it. Device px relative to the glass.
@@ -344,10 +359,11 @@ fn make_cb(g: &Geometry, look: &Look, src: (u32, u32), region: &Region, check: b
     let sh = g.shadow.map_or([0.0; 3], |sh| [sh.opacity, sh.dy, sh.blur]);
     // Notch ears (CSS px, shape-centred like `p` in the shader): the size, and the y of the visible top edge
     // measured from the shape's centre. Only with a shape: ears hang off its top corners.
-    let ear = match (g.shape, g.notch_ear) {
+    let mut ear = match (g.shape, g.notch_ear) {
         (Some(_), Some([size, top])) if size > 1.0 => [size / s, (top - (gy + gh / 2.0)) / s, 0.0, 0.0],
         _ => [0.0; 4],
     };
+    ear[2] = look.rim_hold;
     Cb {
         win: [g.w as f32, g.h as f32, region.w as f32, region.h as f32],
         reg: [(g.origin.0 - pad as i32) as f32, (g.origin.1 - pad as i32) as f32, src.0 as f32, src.1 as f32],
@@ -895,6 +911,7 @@ impl Prepared {
         self.cb.rim_edge = effects.rim_edges;
         self.cb.clip = effects.clip_rect.unwrap_or([-1.0; 4]);
         self.cb.effect = [effects.opacity, effects.acrylic, effects.blur_under, effects.blur_under_dark];
+        self.cb.veil = effects.veil;
     }
 }
 

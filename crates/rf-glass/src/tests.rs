@@ -234,14 +234,14 @@ fn constant_buffer_matches_the_shader() {
             }
         })
         .sum();
-    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 4, "float4 fields of the shader's cbuffer");
+    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 5, "float4 fields of the shader's cbuffer");
     assert_eq!(size_of::<Cb>() / 16, fields, "the Rust struct and the shader's cbuffer must have the same number of float4");
     // the lens count of the shader is the engine's
     assert!(src.contains(&format!("static const uint MAX_LENSES = {MAX_LENSES};")), "MAX_LENSES differs between glass.hlsl and mod.rs");
     // the order of the fields, by name: the lens block comes after uOpt, followed by the rim / clip / effect / ear fields
     let names: Vec<&str> = body.lines().filter_map(|l| l.trim_start().strip_prefix("float4 ")).filter_map(|l| l.split([';', '[']).next()).collect();
     assert_eq!(names[11], "uOpt");
-    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip", "uEffect", "uEar"]);
+    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip", "uEffect", "uEar", "uVeil"]);
 }
 
 #[test]
@@ -559,6 +559,35 @@ fn the_bent_band_follows_the_true_corner() {
         // sideways at all. The smooth direction does: depth 10.5 px -> 4.7 px along (0.45, 0.89) = 2.1 px to the right.
         let side = px(&bent, rect.2, 20, 10)[2] as i32 - px(&straight, rect.2, 20, 10)[2] as i32;
         assert!((1..=4).contains(&side), "beside the diagonal the bend moves the picture {side} px sideways (warp {warp})");
+    }
+}
+
+/// A dark bar 60 px inside the left edge of a light picture: the shipped rim squeezes it into a dark line along the edge. With a reach the
+/// line is gone, and the bending further in is still there.
+#[test]
+fn a_rim_reach_leaves_no_far_line_on_the_edge() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (640u32, 400u32);
+    let rect = (100, 60, 400u32, 280u32);
+    let shipped = Look::regular(true, &LookParams::DEFAULT);
+    let rim = Look { depth: shipped.depth, max_bezel: shipped.max_bezel, ..bare_optics() };
+    let bar = picture(sw, sh, |x, _| if (150..175).contains(&x) { [0, 0, 0] } else { [200, 200, 200] });
+    // (one level per pixel to the right: tells how far in a pixel reads)
+    let ramp = picture(sw, sh, |x, _| [x.saturating_sub(80).min(255) as u8, 0, 60]);
+    for warp in drivers() {
+        let row = rect.3 / 2;
+        let darkest = |look: &Look| {
+            let out = render_with(&bar, sw, sh, rect, 8.0, look, warp).expect("render");
+            (0..6).map(|x| px(&out, rect.2, x, row)[1]).min().unwrap()
+        };
+        assert!(darkest(&rim) < 60, "without a limit the bar shows on the edge (warp {warp})");
+        assert!(darkest(&rim.rim_held(Some(40.0))) > 180, "with one it does not (warp {warp})");
+        let read = |look: &Look, x: u32| px(&render_with(&ramp, sw, sh, rect, 8.0, look, warp).expect("render"), rect.2, x, row)[2] as i32;
+        let (free, held) = (read(&rim, 12), read(&rim.rim_held(Some(40.0)), 12));
+        assert!((free - held).abs() <= 2, "12 px in the bend is the same: {free} and {held} (warp {warp})");
+        assert!(held > read(&Look { depth: 0.0, ..rim }, 12) + 6, "and there is one (warp {warp})");
     }
 }
 
@@ -1297,5 +1326,32 @@ fn a_dark_gradient_has_no_bands() {
         assert!(longest <= 60, "a band of one colour {longest} px wide (warp {warp})");
         // the noise itself stays within one step of its neighbours
         assert!(row.windows(2).all(|p| p[0].abs_diff(p[1]) <= 1), "the noise is stronger than one step (warp {warp})");
+    }
+}
+
+/// A veil is laid over the finished glass like a fill the window draws over it: the same colour in the middle and the same smooth outline;
+/// without one nothing changes.
+#[test]
+fn a_veil_is_a_plain_colour_over_the_finished_glass() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (480u32, 360u32);
+    let rect = (60, 40, 360u32, 280u32);
+    let stripes = symmetric_stripes(sw, sh);
+    let look = Look::regular(true, &LookParams::DEFAULT);
+    let veil = [0.2, 0.4, 0.6, 0.75];
+    for warp in drivers() {
+        let plain = render_with(&stripes, sw, sh, rect, 8.0, &look, warp).expect("render plain");
+        let none = GlassEffects { veil: [0.5, 0.5, 0.5, 0.0], ..GlassEffects::default() }.sanitized();
+        assert_eq!(none, GlassEffects::default());
+        let veiled = render_with_effects(&stripes, sw, sh, rect, 8.0, &look, GlassEffects { veil, ..GlassEffects::default() }, warp).expect("render veiled");
+        for (a, b) in plain.as_chunks::<4>().0.iter().zip(veiled.as_chunks::<4>().0) {
+            assert_eq!(a[3], b[3], "the outline is the glass's own (warp {warp})");
+            for (i, c) in [veil[2], veil[1], veil[0]].into_iter().enumerate() {
+                let want = a[i] as f32 * (1.0 - veil[3]) + c * veil[3] * a[3] as f32;
+                assert!((b[i] as f32 - want).abs() <= 1.5, "{} instead of {want} (warp {warp})", b[i]);
+            }
+        }
     }
 }

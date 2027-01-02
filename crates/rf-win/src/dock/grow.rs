@@ -168,7 +168,8 @@ impl Spec {
         let right = lerp(a[0] + a[2], b[0] + b[2], u);
         let bottom = lerp(a[1] + a[3], b[1] + b[3], u);
         let rect = [left, top, right - left, bottom - top];
-        let radius = lerp(self.radius_from, self.radius_to, u).min(rect[2].min(rect[3]) / 2.0).max(0.0);
+        // (the radius by the time and not by the way: most of the way is gone in the first third, and the corner snapped to its new shape)
+        let radius = lerp(self.radius_from, self.radius_to, smoothstep(0.0, 1.0, s)).min(rect[2].min(rect[3]) / 2.0).max(0.0);
         Frame {
             s,
             u,

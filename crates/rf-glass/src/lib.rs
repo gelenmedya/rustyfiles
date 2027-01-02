@@ -245,11 +245,15 @@ pub struct GlassEffects {
     /// Tone of the underlying `Style::Blur` bar in `0.0..=1.0` (`1.0` = dark Acrylic, `0.0` = light Acrylic; default `0.0`).
     /// Canonicalized to `0.0` when `blur_under == 0.0` so `Presented` equality never triggers redundant redraws.
     pub blur_under_dark: f32,
+    /// A plain colour laid over the finished glass, `[r, g, b, a]` in `0.0..=1.0` (default all zero: none, bit-for-bit unchanged). A
+    /// panel whose glass moves has its fill drawn here, so the fill and the glass always have the same outline: drawn by the window
+    /// itself it was a frame ahead of the glass, a second, see-through edge outside it.
+    pub veil: [f32; 4],
 }
 
 impl Default for GlassEffects {
     fn default() -> Self {
-        Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0 }
+        Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0, veil: [0.0; 4] }
     }
 }
 
@@ -265,7 +269,8 @@ impl GlassEffects {
         } else {
             0.0
         };
-        Self { rim_edges, clip_rect, opacity, acrylic, blur_under, blur_under_dark }
+        let veil = if self.veil.iter().all(|v| v.is_finite()) && self.veil[3] > 0.0 { self.veil.map(|v| v.clamp(0.0, 1.0)) } else { [0.0; 4] };
+        Self { rim_edges, clip_rect, opacity, acrylic, blur_under, blur_under_dark, veil }
     }
 }
 
@@ -475,6 +480,8 @@ static PRESENT_SEQS: Mutex<BTreeMap<isize, u64>> = Mutex::new(BTreeMap::new());
 /// A window's own cap on the width of the glass's rim band (CSS px), for a small panel that wants a thin edge. Set by the app before
 /// it attaches the window, read by the engine at every draw, forgotten when the window's glass is detached.
 static RIM_CAPS: Mutex<BTreeMap<isize, f32>> = Mutex::new(BTreeMap::new());
+/// How far the rim of a window's glass may read the backdrop from, CSS px (see [`set_rim_reach`]).
+static RIM_REACHES: Mutex<BTreeMap<isize, f32>> = Mutex::new(BTreeMap::new());
 /// The engine thread's command channel, once it has been started.
 static ENGINE: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 /// See [`on_too_slow`].
@@ -526,6 +533,26 @@ pub fn set_rim_cap(hwnd: isize, cap: Option<f32>) {
 /// Engine side: the cap this window asked for.
 pub(crate) fn rim_cap(hwnd: isize) -> Option<f32> {
     RIM_CAPS.lock().unwrap_or_else(|p| p.into_inner()).get(&hwnd).copied()
+}
+
+/// Keeps the rim of this window's glass from showing things far behind it: its last pixels read the backdrop from up to 77 CSS px further
+/// in and squeeze it into a line, a dark outline around a panel with anything dark behind it. With a reach that is about `reach` CSS px at
+/// most, and the rest of the bending stays as it is. `None` takes it back. Like [`set_rim_cap`] it asks for no redraw of its own.
+pub fn set_rim_reach(hwnd: isize, reach: Option<f32>) {
+    let mut m = RIM_REACHES.lock().unwrap_or_else(|p| p.into_inner());
+    match reach {
+        Some(r) if r.is_finite() && r > 0.0 && hwnd != 0 => {
+            m.insert(hwnd, r);
+        }
+        _ => {
+            m.remove(&hwnd);
+        }
+    }
+}
+
+/// Engine side: the reach this window asked for.
+pub(crate) fn rim_reach(hwnd: isize) -> Option<f32> {
+    RIM_REACHES.lock().unwrap_or_else(|p| p.into_inner()).get(&hwnd).copied()
 }
 
 fn lumas() -> std::sync::MutexGuard<'static, HashMap<isize, f32>> {
@@ -836,6 +863,7 @@ pub fn detach(hwnd: isize) {
     crossproc::mark(hwnd, false);
     held().remove(&hwnd);
     set_rim_cap(hwnd, None);
+    set_rim_reach(hwnd, None);
     forget_lenses(hwnd);
     // The engine lifts the window's capture exclusion itself, AFTER it has taken its target off the window: lifted earlier, one more
     // frame could be captured with the window in it and bent into the glass that is just being removed. Without a running engine
