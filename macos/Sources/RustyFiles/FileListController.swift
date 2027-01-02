@@ -136,8 +136,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Sizes worked out with "Calculate size", remembered across starts as on Windows
     /// (Application Support/rustyfiles/folder_sizes.json). A folder changed since (its own
     /// modification date) is measured again when asked.
-    private static var folderSizes: [String: UInt64] = loadFolderSizes()
-    private static var folderStamps: [String: Double] = [:]
+    private static var folderSizes = loadFolderSizes()
     private static var savePending = false
 
     private static var folderSizesFile: URL {
@@ -150,40 +149,30 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         ((try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? 0
     }
 
-    private static func loadFolderSizes() -> [String: UInt64] {
-        guard let data = try? Data(contentsOf: folderSizesFile),
-            let saved = try? JSONDecoder().decode([String: [Double]].self, from: data)
-        else { return [:] }
-        var sizes: [String: UInt64] = [:]
-        for (k, v) in saved where v.count == 2 {
-            sizes[k] = UInt64(v[0])
-            folderStamps[k] = v[1]
-        }
-        return sizes
+    private static func loadFolderSizes() -> [String: CachedFolderSize] {
+        guard let data = try? Data(contentsOf: folderSizesFile) else { return [:] }
+        return CachedFolderSize.decode(data)
     }
 
     /// A remembered size, if the folder has not changed since it was measured.
     private static func rememberedSize(_ key: String, path: String) -> UInt64? {
         guard let size = folderSizes[key] else { return nil }
-        if let s = folderStamps[key], s != stamp(path) {
+        if size.timestamp != stamp(path) {
             folderSizes[key] = nil
-            folderStamps[key] = nil
             return nil
         }
-        return size
+        return size.bytes
     }
 
     private static func remember(_ key: String, path: String, size: UInt64) {
-        folderSizes[key] = size
-        folderStamps[key] = stamp(path)
+        folderSizes[key] = CachedFolderSize(bytes: size, timestamp: stamp(path))
         guard !savePending else { return }
         savePending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             MainActor.assumeIsolated {
                 savePending = false
                 // the newest 5000 are plenty
-                let all = folderSizes.compactMap { k, v in folderStamps[k].map { (k, [Double(v), $0]) } }
-                let kept = Dictionary(uniqueKeysWithValues: all.suffix(5000))
+                let kept = Dictionary(uniqueKeysWithValues: folderSizes.suffix(5000).map { ($0.key, $0.value) })
                 if let data = try? JSONEncoder().encode(kept) { try? data.write(to: folderSizesFile, options: .atomic) }
             }
         }
