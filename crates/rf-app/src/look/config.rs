@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{LookBackdrop, LookImageTheme};
+use crate::settings::{LookBackdrop, LookImageTheme, LookSequenceOpen, SequenceEnd};
 
 /// DirectLook ayarları (varsayılanlar QuickLook'unkiler).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +51,15 @@ pub struct LookSettings {
     /// it is another program, and keeps a processor core busy while it is open.
     pub look_f3d: bool,
     pub look_loop: bool,
+    /// What opening a frame of an image sequence does (it shows the frame, as any other picture).
+    pub look_sequence_open: LookSequenceOpen,
+    /// The speed last chosen for sequences, in frames per second.
+    pub look_sequence_fps: f32,
+    /// What a sequence does at its end, and whether it shows every frame even where that makes it slower, as last chosen.
+    pub look_sequence_end: SequenceEnd,
+    pub look_sequence_every_frame: bool,
+    /// Resting on the line of time shows a small picture of the frame there, not only its number.
+    pub look_sequence_pictures: bool,
     /// Start video previews without audio.
     pub look_muted: bool,
     pub look_volume: f32,
@@ -89,6 +98,11 @@ impl Default for LookSettings {
             look_svg_web: true,
             look_f3d: false,
             look_loop: false,
+            look_sequence_open: LookSequenceOpen::Play,
+            look_sequence_fps: 24.0,
+            look_sequence_end: SequenceEnd::Loop,
+            look_sequence_every_frame: false,
+            look_sequence_pictures: false,
             look_muted: false,
             look_volume: 1.0,
             look_text_line_numbers: true,
@@ -231,7 +245,7 @@ pub fn get(cx: &mut App) -> &LookSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::LookSettings;
+    use super::{LookSequenceOpen, LookSettings};
 
     #[test]
     fn defaults_follow_quicklook() {
@@ -256,6 +270,10 @@ mod tests {
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
         let l = LookSettings::load_from(&p);
         assert!(!l.look_topmost && l.look_transition);
+        // a sequence plays when it is opened, unless the file says otherwise
+        assert_eq!(l.look_sequence_open, LookSequenceOpen::Play);
+        std::fs::write(&p, "look_sequence_open = \"show\"\n").unwrap();
+        assert_eq!(LookSettings::load_from(&p).look_sequence_open, LookSequenceOpen::Show);
         // dosya yok: varsayılan
         assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
         let _ = std::fs::remove_dir_all(&dir);

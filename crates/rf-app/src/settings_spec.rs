@@ -773,6 +773,11 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("preview_histogram", Some(PreviewPane), Child),
     p("preview_folder_contents", Some(PreviewPane), Child),
     p("preview_autoplay_video", Some(PreviewPane), Child),
+    p("preview_autoplay_sequences", Some(PreviewPane), Child),
+    p("preview_sequence_fps", Some(PreviewPane), State),
+    p("preview_sequence_end", Some(PreviewPane), State),
+    p("preview_sequence_every_frame", Some(PreviewPane), State),
+    p("preview_sequence_pictures", Some(PreviewPane), Child),
     p("preview_autoplay_audio", Some(PreviewPane), Child),
     p("preview_narrow_mode", Some(PreviewPane), Child),
     p("preview_compare", Some(PreviewPane), Child),
@@ -1566,6 +1571,8 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("preview_histogram", "Önizleme histogramı", Shown::Switch),
     ("preview_folder_contents", "Önizlemede klasör içeriği", Shown::Switch),
     ("preview_autoplay_video", "Videolar kendiliğinden oynasın", Shown::Switch),
+    ("preview_autoplay_sequences", "Kare dizilerini kendiliğinden oynat", Shown::Switch),
+    ("preview_sequence_pictures", "Zaman çizgisinin üstünde karenin resmi", Shown::Switch),
     ("preview_autoplay_audio", "Ses dosyaları kendiliğinden oynasın", Shown::Switch),
     ("preview_narrow_mode", "Pencere darken önizleme paneli", Shown::Name),
     ("preview_compare", "Önizlemede iki dosyayı karşılaştır", Shown::Switch),
@@ -2054,11 +2061,13 @@ pub(crate) const LOOK_LABELS: &[(&str, &str)] = &[
     ("look_ext_allow_mode", "DirectLook hangi dosyaları önizlesin"),
     ("look_ext_allowlist", "Önizlenecek uzantılar"),
     ("look_ext_blocklist", "Önizlenmeyecek uzantılar"),
+    ("look_sequence_open", "Bir kare dizisinin karesi açılınca"),
+    ("look_sequence_pictures", "Zaman çizgisinin üstünde karenin resmi"),
 ];
 
 /// The value of a DirectLook row in words, as [`value_words`] gives those of `settings.toml`.
 pub(crate) fn look_value_words(field: &str, l: &crate::look::config::LookSettings) -> Option<String> {
-    use crate::settings::{LookBackdrop, LookImageTheme};
+    use crate::settings::{LookBackdrop, LookImageTheme, LookSequenceOpen};
     let or = |text: &str, none: &str| if text.trim().is_empty() { none.to_string() } else { text.to_string() };
     Some(match field {
         "look_backdrop" => match l.look_backdrop {
@@ -2072,6 +2081,12 @@ pub(crate) fn look_value_words(field: &str, l: &crate::look::config::LookSetting
             LookImageTheme::Light => t!("Aydınlık").to_string(),
         },
         "look_text_font" => or(&l.look_text_font, t!("Varsayılan")),
+        "look_sequence_open" => match l.look_sequence_open {
+            LookSequenceOpen::Show => t!("O kareyi göster"),
+            LookSequenceOpen::Play => t!("O kareden oynat"),
+            LookSequenceOpen::PlayFromStart => t!("Baştan oynat"),
+        }
+        .to_string(),
         "look_text_font_size" => format!("{} px", l.look_text_font_size.round()),
         "look_ext_allow_mode" => if l.look_ext_allow_mode { t!("Yalnızca listedekiler") } else { t!("Hepsi, listedekiler hariç") }.to_string(),
         "look_ext_allowlist" => or(&l.look_ext_allowlist, "—"),
