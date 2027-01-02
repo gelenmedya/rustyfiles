@@ -5298,6 +5298,41 @@ pub mod look {
         pub fn raise_without_focus(_hwnd: isize) {}
     }
 
+    /// The layers of EXR files are read on Windows only so far: here such a file has none to choose from, and opens as before.
+    pub mod exr {
+        use std::path::Path;
+        use std::sync::atomic::AtomicBool;
+        use crate::thumbs::Bgra;
+
+        #[derive(Clone, Debug)]
+        pub struct Layer {
+            pub name: String,
+            pub channels: String,
+        }
+        impl Layer {
+            pub fn is_depth(&self) -> bool { false }
+            pub fn needs_range(&self) -> bool { false }
+            pub fn channel(&self, _key: char) -> Option<(usize, String)> { None }
+        }
+        pub struct Layers {
+            pub size: (u32, u32),
+            pub list: Vec<Layer>,
+        }
+        #[derive(Debug)]
+        pub struct Cancelled;
+        impl std::fmt::Display for Cancelled {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("the picture is no longer wanted") }
+        }
+        impl std::error::Error for Cancelled {}
+
+        pub fn threads() -> usize { 1 }
+        pub fn layers(_path: &Path) -> anyhow::Result<Layers> { anyhow::bail!("not on Linux yet") }
+        pub fn thumbnails(_path: &Path, _max_side: u32, _threads: usize, _cancel: Option<&AtomicBool>, _ready: impl FnMut(usize, Bgra)) -> anyhow::Result<()> {
+            anyhow::bail!("not on Linux yet")
+        }
+    }
+    pub use crate::look_frame as frame;
+
     pub mod decode {
         use std::path::Path;
         use crate::thumbs::Bgra;
@@ -5318,6 +5353,8 @@ pub mod look {
             pub exif: Vec<(String, String)>,
             pub width: u32,
             pub height: u32,
+            /// (only OpenEXR files have one, and they are not read here)
+            pub file_alpha: Option<Vec<u8>>,
         }
 
         /// Why a JPEG XL picture cannot be shown.
@@ -5343,6 +5380,9 @@ pub mod look {
         pub fn decode_raw_preview(_path: &Path, _max_side: u32) -> Option<Decoded> { None }
         /// (without it very large pictures were all decoded at once, issue 9030)
         pub fn dimensions(path: &Path) -> Option<(u32, u32)> { crate::thumbnails::oriented_size(path) }
+        pub fn exr_picture(_path: &Path, _layer: Option<&str>, _max_side: u32, _cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<Decoded> {
+            anyhow::bail!("not on Linux yet")
+        }
         pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
             decode(path, max_side)
         }
@@ -5357,20 +5397,40 @@ pub mod look {
             if let Some(img) = crate::design::preview(path) {
                 let (width, height) = img.dimensions();
                 let frame = crate::thumbnails::to_bgra(&crate::thumbnails::fit(img, max_side.max(16)));
-                return Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height });
+                return Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height, file_alpha: None });
             }
             if crate::thumbnails::decodable(path) {
                 let img = crate::thumbnails::open_oriented(path)?;
                 let (width, height) = img.dimensions();
                 let frame = crate::thumbnails::to_bgra(&crate::thumbnails::fit(img, max_side.max(16)));
-                return Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height });
+                return Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height, file_alpha: None });
             }
             // A type our decoders do not read still gets its largest thumbnail here rather than the small one
             // DirectLook shows first: a camera RAW preview or a system thumbnailer picture at up to 1024 px.
             let t = crate::thumbnails::thumbnail(path, max_side.min(1024))
                 .ok_or_else(|| anyhow::anyhow!("no picture could be made for {}", path.display()))?;
             let (width, height) = (t.width, t.height);
-            Ok(Decoded { source: DecodedSource::ShellThumbnail, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height })
+            Ok(Decoded { source: DecodedSource::ShellThumbnail, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height, file_alpha: None })
+        }
+
+        /// One picture of a format already known, for a frame of a sequence (`look::frame`).
+        pub(crate) fn still(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> anyhow::Result<Decoded> {
+            use image::ImageDecoder;
+            let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+            reader.limits(image::Limits::default());
+            let mut decoder = reader.into_decoder()?;
+            let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+            image::Limits::default().reserve(decoder.total_bytes())?;
+            let mut img = image::DynamicImage::from_decoder(decoder)?;
+            img.apply_orientation(orientation);
+            let img = img.into_rgba8();
+            let (width, height) = img.dimensions();
+            let frame = crate::thumbnails::to_bgra(&crate::thumbnails::fit(img, max_side));
+            Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height, file_alpha: None })
+        }
+
+        pub(crate) fn too_large(bytes: u64) -> bool {
+            image::Limits::default().reserve(bytes).is_err()
         }
 
         #[cfg(test)]

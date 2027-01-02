@@ -27,6 +27,8 @@ pub mod gvfs;
 pub mod kio;
 // SFTP (issue 1379), camera embedded thumbnails, and the translator of the shared crates' texts (issue 1225):
 // the Windows build's own pure-Rust code, shared directly on Linux.
+#[path = "../../rf-frames/src/look/frame.rs"]
+pub mod look_frame;
 #[path = "../../rf-win/src/embedded_thumb.rs"]
 pub mod embedded_thumb;
 #[path = "../../rf-win/src/sftp.rs"]

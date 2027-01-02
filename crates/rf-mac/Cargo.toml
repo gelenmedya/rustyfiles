@@ -24,6 +24,7 @@ path = "src/bin/uniffi-bindgen.rs"
 rf-core = { path = "../rf-core" }
 rf-archive = { path = "../rf-archive" }
 rf-nearby = { path = "../rf-nearby" }
+rf-frames = { path = "../rf-frames" }
 rayon = "1"
 thiserror = "2"
 anyhow = "1"
@@ -35,6 +36,7 @@ serde_json = "1"
 velopack = { path = "../../vendor/velopack" }
 
 [dev-dependencies]
+png = "0.18"
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto"] }
 
 [profile.release]

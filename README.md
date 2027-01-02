@@ -635,6 +635,7 @@ Every shortcut can be changed in Settings › Keyboard and mouse: click a comman
 | `crates/rf-archive` | Archive operations: browse, extract, create, edit |
 | `crates/rf-nearby` | Ferry, shared with the macOS app |
 | `crates/rf-convert` | The converter's core: what turns into what, and the writing |
+| `crates/rf-frames` | The frames of an image sequence and the layers of EXR files, shared with the macOS app |
 | `crates/rf-launcher` | The small `rustyfiles.exe` the installer puts next to the app |
 | `crates/rf-linux` | The Linux port, work in progress |
 | `crates/rf-player` | DirectLook's video and audio player |

@@ -26,6 +26,8 @@ final class PreviewPane: FlippedView {
     private var shown: URL?
     private var properties: [(String, String)] = []
     private var generation = 0
+    /// The film the shown file is a frame of (FilmView.swift).
+    private(set) var film: FilmView?
     /// The file whose playback last stopped part way, and where (seconds): back on it, the
     /// player is put at that place, so Play goes on from there (issue 326). One for the app,
     /// as the pane of another tab or window may be the one that shows the file next.
@@ -102,6 +104,7 @@ final class PreviewPane: FlippedView {
             // only the picture, as large as the pane
             let w = scroll.contentSize.width, h = scroll.contentSize.height
             visualBox.frame = NSRect(x: 12, y: 12, width: w - 24, height: h - 24)
+            layoutFilm()
             quickLook?.frame = visualBox.bounds
             iconView.frame = NSRect(x: (w - 24 - 96) / 2, y: (h - 24 - 96) / 2, width: 96, height: 96)
             content.frame = NSRect(x: 0, y: 0, width: w, height: h)
@@ -116,6 +119,12 @@ final class PreviewPane: FlippedView {
         quickLook?.frame = visualBox.bounds
         iconView.frame = NSRect(x: (inner - 96) / 2, y: (visualH - 96) / 2, width: 96, height: 96)
         y += visualH + 12
+        if let film {
+            film.frame = visualBox.bounds
+            film.bar.frame = NSRect(x: 12, y: visualBox.frame.maxY + 4, width: inner, height: FilmBar.height)
+            y += FilmBar.height
+            fitFilm()
+        }
         nameLabel.preferredMaxLayoutWidth = inner
         let nh = nameLabel.sizeThatFits(NSSize(width: inner, height: 200)).height
         nameLabel.frame = NSRect(x: 12, y: y, width: inner, height: nh)
@@ -126,10 +135,61 @@ final class PreviewPane: FlippedView {
         content.frame = NSRect(x: 0, y: 0, width: w, height: max(y, scroll.contentSize.height))
     }
 
+    /// The window is closed: the film's threads and pictures must not outlive it.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default
+        if let window { center.removeObserver(self, name: NSWindow.willCloseNotification, object: window) }
+        if let newWindow { center.addObserver(self, selector: #selector(windowCloses), name: NSWindow.willCloseNotification, object: newWindow) }
+    }
+    @objc private func windowCloses() {
+        // (a film still being opened is not taken any more)
+        generation += 1
+        if film != nil { show(nil) }
+    }
+
+    /// The film's bar under the picture, which gives up the room for it.
+    private func layoutFilm() {
+        guard let film else { return }
+        visualBox.frame.size.height = max(visualBox.frame.height - FilmBar.height - 4, 0)
+        film.frame = visualBox.bounds
+        film.bar.frame = NSRect(x: visualBox.frame.minX, y: visualBox.frame.maxY + 4, width: visualBox.frame.width, height: FilmBar.height)
+        fitFilm()
+    }
+
+    /// How large pictures are read for the pane as it is now, in the screen's pixels.
+    /// (four of the largest fit into the queue: `FilmReader.queueBytes`)
+    private var filmSide: Int {
+        let scale = window?.backingScaleFactor ?? 2
+        return min(max(Int(max(visualBox.frame.width, visualBox.frame.height) * scale), 256), 3072)
+    }
+    private func fitFilm() { film?.fit(filmSide) }
+
+    /// Shows the film `url` is a frame of in Quick Look's place, once it is known that there is one and its picture is there.
+    /// Not before the selection rests: an arrow key held down in the list passes by many files.
+    private func lookForFilm(_ url: URL, gen: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == gen else { return }
+                FilmView.make(url, side: self.filmSide) { [weak self] film in
+                    guard let film else { return }
+                    guard let self, self.generation == gen else { return film.end() }
+                    self.film = film
+                    self.visualBox.addSubview(film)
+                    self.content.addSubview(film.bar)
+                    self.quickLook?.isHidden = true
+                    self.quickLook?.previewItem = nil
+                    self.needsLayout = true
+                }
+            }
+        }
+    }
+
     private func layoutWide() {
         let w = scroll.contentSize.width, h = scroll.contentSize.height
         let side = min(h - 24, 320, w * 0.4)
         visualBox.frame = NSRect(x: 12, y: 12, width: side, height: side)
+        layoutFilm()
         quickLook?.frame = visualBox.bounds
         iconView.frame = NSRect(x: (side - 96) / 2, y: (side - 96) / 2, width: 96, height: 96)
         let x = 12 + side + 16, inner = w - x - 12
@@ -162,6 +222,8 @@ final class PreviewPane: FlippedView {
     func show(_ url: URL?) {
         guard url != shown || url == nil else { return }
         rememberPlace()
+        film?.end()
+        film = nil
         shown = url
         generation += 1
         let none = url == nil
@@ -209,6 +271,7 @@ final class PreviewPane: FlippedView {
             iconView.isHidden = true
             quickLook?.previewItem = url as NSURL
             if let r = Self.resume, r.url == url { putBack(at: r.at, gen: generation, tries: 20) }
+            lookForFilm(url, gen: generation)
         }
         setProperties(Self.quickProperties(url, folder: folder))
         if onlineOnly { needsLayout = true; return } // issue 7622: never run slowProperties on a dataless item

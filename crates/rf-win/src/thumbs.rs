@@ -28,13 +28,7 @@ use crate::shell::ensure_com;
 use crate::thumb_limit;
 use crate::wide::wide;
 
-/// Straight-alpha BGRA, top-down rows.
-#[derive(Clone)]
-pub struct Bgra {
-    pub width: u32,
-    pub height: u32,
-    pub data: Vec<u8>,
-}
+pub use rf_frames::thumbs::Bgra;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {

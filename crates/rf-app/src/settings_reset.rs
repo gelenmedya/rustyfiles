@@ -90,13 +90,13 @@ pub(crate) const KEEP_PRIVATE: &[&str] = &[
 /// §6); only the three switches kept in `settings.toml` went back.
 pub(crate) const LOOK_FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::LookWindow, &["look_auto_reload", "look_backdrop", "look_backdrop_color", "look_close_on_lost_focus", "look_fit_each_file", "look_focus_on_open", "look_hold_to_close", "look_ignore_quicklook", "look_keys_from_list", "look_show_in_taskbar", "look_show_reload", "look_software_render", "look_svg_web", "look_system_wide", "look_text_detect_format", "look_topmost", "look_transition", "look_tray_icon"]),
-    (Sub::LookContent, &["look_ext_allow_mode", "look_ext_allowlist", "look_ext_blocklist", "look_f3d", "look_image_theme", "look_loop", "look_muted", "look_pdf_borderless", "look_text_font", "look_text_font_size", "look_text_line_numbers", "look_text_wrap"]),
+    (Sub::LookContent, &["look_ext_allow_mode", "look_ext_allowlist", "look_ext_blocklist", "look_f3d", "look_image_theme", "look_loop", "look_muted", "look_pdf_borderless", "look_sequence_open", "look_text_font", "look_text_font_size", "look_text_line_numbers", "look_text_wrap"]),
 ];
 
 /// DirectLook's bookkeeping, which no reset touches: `look_topmost_settled`, the one-time turn of "Always on top" off was made
-/// (`LookSettings::load`); a reset would make it again. And `look_volume`, the volume its player was left at. (Named for the coverage test, which holds the lists against the struct.)
+/// (`LookSettings::load`); a reset would make it again. And `look_volume` and three of the `look_sequence_` ones: how its players were left. (Named for the coverage test, which holds the lists against the struct.)
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const LOOK_KEEP: &[&str] = &["look_topmost_settled", "look_volume"];
+pub(crate) const LOOK_KEEP: &[&str] = &["look_sequence_end", "look_sequence_every_frame", "look_sequence_fps", "look_topmost_settled", "look_volume"];
 
 /// The DirectLook fields a reset of `sub` puts back (none for a page that is not DirectLook's).
 pub fn look_fields_on(sub: Sub) -> Vec<&'static str> {

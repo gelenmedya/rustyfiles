@@ -6703,6 +6703,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-frames"
+version = "1.3.6-beta.4"
+dependencies = [
+ "anyhow",
+ "exr",
+ "fast_image_resize",
+ "flate2",
+ "image",
+ "kamadak-exif",
+ "log",
+ "png",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "rf-glass"
 version = "1.3.6-beta.4"
 dependencies = [
@@ -6863,7 +6880,6 @@ dependencies = [
  "crc32fast",
  "crossbeam-channel",
  "encoding_rs",
- "exr",
  "fast_image_resize",
  "image",
  "kamadak-exif",
@@ -6876,6 +6892,7 @@ dependencies = [
  "resvg",
  "rf-convert",
  "rf-core",
+ "rf-frames",
  "rf-glass",
  "rf-shellguard",
  "rf-startup",

@@ -29,7 +29,7 @@ Short rules for a tool that writes code here (and for the person driving it). Th
 ## The code
 
 - **Layout.** `crates/rf-app` is the interface (GPUI), `rf-win` everything that talks to Windows,
-  `rf-core`, `rf-archive` and `rf-nearby` are shared with the macOS app, `rf-dialog` is the DLL that
+  `rf-core`, `rf-archive`, `rf-nearby` and `rf-frames` are shared with the macOS app, `rf-dialog` is the DLL that
   runs inside other programs for Open/Save, `rf-shellguard` watches the Explorer replacement,
   `rf-convert` is the converter's core (pure Rust: what turns into what, and the writing),
   `rf-i18n` the interface languages (`t!`; the English pairs stay in `crates/rf-app/src/i18n_en.rs`

@@ -1,0 +1,25 @@
+[package]
+name = "rf-frames"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "qoi", "exr", "hdr", "dds", "pnm"] }
+# EXR files: their layers (look/exr.rs), and the sizes in their strips (look/exr_strips.rs); the reader `image` itself uses for them, in
+# the same version. (without its defaults: whether it uses several threads stays as `image` has it, and look/exr.rs has its own)
+exr = { version = "1.74.3", default-features = false }
+# one layer of an EXR strip without the others (look/strip.rs)
+flate2.workspace = true
+# the frames of a sequence, row by row (look/frame_rows.rs); the reader `image` itself uses for them, in the same version
+png = "0.18"
+fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
+kamadak-exif = "0.6"
+anyhow.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sha2.workspace = true
+windows.workspace = true

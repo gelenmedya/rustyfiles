@@ -20,6 +20,7 @@ mod organize;
 mod archive;
 mod ferry;
 mod search;
+mod sequence;
 mod rename;
 mod clones;
 mod diskusage;

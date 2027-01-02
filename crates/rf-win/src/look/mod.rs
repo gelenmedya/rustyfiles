@@ -7,5 +7,6 @@ pub mod hook;
 pub mod win;
 pub mod decode;
 pub(crate) mod avif_rgb;
-mod exr_strips;
 pub mod pdf;
+// (the frames of a sequence and the layers of EXR files: rf-frames has them, for the Mac too)
+pub use rf_frames::look::{exr, frame};

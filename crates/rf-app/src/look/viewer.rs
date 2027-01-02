@@ -120,6 +120,8 @@ pub struct Prepared {
     pub preferred: (f32, f32),
     /// Çalışma alanının en çok bu oranı kadar büyür.
     pub fit_ratio: f32,
+    /// Height of what stands under the content (the layers of an EXR file): the window is higher by this, the content is not smaller.
+    pub below: f32,
     /// Başlık çubuğundaki metin (ör. "1920×1080: manzara.jpg").
     pub title: String,
     pub theme: Option<ThemeChoice>,
@@ -132,7 +134,7 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn new(preferred: (f32, f32), title: impl Into<String>) -> Prepared {
-        Prepared { preferred, fit_ratio: 0.8, title: title.into(), theme: None, overlay_titlebar: false, resizable: true, drag_by_body: true }
+        Prepared { preferred, fit_ratio: 0.8, below: 0.0, title: title.into(), theme: None, overlay_titlebar: false, resizable: true, drag_by_body: true }
     }
 }
 
@@ -171,14 +173,36 @@ pub trait Viewer: 'static {
     /// How far down the window its open "More" menu reaches (0 when closed), told before each `render`. For a viewer that shows its
     /// content in a window of its own, which would cover the menu.
     fn menu_reaches(&mut self, _bottom: Pixels, _cx: &mut App) {}
+    /// The file on the screen: the one that was opened, except in a viewer that goes from file to file itself (an image sequence).
+    /// `None` when none is (the frame it stands on is missing): then there is nothing to delete, copy or open either.
+    fn current(&self, opened: &Path, _cx: &App) -> Option<PathBuf> {
+        Some(opened.to_path_buf())
+    }
+    /// The title, when it is no longer the one [`Viewer::prepare`] gave.
+    fn title(&self, _cx: &App) -> Option<String> {
+        None
+    }
+    /// The height of controls under the content, which the size from [`Viewer::prepare`] does not have in it (the player of an image
+    /// sequence): the window grows by it. `None` while it is not known yet whether there will be any.
+    fn below(&self, _cx: &App) -> Option<f32> {
+        Some(0.)
+    }
+    /// The viewer sees by itself when its files change or go, and must not be opened anew for that.
+    fn follows_files(&self) -> bool {
+        false
+    }
     /// The plain keys (no Ctrl, Alt, Shift) this viewer does something with now, by GPUI's names: [`Viewer::on_key`] gets them, also from
     /// the list the preview was opened from when that is switched on (`look_keys_from_list`). Asked at every draw: keep it cheap.
     fn keys(&self, _cx: &App) -> Vec<&'static str> {
         Vec::new()
     }
-    /// Pencerenin işlemediği (değiştiricili) tuşlar; işlendiyse true.
+    /// The keys the window does not use itself; true when the viewer used it.
     fn on_key(&mut self, _key: &str, _mods: &Modifiers, _window: &mut Window, _cx: &mut App) -> bool {
         false
+    }
+    /// What stands after the file's name in the title: a part of the content that is shown alone (one channel of an EXR file).
+    fn title_note(&self, _cx: &App) -> Option<String> {
+        None
     }
     fn cleanup(&mut self) {}
 }

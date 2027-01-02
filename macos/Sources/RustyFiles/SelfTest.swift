@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.pwr_mgt
+import Metal
 import os
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
@@ -835,7 +836,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { filmInPane(root) { filmLetGo(root, playing: false) { filmLetGo(root, playing: true) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -3144,6 +3145,120 @@ enum SelfTest {
                 FileUndo.shared.manager.removeAllActions()
                 wc.close()
                 done()
+            }
+        }
+    }
+
+    /// A numbered picture is a film in the preview pane: its bar, its keys, every frame in turn and round again, over a missing and a damaged one.
+    private static func filmInPane(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("film"), last = 11
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func file(_ i: Int) -> URL { dir.appendingPathComponent(String(format: "shot.%04d.png", i + 1)) }
+        for i in 0...last where i != 4 {
+            let c = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            c.setFillColor(CGColor(srgbRed: CGFloat(i * 20) / 255, green: 0.5, blue: 0, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            let png = NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+            try? (i == 7 ? png.prefix(png.count / 2) : png).write(to: file(i))
+        }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        let pane = PreviewPane(frame: NSRect(x: 0, y: 0, width: 300, height: 640))
+        w.contentView = pane
+        pane.show(file(1))
+        func waitUntil(_ ready: @escaping () -> Bool, tries: Int = 250, then next: @escaping () -> Void) {
+            if ready() || tries == 0 { return next() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { MainActor.assumeIsolated { waitUntil(ready, tries: tries - 1, then: next) } }
+        }
+        waitUntil({ pane.film != nil }) {
+            guard let film = pane.film else { check(false, "a numbered picture is a film in the preview pane"); return done() }
+            // (with the screen asleep nothing takes a layer's pictures: they are drawn into this, and the refreshes come from a timer)
+            let to = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1024, height: 1024, mipmapped: false)
+            film.screen.offscreen = film.screen.device.makeTexture(descriptor: to)
+            let lock = NSLock()
+            nonisolated(unsafe) var drawn = Set<Int>()
+            film.screen.onDrawn = { i, _ in lock.lock(); drawn.insert(i); lock.unlock() }
+            pane.layoutSubtreeIfNeeded()
+            check(film.at == 1 && film.film.numbers.count == last + 1 && !film.playing, "a film stands on the frame selected, with a place for the missing one")
+            check(film.bar.superview != nil && film.bar.frame.height == FilmBar.height && film.bar.frame.minY >= film.convert(film.bounds, to: film.bar.superview).maxY,
+                  "the film's bar is under its picture")
+            @MainActor func mouse(_ x: CGFloat, _ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: film.bar.convert(NSPoint(x: x, y: 20), to: nil), modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                   context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            @MainActor func space() {
+                film.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                    characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!)
+            }
+            film.mouseDown(with: mouse(20, .leftMouseDown))
+            let started = film.playing
+            space()
+            let paused = !film.playing
+            space()
+            check(started && paused && film.playing, "a click on the picture plays the film, Space pauses it and plays on")
+            var seen: [Int] = [], faults = Set<Int>()
+            let clock = Timer.scheduledTimer(withTimeInterval: 1 / 120, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    film.tick(CACurrentMediaTime())
+                    guard seen.last != film.at else { return }
+                    seen.append(film.at)
+                    if film.reader.state(film.at) == .none { faults.insert(film.at) }
+                }
+            }
+            waitUntil({ seen.count > last + 4 }, tries: 500) {
+                check(seen.count > last + 1 && zip(seen, seen.dropFirst()).allSatisfy { ($0 + 1) % (last + 1) == $1 }, "every frame's number comes in turn, and round again (got \(seen))")
+                lock.lock(); let pictures = drawn; lock.unlock()
+                check(faults == [4, 7] && pictures == Set(0...last).subtracting([4, 7]), "the missing and the damaged frame are told, and the picture before them stays (got \(faults.sorted()), drawn \(pictures.sorted()))")
+                film.bar.mouseDown(with: mouse(15, .leftMouseDown))
+                check(!film.playing, "the button pauses the film")
+                film.bar.mouseDown(with: mouse(film.bar.bounds.width - 8, .leftMouseDown))
+                let end = film.at
+                film.bar.mouseDragged(with: mouse(30, .leftMouseDragged))
+                film.bar.mouseUp(with: mouse(30, .leftMouseUp))
+                check(end == last && film.at == 0 && !film.playing, "the line of time goes to the frame under the pointer")
+                clock.invalidate()
+                pane.show(root.appendingPathComponent("a/big.bin"))
+                check(pane.film == nil && film.superview == nil && film.bar.superview == nil, "with another file selected the film is gone")
+                w.close()
+                done()
+            }
+        }
+    }
+
+    /// A film stops when its pane is hidden, and goes from memory with its window (the folder is `filmInPane`'s).
+    private static func filmLetGo(_ root: URL, playing: Bool, then done: @escaping () -> Void) {
+        final class Weak { weak var window: BrowserWindowController?; weak var film: FilmView?; weak var reader: FilmReader? }
+        let w = Weak(), dir = root.appendingPathComponent("film"), what = playing ? "a playing film" : "a paused film"
+        w.window = AppDelegate.shared.openWindow(at: dir)
+        let paneWas = UserDefaults.standard.object(forKey: "previewShown")
+        w.window?.list.previewShown = true
+        func later(_ seconds: Double, _ next: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated(next) } }
+        later(1) {
+            w.window?.list.previewPane.show(dir.appendingPathComponent("shot.0002.png"))
+            later(1.5) {
+                autoreleasepool {
+                    w.film = w.window?.list.previewPane.film
+                    w.reader = w.film?.reader
+                    if playing {
+                        w.film?.play()
+                        w.film?.go(to: 2)
+                        let played = w.film?.playing == true
+                        w.window?.list.previewPane.isHidden = true
+                        check(played && w.film?.playing == false, "a film pauses when its pane is hidden")
+                        w.window?.list.previewPane.isHidden = false
+                        check(w.film?.playing == false && w.film?.at == 2, "a film is still on its frame when its pane is shown again")
+                        w.film?.play()
+                    }
+                    check(w.film?.playing == playing && w.reader != nil, "\(what) is open in a window")
+                    w.window?.window?.performClose(nil)
+                    // (only the stored setting: turning the pane off here would end the film before the window does)
+                    if let paneWas { UserDefaults.standard.set(paneWas, forKey: "previewShown") } else { UserDefaults.standard.removeObject(forKey: "previewShown") }
+                }
+                later(2) {
+                    check(w.window == nil && w.film == nil && w.reader == nil,
+                          "\(what) goes from memory with its window (still there: window \(w.window != nil), view \(w.film != nil), reader \(w.reader != nil))")
+                    done()
+                }
             }
         }
     }
