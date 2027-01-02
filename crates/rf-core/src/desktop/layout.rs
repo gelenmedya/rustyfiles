@@ -301,7 +301,7 @@ impl Store {
                 }
             }
         }
-        let winner: HashMap<String, usize> = best.iter().map(|(k, c)| ((*k).to_string(), c.monitor)).collect();
+        let winner: HashMap<&str, usize> = best.iter().map(|(k, c)| (*k, c.monitor)).collect();
 
         // 3. honour the claims monitor by monitor, the older placement first; the rest are displaced
         let mut by_monitor: Vec<Vec<Claim>> = (0..n).map(|_| Vec::new()).collect();
@@ -325,8 +325,7 @@ impl Store {
         }
 
         // 5a. items nobody claims: a restore (a deleted item came back) gets its old cell first, if it is free
-        let claimed: HashSet<&str> = winner.keys().map(|k| k.as_str()).collect();
-        let mut newcomers: Vec<&ItemId> = items.iter().filter(|i| !claimed.contains(i.as_str())).collect();
+        let mut newcomers: Vec<&ItemId> = items.iter().filter(|i| !winner.contains_key(i.as_str())).collect();
         // real placements made now (new and restored items): the only ones that are written as claims
         let mut new_real: BTreeSet<ItemId> = BTreeSet::new();
         let mut restored: Vec<(&ItemId, usize, Removed)> = Vec::new();
@@ -360,16 +359,20 @@ impl Store {
         // newcomers whose claim lives on a monitor that is not connected: the monitor may only be asleep, so what they get now is
         // provisional and the claim stays where it is
         let connected: HashSet<&str> = monitors.iter().map(|m| m.device.as_str()).collect();
-        let away: HashSet<&str> = self
-            .layouts
-            .iter()
-            .filter(|(device, _)| !connected.contains(device.as_str()))
-            .flat_map(|(_, by_key)| by_key.values())
-            .flat_map(|l| l.items.keys().map(|k| k.as_str()))
-            .collect();
+        // Asked of the disconnected layouts directly when there are few newcomers, which is the usual case, and of a set built
+        // from them only when the newcomers outnumber what building it costs: collecting every remembered item of every
+        // disconnected monitor on every resolve, even when nothing new arrived, is the cost this avoids.
+        let away_layouts: Vec<&MonitorLayout> = self.layouts.iter().filter(|(device, _)| !connected.contains(device.as_str())).flat_map(|(_, by_key)| by_key.values()).collect();
+        let away_total: usize = away_layouts.iter().map(|l| l.items.len()).sum();
+        let away_set: Option<HashSet<&str>> = (!newcomers.is_empty() && newcomers.len() * away_layouts.len() > away_total)
+            .then(|| away_layouts.iter().flat_map(|l| l.items.keys().map(|k| k.as_str())).collect());
+        let is_away = |id: &str| match &away_set {
+            Some(set) => set.contains(id),
+            None => away_layouts.iter().any(|l| l.items.contains_key(id)),
+        };
         let mut fresh_ids: Vec<&ItemId> = Vec::new();
         for id in newcomers {
-            if away.contains(id.as_str()) {
+            if is_away(id.as_str()) {
                 displaced.push(Displaced { id: id.clone(), at: 0, monitor: None, wanted: None });
             } else {
                 fresh_ids.push(id);
@@ -445,7 +448,7 @@ impl Store {
             for (k, s) in &src_layout.items {
                 if shown.contains(k.as_str()) {
                     // an item claimed on two connected monitors stays with the more recent claim
-                    if winner.get(k) == Some(&mi) {
+                    if winner.get(k.as_str()) == Some(&mi) {
                         layout.items.insert(k.clone(), *s);
                     }
                 } else if !listing.complete || kept.contains(k.as_str()) {
