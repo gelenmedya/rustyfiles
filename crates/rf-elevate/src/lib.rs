@@ -37,7 +37,8 @@ pub mod mft;
 /// 8: `usbstop` and `usbresume` are confirmed by the helper itself, as `deleteshared` and shortcut changes are.
 /// 9: the `mft` answer says each file's size on disk (wire version 2, #1155).
 /// 10: a shared shortcut's new hotkey is confirmed, and an icon on another computer is refused.
-pub const HELPER_VERSION: u32 = 10;
+/// 11: read the rest of a fragmented file table when its mapping continues in other records.
+pub const HELPER_VERSION: u32 = 11;
 
 /// Whether `path` names a place on another computer (`\\server\share`, with either slash, also behind `\\?\UNC\`). Any other `\\?\`
 /// or `\\.\` form counts as one too: no icon needs it. Variables are expanded by Windows later, so one at the start is taken for one
@@ -557,10 +558,8 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_version_was_raised_for_the_usb_requests() {
-        // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer: an
-        // installed copy older than that is replaced
-        assert_eq!(HELPER_VERSION, 10);
+    fn the_helper_version_changed_for_fragmented_file_tables() {
+        assert_eq!(HELPER_VERSION, 11);
     }
 
     #[test]
