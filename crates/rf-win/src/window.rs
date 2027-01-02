@@ -547,10 +547,21 @@ pub fn bring_to_front_quietly(hwnd: isize) {
     bring_to_front_inner(hwnd, false);
 }
 
+static ELEVATED_FOCUS: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::Arc<dyn Fn(isize) + Send + Sync>>>> = std::sync::OnceLock::new();
+
+pub fn set_elevated_focus_hook(hook: Option<std::sync::Arc<dyn Fn(isize) + Send + Sync>>) {
+    let lock = ELEVATED_FOCUS.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut slot) = lock.lock() {
+        *slot = hook;
+    }
+}
+
 fn bring_to_front_inner(hwnd: isize, alt_tap: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SW_SHOW, SetForegroundWindow, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SW_SHOW, SetForegroundWindow, ShowWindow, SwitchToThisWindow,
+    };
     unsafe {
         let h = HWND(hwnd as *mut _);
         let _ = ShowWindow(h, SW_SHOW);
@@ -568,7 +579,18 @@ fn bring_to_front_inner(hwnd: isize, alt_tap: bool) {
         if attached {
             let _ = AttachThreadInput(mine, theirs, false);
         }
-        if alt_tap && GetForegroundWindow() != h {
+        if GetForegroundWindow() != h {
+            SwitchToThisWindow(h, true);
+        }
+        let mut elevated_requested = false;
+        if GetForegroundWindow() != h {
+            let hook = ELEVATED_FOCUS.get().and_then(|lock| lock.lock().ok().and_then(|slot| slot.clone()));
+            if let Some(cb) = hook {
+                cb(hwnd);
+                elevated_requested = true;
+            }
+        }
+        if alt_tap && !elevated_requested && GetForegroundWindow() != h {
             // Windows lifts the foreground lock while Alt is down (how Alt+Tab works): a tap of
             // it, then the switch (GPUI's activate does the same)
             use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU};

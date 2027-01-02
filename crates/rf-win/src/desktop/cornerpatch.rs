@@ -150,9 +150,15 @@ fn create(owner: isize, r: Rect) -> Option<isize> {
         // came back placed and NOT shown, with no error (seen live, 2026-11-13: both patches of the main monitor on one start, one
         // of them on the next); shown on its own it is on the screen every time.
         if let Err(e) = SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) {
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(after, &mut name).max(0) as usize;
-            log::warn!("corner patch: {key:#x} could not be put under {:#x} ({}): {e}", after.0 as isize, String::from_utf16_lossy(&name[..n]));
+            if e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult() && after != HWND_TOP {
+                // An elevated non-topmost popup stands directly above the cover: UIPI refuses placing a Medium-IL patch
+                // relative to it, so place at the top of the ordinary Medium-IL band instead.
+                let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            } else {
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(after, &mut name).max(0) as usize;
+                log::warn!("corner patch: {key:#x} could not be put under {:#x} ({}): {e}", after.0 as isize, String::from_utf16_lossy(&name[..n]));
+            }
         }
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         if !IsWindowVisible(h).as_bool() {

@@ -67,96 +67,11 @@ pub fn chord_callback(chord: Arc<parking_lot::Mutex<Chord>>, on_reaction: impl F
 
 // ---------------------------------------------------------------- key codes (pure)
 
-pub const VK_TAB: u32 = 0x09;
-pub const VK_RETURN: u32 = 0x0D;
-pub const VK_SHIFT: u32 = 0x10;
-pub const VK_CONTROL: u32 = 0x11;
-pub const VK_LSHIFT: u32 = 0xA0;
-pub const VK_RSHIFT: u32 = 0xA1;
-pub const VK_LCONTROL: u32 = 0xA2;
-pub const VK_RCONTROL: u32 = 0xA3;
-pub const VK_MENU: u32 = 0x12;
-pub const VK_ESCAPE: u32 = 0x1B;
-pub const VK_DELETE: u32 = 0x2E;
-pub const VK_W: u32 = 0x57;
-pub const VK_LEFT: u32 = 0x25;
-pub const VK_UP: u32 = 0x26;
-pub const VK_RIGHT: u32 = 0x27;
-pub const VK_DOWN: u32 = 0x28;
-pub const VK_LMENU: u32 = 0xA4;
-pub const VK_RMENU: u32 = 0xA5;
-/// The scan code of the key above Tab (the back quote on a US keyboard), whatever the layout puts on it.
-pub const SCAN_ABOVE_TAB: u32 = 0x29;
-/// `KBDLLHOOKSTRUCT.flags`: Alt is down / the event was injected.
-pub const LLKHF_ALTDOWN: u32 = 0x20;
-pub const LLKHF_INJECTED: u32 = 0x10;
-
-/// The chord's key for a virtual-key code and the key's scan code (the "same app" key is found by the scan code).
-pub fn key_of(vk: u32, scan: u32) -> Key {
-    match vk {
-        _ if scan == SCAN_ABOVE_TAB && !is_modifier(vk) => Key::Grave,
-        VK_TAB => Key::Tab,
-        VK_LEFT => Key::Left,
-        VK_RIGHT => Key::Right,
-        VK_UP => Key::Up,
-        VK_DOWN => Key::Down,
-        VK_RETURN => Key::Enter,
-        VK_ESCAPE => Key::Escape,
-        VK_DELETE | VK_W => Key::Close,
-        VK_MENU | VK_LMENU | VK_RMENU => Key::Alt,
-        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Key::Shift,
-        _ => Key::Other,
-    }
-}
-
-fn is_modifier(vk: u32) -> bool {
-    matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU)
-}
-
-/// Which Shift and Ctrl keys are down, kept from the hook's own key events.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mods {
-    lshift: bool,
-    rshift: bool,
-    lctrl: bool,
-    rctrl: bool,
-}
-
-impl Mods {
-    /// The state when the hook starts (`GetAsyncKeyState` of each key, read by the caller).
-    pub fn seeded(lshift: bool, rshift: bool, lctrl: bool, rctrl: bool) -> Mods {
-        Mods { lshift, rshift, lctrl, rctrl }
-    }
-
-    /// One key event. The generic codes (`VK_SHIFT`, `VK_CONTROL`) are not sent to a low-level hook, but count if they come.
-    pub fn observe(&mut self, vk: u32, down: bool) {
-        match vk {
-            VK_LSHIFT | VK_SHIFT => self.lshift = down,
-            VK_RSHIFT => self.rshift = down,
-            VK_LCONTROL | VK_CONTROL => self.lctrl = down,
-            VK_RCONTROL => self.rctrl = down,
-            _ => {}
-        }
-    }
-
-    pub fn shift(&self) -> bool {
-        self.lshift || self.rshift
-    }
-
-    pub fn ctrl(&self) -> bool {
-        self.lctrl || self.rctrl
-    }
-
-    pub fn clear_shift(&mut self) {
-        self.lshift = false;
-        self.rshift = false;
-    }
-
-    pub fn clear_ctrl(&mut self) {
-        self.lctrl = false;
-        self.rctrl = false;
-    }
-}
+pub use super::chord::key_of;
+pub use crate::winkey::keys::{
+    LLKHF_ALTDOWN, LLKHF_INJECTED, Mods, SCAN_ABOVE_TAB, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_TAB, VK_UP, VK_W,
+};
 
 /// A hook event as the chord wants it: `vk`, `scan` and `flags` from the `KBDLLHOOKSTRUCT`, `down` from the message
 /// (`WM_KEYDOWN` and `WM_SYSKEYDOWN` are down), the modifiers from [`Mods`]. A key pressed with Ctrl down is another key as far as
@@ -274,7 +189,7 @@ thread_local! {
     static CALLBACK: std::cell::RefCell<Option<OnRaw>> = const { std::cell::RefCell::new(None) };
     /// Windows-key and Alt events that came in while the callback was busy on this thread (see `hook_proc`), to be told to the layer after it.
     static DEFERRED: std::cell::RefCell<Vec<RawKey>> = const { std::cell::RefCell::new(Vec::new()) };
-    static TRACKER: std::cell::Cell<RawTracker> = const { std::cell::Cell::new(RawTracker { mods: Mods { lshift: false, rshift: false, lctrl: false, rctrl: false } }) };
+    static TRACKER: std::cell::Cell<RawTracker> = const { std::cell::Cell::new(RawTracker::seeded(Mods::seeded(false, false, false, false))) };
 }
 
 /// Whether a key is down right now, asked of the keyboard itself (not of this thread's message state).

@@ -528,6 +528,15 @@ impl<F: KeyFeed> KeyService<F> {
             // the layer was off for five minutes, Alt+Tab with it (FiveM, Discord 2026-12-14).
             self.watchdog.clear();
             None
+        } else if shared.elevated_owns() {
+            // The High-IL bridge owns Win/Alt across all windows; rapid Alt+Tab across IL boundaries can briefly leave Medium-IL
+            // beliefs out of sync even though the hook itself is healthy. ThreadEnded, Stall, and Unanswered still run.
+            self.watchdog.clear();
+            if self.unanswered_strikes >= 2 {
+                Some(Why::Unanswered)
+            } else {
+                None
+            }
         } else if self.watchdog.step(believed, actual) {
             let missed_press = (actual.win && !believed.win) || (actual.alt && !believed.alt);
             if !missed_press && self.canary_ok && self.unanswered_strikes == 0 {
@@ -1432,6 +1441,50 @@ mod tests {
         assert!(r.svc.feed_mut().push_raw(VK_TAB, 0x0F, LLKHF_ALTDOWN, true));
         let posts = wait_for(&r.got, 1);
         assert!(matches!(posts.as_slice(), [Posted::Chord { effect: crate::switcher::chord::Effect::Open { .. }, .. }]));
+    }
+
+    #[test]
+    fn elevated_owns_clears_watchdog_and_blocks_disagreement_while_still_detecting_thread_ended_and_unanswered() {
+        let mut r = rig();
+        r.svc.set_wanted(true, true).unwrap();
+        r.clock.set(1_300);
+        assert_eq!(r.svc.heartbeat(false), Beat::Fine);
+
+        // Build up 1 disagreement strike first, then enable elevated_owns: watchdog is cleared and Disagreement never fires.
+        r.probe.set(VK_LMENU, true);
+        r.clock.set(1_550);
+        assert_eq!(r.svc.heartbeat(false), Beat::Fine);
+
+        let shared = r.svc.shared().unwrap();
+        shared.set_elevated_owns(true);
+        for t in [1_800u64, 2_050, 2_300, 2_550] {
+            r.clock.set(t);
+            assert_eq!(r.svc.heartbeat(false), Beat::Fine, "elevated_owns prevents Disagreement at {t}");
+        }
+
+        // Turning elevated_owns back off requires two fresh beats to disagree (proving watchdog was cleared, not stuck at 1 strike).
+        shared.set_elevated_owns(false);
+        r.clock.set(2_800);
+        assert_eq!(r.svc.heartbeat(false), Beat::Fine, "first beat after elevated_owns cleared");
+        r.clock.set(3_050);
+        assert_eq!(r.svc.heartbeat(false), Beat::Reinstalled(Why::Disagreement));
+
+        // While elevated_owns is true, ThreadEnded and Unanswered still trigger reinstalls.
+        let shared = r.svc.shared().unwrap();
+        shared.set_elevated_owns(true);
+        r.probe.set(VK_LMENU, false);
+        r.svc.feed_mut().stop();
+        r.clock.set(3_050 + MIN_GAP_MS + 10);
+        assert_eq!(r.svc.heartbeat(false), Beat::Reinstalled(Why::ThreadEnded));
+
+        let shared = r.svc.shared().unwrap();
+        shared.set_elevated_owns(true);
+        r.canary.lock().advance();
+        r.clock.set(7_500);
+        assert_eq!(r.svc.heartbeat(false), Beat::Fine, "one unanswered beat is not yet a verdict");
+        r.canary.lock().advance();
+        r.clock.set(7_750);
+        assert_eq!(r.svc.heartbeat(false), Beat::Reinstalled(Why::Unanswered));
     }
 
     #[test]

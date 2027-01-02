@@ -117,6 +117,12 @@ pub fn activate(ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
     if in_front(ops, hwnd) {
         return Outcome::Done;
     }
+    // Switching out of an elevated window via a Medium-IL hook/bridge can block both SetForegroundWindow and AttachThreadInput
+    // under UIPI; try SwitchToThisWindow (the window-manager Alt+Tab path) once before falling back to flashing.
+    ops.switch_to(hwnd);
+    if in_front(ops, hwnd) {
+        return Outcome::Done;
+    }
     ops.flash(hwnd);
     Outcome::Flashed
 }
@@ -250,6 +256,8 @@ mod tests {
         plain_works: bool,
         /// Whether the attached route does.
         attached_works: bool,
+        /// Whether `SwitchToThisWindow` brings the window forward.
+        switch_to_works: bool,
         /// Windows refuses the restore (a window of a program that runs as administrator).
         restore_refused: bool,
         front: isize,
@@ -283,7 +291,9 @@ mod tests {
             self.calls.push(format!("switch_to {hwnd}"));
             // (as measured: it restores the window and puts it in front)
             self.minimized_answers = 0;
-            self.front = hwnd;
+            if self.switch_to_works {
+                self.front = hwnd;
+            }
         }
         fn sleep_ms(&mut self, ms: u64) {
             self.calls.push(format!("sleep {ms}"));
@@ -325,7 +335,7 @@ mod tests {
     #[test]
     fn a_minimised_window_whose_restore_is_refused_is_switched_to_as_alt_tab_does() {
         // a window of a program that runs as administrator: minimised, and Windows refuses our restore
-        let mut f = Fake { exists: true, minimized_answers: usize::MAX, restore_refused: true, plain_works: true, ..Default::default() };
+        let mut f = Fake { exists: true, minimized_answers: usize::MAX, restore_refused: true, plain_works: true, switch_to_works: true, ..Default::default() };
         assert_eq!(activate(&mut f, 7), Outcome::Done);
         let restore = f.calls.iter().position(|c| c == "restore 7").expect("the restore is asked first");
         let switch = f.calls.iter().position(|c| c == "switch_to 7").expect("then the Alt+Tab way");
@@ -351,10 +361,10 @@ mod tests {
         assert_eq!(activate(&mut f, 7), Outcome::Done);
         assert_eq!(f.calls.iter().filter(|c| c.starts_with("sleep")).count(), 3);
         assert!(!f.calls.iter().any(|c| c.starts_with("raise_attached") || c.starts_with("flash")));
-        // (a program that never takes it is not waited for without an end)
+        // (a program that never takes it is not waited for without an end: plain, attached, switch_to)
         let mut g = Fake { exists: true, front: 99, none_in_front: usize::MAX, ..Default::default() };
         assert_eq!(activate(&mut g, 7), Outcome::Flashed);
-        assert_eq!(g.calls.iter().filter(|c| c.starts_with("sleep")).count(), 2 * (FRONT_WAIT_MS / RESTORE_POLL_MS) as usize);
+        assert_eq!(g.calls.iter().filter(|c| c.starts_with("sleep")).count(), 3 * (FRONT_WAIT_MS / RESTORE_POLL_MS) as usize);
     }
 
     #[test]
@@ -422,9 +432,9 @@ mod tests {
         let mut f = Fake { exists: true, plain_works: true, cloaked_answers: usize::MAX, front: 99, ..Default::default() };
         assert_eq!(activate(&mut f, 7), Outcome::Flashed);
         assert_eq!(f.calls.last().map(String::as_str), Some("flash 7"));
-        // it was waited for, but not for ever: UNCLOAK_WAIT_MS per look, two looks (the plain call and the attached route)
+        // it was waited for, but not for ever: UNCLOAK_WAIT_MS per look, three looks (plain, attached, switch_to)
         let sleeps = f.calls.iter().filter(|c| c.starts_with("sleep")).count() as u64;
-        assert_eq!(sleeps, 2 * UNCLOAK_WAIT_MS / RESTORE_POLL_MS);
+        assert_eq!(sleeps, 3 * UNCLOAK_WAIT_MS / RESTORE_POLL_MS);
     }
 
     #[test]
@@ -436,10 +446,19 @@ mod tests {
 
     #[test]
     fn a_window_that_still_refuses_is_flashed_and_nothing_is_forced() {
-        let mut f = Fake { exists: true, plain_works: false, attached_works: false, front: 99, ..Default::default() };
+        let mut f = Fake { exists: true, plain_works: false, attached_works: false, switch_to_works: false, front: 99, ..Default::default() };
         assert_eq!(activate(&mut f, 7), Outcome::Flashed);
+        assert!(f.calls.iter().any(|c| c == "switch_to 7"));
         assert_eq!(f.calls.last().map(String::as_str), Some("flash 7"));
         // (that no key is ever sent is checked on the code itself: `nothing_in_the_switcher_sends_a_key...` in mod.rs)
+    }
+
+    #[test]
+    fn switch_to_recovers_when_plain_and_attached_are_blocked_by_uipi() {
+        let mut f = Fake { exists: true, plain_works: false, attached_works: false, switch_to_works: true, front: 99, ..Default::default() };
+        assert_eq!(activate(&mut f, 7), Outcome::Done);
+        assert!(f.calls.iter().any(|c| c == "switch_to 7"));
+        assert!(!f.calls.iter().any(|c| c == "flash 7"));
     }
 
     #[test]

@@ -54,6 +54,33 @@ impl Key {
     }
 }
 
+/// Whether `vk` is a Shift, Ctrl, or Alt key (either generic or left/right).
+#[inline]
+pub const fn is_modifier(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0xA0 | 0xA1 | 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5)
+}
+
+/// Maps a Windows virtual-key code and physical scan code to the switcher chord's [`Key`].
+/// The "same app" key is identified by scan code `0x29` (the key above Tab) regardless of layout.
+pub const fn key_of(vk: u32, scan: u32) -> Key {
+    if scan == 0x29 && !is_modifier(vk) {
+        return Key::Grave;
+    }
+    match vk {
+        0x09 => Key::Tab,
+        0x25 => Key::Left,
+        0x27 => Key::Right,
+        0x26 => Key::Up,
+        0x28 => Key::Down,
+        0x0D => Key::Enter,
+        0x1B => Key::Escape,
+        0x2E | 0x57 => Key::Close,
+        0x12 | 0xA4 | 0xA5 => Key::Alt,
+        0x10 | 0xA0 | 0xA1 => Key::Shift,
+        _ => Key::Other,
+    }
+}
+
 /// One key event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyInput {

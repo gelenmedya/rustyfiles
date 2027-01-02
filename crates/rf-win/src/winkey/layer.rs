@@ -394,6 +394,7 @@ impl KeyLayer {
 
         // ---- the Windows key
         let mut taken = false;
+        let elevated_owns = self.shared.elevated_owns();
         // (with only Win+E or Win+X wanted the Windows key is watched for that chord alone: its tap stays Windows')
         let win_key = self.shared.win_on();
         let win_active = (win_key || self.shared.win_e_on() || self.shared.system_menu_on() || self.shared.emoji_on() || self.shared.history_on())
@@ -461,7 +462,7 @@ impl KeyLayer {
                 match outcome {
                     // At key-up the async state still reflects the preceding down. If a later hook
                     // kept that down for another desktop, let it receive the matching up as well.
-                    WinOutcome::Tap if win_key && self.probe.as_ref().is_none_or(|p| p.down(k.vk)) => {
+                    WinOutcome::Tap if win_key && !elevated_owns && self.probe.as_ref().is_none_or(|p| p.down(k.vk)) => {
                         if log_only {
                             self.shared.post(Posted::StartTap);
                         } else if self.mask.send_tap_mask(k.vk as u16) {
@@ -479,6 +480,7 @@ impl KeyLayer {
                         }
                     }
                     WinOutcome::Combo(c) if left(c) => {}
+                    WinOutcome::Combo(c) if elevated_owns && elevated_handles_combo(c) => {}
                     WinOutcome::Combo(c)
                         if own_panel
                             || (shell_combos
@@ -543,8 +545,10 @@ impl KeyLayer {
             return taken;
         }
 
-        // ---- Ctrl+Shift+Esc
-        if let Some(taken) = self.task_manager_step(k, stand_down, log_only) {
+        // ---- Ctrl+Shift+Esc (match a prior swallowed release even after the High-IL bridge takes over)
+        if (!elevated_owns || (self.task_manager_down && !k.down))
+            && let Some(taken) = self.task_manager_step(k, stand_down, log_only)
+        {
             return taken;
         }
 
@@ -553,7 +557,16 @@ impl KeyLayer {
             return taken;
         }
 
-        // ---- Alt+Tab
+        // ---- Alt+Tab (delegated to the High-IL bridge while connected so IL switches never split a chord)
+        if elevated_owns {
+            if self.chord.is_open() {
+                self.chord.closed_elsewhere();
+                self.shared.post(Posted::Lost);
+            }
+            self.note(k, false);
+            self.shared.set_chord_held(false);
+            return false;
+        }
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
         self.note(k, swallow);
@@ -860,6 +873,25 @@ impl KeyLayer {
             self.shared.set_believed(self.held.tracked());
         }
     }
+}
+
+/// Chords handled by `rf-elevate`'s single-authoritative High-IL key bridge while connected (`Win+1..0`, `Win+Space`, `Win+.`, and
+/// `Win+V` stay in `KeyLayer`).
+const fn elevated_handles_combo(c: super::machine::Combo) -> bool {
+    use super::machine::Combo;
+    matches!(
+        c,
+        Combo::Desktop
+            | Combo::Explorer
+            | Combo::Run
+            | Combo::Settings
+            | Combo::SystemMenu
+            | Combo::TaskView
+            | Combo::Snip
+            | Combo::Search
+            | Combo::ControlCentre
+            | Combo::Notifications
+    )
 }
 
 /// Where a taken virtual key's press is tracked.
@@ -3632,5 +3664,154 @@ mod tests {
         assert!(!r.win_up(VK_LWIN));
         probe.set(VK_LWIN, false);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Desktop)]);
+    }
+
+    #[test]
+    fn elevated_owns_delegates_bare_win_tap_and_supported_combos_without_masking_or_posting() {
+        let mut r = combo_rig(false);
+        r.shared.set_search(true);
+        r.shared.set_panels(true, true);
+        r.shared.set_elevated_owns(true);
+
+        // Bare Win tap is neither masked nor posted while the elevated bridge owns it.
+        assert!(!r.win_down(VK_LWIN));
+        assert!(!r.win_up(VK_LWIN));
+        assert_eq!(r.mask.sent(), 0);
+        assert!(r.posted().is_empty());
+
+        // All combos in elevated_handles_combo pass untouched.
+        for (vk, scan) in [
+            (KEY_D, SCAN_D),
+            (KEY_E, SCAN_E),
+            (VK_R, 0x13),
+            (VK_I, 0x17),
+            (VK_X, 0x2D),
+            (VK_TAB, SCAN_TAB),
+            (KEY_S, SCAN_S),
+            (crate::winkey::machine::VK_Q, 0x10),
+            (crate::winkey::machine::VK_A, 0x1E),
+            (crate::winkey::machine::VK_N, 0x31),
+        ] {
+            r.win_down(VK_LWIN);
+            assert!(!r.feed.push_raw(vk, scan, 0, true), "delegated combo {vk:#x} is not swallowed");
+            assert!(!r.feed.push_raw(vk, scan, 0, false));
+            r.win_up(VK_LWIN);
+        }
+        // Win+Shift+S is also delegated.
+        r.win_down(VK_LWIN);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert!(!r.feed.push_raw(KEY_S, SCAN_S, 0, true), "Win+Shift+S is delegated");
+        assert!(!r.feed.push_raw(KEY_S, SCAN_S, 0, false));
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
+        r.win_up(VK_LWIN);
+
+        assert_eq!(r.mask.sent(), 0);
+        assert!(r.posted().is_empty());
+    }
+
+    #[test]
+    fn elevated_owns_still_keeps_non_delegated_win_combos_in_key_layer() {
+        use crate::shellhost::input_panel::View;
+        use crate::winkey::Combo;
+        let mut r = combo_rig(false);
+        r.shared.set_digits(true);
+        r.shared.set_emoji(true);
+        r.shared.set_history(true);
+        r.shared.set_elevated_owns(true);
+
+        // Win+1
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(0x31, 0x02, 0, true), "Win+1 stays in KeyLayer");
+        assert!(r.feed.push_raw(0x31, 0x02, 0, false));
+        r.win_up(VK_LWIN);
+
+        // Win+0
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(0x30, 0x0B, 0, true), "Win+0 stays in KeyLayer");
+        assert!(r.feed.push_raw(0x30, 0x0B, 0, false));
+        r.win_up(VK_LWIN);
+
+        // Win+Space
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_SPACE, 0x39, 0, true), "Win+Space stays in KeyLayer");
+        assert!(r.feed.push_raw(VK_SPACE, 0x39, 0, false));
+        r.win_up(VK_LWIN);
+
+        // Win+. and Win+V
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_OEM_PERIOD, 0x34, 0, true), "Win+. stays in KeyLayer");
+        assert!(r.feed.push_raw(VK_OEM_PERIOD, 0x34, 0, false));
+        r.win_up(VK_LWIN);
+
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_V, 0x2F, 0, true), "Win+V stays in KeyLayer");
+        assert!(r.feed.push_raw(VK_V, 0x2F, 0, false));
+        r.win_up(VK_LWIN);
+
+        assert_eq!(
+            r.posted(),
+            vec![
+                Posted::WinCombo(Combo::App(0)),
+                Posted::WinCombo(Combo::App(9)),
+                Posted::WinCombo(Combo::NextLayout),
+                Posted::WinCombo(Combo::InputPanel(View::Emoji)),
+                Posted::WinCombo(Combo::InputPanel(View::Clipboard)),
+            ]
+        );
+        assert!(r.mask.sent() >= 3);
+    }
+
+    #[test]
+    fn elevated_owns_delegates_ctrl_shift_esc_but_still_swallows_an_already_taken_esc_release() {
+        let mut r = rig();
+        r.shared.set_task_manager(true);
+        r.shared.set_elevated_owns(true);
+
+        // New Ctrl+Shift+Esc press while elevated_owns is true passes untouched.
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        assert!(r.posted().is_empty());
+
+        // Press taken before elevated_owns flipped to true: release arriving afterwards is still swallowed cleanly.
+        r.shared.set_elevated_owns(false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, true));
+        assert_eq!(r.posted(), vec![Posted::TaskManager]);
+        r.shared.set_elevated_owns(true);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, false), "matching Esc release is still swallowed");
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        assert!(r.posted().is_empty());
+    }
+
+    #[test]
+    fn elevated_owns_delegates_alt_tab_and_closes_any_open_key_layer_chord() {
+        let mut r = rig();
+        r.shared.set_elevated_owns(true);
+
+        // Alt+Tab while elevated_owns is true is not swallowed or posted.
+        assert!(!r.alt_down());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        assert!(!r.alt_up());
+        assert_eq!(r.mask.sent(), 0);
+        assert!(r.posted().is_empty());
+
+        // If a KeyLayer chord was already open when elevated_owns flips on, the next key event closes it and posts Lost.
+        r.shared.set_elevated_owns(false);
+        assert!(!r.alt_down());
+        assert!(r.tab_down());
+        assert!(r.tab_up());
+        assert!(matches!(r.posted().as_slice(), [Posted::Chord { effect: Effect::Open { .. }, .. }]));
+
+        r.shared.set_elevated_owns(true);
+        assert!(!r.alt_up());
+        assert_eq!(r.posted(), vec![Posted::Lost]);
+        assert!(!r.shared.chord_held());
     }
 }

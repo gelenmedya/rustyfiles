@@ -20,20 +20,21 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetDriveTypeW, GetVolumeInformationW, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-    WriteFile,
+    FlushFileBuffers, GetDriveTypeW, GetVolumeInformationW, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PeekNamedPipe,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE,
+    PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl};
 use windows::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER};
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -151,6 +152,85 @@ pub fn run_task(sid: &str) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// True when `img` is a helper executable (`rustyfiles-elevated.exe` or `rustyfiles-elevated.old-<pid>`) inside `dir`.
+fn is_helper_image_in_dir(img: &Path, dir: &Path) -> bool {
+    let Some(parent) = img.parent() else { return false };
+    let Some(name) = img.file_name().and_then(|n| n.to_str()) else { return false };
+    same_file(parent, dir) && name.to_ascii_lowercase().starts_with("rustyfiles-elevated")
+}
+
+/// Live image path of `process` (reflects renames such as `rustyfiles-elevated.old-<pid>`, unlike `std::env::current_exe()`).
+fn process_image(process: HANDLE) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+/// Stops a running helper listening on `pipe_name` if its live image lies inside `helper_dir`.
+fn stop_helper_on_pipe(pipe_name: &str, helper_dir: &Path) {
+    let name = HSTRING::from(pipe_name);
+    let mut h = unsafe {
+        CreateFileW(
+            &name,
+            (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
+            None,
+        )
+    };
+    if let Err(ref e) = h
+        && e.code() == ERROR_PIPE_BUSY.to_hresult()
+    {
+        let _ = unsafe { WaitNamedPipeW(&name, 200) };
+        h = unsafe {
+            CreateFileW(
+                &name,
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
+                None,
+            )
+        };
+    }
+    let Ok(pipe) = h else { return };
+    let mut pid = 0u32;
+    let ok = unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.is_ok();
+    let _ = unsafe { CloseHandle(pipe) };
+    if !ok || pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid) }) else {
+        return;
+    };
+    let is_ours = process_image(proc_h).is_some_and(|img| is_helper_image_in_dir(&img, helper_dir));
+    if is_ours {
+        let _ = unsafe { TerminateProcess(proc_h, exit::OK) };
+        let _ = unsafe { WaitForSingleObject(proc_h, 2_000) };
+    }
+    let _ = unsafe { CloseHandle(proc_h) };
+}
+
+/// Stops this user's running helper instances on both pipes so updates and uninstalls never leave an orphaned `.old-<pid>` server.
+fn stop_running_helpers(sid: &str, helper_dir: &Path) {
+    stop_helper_on_pipe(&crate::pipe_name(sid), helper_dir);
+    stop_helper_on_pipe(&crate::key_pipe_name(sid), helper_dir);
+}
+
+fn remove_stale_old_copies(helper_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(helper_dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("rustyfiles-elevated.old-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// `install --user <sid>`, run through Windows' prompt: copy this program into Program Files, register the task.
 pub fn install(sid: &str) -> u32 {
     if !is_elevated() {
@@ -162,9 +242,12 @@ pub fn install(sid: &str) -> u32 {
         if same_file(&src, &target) {
             return Ok(());
         }
-        std::fs::create_dir_all(target.parent().expect("a folder"))?;
-        // A copy that is running (serving) can't be overwritten but can be renamed: the old one goes aside and is removed at the
-        // next start of Windows.
+        let dir = target.parent().expect("a folder");
+        std::fs::create_dir_all(dir)?;
+        // Stop this user's existing helper first so updating doesn't leave an orphaned `.old-<pid>` holding the pipes (`WrongServer`).
+        stop_running_helpers(sid, dir);
+        remove_stale_old_copies(dir);
+        // A copy that is still running (e.g. busy serving a scan or another user) can't be overwritten but can be renamed aside.
         if target.exists() && std::fs::remove_file(&target).is_err() {
             let aside = target.with_extension(format!("old-{}", std::process::id()));
             std::fs::rename(&target, &aside)?;
@@ -189,6 +272,8 @@ pub fn uninstall(sid: &str) -> u32 {
     }
     let task = delete_task(sid);
     let exe = installed_exe();
+    let dir = exe.parent().expect("a folder");
+    stop_running_helpers(sid, dir);
     // (another user of the machine may still use the copy: it stays while any task of the helper is left)
     let others = other_tasks_left();
     if !others && exe.exists() && std::fs::remove_file(&exe).is_err() {
@@ -196,7 +281,8 @@ pub fn uninstall(sid: &str) -> u32 {
         delete_at_reboot(&exe);
     }
     if !others {
-        let _ = std::fs::remove_dir(exe.parent().expect("a folder"));
+        remove_stale_old_copies(dir);
+        let _ = std::fs::remove_dir(dir);
     }
     if task.is_ok() { exit::OK } else { exit::FAILED }
 }
@@ -978,19 +1064,29 @@ pub fn serve() -> u32 {
     // set while a long request (a file table) is being answered: that is not idleness
     let busy = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
+    let elevated = is_elevated();
+    let keywatch_active = Arc::new(AtomicBool::new(false));
+    if elevated {
+        spawn_keywatch_server(sid.clone(), keywatch_active.clone());
+    }
     {
-        let (last, busy) = (last.clone(), busy.clone());
+        let (last, busy, kw) = (last.clone(), busy.clone(), keywatch_active.clone());
+        let expected = installed_exe();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
+                let is_busy = busy.load(Ordering::Relaxed);
+                let replaced = unsafe { process_image(GetCurrentProcess()) }.is_some_and(|p| !same_file(&p, &expected));
+                if replaced && !is_busy {
+                    std::process::exit(exit::OK as i32);
+                }
                 let idle = (started.elapsed().as_millis() as u64).saturating_sub(last.load(Ordering::Relaxed));
-                if idle > crate::IDLE_EXIT_MS && !busy.load(Ordering::Relaxed) {
+                if idle > crate::IDLE_EXIT_MS && !is_busy && !kw.load(Ordering::Relaxed) {
                     std::process::exit(exit::OK as i32);
                 }
             }
         });
     }
-    let elevated = is_elevated();
     loop {
         // (a client that connected between the create and this call is already there: ERROR_PIPE_CONNECTED)
         if let Err(e) = unsafe { ConnectNamedPipe(pipe, None) }
@@ -1000,7 +1096,8 @@ pub fn serve() -> u32 {
             continue;
         }
         last.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-        match read_line(pipe).as_deref().and_then(Request::parse) {
+        let line = read_line(pipe);
+        match line.as_deref().and_then(Request::parse) {
             Some(Request::Version) => {
                 write_line(pipe, &crate::version_answer(elevated));
             }
@@ -1057,12 +1154,9 @@ fn server_image(pipe: HANDLE) -> Option<PathBuf> {
         let mut pid = 0u32;
         GetNamedPipeServerProcessId(pipe, &mut pid).ok()?;
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let img = process_image(p);
         let _ = CloseHandle(p);
-        r.ok()?;
-        Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+        img
     }
 }
 
@@ -1115,6 +1209,689 @@ fn connect() -> Result<Conn, CallError> {
         }
     };
     if server_image(pipe.0).is_some_and(|img| same_file(&img, &installed_exe())) { Ok(pipe) } else { Err(CallError::WrongServer) }
+}
+
+/// Active elevated-window keywatch connection held by RustyFiles' Dock.
+pub struct KeyWatchClient {
+    pipe: Conn,
+    buf: String,
+}
+
+impl KeyWatchClient {
+    /// Updates the watched shortcut bitmask on the running helper and renews the fail-open lease.
+    pub fn send_flags(&self, watch_flags: u32) -> Result<(), CallError> {
+        let line = crate::keybridge::format_keywatch_line(watch_flags);
+        if write_line(self.pipe.0, &line) { Ok(()) } else { Err(CallError::NoAnswer) }
+    }
+
+    /// Renews the helper's fail-open lease without changing flags.
+    pub fn send_beat(&self) -> Result<(), CallError> {
+        if write_line(self.pipe.0, "keybeat") { Ok(()) } else { Err(CallError::NoAnswer) }
+    }
+
+    /// Tells the helper that the switcher closed elsewhere (click, focus loss, etc.).
+    pub fn send_switcher_closed(&self) -> Result<(), CallError> {
+        if write_line(self.pipe.0, "swclosed") { Ok(()) } else { Err(CallError::NoAnswer) }
+    }
+
+    /// Tells the helper that the switcher could not open for the current Alt+Tab hold.
+    pub fn send_switcher_give_up(&self) -> Result<(), CallError> {
+        if write_line(self.pipe.0, "swgiveup") { Ok(()) } else { Err(CallError::NoAnswer) }
+    }
+
+    /// Asks the elevated helper to focus a window owned by this client process.
+    pub fn send_focus_window(&self, hwnd: isize) -> Result<(), CallError> {
+        let line = crate::keybridge::format_focus_line(hwnd);
+        if write_line(self.pipe.0, &line) { Ok(()) } else { Err(CallError::NoAnswer) }
+    }
+
+    /// Non-blocking drain of any pending event bytes (`keybridge::event::*`). Returns `Err` if the pipe closed.
+    pub fn poll_events(&mut self, out: &mut Vec<u8>) -> Result<(), CallError> {
+        let mut avail = 0u32;
+        unsafe { PeekNamedPipe(self.pipe.0, None, 0, None, Some(&mut avail), None) }.map_err(|_| CallError::NoAnswer)?;
+        if avail == 0 {
+            return Ok(());
+        }
+        let mut tmp = [0u8; 256];
+        let want = (avail as usize).min(tmp.len());
+        let mut n = 0u32;
+        unsafe { ReadFile(self.pipe.0, Some(&mut tmp[..want]), Some(&mut n), None) }.map_err(|_| CallError::NoAnswer)?;
+        if n == 0 {
+            return Err(CallError::NoAnswer);
+        }
+        for &b in &tmp[..n as usize] {
+            if b == b'\n' {
+                if self.buf.len() == 1 {
+                    let ev = self.buf.as_bytes()[0];
+                    if crate::keybridge::event::is_valid(ev) {
+                        out.push(ev);
+                    }
+                }
+                self.buf.clear();
+            } else if b != b'\r' && self.buf.len() < 16 {
+                self.buf.push(b as char);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Connects to the helper's opt-in keywatch pipe (starting the scheduled task if needed) and verifies the server image.
+pub fn connect_keywatch(initial_flags: u32) -> Result<KeyWatchClient, CallError> {
+    let sid = user_sid().ok_or(CallError::NoTask)?;
+    let name = HSTRING::from(crate::key_pipe_name(&sid));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut started = false;
+    let pipe = loop {
+        let h = unsafe {
+            CreateFileW(
+                &name,
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
+                None,
+            )
+        };
+        match h {
+            Ok(h) => break Conn(h),
+            Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => {
+                let _ = unsafe { WaitNamedPipeW(&name, 1000) };
+            }
+            Err(_) => {
+                if !started {
+                    if !task_exists(&sid) {
+                        return Err(CallError::NoTask);
+                    }
+                    run_task(&sid).map_err(|_| CallError::NotReached)?;
+                    started = true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if Instant::now() > deadline {
+            return Err(CallError::NotReached);
+        }
+    };
+    if !server_image(pipe.0).is_some_and(|img| same_file(&img, &installed_exe())) {
+        return Err(CallError::WrongServer);
+    }
+    let client = KeyWatchClient { pipe, buf: String::with_capacity(16) };
+    client.send_flags(initial_flags)?;
+    Ok(client)
+}
+
+// ---------------------------------------------------------------- elevated keywatch server
+
+const SW_CMD_CLOSED: u8 = 1 << 0;
+const SW_CMD_GIVE_UP: u8 = 1 << 1;
+
+struct KwShared {
+    flags: std::sync::atomic::AtomicU32,
+    client_pid: std::sync::atomic::AtomicU32,
+    calls: AtomicU64,
+    last_beat_ms: AtomicU64,
+    /// Pending switcher state bitflags from RustyFiles (`SW_CMD_CLOSED`, `SW_CMD_GIVE_UP`).
+    sw_cmd: std::sync::atomic::AtomicU8,
+    reinstalls: std::sync::Mutex<crate::keybridge::ReinstallLimiter>,
+    epoch: Instant,
+    ring: crate::keybridge::EventRing,
+    writer: std::sync::OnceLock<std::thread::Thread>,
+}
+
+static KW_SHARED: std::sync::OnceLock<Arc<KwShared>> = std::sync::OnceLock::new();
+
+fn kw_shared() -> &'static Arc<KwShared> {
+    KW_SHARED.get_or_init(|| {
+        Arc::new(KwShared {
+            flags: std::sync::atomic::AtomicU32::new(0),
+            client_pid: std::sync::atomic::AtomicU32::new(0),
+            calls: AtomicU64::new(0),
+            last_beat_ms: AtomicU64::new(0),
+            sw_cmd: std::sync::atomic::AtomicU8::new(0),
+            reinstalls: std::sync::Mutex::new(crate::keybridge::ReinstallLimiter::new()),
+            epoch: Instant::now(),
+            ring: crate::keybridge::EventRing::new(),
+            writer: std::sync::OnceLock::new(),
+        })
+    })
+}
+
+fn kw_allow_client_foreground(ev: u8) {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    if crate::keybridge::event::needs_foreground(ev) {
+        let pid = kw_shared().client_pid.load(Ordering::Acquire);
+        if pid != 0 {
+            let _ = unsafe { AllowSetForegroundWindow(pid) };
+        }
+    }
+}
+
+/// Pipe-writer helper: grants foreground rights to `client_pid`, attaching to the current
+/// foreground thread briefly if the plain call fails (never called from `kw_hook_proc`).
+fn kw_grant_client_foreground(client_pid: u32) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+    };
+    if client_pid == 0 {
+        return;
+    }
+    if unsafe { AllowSetForegroundWindow(client_pid) }.is_ok() {
+        return;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let theirs = unsafe { GetWindowThreadProcessId(front, None) };
+    let mine = unsafe { GetCurrentThreadId() };
+    if theirs != 0 && theirs != mine && !unsafe { IsHungAppWindow(front) }.as_bool() {
+        let attached = unsafe { AttachThreadInput(mine, theirs, true) }.as_bool();
+        let _ = unsafe { AllowSetForegroundWindow(client_pid) };
+        if attached {
+            let _ = unsafe { AttachThreadInput(mine, theirs, false) };
+        }
+    }
+}
+
+/// Pipe-writer helper: activates `hwnd` only if it is a live window owned by `client_pid`.
+fn kw_focus_client_window(hwnd: isize, client_pid: u32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+        IsHungAppWindow, IsWindow, SetForegroundWindow, SwitchToThisWindow,
+    };
+    if hwnd == 0 || client_pid == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut _);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return;
+    }
+    let mut win_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut win_pid));
+    }
+    if win_pid != client_pid {
+        return;
+    }
+    if unsafe { GetForegroundWindow() } == h {
+        return;
+    }
+    let _ = unsafe { AllowSetForegroundWindow(client_pid) };
+    let _ = unsafe { SetForegroundWindow(h) };
+    if unsafe { GetForegroundWindow() } == h {
+        return;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let theirs = unsafe { GetWindowThreadProcessId(front, None) };
+    let mine = unsafe { GetCurrentThreadId() };
+    if theirs != 0 && theirs != mine && !unsafe { IsHungAppWindow(front) }.as_bool() {
+        let attached = unsafe { AttachThreadInput(mine, theirs, true) }.as_bool();
+        let _ = unsafe { AllowSetForegroundWindow(client_pid) };
+        let _ = unsafe { BringWindowToTop(h) };
+        let _ = unsafe { SetForegroundWindow(h) };
+        if attached {
+            let _ = unsafe { AttachThreadInput(mine, theirs, false) };
+        }
+    }
+    if unsafe { GetForegroundWindow() } != h {
+        unsafe { SwitchToThisWindow(h, true) };
+    }
+}
+
+fn kw_now_ms(sh: &KwShared) -> u64 {
+    sh.epoch.elapsed().as_millis() as u64
+}
+
+fn kw_send_mask(win_tap_vk: Option<u16>) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    };
+    let mk = |vk: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: crate::keybridge::KEY_MASK_TAG } },
+    };
+    let mask = crate::keybridge::KEY_MASK_VK;
+    if let Some(win_vk) = win_tap_vk {
+        if !matches!(win_vk, 0x5B | 0x5C) {
+            return false;
+        }
+        let inputs = [mk(mask, KEYBD_EVENT_FLAGS(0)), mk(mask, KEYEVENTF_KEYUP), mk(win_vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
+    } else {
+        let inputs = [mk(mask, KEYBD_EVENT_FLAGS(0)), mk(mask, KEYEVENTF_KEYUP)];
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
+    }
+}
+
+fn kw_probe(vk: u32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+}
+
+fn kw_seed_mods() -> crate::keybridge::Mods {
+    use crate::keybridge::{VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT};
+    crate::keybridge::Mods::seeded(kw_probe(VK_LSHIFT), kw_probe(VK_RSHIFT), kw_probe(VK_LCONTROL), kw_probe(VK_RCONTROL))
+}
+
+/// True when the active desktop / foreground window cannot deliver keys to our High-IL hook
+/// (for example the secure desktop on `Win+L`/UAC where `GetForegroundWindow()` is null, or a
+/// `SYSTEM`/protected process whose token we may not read).
+fn kw_front_out_of_reach() -> bool {
+    use windows::Win32::Security::{TOKEN_MANDATORY_LABEL, TokenIntegrityLevel};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.0.is_null() {
+            return true;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 {
+            return true;
+        }
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true;
+        };
+        let mut tok = HANDLE::default();
+        let opened = OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok).is_ok();
+        let _ = CloseHandle(proc_h);
+        if !opened {
+            return true;
+        }
+        let mut len = 0u32;
+        let _ = GetTokenInformation(tok, TokenIntegrityLevel, None, 0, &mut len);
+        let mut buf = [0u64; 16];
+        let cap = (buf.len() * size_of::<u64>()) as u32;
+        let ok = len > 0
+            && len <= cap
+            && GetTokenInformation(tok, TokenIntegrityLevel, Some(buf.as_mut_ptr() as *mut _), cap, &mut len).is_ok();
+        let _ = CloseHandle(tok);
+        if !ok {
+            return true;
+        }
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid.0 as *const u8;
+        if sid.is_null() {
+            return true;
+        }
+        let count = *sid.add(1) as usize;
+        if count == 0 || count > 15 {
+            return true;
+        }
+        let rid = *(sid.add(8 + (count - 1) * 4) as *const u32);
+        rid > 0x3000
+    }
+}
+
+unsafe extern "system" fn kw_hook_proc(
+    code: i32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_SYSKEYDOWN};
+    thread_local! {
+        static STATE: std::cell::RefCell<Option<crate::keybridge::ElevatedKeyState>> = const { std::cell::RefCell::new(None) };
+        static LATE_UP: std::cell::Cell<([(u8, u8); 8], usize)> = const { std::cell::Cell::new(([(0, 0); 8], 0)) };
+    }
+    if code >= 0 {
+        let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let injected = info.flags.0 & 0x10 != 0;
+        let alt_down = info.flags.0 & 0x20 != 0;
+        let vk = info.vkCode;
+        let scan = info.scanCode;
+        let extra = info.dwExtraInfo;
+        let swallow = STATE.with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                if !down && !injected && vk < 256 {
+                    LATE_UP.with(|l| {
+                        let (mut arr, mut n) = l.get();
+                        if n < arr.len() {
+                            arr[n] = (vk as u8, scan as u8);
+                            n += 1;
+                            l.set((arr, n));
+                        }
+                    });
+                }
+                return false;
+            };
+            let st = slot.get_or_insert_with(|| crate::keybridge::ElevatedKeyState::seeded(kw_seed_mods()));
+            let sh = kw_shared();
+            sh.calls.fetch_add(1, Ordering::Relaxed);
+            let sw_bits = sh.sw_cmd.swap(0, Ordering::AcqRel);
+            if sw_bits & SW_CMD_CLOSED != 0 {
+                st.switcher_closed();
+            }
+            if sw_bits & SW_CMD_GIVE_UP != 0 {
+                st.switcher_give_up();
+            }
+            let last_beat = sh.last_beat_ms.load(Ordering::Acquire);
+            let lease_ok = last_beat != 0 && kw_now_ms(sh).saturating_sub(last_beat) <= crate::keybridge::LEASE_TIMEOUT_MS;
+            let watch = if lease_ok { sh.flags.load(Ordering::Relaxed) } else { 0 };
+            let outcome = st.on_event(
+                crate::keybridge::KeyEvent { vk, scan, down, injected, extra, alt_down },
+                watch,
+                kw_probe,
+            );
+            let emit = |ev: u8| {
+                if ev != 0 {
+                    kw_allow_client_foreground(ev);
+                    let sh = kw_shared();
+                    sh.ring.push(ev);
+                    if let Some(t) = sh.writer.get() {
+                        t.unpark();
+                    }
+                }
+            };
+            let out = if outcome.tap_mask_vk != 0 {
+                let ok = kw_send_mask(Some(outcome.tap_mask_vk));
+                st.finish_tap(outcome.tap_mask_vk);
+                if ok {
+                    emit(outcome.emit);
+                    true
+                } else {
+                    false
+                }
+            } else if outcome.send_mask {
+                let ok = kw_send_mask(None);
+                if outcome.swallow {
+                    if ok {
+                        st.mark_combo_masked();
+                        emit(outcome.emit);
+                        true
+                    } else {
+                        st.revert_swallowed(vk);
+                        false
+                    }
+                } else {
+                    emit(outcome.emit);
+                    false
+                }
+            } else {
+                emit(outcome.emit);
+                outcome.swallow
+            };
+            LATE_UP.with(|l| {
+                let (arr, n) = l.get();
+                if n > 0 {
+                    for &(late_vk, late_scan) in &arr[..n] {
+                        st.note_late_release(u32::from(late_vk), u32::from(late_scan));
+                    }
+                    l.set(([(0, 0); 8], 0));
+                }
+            });
+            out
+        });
+        if swallow {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+fn spawn_ll_hook(
+    name: &str,
+    proc: unsafe extern "system" fn(i32, windows::Win32::Foundation::WPARAM, windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT,
+) -> Option<(u32, std::thread::JoinHandle<()>)> {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    };
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel::<u32>();
+    let thread = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let tid = unsafe { GetCurrentThreadId() };
+            let mut probe = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut probe, None, 0, 0, PM_NOREMOVE);
+            }
+            let Ok(hook) = (unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), None, 0) }) else {
+                let _ = tid_tx.send(0);
+                return;
+            };
+            let _ = tid_tx.send(tid);
+            let mut msg = MSG::default();
+            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                let _ = unsafe { TranslateMessage(&msg) };
+                unsafe { DispatchMessageW(&msg) };
+            }
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        })
+        .ok()?;
+    let tid = tid_rx.recv().unwrap_or(0);
+    if tid == 0 {
+        let _ = thread.join();
+        return None;
+    }
+    Some((tid, thread))
+}
+
+fn spawn_kw_hook() -> Option<(u32, std::thread::JoinHandle<()>)> {
+    spawn_ll_hook("rf-elev-keys", kw_hook_proc)
+}
+
+fn kw_last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut li) };
+    li.dwTime
+}
+
+fn stop_kw_hook(hook_tid: u32, hook_thread: std::thread::JoinHandle<()>) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+    let _ = unsafe { PostThreadMessageW(hook_tid, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    let _ = hook_thread.join();
+}
+
+fn spawn_keywatch_server(sid: String, active: Arc<AtomicBool>) {
+    std::thread::Builder::new()
+        .name("rf-elev-keypipe".into())
+        .spawn(move || {
+            use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW};
+            // Initialize a message queue so `AttachThreadInput` always succeeds on this thread.
+            let mut probe = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut probe, None, 0, 0, PM_NOREMOVE);
+            }
+            let Some(sd) = Sd::new(&crate::pipe_sddl(&sid)) else { return };
+            let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0.0, bInheritHandle: false.into() };
+            let pipe = unsafe {
+                CreateNamedPipeW(
+                    &HSTRING::from(crate::key_pipe_name(&sid)),
+                    FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_DUPLEX.0 | FILE_FLAG_FIRST_PIPE_INSTANCE.0),
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    4096,
+                    4096,
+                    0,
+                    Some(&sa),
+                )
+            };
+            if pipe.is_invalid() {
+                return;
+            }
+            let _ = kw_shared().writer.set(std::thread::current());
+            loop {
+                if let Err(e) = unsafe { ConnectNamedPipe(pipe, None) }
+                    && e.code() != windows::Win32::Foundation::ERROR_PIPE_CONNECTED.to_hresult()
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                active.store(true, Ordering::Relaxed);
+                let sh = kw_shared();
+                let mut client_pid = 0u32;
+                if unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) }.is_ok() {
+                    sh.client_pid.store(client_pid, Ordering::Release);
+                } else {
+                    sh.client_pid.store(0, Ordering::Release);
+                }
+                sh.ring.clear();
+                sh.flags.store(0, Ordering::Relaxed);
+                sh.last_beat_ms.store(0, Ordering::Release);
+                sh.sw_cmd.store(0, Ordering::Release);
+                serve_keywatch_session(pipe);
+                sh.client_pid.store(0, Ordering::Release);
+                sh.flags.store(0, Ordering::Relaxed);
+                sh.last_beat_ms.store(0, Ordering::Release);
+                sh.sw_cmd.store(0, Ordering::Release);
+                sh.ring.clear();
+                let _ = unsafe { DisconnectNamedPipe(pipe) };
+                active.store(false, Ordering::Relaxed);
+            }
+        })
+        .ok();
+}
+
+fn kw_write_event(pipe: HANDLE, ev: u8) -> bool {
+    let pkt = [ev, b'\n'];
+    let mut written = 0u32;
+    unsafe { WriteFile(pipe, Some(&pkt), Some(&mut written), None) }.is_ok() && written == 2
+}
+
+fn serve_keywatch_session(pipe: HANDLE) {
+    let sh = kw_shared();
+    if sh.reinstalls.lock().unwrap_or_else(|e| e.into_inner()).in_cooldown(kw_now_ms(sh)) {
+        if kw_write_event(pipe, crate::keybridge::event::GIVE_UP) {
+            let _ = unsafe { FlushFileBuffers(pipe) };
+        }
+        return;
+    }
+    let Some((mut hook_tid, mut hook_thread)) = spawn_kw_hook() else {
+        if kw_write_event(pipe, crate::keybridge::event::GIVE_UP) {
+            let _ = unsafe { FlushFileBuffers(pipe) };
+        }
+        return;
+    };
+    let mut last_calls = sh.calls.load(Ordering::Relaxed);
+    let mut silent_drop = crate::keybridge::SilentDropDetector::new();
+    let mut unanswered_strikes = 0u8;
+    let mut last_check = Instant::now();
+    let mut fast_poll_until: Option<Instant> = None;
+    let mut in_buf = String::with_capacity(64);
+    let mut alive = true;
+
+    while alive {
+        while let Some(ev) = sh.ring.pop() {
+            if crate::keybridge::event::needs_foreground(ev) {
+                kw_grant_client_foreground(sh.client_pid.load(Ordering::Acquire));
+                fast_poll_until = Some(Instant::now() + Duration::from_millis(200));
+            }
+            if !kw_write_event(pipe, ev) {
+                alive = false;
+                break;
+            }
+        }
+        if !alive {
+            break;
+        }
+        let mut avail = 0u32;
+        if unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut avail), None) }.is_err() {
+            break;
+        }
+        if avail > 0 {
+            let mut tmp = [0u8; 256];
+            let want = (avail as usize).min(tmp.len());
+            let mut n = 0u32;
+            if unsafe { ReadFile(pipe, Some(&mut tmp[..want]), Some(&mut n), None) }.is_err() || n == 0 {
+                break;
+            }
+            for &b in &tmp[..n as usize] {
+                if b == b'\n' {
+                    if let Some(cmd) = crate::keybridge::parse_command_line(&in_buf) {
+                        match cmd {
+                            crate::keybridge::ClientCmd::Flags(f) => {
+                                sh.flags.store(f, Ordering::Relaxed);
+                                sh.last_beat_ms.store(kw_now_ms(sh).max(1), Ordering::Release);
+                            }
+                            crate::keybridge::ClientCmd::Beat => {
+                                sh.last_beat_ms.store(kw_now_ms(sh).max(1), Ordering::Release);
+                            }
+                            crate::keybridge::ClientCmd::SwitcherClosed => {
+                                sh.sw_cmd.fetch_or(SW_CMD_CLOSED, Ordering::Release);
+                            }
+                            crate::keybridge::ClientCmd::SwitcherGiveUp => {
+                                sh.sw_cmd.fetch_or(SW_CMD_GIVE_UP, Ordering::Release);
+                            }
+                            crate::keybridge::ClientCmd::FocusWindow(hwnd) => {
+                                kw_focus_client_window(hwnd, sh.client_pid.load(Ordering::Acquire));
+                            }
+                        }
+                    }
+                    in_buf.clear();
+                } else if b != b'\r' && in_buf.len() < 64 {
+                    in_buf.push(b as char);
+                }
+            }
+            continue;
+        }
+        if last_check.elapsed() >= Duration::from_millis(250) {
+            last_check = Instant::now();
+            let now_ms = kw_now_ms(sh);
+            let calls = sh.calls.load(Ordering::Relaxed);
+            let remote_fg = sh.flags.load(Ordering::Relaxed) & crate::keybridge::flags::REMOTE_FG != 0;
+            if calls > last_calls {
+                unanswered_strikes = 0;
+                silent_drop.reset();
+            } else if remote_fg || kw_front_out_of_reach() {
+                unanswered_strikes = 0;
+                silent_drop.reset();
+            } else if silent_drop.step(
+                kw_last_input(),
+                || crate::keybridge::KeyBits::sample_keyboard(kw_probe),
+                || sh.calls.load(Ordering::Relaxed) > calls,
+            ) {
+                unanswered_strikes = unanswered_strikes.saturating_add(1);
+            }
+            last_calls = calls;
+            let dead = hook_thread.is_finished();
+            let dropped = unanswered_strikes >= 2;
+            if dead || dropped {
+                let decision = sh.reinstalls.lock().unwrap_or_else(|e| e.into_inner()).try_reinstall(now_ms);
+                match decision {
+                    crate::keybridge::ReinstallDecision::Deferred => {}
+                    crate::keybridge::ReinstallDecision::Allow => {
+                        unanswered_strikes = 0;
+                        silent_drop.reset();
+                        sh.ring.push(crate::keybridge::event::LOST);
+                        stop_kw_hook(hook_tid, hook_thread);
+                        let Some((t, h)) = spawn_kw_hook() else {
+                            let _ = kw_write_event(pipe, crate::keybridge::event::LOST);
+                            if kw_write_event(pipe, crate::keybridge::event::GIVE_UP) {
+                                let _ = unsafe { FlushFileBuffers(pipe) };
+                            }
+                            return;
+                        };
+                        hook_tid = t;
+                        hook_thread = h;
+                        last_calls = sh.calls.load(Ordering::Relaxed);
+                    }
+                    crate::keybridge::ReinstallDecision::GiveUp => {
+                        let _ = kw_write_event(pipe, crate::keybridge::event::LOST);
+                        if kw_write_event(pipe, crate::keybridge::event::GIVE_UP) {
+                            let _ = unsafe { FlushFileBuffers(pipe) };
+                        }
+                        stop_kw_hook(hook_tid, hook_thread);
+                        return;
+                    }
+                }
+            }
+        }
+        let park_ms = if fast_poll_until.is_some_and(|t| Instant::now() < t) {
+            2
+        } else {
+            fast_poll_until = None;
+            25
+        };
+        std::thread::park_timeout(Duration::from_millis(park_ms));
+    }
+
+    stop_kw_hook(hook_tid, hook_thread);
 }
 
 /// Sends one request to the helper and returns its answer line, starting the task when the helper is not running. For the
@@ -1254,5 +2031,24 @@ mod tests {
             std::env::set_var("ProgramFiles", r"C:\Users\Public");
         }
         assert_eq!(super::installed_exe(), before);
+    }
+
+    #[test]
+    fn helper_image_check_matches_current_and_old_copies_only_in_helper_dir() {
+        let base = std::env::temp_dir().join(format!("rf-elev-img-test-{}", std::process::id()));
+        let other = base.join("other");
+        let _ = std::fs::create_dir_all(&other);
+        let exe = base.join("rustyfiles-elevated.exe");
+        let old = base.join("rustyfiles-elevated.old-28632");
+        let foreign = base.join("notepad.exe");
+        let outside = other.join("rustyfiles-elevated.exe");
+        for p in [&exe, &old, &foreign, &outside] {
+            let _ = std::fs::write(p, b"");
+        }
+        assert!(super::is_helper_image_in_dir(&exe, &base));
+        assert!(super::is_helper_image_in_dir(&old, &base));
+        assert!(!super::is_helper_image_in_dir(&foreign, &base));
+        assert!(!super::is_helper_image_in_dir(&outside, &base));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
