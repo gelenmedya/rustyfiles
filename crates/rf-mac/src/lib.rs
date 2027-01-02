@@ -215,6 +215,11 @@ impl Folder {
         Some(dir.join(&*self.entries[i as usize].name).display().to_string())
     }
 
+    /// Whether a row shown is online-only (its contents are still in the cloud), as of the listing: the disk is not asked again.
+    pub fn shows_online_only(&self) -> bool {
+        self.order.read().unwrap().iter().any(|&i| self.entries[i as usize].is_cloud_placeholder())
+    }
+
     /// Takes these rows out of the ones shown (the items of folded groups, all but each group's
     /// first, which carries the group's header). The next `arrange` brings them back.
     pub fn fold(&self, rows: Vec<u32>) {
@@ -513,7 +518,6 @@ fn size_entry(entry: &fs::DirEntry, dev: u64, on_disk: Option<&clones::Seen>) ->
     use std::os::unix::fs::MetadataExt;
     // iCloud Drive, a File Provider (Dropbox, Mountain Duck…): reading such a folder makes
     // macOS fetch its listing, so it counts as empty, as Finder leaves it
-    const SF_DATALESS: u32 = 0x4000_0000;
     let Ok(ft) = entry.file_type() else { return SizeEntry::Skip };
     if ft.is_symlink() {
         return SizeEntry::Skip;
@@ -699,6 +703,9 @@ const EPERM: i32 = 1;
 /// `UF_HIDDEN` from `<sys/stat.h>`: hidden in Finder without a leading dot (`chflags hidden`).
 const UF_HIDDEN: u32 = 0x8000;
 
+/// `SF_DATALESS` from `<sys/stat.h>`: the contents are still in the cloud.
+const SF_DATALESS: u32 = 0x4000_0000;
+
 /// Among an entry's attributes, above the ones Windows has: its stat failed.
 const UNREAD: u32 = 1 << 31;
 
@@ -781,9 +788,10 @@ fn make_entry(name_str: &str, lmeta: &fs::Metadata, meta: fs::Metadata) -> Entry
         t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
     };
     let mut a = 0;
-    if name_str.starts_with('.') || flags(lmeta) & UF_HIDDEN != 0 {
+    if name_str.starts_with('.') {
         a |= attrs::HIDDEN;
     }
+    a |= flag_attrs(flags(lmeta), flags(&meta));
     if meta.permissions().readonly() {
         a |= attrs::READONLY;
     }
@@ -797,6 +805,13 @@ fn make_entry(name_str: &str, lmeta: &fs::Metadata, meta: fs::Metadata) -> Entry
     let mut e = Entry::new(name_str, kind, size, ms(meta.modified()), ms(meta.created()), a);
     e.link = link;
     e
+}
+
+/// What an item's `st_flags` say: `own` are the item's, `target` those of what a link leads to (the same ones when it is no link).
+fn flag_attrs(own: u32, target: u32) -> u32 {
+    let hidden = if own & UF_HIDDEN != 0 { attrs::HIDDEN } else { 0 };
+    let online_only = if target & SF_DATALESS != 0 { attrs::OFFLINE } else { 0 };
+    hidden | online_only
 }
 
 #[cfg(target_os = "macos")]
@@ -920,6 +935,37 @@ mod tests {
         assert_eq!(f.child_path(0).unwrap(), a.join("one.txt").display().to_string());
         assert_eq!(f.child_path(1).unwrap(), b.join("two.txt").display().to_string());
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    #[test]
+    fn a_file_still_in_the_cloud_is_listed_as_online_only() {
+        // macOS sets SF_DATALESS itself, so no test file can have it; a hidden one can, and shows that the listing asks for the flags
+        assert_eq!(flag_attrs(0, 0), 0);
+        assert_eq!(flag_attrs(SF_DATALESS, SF_DATALESS), attrs::OFFLINE);
+        assert_eq!(flag_attrs(0, SF_DATALESS), attrs::OFFLINE, "a link to a file in the cloud counts too");
+        assert_eq!(flag_attrs(UF_HIDDEN, 0), attrs::HIDDEN);
+        assert_eq!(flag_attrs(0, UF_HIDDEN), 0, "a link to a hidden file is not hidden");
+        let d = tempfile_dir("flags");
+        fs::write(d.join("hidden.txt"), b"1").unwrap();
+        assert!(std::process::Command::new("chflags").arg("hidden").arg(d.join("hidden.txt")).status().unwrap().success());
+        assert!(list(&d).unwrap()[0].is_hidden(), "the listing reads an item's flags");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_tells_whether_it_shows_an_online_only_file() {
+        use rf_core::entry::{Entry, EntryKind, attrs};
+        let d = tempfile_dir("online-only");
+        fs::write(d.join("here.txt"), b"1").unwrap();
+        let here = Folder::open(d.display().to_string(), SortColumn::Name, true, true, false).unwrap();
+        assert!(!here.shows_online_only(), "a file on this Mac is not online-only");
+        let _ = fs::remove_dir_all(&d);
+        let file = |name: &str, a: u32| Entry::new(name, EntryKind::File, 1, 0, 0, a);
+        let f = Folder::from_entries(PathBuf::from("/tmp"), vec![file("here.txt", 0), file(".cloud.txt", attrs::OFFLINE | attrs::HIDDEN)]);
+        f.arrange(SortColumn::Name, true, true, true, String::new(), None, true);
+        assert!(f.shows_online_only());
+        f.arrange(SortColumn::Name, true, true, false, String::new(), None, true);
+        assert!(!f.shows_online_only(), "a hidden file that is not shown does not count");
     }
 
     #[test]

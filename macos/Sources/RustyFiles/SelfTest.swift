@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.pwr_mgt
+import Quartz
 import os
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
@@ -1780,6 +1781,7 @@ enum SelfTest {
                       "a right-click on a name opens the item's menu")
                 wc.close()
                 tabHistory(root)
+                quickLookRows(root)
                 done()
             }
         }
@@ -1817,6 +1819,78 @@ enum SelfTest {
         again.close()
         let old = try? JSONDecoder().decode([Sessions.Window].self, from: Data(#"[{"tabs":["/"],"active":0}]"#.utf8))
         check(old?.first?.tabs == ["/"], "a session written before there was a history still opens")
+    }
+
+    /// Quick Look gets every row once, and an arrow key only changes which one it shows. (The panel itself is not opened.)
+    private static func quickLookRows(_ root: URL) {
+        typealias L = FileListController
+        func row(_ selected: IndexSet, of rows: Int = 10, archive: Bool = false, folded: Bool = false, onlineOnly: Bool = false) -> Int? {
+            L.wholePreviewRow(selected: selected, rows: rows, archive: archive, folded: folded, onlineOnly: onlineOnly)
+        }
+        check(row([7]) == 7 && row([4999], of: 5000) == 4999, "Quick Look with one item selected shows its row")
+        check(row([]) == nil && row([2, 3]) == nil && row([10]) == nil && row([7], archive: true) == nil && row([7], folded: true) == nil && row([7], of: 5001) == nil,
+              "Quick Look gets the selection alone with none or several selected, in an archive, with folded groups and over 5,000 rows")
+        check(row([7], onlineOnly: true) == nil, "Quick Look gets the selection alone in a list with an online-only file (issue 7622)")
+        let u = (0..<3).map { URL(fileURLWithPath: "/tmp/ql\($0)", isDirectory: false) }
+        check(!L.previewReloads(from: u, to: Array(u), wasWhole: true) && L.previewReloads(from: u, to: [u[1], u[0], u[2]], wasWhole: true)
+              && L.previewReloads(from: u, to: [u[0], u[1]], wasWhole: true) && L.previewReloads(from: [u[0]], to: [u[0]], wasWhole: false),
+              "Quick Look loads its rows again only when they are different ones")
+        check(L.previewAsksDisk(onNetwork: false, listedOnlineOnly: false) && !L.previewAsksDisk(onNetwork: true, listedOnlineOnly: false)
+              && L.previewAsksDisk(onNetwork: true, listedOnlineOnly: true),
+              "Quick Look asks a local disk if a file went to the cloud, and a network share only when its listing has an online-only file")
+
+        let fm = FileManager.default, dir = root.appendingPathComponent("quick-look-rows"), d = UserDefaults.standard
+        try? fm.createDirectory(at: dir.appendingPathComponent("a"), withIntermediateDirectories: true)
+        for n in ["b.txt", "c.txt", "d.txt"] { fm.createFile(atPath: dir.appendingPathComponent(n).path, contents: Data()) }
+        try? fm.createSymbolicLink(at: dir.appendingPathComponent("e"), withDestinationURL: dir.appendingPathComponent("a"))
+        func listed() -> Folder? { try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false) }
+        let keys = ["viewMode", "syncLayout", "adaptiveLayout"], was = keys.map { d.object(forKey: $0) }, grouped = withoutGroups()
+        defer {
+            for (k, v) in zip(keys, was) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+            grouped()
+        }
+        AppSettings.syncLayout = false
+        AppSettings.adaptiveLayout = false
+        guard let folder = listed() else { return check(false, "the folder for the Quick Look test is listed") }
+        let wc = BrowserWindowController(url: root), list = wc.list
+        defer { wc.close() }
+        list.foldersFirst = false
+        list.sortKey = .name
+        list.ascending = true
+        func names() -> [String] { list.wholePreview()?.urls.map(\.lastPathComponent) ?? [] }
+        func shown() -> String? { list.wholePreview().map { $0.urls[$0.index].lastPathComponent } }
+        for mode in [ViewMode.details, .columns, .tiles] {
+            list.setViewMode(mode)
+            list.show(folder, at: dir, selecting: ["c.txt"])
+            check(names() == ["a", "b.txt", "c.txt", "d.txt", "e"] && shown() == "c.txt", "Quick Look gets every row and shows the selected one (\(mode), got \(names()), \(shown() ?? "-"))")
+            list.show(folder, at: dir, selecting: ["b.txt", "c.txt"])
+            check(list.wholePreview() == nil && list.selectedURLs.count == 2, "Quick Look gets several selected items alone (\(mode))")
+            list.show(folder, at: dir, selecting: ["c.txt"])
+            list.filter = "t"
+            let filtered = names(), stays = shown()
+            list.filter = ""
+            check(filtered == ["b.txt", "c.txt", "d.txt"] && stays == "c.txt" && names().count == 5, "Quick Look gets a filter's rows (\(mode), got \(filtered))")
+            list.sort(by: .name, ascending: false)
+            let turned = names(), still = shown()
+            list.sort(by: .name, ascending: true)
+            check(turned == ["e", "d.txt", "c.txt", "b.txt", "a"] && still == "c.txt", "Quick Look follows the sort and keeps its file (\(mode), got \(turned), \(still ?? "-"))")
+            if let all = list.wholePreview() { list.selectPreviewed(all.urls[3], at: 3) }
+            check(list.selectedURLs.map(\.lastPathComponent) == ["d.txt"] && shown() == "d.txt", "the row Quick Look moved to by itself is selected in the list (\(mode))")
+        }
+        // the same folder listed again: one file changed, one renamed
+        list.show(folder, at: dir, selecting: ["c.txt"])
+        _ = list.wholePreview()
+        try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: dir.appendingPathComponent("b.txt").path)
+        try? fm.moveItem(at: dir.appendingPathComponent("c.txt"), to: dir.appendingPathComponent("cc.txt"))
+        guard let again = listed() else { return check(false, "the folder for the Quick Look test is listed again") }
+        list.show(again, at: dir, selecting: ["cc.txt"])
+        check(names() == ["a", "b.txt", "cc.txt", "d.txt", "e"] && shown() == "cc.txt" && list.previewStale.map(\.lastPathComponent) == ["b.txt"],
+              "Quick Look gets a renamed file's new name, and a changed file is marked to be read again (got \(names()), \(list.previewStale.map(\.lastPathComponent)))")
+        // the folder is gone from the disk by now: only the listing can still tell what was a folder
+        guard let last = listed() else { return check(false, "the folder for the Quick Look test is listed a third time") }
+        try? fm.removeItem(at: dir)
+        list.show(last, at: dir, selecting: ["b.txt"])
+        check(list.wholePreview()?.urls.map(\.hasDirectoryPath) == [true, false, false, false, false], "Quick Look's rows come from the listing, not the disk, and a link to a folder is no folder")
     }
 
     /// tags show as dots beside the name while the Tags column is off, at once when given from the
@@ -1888,12 +1962,205 @@ enum SelfTest {
                             check(rows && wc.list.viewMode == .tiles && wc.window?.firstResponder === wc.list.tiles, "the list keeps the keyboard when a change on disk turns its rows into tiles")
                             for (key, value) in zip(keys, was) { if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) } }
                             wc.close()
-                            done()
+                            selectionLeavesDisk(root, then: done)
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Moving the selection doesn't wait for the disk (a network share can answer late). After the folder is listed, the file and the
+    /// folder in it swap names on the disk: the selection still says what the listing said.
+    private static func selectionLeavesDisk(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default, dir = root.appendingPathComponent("selection-disk")
+        let sub = dir.appendingPathComponent("folder"), file = dir.appendingPathComponent("file")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        fm.createFile(atPath: file.path, contents: Data())
+        try? fm.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: sub)
+        guard let folder = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false) else {
+            check(false, "the folder for the selection test is listed")
+            return done()
+        }
+        for u in [sub, file] { try? fm.removeItem(at: u) }
+        try? fm.createDirectory(at: file, withIntermediateDirectories: false)
+        fm.createFile(atPath: sub.path, contents: Data())
+        let list = FileListController() // without a window, so nothing else moves its selection
+        var said: [String: Bool] = [:]
+        for name in ["folder", "file", "link"] {
+            list.show(folder, at: dir, selecting: [name])
+            if let u = list.selectedURLs.first { said[u.lastPathComponent] = u.hasDirectoryPath }
+        }
+        check(said == ["folder": true, "file": false, "link": false], "the selection knows folders from files without asking the disk (got \(said))")
+        // the Trash answers are the same as before, for /private and ".." too
+        let trash = dir.appendingPathComponent("home/.Trash"), bin = trash.path
+        try? fm.createDirectory(at: trash.appendingPathComponent("in"), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dir.appendingPathComponent("home/.Trash2"), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: dir.appendingPathComponent("to-trash"), withDestinationURL: trash)
+        let other = bin.hasPrefix("/private/") ? String(bin.dropFirst(8)) : fm.fileExists(atPath: "/private" + bin) ? "/private" + bin : bin
+        let inside = [bin, bin + "/", bin + "/in", bin + "/./in", bin + "/../.Trash/in", other, other + "/in"]
+        let outside = [bin + "2", bin + "/..", bin + "/../.Trash2", dir.path, dir.path + "/to-trash", "/"]
+        let wrong = (inside + outside).filter { path in
+            let u = NSURL(fileURLWithPath: path, isDirectory: true) as URL
+            let p = u.standardizedFileURL.path, t = trash.standardizedFileURL.path
+            return TrashBin.contains(u, in: trash) != inside.contains(path) || (p == t || p.hasPrefix(t + "/")) != inside.contains(path)
+        }
+        check(wrong.isEmpty, "a folder in the Trash is told from its path, with /private and .. in it too (wrong for \(wrong))")
+        // standardizedFileURL asks the disk and keeps the /private of a folder that isn't there
+        check(TrashBin.contains(URL(fileURLWithPath: "/private/tmp/rf-not-there/.Trash/in", isDirectory: true), in: URL(fileURLWithPath: "/tmp/rf-not-there/.Trash", isDirectory: true)),
+              "telling the Trash doesn't ask the disk")
+        // ".." after a link in the Trash leads to where the link points, not back into the Trash
+        try? fm.createDirectory(at: dir.appendingPathComponent("away/in"), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: trash.appendingPathComponent("out"), withDestinationURL: dir.appendingPathComponent("away/in"))
+        let back = NSURL(fileURLWithPath: bin + "/out/..", isDirectory: true) as URL
+        check(!back.standardizedFileURL.path.hasPrefix(trash.standardizedFileURL.path) && !TrashBin.contains(back, in: trash),
+              "a path that goes up from a link in the Trash is followed to where the link leads")
+        // the check for files still in the cloud asks the disk, but not on the main thread
+        let urls = ["here", "cloud", "too"].map { dir.appendingPathComponent($0) }
+        let returned = OSAllocatedUnfairLock(initialState: false), over = OSAllocatedUnfairLock(initialState: false)
+        /// True the first time only: the answer and the time limit below both ask.
+        @Sendable func first() -> Bool { over.withLock { was in defer { was = true }; return !was } }
+        list.withoutOnlineOnly(urls, onlineOnly: { Thread.isMainThread || $0.hasSuffix("/cloud") }) { left in
+            guard first() else { return }
+            check(returned.withLock { $0 } && left == [urls[0], urls[2]],
+                  "Quick Look leaves out a file still in the cloud, without holding up the selection (got \(left.map(\.lastPathComponent)))")
+            Task {
+                await slowOnlineOnly(list, urls)
+                await quickLookFollows(root)
+                done()
+            }
+        }
+        returned.withLock { $0 = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            guard first() else { return }
+            check(false, "the check for files still in the cloud gave no answer within 5 seconds")
+            done()
+        }
+    }
+
+    /// A share that answers late, made up here: the check for files still in the cloud waits at its first file until it is let go.
+    private static func slowOnlineOnly(_ list: FileListController, _ urls: [URL]) async {
+        func until(_ ready: () -> Bool) async {
+            let deadline = Date().addingTimeInterval(5)
+            while !ready(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let asked = OSAllocatedUnfairLock(initialState: 0), stuck = OSAllocatedUnfairLock(initialState: false)
+        var late: [String] = []
+        /// Starts a check, waits until it is at its first file, does `then`, lets the check go on and waits until it is over.
+        func during(_ what: String, _ then: () async -> Void) async -> Int {
+            let letGo = DispatchSemaphore(value: 0)
+            asked.withLock { $0 = 0 }
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in
+                asked.withLock { $0 += 1 }
+                if letGo.wait(timeout: .now() + 5) == .timedOut { stuck.withLock { $0 = true } }
+                letGo.signal()
+                return true
+            }) { _ in late.append(what) }
+            await until { asked.withLock { $0 } == 1 }
+            await then()
+            letGo.signal()
+            await until { !list.onlineOnlyRunning }
+            return asked.withLock { $0 }
+        }
+        let second = FileListController()
+        var other = false, inTime = false, newest = false
+        let n = await during("moved on") {
+            second.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in other = true }
+            await until { other }
+            inTime = other
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in late.append("in between") }
+            list.withoutOnlineOnly(urls, onlineOnly: { _ in false }) { _ in newest = true }
+        }
+        await until { newest }
+        check(inTime, "a share that answers late in one list doesn't hold up Quick Look in another")
+        check(n == 1 && newest && late.isEmpty, "a check for files in the cloud stops when the selection moves on (asked about \(n) of \(urls.count) files, late: \(late))")
+        // Quick Look closed and opened again while a check is still running
+        guard let panel = QLPreviewPanel.shared() else { return check(false, "Quick Look has a panel") }
+        list.selectAllItems()
+        var wanted = 0
+        let opened = await during("opened") {
+            wanted = list.selectedURLs.count
+            list.beginQuickLook(panel)
+        }
+        let shown = list.numberOfPreviewItems(in: panel)
+        let closed = await during("closed") { list.endQuickLook(panel) }
+        if stuck.withLock({ $0 }) { check(false, "the made-up late share was not let go within 5 seconds") }
+        check(opened == 1 && closed == 1 && wanted > 0 && shown == wanted && late.isEmpty, "a late answer doesn't change a preview opened after it was asked (\(shown) of \(wanted) shown, late: \(late))")
+    }
+
+    /// What Quick Look has and which item it is at, as the selection moves. (The panel is real but not opened.)
+    private static func quickLookFollows(_ root: URL) async {
+        let fm = FileManager.default, dir = root.appendingPathComponent("quick-look-follows")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for n in ["a", "b", "c", "d"] { fm.createFile(atPath: dir.appendingPathComponent(n).path, contents: Data()) }
+        guard let panel = QLPreviewPanel.shared(), let folder = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false)
+        else { return check(false, "Quick Look has a panel and the folder for its test is listed") }
+        let list = FileListController(), other = FileListController()
+        func has(_ l: FileListController) -> [Int] { [l.numberOfPreviewItems(in: panel), panel.currentPreviewItemIndex] }
+        /// The panel before the disk has answered about the selected item, and after.
+        func move(to names: [String], inCloud: Bool = false) async -> [[Int]] {
+            list.show(folder, at: dir, selecting: names)
+            list.previewSelection(in: panel) { _ in inCloud }
+            let before = has(list)
+            await settled()
+            return [before, has(list)]
+        }
+        func settled() async {
+            let deadline = Date().addingTimeInterval(5)
+            while list.onlineOnlyRunning, Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        list.show(folder, at: dir, selecting: ["c"])
+        list.beginQuickLook(panel)
+        check(has(list) == [4, 2], "Quick Look opens at the selected one of all rows (got \(has(list)))")
+        let next = await move(to: ["d"])
+        check(next == [[4, 2], [4, 3]], "Quick Look moves to the next item once the disk has said it is not in the cloud (got \(next))")
+        _ = await move(to: ["b"])
+        let several = await move(to: ["b", "c"])
+        check(several.last == [2, 0], "Quick Look starts at the first of several selected items after it had every row (got \(several))")
+        _ = await move(to: ["d"])
+        let cloud = await move(to: ["b"], inCloud: true)
+        check(cloud.first == [4, 3] && cloud.last?.first == 0, "a file that went to the cloud after the folder was listed is not given to Quick Look (got \(cloud))")
+        // on a network share it moves at once
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        func moveOnShare(to names: [String]) -> [Int] {
+            list.show(folder, at: dir, selecting: names)
+            list.previewSelection(in: panel, onNetwork: true) { _ in asked.withLock { $0 += 1 }; return false }
+            return has(list)
+        }
+        let share = [moveOnShare(to: ["b"]), moveOnShare(to: ["d"]), moveOnShare(to: ["b", "c"]), moveOnShare(to: ["c"])]
+        let waits = list.onlineOnlyRunning
+        await settled()
+        check(share == [[4, 1], [4, 3], [2, 0], [4, 2]] && !waits && asked.withLock { $0 } == 0,
+              "Quick Look on a network share moves at once, without asking the disk (got \(share), asked \(asked.withLock { $0 }) times)")
+        // the panel's own Next, clicked twice while the disk has not answered about the first file yet
+        func clickNext() {
+            panel.currentPreviewItemIndex += 1
+            list.followPreview(panel)
+        }
+        func chosen() -> [String] { list.selectedURLs.map(\.lastPathComponent) }
+        _ = await move(to: ["a"])
+        let letGo = DispatchSemaphore(value: 0)
+        clickNext()
+        let first = chosen()
+        list.previewSelection(in: panel) { _ in _ = letGo.wait(timeout: .now() + 5); return false }
+        clickNext()
+        let second = chosen(), ahead = panel.currentPreviewItemIndex
+        letGo.signal()
+        await settled()
+        check(first == ["b"] && second == ["c"] && ahead == 2 && has(list) == [4, 2] && chosen() == ["c"],
+              "Quick Look stays where its own Next button took it when a late answer comes (selected \(first), \(second), then \(chosen()), at \(has(list)))")
+        // the list has one more row than the panel until the disk has answered
+        fm.createFile(atPath: dir.appendingPathComponent("aa").path, contents: Data())
+        guard let more = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: false, showHidden: false) else { return check(false, "the folder for the Quick Look test is listed again") }
+        list.show(more, at: dir, selecting: ["c"])
+        clickNext()
+        check(chosen() == ["d"] && list.selectedRows == [4], "the selection follows Quick Look to the same file when the list has new rows (got \(chosen()))")
+        _ = await move(to: ["d"])
+        list.endQuickLook(panel)
+        other.show(folder, at: dir, selecting: ["a", "b"])
+        other.beginQuickLook(panel)
+        check(has(other) == [2, 0], "Quick Look starts at the first item when another list with several selected takes it over (got \(has(other)))")
+        other.endQuickLook(panel)
     }
 
     /// 18. a picture replaced in place (Finder's Replace) shows its new thumbnail in Tiles
