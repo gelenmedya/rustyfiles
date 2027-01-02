@@ -187,6 +187,13 @@ pub fn watch_all_monitors(on: bool) {
 
 /// The system window (0: there is none), so that the host's thread can wake it.
 static SYSTEM_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+pub(super) fn wake_lid() -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let h = SYSTEM_WINDOW.load(Ordering::SeqCst);
+    h != 0 && unsafe { PostMessageW(Some(HWND(h as *mut _)), WM_LID, WPARAM(0), LPARAM(0)) }.is_ok()
+}
 /// Coalesces bursts of full-screen wake hints into at most one queued `WM_CHECK_FULLSCREEN`.
 static FS_CHECK_QUEUED: AtomicBool = AtomicBool::new(false);
 
@@ -354,6 +361,7 @@ fn other_bands_plan(held: &[String], want: &[(String, i32)], present: &[String])
     (go, come)
 }
 
+const WM_LID: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
 const WM_CHECK_FULLSCREEN: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
 const WM_RESERVE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 /// The message the system sends the toolbar's window about toolbars (`uCallbackMessage`).
@@ -409,6 +417,7 @@ struct Ctx {
     shell_hooked: bool,
     /// Whether `GUID_CONSOLE_DISPLAY_STATE` last reported the console display turned off (`0`).
     display_off: bool,
+    has_lid: bool,
     /// A display wake, system resume, or display topology change arrived and will emit [`SystemEvent::DisplayWake`] once `TIMER_DEBOUNCE` fires.
     wake_pending: bool,
     /// The band was not moved because a program was in full screen (see [`waits_for_fullscreen`]): done when it has left.
@@ -458,6 +467,7 @@ impl DockSystem {
                 others: Vec::new(),
                 shell_hooked: false,
                 display_off: false,
+                has_lid: false,
                 wake_pending: false,
                 band_deferred: false,
             });
@@ -1221,7 +1231,7 @@ unsafe extern "system" fn on_fullscreen_event(
 const DISPLAY_POWER_OFF: u32 = 0;
 const DISPLAY_POWER_ON: u32 = 1;
 
-/// Reads the `u32` display power state from a `GUID_CONSOLE_DISPLAY_STATE` notification payload. Pure.
+/// Reads the DWORD shared by the display and lid power notifications.
 fn display_power_state(data: &[u8]) -> Option<u32> {
     let bytes: [u8; 4] = data.get(..4)?.try_into().ok()?;
     Some(u32::from_le_bytes(bytes))
@@ -1245,7 +1255,7 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
-    use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_LIDSWITCH_STATE_CHANGE};
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
@@ -1280,6 +1290,8 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
             (&mut *raw).shell_hooked = true;
         }
         let display_power = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        (*raw).has_lid = super::lid::has_lid();
+        let lid = (*raw).has_lid.then(|| RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_LIDSWITCH_STATE_CHANGE, DEVICE_NOTIFY_WINDOW_HANDLE));
         SetTimer(Some(hwnd), TIMER_POLL, POLL_MS, None);
         SYSTEM_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         // Event-driven full-screen detection on this existing message loop (zero new threads, no `EVENT_OBJECT_LOCATIONCHANGE`
@@ -1295,8 +1307,15 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
             .map(|&(a, b)| SetWinEventHook(a, b, None, Some(on_fullscreen_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS))
             .collect();
         let _ = tx.send(Ok(hwnd.0 as isize));
+        super::lid::recover();
+        super::lid::apply_pending();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            // Applying a power plan can send window messages. Do it outside the window procedure.
+            if msg.hwnd == hwnd && msg.message == WM_LID {
+                super::lid::apply_pending();
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1308,13 +1327,17 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
         if let Ok(p) = display_power {
             let _ = UnregisterPowerSettingNotification(p);
         }
+        if let Some(Ok(p)) = lid {
+            let _ = UnregisterPowerSettingNotification(p);
+        }
+        super::lid::stop();
     }
 }
 
 unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::System::Power::POWERBROADCAST_SETTING;
-    use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_LIDSWITCH_STATE_CHANGE};
     use windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
         PBT_POWERSETTINGCHANGE, PostQuitMessage, SetTimer, SetWindowLongPtrW, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION,
@@ -1343,6 +1366,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             // (the band is given back: want None)
             SYSTEM_WINDOW.store(0, Ordering::SeqCst);
             FS_CHECK_QUEUED.store(false, Ordering::Release);
+            super::lid::stop(); // restore before waiting on Explorer to release the band
             if ctx.shell_hooked {
                 let _ = DeregisterShellHookWindow(hwnd);
             }
@@ -1479,7 +1503,9 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                     schedule_layout(ctx);
                 } else if wp.0 as u32 == PBT_POWERSETTINGCHANGE && lp.0 != 0 {
                     let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
-                    if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    if ctx.has_lid && s.PowerSetting == GUID_LIDSWITCH_STATE_CHANGE && s.DataLength == 4 {
+                        super::lid::changed(display_power_state(std::slice::from_raw_parts(s.Data.as_ptr(), 4)));
+                    } else if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                         let data = std::slice::from_raw_parts(s.Data.as_ptr(), s.DataLength as usize);
                         if display_power_state(data).is_some_and(|st| display_power_woke(&mut ctx.display_off, st)) {
                             ctx.wake_pending = true;
@@ -1557,6 +1583,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             }
             WM_ENDSESSION => {
                 if wp.0 != 0 {
+                    super::lid::stop();
                     // (written to the log so that a dock that ends with the session says why)
                     log::warn!("shell host exits: the session is ending");
                     ctx.band.apply(&mut RealBar::home(hwnd, DockEdge::Bottom), None, None);

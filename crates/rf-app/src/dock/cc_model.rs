@@ -6,6 +6,7 @@
 //! same run without touching the global one; every Turkish text used here has its English pair in `i18n_en` (a test checks that).
 
 use rf_ui::IconName as L;
+use rf_win::dock::lid::Status as Lid;
 use rf_win::sysstatus::audio::{AudioSnapshot, VolumeGlyph};
 use rf_win::sysstatus::bluetooth::{BluetoothSnapshot, Power};
 use rf_win::sysstatus::inuse::InUse;
@@ -621,6 +622,7 @@ pub enum Quick {
 pub struct QuickState {
     pub dark: bool,
     pub awake: bool,
+    pub lid: Lid,
     /// `None`: Windows tells no power mode here, and there is no such button.
     pub power: Option<PowerMode>,
     /// Windows' energy saver (battery saver before it) is on. It holds the power mode at best power efficiency: a mode asked for
@@ -686,6 +688,8 @@ impl Quick {
     pub fn icon(self, s: &QuickState) -> L {
         match self {
             Quick::Dark => L::Moon,
+            Quick::Awake if matches!(s.lid, Lid::Failed | Lid::RestoreFailed) => L::TriangleAlert,
+            Quick::Awake if s.lid == Lid::Armed => L::Laptop,
             Quick::Awake => L::Coffee,
             Quick::Power => match s.power {
                 _ if s.saver => L::Leaf,
@@ -705,7 +709,7 @@ impl Quick {
     pub fn lit(self, s: &QuickState) -> bool {
         match self {
             Quick::Dark => s.dark,
-            Quick::Awake => s.awake,
+            Quick::Awake => s.awake || matches!(s.lid, Lid::Armed | Lid::RestoreFailed),
             Quick::Power => s.saver || s.power.is_some_and(|m| m != PowerMode::Balanced),
             Quick::NightLight => s.night_light,
             Quick::Focus => s.focus,
@@ -717,6 +721,13 @@ impl Quick {
     /// What the button says under the pointer: its name, and for the power mode which one it is at.
     pub fn tip(self, s: &QuickState, w: Words) -> &'static str {
         match (self, s.power) {
+            (Quick::Awake, _) => match s.lid {
+                Lid::Unavailable => self.name(w),
+                Lid::Ready => (w.tr)("Uyanık tut. Kapağı bir kez uyutmadan kapatmak için sağ tıklayın veya Shift+F10'a basın."),
+                Lid::Armed => (w.tr)("Uyanık tut. Kapağı yeniden açınca eski ayara dönülür. Şimdi geri almak için tıklayın."),
+                Lid::Failed => (w.tr)("Uyanık tut. Kapak ayarı değiştirilemedi. Yeniden denemek için sağ tıklayın veya Shift+F10'a basın."),
+                Lid::RestoreFailed => (w.tr)("Uyanık tut. Kapak ayarı geri yüklenemedi. Yeniden denemek için tıklayın."),
+            },
             (Quick::Power, _) if s.saver => (w.tr)("Güç modu: enerji tasarrufu açık"),
             (Quick::Power, Some(PowerMode::Efficiency)) => (w.tr)("Güç modu: en iyi verimlilik"),
             (Quick::Power, Some(PowerMode::Performance)) => (w.tr)("Güç modu: en iyi performans"),
@@ -1809,6 +1820,29 @@ mod tests {
         assert_eq!(bottom_buttons(0, room).0, BOTTOM_H);
         let (many_size, many_gap) = bottom_buttons(40, room);
         assert!(many_size > 0.0 && 40.0 * many_size + 39.0 * many_gap <= room);
+    }
+
+    #[test]
+    fn keep_awake_only_offers_the_lid_action_when_available() {
+        let mut s = QuickState::default();
+        assert_eq!(Quick::Awake.tip(&s, EN), "Keep awake");
+        s.lid = Lid::Ready;
+        assert!(Quick::Awake.tip(&s, EN).contains("Shift+F10"));
+        assert!(!Quick::Awake.lit(&s));
+        s.lid = Lid::Armed;
+        assert!(Quick::Awake.lit(&s));
+        assert!(Quick::Awake.tip(&s, EN).contains("reopen"));
+        s.awake = true;
+        assert_eq!(Quick::Awake.icon(&s), L::Laptop);
+        s.lid = Lid::Ready;
+        assert_eq!(Quick::Awake.icon(&s), L::Coffee);
+        assert!(Quick::Awake.lit(&s));
+        s.lid = Lid::Failed;
+        assert_eq!(Quick::Awake.icon(&s), L::TriangleAlert);
+        assert!(Quick::Awake.tip(&s, EN).contains("Shift+F10"));
+        s.lid = Lid::RestoreFailed;
+        assert_eq!(Quick::Awake.icon(&s), L::TriangleAlert);
+        assert!(Quick::Awake.tip(&s, EN).contains("restore"));
     }
 
     #[test]

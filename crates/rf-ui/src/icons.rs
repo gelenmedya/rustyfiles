@@ -161,6 +161,7 @@ icons! {
     Info => "info",
     Keyboard => "keyboard",
     Languages => "languages",
+    Laptop => "laptop",
     Layers => "layers",
     LayoutGrid => "layout-grid",
     LayoutList => "layout-list",

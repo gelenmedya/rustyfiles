@@ -107,6 +107,7 @@ pub mod island;
 pub mod lang_hint;
 pub mod launch;
 pub mod layout;
+pub mod lid;
 pub mod linkicon;
 pub mod magnify;
 pub mod model;

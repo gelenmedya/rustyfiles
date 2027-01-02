@@ -66,6 +66,7 @@ use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::appvolume::{self, MixerApp, MixerDevice};
 use rf_win::dock::IconSource;
+use rf_win::dock::lid::{self, Status as Lid};
 use rf_win::dock::panel::{self as geo, CloseCause, PanelId};
 use rf_win::sysstatus::Subscription;
 use rf_win::sysstatus::audio;
@@ -185,6 +186,7 @@ enum Ev {
     Seen(InUse),
     /// Live Windows state for the quick buttons (dark mode, power mode, Night light, Do not disturb, Airplane mode).
     Toggles(toggles::SystemToggles),
+    Lid,
     Wifi(WifiSnapshot),
     Bluetooth(BluetoothSnapshot),
     Battery(BatterySnapshot),
@@ -198,6 +200,7 @@ struct Live {
     wifi: wifi::Wifi,
     bluetooth: bluetooth::Bluetooth,
     _toggles: Subscription,
+    _lid: Subscription,
     _battery: Option<Subscription>,
     brightness: brightness::Screens,
 }
@@ -537,6 +540,7 @@ impl CcView {
         QuickState {
             dark: self.dark,
             awake: toggles::is_awake(),
+            lid: lid::status(),
             power: self.power,
             saver: self.battery.is_some_and(|b| b.saver),
             night_light: self.night_light,
@@ -1061,6 +1065,8 @@ impl CcView {
         self.media_fresh = false;
         self.media_gone = None;
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Ev>();
+        let lid_tx = tx.clone();
+        let lid = lid::subscribe(move |_| { let _ = lid_tx.unbounded_send(Ev::Lid); });
         let t_mic = tx.clone();
         let mic = audio::subscribe_input(move |s| {
             let _ = t_mic.unbounded_send(Ev::Mic(s.clone()));
@@ -1090,7 +1096,7 @@ impl CcView {
         let brightness = brightness::open_all(external, move |list| {
             let _ = t_br.unbounded_send(Ev::Brightness(list.to_vec()));
         });
-        self.live = Some(Live { media, _mic: mic, wifi, bluetooth, _toggles: toggles_sub, _battery: battery, brightness });
+        self.live = Some(Live { media, _mic: mic, wifi, bluetooth, _toggles: toggles_sub, _lid: lid, _battery: battery, brightness });
         network::refresh();
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -1204,6 +1210,7 @@ impl CcView {
             Ev::Seen(using) => {
                 self.in_use = using;
             }
+            Ev::Lid => {} // quick_state reads the new value when the panel draws again
             Ev::Toggles(t) => {
                 self.dark = t.dark;
                 self.power = t.power;
@@ -1277,6 +1284,7 @@ impl CcView {
                 self.dark = !self.dark;
                 toggles::set_dark(self.dark);
             }
+            Quick::Awake if matches!(lid::status(), Lid::Armed | Lid::RestoreFailed) => lid::set(false),
             Quick::Awake => toggles::set_awake(!toggles::is_awake()),
             Quick::Power => {
                 // (energy saver holds the mode: its page, where it is turned off, instead of a mode Windows would put back at once)
@@ -2675,6 +2683,21 @@ impl CcView {
             let tip = q.tip(&state, words);
             left = left.child(
                 rf_ui::a11y::toggle_button(self.round_button(("cc-quick", q as usize), q.icon(&state), size, q.lit(&state), look, (Some(&stop), Some(tip))), tip, q.lit(&state))
+                    .when(q == Quick::Awake && state.lid != Lid::Unavailable, |d| {
+                        let arm = matches!(state.lid, Lid::Ready | Lid::Failed);
+                        d.on_aux_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                            if !matches!(ev, gpui::ClickEvent::Mouse(e) if e.up.button == MouseButton::Right) { return; }
+                            cx.stop_propagation();
+                            if this.shown && !this.closing { lid::set(arm); }
+                        }))
+                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                            let m = ev.keystroke.modifiers;
+                            if !m.control && !m.alt && !m.platform && (ev.keystroke.key == "menu" || (ev.keystroke.key == "f10" && m.shift)) {
+                                cx.stop_propagation();
+                                if this.shown && !this.closing && !ev.is_held { lid::set(arm); }
+                            }
+                        }))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.press_quick(q, cx))),
             );
         }
