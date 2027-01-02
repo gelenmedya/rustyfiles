@@ -40,6 +40,8 @@
 //! full-screen decision are pure and tested in `rf_win::dock` / `rf_win::weather`.
 
 pub mod actions;
+// the keyboard on the middle island's icons, from Tab on the desktop
+mod app_keys;
 mod app_menu;
 mod backdrop;
 mod band_backdrop;
@@ -215,6 +217,13 @@ pub fn open_app_number(n: usize, cx: &mut App) {
     if let Some(island) = host::middle_island_on(host::MonId::HOME, cx) {
         island.update(cx, |m, cx| m.open_app_number(n, cx));
     }
+}
+
+/// Tab on the desktop (issue 8043): the keyboard goes to the icons of the home dock, and back to `desktop`, the window it came from, when
+/// it leaves them. False: there is no Dock on the screen to go to, or it has no icons.
+pub fn focus_icons(desktop: isize, cx: &mut App) -> bool {
+    let home = host::MonId::HOME;
+    host::can_take_keyboard(home, cx) && host::middle_island_on(home, cx).is_some_and(|m| m.update(cx, |m, cx| m.take_keyboard(desktop, cx)))
 }
 
 /// Moves the keyboard into the right island's tray strip (the arrows walk its icons, Enter and Shift+F10 click them, Escape leaves).

@@ -275,7 +275,7 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
         return;
     }
     // Capture what had foreground before closing any open dock panel so Escape returns to the user's window.
-    let front = rf_win::dock::foreground_root();
+    let front = super::middle::front_to_go_back_to(cx);
     let previous_candidate = if super::panel::is_panel_window(front, cx) {
         super::panel::previous_window(cx).unwrap_or(0)
     } else if host::is_island_window(front, cx) {

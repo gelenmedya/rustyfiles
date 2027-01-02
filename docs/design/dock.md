@@ -162,6 +162,11 @@ edge (`dock::system::take_edge`), the dock's own toolbar registration is given b
 less the band, or the whole monitor with `dock_reserve` off): docs/design/taskbar-hide.md.
 They hide while a full-screen application (a game, a video) is in front on the primary monitor and come back when it leaves.
 
+Tab on the desktop brings the keyboard to the middle island of the primary monitor's dock (`app_keys.rs`, issue 8043). The island takes the
+foreground, a ring marks an icon, the arrows, Home and End move it, Enter or Space clicks it, and Esc or Tab gives the keyboard back to the
+desktop. The side islands and the icons' menus cannot be reached this way yet. A window of another process that gives
+the keyboard back to the island when it closes, such as HyperSearch on the Windows key, finds no ring there: the desktop gets it then.
+
 Each window is BIGGER than its glass (`layout::placements`): 4 px of transparent margin on every side (where the screen ends the
 margin stops there) for the glass's anti aliased edge and the pixel the window region keeps beyond it; the middle window has 12 px of
 headroom above its glass for the icons growing out of it (a grown icon reaches 8 px over the glass's top edge) and keeps 40 px more on

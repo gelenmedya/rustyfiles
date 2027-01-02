@@ -3,7 +3,8 @@
 //!
 //! KEYS. The view has the file list's key context, so the file list's own actions arrive here (the arrows, Home / End, Enter, F2,
 //! Delete, Ctrl+A / C / X / V / Z / Y, Shift+F10 and the menu key, F5, Alt+Enter, Escape), and so do the user's own bindings from
-//! `settings.toml`. Shift+Left / Right are the desktop's own (`super::ExtendLeft`).
+//! `settings.toml`. Shift+Left / Right are the desktop's own (`super::ExtendLeft`). Tab, the file list's way to the next pane, goes to
+//! the Dock's icons.
 //!
 //! DRAGS. A press on an icon followed by a movement of a few pixels drags the selected icons. Inside the window that is our own
 //! gesture (the icons follow the pointer, the cell they would land in is outlined, a folder, program or the Recycle Bin under the
@@ -107,6 +108,8 @@ impl DesktopView {
             .on_action(cx.listener(|this, _: &IconsSmall, _, cx| this.set_icon_size(rf_core::desktop::grid::IconSize::Small, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.step_icon_size(true, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.step_icon_size(false, cx)))
+            .on_action(cx.listener(|this, _: &FocusNextPane, _, cx| this.keyboard_to_dock(cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevPane, _, cx| this.keyboard_to_dock(cx)))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                 // (a menu opened from the keyboard has no pointer position: an older right click's point is not its "here")
                 this.menu_at.clear();
@@ -117,6 +120,17 @@ impl DesktopView {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
+    }
+
+    /// Tab and Shift+Tab: the keyboard goes to the Dock, as it goes from Explorer's desktop to the taskbar (issue 8043). Both go to the
+    /// same place while the icons are the only part of the Dock that takes the keyboard.
+    fn keyboard_to_dock(&mut self, cx: &mut Context<Self>) {
+        let busy = self.renaming.is_some() || self.press.is_some() || self.band.is_some() || self.drag.is_some();
+        // (the preview window is no desktop: `cover` is `None` there)
+        let went = !busy && self.cover.filter(|h| *h != 0).is_some_and(|hwnd| crate::dock::focus_icons(hwnd, cx));
+        if !went {
+            cx.propagate();
+        }
     }
 
     fn key_move(&mut self, dir: Dir, extend: bool, cx: &mut Context<Self>) {
@@ -891,5 +905,17 @@ mod alt_f4_tests {
     fn explorer_shows_windows_box_and_without_it_our_power_menu() {
         assert_eq!(shutdown_route(true), ShutdownRoute::WindowsBox);
         assert_eq!(shutdown_route(false), ShutdownRoute::StartPower);
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    /// Tab reached the desktop as the file list's two pane actions, and nothing here answered them (issue 8043).
+    #[test]
+    fn tab_and_shift_tab_on_the_desktop_go_to_the_dock() {
+        let code = include_str!("input.rs").split("#[cfg(test)]").next().unwrap();
+        for action in ["FocusNextPane", "FocusPrevPane"] {
+            assert!(code.contains(&format!("_: &{action}, _, cx| this.keyboard_to_dock(cx)")), "the desktop answers {action}");
+        }
     }
 }

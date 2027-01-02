@@ -764,7 +764,7 @@ fn open_panel(id: PanelId, cx: &mut App) {
             put_away_now(o, cx);
         }
     }
-    let front = rf_win::dock::foreground_root();
+    let front = super::middle::front_to_go_back_to(cx);
     let front_is_island = host::is_island_window(front, cx);
     let serial = {
         let p = cx.global_mut::<PanelHost>();
