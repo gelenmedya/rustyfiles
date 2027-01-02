@@ -306,6 +306,23 @@ pub fn is_menu_like(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(h).as_bool() && menu_like_styles(GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32) }
 }
 
+/// Whether extended window styles include `WS_EX_TOPMOST`.
+pub fn is_topmost_ex_style(ex_style: u32) -> bool {
+    const WS_EX_TOPMOST: u32 = 0x0000_0008;
+    (ex_style & WS_EX_TOPMOST) != 0
+}
+
+/// Whether `hwnd` has `WS_EX_TOPMOST` (a visible flyout without it cannot appear above our topmost overflow panel).
+pub fn is_topmost(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, IsWindow};
+    if hwnd == 0 {
+        return false;
+    }
+    let h = windows::Win32::Foundation::HWND(hwnd as *mut _);
+    // SAFETY: plain read of a window's extended style; a handle that is gone gives false.
+    unsafe { IsWindow(Some(h)).as_bool() && is_topmost_ex_style(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32) }
+}
+
 /// Whether `hwnd` may be a menu a program opened for a LEFT click on its tray icon: a window with a menu's styles
 /// ([`menu_like_styles`]), or one with no title text that asks for no taskbar button, VISIBLE OR NOT YET.
 ///
@@ -980,5 +997,12 @@ mod tests {
         prepare_panel_window(0);
         hide(0);
         give_back(0);
+    }
+
+    #[test]
+    fn topmost_style_bit_is_detected() {
+        assert!(is_topmost_ex_style(0x0000_0088));
+        assert!(!is_topmost_ex_style(0x0000_0080));
+        assert!(!is_topmost_ex_style(0));
     }
 }
