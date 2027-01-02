@@ -108,6 +108,24 @@ Give users a way to reach your settings and tell them where it is in `usage`. Th
 
 At rest, stop drawing hidden windows and suspend unused timers. Reuse a watcher across windows where appropriate. Release subscriptions, threads, handles and textures with their owner. For a resident program run the [required leak check](contributing/performance-and-memory.md#required-leak-check) on its own PID, including repeated Open, close and return to the tray. Check idle CPU and GPU use after rest.
 
+## Keep the Dock up beside your panel
+
+With auto-hide on, the Dock slides away when the pointer leaves it, also while your add-on's panel is open beside it. To keep it up, set the window property `rustyfiles.KeepDock` on the panel's top-level window. Any non-null value works.
+
+```rust
+// windows crate, features Win32_Foundation and Win32_UI_WindowsAndMessaging
+// if this fails, the Dock hides as usual
+let _ = unsafe { SetPropW(panel, w!("rustyfiles.KeepDock"), Some(HANDLE(1 as _))) };
+// no longer wanted
+let _ = unsafe { RemovePropW(panel, w!("rustyfiles.KeepDock")) };
+```
+
+This is opt-in per window: only a window that carries the property counts, and only while it is visible, so normal windows still let the Dock hide. While the panel is open, the Dock on its monitor stays up, or comes back if it was hidden. The middle of the panel decides which monitor that is.
+
+- You can set the property once and leave it on. A hidden or minimised panel doesn't count, nor does one on another virtual desktop. Windows removes the property with the window, also when your add-on crashes.
+- The Dock looks only at the window in front and remembers the last marked one. A panel counts once it has been in front, and keeps counting when another window comes in front of it. A panel that never takes the focus never counts. With two marked panels open, only the one that was in front last counts: when you hide it, the Dock hides too, until the other panel comes in front.
+- The Dock still hides while a full-screen program is in front on that monitor. A smaller panel opened over that program brings the Dock up while the panel is in front. A borderless panel that covers its whole monitor counts as a full-screen program itself, so the Dock hides for it even with the property.
+
 ## Updates and removal
 
 For an update, publish a new tag and raise the entry's version. Replace each changed URL, byte count and hash together. Test an upgrade from the previous listed build. Check that settings survive, old processes let go of files and the next launch runs the new code.

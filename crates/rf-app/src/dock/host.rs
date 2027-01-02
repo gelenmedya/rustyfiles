@@ -2955,8 +2955,8 @@ fn sync_autohide(cx: &mut App) {
 
 /// What auto-hide does with one dock: `Some(true)` puts it away, `Some(false)` brings it up, `None` leaves it as it is. `at_edge`: the
 /// pointer touches its monitor's bottom edge; `near`: the pointer is over the dock's band; `kept`: a panel, the app menu or a preview of
-/// this dock is open, or HyperSearch on its monitor (`Settings::dock_autohide_search`); `covered`: a window lies where the dock
-/// stands (always true unless the dock hides only for windows, `Settings::dock_autohide_windows`: then it stays up while nothing covers
+/// this dock is open, or on its monitor HyperSearch (`Settings::dock_autohide_search`) or an add-on's marked panel; `covered`: a
+/// window lies where the dock stands (always true unless the dock hides only for windows, `Settings::dock_autohide_windows`: then it stays up while nothing covers
 /// it and comes back when the last window there goes); `away_since`: since when the pointer has been away from it.
 fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covered: bool, away_since: Instant, now: Instant, after: Duration) -> Option<bool> {
     if tucked {
@@ -3287,6 +3287,8 @@ fn autohide_step(cx: &mut App) -> bool {
     // (looked for only while the setting is on: issue 5321)
     let with_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_search);
     let search = if with_search { rf_win::dock::searchmark::open_at() } else { None };
+    // (no setting: only an add-on that marks its panel asks for this, discussion 8965)
+    let addon_panel = rf_win::dock::searchmark::addon_panel_at();
     let after = cx.try_global::<Settings>().map_or(AUTOHIDE_AFTER, |s| Duration::from_millis(u64::from(s.dock_autohide_delay) * 100));
     let reveal_after = Duration::from_millis(cx.try_global::<Settings>().map_or(0, |s| s.dock_reveal_delay as u64 * 10));
     let edge = host.prefs.position;
@@ -3305,9 +3307,9 @@ fn autohide_step(cx: &mut App) -> bool {
             // Only the glass counts, not the whole placement window: the halo margin around the glass
             // is transparent and lets the pointer through, so a window merely touching it must not hide the dock.
             // A dock without geometry counts as not covered: it must not tuck itself, let alone all docks.)
-            // (only the dock of the monitor the search is on comes up with it)
-            let searching = search.is_some_and(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
-            let kept = (busy && d.id == active) || wanting || searching;
+            // (only the dock of the monitor the search or the add-on's panel is on comes up with it)
+            let beside = [search, addon_panel].into_iter().flatten().any(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
+            let kept = (busy && d.id == active) || wanting || beside;
             let band = band_thickness_for(unit, side_unit, edge.is_vertical(), false);
             let near = over_band(layout::edge_axes(rect, edge), (px, py), band);
             cover_areas.push(match &d.geo {
