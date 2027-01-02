@@ -19,10 +19,10 @@
 use std::time::{Duration, Instant};
 
 /// The most backdrops a second a window that is seen but not in front is given. The capture is frosted by about 10 px and nothing in
-/// front is looking at it. 20 is the upper end of what the design asked for (15 to 20): the cost is in proportion to the rate, and at
-/// 20 a moving backdrop behind a 900 x 560 window cost about 2 % of a core against 17 % (numbers in `docs/design/dock.md`, "Glass that
-/// is not in front"); how it looks at 20 against 15 was not judged on a screen.
-pub(super) const BEHIND_FPS: f64 = 20.0;
+/// front is looking at it. This was 20, which still woke the capture service and copied a full monitor texture 20 times a second behind
+/// an idle dock (#8499); 10 (100 ms) cuts that work in half while matching `BEHIND_QUIET_WAIT_MS` and `crossproc::SCAN_EVERY`.
+/// Override with `RUSTYFILES_GLASS_BG_FPS`.
+pub(super) const BEHIND_FPS: f64 = 10.0;
 
 /// A window stays [`Care::Front`] this long after it stopped being the foreground window or under the pointer: a click that moves the
 /// focus from one window to the next, or a pointer that crosses the edge and returns, does not make the frost step down and up again.
@@ -382,14 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn the_slow_pace_is_twenty_frames_a_second_and_never_faster_than_the_normal_one() {
+    fn the_slow_pace_is_ten_frames_a_second_and_never_faster_than_the_normal_one() {
         let normal_60 = 166_666; // 16.7 ms
         assert_eq!(interval_ticks(normal_60, Pace::Full, BEHIND_FPS), normal_60);
-        assert_eq!(interval_ticks(normal_60, Pace::Slow, BEHIND_FPS), 500_000, "50 ms");
-        // on battery the normal rate is 30 a second (33 ms): the slow one is still 20
-        assert_eq!(interval_ticks(333_333, Pace::Slow, BEHIND_FPS), 500_000);
-        // a display or a setting that already gives less than 20 keeps it
-        assert_eq!(interval_ticks(1_000_000, Pace::Slow, BEHIND_FPS), 1_000_000);
+        assert_eq!(interval_ticks(normal_60, Pace::Slow, BEHIND_FPS), 1_000_000, "100 ms");
+        // on battery the normal rate is 30 a second (33 ms): the slow one is still 10
+        assert_eq!(interval_ticks(333_333, Pace::Slow, BEHIND_FPS), 1_000_000);
+        // a display or a setting that already gives less than 10 keeps it
+        assert_eq!(interval_ticks(1_500_000, Pace::Slow, BEHIND_FPS), 1_500_000);
         // 0 or nonsense: the old behaviour
         assert_eq!(interval_ticks(normal_60, Pace::Slow, 0.0), normal_60);
         assert_eq!(interval_ticks(normal_60, Pace::Slow, f64::NAN), normal_60);
@@ -408,8 +408,8 @@ mod tests {
         // nothing taken yet, or no gap: take at once
         assert_eq!(gap_left(None, gap, t0), None);
         assert_eq!(gap_left(Some(t0), Duration::ZERO, t0), None);
-        // 10 ms after a take 40 ms are left; after the gap, none
-        assert_eq!(gap_left(Some(t0), gap, t0 + Duration::from_millis(10)), Some(Duration::from_millis(40)));
+        // 10 ms after a take 90 ms are left; after the gap, none
+        assert_eq!(gap_left(Some(t0), gap, t0 + Duration::from_millis(10)), Some(Duration::from_millis(90)));
         assert_eq!(gap_left(Some(t0), gap, t0 + gap), None);
         assert_eq!(gap_left(Some(t0), gap, t0 + gap * 3), None);
         // a clock that went back is not a reason to wait for ever
@@ -432,7 +432,7 @@ mod tests {
         // a window with a zero gap (no rule: RUSTYFILES_GLASS_BG_FPS=0) is never held back
         assert!(draw_due(Care::Behind, true, Some(Duration::ZERO), Duration::ZERO));
         // how long it waits
-        assert_eq!(draw_wait(Care::Behind, true, Some(ms(10)), gap), Some(ms(40)));
+        assert_eq!(draw_wait(Care::Behind, true, Some(ms(10)), gap), Some(ms(90)));
         assert_eq!(draw_wait(Care::Behind, true, Some(gap * 2), gap), None);
         assert_eq!(draw_wait(Care::Front, true, Some(ms(10)), gap), None);
     }

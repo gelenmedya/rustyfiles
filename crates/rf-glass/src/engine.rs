@@ -3613,7 +3613,7 @@ mod tests {
         assert_eq!(e.wins[&1].idle_since, None, "seen again: the clock starts over");
     }
 
-    /// A window that is not in front draws at most 20 times a second even when the capture is fast (another window of its monitor is in
+    /// A window that is not in front draws at most `rest::BEHIND_FPS` times a second even when the capture is fast (another window of its monitor is in
     /// front): it is held back until the gap is over and the loop never sleeps past that moment. A window in front is never held.
     #[test]
     fn a_window_behind_another_is_held_to_its_own_rate_and_the_loop_wakes_for_it() {
@@ -3626,10 +3626,10 @@ mod tests {
         behind.last_draw = Some(Instant::now());
         e.wins.insert(1, behind);
         let held = e.draw_wait().expect("a window that drew a moment ago waits");
-        assert!(held <= Duration::from_millis(50) && held > Duration::ZERO, "{held:?}");
-        assert!(e.frame_wait_ms() <= 50, "the turn does not wait past the moment the window may draw: {}", e.frame_wait_ms());
+        assert!(held <= Duration::from_millis(100) && held > Duration::ZERO, "{held:?}");
+        assert!(e.frame_wait_ms() <= 100, "the turn does not wait past the moment the window may draw: {}", e.frame_wait_ms());
         // the gap is over: its turn
-        e.wins.get_mut(&1).unwrap().last_draw = Some(Instant::now() - Duration::from_millis(60));
+        e.wins.get_mut(&1).unwrap().last_draw = Some(Instant::now() - Duration::from_millis(110));
         assert_eq!(e.draw_wait(), None);
         // in front: never held
         let w = e.wins.get_mut(&1).unwrap();
