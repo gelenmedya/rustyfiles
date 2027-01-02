@@ -11109,6 +11109,21 @@ impl Workspace {
         // under the bookmarks bar its line is the bar's top edge (two lines made the top a pixel thicker)
         let bookmarks_above = pane.map_or_else(|| self.has_bookmarks_bar(cx), |right| self.line_over_pane_toolbar(right, cx));
 
+        let disk_map = (self.picker.is_none() && bars.read(cx).can_show_disk_map(cx)).then(|| {
+            let open = bars.read(cx).disk_map_open();
+            let label = crate::i18n::t("Disk kullanımını göster");
+            rf_ui::a11y::toggle_button(h_flex().id("cb-disk-map"), label, open)
+                .h(px(theme::command_button_px()))
+                .px_2()
+                .flex_shrink_0()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .when(open, |d| d.bg(p.pressed).text_color(p.accent))
+                .hover(|s| s.bg(p.hover))
+                .tooltip(|_, cx| crate::preview::clear_of_preview(rf_ui::tooltip::text(crate::i18n::t("Disk kullanımını göster"), cx), cx))
+                .child(Icon::new(L::ChartPie).size(px(16.)))
+                .on_click(cx.listener(|this, _, _, cx| this.with_tab(cx, |v, cx| v.toggle_disk_map(cx))))
+        });
         // Settings -> Folder sizes: a button beside the others that measures every folder listed. None while sizes are measured
         // by themselves, or outside a folder.
         let measure_all = {
@@ -11152,6 +11167,7 @@ impl Workspace {
             })
             // the left group, in the order the user put it (Settings > Appearance > Toolbar buttons; issues 373, 248), with their lines
             .children(left_group)
+            .children(disk_map)
             .children(measure_all)
             .children((!inline_commands.is_empty() || !menu_commands.is_empty()).then(sep))
             .when(!inline_commands.is_empty(), |d| {

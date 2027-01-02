@@ -1344,6 +1344,35 @@ pub enum DialogPlacement {
     Last,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MapColor {
+    #[default]
+    Folder,
+    Type,
+    Size,
+    Modified,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskMapPrefs {
+    pub height: f32,
+    pub allocated: bool,
+    pub depth: u8,
+    pub color: MapColor,
+    pub names: bool,
+    pub sizes: bool,
+    pub percent: bool,
+    pub minimum_mb: u32,
+}
+
+impl Default for DiskMapPrefs {
+    fn default() -> Self {
+        Self { height: 312., allocated: false, depth: 3, color: MapColor::Folder,
+            names: true, sizes: true, percent: true, minimum_mb: 0 }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -2240,6 +2269,7 @@ pub struct Settings {
     pub home_as_this_pc: bool,
     /// The disk usage page's list, as wide as its divider was last dragged.
     pub disk_list_width: f32,
+    pub disk_map: DiskMapPrefs,
     /// A button on the command bar that measures every folder listed (not shown while `calculate_folder_sizes` is on).
     pub folder_sizes_button: bool,
     /// The preview pane measures a selected folder's size only when its "Calculate size" button is pressed (off: at once). Discussion
@@ -3588,6 +3618,7 @@ impl Default for Settings {
             search_as_you_type: false,
             home_as_this_pc: false,
             disk_list_width: 430.,
+            disk_map: DiskMapPrefs::default(),
             folder_sizes_button: false,
             preview_folder_size_on_request: false,
             preview_compare: false,
