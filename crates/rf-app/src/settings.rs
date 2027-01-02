@@ -1688,13 +1688,17 @@ mod dock_tests {
         assert!(!Settings::default().dock_hyperisland);
         assert!(!Settings::default().dock_hyperisland_lock_keys);
         assert!(!Settings::default().dock_hyperisland_hide_music_fullscreen);
+        assert_eq!(Settings::default().dock_hyperisland_duration_ms, 0);
+        assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_hyperisland_duration_ms, 0, "a file from before it: default");
         assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_hyperisland_hide_music_fullscreen, "a file from before it: off");
-        let on = Settings { dock_hyperisland: true, dock_hyperisland_hide_music_fullscreen: true, ..Default::default() };
+        let on = Settings { dock_hyperisland: true, dock_hyperisland_hide_music_fullscreen: true, dock_hyperisland_duration_ms: 5000, ..Default::default() };
         let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.dock_hyperisland, "on survives a save and a load");
         assert!(back.dock_hyperisland_hide_music_fullscreen, "hide music in full screen survives a save and a load");
+        assert_eq!(back.dock_hyperisland_duration_ms, 5000, "duration survives a save and a load");
         assert!(!Settings::parse_lenient("dock_hyperisland = 3\n").unwrap().dock_hyperisland, "a wrong value falls back to off");
         assert!(!Settings::parse_lenient("dock_hyperisland_hide_music_fullscreen = 3\n").unwrap().dock_hyperisland_hide_music_fullscreen, "a wrong value falls back to off");
+        assert_eq!(Settings::parse_lenient("dock_hyperisland_duration_ms = \"bad\"\n").unwrap().dock_hyperisland_duration_ms, 0, "a wrong value falls back to default");
     }
 
     #[test]

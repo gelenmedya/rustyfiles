@@ -2906,6 +2906,8 @@ pub struct Settings {
     pub dock_hyperisland_lock_keys: bool,
     /// Do not pop up HyperIsland for song changes while a full-screen program is on that monitor, borderless included (off; issue 4747).
     pub dock_hyperisland_hide_music_fullscreen: bool,
+    /// How long HyperIsland alerts stay on screen, in ms (`0`: each alert's default 1.5 s–4 s; non-zero overrides, clamped to 500..=15_000; discussion 7706).
+    pub dock_hyperisland_duration_ms: u16,
     /// Native thumbnail actions and Windows media controls in dock previews.
     #[serde(default)]
     pub dock_preview_controls: bool,
@@ -3842,6 +3844,7 @@ impl Default for Settings {
             dock_hyperisland: false,
             dock_hyperisland_lock_keys: false,
             dock_hyperisland_hide_music_fullscreen: false,
+            dock_hyperisland_duration_ms: 0,
             dock_preview_controls: false,
             dock_preview_middle_close: false,
             dock_click_next_window: false,

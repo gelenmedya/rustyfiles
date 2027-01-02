@@ -116,6 +116,10 @@ pub(crate) fn on_settings(cx: &mut App) {
         }
         (mode, None) => start(mode, cx),
     }
+    let ms = if want == Mode::Full { cx.try_global::<crate::settings::Settings>().map_or(0, |s| s.dock_hyperisland_duration_ms) } else { 0 };
+    if let Some(h) = hyper_mut(cx) {
+        h.model.set_duration_ms(ms);
+    }
 }
 
 /// The window's size, logical px: the widest capsule (with its circle) and the tallest expanded form, so that it never resizes while
@@ -138,11 +142,15 @@ fn start(mode: Mode, cx: &mut App) {
     };
     let hwnd = window.read_with(cx, |v, _| v.hwnd()).unwrap_or(0);
     let none = Rect::new(0, 0, 0, 0);
+    let mut model = Island::new();
+    if mode == Mode::Full && let Some(s) = cx.try_global::<crate::settings::Settings>() {
+        model.set_duration_ms(s.dock_hyperisland_duration_ms);
+    }
     cx.set_global(Hyper {
         mode,
         window,
         hwnd,
-        model: Island::new(),
+        model,
         notice_id: 0,
         shown: false,
         closing: false,

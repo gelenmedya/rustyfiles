@@ -127,6 +127,16 @@ pub fn duration_ms(kind: Kind) -> u64 {
     }
 }
 
+/// Resolves how long an alert stays on screen: `0` keeps the alert's own default (`base_ms`), while any non-zero
+/// value overrides it with that exact duration in milliseconds (clamped to `500..=15_000`; discussion 7706). Pure.
+pub fn effective_duration_ms(base_ms: u64, custom_ms: u16) -> u64 {
+    if custom_ms == 0 {
+        base_ms
+    } else {
+        u64::from(custom_ms).clamp(500, 15_000)
+    }
+}
+
 /// What is on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -156,6 +166,8 @@ pub struct Island {
     closed: bool,
     /// How many double clicks have brought the next activity round since the last news: after the last one comes "closed".
     turns: usize,
+    /// Custom alert display duration in ms (`0` = per-alert shipped defaults; non-zero clamped to `500..=15_000`).
+    duration_ms: u16,
 }
 
 impl Island {
@@ -163,12 +175,27 @@ impl Island {
         Island::default()
     }
 
+    /// Sets how long new alerts stay on screen in ms (`0` keeps each alert's own default; non-zero clamped to `500..=15_000`; discussion 7706).
+    pub fn set_duration_ms(&mut self, ms: u16) {
+        self.duration_ms = if ms == 0 { 0 } else { ms.clamp(500, 15_000) };
+    }
+
+    fn lifetime_ms(&self, a: &Activity) -> u64 {
+        let ms = effective_duration_ms(a.lifetime(), self.duration_ms);
+        // Running transfers refresh roughly once a second from the Status Center; keep a 1.5 s floor so a 1 s setting never flickers mid-copy.
+        if matches!(a, Activity::Transfer { state: TransferState::Running, .. }) {
+            ms.max(1500)
+        } else {
+            ms
+        }
+    }
+
     /// `a` happened at `now_ms`: it takes the compact place (replacing one of its kind) and its time starts again.
     pub fn push(&mut self, a: Activity, now_ms: u64) {
         self.hover_notice(false, now_ms);
         let kind = a.kind();
         self.live.retain(|(x, _)| x.kind() != kind);
-        let until = now_ms + a.lifetime();
+        let until = now_ms + self.lifetime_ms(&a);
         self.live.insert(0, (a, until));
         self.closed = false;
         self.turns = 0;
@@ -178,7 +205,7 @@ impl Island {
     /// to the front or opening an island the user closed; an activity of a kind not there yet is news, as [`Island::push`].
     pub fn update(&mut self, a: Activity, now_ms: u64) {
         let kind = a.kind();
-        let until = now_ms + a.lifetime();
+        let until = now_ms + self.lifetime_ms(&a);
         match self.live.iter_mut().find(|(x, _)| x.kind() == kind) {
             Some(slot) => *slot = (a, until),
             None => self.push(a, now_ms),
@@ -214,12 +241,13 @@ impl Island {
         if over == self.notice_hovered || self.closed {
             return;
         }
+        let custom = self.duration_ms;
         if let Some((Activity::AddOn(n), until)) = self.live.first_mut() && n.v == 2 {
             self.notice_hovered = over;
             if over {
                 self.hover_since = now_ms;
             } else {
-                *until = now_ms + n.ms;
+                *until = now_ms + effective_duration_ms(n.ms, custom);
             }
         }
     }
@@ -297,7 +325,8 @@ impl Island {
             self.live.rotate_left(1);
             self.turns += 1;
         }
-        self.live[0].1 = self.live[0].1.max(now_ms + self.live[0].0.lifetime());
+        let ms = self.lifetime_ms(&self.live[0].0);
+        self.live[0].1 = self.live[0].1.max(now_ms + ms);
     }
 
     /// The user's click: the compact activity opens and nothing times out until [`Island::collapse`].
@@ -313,8 +342,11 @@ impl Island {
             return;
         }
         self.expanded = false;
+        let custom = self.duration_ms;
         for (a, until) in &mut self.live {
-            *until = now_ms + a.lifetime();
+            let ms = effective_duration_ms(a.lifetime(), custom);
+            let ms = if matches!(a, Activity::Transfer { state: TransferState::Running, .. }) { ms.max(1500) } else { ms };
+            *until = now_ms + ms;
         }
     }
 
@@ -730,5 +762,37 @@ mod tests {
         ] {
             assert!(!suppress_in_fullscreen(kind, true, true), "{kind:?} still shows in full screen");
         }
+    }
+
+    #[test]
+    fn alert_duration_uses_default_or_custom_milliseconds() {
+        assert_eq!(effective_duration_ms(1500, 0), 1500, "0 keeps the alert's own default");
+        assert_eq!(effective_duration_ms(3000, 0), 3000, "0 keeps the alert's own default");
+        assert_eq!(effective_duration_ms(3000, 1000), 1000);
+        assert_eq!(effective_duration_ms(1500, 1500), 1500);
+        assert_eq!(effective_duration_ms(1500, 5000), 5000);
+        assert_eq!(effective_duration_ms(3000, 10_000), 10_000);
+        assert_eq!(effective_duration_ms(3000, 100), 500, "non-zero below 500 ms clamps to 500 ms");
+        assert_eq!(effective_duration_ms(3000, 60_000), 15_000, "above 15 s clamps to 15 s");
+
+        let mut i = Island::new();
+        i.set_duration_ms(1000);
+        i.push(Activity::Volume { level: 0.5, muted: false }, 0);
+        assert!(!i.tick(999));
+        assert!(i.tick(1000), "custom 1 s ends at 1000 ms");
+
+        i.push(Activity::Transfer { title: "Copy".into(), fraction: Some(0.5), state: TransferState::Running }, 1000);
+        assert!(!i.tick(2499), "running transfer keeps a 1.5 s floor so 1 s does not flicker between ticks");
+        assert!(i.tick(2500));
+
+        i.set_duration_ms(5000);
+        i.push(Activity::Music { title: "Song".into(), artist: "Band".into(), app: "Spotify".into(), playing: true }, 3000);
+        assert!(!i.tick(7999));
+        assert!(i.tick(8000), "custom 5 s ends after 5000 ms");
+
+        i.set_duration_ms(0);
+        i.push(Activity::Volume { level: 0.5, muted: false }, 9000);
+        assert!(!i.tick(10_499));
+        assert!(i.tick(10_500), "back to default: volume is 1.5 s again");
     }
 }
