@@ -17,6 +17,15 @@ pub fn set_alpha(hwnd: isize, alpha: u8) {
     }
 }
 
+/// Moves the window's top left corner to `x`, `y` on the screen, keeping its size and its place in the order of windows. Does not wait
+/// for the window's own thread.
+pub fn move_to(hwnd: isize, x: i32, y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+    unsafe {
+        let _ = SetWindowPos(HWND(hwnd as *mut _), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
 /// The window is on the screen (shown, whatever its opacity).
 pub fn is_visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(HWND(hwnd as *mut _)).as_bool() }

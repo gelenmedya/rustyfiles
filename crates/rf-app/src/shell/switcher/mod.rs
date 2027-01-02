@@ -21,6 +21,7 @@
 //! the window that was in front before its place back.
 
 pub mod keys;
+mod fade;
 mod plate;
 mod view;
 
@@ -245,6 +246,21 @@ pub fn close(how: Closing, cx: &mut App) {
     // from here on the switcher counts as closed: a second close, a key or a click does nothing
     cx.remove_global::<Active>();
     cx.spawn(async move |cx| {
+        let fade = cx.update(|cx| {
+            active
+                .update(cx, |v, window, cx| {
+                    if crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx) {
+                        crate::fluent_menu::close(window, cx);
+                    }
+                    (v.leave(cx), v.hwnd(), v.previous())
+                })
+                .ok()
+        });
+        // (it fades while the chosen window is on its way to the front, not after it)
+        let fading = fade.as_ref().and_then(|(f, _, _)| f.clone()).map(|f| {
+            let exec = cx.background_executor().clone();
+            cx.background_executor().spawn(f.out(exec))
+        });
         // The activation can wait for a minimised window to restore and for a cloaked window to show itself. That wait
         // runs off the interface thread. The switcher window is removed only after it ends so the switcher still holds
         // the foreground while the chosen window is brought forward.
@@ -265,33 +281,30 @@ pub fn close(how: Closing, cx: &mut App) {
             }
             _ => None,
         };
-        let gone = cx.update(|cx| {
-            active
-                .update(cx, |v, window, cx| {
-                    if crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx) {
-                        crate::fluent_menu::close(window, cx);
-                    }
-                    let ids = (v.hwnd(), v.previous());
-                    v.teardown(cx);
-                    window.remove_window();
-                    ids
-                })
-                .ok()
-        });
-        if let (Some((hwnd, previous)), Closing::Cancelled) = (gone, how) {
+        if let (Some((_, hwnd, previous)), Closing::Cancelled) = (fade, how) {
             // Escape: the window that was in front is in front again (a click elsewhere or another program's window is left alone)
             let fg = rf_win::dock::foreground_root();
             if let Some(target) = geo::restore_to(previous, fg, hwnd, geo::exists(previous)) {
                 geo::give_back(target);
             }
         }
+        // (told now and not when the window is gone: the next Alt+Tab may come while this one still fades)
+        if let Some(f) = on_closed {
+            cx.update(|cx| f(how, cx));
+        }
+        if let Some(fading) = fading {
+            fading.await;
+        }
+        cx.update(|cx| {
+            let _ = active.update(cx, |v, window, cx| {
+                v.teardown(cx);
+                window.remove_window();
+            });
+        });
         match outcome {
             Some(Outcome::Done) | None => {}
             Some(Outcome::Gone) => log::debug!("switcher: the chosen window is gone"),
             Some(Outcome::Flashed) => log::info!("switcher: the chosen window would not come forward; its button flashes"),
-        }
-        if let Some(f) = on_closed {
-            cx.update(|cx| f(how, cx));
         }
     })
     .detach();

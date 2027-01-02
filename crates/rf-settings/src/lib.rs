@@ -2796,6 +2796,9 @@ pub struct Settings {
     /// panel instead: no glass engine, no transparency, whatever the main window's backdrop and Windows' own transparency say.
     #[serde(skip_serializing_if = "is_true")]
     pub dock_switcher_glass: bool,
+    /// How our Alt+Tab switcher comes and goes: 0 it fades, 1 it fades and rises a little, 2 it fades and its cards grow a little. Any
+    /// other number is 0. (With animations off, or in the dock's performance mode, it is there and gone at once whatever stands here.)
+    pub dock_switcher_motion: u8,
     /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
     /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
     pub dock_app_badges: bool,
@@ -3791,6 +3794,7 @@ impl Default for Settings {
             dock_leave_win_v: false,
             dock_leave_digits: false,
             dock_switcher_glass: true,
+            dock_switcher_motion: 0,
             dock_app_badges: false,
             dock_attention_bounce: false,
             dock_ignore_attention: false,

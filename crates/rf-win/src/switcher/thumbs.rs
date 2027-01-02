@@ -75,6 +75,8 @@ pub struct ThumbSet<A: ThumbApi> {
     /// Added to every destination rectangle before DWM gets it (see [`ThumbSet::with_origin`]).
     origin: (i32, i32),
     registered: Vec<isize>,
+    /// The pictures that are drawn and where, in client coordinates (see [`ThumbSet::redraw`]).
+    drawn: Vec<(isize, Rect)>,
 }
 
 /// The smallest source, a side, that counts as a picture of a minimized window (its stub on a desktop without a taskbar is about
@@ -83,7 +85,7 @@ pub const MIN_SOURCE: i32 = 64;
 
 impl<A: ThumbApi> ThumbSet<A> {
     pub fn new(api: A, dest: isize) -> ThumbSet<A> {
-        ThumbSet { api, dest, origin: (0, 0), registered: Vec::new() }
+        ThumbSet { api, dest, origin: (0, 0), registered: Vec::new(), drawn: Vec::new() }
     }
 
     /// A set whose destination rectangles are moved by `origin` (device px) on their way to DWM, for a destination window whose client
@@ -122,9 +124,11 @@ impl<A: ThumbApi> ThumbSet<A> {
                 }
                 self.registered.push(thumb);
                 let at = fit_picture(size, boxr);
-                let sent = Rect::new(at.left + self.origin.0, at.top + self.origin.1, at.right + self.origin.0, at.bottom + self.origin.1);
-                match self.api.place(thumb, sent) {
-                    Ok(()) => Picture::Live(at),
+                match self.api.place(thumb, self.sent(at)) {
+                    Ok(()) => {
+                        self.drawn.push((thumb, at));
+                        Picture::Live(at)
+                    }
                     Err(e) => {
                         log::debug!("switcher: cannot place the picture of {source:#x}: {e:#}");
                         // (it stays registered, invisible, until clear: DWM draws nothing for a thumbnail that was never made visible)
@@ -135,6 +139,22 @@ impl<A: ThumbApi> ThumbSet<A> {
             .collect()
     }
 
+    /// `at` as DWM wants it.
+    fn sent(&self, at: Rect) -> Rect {
+        Rect::new(at.left + self.origin.0, at.top + self.origin.1, at.right + self.origin.0, at.bottom + self.origin.1)
+    }
+
+    /// Draws every picture that is drawn where `at` puts its place from [`ThumbSet::show`], for cards that move or grow for a moment.
+    /// The places themselves are kept: the next call starts from them again.
+    pub fn redraw(&mut self, at: impl Fn(Rect) -> Rect) {
+        for (thumb, place) in self.drawn.clone() {
+            let sent = self.sent(at(place));
+            if let Err(e) = self.api.place(thumb, sent) {
+                log::debug!("switcher: a picture stays where it was: {e:#}");
+            }
+        }
+    }
+
     /// How many pictures are registered now.
     pub fn count(&self) -> usize {
         self.registered.len()
@@ -142,6 +162,7 @@ impl<A: ThumbApi> ThumbSet<A> {
 
     /// Unregisters every picture. The switcher calls it when it closes; dropping the set does the same.
     pub fn clear(&mut self) {
+        self.drawn.clear();
         for t in self.registered.drain(..) {
             self.api.unregister(t);
         }
@@ -298,6 +319,27 @@ mod tests {
         let mut set = ThumbSet::new(api, 1);
         let pics = set.show(&[(0x10, false, BOX)]);
         assert_eq!(Picture::Live(placed.borrow()[0]), pics[0]);
+    }
+
+    /// The cards of a switcher that grows into place: every drawn picture goes along, from its own place each time, and one that is
+    /// not drawn is left alone.
+    #[test]
+    fn pictures_are_drawn_anew_from_their_places_and_none_is_registered_again() {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let api = Fake::new(&log);
+        let placed = api.placed.clone();
+        let mut set = ThumbSet::new(api, 1).with_origin((8, 0));
+        set.show(&[(0x10, false, BOX), (0, false, BOX)]);
+        let first = placed.borrow()[0];
+        for _ in 0..2 {
+            set.redraw(|r| Rect::new(r.left + 5, r.top, r.right + 5, r.bottom));
+        }
+        let moved = Rect::new(first.left + 5, first.top, first.right + 5, first.bottom);
+        assert_eq!(*placed.borrow(), [first, moved, moved]);
+        assert_eq!(set.count(), 1);
+        set.clear();
+        set.redraw(|r| r);
+        assert_eq!(placed.borrow().len(), 3, "nothing is drawn after the end");
     }
 
     #[test]
