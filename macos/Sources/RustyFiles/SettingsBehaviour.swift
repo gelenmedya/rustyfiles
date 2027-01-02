@@ -97,6 +97,12 @@ extension AppSettings {
         set { store(newValue, "renameKeepCaret") }
     }
 
+    /// Return renames the selected item, as in Finder, instead of opening it.
+    static var returnRenames: Bool {
+        get { flag("returnRenames", false) }
+        set { store(newValue, "returnRenames") }
+    }
+
     /// Letters typed in a folder go to the filter box instead of selecting the item they start (Windows' type_to_filter).
     static var typeToFilter: Bool {
         get { flag("typeToFilter", false) }

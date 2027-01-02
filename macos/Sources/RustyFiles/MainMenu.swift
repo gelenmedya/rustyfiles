@@ -10,7 +10,8 @@ enum MainMenu {
         let bar = NSMenu()
         let services = NSMenu(title: String(localized: "Services"))
         bar.addItem(submenu(appMenu(services: services)))
-        bar.addItem(submenu(fileMenu()))
+        let file = fileMenu()
+        bar.addItem(submenu(file))
         bar.addItem(submenu(editMenu()))
         bar.addItem(submenu(viewMenu()))
         bar.addItem(submenu(goMenu()))
@@ -27,7 +28,20 @@ enum MainMenu {
         }
         // Settings › Keyboard shortcuts
         Shortcuts.apply(bar)
+        // ⌘O opens as well, as in Finder, unless another command was given it there. Added after them, so
+        // it stays when Open itself gets another shortcut or none.
+        if !Shortcuts.allItems(bar).contains(where: { $0.keyEquivalent == "o" && $0.keyEquivalentModifierMask == .command }) {
+            let open = item(String(localized: "Open"), #selector(W.openSelection(_:)), "o")
+            open.isHidden = true
+            open.allowsKeyEquivalentWhenHidden = true
+            file.addItem(open)
+        }
         return bar
+    }
+
+    /// The menu bar's command whose keys open the selection now: ⌘O, else Open's own; nil when neither has any.
+    static var opens: NSMenuItem? {
+        NSApp.mainMenu.flatMap { Shortcuts.allItems($0).last { $0.action == #selector(W.openSelection(_:)) && !$0.keyEquivalent.isEmpty } }
     }
 
     private static func submenu(_ menu: NSMenu) -> NSMenuItem {

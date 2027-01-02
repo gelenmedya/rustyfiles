@@ -297,7 +297,7 @@ enum SettingsContent {
                 "Folders in the command palette", "Folder history", "Search subfolders while typing", "Search external disks too",
             ])
         case .delete:
-            return pick(filesPool(), ["Ask before deleting", "Rename with a slow second click", "Keep the caret when renaming with arrows", "Warn when an extension changes"])
+            return pick(filesPool(), ["Ask before deleting", "Return renames", "Rename with a slow second click", "Keep the caret when renaming with arrows", "Warn when an extension changes"])
         case .copy:
             return pick(advancedRows(), ["Dragging and dropping", "Drag with the right button", "Check copies", "Copy speed limit"])
         case .archives:
@@ -643,6 +643,12 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Search external disks too"), detail: String(localized: "A search from the Home folder also looks through the disks connected to this Mac (not network shares)."), icon: "hard-drive",
                 control: .toggle(get: { AppSettings.searchOtherDisks }, set: { AppSettings.searchOtherDisks = $0 })),
+            .card(
+                title: String(localized: "Return renames"),
+                detail: MainMenu.opens.map { String(localized: "Return starts renaming the selected item, as in Finder; \(CommandPalette.shortcut($0)) opens it.") }
+                    ?? String(localized: "Return starts renaming the selected item, as in Finder."),
+                icon: "pencil-line",
+                control: .toggle(get: { AppSettings.returnRenames }, set: { AppSettings.returnRenames = $0 })),
             .card(
                 title: String(localized: "Rename with a slow second click"), detail: String(localized: "A click on the name of the item already selected starts renaming it, as in Finder."), icon: "text-cursor-input",
                 control: .toggle(get: { AppSettings.slowClickRename }, set: { AppSettings.slowClickRename = $0 })),
