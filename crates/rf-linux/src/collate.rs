@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ffi::{CStr, CString, c_char};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -21,27 +22,81 @@ unsafe extern "C" {
     fn strxfrm_l(dest: *mut c_char, src: *const c_char, n: usize, locale: libc::locale_t) -> usize;
 }
 
+/// A small multiply-xor hasher for the key cache: the keys are the program's own characters,
+/// not user input, so the default hasher's attack resistance buys nothing and costs on every
+/// comparison of a sort.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+}
+
 thread_local! {
     /// Each character's sort key, made once: a sort asks after the same few hundred characters
     /// again and again (a folder of Chinese names), and one key is a trip through the locale.
-    static KEYS: RefCell<HashMap<char, Rc<[u8]>>> = RefCell::new(HashMap::new());
+    static KEYS: RefCell<HashMap<char, Rc<[u8]>, BuildHasherDefault<FastHasher>>> = RefCell::new(HashMap::default());
+}
+
+/// Makes sure `c`'s key is in the cache, without handing it out: comparisons read it in place.
+fn ensure_key(c: char) {
+    if KEYS.with(|keys| keys.borrow().contains_key(&c)) {
+        return;
+    }
+    let key: Rc<[u8]> = sort_key(user_locale(), c).into();
+    KEYS.with(|keys| keys.borrow_mut().insert(c, key));
+}
+
+/// Orders two characters by their cached keys, compared where they sit.
+fn compare_keys(a: char, b: char) -> Ordering {
+    ensure_key(a);
+    ensure_key(b);
+    KEYS.with(|keys| {
+        let keys = keys.borrow();
+        keys.get(&a).cmp(&keys.get(&b))
+    })
 }
 
 /// Orders two characters the way the user's locale does, which is how the desktop orders them.
+/// Capitals count as their small letter, as in the weights: a locale that puts the Greek ς between σ
+/// and Σ would let three names form a cycle, and the sort panics on one (#8100).
 pub fn compare_chars(a: char, b: char) -> Ordering {
+    let small = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let (a, b) = (small(a), small(b));
     if a == b {
         return Ordering::Equal;
     }
-    let (ka, kb) = (key(a), key(b));
-    ka.cmp(&kb)
+    compare_keys(a, b)
 }
 
 /// Orders two short texts the way the user's locale does, character by character. The group
 /// headers of "Group by › Name" use it, so an accented initial sits by its letter.
 pub fn compare_strs(a: &str, b: &str) -> Ordering {
-    compare_with(a, b, key)
+    let (mut ai, mut bi) = (a.chars(), b.chars());
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) => {
+                let ord = compare_keys(x, y);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
+    }
 }
 
+#[cfg(test)]
 fn compare_with(a: &str, b: &str, key_of: impl Fn(char) -> Rc<[u8]>) -> Ordering {
     let (mut ai, mut bi) = (a.chars(), b.chars());
     loop {
@@ -57,15 +112,6 @@ fn compare_with(a: &str, b: &str, key_of: impl Fn(char) -> Rc<[u8]>) -> Ordering
             (None, None) => return Ordering::Equal,
         }
     }
-}
-
-fn key(c: char) -> Rc<[u8]> {
-    if let Some(key) = KEYS.with(|keys| keys.borrow().get(&c).cloned()) {
-        return key;
-    }
-    let key: Rc<[u8]> = sort_key(user_locale(), c).into();
-    KEYS.with(|keys| keys.borrow_mut().insert(c, Rc::clone(&key)));
-    key
 }
 
 /// The collation the environment names (LC_ALL, then LC_COLLATE, then LANG), made once and
@@ -202,9 +248,9 @@ mod tests {
     /// included, because totality is owed in all of them.
     #[test]
     fn the_order_is_total_over_every_triple_of_a_mixed_alphabet() {
-        const ALPHABET: [&str; 22] = [
+        const ALPHABET: [&str; 25] = [
             "-", "'", "_", "=", ":", "0", "3", "9", "a", "Z", "é", "ö", "白", "大", "苹", "あ", "。", "a1", "a01", "白1",
-            "白-", "a-",
+            "白-", "a-", "σχ", "ς", "Σα",
         ];
         for x in ALPHABET {
             for y in ALPHABET {
