@@ -2436,6 +2436,8 @@ pub struct Settings {
     pub open_after_extract: bool,
     /// After everything in an archive was extracted, the archive goes to the Recycle Bin (issues 3055, 3496).
     pub recycle_after_extract: bool,
+    /// After creating an archive succeeds, the source files go to the Recycle Bin (issue 3496).
+    pub recycle_after_compress: bool,
     /// Search through the Windows Search index (contents, AQS) where the folder is indexed.
     pub search_index: bool,
     /// Our own name index of the local drives: searching in subfolders takes milliseconds.
@@ -3660,6 +3662,7 @@ impl Default for Settings {
             archives_open_in: ArchiveOpen::Here,
             open_after_extract: false,
             recycle_after_extract: false,
+            recycle_after_compress: false,
             search_index: true,
             name_index: true,
             index_excluded: Vec::new(),

@@ -2547,34 +2547,64 @@ fn ask_taken(
 /// Creates an archive with options: a password, a 7z dictionary size, parts of a given size.
 pub fn compress_opts(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format, level: u32, opts: rf_archive::CompressOptions) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
+    let recycle = cx.global::<crate::settings::Settings>().recycle_after_compress;
+    let spent = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let spent2 = spent.clone();
+    let work_sources = sources.clone();
     let (reread, noted) = reread_after();
     start_with(cx, title, move |t| {
         noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
-        match rf_archive::compress_with(&sources, &dest, format, level, &opts, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
-            Ok(_) => Ok(true),
+        match rf_archive::compress_with(&work_sources, &dest, format, level, &opts, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
+            Ok(_) => {
+                if recycle {
+                    *spent2.lock() = sources_to_recycle(&work_sources, &rf_win::fastrecycle::bin_refuses_any);
+                }
+                Ok(true)
+            }
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
+    }, Some(Box::new(move |ok, cx: &mut App| {
+        reread(cx);
+        let spent = std::mem::take(&mut *spent.lock());
+        if ok && !spent.is_empty() {
+            delete(cx, spent, false);
+        }
+    })));
 }
 
 /// RAR through WinRAR's Rar.exe (`level` 0…9).
 pub fn compress_rar(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, level: u32, password: Option<String>) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
+    let recycle = cx.global::<crate::settings::Settings>().recycle_after_compress;
+    let spent = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let spent2 = spent.clone();
+    let work_sources = sources.clone();
     let (reread, noted) = reread_after();
     start_with(cx, title, move |t| {
         noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
-        sources.iter().chain([&dest]).try_for_each(|p| fileops::refuse_look_alike(p))?;
+        work_sources.iter().chain([&dest]).try_for_each(|p| fileops::refuse_look_alike(p))?;
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
-        match rf_archive::compress_rar(&sources, &dest, level, password.as_deref(), &mut prog, &|| cancel.load(Ordering::Relaxed)) {
-            Ok(_) => Ok(true),
+        match rf_archive::compress_rar(&work_sources, &dest, level, password.as_deref(), &mut prog, &|| cancel.load(Ordering::Relaxed)) {
+            Ok(_) => {
+                if recycle {
+                    *spent2.lock() = sources_to_recycle(&work_sources, &rf_win::fastrecycle::bin_refuses_any);
+                }
+                Ok(true)
+            }
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
+    }, Some(Box::new(move |ok, cx: &mut App| {
+        reread(cx);
+        let spent = std::mem::take(&mut *spent.lock());
+        if ok && !spent.is_empty() {
+            delete(cx, spent, false);
+        }
+    })));
 }
 
 pub fn compress(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format) {
@@ -2584,17 +2614,41 @@ pub fn compress(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path:
 /// `level`: 0 store … 9 smallest.
 pub fn compress_level(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format, level: u32) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
+    let recycle = cx.global::<crate::settings::Settings>().recycle_after_compress;
+    let spent = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let spent2 = spent.clone();
+    let work_sources = sources.clone();
     let (reread, noted) = reread_after();
     start_with(cx, title, move |t| {
         noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
-        match rf_archive::compress(&sources, &dest, format, level, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
-            Ok(_) => Ok(true),
+        match rf_archive::compress(&work_sources, &dest, format, level, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
+            Ok(_) => {
+                if recycle {
+                    *spent2.lock() = sources_to_recycle(&work_sources, &rf_win::fastrecycle::bin_refuses_any);
+                }
+                Ok(true)
+            }
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
+    }, Some(Box::new(move |ok, cx: &mut App| {
+        reread(cx);
+        let spent = std::mem::take(&mut *spent.lock());
+        if ok && !spent.is_empty() {
+            delete(cx, spent, false);
+        }
+    })));
+}
+
+/// Returns the sources to send to the Recycle Bin after compression succeeds, or empty if any source drive has no Recycle Bin
+/// (issue 3496).
+fn sources_to_recycle(sources: &[std::path::PathBuf], no_bin: &dyn Fn(&[std::path::PathBuf]) -> bool) -> Vec<std::path::PathBuf> {
+    if sources.is_empty() || no_bin(sources) {
+        return Vec::new();
+    }
+    sources.to_vec()
 }
 
 /// The pictures right in `folders` that are to be converted to `format` (issue 1151), by name. Not those in folders below, not hidden
@@ -4877,5 +4931,14 @@ mod extracted_to_recycle_tests {
         // (one part the bin does not take keeps the others too)
         assert!(extracted_to_recycle(archive_files(&parts[0]), false, &|p: &[PathBuf]| p.contains(&parts[2])).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compressed_sources_are_recycled_only_when_their_drives_have_a_bin() {
+        let a = PathBuf::from("a.txt");
+        let b = PathBuf::from("b.txt");
+        assert!(super::sources_to_recycle(&[], &|_| false).is_empty());
+        assert_eq!(super::sources_to_recycle(&[a.clone(), b.clone()], &|_| false), vec![a.clone(), b.clone()]);
+        assert!(super::sources_to_recycle(&[a, b], &|_| true).is_empty());
     }
 }
