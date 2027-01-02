@@ -29,6 +29,14 @@ const SPEED_FROM_TRANSFER_MIN: u64 = 4 << 20;
 
 // ------------------------------------------------------------------------------------------------------------------------- sending
 
+/// Extracts a UTF-8 wire-protocol name component from a native OS name. Non-UTF-8 names cannot be
+/// represented faithfully in UTF-8 JSON and fail rather than silently coercing to U+FFFD.
+fn wire_name(os: &std::ffi::OsStr, path: &Path) -> anyhow::Result<String> {
+    os.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("{} has a name that is not valid UTF-8 and cannot be sent over Ferry", path.display()))
+}
+
 /// The offer's items for `paths`: files as they are, folders walked (an empty folder is an item of its own). Blocking.
 pub fn collect(paths: &[PathBuf]) -> anyhow::Result<(Vec<Item>, Vec<Option<PathBuf>>)> {
     let mut items = Vec::new();
@@ -36,7 +44,8 @@ pub fn collect(paths: &[PathBuf]) -> anyhow::Result<(Vec<Item>, Vec<Option<PathB
     // (two folders of one name from different places would become one on the other side)
     let mut used = std::collections::HashSet::new();
     for p in paths {
-        let own = p.file_name().ok_or_else(|| anyhow!("{} has no name", p.display()))?.to_string_lossy().to_string();
+        let own_os = p.file_name().ok_or_else(|| anyhow!("{} has no name", p.display()))?;
+        let own = wire_name(own_os, p)?;
         let name = std::iter::once(own.clone()).chain((2..).map(|n| numbered(&own, n))).find(|n| used.insert(folded(n))).unwrap_or(own);
         // (names go on the wire in NFC: macOS hands out NFD, the others expect NFC; each name is put in NFC once, here and in `walk`)
         use unicode_normalization::UnicodeNormalization as _;
@@ -54,7 +63,11 @@ fn walk(path: &Path, rel: String, items: &mut Vec<Item>, sources: &mut Vec<Optio
     let meta = std::fs::symlink_metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mtime = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
     if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(path)?.to_string_lossy().replace('\\', "/");
+        let target = std::fs::read_link(path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow!("{} points to a target that is not valid UTF-8 and cannot be sent over Ferry", path.display()))?
+            .replace('\\', "/");
         items.push(Item { path: rel, link: Some(target), mtime, ..Default::default() });
         sources.push(None);
     } else if meta.is_dir() {
@@ -69,8 +82,10 @@ fn walk(path: &Path, rel: String, items: &mut Vec<Item>, sources: &mut Vec<Optio
             sources.push(None);
         }
         for c in children {
-            let child_rel = format!("{rel}/{}", c.file_name().to_string_lossy().nfc().collect::<String>());
-            walk(&c.path(), child_rel, items, sources)?;
+            let child_path = c.path();
+            let child_name = wire_name(&c.file_name(), &child_path)?;
+            let child_rel = format!("{rel}/{}", child_name.nfc().collect::<String>());
+            walk(&child_path, child_rel, items, sources)?;
         }
     } else if meta.is_file() {
         items.push(Item { path: rel, size: meta.len(), mode: mode_of(&meta), mtime, ..Default::default() });
@@ -1335,5 +1350,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink("/nowhere/at/all", dir.path().join("a.txt")).unwrap();
         assert_eq!(free_name(dir.path(), "a.txt"), "a (2).txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_utf8_file_does_not_open_or_match_replacement_sibling() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = dir.path().join(OsString::from_vec(b"bad-\xff.txt".to_vec()));
+        let replacement = dir.path().join("bad-\u{FFFD}.txt");
+        std::fs::write(&invalid, b"invalid-utf8").unwrap();
+        std::fs::write(&replacement, b"replacement-sibling").unwrap();
+
+        let err = collect(&[invalid]).unwrap_err();
+        assert!(err.to_string().contains("UTF-8"), "expected UTF-8 error, got: {err}");
+
+        let folder = dir.path().join("bundle");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(OsString::from_vec(b"nested-\xff.txt".to_vec())), b"invalid-nested").unwrap();
+        std::fs::write(folder.join("nested-\u{FFFD}.txt"), b"replacement-nested").unwrap();
+        let nested_err = collect(&[folder]).unwrap_err();
+        assert!(nested_err.to_string().contains("UTF-8"), "expected UTF-8 error for nested entry, got: {nested_err}");
+
+        let raw_dir = dir.path().join(OsString::from_vec(b"dir-\xff".to_vec()));
+        let rep_dir = dir.path().join("dir-\u{FFFD}");
+        std::fs::create_dir(&raw_dir).unwrap();
+        std::fs::create_dir(&rep_dir).unwrap();
+        std::fs::write(raw_dir.join("note.txt"), b"from-raw-dir").unwrap();
+        std::fs::write(rep_dir.join("note.txt"), b"from-rep-dir").unwrap();
+        let (items, sources) = collect(&[raw_dir.join("note.txt")]).unwrap();
+        assert_eq!(items.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), ["note.txt"]);
+        assert_eq!(sources, [Some(raw_dir.join("note.txt"))]);
+        assert_ne!(sources[0].as_ref(), Some(&rep_dir.join("note.txt")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_utf8_wire_name_is_rejected() {
+        use std::os::windows::ffi::OsStringExt as _;
+
+        let bad = std::ffi::OsString::from_wide(&[b'b' as u16, 0xD800, b'.' as u16]);
+        let err = wire_name(&bad, Path::new("bad")).unwrap_err();
+        assert!(err.to_string().contains("UTF-8"), "expected UTF-8 error, got: {err}");
     }
 }

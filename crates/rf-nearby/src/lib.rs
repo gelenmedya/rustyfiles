@@ -341,22 +341,21 @@ impl Nearby {
     }
 
     /// Sends files and folders to a device seen on the network. Returns the transfer id at once; the rest comes to the listener.
-    pub fn send(&self, peer_id: String, paths: Vec<String>) -> Result<u64, NearbyError> {
+    pub fn send(&self, peer_id: String, paths: Vec<PathBuf>) -> Result<u64, NearbyError> {
         let addrs = self.inner.addrs_of(&peer_id).ok_or_else(|| NearbyError::UnknownPeer(peer_id.clone()))?;
         Ok(self.spawn_send(addrs, peer_id, paths))
     }
 
     /// [`send`](Self::send) to an address (`host:port`) instead of a discovered device: for a device the network does not list, and
     /// for tests.
-    pub fn send_to_address(&self, address: String, paths: Vec<String>) -> Result<u64, NearbyError> {
+    pub fn send_to_address(&self, address: String, paths: Vec<PathBuf>) -> Result<u64, NearbyError> {
         let addr: SocketAddr = address.parse().map_err(|_| NearbyError::UnknownPeer(address.clone()))?;
         Ok(self.spawn_send(vec![addr], String::new(), paths))
     }
 
-    fn spawn_send(&self, addrs: Vec<SocketAddr>, peer_id: String, paths: Vec<String>) -> u64 {
+    fn spawn_send(&self, addrs: Vec<SocketAddr>, peer_id: String, paths: Vec<PathBuf>) -> u64 {
         let tid = self.inner.next_id();
         let inner = self.inner.clone();
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         self.spawn(async move {
             let result = transfer::send(inner.clone(), tid, addrs, peer_id, paths).await;
             inner.listener.finished(tid, result);

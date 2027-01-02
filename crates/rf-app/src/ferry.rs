@@ -906,7 +906,7 @@ pub(crate) fn peers(cx: &App) -> Vec<Peer> {
 
 pub(crate) fn send(peer: &Peer, paths: Vec<PathBuf>, cx: &mut App) {
     let Some(n) = cx.global::<Ferry>().nearby.clone() else { return };
-    match n.send(peer.id.clone(), paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()) {
+    match n.send(peer.id.clone(), paths) {
         Ok(transfer) => track(cx, transfer, format!("{}: {}", t!("Ferry ile gönderiliyor"), peer.name), None),
         Err(e) => log::warn!("ferry: cannot send to {}: {e}", peer.name),
     }
