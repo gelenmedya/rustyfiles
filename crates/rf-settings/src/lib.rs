@@ -1457,6 +1457,9 @@ pub struct Settings {
     /// The Home page's drives are rows of a table, as This PC's Details view has them (name, a bar of how full, total size, free
     /// space, file system), instead of cards. Off. A user asked for it on 2026-12-14, with a picture of This PC.
     pub home_drives_list: bool,
+    /// Quick Access on the Home page uses smaller fixed-width tiles with centered icons and folder names centered below them,
+    /// wrapping as the window resizes, instead of wide cards. Off (issue 8722).
+    pub home_compact_quick_access: bool,
     /// "Clear" on Home's recent items: only items used after this moment are listed (Windows'
     /// own list of recent items is left alone).
     pub recent_cleared_ms: i64,
@@ -3271,6 +3274,7 @@ impl Default for Settings {
             home_hidden: Vec::new(),
             home_split_drives: false,
             home_drives_list: false,
+            home_compact_quick_access: false,
             recent_cleared_ms: 0,
             recent_hidden: Vec::new(),
             recent_removed: Vec::new(),

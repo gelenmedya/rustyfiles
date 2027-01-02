@@ -3760,6 +3760,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yerel diskler, çıkarılabilir sürücüler (USB, disk) ve ağ sürücüleri ayrı başlıklar altında gösterilir, Bu bilgisayar'daki gibi.", "Local disks, removable drives (USB, discs) and network drives are shown under their own headings, as in This PC."),
     ("Sürücüleri liste olarak göster", "Show the drives as a list"),
     ("Sürücüler kart yerine satır satır gösterilir: ad, doluluk çubuğu, toplam boyut, boş alan ve dosya sistemi, Bu bilgisayar'ın Ayrıntılar görünümündeki gibi.", "The drives are shown as rows instead of cards: name, a bar of how full, total size, free space and file system, as in This PC's Details view."),
+    ("Hızlı Erişim'i kompakt döşeme olarak göster", "Show Quick access as compact tiles"),
+    ("Hızlı Erişim klasörlerini geniş kartlar yerine simgesi ortada ve adı altında küçük döşemeler olarak gösterir. Pencere daraldıkça alt satıra geçer.", "Shows Quick access folders as small tiles with the icon centered and the name below it, instead of wide cards. They wrap to the next row as the window narrows."),
     ("Doluluk", "Percent full"),
     ("Toplam boyut", "Total size"),
     ("Yerel diskler", "Local disks"),

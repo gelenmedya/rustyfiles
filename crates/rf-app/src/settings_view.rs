@@ -6610,6 +6610,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("home-this-pc", p, s.home_as_this_pc, |s, v| s.home_as_this_pc = v),
     )));
     let drives_list = s.home_drives_list;
+    let compact_quick = s.home_compact_quick_access;
     v.push((ag(AppearanceGroup::Home), expander(
         "home-sections",
         p,
@@ -6647,6 +6648,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 switch("hm-recent-filter", &pp, filter_enabled, move |_, cx| settings::update(cx, |s| s.recent_filter_enabled = !filter_enabled)),
             ));
             rows.extend(recent_extension_rows(&pp, filter_enabled, &recent_rules));
+            // compact Quick Access tiles with centered icon and name below (issue 8722)
+            rows.push(sub(&pp, crate::i18n::t("Hızlı Erişim'i kompakt döşeme olarak göster"), Some(crate::i18n::t("Hızlı Erişim klasörlerini geniş kartlar yerine simgesi ortada ve adı altında küçük döşemeler olarak gösterir. Pencere daraldıkça alt satıra geçer.")), switch("hm-compact-quick", &pp, compact_quick, move |_, cx| settings::update(cx, |s| s.home_compact_quick_access = !compact_quick))));
             // the drives in groups, as This PC has them, each group on its own switch
             rows.push(sub(&pp, crate::i18n::t("Sürücüleri gruplara ayır"), Some(crate::i18n::t("Yerel diskler, çıkarılabilir sürücüler (USB, disk) ve ağ sürücüleri ayrı başlıklar altında gösterilir, Bu bilgisayar'daki gibi.")), switch("hm-split-drives", &pp, split_drives, move |_, cx| settings::update(cx, |s| s.home_split_drives = !split_drives))));
             // the drives as This PC's Details view lists them, a row each (2026-12-14)

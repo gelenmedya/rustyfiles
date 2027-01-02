@@ -15117,12 +15117,33 @@ impl FolderView {
 
         // equal-width columns: a card alone on the last row is as wide as the others
         let avail = f32::from(self.content_width) - 48.; // p_6 on both sides
+        // optional compact Quick Access tiles with fixed width and centered icon/name (issue 8722)
+        let compact_quick = cx.global::<crate::settings::Settings>().home_compact_quick_access;
+        const COMPACT_PIN_W: f32 = 112.;
+        const COMPACT_PIN_BOX_H: f32 = 68.;
+        const COMPACT_PIN_GAP: f32 = 12.;
+        let rem = window.rem_size();
+        let pin_scale = f32::from(rem) / 16.;
+        let compact_pin_w = (COMPACT_PIN_W * pin_scale).round();
+        let compact_pin_box_h = (COMPACT_PIN_BOX_H * pin_scale).round();
+        let compact_pin_gap = (COMPACT_PIN_GAP * pin_scale).round();
+        let compact_pin_avail = f32::from(self.content_width - rem * 3.);
+        let pin_cols = if compact_quick {
+            compact_tile_cols(compact_pin_avail, compact_pin_w, compact_pin_gap)
+        } else {
+            tile_cols(avail, 140., 220., 12.)
+        };
+        let compact_pin_row_w = pin_cols as f32 * compact_pin_w + pin_cols.saturating_sub(1) as f32 * compact_pin_gap;
         // the tiles a click selects, in the order they are drawn, for the arrow keys (issue 2072)
         let mut nav: Vec<HomeGroup> = Vec::new();
         if shown("quick") {
-            nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), names: pinned.iter().map(|f| crate::places::pin_title(f, &cx.global::<crate::settings::Settings>().pinned_names)).collect(), kind: 0 });
+            nav.push(HomeGroup { cols: pin_cols as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), names: pinned.iter().map(|f| crate::places::pin_title(f, &cx.global::<crate::settings::Settings>().pinned_names)).collect(), kind: 0 });
         }
-        let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let mut pinned_grid = if compact_quick {
+            div().grid().grid_cols(pin_cols).w(px(compact_pin_row_w)).max_w_full().gap(px(compact_pin_gap))
+        } else {
+            div().grid().grid_cols(pin_cols).gap_3()
+        };
         let labels = {
             let names = &cx.global::<crate::settings::Settings>().pinned_names;
             let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::places::pin_title(f, names), f.path.as_path())).collect();
@@ -15130,8 +15151,10 @@ impl FolderView {
         };
         // the room for a name in one of these cards: the page's padding (p_6), the gaps (gap_3), the card's padding (p_3) and border
         // off. All but the border grow with the text size.
-        let pin_name_w = {
-            let (rem, cols) = (window.rem_size(), f32::from(tile_cols(avail, 140., 220., 12.)));
+        let pin_name_w = if compact_quick {
+            px((compact_pin_avail.clamp(1., compact_pin_w) - 4.).max(1.))
+        } else {
+            let cols = f32::from(pin_cols);
             ((self.content_width - rem * 3. - rem * 0.75 * (cols - 1.)) / cols - rem * 1.5 - px(2.)).floor()
         };
         for (i, f) in pinned.into_iter().enumerate() {
@@ -15151,13 +15174,74 @@ impl FolderView {
             let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
-            pinned_grid = pinned_grid.child(
-                card(("pin", i).into(), labels[i].clone(), picked(0, i, &path))
+            let is_picked = picked(0, i, &path);
+            let tile = if compact_quick {
+                let tip: SharedString = labels[i].clone().into();
+                let label_el = if crate::rtl::has_rtl(&labels[i]) {
+                    let style = window.text_style();
+                    let size = rems(0.875).to_pixels(rem);
+                    let width = |s: &str| {
+                        let text: SharedString = s.to_string().into();
+                        let run = style.to_run(text.len());
+                        window.text_system().shape_line(text, size, &[run], None).width
+                    };
+                    let lines = rtl_lines(&labels[i], pin_name_w, 2, &width);
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(2.))
+                        .text_sm()
+                        .text_center()
+                        .text_color(p.text)
+                        .children(lines.iter().map(|line| {
+                            div().w_full().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(line))
+                        }))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(2.))
+                        .text_sm()
+                        .text_center()
+                        .text_color(p.text)
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(labels[i].clone())
+                        .into_any_element()
+                };
+                rf_ui::a11y::list_item(v_flex().id(("pin", i)), labels[i].clone(), is_picked)
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .group("pin-tile")
+                    .tooltip(move |_, cx| rf_ui::tooltip::text(&tip, cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(compact_pin_box_h))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::RADIUS)
+                            .bg(if is_picked { p.selection } else { p.tile_bg })
+                            .border_1()
+                            .border_color(if is_picked { p.accent } else { p.border })
+                            .when(!is_picked, |d| d.group_hover("pin-tile", |s| s.bg(p.tile_hover)))
+                            .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent))),
+                    )
+                    .child(label_el)
+            } else {
+                card(("pin", i).into(), labels[i].clone(), is_picked)
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     // (a right-to-left name in lines of its own, as in the grid: GPUI's own wrapping put its end on the first line)
                     .child(if crate::rtl::has_rtl(&labels[i]) {
                         let style = window.text_style();
-                        let size = rems(0.875).to_pixels(window.rem_size());
+                        let size = rems(0.875).to_pixels(rem);
                         let width = |s: &str| {
                             let text: SharedString = s.to_string().into();
                             let run = style.to_run(text.len());
@@ -15168,7 +15252,11 @@ impl FolderView {
                     } else {
                         crate::rtl::at_start(div().text_sm(), labels[i].clone())
                     })
-                    .when(picked(0, i, &path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
+                    .when(is_picked, |d| d.bg(p.selection).border_color(p.accent))
+            };
+            pinned_grid = pinned_grid.child(
+                tile
+                    .when(is_picked, |d| d.child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(path.clone(), ev, cx)))
                     // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
                     // (a Discord report: Quick access items had no right-click menu)
@@ -15181,6 +15269,11 @@ impl FolderView {
                     ),
             );
         }
+        let pinned_section = if compact_quick {
+            div().flex().w_full().child(pinned_grid).into_any_element()
+        } else {
+            pinned_grid.into_any_element()
+        };
 
         // (the cards of each group: with the groups off they are all in the first)
         let split_drives = cx.global::<crate::settings::Settings>().home_split_drives;
@@ -15915,7 +16008,7 @@ impl FolderView {
                     .when(!self.picking, |d| d.children(crate::suggest::invitation(p, now_ms, cx)))
                     // what makes the most of rustyfiles, until closed (suggest.rs)
                     .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
-                    .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
+                    .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_section).child(div().h_2()))
                     .children(drive_sections)
                     .when(has_devices, |d| d.child(div().h_2()).child(section(t!("Cihazlar"))).child(device_grid))
                     .when(has_network, |d| d.child(div().h_2()).child(section(t!("Ağ konumları")).on_mouse_down(MouseButton::Right, cx.listener(|_, _: &MouseDownEvent, _, cx| {
@@ -16107,6 +16200,12 @@ fn tile_cols(avail: f32, min: f32, max: f32, gap: f32) -> u16 {
     let fit = ((avail + gap) / (min + gap)).floor().max(1.);
     let need = ((avail + gap) / (max + gap)).ceil().max(1.);
     need.min(fit) as u16
+}
+
+/// Columns for a row of fixed-width compact Quick Access tiles: as many as fit at `tile_w` with `gap` between them, at least 1
+/// (issue 8722).
+fn compact_tile_cols(avail: f32, tile_w: f32, gap: f32) -> u16 {
+    ((avail + gap) / (tile_w + gap)).floor().max(1.) as u16
 }
 
 /// The largest text size from `base` down to `min`, half a pixel at a time, that `fits`; `base` when none does: below `min` a text is
@@ -16704,7 +16803,7 @@ mod tile_tests {
         }
     }
 
-    use super::{grid_hover_step, one_line_text_px, tile_cols};
+    use super::{compact_tile_cols, grid_hover_step, one_line_text_px, tile_cols};
 
     /// Issue 8437: an Arabic capacity line goes on one line a little smaller, but never so small that it is hard to read.
     #[test]
@@ -16739,6 +16838,26 @@ mod tile_tests {
             }
         }
         assert_eq!(tile_cols(100., 140., 220., 12.), 1); // narrow: one column
+    }
+
+    #[test]
+    fn compact_quick_access_columns_fit_fixed_width_tiles_and_match_arrow_rows() {
+        use super::{HomeMove::*, home_step};
+        assert_eq!(compact_tile_cols(100., 112., 12.), 1, "narrow window keeps one column");
+        assert_eq!(compact_tile_cols(235., 112., 12.), 1, "one pixel short of two tiles stays one column");
+        assert_eq!(compact_tile_cols(236., 112., 12.), 2, "two tiles and their gap fit exactly");
+        for avail in [300f32, 608., 700., 893., 1200., 1920.] {
+            let cols = compact_tile_cols(avail, 112., 12.) as usize;
+            let row_w = cols as f32 * 112. + cols.saturating_sub(1) as f32 * 12.;
+            assert!(row_w <= avail + 0.01, "{cols} tiles of 112 px ({row_w}) exceed {avail} px");
+            assert!(row_w + 12. + 112. > avail - 0.01, "another tile would have fit in {avail} px");
+        }
+        let cols = compact_tile_cols(490., 112., 12.) as usize;
+        assert_eq!(cols, 4);
+        let groups = [(cols, 6), (2, 2)];
+        assert_eq!(home_step(&groups, Some((0, 1)), Down), Some((0, 5)));
+        assert_eq!(home_step(&groups, Some((0, 5)), Up), Some((0, 1)));
+        assert_eq!(home_step(&groups, Some((0, 3)), Right), Some((0, 4)));
     }
 
     /// Grouping by year / month puts the newest first; a key the entry can't give (tag, folder)
